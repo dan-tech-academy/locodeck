@@ -104,16 +104,14 @@ function parseEvents(raw: unknown): string {
 
 function isPrivateHost(host: string): boolean {
   const h = host.toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost") || h === "[::1]" || h === "::1") return true;
+  // only IP literals count — a public DNS name like '10.example.com' is fine
   return (
-    h === "localhost" ||
-    h.endsWith(".localhost") ||
-    h === "0.0.0.0" ||
-    h === "[::1]" ||
-    h === "::1" ||
-    /^127\./.test(h) ||
-    /^10\./.test(h) ||
-    /^192\.168\./.test(h) ||
-    /^172\.(1[6-9]|2[0-9]|3[01])\./.test(h)
+    /^0\.0\.0\.0$/.test(h) ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(h) ||
+    /^172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}$/.test(h)
   );
 }
 
@@ -129,7 +127,7 @@ function checkUrl(url: string, allowPrivate: boolean): void {
   }
   const host = u.hostname.toLowerCase();
   // link-local / cloud metadata endpoints are never legitimate targets
-  if (host.startsWith("169.254.")) {
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) {
     throw err(400, "validation", "webhook url must not target link-local addresses", { field: "url" });
   }
   // loopback/RFC1918 targets only make sense against a locally-run instance
