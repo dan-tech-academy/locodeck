@@ -117,7 +117,8 @@ transferRoutes.get("/:slug/export", async (c) => {
   if (namespace) conds.push("k.namespace = ?");
 
   let sourceTag: string | undefined;
-  let rows: { results?: { key: string; text: string; source_text?: string }[] };
+  type ExportRow = { key: string; text: string; source_text?: string; ns: string };
+  let rows: { results?: ExportRow[] };
   if (format === "xliff") {
     const base = await c.env.DB
       .prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 1")
@@ -126,27 +127,27 @@ transferRoutes.get("/:slug/export", async (c) => {
     sourceTag = base?.tag;
     rows = await c.env.DB
       .prepare(
-        `SELECT k.key, t.text${base ? ", bt.text AS source_text" : ""} FROM keys k
+        `SELECT k.key, k.namespace AS ns, t.text${base ? ", bt.text AS source_text" : ""} FROM keys k
          JOIN translations t ON t.key_id = k.id AND t.language_id = ?
          ${base ? "LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?" : ""}
          WHERE ${conds.join(" AND ")} AND t.text <> ''
          ORDER BY k.key`,
       )
       .bind(...[lang.id, ...(base ? [base.id] : []), project.id, ...(namespace ? [namespace] : [])])
-      .all<{ key: string; text: string; source_text?: string }>();
+      .all<ExportRow>();
   } else {
     rows = await c.env.DB
       .prepare(
-        `SELECT k.key, t.text FROM keys k
+        `SELECT k.key, k.namespace AS ns, t.text FROM keys k
          JOIN translations t ON t.key_id = k.id AND t.language_id = ?
          WHERE ${conds.join(" AND ")} AND t.text <> ''
          ORDER BY k.key`,
       )
       .bind(...[lang.id, project.id, ...(namespace ? [namespace] : [])])
-      .all<{ key: string; text: string; source_text?: string }>();
+      .all<ExportRow>();
   }
 
-  const entries = (rows.results ?? []).map((r) => ({ key: r.key, text: r.text, source: r.source_text }));
+  const entries = (rows.results ?? []).map((r) => ({ key: r.key, text: r.text, source: r.source_text, ns: r.ns }));
   const { body, contentType } = serializeEntries(format, entries, lang.tag, sourceTag);
   const headers: Record<string, string> = { "content-type": contentType };
   if (url.searchParams.get("download") === "1") {

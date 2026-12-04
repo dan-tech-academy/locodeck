@@ -1,6 +1,6 @@
 import { err } from "./util.ts";
 
-export type Entry = { key: string; text: string; source?: string };
+export type Entry = { key: string; text: string; source?: string; ns?: string };
 
 // ---------- nested JSON ----------
 
@@ -215,10 +215,15 @@ function xmlText(inner: string): string {
 }
 
 export function serializeXliff(entries: Entry[], language: string, sourceLanguage?: string): string {
+  // XLIFF trans-unit ids must be unique within the file: when the same key
+  // exists in several namespaces, prefix it so units never collide.
+  const keyCounts = new Map<string, number>();
+  for (const e of entries) keyCounts.set(e.key, (keyCounts.get(e.key) ?? 0) + 1);
+  const unitId = (e: Entry) => (keyCounts.get(e.key)! > 1 && e.ns ? `${e.ns}:${e.key}` : e.key);
   const units = entries
     .map(
       (e) =>
-        `    <trans-unit id="${xmlEscape(e.key)}">\n      <source>${xmlEscape(e.source ?? e.key)}</source>\n      <target>${xmlEscape(e.text)}</target>\n    </trans-unit>`,
+        `    <trans-unit id="${xmlEscape(unitId(e))}">\n      <source>${xmlEscape(e.source ?? e.key)}</source>\n      <target>${xmlEscape(e.text)}</target>\n    </trans-unit>`,
     )
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -234,14 +239,21 @@ ${units}
 
 export function parseXliff(data: string): Entry[] {
   const out: Entry[] = [];
-  const unitRe = /<trans-unit\b[^>]*\bid="((?:[^"&]|&\w+;)*)"[^>]*>([\s\S]*?)<\/trans-unit>/g;
+  const unitRe = /<trans-unit\b([^>]*)>([\s\S]*?)<\/trans-unit>/g;
   let m: RegExpExecArray | null;
   while ((m = unitRe.exec(data)) !== null) {
-    const key = xmlUnescape(m[1]);
+    const attrs = m[1];
     const body = m[2];
+    // tolerate single-quoted ids and whitespace around '='
+    const idm = attrs.match(/\bid\s*=\s*(?:"([^"]*)"|'([^']*)')/);
+    if (!idm) continue;
+    const key = xmlUnescape(idm[1] ?? idm[2] ?? "");
     const target = body.match(/<target\b[^>]*>([\s\S]*?)<\/target>/);
+    const selfClosingTarget = /<target\b[^>]*\/\s*>/.test(body);
     const source = body.match(/<source\b[^>]*>([\s\S]*?)<\/source>/);
-    const text = target ? xmlText(target[1]) : source ? xmlText(source[1]) : "";
+    // an empty or self-closing <target/> means untranslated — never fall back
+    // to the source text in that case; only a fully absent target does that.
+    const text = target ? xmlText(target[1]) : selfClosingTarget ? "" : source ? xmlText(source[1]) : "";
     if (key) out.push({ key, text });
   }
   if (out.length === 0 && !data.includes("<xliff")) {
