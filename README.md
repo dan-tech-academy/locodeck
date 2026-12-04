@@ -97,6 +97,8 @@ One script tag, no build step on either side. Mark text with `data-lk`, the SDK 
 <span data-lk="demo.tagline">Never miss your bus again.</span>
 ```
 
+The key is visible to anyone who opens the page. On public sites use a key with only the `read` scope; enable in-context editing (write-scoped key) only on pages limited to translators — staging environments, password-protected previews, or local development.
+
 Hold **Alt** — every translatable element highlights — and click one to open the in-place editor. Saving writes straight to the project and re-renders. Try it on the bundled demo page at `/demo.html`.
 
 ![in-context editing](docs/screenshots/in-context-editing.png)
