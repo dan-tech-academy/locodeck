@@ -391,7 +391,7 @@ async function loadRows(fresh) {
     tr.innerHTML = `
       <td><div class="mono">${esc(r.key)}</div>${r.description ? `<div class="muted" style="font-size:12px">${esc(r.description)}</div>` : ""}${r.namespace !== "default" ? `<span class="pill">${esc(r.namespace)}</span>` : ""}</td>
       <td><span class="muted">${esc(r.base_text ?? "")}</span></td>
-      <td><textarea data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}" rows="1">${esc(r.text || "")}</textarea></td>
+      <td><textarea data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}" data-saved="${esc(r.text || "")}" rows="1">${esc(r.text || "")}</textarea></td>
       <td>
         <div>${statePill}</div>
         <div class="row" style="gap:8px;margin-top:4px">
@@ -513,9 +513,14 @@ document.addEventListener("focusout", async (e) => {
     });
     const pillCell = ta.closest("tr")?.lastElementChild;
     if (pillCell) {
-      pillCell.innerHTML = ta.value
-        ? '<span class="pill ok">translated</span>'
-        : '<span class="pill missing">missing</span>';
+      // rebuild the whole cell: pill plus approve/shots links (a fresh save
+      // means the text changed, so the state resets to translated)
+      pillCell.innerHTML = `
+        <div>${ta.value ? '<span class="pill ok">translated</span>' : '<span class="pill missing">missing</span>'}</div>
+        <div class="row" style="gap:8px;margin-top:4px">
+          ${ta.value ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(ta.dataset.key)}" data-ns="${esc(ta.dataset.ns)}">approve</a>` : ""}
+          <a href="#" class="muted" style="font-size:12px" data-shots="${esc(ta.dataset.key)}" data-ns="${esc(ta.dataset.ns)}">shots</a>
+        </div>`;
     }
     loadStats();
     toast(`Saved ${ta.dataset.key}`);

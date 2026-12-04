@@ -31,9 +31,9 @@
     return state.cfg;
   }
 
-  function api(path, opts) {
+  function api(path, opts, cOverride) {
     opts = opts || {};
-    var c = cfg();
+    var c = cOverride || cfg();
     var headers = { authorization: "Bearer " + c.apiKey };
     if (opts.body) headers["content-type"] = "application/json";
     return fetch(c.baseUrl.replace(/\/+$/, "") + path, {
@@ -121,6 +121,15 @@
     ensureStyle();
     closeEditor();
     var key = el.getAttribute("data-lk");
+    // snapshot the config: a reconnect (init/setLanguage) while the editor is
+    // open must not redirect this key's save to the new project/language
+    var snap = {
+      baseUrl: cfg().baseUrl,
+      project: cfg().project,
+      apiKey: cfg().apiKey,
+      language: cfg().language,
+      namespace: cfg().namespace,
+    };
     var box = document.createElement("div");
     box.id = "lk-editor";
     box.innerHTML =
@@ -135,17 +144,16 @@
 
     box.querySelector(".lk-cancel").addEventListener("click", closeEditor);
     box.querySelector(".lk-save").addEventListener("click", function () {
-      var c = cfg();
       status.textContent = "Saving…";
-      api("/v1/projects/" + encodeURIComponent(c.project) + "/translations", {
+      api("/v1/projects/" + encodeURIComponent(snap.project) + "/translations", {
         method: "PUT",
         body: {
           key: key,
-          namespace: c.namespace || "default",
-          language: c.language,
+          namespace: snap.namespace || "default",
+          language: snap.language,
           text: textarea.value,
         },
-      })
+      }, snap)
         .then(function () {
           state.bundle[key] = textarea.value;
           apply();
@@ -188,6 +196,7 @@
     if (!options || !options.baseUrl || !options.project || !options.apiKey || !options.language) {
       throw new Error("Locodeck.init requires: baseUrl, project, apiKey, language");
     }
+    closeEditor();
     state.cfg = {
       baseUrl: options.baseUrl,
       project: options.project,
