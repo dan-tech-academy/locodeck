@@ -328,44 +328,54 @@ td textarea:focus {
 }
 
 .krow {
-  padding: 10px 12px;
-  border-radius: 10px;
-}
-
-.krow:nth-child(even) {
+  padding: 14px 16px;
+  border-radius: 12px;
   background: var(--surface-2);
 }
 
+.krow + .krow {
+  margin-top: 12px;
+}
+
 .khead {
-  margin-bottom: 6px;
+  margin-bottom: 10px;
 }
 
 .khead .mono {
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
 }
 
 .lrow {
   display: grid;
-  grid-template-columns: 64px 1fr auto;
+  grid-template-columns: 88px 1fr auto;
   gap: 12px;
-  align-items: start;
-  padding: 3px 0;
+  align-items: center;
+  padding: 4px 0;
 }
 
 .pill.lt {
   text-align: center;
-  margin-top: 6px;
+}
+
+.pill.lt.base {
+  background: var(--accent);
+  color: var(--accent-text);
 }
 
 .lrow textarea {
-  background: transparent;
-  padding: 4px 8px;
+  background: var(--surface);
+  padding: 6px 10px;
 }
 
-.lrow textarea:focus {
-  background: var(--surface-2);
+.lrow textarea::placeholder {
+  color: var(--text-2);
+  opacity: 0.55;
 }
 
 .lside {
-  min-width: 110px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
 }

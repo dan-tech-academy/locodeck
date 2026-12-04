@@ -240,7 +240,7 @@ async function viewTranslations(slug) {
     chips.innerHTML = langs
       .map(
         (l) =>
-          `<button class="chip${gridState.langs.includes(l.tag) ? "" : " off"}" data-langchip="${esc(l.tag)}">${esc(l.tag)}${l.is_base ? " · base" : ""}</button>`,
+          `<button class="chip${gridState.langs.includes(l.tag) ? "" : " off"}" data-langchip="${esc(l.tag)}">${esc(l.tag)}${l.is_base ? " (base)" : ""}</button>`,
       )
       .join("");
     chips.querySelectorAll("[data-langchip]").forEach((b) => {
@@ -381,6 +381,7 @@ async function reloadRows() {
 
 function langCellHtml(key, ns, lang, tr) {
   const text = tr?.text ?? "";
+  const isBase = lang === gridState.base;
   const statePill = text
     ? tr.mt
       ? '<span class="pill mt">machine</span>'
@@ -390,14 +391,12 @@ function langCellHtml(key, ns, lang, tr) {
     : '<span class="pill missing">missing</span>';
   return `
     <div class="lrow">
-      <span class="pill lt">${esc(lang)}</span>
-      <textarea data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}" data-saved="${esc(text)}" rows="1">${esc(text)}</textarea>
+      <span class="pill lt${isBase ? " base" : ""}">${esc(lang)}${isBase ? " (base)" : ""}</span>
+      <textarea data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}" data-saved="${esc(text)}" rows="1" placeholder="not translated">${esc(text)}</textarea>
       <div class="lside">
-        <div>${statePill}</div>
-        <div class="row" style="gap:8px;margin-top:4px">
-          ${text && tr.state !== "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}">approve</a>` : ""}
-          ${text && tr.state === "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="reject" data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}">unreview</a>` : ""}
-        </div>
+        ${statePill}
+        ${text && tr.state !== "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}">approve</a>` : ""}
+        ${text && tr.state === "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="reject" data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}">unreview</a>` : ""}
       </div>
     </div>`;
 }
@@ -424,7 +423,10 @@ async function loadRows(fresh) {
         <span class="grow"></span>
         <a href="#" class="muted" style="font-size:12px" data-shots="${esc(r.key)}" data-ns="${esc(r.namespace)}">shots</a>
       </div>
-      ${gridState.langs.map((lang) => langCellHtml(r.key, r.namespace, lang, r.translations[lang])).join("")}`;
+      ${[...gridState.langs]
+        .sort((a, b) => (a === gridState.base ? -1 : b === gridState.base ? 1 : 0))
+        .map((lang) => langCellHtml(r.key, r.namespace, lang, r.translations[lang]))
+        .join("")}`;
     // textarea innerHTML drops a leading newline (HTML parsing rule); assign
     // values programmatically so leading newlines survive intact
     div.querySelectorAll("textarea").forEach((ta) => {
@@ -551,10 +553,8 @@ document.addEventListener("focusout", async (e) => {
     const side = ta.closest(".lrow")?.querySelector(".lside");
     if (side) {
       side.innerHTML = `
-        <div>${ta.value ? '<span class="pill ok">translated</span>' : '<span class="pill missing">missing</span>'}</div>
-        <div class="row" style="gap:8px;margin-top:4px">
-          ${ta.value ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(ta.dataset.key)}" data-ns="${esc(ta.dataset.ns)}" data-lang="${esc(ta.dataset.lang)}">approve</a>` : ""}
-        </div>`;
+        ${ta.value ? '<span class="pill ok">translated</span>' : '<span class="pill missing">missing</span>'}
+        ${ta.value ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(ta.dataset.key)}" data-ns="${esc(ta.dataset.ns)}" data-lang="${esc(ta.dataset.lang)}">approve</a>` : ""}`;
     }
     loadStats();
     toast(`Saved ${ta.dataset.key}`);
