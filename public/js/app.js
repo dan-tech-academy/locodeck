@@ -232,7 +232,7 @@ async function viewTranslations(slug) {
   gridState.cursor = null;
   gridState.q = "";
   gridState.missing = false;
-  gridState.langs = langs.map((l) => l.tag);
+  gridState.langs = langs.slice(0, 10).map((l) => l.tag);
 
   // language chips toggle which languages are shown (and filter server-side)
   const chips = document.getElementById("langchips");
@@ -250,6 +250,10 @@ async function viewTranslations(slug) {
           if (gridState.langs.length === 1) return; // keep at least one
           gridState.langs = gridState.langs.filter((t) => t !== tag);
         } else {
+          if (gridState.langs.length >= 10) {
+            toast("Show at most 10 languages at once", true);
+            return;
+          }
           gridState.langs = langs.map((l) => l.tag).filter((t) => t === tag || gridState.langs.includes(t));
         }
         renderChips();
