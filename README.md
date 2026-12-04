@@ -193,6 +193,7 @@ Errors are always `{ "error": { "code", "message", "details?" } }` with proper H
 | GET/POST | `/v1/projects/:slug/keys` | list (`namespace`, `q`, cursor) / create |
 | PATCH/DELETE | `/v1/projects/:slug/keys/:key?namespace=` | rename/move/delete |
 | GET | `/v1/projects/:slug/translations?language=` | grid rows incl. `base_text`; `missing=1`, `state=`, `q`, cursor |
+| GET | `/v1/projects/:slug/translations/matrix?languages=en,vi,ja` | multi-language rows: one entry per key with per-language `{text, state, mt}` objects (max 10 tags); filters apply across all selected languages |
 | PUT | `/v1/projects/:slug/translations` | upsert `{namespace, key, language, text, state?}` |
 | POST | `/v1/projects/:slug/translations/review` | `{key, language, action: approve\|reject}` → state transition |
 | GET | `/v1/projects/:slug/translations/history` | audit trail per key+language |
