@@ -698,6 +698,186 @@ test("webhooks: crud, real delivery with valid HMAC signature", async () => {
   }
 });
 
+test("state semantics: unchanged text keeps reviewed, changed text resets", async () => {
+  // home.start vi currently 'Bắt đầu ngay' (set in the webhooks test)
+  const approve = await api("/v1/projects/demo-app/translations/review", {
+    method: "POST",
+    token: state.token,
+    body: { key: "home.start", language: "vi", action: "approve" },
+  });
+  assert.equal(approve.body.state, "reviewed");
+
+  // re-PUT the same text without state: no change, approval survives
+  const samePut = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { namespace: "default", key: "home.start", language: "vi", text: "Bắt đầu ngay" },
+  });
+  assert.equal(samePut.body.changed, false);
+  let row = await api("/v1/projects/demo-app/translations?language=vi&q=home.start", { token: state.token });
+  assert.equal(row.body.data[0].state, "reviewed");
+
+  // re-import the same text: counted unchanged, approval survives
+  const imp = await api("/v1/projects/demo-app/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "flat-json", data: { "home.start": "Bắt đầu ngay" } },
+  });
+  assert.equal(imp.body.unchanged, 1);
+  assert.equal(imp.body.updated, 0);
+  row = await api("/v1/projects/demo-app/translations?language=vi&q=home.start", { token: state.token });
+  assert.equal(row.body.data[0].state, "reviewed");
+
+  // changing the text resets to translated (needs re-review)
+  const editPut = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { namespace: "default", key: "home.start", language: "vi", text: "Bắt đầu ngay bây giờ" },
+  });
+  assert.equal(editPut.body.changed, true);
+  row = await api("/v1/projects/demo-app/translations?language=vi&q=home.start", { token: state.token });
+  assert.equal(row.body.data[0].state, "translated");
+});
+
+test("untranslated state filter includes keys with no translation row", async () => {
+  await api("/v1/projects/demo-app/keys", {
+    method: "POST",
+    token: state.token,
+    body: { key: "never.translated" },
+  });
+  const res = await api("/v1/projects/demo-app/translations?language=vi&state=untranslated&q=never.translated", {
+    token: state.token,
+  });
+  assert.equal(res.body.data.length, 1);
+  assert.equal(res.body.data[0].key, "never.translated");
+});
+
+test("xliff parsing edge cases: quoted ids, spacing, empty target", async () => {
+  const xlf = `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="vi" datatype="plaintext" original="locodeck">
+    <body>
+      <trans-unit id='hello.sq'><source>Single quoted</source><target>Nháy đơn</target></trans-unit>
+      <trans-unit id = "hello.spaced"><source>Spaced</source><target>Cách spaced</target></trans-unit>
+      <trans-unit id="hello.empty"><source>Empty target</source><target/></trans-unit>
+    </body>
+  </file>
+</xliff>
+`;
+  const imp = await api("/v1/projects/demo-app/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "xliff", data: xlf },
+  });
+  assert.equal(imp.status, 200);
+  assert.equal(imp.body.inserted + imp.body.updated, 3);
+
+  const sq = await api("/v1/projects/demo-app/translations?language=vi&q=hello.sq", { token: state.token });
+  assert.equal(sq.body.data[0].text, "Nháy đơn");
+  const spaced = await api("/v1/projects/demo-app/translations?language=vi&q=hello.spaced", { token: state.token });
+  assert.equal(spaced.body.data[0].text, "Cách spaced");
+  // empty target must stay empty — not fall back to the source text
+  const empty = await api("/v1/projects/demo-app/translations?language=vi&q=hello.empty", { token: state.token });
+  assert.equal(empty.body.data[0].text, "");
+  assert.equal(empty.body.data[0].state, "untranslated");
+});
+
+test("xliff export prefixes duplicate keys across namespaces", async () => {
+  await api("/v1/projects/demo-app/keys", {
+    method: "POST",
+    token: state.token,
+    body: { key: "dup.key", namespace: "errors" },
+  });
+  await api("/v1/projects/demo-app/keys", {
+    method: "POST",
+    token: state.token,
+    body: { key: "dup.key" },
+  });
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { namespace: "errors", key: "dup.key", language: "vi", text: "Lỗi trùng" },
+  });
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { namespace: "default", key: "dup.key", language: "vi", text: "Trùng mặc định" },
+  });
+  const exp = await api("/v1/projects/demo-app/export?language=vi&format=xliff", {
+    token: state.token,
+    raw: true,
+  });
+  assert.ok(exp.text.includes('<trans-unit id="errors:dup.key">'));
+  assert.ok(exp.text.includes('<trans-unit id="default:dup.key">'));
+});
+
+test("webhook security: scopes, private hosts, cross-project protection", async () => {
+  // a write-only API key must not register webhooks (payloads carry content)
+  const keyRes = await api("/v1/projects/demo-app/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "ci-upload", scopes: "write" },
+  });
+  assert.equal(keyRes.status, 201);
+  const writeOnly = keyRes.body.key;
+  const forbidden = await api("/v1/projects/demo-app/webhooks", {
+    method: "POST",
+    token: writeOnly,
+    body: { url: "https://example.com/hook", events: ["translation.updated"] },
+  });
+  assert.equal(forbidden.status, 403);
+
+  // link-local/metadata targets are always rejected
+  const metadata = await api("/v1/projects/demo-app/webhooks", {
+    method: "POST",
+    token: state.token,
+    body: { url: "http://169.254.169.254/latest/meta-data", events: ["key.created"] },
+  });
+  assert.equal(metadata.status, 400);
+
+  // a second user's webhook must be untouchable via the first user's project
+  const signup2 = await api("/v1/auth/signup", {
+    method: "POST",
+    body: { email: "second@example.com", password: "password123", name: "Second" },
+  });
+  const token2 = signup2.body.token;
+  await api("/v1/projects", {
+    method: "POST",
+    token: token2,
+    body: { name: "Other App", slug: "other-app", base_language: "en" },
+  });
+  const wh2 = await api("/v1/projects/other-app/webhooks", {
+    method: "POST",
+    token: token2,
+    body: { url: "https://example.com/hook", events: ["key.created"] },
+  });
+  assert.equal(wh2.status, 201);
+
+  const crossDelete = await api(`/v1/projects/demo-app/webhooks/${wh2.body.id}`, {
+    method: "DELETE",
+    token: state.token,
+  });
+  assert.equal(crossDelete.status, 404);
+  const stillThere = await api("/v1/projects/other-app/webhooks", { token: token2 });
+  assert.equal(stillThere.body.data.length, 1);
+
+  // cleanup second user's project
+  const delProj = await api("/v1/projects/other-app", { method: "DELETE", token: token2 });
+  assert.equal(delProj.status, 200);
+});
+
+test("screenshot oversize upload rejected before buffering", async () => {
+  const big = Buffer.alloc(5 * 1024 * 1024 + 1, 1);
+  const res = await fetch(`${BASE}/v1/projects/demo-app/keys/app.title/screenshots?namespace=default`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${state.token}`, "content-type": "image/png" },
+    body: big,
+  });
+  assert.equal(res.status, 400);
+  const body = await res.json();
+  assert.match(body.error.message, /too large/);
+});
+
 test("cors preflight for SDK cross-origin calls", async () => {
   const res = await fetch(`${BASE}/v1/projects/demo-app/keys`, {
     method: "OPTIONS",
