@@ -433,16 +433,9 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   // mirror bulkUpsertTranslations' state resolution so the webhook payload
   // carries the state actually saved, not just the one explicitly requested
   const effState =
-    state ??
-    (existing
-      ? existing.text !== text
-        ? text === ""
-          ? "untranslated"
-          : "translated"
-        : existing.state
-      : text === ""
-        ? "untranslated"
-        : "translated");
+    text === ""
+      ? "untranslated"
+      : (state ?? (existing ? (existing.text !== text ? "translated" : existing.state) : "translated"));
 
   const { actorType, actorId } = actorLabel(a);
   const result = await bulkUpsertTranslations(

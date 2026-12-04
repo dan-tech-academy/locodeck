@@ -910,6 +910,17 @@ test("PUT translations accepts empty text (clearing a translation)", async () =>
   });
   assert.equal(matrix.body.data[0].translations.vi.text, "");
   assert.equal(matrix.body.data[0].translations.vi.state, "untranslated");
+  // an explicit --state reviewed on empty text is clamped to untranslated
+  const clamp = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "home.start", language: "vi", text: "", state: "reviewed" },
+  });
+  assert.equal(clamp.status, 200);
+  const matrix2 = await api("/v1/projects/demo-app/translations/matrix?languages=en,vi&q=home.start", {
+    token: state.token,
+  });
+  assert.equal(matrix2.body.data[0].translations.vi.state, "untranslated");
   // restore for later tests
   await api("/v1/projects/demo-app/translations", {
     method: "PUT",
