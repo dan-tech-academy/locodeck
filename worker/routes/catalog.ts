@@ -303,6 +303,106 @@ catalogRoutes.get("/:slug/translations", async (c) => {
   });
 });
 
+// Multi-language matrix view: one row per key, per-language entries as JSON.
+// Filters apply across the selected languages: missing = any language empty,
+// state = any language in that state (untranslated also covers keys with no row).
+catalogRoutes.get("/:slug/translations/matrix", async (c) => {
+  const a = requireScope(actor(c), "read");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const url = new URL(c.req.url);
+  const langsRaw = url.searchParams.get("languages");
+  if (!langsRaw) throw err(400, "validation", "Missing required query param: languages");
+  const tags = [...new Set(langsRaw.split(",").map((s) => s.trim()).filter(Boolean))];
+  if (tags.length < 1 || tags.length > 10) {
+    throw err(400, "validation", "languages must be 1-10 comma-separated tags");
+  }
+  const langRows = await c.env.DB
+    .prepare(`SELECT tag FROM languages WHERE project_id = ? AND tag IN (${tags.map(() => "?").join(", ")})`)
+    .bind(project.id, ...tags)
+    .all<{ tag: string }>();
+  const found = new Set((langRows.results ?? []).map((r) => r.tag));
+  for (const t of tags) throwNotFoundLang(found, t);
+
+  const limit = limitParam(url);
+  const namespace = url.searchParams.get("namespace");
+  const q = url.searchParams.get("q");
+  const cursor = url.searchParams.get("cursor");
+  const missingOnly = url.searchParams.get("missing") === "1";
+  const stateFilter = url.searchParams.get("state");
+  if (stateFilter) validState(stateFilter);
+
+  // per-language correlated subquery yielding a json object or NULL
+  const expr = () =>
+    `(SELECT json_object('text', t.text, 'state', t.state, 'mt', t.mt, 'updated_at', t.updated_at) FROM translations t JOIN languages l ON l.id = t.language_id WHERE t.key_id = k.id AND l.tag = ?)`;
+  const langCols = tags.map((_, i) => `${expr()} AS l${i}`).join(", ");
+
+  const conds = ["k.project_id = ?"];
+  const params: string[] = [project.id];
+  if (namespace) {
+    conds.push("k.namespace = ?");
+    params.push(namespace);
+  }
+  if (q) {
+    conds.push("k.key LIKE ?");
+    params.push(`%${q}%`);
+  }
+  if (cursor) {
+    conds.push("k.id > ?");
+    params.push(decodeCursor(cursor));
+  }
+  if (missingOnly) {
+    conds.push(`(${tags.map(() => `(${expr()} IS NULL OR json_extract(${expr()}, '$.text') = '')`).join(" OR ")})`);
+    params.push(...tags.flatMap((t) => [t, t]));
+  }
+  if (stateFilter === "untranslated") {
+    conds.push(`(${tags.map(() => `(json_extract(${expr()}, '$.state') = ? OR ${expr()} IS NULL)`).join(" OR ")})`);
+    params.push(...tags.flatMap((t) => [t, stateFilter, t]));
+  } else if (stateFilter) {
+    conds.push(`(${tags.map(() => `json_extract(${expr()}, '$.state') = ?`).join(" OR ")})`);
+    params.push(...tags.flatMap((t) => [t, stateFilter]));
+  }
+
+  const baseLang = await c.env.DB
+    .prepare("SELECT id FROM languages WHERE project_id = ? AND is_base = 1")
+    .bind(project.id)
+    .first<{ id: string }>();
+  const baseCol = baseLang
+    ? `(SELECT bt.text FROM translations bt WHERE bt.key_id = k.id AND bt.language_id = ?) AS base_text, `
+    : "";
+
+  const rows = await c.env.DB
+    .prepare(
+      `SELECT k.id AS key_id, k.namespace, k.key, k.description, ${baseCol}${langCols}
+       FROM keys k WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+    )
+    .bind(...(baseLang ? [baseLang.id] : []), ...tags, ...params, String(limit + 1))
+    .all<Record<string, string | number | null>>();
+
+  const list = rows.results ?? [];
+  const hasMore = list.length > limit;
+  const page = hasMore ? list.slice(0, limit) : list;
+  const data = page.map((r) => ({
+    key_id: r.key_id,
+    namespace: r.namespace,
+    key: r.key,
+    description: r.description,
+    base_text: r.base_text ?? null,
+    translations: Object.fromEntries(
+      tags.map((t, i) => [t, r[`l${i}`] ? JSON.parse(r[`l${i}`] as string) : null]),
+    ),
+  }));
+  const lastId = (page[page.length - 1] as Record<string, string> | undefined)?.key_id;
+  return json({
+    languages: tags,
+    data,
+    next_cursor: hasMore && lastId ? encodeCursor(lastId) : null,
+  });
+});
+
+function throwNotFoundLang(found: Set<string>, tag: string): void {
+  if (!found.has(tag)) throw err(404, "not_found", `Language '${tag}' not found`);
+}
+
 catalogRoutes.put("/:slug/translations", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
