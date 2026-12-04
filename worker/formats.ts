@@ -219,7 +219,19 @@ export function serializeXliff(entries: Entry[], language: string, sourceLanguag
   // exists in several namespaces, prefix it so units never collide.
   const keyCounts = new Map<string, number>();
   for (const e of entries) keyCounts.set(e.key, (keyCounts.get(e.key) ?? 0) + 1);
-  const unitId = (e: Entry) => (keyCounts.get(e.key)! > 1 && e.ns ? `${e.ns}:${e.key}` : e.key);
+  const usedIds = new Set<string>();
+  const unitId = (e: Entry) => {
+    let id = keyCounts.get(e.key)! > 1 && e.ns ? `${e.ns}:${e.key}` : e.key;
+    // keys may legitimately contain ':', so a prefixed id can collide with a
+    // literal key — disambiguate deterministically instead of merging units
+    if (usedIds.has(id)) {
+      let i = 2;
+      while (usedIds.has(`${id}~${i}`)) i++;
+      id = `${id}~${i}`;
+    }
+    usedIds.add(id);
+    return id;
+  };
   const units = entries
     .map(
       (e) =>
@@ -239,15 +251,25 @@ ${units}
 
 export function parseXliff(data: string): Entry[] {
   const out: Entry[] = [];
-  const unitRe = /<trans-unit\b([^>]*)>([\s\S]*?)<\/trans-unit>/g;
+  // the opening-tag pattern consumes quoted sections whole, so a '>' inside
+  // an attribute value does not truncate the tag
+  const unitRe = /<trans-unit\b((?:"[^"]*"|'[^']*'|[^"'>])*)>([\s\S]*?)<\/trans-unit>/g;
+  const attrRe = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
   let m: RegExpExecArray | null;
   while ((m = unitRe.exec(data)) !== null) {
     const attrs = m[1];
     const body = m[2];
-    // tolerate single-quoted ids and whitespace around '='
-    const idm = attrs.match(/\bid\s*=\s*(?:"([^"]*)"|'([^']*)')/);
-    if (!idm) continue;
-    const key = xmlUnescape(idm[1] ?? idm[2] ?? "");
+    // pick the attribute named exactly 'id' — an id='…' substring inside
+    // another attribute's value must not redirect the unit
+    let key = "";
+    attrRe.lastIndex = 0;
+    let am: RegExpExecArray | null;
+    while ((am = attrRe.exec(attrs)) !== null) {
+      if (am[1] === "id") {
+        key = xmlUnescape(am[2] ?? am[3] ?? "");
+        break;
+      }
+    }
     const target = body.match(/<target\b[^>]*>([\s\S]*?)<\/target>/);
     const selfClosingTarget = /<target\b[^>]*\/\s*>/.test(body);
     const source = body.match(/<source\b[^>]*>([\s\S]*?)<\/source>/);
