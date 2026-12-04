@@ -48,6 +48,9 @@ screenshotRoutes.post("/:slug/keys/:key/screenshots", async (c) => {
   if (!IMAGE_TYPES.has(contentType)) {
     throw err(400, "validation", "content-type must be one of: image/png, image/jpeg, image/webp, image/gif");
   }
+  // reject oversize uploads before buffering the whole body into memory
+  const declared = Number(c.req.header("content-length") || 0);
+  if (declared > MAX_BYTES) throw err(400, "validation", "Screenshot too large (max 5 MB)");
   const body = await c.req.arrayBuffer();
   if (body.byteLength === 0) throw err(400, "validation", "Empty body");
   if (body.byteLength > MAX_BYTES) throw err(400, "validation", "Screenshot too large (max 5 MB)");
@@ -103,7 +106,7 @@ screenshotRoutes.get("/:slug/screenshots/:id", async (c) => {
   return new Response(obj.body, {
     headers: {
       "content-type": row.content_type,
-      "cache-control": "private, max-age=3600",
+      "cache-control": "private, no-cache",
       "content-disposition": `inline; filename="${row.filename}"`,
     },
   });
