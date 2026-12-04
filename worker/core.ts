@@ -109,10 +109,11 @@ export async function bulkUpsertTranslations(
       continue;
     }
     // When the caller does not specify a state: preserve the existing one if the
-    // text is unchanged (re-imports must not wipe review approvals), reset to
-    // 'translated' when the text changed (new content needs re-review).
+    // text is unchanged (re-imports must not wipe review approvals); when the
+    // text changed it needs re-review — 'translated', or 'untranslated' if the
+    // new text is empty.
     const textChanged = existing.text !== it.text;
-    const state = it.state ?? (textChanged ? "translated" : existing.state);
+    const state = it.state ?? (textChanged ? (it.text === "" ? "untranslated" : "translated") : existing.state);
     if (textChanged || existing.state !== state) {
       stmts.push(
         db
