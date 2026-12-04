@@ -1,0 +1,424 @@
+#!/usr/bin/env node
+// locodeck CLI — zero-dependency, agent-friendly (all commands support --json, no interactive prompts)
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, basename } from "node:path";
+
+const VERSION = "0.1.0";
+const CONFIG_DIR = join(homedir(), ".locodeck");
+const CONFIG_FILE = join(CONFIG_DIR, "config.json");
+const LINK_FILE = ".locodeck.json";
+
+// ---------- arg parsing ----------
+
+function parseArgs(argv) {
+  const flags = {};
+  const positional = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const eq = a.indexOf("=");
+      if (eq !== -1) {
+        flags[a.slice(2, eq)] = a.slice(eq + 1);
+      } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
+        flags[a.slice(2)] = argv[++i];
+      } else {
+        flags[a.slice(2)] = true;
+      }
+    } else {
+      positional.push(a);
+    }
+  }
+  return { flags, positional };
+}
+
+// ---------- output ----------
+
+const die = (msg, code = 1, jsonMode = false, extra = {}) => {
+  if (jsonMode) {
+    process.stdout.write(JSON.stringify({ error: { code: extra.code || "error", message: msg } }) + "\n");
+  } else {
+    process.stderr.write(`error: ${msg}\n`);
+  }
+  process.exit(code);
+};
+
+const out = (data, jsonMode) => {
+  if (jsonMode) {
+    process.stdout.write(JSON.stringify(data, null, 2) + "\n");
+  }
+  return data;
+};
+
+function printTable(rows, columns) {
+  if (rows.length === 0) {
+    process.stdout.write("(empty)\n");
+    return;
+  }
+  const widths = columns.map((c) => Math.max(c.length, ...rows.map((r) => String(r[c] ?? "").length)));
+  const line = (cols) => cols.map((v, i) => String(v ?? "").padEnd(widths[i])).join("  ").trimEnd();
+  process.stdout.write(line(columns) + "\n");
+  process.stdout.write(widths.map((w) => "-".repeat(w)).join("  ") + "\n");
+  for (const r of rows) process.stdout.write(line(columns.map((c) => r[c])) + "\n");
+}
+
+// ---------- config & link ----------
+
+function loadConfig() {
+  if (!existsSync(CONFIG_FILE)) return {};
+  try {
+    return JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+function saveConfig(cfg) {
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
+}
+
+function loadLink() {
+  if (!existsSync(LINK_FILE)) return null;
+  try {
+    return JSON.parse(readFileSync(LINK_FILE, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// ---------- http ----------
+
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode }) {
+  const url = `${baseUrl}${path}`;
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers: {
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  } catch (e) {
+    die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
+  }
+  if (raw) {
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({}));
+      die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
+    }
+    return res.text();
+  }
+  const j = await res.json().catch(() => null);
+  if (!res.ok) {
+    die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
+  }
+  return j;
+}
+
+function resolveAuth(flags) {
+  const jsonMode = !!flags.json;
+  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || loadConfig().base_url || "https://locodeck.dan-tran.workers.dev";
+  const apiKey = flags["api-key"] || process.env.LOCODECK_API_KEY;
+  const token = apiKey || flags.token || loadConfig().token;
+  if (!token) {
+    die("not authenticated: run `locodeck login` or set LOCODECK_API_KEY", 1, jsonMode, { code: "unauthorized" });
+  }
+  return { token, baseUrl };
+}
+
+function resolveProject(flags, jsonMode) {
+  const project = flags.project || process.env.LOCODECK_PROJECT || loadLink()?.project;
+  if (!project) die("no project: pass --project or run `locodeck init` in this directory", 2, jsonMode);
+  return project;
+}
+
+// ---------- file format helpers ----------
+
+function readEntries(file, format) {
+  const content = readFileSync(file, "utf8");
+  if (format === "json" || format === "flat-json" || file.endsWith(".json")) {
+    const obj = JSON.parse(content);
+    return { format: file.endsWith(".json") && format !== "flat-json" ? "json" : format, data: obj };
+  }
+  if (format === "csv" || file.endsWith(".csv")) return { format: "csv", data: content };
+  if (format === "po" || file.endsWith(".po")) return { format: "po", data: content };
+  die(`cannot detect format of ${file} (use --format)`);
+}
+
+function langFromFilename(file) {
+  const m = basename(file).match(/^([a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*)\.[a-z]+$/);
+  return m ? m[1] : null;
+}
+
+// ---------- commands ----------
+
+const commands = {};
+
+commands.login = async ({ flags, jsonMode }) => {
+  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || "https://locodeck.dan-tran.workers.dev";
+  let token = flags.token;
+  if (!token) {
+    const email = flags.email;
+    const password = flags.password;
+    if (!email || !password) die("usage: locodeck login --email <email> --password <password> | --token <pat>", 2, jsonMode);
+    const res = await call("POST", "/v1/auth/login", { body: { email, password }, baseUrl, jsonMode });
+    token = res.token;
+    saveConfig({ base_url: baseUrl, token });
+    if (!jsonMode) process.stdout.write(`logged in as ${res.user.email}\n`);
+    out({ user: res.user }, jsonMode);
+    return;
+  }
+  saveConfig({ base_url: baseUrl, token });
+  const me = await call("GET", "/v1/me", { token, baseUrl, jsonMode });
+  if (!jsonMode) process.stdout.write(`logged in as ${me.user.email}\n`);
+  out({ user: me.user }, jsonMode);
+};
+
+commands.logout = async ({ flags, jsonMode }) => {
+  const cfg = loadConfig();
+  if (cfg.token) {
+    await call("POST", "/v1/auth/logout", { token: cfg.token, baseUrl: cfg.base_url, jsonMode }).catch(() => {});
+  }
+  saveConfig({});
+  if (!jsonMode) process.stdout.write("logged out\n");
+  out({ ok: true }, jsonMode);
+};
+
+commands.whoami = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const me = await call("GET", "/v1/me", { token, baseUrl, jsonMode });
+  if (!jsonMode) process.stdout.write(`${me.user.email} (${me.user.name}) on ${baseUrl}\n`);
+  out(me, jsonMode);
+};
+
+commands.projects = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const res = await call("GET", "/v1/projects", { token, baseUrl, jsonMode });
+  if (jsonMode) return out(res, jsonMode);
+  printTable(res.data, ["slug", "name", "created_at"]);
+};
+
+commands.init = async ({ flags, jsonMode }) => {
+  const project = flags.project;
+  if (!project) die("usage: locodeck init --project <slug>", 2, jsonMode);
+  const { token, baseUrl } = resolveAuth(flags);
+  await call("GET", `/v1/projects/${encodeURIComponent(project)}`, { token, baseUrl, jsonMode });
+  const link = {
+    project,
+    base_url: baseUrl,
+    namespace: flags.namespace || "default",
+    format: flags.format || "json",
+    dir: flags.dir || "locales",
+  };
+  writeFileSync(LINK_FILE, JSON.stringify(link, null, 2) + "\n");
+  if (!jsonMode) process.stdout.write(`linked ${process.cwd()} to project '${project}' (${LINK_FILE})\n`);
+  out(link, jsonMode);
+};
+
+commands.pull = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const link = loadLink() || {};
+  const project = resolveProject(flags, jsonMode);
+  const format = flags.format || link.format || "json";
+  const dir = flags.dir || link.dir || "locales";
+  const namespace = flags.namespace || link.namespace || "default";
+
+  let languages;
+  if (flags.lang) {
+    languages = String(flags.lang).split(",");
+  } else {
+    const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/languages`, { token, baseUrl, jsonMode });
+    languages = res.data.map((l) => l.tag);
+  }
+
+  mkdirSync(dir, { recursive: true });
+  const written = [];
+  for (const lang of languages) {
+    const ext = format === "json" || format === "flat-json" ? "json" : format;
+    const text = await call(
+      "GET",
+      `/v1/projects/${encodeURIComponent(project)}/export?language=${encodeURIComponent(lang)}&format=${format}&namespace=${encodeURIComponent(namespace)}`,
+      { token, baseUrl, raw: true, jsonMode },
+    );
+    const file = join(dir, `${lang}.${ext}`);
+    writeFileSync(file, text);
+    written.push({ language: lang, file, bytes: text.length });
+  }
+  if (!jsonMode) for (const w of written) process.stdout.write(`wrote ${w.file} (${w.bytes} bytes)\n`);
+  out({ project, written }, jsonMode);
+};
+
+commands.push = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const link = loadLink() || {};
+  const project = resolveProject(flags, jsonMode);
+  const format = flags.format || link.format || "json";
+  const dir = flags.dir || link.dir || "locales";
+  const namespace = flags.namespace || link.namespace || "default";
+
+  let files = [];
+  if (flags.file) {
+    const lang = flags.lang || langFromFilename(flags.file);
+    if (!lang) die("cannot detect language from filename; pass --lang", 2, jsonMode);
+    files.push({ file: flags.file, lang });
+  } else {
+    if (!existsSync(dir)) die(`directory '${dir}' does not exist`, 2, jsonMode);
+    for (const f of readdirSync(dir)) {
+      const lang = langFromFilename(f);
+      if (lang) files.push({ file: join(dir, f), lang });
+    }
+    if (files.length === 0) die(`no locale files found in '${dir}'`, 2, jsonMode);
+  }
+
+  const results = [];
+  for (const { file, lang } of files) {
+    const parsed = readEntries(file, format);
+    const res = await call("POST", `/v1/projects/${encodeURIComponent(project)}/import`, {
+      token,
+      baseUrl,
+      jsonMode,
+      body: { language: lang, format: parsed.format, namespace, data: parsed.data },
+    });
+    results.push({ language: lang, file, ...res });
+    if (!jsonMode) {
+      process.stdout.write(
+        `${lang}: ${res.total_entries} entries, ${res.created_keys} new keys, ${res.inserted} inserted, ${res.updated} updated, ${res.unchanged} unchanged\n`,
+      );
+    }
+  }
+  out({ project, results }, jsonMode);
+};
+
+commands.keys = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace;
+  let cursor = null;
+  const all = [];
+  do {
+    const qs = new URLSearchParams();
+    if (namespace) qs.set("namespace", namespace);
+    if (flags.q) qs.set("q", flags.q);
+    qs.set("limit", "200");
+    if (cursor) qs.set("cursor", cursor);
+    const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/keys?${qs}`, { token, baseUrl, jsonMode });
+    all.push(...res.data);
+    cursor = res.next_cursor;
+  } while (cursor);
+  if (jsonMode) return out({ data: all }, jsonMode);
+  printTable(all, ["namespace", "key", "description"]);
+};
+
+commands.stats = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/stats`, { token, baseUrl, jsonMode });
+  if (jsonMode) return out(res, jsonMode);
+  printTable(res.languages, ["tag", "translated", "total_keys", "percent", "reviewed", "machine"]);
+};
+
+commands.translate = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const lang = flags.lang;
+  if (!lang) die("usage: locodeck translate --lang <tag> [--namespace ns]", 2, jsonMode);
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace || "default";
+
+  let total = 0;
+  let rounds = 0;
+  for (;;) {
+    const res = await call("POST", `/v1/projects/${encodeURIComponent(project)}/translate`, {
+      token,
+      baseUrl,
+      jsonMode,
+      body: { language: lang, namespace, limit: 100 },
+    });
+    total += res.translated;
+    rounds++;
+    if (res.remaining_missing === 0 || res.translated === 0 || rounds >= 50) {
+      out({ language: lang, namespace, translated: total, remaining_missing: res.remaining_missing, failed_keys: res.failed_keys }, jsonMode);
+      if (!jsonMode) {
+        process.stdout.write(
+          `${lang}: ${total} translated, ${res.remaining_missing} still missing\n`,
+        );
+      }
+      return;
+    }
+  }
+};
+
+commands.set = async ({ flags, jsonMode, positional }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const key = positional[0];
+  const lang = flags.lang;
+  const text = flags.text;
+  if (!key || !lang || text === undefined) {
+    die("usage: locodeck set <key> --lang <tag> --text <text> [--namespace ns] [--state translated|reviewed]", 2, jsonMode);
+  }
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace || "default";
+  const body = { namespace, key, language: lang, text };
+  if (flags.state) body.state = flags.state;
+  const res = await call("PUT", `/v1/projects/${encodeURIComponent(project)}/translations`, {
+    token,
+    baseUrl,
+    jsonMode,
+    body,
+  });
+  if (!jsonMode) process.stdout.write(`${key} [${lang}] ${res.changed ? "saved" : "unchanged"}\n`);
+  out(res, jsonMode);
+};
+
+// ---------- main ----------
+
+const USAGE = `locodeck ${VERSION} — translation management CLI
+
+usage: locodeck <command> [flags]
+
+commands:
+  login --email <e> --password <p> | --token <pat>   authenticate (saved in ~/.locodeck/config.json)
+  logout                                             revoke token and clear config
+  whoami                                             show current user
+  projects                                           list your projects
+  init --project <slug> [--dir locales]              link this directory to a project
+  pull [--lang vi] [--format json]                   export translations to <dir>/<lang>.<ext>
+  push [--file f --lang vi]                          import locale files (idempotent upsert)
+  keys [--q text] [--namespace ns]                   list keys
+  stats                                              per-language completion
+  translate --lang vi                                machine-translate missing keys (loops until done)
+  set <key> --lang vi --text "..."                   upsert one translation
+
+global flags:
+  --json                 machine-readable output on stdout
+  --base-url <url>       or LOCODECK_BASE_URL
+  --api-key <ldk_prj_..> or LOCODECK_API_KEY (project key, replaces login)
+  --project <slug>       or LOCODECK_PROJECT or .locodeck.json
+
+exit codes: 0 ok, 1 error (details on stderr / error envelope with --json), 2 usage
+`;
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const cmd = argv[0];
+  const { flags, positional } = parseArgs(argv.slice(1));
+  const jsonMode = !!flags.json;
+  if (!cmd || cmd === "help" || flags.help) {
+    process.stdout.write(USAGE);
+    process.exit(0);
+  }
+  if (cmd === "version" || flags.version) {
+    process.stdout.write(VERSION + "\n");
+    process.exit(0);
+  }
+  const fn = commands[cmd];
+  if (!fn) die(`unknown command '${cmd}' (run 'locodeck help')`, 2, jsonMode);
+  await fn({ flags, positional, jsonMode });
+}
+
+main().catch((e) => die(e.message || String(e)));

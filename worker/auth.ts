@@ -1,0 +1,117 @@
+import { err, randomToken, sha256hex } from "./util.ts";
+
+// workerd caps PBKDF2 at 100k iterations
+const PBKDF2_ITERATIONS = 100_000;
+const te = new TextEncoder();
+
+function b64encode(buf: ArrayBuffer | Uint8Array): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s);
+}
+
+function b64decode(s: string): Uint8Array {
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function pbkdf2(password: string, salt: Uint8Array, iterations: number): Promise<ArrayBuffer> {
+  const key = await crypto.subtle.importKey("raw", te.encode(password), "PBKDF2", false, ["deriveBits"]);
+  return crypto.subtle.deriveBits(
+    { name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations },
+    key,
+    256,
+  );
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const bits = await pbkdf2(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${b64encode(salt)}$${b64encode(bits)}`;
+}
+
+function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2") return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isInteger(iterations) || iterations < 1) return false;
+  const salt = b64decode(parts[2]);
+  const expected = b64decode(parts[3]);
+  const bits = new Uint8Array(await pbkdf2(password, salt, iterations));
+  return timingSafeEqual(bits, expected);
+}
+
+export type Actor =
+  | { type: "user"; userId: string; tokenId: string }
+  | { type: "api_key"; projectId: string; apiKeyId: string; scopes: string[] };
+
+export async function resolveActor(db: D1Database, authHeader: string | null): Promise<Actor | null> {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token.startsWith("ldk_")) return null;
+  const hash = await sha256hex(token);
+
+  if (token.startsWith("ldk_pat_")) {
+    const row = await db
+      .prepare("SELECT id, user_id FROM tokens WHERE token_hash = ?")
+      .bind(hash)
+      .first<{ id: string; user_id: string }>();
+    if (!row) return null;
+    db.prepare("UPDATE tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+      .bind(row.id)
+      .run()
+      .catch(() => {});
+    return { type: "user", userId: row.user_id, tokenId: row.id };
+  }
+
+  if (token.startsWith("ldk_prj_")) {
+    const row = await db
+      .prepare("SELECT id, project_id, scopes FROM api_keys WHERE key_hash = ?")
+      .bind(hash)
+      .first<{ id: string; project_id: string; scopes: string }>();
+    if (!row) return null;
+    db.prepare("UPDATE api_keys SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
+      .bind(row.id)
+      .run()
+      .catch(() => {});
+    return { type: "api_key", projectId: row.project_id, apiKeyId: row.id, scopes: row.scopes.split(",") };
+  }
+
+  return null;
+}
+
+export function requireUser(actor: Actor | null): Extract<Actor, { type: "user" }> {
+  if (!actor || actor.type !== "user") {
+    throw err(401, "unauthorized", "A user token is required (login or PAT)");
+  }
+  return actor;
+}
+
+export function requireScope(actor: Actor | null, scope: "read" | "write" | "translate"): Actor {
+  if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
+  if (actor.type === "api_key" && !actor.scopes.includes(scope)) {
+    throw err(403, "forbidden", `API key lacks the '${scope}' scope`);
+  }
+  return actor;
+}
+
+export async function createPat(db: D1Database, userId: string, name: string): Promise<{ id: string; token: string }> {
+  const id = crypto.randomUUID();
+  const token = randomToken("pat");
+  const hash = await sha256hex(token);
+  await db
+    .prepare("INSERT INTO tokens (id, user_id, name, token_hash) VALUES (?, ?, ?, ?)")
+    .bind(id, userId, name, hash)
+    .run();
+  return { id, token };
+}

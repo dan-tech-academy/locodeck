@@ -1,0 +1,271 @@
+import { Hono } from "hono";
+import { requireScope } from "../auth.ts";
+import type { Actor } from "../auth.ts";
+import {
+  getProjectForActor,
+  getLanguage,
+  getBaseLanguage,
+  bulkUpsertTranslations,
+  actorLabel,
+} from "../core.ts";
+import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
+import type { Bindings, Variables } from "../types.ts";
+import { err, json, reqString, optString, uuid, checkKey } from "../util.ts";
+
+export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+const IN_CHUNK = 100;
+
+function actor(c: { get: (k: string) => unknown }): Actor {
+  const a = c.get("actor");
+  if (!a) throw err(401, "unauthorized", "Missing or invalid credentials");
+  return a as Actor;
+}
+
+// ---------- import ----------
+
+transferRoutes.post("/:slug/import", async (c) => {
+  const a = requireScope(actor(c), "write");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const body = await c.req.json().catch(() => ({}));
+  const langTag = reqString(body, "language", 20);
+  const format = checkFormat(reqString(body, "format", 20));
+  const namespace = optString(body, "namespace", 200) || "default";
+  if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
+
+  const lang = await getLanguage(c.env.DB, project.id, langTag);
+  const parsed = parseEntries(format, body["data"]);
+
+  const byKey = new Map<string, string>();
+  for (const e of parsed) {
+    checkKey(e.key);
+    if (e.key === "") continue;
+    byKey.set(e.key, e.text);
+  }
+  const entries = [...byKey.entries()];
+  if (entries.length > 2000) {
+    throw err(400, "validation", "Too many entries in one request (max 2000); split the file and import in chunks");
+  }
+
+  // ensure keys exist
+  const keyIdByKey = new Map<string, string>();
+  for (let i = 0; i < entries.length; i += IN_CHUNK) {
+    const chunk = entries.slice(i, i + IN_CHUNK).map(([k]) => k);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const rows = await c.env.DB
+      .prepare(`SELECT id, key FROM keys WHERE project_id = ? AND namespace = ? AND key IN (${placeholders})`)
+      .bind(project.id, namespace, ...chunk)
+      .all<{ id: string; key: string }>();
+    for (const r of rows.results ?? []) keyIdByKey.set(r.key, r.id);
+  }
+
+  let createdKeys = 0;
+  const insertStmts: D1PreparedStatement[] = [];
+  for (const [key] of entries) {
+    if (!keyIdByKey.has(key)) {
+      const id = uuid();
+      keyIdByKey.set(key, id);
+      insertStmts.push(
+        c.env.DB
+          .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, '')")
+          .bind(id, project.id, namespace, key),
+      );
+      createdKeys++;
+    }
+  }
+  for (let i = 0; i < insertStmts.length; i += IN_CHUNK) {
+    await c.env.DB.batch(insertStmts.slice(i, i + IN_CHUNK));
+  }
+
+  const { actorType, actorId } = actorLabel(a);
+  const items = entries.map(([key, text]) => ({
+    keyId: keyIdByKey.get(key)!,
+    text,
+    state: text === "" ? "untranslated" : "translated",
+    mt: 0,
+  }));
+  const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorType, actorId);
+
+  return json({
+    language: lang.tag,
+    namespace,
+    total_entries: entries.length,
+    created_keys: createdKeys,
+    inserted: counts.inserted,
+    updated: counts.updated,
+    unchanged: counts.unchanged,
+  });
+});
+
+// ---------- export ----------
+
+transferRoutes.get("/:slug/export", async (c) => {
+  const a = requireScope(actor(c), "read");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const url = new URL(c.req.url);
+  const langTag = url.searchParams.get("language");
+  if (!langTag) throw err(400, "validation", "Missing required query param: language");
+  const format = checkFormat(url.searchParams.get("format") || "json");
+  const namespace = url.searchParams.get("namespace");
+  const lang = await getLanguage(c.env.DB, project.id, langTag);
+
+  const conds = ["k.project_id = ?"];
+  if (namespace) conds.push("k.namespace = ?");
+  const rows = await c.env.DB
+    .prepare(
+      `SELECT k.key, t.text FROM keys k
+       JOIN translations t ON t.key_id = k.id AND t.language_id = ?
+       WHERE ${conds.join(" AND ")} AND t.text <> ''
+       ORDER BY k.key`,
+    )
+    .bind(...[lang.id, project.id, ...(namespace ? [namespace] : [])])
+    .all<{ key: string; text: string }>();
+
+  const entries = (rows.results ?? []).map((r) => ({ key: r.key, text: r.text }));
+  const { body, contentType } = serializeEntries(format, entries, lang.tag);
+  const headers: Record<string, string> = { "content-type": contentType };
+  if (url.searchParams.get("download") === "1") {
+    const ext = format === "json" || format === "flat-json" ? "json" : format === "csv" ? "csv" : "po";
+    headers["content-disposition"] = `attachment; filename="${project.slug}-${lang.tag}${namespace ? `-${namespace}` : ""}.${ext}"`;
+  }
+  return new Response(body, { headers });
+});
+
+// ---------- stats ----------
+
+transferRoutes.get("/:slug/stats", async (c) => {
+  const a = requireScope(actor(c), "read");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const totalKeys = await c.env.DB
+    .prepare("SELECT COUNT(*) AS n FROM keys WHERE project_id = ?")
+    .bind(project.id)
+    .first<{ n: number }>();
+  const total = totalKeys?.n ?? 0;
+
+  const langs = await c.env.DB
+    .prepare("SELECT id, tag, name, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
+    .bind(project.id)
+    .all<{ id: string; tag: string; name: string; is_base: number }>();
+
+  const out = [];
+  for (const l of langs.results ?? []) {
+    const row = await c.env.DB
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN t.text <> '' THEN 1 ELSE 0 END) AS translated,
+           SUM(CASE WHEN t.text <> '' AND t.state = 'reviewed' THEN 1 ELSE 0 END) AS reviewed,
+           SUM(CASE WHEN t.text <> '' AND t.mt = 1 THEN 1 ELSE 0 END) AS machine
+         FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ?
+         WHERE k.project_id = ?`,
+      )
+      .bind(l.id, project.id)
+      .first<{ translated: number | null; reviewed: number | null; machine: number | null }>();
+    const translated = row?.translated ?? 0;
+    out.push({
+      tag: l.tag,
+      name: l.name,
+      is_base: l.is_base === 1,
+      total_keys: total,
+      translated,
+      reviewed: row?.reviewed ?? 0,
+      machine: row?.machine ?? 0,
+      percent: total === 0 ? 100 : Math.round((translated / total) * 100),
+    });
+  }
+  return json({ project: project.slug, total_keys: total, languages: out });
+});
+
+// ---------- machine translation ----------
+
+transferRoutes.post("/:slug/translate", async (c) => {
+  const a = requireScope(actor(c), "translate");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  if (!c.env.AI) throw err(503, "mt_unavailable", "Workers AI binding is not configured");
+
+  const body = await c.req.json().catch(() => ({}));
+  const langTag = reqString(body, "language", 20);
+  const namespace = optString(body, "namespace", 200) || "default";
+  const keysFilter = Array.isArray(body["keys"]) ? (body["keys"] as string[]).slice(0, 100) : null;
+  let limit = 50;
+  if (body["limit"] !== undefined) {
+    const n = Number(body["limit"]);
+    if (!Number.isInteger(n) || n < 1 || n > 100) throw err(400, "validation", "limit must be 1-100");
+    limit = n;
+  }
+
+  const target = await getLanguage(c.env.DB, project.id, langTag);
+  const base = await getBaseLanguage(c.env.DB, project.id);
+  if (target.id === base.id) throw err(400, "validation", "Target language is the base language");
+
+  const conds = ["k.project_id = ?", "k.namespace = ?"];
+  const params: string[] = [project.id, namespace];
+  if (keysFilter) {
+    for (const k of keysFilter) checkKey(k);
+    conds.push(`k.key IN (${keysFilter.map(() => "?").join(", ")})`);
+    params.push(...keysFilter);
+  } else {
+    conds.push("(tt.text IS NULL OR tt.text = '')");
+  }
+  const rows = await c.env.DB
+    .prepare(
+      `SELECT k.id AS key_id, k.key, bt.text AS source_text
+       FROM keys k
+       JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
+       LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
+       WHERE ${conds.join(" AND ")} AND bt.text <> ''
+       ORDER BY k.id LIMIT ?`,
+    )
+    .bind(base.id, target.id, ...params, String(limit))
+    .all<{ key_id: string; key: string; source_text: string }>();
+
+  const candidates = rows.results ?? [];
+  const items: { keyId: string; text: string; state: string; mt: number }[] = [];
+  const failures: string[] = [];
+
+  const srcLang = base.tag.split("-")[0].toLowerCase();
+  const tgtLang = target.tag.split("-")[0].toLowerCase();
+  for (const r of candidates) {
+    try {
+      const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
+        text: r.source_text,
+        source_lang: srcLang,
+        target_lang: tgtLang,
+      })) as { translated_text?: string };
+      const text = result?.translated_text ?? "";
+      if (text) {
+        items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
+      } else {
+        failures.push(r.key);
+      }
+    } catch (e) {
+      failures.push(r.key);
+      if (items.length === 0 && failures.length === 1) {
+        throw err(
+          502,
+          "mt_unavailable",
+          `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
+  }
+
+  const counts = await bulkUpsertTranslations(c.env.DB, target.id, items, "machine", null);
+
+  const remaining = await c.env.DB
+    .prepare(
+      `SELECT COUNT(*) AS n FROM keys k
+       LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
+       JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
+       WHERE k.project_id = ? AND k.namespace = ? AND bt.text <> '' AND (tt.text IS NULL OR tt.text = '')`,
+    )
+    .bind(target.id, base.id, project.id, namespace)
+    .first<{ n: number }>();
+
+  return json({
+    language: target.tag,
+    namespace,
+    translated: counts.inserted + counts.updated,
+    failed_keys: failures,
+    remaining_missing: remaining?.n ?? 0,
+  });
+});

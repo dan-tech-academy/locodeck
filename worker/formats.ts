@@ -1,0 +1,234 @@
+import { err } from "./util.ts";
+
+export type Entry = { key: string; text: string };
+
+// ---------- nested JSON ----------
+
+export function flattenJson(obj: unknown, prefix = ""): Entry[] {
+  const out: Entry[] = [];
+  if (obj === null || typeof obj !== "object" || Array.isArray(obj)) {
+    throw err(400, "validation", "JSON data must be an object of nested strings");
+  }
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const path = prefix ? `${prefix}.${k}` : k;
+    if (typeof v === "string") {
+      out.push({ key: path, text: v });
+    } else if (v !== null && typeof v === "object" && !Array.isArray(v)) {
+      out.push(...flattenJson(v, path));
+    } else {
+      throw err(400, "validation", `Value at '${path}' must be a string or object`);
+    }
+  }
+  return out;
+}
+
+export function unflattenJson(entries: Entry[]): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
+  for (const { key, text } of entries) {
+    const parts = key.split(".");
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const p = parts[i];
+      if (typeof node[p] !== "object" || node[p] === null) node[p] = {};
+      node = node[p] as Record<string, unknown>;
+    }
+    node[parts[parts.length - 1]] = text;
+  }
+  return root;
+}
+
+// ---------- flat JSON ----------
+
+export function parseFlatJson(data: unknown): Entry[] {
+  if (data === null || typeof data !== "object" || Array.isArray(data)) {
+    throw err(400, "validation", "flat-json data must be an object of key -> string");
+  }
+  const out: Entry[] = [];
+  for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
+    if (typeof v !== "string") {
+      throw err(400, "validation", `Value at '${k}' must be a string`);
+    }
+    out.push({ key: k, text: v });
+  }
+  return out;
+}
+
+// ---------- CSV (key,text with RFC-4180 quoting) ----------
+
+export function serializeCsv(entries: Entry[]): string {
+  const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const lines = entries.map((e) => `${esc(e.key)},${esc(e.text)}`);
+  return `key,text\n${lines.join("\n")}\n`;
+}
+
+export function parseCsv(data: string): Entry[] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+  let i = 0;
+  const pushField = () => {
+    row.push(field);
+    field = "";
+  };
+  const pushRow = () => {
+    pushField();
+    rows.push(row);
+    row = [];
+  };
+  while (i < data.length) {
+    const c = data[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (data[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += c;
+      }
+    } else if (c === '"') {
+      inQuotes = true;
+    } else if (c === ",") {
+      pushField();
+    } else if (c === "\n") {
+      pushRow();
+    } else if (c === "\r") {
+      // skip, \n handles row end
+    } else {
+      field += c;
+    }
+    i++;
+  }
+  if (field !== "" || row.length > 0) pushRow();
+
+  if (rows.length === 0) return [];
+  const header = rows[0].map((h) => h.trim());
+  if (header[0] !== "key" || header[1] !== "text") {
+    throw err(400, "validation", "CSV must start with header row: key,text");
+  }
+  const out: Entry[] = [];
+  for (const r of rows.slice(1)) {
+    if (r.length < 2 || r[0] === "") continue;
+    out.push({ key: r[0], text: r[1] ?? "" });
+  }
+  return out;
+}
+
+// ---------- PO (minimal msgid/msgstr catalog) ----------
+
+function poUnescape(s: string): string {
+  return s.replace(/\\(.)/g, (m, c) => {
+    if (c === "n") return "\n";
+    if (c === "t") return "\t";
+    if (c === "r") return "\r";
+    if (c === '"') return '"';
+    if (c === "\\") return "\\";
+    return c;
+  });
+}
+
+function poEscape(s: string): string {
+  return s
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"')
+    .replace(/\n/g, "\\n")
+    .replace(/\t/g, "\\t")
+    .replace(/\r/g, "\\r");
+}
+
+export function serializePo(entries: Entry[], language: string): string {
+  const head = `msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n"Language: ${poEscape(language)}\\n"\n`;
+  const body = entries
+    .map((e) => `msgid "${poEscape(e.key)}"\nmsgstr "${poEscape(e.text)}"`)
+    .join("\n\n");
+  return `${head}\n${body}\n`;
+}
+
+export function parsePo(data: string): Entry[] {
+  const out: Entry[] = [];
+  let msgid: string | null = null;
+  let msgstr: string | null = null;
+  let current: "msgid" | "msgstr" | null = null;
+
+  const flush = () => {
+    if (msgid !== null && msgid !== "") {
+      out.push({ key: msgid, text: msgstr ?? "" });
+    }
+    msgid = null;
+    msgstr = null;
+    current = null;
+  };
+
+  const strLit = (line: string): string => {
+    const m = line.match(/^"((?:[^"\\]|\\.)*)"$/);
+    return m ? poUnescape(m[1]) : "";
+  };
+
+  for (const rawLine of data.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") {
+      flush();
+      continue;
+    }
+    if (line.startsWith("#")) continue;
+    if (line.startsWith("msgid ")) {
+      if (msgid !== null) flush();
+      msgid = strLit(line.slice(6));
+      current = "msgid";
+    } else if (line.startsWith("msgstr ")) {
+      msgstr = strLit(line.slice(7));
+      current = "msgstr";
+    } else if (line.startsWith('"') && current) {
+      if (current === "msgid") msgid = (msgid ?? "") + strLit(line);
+      else msgstr = (msgstr ?? "") + strLit(line);
+    }
+  }
+  flush();
+  return out;
+}
+
+// ---------- dispatch ----------
+
+export type Format = "json" | "flat-json" | "csv" | "po";
+
+export function checkFormat(format: string): Format {
+  if (format === "json" || format === "flat-json" || format === "csv" || format === "po") {
+    return format;
+  }
+  throw err(400, "validation", "format must be one of: json, flat-json, csv, po");
+}
+
+export function parseEntries(format: Format, data: unknown): Entry[] {
+  if (format === "json" || format === "flat-json") {
+    if (typeof data === "string") {
+      try {
+        data = JSON.parse(data);
+      } catch {
+        throw err(400, "validation", "data is not valid JSON");
+      }
+    }
+    return format === "json" ? flattenJson(data) : parseFlatJson(data);
+  }
+  if (typeof data !== "string") {
+    throw err(400, "validation", `data for format '${format}' must be a string`);
+  }
+  return format === "csv" ? parseCsv(data) : parsePo(data);
+}
+
+export function serializeEntries(format: Format, entries: Entry[], language: string): { body: string; contentType: string } {
+  if (format === "json") {
+    return { body: JSON.stringify(unflattenJson(entries), null, 2) + "\n", contentType: "application/json; charset=utf-8" };
+  }
+  if (format === "flat-json") {
+    const obj: Record<string, string> = {};
+    for (const e of entries) obj[e.key] = e.text;
+    return { body: JSON.stringify(obj, null, 2) + "\n", contentType: "application/json; charset=utf-8" };
+  }
+  if (format === "csv") {
+    return { body: serializeCsv(entries), contentType: "text/csv; charset=utf-8" };
+  }
+  return { body: serializePo(entries, language), contentType: "text/plain; charset=utf-8" };
+}

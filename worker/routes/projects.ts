@@ -1,0 +1,146 @@
+import { Hono } from "hono";
+import { requireUser } from "../auth.ts";
+import { getProjectForActor, actorLabel } from "../core.ts";
+import type { Bindings, Variables } from "../types.ts";
+import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
+
+export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+projectRoutes.get("/", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const rows = await c.env.DB
+    .prepare("SELECT id, slug, name, created_at FROM projects WHERE owner_id = ? ORDER BY created_at DESC")
+    .bind(actor.userId)
+    .all();
+  return json({ data: rows.results ?? [] });
+});
+
+projectRoutes.post("/", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const body = await c.req.json().catch(() => ({}));
+  const name = reqString(body, "name", 200);
+  let slug = optString(body, "slug", 64);
+  if (slug) {
+    if (!/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(slug) && slug.length > 1) {
+      throw err(400, "validation", "Slug must be lowercase letters, digits and hyphens");
+    }
+  } else {
+    slug = slugify(name) || "project";
+  }
+  const baseTag = optString(body, "base_language", 20) || "en";
+  checkLangTag(baseTag);
+
+  const taken = await c.env.DB.prepare("SELECT id FROM projects WHERE slug = ?").bind(slug).first();
+  if (taken) throw err(409, "conflict", `Slug '${slug}' is already taken`, { slug });
+
+  const id = uuid();
+  const langId = uuid();
+  await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO projects (id, slug, name, owner_id) VALUES (?, ?, ?, ?)").bind(id, slug, name, actor.userId),
+    c.env.DB
+      .prepare("INSERT INTO languages (id, project_id, tag, name, is_base) VALUES (?, ?, ?, ?, 1)")
+      .bind(langId, id, baseTag, baseTag),
+  ]);
+  return json(
+    { id, slug, name, base_language: baseTag, created_at: new Date().toISOString() },
+    201,
+  );
+});
+
+projectRoutes.get("/:slug", async (c) => {
+  const actor = c.get("actor");
+  if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
+  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const langs = await c.env.DB
+    .prepare("SELECT tag, name, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
+    .bind(project.id)
+    .all();
+  const keyCount = await c.env.DB
+    .prepare("SELECT COUNT(*) AS n FROM keys WHERE project_id = ?")
+    .bind(project.id)
+    .first<{ n: number }>();
+  return json({
+    id: project.id,
+    slug: project.slug,
+    name: project.name,
+    languages: langs.results ?? [],
+    key_count: keyCount?.n ?? 0,
+  });
+});
+
+projectRoutes.patch("/:slug", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const body = await c.req.json().catch(() => ({}));
+  const name = optString(body, "name", 200);
+  if (!name) throw err(400, "validation", "Nothing to update (supported: name)");
+  await c.env.DB.prepare("UPDATE projects SET name = ? WHERE id = ?").bind(name, project.id).run();
+  return json({ ok: true });
+});
+
+projectRoutes.delete("/:slug", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  // explicit cascades in dependency order (D1 does not enforce FK actions)
+  await c.env.DB.batch([
+    c.env.DB
+      .prepare(
+        "DELETE FROM translation_history WHERE translation_id IN (SELECT t.id FROM translations t JOIN keys k ON k.id = t.key_id WHERE k.project_id = ?)",
+      )
+      .bind(project.id),
+    c.env.DB
+      .prepare("DELETE FROM translations WHERE key_id IN (SELECT id FROM keys WHERE project_id = ?)")
+      .bind(project.id),
+    c.env.DB.prepare("DELETE FROM keys WHERE project_id = ?").bind(project.id),
+    c.env.DB.prepare("DELETE FROM languages WHERE project_id = ?").bind(project.id),
+    c.env.DB.prepare("DELETE FROM api_keys WHERE project_id = ?").bind(project.id),
+    c.env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
+  ]);
+  return json({ ok: true });
+});
+
+// ---------- project API keys ----------
+
+projectRoutes.get("/:slug/api-keys", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const rows = await c.env.DB
+    .prepare("SELECT id, name, scopes, created_at, last_used_at FROM api_keys WHERE project_id = ? ORDER BY created_at DESC")
+    .bind(project.id)
+    .all();
+  return json({ data: rows.results ?? [] });
+});
+
+projectRoutes.post("/:slug/api-keys", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const body = await c.req.json().catch(() => ({}));
+  const name = optString(body, "name", 100) || "key";
+  const scopesRaw = optString(body, "scopes", 100) || "read,write";
+  const scopes = scopesRaw.split(",").map((s) => s.trim()).filter(Boolean);
+  const valid = new Set(["read", "write", "translate"]);
+  for (const s of scopes) {
+    if (!valid.has(s)) throw err(400, "validation", `Invalid scope '${s}' (valid: read, write, translate)`);
+  }
+  const id = uuid();
+  const token = randomToken("prj");
+  const hash = await sha256hex(token);
+  await c.env.DB
+    .prepare("INSERT INTO api_keys (id, project_id, name, key_hash, scopes) VALUES (?, ?, ?, ?, ?)")
+    .bind(id, project.id, name, hash, scopes.join(","))
+    .run();
+  return json({ id, name, scopes, key: token }, 201);
+});
+
+projectRoutes.delete("/:slug/api-keys/:id", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const res = await c.env.DB
+    .prepare("DELETE FROM api_keys WHERE id = ? AND project_id = ?")
+    .bind(c.req.param("id"), project.id)
+    .run();
+  if (!res.meta.changes) throw err(404, "not_found", "API key not found");
+  return json({ ok: true });
+});
+
+export { actorLabel };

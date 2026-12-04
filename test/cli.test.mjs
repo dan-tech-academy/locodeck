@@ -1,0 +1,164 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
+const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
+
+function cli(args, cwd) {
+  const res = spawnSync("node", [CLI, ...args], {
+    cwd,
+    env: { ...process.env, LOCODECK_BASE_URL: BASE },
+    encoding: "utf8",
+  });
+  return { status: res.status, stdout: res.stdout, stderr: res.stderr };
+}
+
+function cliJson(args, cwd) {
+  const res = cli([...args, "--json"], cwd);
+  assert.equal(res.status, 0, `cli ${args.join(" ")} failed: ${res.stderr}`);
+  return JSON.parse(res.stdout);
+}
+
+async function api(path, { method = "GET", token, body } = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+const state = {};
+
+test("cli setup: signup + project via api", async () => {
+  const signup = await api("/v1/auth/signup", {
+    method: "POST",
+    body: { email: "cli@example.com", password: "password123", name: "CLI" },
+  });
+  assert.equal(signup.status, 201);
+  state.token = signup.body.token;
+
+  const proj = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: "CLI Demo", slug: "cli-demo", base_language: "en" },
+  });
+  assert.equal(proj.status, 201);
+
+  const vi = await api("/v1/projects/cli-demo/languages", {
+    method: "POST",
+    token: state.token,
+    body: { tag: "vi", name: "Tiếng Việt" },
+  });
+  assert.equal(vi.status, 201);
+
+  state.dir = mkdtempSync(join(tmpdir(), "locodeck-cli-"));
+});
+
+test("cli login with token + whoami + projects", async () => {
+  const login = cli(["login", "--token", state.token], state.dir);
+  assert.equal(login.status, 0, login.stderr);
+  assert.ok(login.stdout.includes("cli@example.com"));
+
+  const me = cliJson(["whoami"], state.dir);
+  assert.equal(me.user.email, "cli@example.com");
+
+  const projects = cliJson(["projects"], state.dir);
+  assert.equal(projects.data.length, 1);
+  assert.equal(projects.data[0].slug, "cli-demo");
+});
+
+test("cli init writes link file", async () => {
+  const link = cliJson(["init", "--project", "cli-demo"], state.dir);
+  assert.equal(link.project, "cli-demo");
+  assert.ok(existsSync(join(state.dir, ".locodeck.json")));
+});
+
+test("cli push imports nested json, idempotent on re-push", async () => {
+  mkdirSync(join(state.dir, "locales"), { recursive: true });
+  writeFileSync(
+    join(state.dir, "locales/en.json"),
+    JSON.stringify({ app: { title: "CLI Demo" }, home: { start: "Start", stop: "Stop" } }, null, 2) + "\n",
+  );
+
+  const push1 = cliJson(["push"], state.dir);
+  assert.equal(push1.results.length, 1);
+  assert.equal(push1.results[0].language, "en");
+  assert.equal(push1.results[0].inserted, 3);
+  assert.equal(push1.results[0].created_keys, 3);
+
+  const push2 = cliJson(["push"], state.dir);
+  assert.equal(push2.results[0].inserted, 0);
+  assert.equal(push2.results[0].updated, 0);
+  assert.equal(push2.results[0].unchanged, 3);
+});
+
+test("cli set one translation + keys list", async () => {
+  const set = cliJson(["set", "home.start", "--lang", "vi", "--text", "Bắt đầu"], state.dir);
+  assert.equal(set.changed, true);
+
+  const keys = cliJson(["keys"], state.dir);
+  assert.equal(keys.data.length, 3);
+});
+
+test("cli pull writes locale files", async () => {
+  const pulled = cliJson(["pull"], state.dir);
+  assert.equal(pulled.written.length, 2); // en + vi
+  const en = JSON.parse(readFileSync(join(state.dir, "locales/en.json"), "utf8"));
+  assert.equal(en.app.title, "CLI Demo");
+  const vi = JSON.parse(readFileSync(join(state.dir, "locales/vi.json"), "utf8"));
+  assert.equal(vi.home.start, "Bắt đầu");
+});
+
+test("cli stats shows completion", async () => {
+  const stats = cliJson(["stats"], state.dir);
+  const en = stats.languages.find((l) => l.tag === "en");
+  const vi = stats.languages.find((l) => l.tag === "vi");
+  assert.equal(en.percent, 100);
+  assert.equal(vi.translated, 1);
+  assert.equal(vi.total_keys, 3);
+});
+
+test("cli api key auth without login", async () => {
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "agent", scopes: "read,write" },
+  });
+  const dir2 = mkdtempSync(join(tmpdir(), "locodeck-cli2-"));
+  const res = spawnSync("node", [CLI, "keys", "--project", "cli-demo", "--json"], {
+    cwd: dir2,
+    env: {
+      ...process.env,
+      LOCODECK_BASE_URL: BASE,
+      LOCODECK_API_KEY: keyRes.body.key,
+      HOME: dir2, // no saved login config
+    },
+    encoding: "utf8",
+  });
+  assert.equal(res.status, 0, res.stderr);
+  const parsed = JSON.parse(res.stdout);
+  assert.equal(parsed.data.length, 3);
+});
+
+test("cli errors: usage exit 2, unauth exit 1", async () => {
+  const noCmd = cli(["translate"], state.dir); // missing --lang
+  assert.equal(noCmd.status, 2);
+
+  const dir3 = mkdtempSync(join(tmpdir(), "locodeck-cli3-"));
+  const unauth = spawnSync("node", [CLI, "projects", "--json"], {
+    cwd: dir3,
+    env: { ...process.env, LOCODECK_BASE_URL: BASE, HOME: dir3, LOCODECK_API_KEY: "" },
+    encoding: "utf8",
+  });
+  assert.equal(unauth.status, 1);
+  const parsed = JSON.parse(unauth.stdout);
+  assert.equal(parsed.error.code, "unauthorized");
+});

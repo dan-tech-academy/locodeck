@@ -1,0 +1,21 @@
+{
+  "name": "locodeck",
+  "version": "1.0.0",
+  "description": "Self-hosted translation management system on Cloudflare Workers + D1",
+  "scripts": {
+    "test": "node test/run.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "migrations:apply": "wrangler d1 migrations apply locodeck"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.0"
+  }
+}

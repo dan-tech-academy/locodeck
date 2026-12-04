@@ -1,0 +1,94 @@
+import { Hono } from "hono";
+import { hashPassword, verifyPassword, createPat, requireUser } from "../auth.ts";
+import type { Bindings, Variables } from "../types.ts";
+import { err, json, reqString, optString, uuid } from "../util.ts";
+
+export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+authRoutes.post("/signup", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const email = reqString(body, "email", 254).toLowerCase();
+  if (!EMAIL_RE.test(email)) throw err(400, "validation", "Invalid email address");
+  const password = reqString(body, "password", 1024);
+  if (password.length < 8) throw err(400, "validation", "Password must be at least 8 characters");
+  const name = optString(body, "name", 100) || email.split("@")[0];
+
+  const existing = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
+  if (existing) throw err(409, "conflict", "Email already registered");
+
+  const id = uuid();
+  const pwHash = await hashPassword(password);
+  await c.env.DB
+    .prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)")
+    .bind(id, email, name, pwHash)
+    .run();
+
+  const pat = await createPat(c.env.DB, id, "signup");
+  return json({ user: { id, email, name }, token: pat.token }, 201);
+});
+
+authRoutes.post("/login", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const email = reqString(body, "email", 254).toLowerCase();
+  const password = reqString(body, "password", 1024);
+
+  const user = await c.env.DB
+    .prepare("SELECT id, email, name, password_hash FROM users WHERE email = ?")
+    .bind(email)
+    .first<{ id: string; email: string; name: string; password_hash: string }>();
+  if (!user) throw err(401, "unauthorized", "Invalid email or password");
+
+  const ok = await verifyPassword(password, user.password_hash);
+  if (!ok) throw err(401, "unauthorized", "Invalid email or password");
+
+  const pat = await createPat(c.env.DB, user.id, "login");
+  return json({ user: { id: user.id, email: user.email, name: user.name }, token: pat.token });
+});
+
+authRoutes.post("/logout", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  await c.env.DB.prepare("DELETE FROM tokens WHERE id = ?").bind(actor.tokenId).run();
+  return json({ ok: true });
+});
+
+export async function meHandler(c: {
+  get: (k: string) => unknown;
+  env: { DB: D1Database };
+}): Promise<Response> {
+  const actor = requireUser(c.get("actor") as import("../auth.ts").Actor | null);
+  const user = await c.env.DB
+    .prepare("SELECT id, email, name, created_at FROM users WHERE id = ?")
+    .bind(actor.userId)
+    .first();
+  if (!user) throw err(404, "not_found", "User not found");
+  return json({ user });
+}
+
+authRoutes.get("/tokens", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const rows = await c.env.DB
+    .prepare("SELECT id, name, created_at, last_used_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC")
+    .bind(actor.userId)
+    .all();
+  return json({ data: rows.results ?? [] });
+});
+
+authRoutes.post("/tokens", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const body = await c.req.json().catch(() => ({}));
+  const name = optString(body, "name", 100) || "token";
+  const pat = await createPat(c.env.DB, actor.userId, name);
+  return json({ id: pat.id, token: pat.token }, 201);
+});
+
+authRoutes.delete("/tokens/:id", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const res = await c.env.DB
+    .prepare("DELETE FROM tokens WHERE id = ? AND user_id = ?")
+    .bind(c.req.param("id"), actor.userId)
+    .run();
+  if (!res.meta.changes) throw err(404, "not_found", "Token not found");
+  return json({ ok: true });
+});
