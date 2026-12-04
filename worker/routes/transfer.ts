@@ -8,6 +8,7 @@ import {
   bulkUpsertTranslations,
   actorLabel,
 } from "../core.ts";
+import { fireWebhooks } from "../webhooks.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, checkKey } from "../util.ts";
@@ -86,7 +87,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   }));
   const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorType, actorId);
 
-  return json({
+  const summary = {
     language: lang.tag,
     namespace,
     total_entries: entries.length,
@@ -94,7 +95,9 @@ transferRoutes.post("/:slug/import", async (c) => {
     inserted: counts.inserted,
     updated: counts.updated,
     unchanged: counts.unchanged,
-  });
+  };
+  fireWebhooks(c.executionCtx, c.env.DB, project, "import.completed", summary);
+  return json(summary);
 });
 
 // ---------- export ----------
@@ -111,21 +114,42 @@ transferRoutes.get("/:slug/export", async (c) => {
 
   const conds = ["k.project_id = ?"];
   if (namespace) conds.push("k.namespace = ?");
-  const rows = await c.env.DB
-    .prepare(
-      `SELECT k.key, t.text FROM keys k
-       JOIN translations t ON t.key_id = k.id AND t.language_id = ?
-       WHERE ${conds.join(" AND ")} AND t.text <> ''
-       ORDER BY k.key`,
-    )
-    .bind(...[lang.id, project.id, ...(namespace ? [namespace] : [])])
-    .all<{ key: string; text: string }>();
 
-  const entries = (rows.results ?? []).map((r) => ({ key: r.key, text: r.text }));
-  const { body, contentType } = serializeEntries(format, entries, lang.tag);
+  let sourceTag: string | undefined;
+  let rows: { results?: { key: string; text: string; source_text?: string }[] };
+  if (format === "xliff") {
+    const base = await c.env.DB
+      .prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 1")
+      .bind(project.id)
+      .first<{ id: string; tag: string }>();
+    sourceTag = base?.tag;
+    rows = await c.env.DB
+      .prepare(
+        `SELECT k.key, t.text${base ? ", bt.text AS source_text" : ""} FROM keys k
+         JOIN translations t ON t.key_id = k.id AND t.language_id = ?
+         ${base ? "LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?" : ""}
+         WHERE ${conds.join(" AND ")} AND t.text <> ''
+         ORDER BY k.key`,
+      )
+      .bind(...[lang.id, ...(base ? [base.id] : []), project.id, ...(namespace ? [namespace] : [])])
+      .all<{ key: string; text: string; source_text?: string }>();
+  } else {
+    rows = await c.env.DB
+      .prepare(
+        `SELECT k.key, t.text FROM keys k
+         JOIN translations t ON t.key_id = k.id AND t.language_id = ?
+         WHERE ${conds.join(" AND ")} AND t.text <> ''
+         ORDER BY k.key`,
+      )
+      .bind(...[lang.id, project.id, ...(namespace ? [namespace] : [])])
+      .all<{ key: string; text: string; source_text?: string }>();
+  }
+
+  const entries = (rows.results ?? []).map((r) => ({ key: r.key, text: r.text, source: r.source_text }));
+  const { body, contentType } = serializeEntries(format, entries, lang.tag, sourceTag);
   const headers: Record<string, string> = { "content-type": contentType };
   if (url.searchParams.get("download") === "1") {
-    const ext = format === "json" || format === "flat-json" ? "json" : format === "csv" ? "csv" : "po";
+    const ext = format === "json" || format === "flat-json" ? "json" : format === "csv" ? "csv" : format === "po" ? "po" : "xlf";
     headers["content-disposition"] = `attachment; filename="${project.slug}-${lang.tag}${namespace ? `-${namespace}` : ""}.${ext}"`;
   }
   return new Response(body, { headers });
@@ -261,11 +285,15 @@ transferRoutes.post("/:slug/translate", async (c) => {
     .bind(target.id, base.id, project.id, namespace)
     .first<{ n: number }>();
 
-  return json({
+  const result = {
     language: target.tag,
     namespace,
     translated: counts.inserted + counts.updated,
     failed_keys: failures,
     remaining_missing: remaining?.n ?? 0,
-  });
+  };
+  if (result.translated > 0) {
+    fireWebhooks(c.executionCtx, c.env.DB, project, "translate.completed", result);
+  }
+  return json(result);
 });

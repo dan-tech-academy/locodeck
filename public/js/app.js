@@ -1,4 +1,4 @@
-import { api, apiText, getToken, setToken } from "./api.js";
+import { api, apiText, apiUpload, apiBlobUrl, getToken, setToken } from "./api.js";
 
 const app = document.getElementById("app");
 
@@ -208,6 +208,12 @@ async function viewTranslations(slug) {
        <div class="gridhead">
          <select id="langsel"></select>
          <input type="search" id="q" placeholder="Search keys" />
+         <select id="statef">
+           <option value="">all states</option>
+           <option value="translated">translated</option>
+           <option value="reviewed">reviewed</option>
+           <option value="untranslated">untranslated</option>
+         </select>
          <label class="row" style="margin:0;gap:6px"><input type="checkbox" id="missing" style="width:auto" /> missing only</label>
          <span class="grow"></span>
          <button id="addkey">Add key</button>
@@ -254,6 +260,10 @@ async function viewTranslations(slug) {
   }, 350);
   document.getElementById("missing").onchange = (e) => {
     gridState.missing = e.target.checked;
+    reloadRows();
+  };
+  document.getElementById("statef").onchange = (e) => {
+    gridState.state = e.target.value;
     reloadRows();
   };
   document.getElementById("more").onclick = () => loadRows(false);
@@ -362,6 +372,7 @@ async function loadRows(fresh) {
   const qs = new URLSearchParams({ language: gridState.lang, limit: "100" });
   if (gridState.q) qs.set("q", gridState.q);
   if (gridState.missing) qs.set("missing", "1");
+  if (gridState.state) qs.set("state", gridState.state);
   if (gridState.cursor) qs.set("cursor", gridState.cursor);
   const res = await api(`/v1/projects/${encodeURIComponent(gridState.slug)}/translations?${qs}`);
   gridState.cursor = res.next_cursor;
@@ -381,9 +392,113 @@ async function loadRows(fresh) {
       <td><div class="mono">${esc(r.key)}</div>${r.description ? `<div class="muted" style="font-size:12px">${esc(r.description)}</div>` : ""}${r.namespace !== "default" ? `<span class="pill">${esc(r.namespace)}</span>` : ""}</td>
       <td><span class="muted">${esc(r.base_text ?? "")}</span></td>
       <td><textarea data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}" rows="1">${esc(r.text || "")}</textarea></td>
-      <td>${statePill}</td>`;
+      <td>
+        <div>${statePill}</div>
+        <div class="row" style="gap:8px;margin-top:4px">
+          ${r.text && r.state !== "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}">approve</a>` : ""}
+          ${r.text && r.state === "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="reject" data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}">unreview</a>` : ""}
+          <a href="#" class="muted" style="font-size:12px" data-shots="${esc(r.key)}" data-ns="${esc(r.namespace)}">shots</a>
+        </div>
+      </td>`;
     tbody.appendChild(tr);
   }
+}
+
+// review workflow (event delegation on the grid)
+document.addEventListener("click", async (e) => {
+  const rev = e.target.closest?.("[data-review]");
+  if (rev) {
+    e.preventDefault();
+    try {
+      await api(`/v1/projects/${encodeURIComponent(gridState.slug)}/translations/review`, {
+        method: "POST",
+        body: {
+          key: rev.dataset.key,
+          namespace: rev.dataset.ns || "default",
+          language: gridState.lang,
+          action: rev.dataset.review,
+        },
+      });
+      reloadRows();
+      loadStats();
+    } catch (err) {
+      toast(err.message, true);
+    }
+    return;
+  }
+  const shotsLink = e.target.closest?.("[data-shots]");
+  if (shotsLink) {
+    e.preventDefault();
+    openShotsDialog(shotsLink.dataset.shots, shotsLink.dataset.ns || "default");
+  }
+});
+
+async function openShotsDialog(key, namespace) {
+  const slug = gridState.slug;
+  const d = openDialog(`
+    <h2>Screenshots — <span class="mono">${esc(key)}</span></h2>
+    <div id="shotlist" class="muted">Loading…</div>
+    <div class="row" style="margin-top:14px">
+      <input type="file" id="shotfile" accept="image/png,image/jpeg,image/webp,image/gif" />
+      <button class="primary" id="shotup">Upload</button>
+    </div>
+    <div class="actions"><button id="cancel">Close</button></div>`);
+  d.querySelector("#cancel").onclick = () => d.remove();
+
+  async function reload() {
+    const list = d.querySelector("#shotlist");
+    try {
+      const res = await api(
+        `/v1/projects/${encodeURIComponent(slug)}/keys/${encodeURIComponent(key)}/screenshots?namespace=${encodeURIComponent(namespace)}`,
+      );
+      if (res.data.length === 0) {
+        list.innerHTML = `<span class="muted">No screenshots yet. Translators use these for context.</span>`;
+        return;
+      }
+      list.innerHTML = "";
+      for (const s of res.data) {
+        const item = document.createElement("div");
+        item.className = "row";
+        item.style.marginTop = "10px";
+        const imgUrl = await apiBlobUrl(
+          `/v1/projects/${encodeURIComponent(slug)}/screenshots/${encodeURIComponent(s.id)}`,
+        );
+        item.innerHTML = `
+          <img src="${imgUrl}" style="max-width:220px;max-height:140px;border-radius:8px" />
+          <div class="grow"><div>${esc(s.filename)}</div><div class="muted" style="font-size:12px">${s.size} bytes — ${esc(s.created_at)}</div></div>
+          <button class="danger" data-del="${esc(s.id)}">Delete</button>`;
+        item.querySelector("[data-del]").onclick = async () => {
+          try {
+            await api(`/v1/projects/${encodeURIComponent(slug)}/screenshots/${encodeURIComponent(s.id)}`, { method: "DELETE" });
+            reload();
+          } catch (err) {
+            toast(err.message, true);
+          }
+        };
+        list.appendChild(item);
+      }
+    } catch (err) {
+      list.innerHTML = `<div class="notice error">${esc(err.message)}</div>`;
+    }
+  }
+  await reload();
+
+  d.querySelector("#shotup").onclick = async () => {
+    const file = d.querySelector("#shotfile").files[0];
+    if (!file) return toast("Choose an image first", true);
+    try {
+      const bytes = await file.arrayBuffer();
+      await apiUpload(
+        `/v1/projects/${encodeURIComponent(slug)}/keys/${encodeURIComponent(key)}/screenshots?namespace=${encodeURIComponent(namespace)}&filename=${encodeURIComponent(file.name)}`,
+        bytes,
+        file.type,
+      );
+      toast(`Screenshot added to ${key}`);
+      reload();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
 }
 
 document.addEventListener("focusout", async (e) => {
@@ -501,7 +616,7 @@ async function viewIo(slug) {
        <h2>Export</h2>
        <div class="row">
          <select id="exlang"></select>
-         <select id="exfmt"><option value="json">json (nested)</option><option value="flat-json">flat-json</option><option value="csv">csv</option><option value="po">po</option></select>
+         <select id="exfmt"><option value="json">json (nested)</option><option value="flat-json">flat-json</option><option value="csv">csv</option><option value="po">po</option><option value="xliff">xliff</option></select>
          <button class="primary" id="exgo">Download</button>
        </div>
      </div>
@@ -509,7 +624,7 @@ async function viewIo(slug) {
        <h2>Import</h2>
        <div class="notice error hidden" id="imerr"></div>
        <div class="notice hidden" id="imok"></div>
-       <label>File (.json nested / .csv / .po)</label>
+       <label>File (.json nested / .csv / .po / .xlf)</label>
        <input type="file" id="imfile" />
        <div class="row" style="margin-top:12px">
          <select id="imlang"></select>
@@ -531,7 +646,7 @@ async function viewIo(slug) {
       const text = await apiText(
         `/v1/projects/${encodeURIComponent(slug)}/export?language=${encodeURIComponent(lang)}&format=${fmt}&download=1`,
       );
-      const ext = fmt === "json" || fmt === "flat-json" ? "json" : fmt;
+      const ext = fmt === "json" || fmt === "flat-json" ? "json" : fmt === "xliff" ? "xlf" : fmt;
       const blob = new Blob([text], { type: "application/octet-stream" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -561,6 +676,7 @@ async function viewIo(slug) {
     let data = content;
     if (file.name.endsWith(".csv")) format = "csv";
     else if (file.name.endsWith(".po")) format = "po";
+    else if (file.name.endsWith(".xlf") || file.name.endsWith(".xliff")) format = "xliff";
     else {
       try {
         data = JSON.parse(content);
@@ -594,6 +710,11 @@ async function viewSettings(slug) {
        <div class="row"><h2 class="grow">API keys</h2><button class="primary" id="addkey">New key</button></div>
        <p class="muted">Used by the CLI and SDKs. Shown once at creation.</p>
        <table><thead><tr><th>Name</th><th>Scopes</th><th>Last used</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+     </div>
+     <div class="card">
+       <div class="row"><h2 class="grow">Webhooks</h2><button class="primary" id="addwh">New webhook</button></div>
+       <p class="muted">POST JSON signed with HMAC-SHA256 (x-locodeck-signature) on key/translation/import/translate events.</p>
+       <table><thead><tr><th>URL</th><th>Events</th><th>Active</th><th></th></tr></thead><tbody id="whrows"></tbody></table>
      </div>
      <div class="card">
        <h2>Danger zone</h2>
@@ -655,6 +776,92 @@ async function viewSettings(slug) {
           <div class="actions"><button class="primary" id="ok">Done</button></div>`);
         kd.querySelector("#ok").onclick = () => kd.remove();
         reloadKeys();
+      } catch (e) {
+        const eb = d.querySelector("#derr");
+        eb.textContent = e.message;
+        eb.classList.remove("hidden");
+      }
+    };
+  };
+
+  async function reloadWebhooks() {
+    const res = await api(`/v1/projects/${encodeURIComponent(slug)}/webhooks`);
+    document.getElementById("whrows").innerHTML = res.data
+      .map(
+        (w) => `<tr>
+          <td class="mono" style="word-break:break-all">${esc(w.url)}</td>
+          <td><span class="pill">${esc(w.events)}</span></td>
+          <td>${w.active ? '<span class="pill ok">on</span>' : '<span class="pill">off</span>'}</td>
+          <td style="text-align:right">
+            <button data-test="${esc(w.id)}">Test</button>
+            <button data-deliv="${esc(w.id)}">Deliveries</button>
+            <button class="danger" data-whdel="${esc(w.id)}">Delete</button>
+          </td>
+        </tr>`,
+      )
+      .join("");
+    document.querySelectorAll("[data-test]").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          const r = await api(`/v1/projects/${encodeURIComponent(slug)}/webhooks/${encodeURIComponent(b.dataset.test)}/test`, { method: "POST" });
+          toast(r.ok ? `Delivered: HTTP ${r.status}` : `Failed: ${r.error}`, !r.ok);
+        } catch (e) {
+          toast(e.message, true);
+        }
+      };
+    });
+    document.querySelectorAll("[data-deliv]").forEach((b) => {
+      b.onclick = async () => {
+        const res = await api(`/v1/projects/${encodeURIComponent(slug)}/webhooks/${encodeURIComponent(b.dataset.deliv)}/deliveries`);
+        const d = openDialog(`
+          <h2>Recent deliveries</h2>
+          <div>${res.data.length === 0 ? '<span class="muted">None yet.</span>' : ""}</div>
+          <table><tbody>${res.data
+            .map(
+              (x) => `<tr><td>${esc(x.event)}</td><td>${x.status ?? "—"}</td><td class="muted">${esc(x.error || "")}</td><td class="muted">${esc(x.created_at)}</td></tr>`,
+            )
+            .join("")}</tbody></table>
+          <div class="actions"><button class="primary" id="ok">Close</button></div>`);
+        d.querySelector("#ok").onclick = () => d.remove();
+      };
+    });
+    document.querySelectorAll("[data-whdel]").forEach((b) => {
+      b.onclick = async () => {
+        await api(`/v1/projects/${encodeURIComponent(slug)}/webhooks/${encodeURIComponent(b.dataset.whdel)}`, { method: "DELETE" });
+        reloadWebhooks();
+      };
+    });
+  }
+  await reloadWebhooks();
+
+  document.getElementById("addwh").onclick = () => {
+    const d = openDialog(`
+      <h2>New webhook</h2>
+      <div class="notice error hidden" id="derr"></div>
+      <label>URL</label><input id="whurl" placeholder="https://example.com/hook" />
+      <label>Events</label>
+      <div class="row" style="gap:12px;flex-wrap:wrap">
+        ${["key.created", "key.updated", "key.deleted", "translation.updated", "import.completed", "translate.completed"]
+          .map((ev) => `<label class="row" style="margin:0;gap:6px"><input type="checkbox" data-ev="${ev}" checked style="width:auto" /> ${ev}</label>`)
+          .join("")}
+      </div>
+      <div class="actions"><button id="cancel">Cancel</button><button class="primary" id="ok">Create</button></div>`);
+    d.querySelector("#cancel").onclick = () => d.remove();
+    d.querySelector("#ok").onclick = async () => {
+      const events = [...d.querySelectorAll("[data-ev]:checked")].map((x) => x.dataset.ev);
+      try {
+        const res = await api(`/v1/projects/${encodeURIComponent(slug)}/webhooks`, {
+          method: "POST",
+          body: { url: d.querySelector("#whurl").value.trim(), events },
+        });
+        d.remove();
+        const kd = openDialog(`
+          <h2>Webhook created</h2>
+          <p class="muted">Signing secret — copy it now, it will not be shown again.</p>
+          <div class="notice mono" style="user-select:all">${esc(res.secret)}</div>
+          <div class="actions"><button class="primary" id="ok">Done</button></div>`);
+        kd.querySelector("#ok").onclick = () => kd.remove();
+        reloadWebhooks();
       } catch (e) {
         const eb = d.querySelector("#derr");
         eb.textContent = e.message;

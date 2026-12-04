@@ -4,6 +4,7 @@ export type Bindings = {
   DB: D1Database;
   ASSETS: Fetcher;
   AI?: Ai;
+  SCREENSHOTS?: R2Bucket;
 };
 
 export type Variables = {

@@ -454,3 +454,259 @@ test("unknown endpoint 404 envelope", async () => {
   assert.equal(res.status, 404);
   assert.equal(res.body.error.code, "not_found");
 });
+
+test("xliff export and import roundtrip", async () => {
+  const exp = await api("/v1/projects/demo-app/export?language=vi&format=xliff", {
+    token: state.token,
+    raw: true,
+  });
+  assert.equal(exp.status, 200);
+  assert.ok(exp.headers.get("content-type").includes("xliff"));
+  assert.ok(exp.text.includes('<xliff version="1.2"'));
+  assert.ok(exp.text.includes('target-language="vi"'));
+  assert.ok(exp.text.includes('source-language="en"'));
+  assert.ok(exp.text.includes('<trans-unit id="app.title">'));
+  // source comes from the base language text, target from vi
+  assert.ok(exp.text.includes("<source>Demo App</source>"));
+  assert.ok(exp.text.includes("<target>Ứng dụng Demo</target>"));
+
+  const xlf = `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="en" target-language="vi" datatype="plaintext" original="locodeck">
+    <body>
+      <trans-unit id="hello.xliff">
+        <source>Hello from xliff</source>
+        <target>Xin chào từ xliff &amp; friends</target>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>
+`;
+  const imp = await api("/v1/projects/demo-app/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "xliff", data: xlf },
+  });
+  assert.equal(imp.status, 200);
+  assert.equal(imp.body.inserted, 1);
+  const check = await api("/v1/projects/demo-app/translations?language=vi&q=hello.xliff", {
+    token: state.token,
+  });
+  assert.equal(check.body.data[0].text, "Xin chào từ xliff & friends");
+
+  const bad = await api("/v1/projects/demo-app/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "xliff", data: "not xml at all" },
+  });
+  assert.equal(bad.status, 400);
+});
+
+test("review workflow: approve, reject, state filter", async () => {
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { namespace: "default", key: "home.start", language: "vi", text: "Bắt đầu" },
+  });
+
+  const approve = await api("/v1/projects/demo-app/translations/review", {
+    method: "POST",
+    token: state.token,
+    body: { key: "home.start", language: "vi", action: "approve" },
+  });
+  assert.equal(approve.status, 200);
+  assert.equal(approve.body.state, "reviewed");
+
+  const reviewedOnly = await api("/v1/projects/demo-app/translations?language=vi&state=reviewed", {
+    token: state.token,
+  });
+  assert.deepEqual(reviewedOnly.body.data.map((r) => r.key), ["home.start"]);
+  assert.equal(reviewedOnly.body.data[0].state, "reviewed");
+
+  const reject = await api("/v1/projects/demo-app/translations/review", {
+    method: "POST",
+    token: state.token,
+    body: { key: "home.start", language: "vi", action: "reject" },
+  });
+  assert.equal(reject.body.state, "translated");
+  const afterReject = await api("/v1/projects/demo-app/translations?language=vi&state=reviewed", {
+    token: state.token,
+  });
+  assert.equal(afterReject.body.data.length, 0);
+
+  const badAction = await api("/v1/projects/demo-app/translations/review", {
+    method: "POST",
+    token: state.token,
+    body: { key: "home.start", language: "vi", action: "meh" },
+  });
+  assert.equal(badAction.status, 400);
+
+  const empty = await api("/v1/projects/demo-app/translations/review", {
+    method: "POST",
+    token: state.token,
+    body: { key: "hello.world", language: "en", action: "approve" },
+  });
+  assert.equal(empty.status, 409);
+
+  const stats = await api("/v1/projects/demo-app/stats", { token: state.token });
+  const vi = stats.body.languages.find((l) => l.tag === "vi");
+  assert.equal(typeof vi.reviewed, "number");
+});
+
+test("screenshots upload, list, download, delete", async () => {
+  // 1x1 transparent PNG
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const up = await fetch(
+    `${BASE}/v1/projects/demo-app/keys/app.title/screenshots?namespace=default&filename=one.png`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${state.token}`, "content-type": "image/png" },
+      body: png,
+    },
+  );
+  const upBody = await up.json();
+  assert.equal(up.status, 201);
+  assert.equal(upBody.filename, "one.png");
+  assert.equal(upBody.size, png.length);
+  const shotId = upBody.id;
+
+  const list = await api("/v1/projects/demo-app/keys/app.title/screenshots?namespace=default", {
+    token: state.token,
+  });
+  assert.equal(list.body.data.length, 1);
+  assert.equal(list.body.data[0].content_type, "image/png");
+
+  const dl = await fetch(`${BASE}/v1/projects/demo-app/screenshots/${shotId}`, {
+    headers: { authorization: `Bearer ${state.token}` },
+  });
+  assert.equal(dl.status, 200);
+  assert.equal(dl.headers.get("content-type"), "image/png");
+  const dlBuf = Buffer.from(await dl.arrayBuffer());
+  assert.ok(dlBuf.equals(png));
+
+  const badType = await fetch(
+    `${BASE}/v1/projects/demo-app/keys/app.title/screenshots?namespace=default`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${state.token}`, "content-type": "text/plain" },
+      body: "hello",
+    },
+  );
+  assert.equal(badType.status, 400);
+
+  const del = await api(`/v1/projects/demo-app/screenshots/${shotId}`, {
+    method: "DELETE",
+    token: state.token,
+  });
+  assert.equal(del.status, 200);
+  const gone = await fetch(`${BASE}/v1/projects/demo-app/screenshots/${shotId}`, {
+    headers: { authorization: `Bearer ${state.token}` },
+  });
+  assert.equal(gone.status, 404);
+});
+
+test("webhooks: crud, real delivery with valid HMAC signature", async () => {
+  const { createServer } = await import("node:http");
+  const { createHmac } = await import("node:crypto");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      received.push({ headers: req.headers, body });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((r) => server.listen(8979, "127.0.0.1", r));
+
+  try {
+    const created = await api("/v1/projects/demo-app/webhooks", {
+      method: "POST",
+      token: state.token,
+      body: { url: "http://127.0.0.1:8979/hook", events: ["translation.updated"] },
+    });
+    assert.equal(created.status, 201);
+    assert.ok(created.body.secret.startsWith("whsec_"));
+    const whId = created.body.id;
+    const secret = created.body.secret;
+
+    const list = await api("/v1/projects/demo-app/webhooks", { token: state.token });
+    assert.equal(list.body.data.length, 1);
+    assert.equal(list.body.data[0].active, 1);
+
+    const badEvent = await api("/v1/projects/demo-app/webhooks", {
+      method: "POST",
+      token: state.token,
+      body: { url: "http://127.0.0.1:8979/x", events: ["nope"] },
+    });
+    assert.equal(badEvent.status, 400);
+
+    // trigger translation.updated
+    await api("/v1/projects/demo-app/translations", {
+      method: "PUT",
+      token: state.token,
+      body: { namespace: "default", key: "home.start", language: "vi", text: "Bắt đầu ngay" },
+    });
+
+    // delivery is async (waitUntil); poll the receiver
+    let hit = null;
+    for (let i = 0; i < 40 && !hit; i++) {
+      hit = received.find((r) => r.headers["x-locodeck-event"] === "translation.updated");
+      if (!hit) await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.ok(hit, "webhook was not delivered within 10s");
+    const payload = JSON.parse(hit.body);
+    assert.equal(payload.event, "translation.updated");
+    assert.equal(payload.project, "demo-app");
+    assert.equal(payload.data.key, "home.start");
+    assert.equal(payload.data.language, "vi");
+    const expectSig =
+      "sha256=" + createHmac("sha256", secret).update(hit.body).digest("hex");
+    assert.equal(hit.headers["x-locodeck-signature"], expectSig);
+
+    const testPing = await api(`/v1/projects/demo-app/webhooks/${whId}/test`, {
+      method: "POST",
+      token: state.token,
+    });
+    assert.equal(testPing.body.ok, true);
+    assert.equal(testPing.body.status, 200);
+
+    const deliveries = await api(`/v1/projects/demo-app/webhooks/${whId}/deliveries`, {
+      token: state.token,
+    });
+    assert.ok(deliveries.body.data.length >= 1);
+
+    const toggle = await api(`/v1/projects/demo-app/webhooks/${whId}`, {
+      method: "PATCH",
+      token: state.token,
+      body: { active: false },
+    });
+    assert.equal(toggle.status, 200);
+
+    const del = await api(`/v1/projects/demo-app/webhooks/${whId}`, {
+      method: "DELETE",
+      token: state.token,
+    });
+    assert.equal(del.status, 200);
+    const afterList = await api("/v1/projects/demo-app/webhooks", { token: state.token });
+    assert.equal(afterList.body.data.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("cors preflight for SDK cross-origin calls", async () => {
+  const res = await fetch(`${BASE}/v1/projects/demo-app/keys`, {
+    method: "OPTIONS",
+    headers: {
+      origin: "https://customer-site.example",
+      "access-control-request-method": "GET",
+      "access-control-request-headers": "authorization",
+    },
+  });
+  assert.ok([200, 204].includes(res.status));
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+});

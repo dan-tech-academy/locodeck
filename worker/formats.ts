@@ -1,6 +1,6 @@
 import { err } from "./util.ts";
 
-export type Entry = { key: string; text: string };
+export type Entry = { key: string; text: string; source?: string };
 
 // ---------- nested JSON ----------
 
@@ -190,15 +190,75 @@ export function parsePo(data: string): Entry[] {
   return out;
 }
 
+// ---------- XLIFF 1.2 (minimal trans-unit catalog) ----------
+
+function xmlEscape(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function xmlUnescape(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function xmlText(inner: string): string {
+  return xmlUnescape(inner.replace(/<[^>]+>/g, ""));
+}
+
+export function serializeXliff(entries: Entry[], language: string, sourceLanguage?: string): string {
+  const units = entries
+    .map(
+      (e) =>
+        `    <trans-unit id="${xmlEscape(e.key)}">\n      <source>${xmlEscape(e.source ?? e.key)}</source>\n      <target>${xmlEscape(e.text)}</target>\n    </trans-unit>`,
+    )
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="${xmlEscape(sourceLanguage ?? "en")}" target-language="${xmlEscape(language)}" datatype="plaintext" original="locodeck">
+    <body>
+${units}
+    </body>
+  </file>
+</xliff>
+`;
+}
+
+export function parseXliff(data: string): Entry[] {
+  const out: Entry[] = [];
+  const unitRe = /<trans-unit\b[^>]*\bid="((?:[^"&]|&\w+;)*)"[^>]*>([\s\S]*?)<\/trans-unit>/g;
+  let m: RegExpExecArray | null;
+  while ((m = unitRe.exec(data)) !== null) {
+    const key = xmlUnescape(m[1]);
+    const body = m[2];
+    const target = body.match(/<target\b[^>]*>([\s\S]*?)<\/target>/);
+    const source = body.match(/<source\b[^>]*>([\s\S]*?)<\/source>/);
+    const text = target ? xmlText(target[1]) : source ? xmlText(source[1]) : "";
+    if (key) out.push({ key, text });
+  }
+  if (out.length === 0 && !data.includes("<xliff")) {
+    throw err(400, "validation", "data is not valid XLIFF");
+  }
+  return out;
+}
+
 // ---------- dispatch ----------
 
-export type Format = "json" | "flat-json" | "csv" | "po";
+export type Format = "json" | "flat-json" | "csv" | "po" | "xliff";
 
 export function checkFormat(format: string): Format {
-  if (format === "json" || format === "flat-json" || format === "csv" || format === "po") {
+  if (format === "json" || format === "flat-json" || format === "csv" || format === "po" || format === "xliff") {
     return format;
   }
-  throw err(400, "validation", "format must be one of: json, flat-json, csv, po");
+  throw err(400, "validation", "format must be one of: json, flat-json, csv, po, xliff");
 }
 
 export function parseEntries(format: Format, data: unknown): Entry[] {
@@ -215,10 +275,17 @@ export function parseEntries(format: Format, data: unknown): Entry[] {
   if (typeof data !== "string") {
     throw err(400, "validation", `data for format '${format}' must be a string`);
   }
-  return format === "csv" ? parseCsv(data) : parsePo(data);
+  if (format === "csv") return parseCsv(data);
+  if (format === "po") return parsePo(data);
+  return parseXliff(data);
 }
 
-export function serializeEntries(format: Format, entries: Entry[], language: string): { body: string; contentType: string } {
+export function serializeEntries(
+  format: Format,
+  entries: Entry[],
+  language: string,
+  sourceLanguage?: string,
+): { body: string; contentType: string } {
   if (format === "json") {
     return { body: JSON.stringify(unflattenJson(entries), null, 2) + "\n", contentType: "application/json; charset=utf-8" };
   }
@@ -230,5 +297,8 @@ export function serializeEntries(format: Format, entries: Entry[], language: str
   if (format === "csv") {
     return { body: serializeCsv(entries), contentType: "text/csv; charset=utf-8" };
   }
-  return { body: serializePo(entries, language), contentType: "text/plain; charset=utf-8" };
+  if (format === "po") {
+    return { body: serializePo(entries, language), contentType: "text/plain; charset=utf-8" };
+  }
+  return { body: serializeXliff(entries, language, sourceLanguage), contentType: "application/xliff+xml; charset=utf-8" };
 }

@@ -18,6 +18,12 @@
   "ai": {
     "binding": "AI"
   },
+  "r2_buckets": [
+    {
+      "binding": "SCREENSHOTS",
+      "bucket_name": "locodeck-screenshots"
+    }
+  ],
   "observability": {
     "enabled": true,
     "traces": {

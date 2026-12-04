@@ -1,8 +1,8 @@
 # locodeck
 
-**Self-hosted translation management system (TMS)** — a lightweight Tolgee-style platform: projects, languages, keys and translations behind a clean REST API, with a zero-build web dashboard, an agent-friendly CLI, and machine translation powered by Workers AI.
+**Self-hosted translation management system (TMS)** — a lightweight Tolgee-style platform: projects, languages, keys and translations behind a clean REST API, in-context editing on your running app, a zero-build web dashboard, an agent-friendly CLI, and machine translation powered by Workers AI.
 
-Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), Workers AI (machine translation). One command deploys everything.
+Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 (screenshots), Workers AI (machine translation). One command deploys everything.
 
 ![translations grid](docs/screenshots/translations-grid.png)
 
@@ -11,10 +11,13 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), Wor
 - [Features](#features)
 - [Architecture](#architecture)
 - [Quick start](#quick-start)
+- [In-context editing SDK](#in-context-editing-sdk)
 - [CLI](#cli)
 - [REST API](#rest-api)
 - [File formats](#file-formats)
 - [Machine translation](#machine-translation)
+- [Review workflow](#review-workflow)
+- [Webhooks](#webhooks)
 - [Deploy your own](#deploy-your-own)
 - [Development & testing](#development--testing)
 - [Agent integration](#agent-integration)
@@ -24,9 +27,13 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), Wor
 
 - **Projects & languages** — unlimited projects, any number of languages per project, one base language as translation source
 - **Keys & namespaces** — dot-style keys (`home.title`), grouped into namespaces, optional descriptions
-- **Translation grid** — inline editing with base-language context, missing-only filter, state pills (translated / reviewed / machine)
-- **Import & export** — nested JSON, flat JSON, CSV and PO; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
+- **Translation grid** — inline editing with base-language context, missing-only and state filters, state pills (translated / reviewed / machine)
+- **In-context editing** — tiny JS SDK: your app renders translations live, alt+click any text to edit it in place
+- **Import & export** — nested JSON, flat JSON, CSV, PO and XLIFF; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
 - **Machine translation** — fill missing translations with Workers AI (`m2m100-1.2b`, 100+ languages)
+- **Screenshots on keys** — attach UI captures (R2 storage) so translators see context
+- **Review workflow** — approve/reject transitions, `state` filter, per-language reviewed counts in stats
+- **Webhooks** — HMAC-SHA256 signed POSTs on key/translation/import/translate events, with delivery log and test pings
 - **Translation history** — every write is recorded with old/new text and actor
 - **Scoped API keys** — project-level keys with `read` / `write` / `translate` scopes for CI and agents
 - **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step
@@ -71,6 +78,29 @@ Live instance: **https://locodeck.dan-tran.workers.dev**
 
 ![languages](docs/screenshots/languages.png)
 
+## In-context editing SDK
+
+One script tag, no build step on either side. Mark text with `data-lk`, the SDK swaps in the current translation, and translators edit it right on the running app:
+
+```html
+<script src="https://locodeck.dan-tran.workers.dev/sdk/locodeck.js"></script>
+<script>
+  Locodeck.init({
+    baseUrl: "https://locodeck.dan-tran.workers.dev",
+    project: "my-app",
+    apiKey: "ldk_prj_…",   // read scope to load, write scope to edit
+    language: "vi",
+  });
+  await Locodeck.load();
+</script>
+
+<span data-lk="demo.tagline">Never miss your bus again.</span>
+```
+
+Hold **Alt** — every translatable element highlights — and click one to open the in-place editor. Saving writes straight to the project and re-renders. Try it on the bundled demo page at `/demo.html`.
+
+![in-context editing](docs/screenshots/in-context-editing.png)
+
 ## CLI
 
 Zero dependencies, Node.js 18+. Every command supports `--json` and never prompts interactively.
@@ -101,6 +131,16 @@ node cli/bin/locodeck.mjs stats
 
 # list keys
 node cli/bin/locodeck.mjs keys --q home
+
+# review workflow
+node cli/bin/locodeck.mjs review home.title approve --lang vi
+
+# attach a screenshot to a key
+node cli/bin/locodeck.mjs shot home.title --file home.png
+
+# webhooks
+node cli/bin/locodeck.mjs webhooks add --url https://example.com/hook --events translation.updated
+node cli/bin/locodeck.mjs webhooks list
 ```
 
 Environment variables: `LOCODECK_BASE_URL`, `LOCODECK_API_KEY`, `LOCODECK_PROJECT`.
@@ -150,9 +190,28 @@ Errors are always `{ "error": { "code", "message", "details?" } }` with proper H
 | PATCH/DELETE | `/v1/projects/:slug/languages/:tag` | rename, `is_base`, delete (base protected) |
 | GET/POST | `/v1/projects/:slug/keys` | list (`namespace`, `q`, cursor) / create |
 | PATCH/DELETE | `/v1/projects/:slug/keys/:key?namespace=` | rename/move/delete |
-| GET | `/v1/projects/:slug/translations?language=` | grid rows incl. `base_text`; `missing=1`, `q`, cursor |
+| GET | `/v1/projects/:slug/translations?language=` | grid rows incl. `base_text`; `missing=1`, `state=`, `q`, cursor |
 | PUT | `/v1/projects/:slug/translations` | upsert `{namespace, key, language, text, state?}` |
+| POST | `/v1/projects/:slug/translations/review` | `{key, language, action: approve\|reject}` → state transition |
 | GET | `/v1/projects/:slug/translations/history` | audit trail per key+language |
+
+### Screenshots
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/v1/projects/:slug/keys/:key/screenshots` | upload image bytes (`image/png\|jpeg\|webp\|gif`, max 5 MB) |
+| GET | `/v1/projects/:slug/keys/:key/screenshots` | list metadata |
+| GET | `/v1/projects/:slug/screenshots/:id` | binary download |
+| DELETE | `/v1/projects/:slug/screenshots/:id` | remove |
+
+### Webhooks
+
+| Method | Path | Description |
+|---|---|---|
+| GET/POST | `/v1/projects/:slug/webhooks` | list / create `{url, events[]}` (secret shown once) |
+| PATCH/DELETE | `/v1/projects/:slug/webhooks/:id` | update url/events/active / remove |
+| POST | `/v1/projects/:slug/webhooks/:id/test` | send a test ping |
+| GET | `/v1/projects/:slug/webhooks/:id/deliveries` | recent delivery outcomes |
 
 ### Import / export / stats / machine translation
 
@@ -173,18 +232,32 @@ Import is capped at 2000 entries per request — split bigger files and import i
 | `flat-json` | yes | yes | `{"home.title": "…"}` |
 | `csv` | yes | yes | `key,text` header, RFC-4180 quoting |
 | `po` | yes | yes | minimal `msgid`/`msgstr` catalog |
+| `xliff` | yes | yes | XLIFF 1.2 `trans-unit` with base-language `<source>` |
 
 ## Machine translation
 
 `POST /translate` walks keys whose target translation is missing and fills them from the base language using `@cf/meta/m2m100-1.2b`. Responses include `translated`, `failed_keys`, `remaining_missing`; safe to call repeatedly (or with `limit` up to 100) until `remaining_missing` is 0. Machine-produced rows are flagged `mt=1` and shown as `machine` in the dashboard.
+
+## Review workflow
+
+States follow the Tolgee model: `untranslated` → `translated` → `reviewed`. `POST /translations/review` with `action: approve` marks a translation reviewed; `reject` drops it back to `translated`. The grid filters by state, and `stats` reports reviewed counts per language. Machine output starts as `translated` with `mt=1` — review is how you sign it off.
+
+## Webhooks
+
+Subscribe a project URL to `key.created`, `key.updated`, `key.deleted`, `translation.updated`, `import.completed`, `translate.completed`. Payloads are POSTed as `{event, project, data, at}` with an `x-locodeck-signature: sha256=<hmac>` header — verify with the per-webhook secret shown once at creation. Deliveries are async (never block the API) and logged for inspection; `/test` sends a ping.
+
+![webhooks](docs/screenshots/webhooks.png)
+
+![screenshots on keys](docs/screenshots/screenshots-dialog.png)
 
 ## Deploy your own
 
 Prereqs: a Cloudflare account, `npm install`.
 
 ```bash
-# 1. create the database
+# 1. create the database + screenshots bucket
 npx wrangler d1 create locodeck
+npx wrangler r2 bucket create locodeck-screenshots
 # 2. paste the database_id into wrangler.jsonc
 # 3. apply migrations
 npx wrangler d1 migrations apply locodeck
@@ -199,10 +272,10 @@ The Worker serves both the API and the dashboard on the same hostname. No build 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 22 integration tests: real workerd + real local D1, plus CLI end-to-end
+npm test        # 31 integration tests: real workerd + real local D1 + local R2, plus CLI end-to-end
 ```
 
-Tests wipe `.wrangler/state`, apply migrations fresh, boot the worker and run `node --test` suites covering auth, projects, languages, keys, translations, all four file formats, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`, `--json` modes, exit codes).
+Tests wipe `.wrangler/state`, apply migrations fresh, boot the worker and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes).
 
 ## Agent integration
 
@@ -225,12 +298,10 @@ locodeck push                       # sync up local edits
 
 ## Roadmap
 
-- [ ] In-context editing overlay (translate directly on a running app UI)
-- [ ] Screenshots attached to keys
-- [ ] Runtime JS SDK with caching + dev hot-reload
+- [ ] Runtime JS SDK extras: caching, pluralization, dev hot-reload
 - [ ] Project members & roles
-- [ ] Webhooks on translation change
-- [ ] XLIFF / Android XML / iOS strings formats
+- [ ] Android XML / iOS strings formats
+- [ ] Branching / versioning of translation sets
 
 ## License
 

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { requireScope } from "../auth.ts";
 import { getProjectForActor, getLanguage, getKey, bulkUpsertTranslations, actorLabel } from "../core.ts";
+import { fireWebhooks } from "../webhooks.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -161,6 +162,7 @@ catalogRoutes.post("/:slug/keys", async (c) => {
     .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, ?)")
     .bind(id, project.id, namespace, key, description)
     .run();
+  fireWebhooks(c.executionCtx, c.env.DB, project, "key.created", { key, namespace, description });
   return json({ id, namespace, key, description }, 201);
 });
 
@@ -191,6 +193,12 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
     .prepare("UPDATE keys SET key = ?, namespace = ?, description = ? WHERE id = ?")
     .bind(targetKey, targetNs, body["description"] === undefined ? row.description : description, row.id)
     .run();
+  fireWebhooks(c.executionCtx, c.env.DB, project, "key.updated", {
+    key: targetKey,
+    namespace: targetNs,
+    previous_key: row.key,
+    previous_namespace: row.namespace,
+  });
   return json({ ok: true });
 });
 
@@ -201,6 +209,15 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
   if (!row) throw err(404, "not_found", "Key not found");
+  if (c.env.SCREENSHOTS) {
+    const shots = await c.env.DB
+      .prepare("SELECT id FROM screenshots WHERE key_id = ?")
+      .bind(row.id)
+      .all<{ id: string }>();
+    for (const s of shots.results ?? []) {
+      await c.env.SCREENSHOTS.delete(`${project.id}/${row.id}/${s.id}`);
+    }
+  }
   await c.env.DB.batch([
     c.env.DB
       .prepare(
@@ -208,8 +225,10 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
       )
       .bind(row.id),
     c.env.DB.prepare("DELETE FROM translations WHERE key_id = ?").bind(row.id),
+    c.env.DB.prepare("DELETE FROM screenshots WHERE key_id = ?").bind(row.id),
     c.env.DB.prepare("DELETE FROM keys WHERE id = ?").bind(row.id),
   ]);
+  fireWebhooks(c.executionCtx, c.env.DB, project, "key.deleted", { key: row.key, namespace });
   return json({ ok: true });
 });
 
@@ -227,6 +246,8 @@ catalogRoutes.get("/:slug/translations", async (c) => {
   const q = url.searchParams.get("q");
   const cursor = url.searchParams.get("cursor");
   const missingOnly = url.searchParams.get("missing") === "1";
+  const stateFilter = url.searchParams.get("state");
+  if (stateFilter) validState(stateFilter);
 
   const conds = ["k.project_id = ?"];
   const params: string[] = [project.id];
@@ -244,6 +265,10 @@ catalogRoutes.get("/:slug/translations", async (c) => {
   }
   if (missingOnly) {
     conds.push("(t.text IS NULL OR t.text = '')");
+  }
+  if (stateFilter) {
+    conds.push("t.state = ?");
+    params.push(stateFilter);
   }
   const baseLang = await c.env.DB
     .prepare("SELECT id FROM languages WHERE project_id = ? AND is_base = 1")
@@ -296,7 +321,64 @@ catalogRoutes.put("/:slug/translations", async (c) => {
     actorType,
     actorId,
   );
-  return json({ ok: true, changed: result.inserted + result.updated > 0 });
+  const changed = result.inserted + result.updated > 0;
+  if (changed) {
+    fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
+      key,
+      namespace,
+      language: lang.tag,
+      text,
+      state,
+    });
+  }
+  return json({ ok: true, changed });
+});
+
+// ---------- review workflow ----------
+
+catalogRoutes.post("/:slug/translations/review", async (c) => {
+  const a = requireScope(actor(c), "write");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const body = await c.req.json().catch(() => ({}));
+  const key = reqString(body, "key", 500);
+  checkKey(key);
+  const namespace = optString(body, "namespace", 200) || "default";
+  const langTag = reqString(body, "language", 20);
+  const action = reqString(body, "action", 20);
+  if (action !== "approve" && action !== "reject") {
+    throw err(400, "validation", "action must be one of: approve, reject");
+  }
+
+  const lang = await getLanguage(c.env.DB, project.id, langTag);
+  const keyRow = await getKey(c.env.DB, project.id, namespace, key);
+  if (!keyRow) throw err(404, "not_found", `Key '${key}' not found in namespace '${namespace}'`);
+
+  const existing = await c.env.DB
+    .prepare("SELECT id, text, state, mt FROM translations WHERE key_id = ? AND language_id = ?")
+    .bind(keyRow.id, lang.id)
+    .first<{ id: string; text: string; state: string; mt: number }>();
+  if (!existing || existing.text === "") {
+    throw err(409, "conflict", "Nothing to review: translation is empty");
+  }
+  const state = action === "approve" ? "reviewed" : "translated";
+
+  const { actorType, actorId } = actorLabel(a);
+  await bulkUpsertTranslations(
+    c.env.DB,
+    lang.id,
+    [{ keyId: keyRow.id, text: existing.text, state, mt: existing.mt }],
+    actorType,
+    actorId,
+  );
+  fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
+    key,
+    namespace,
+    language: lang.tag,
+    text: existing.text,
+    state,
+    review: action,
+  });
+  return json({ ok: true, key, language: lang.tag, state });
 });
 
 catalogRoutes.get("/:slug/translations/history", async (c) => {

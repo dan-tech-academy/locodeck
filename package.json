@@ -1,10 +1,10 @@
 {
   "name": "locodeck",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "description": "Self-hosted translation management system on Cloudflare Workers + D1",
   "scripts": {
     "test": "node test/run.mjs",
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --local --port 8787",
     "deploy": "wrangler deploy",
     "migrations:apply": "wrangler d1 migrations apply locodeck"
   },

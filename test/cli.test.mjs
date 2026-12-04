@@ -148,6 +148,66 @@ test("cli api key auth without login", async () => {
   assert.equal(parsed.data.length, 3);
 });
 
+test("cli review approve/reject", async () => {
+  const approve = cliJson(["review", "home.start", "approve", "--lang", "vi"], state.dir);
+  assert.equal(approve.state, "reviewed");
+
+  const reject = cliJson(["review", "home.start", "reject", "--lang", "vi"], state.dir);
+  assert.equal(reject.state, "translated");
+
+  const bad = cli(["review", "home.start", "--lang", "vi"], state.dir);
+  assert.equal(bad.status, 2);
+});
+
+test("cli shot upload + shots list", async () => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  writeFileSync(join(state.dir, "pixel.png"), png);
+
+  const up = cliJson(["shot", "home.start", "--file", "pixel.png"], state.dir);
+  assert.equal(up.filename, "pixel.png");
+  assert.equal(up.size, png.length);
+
+  const list = cliJson(["shots", "home.start"], state.dir);
+  assert.equal(list.data.length, 1);
+
+  const badFile = cli(["shot", "home.start", "--file", "locales/en.json"], state.dir);
+  assert.equal(badFile.status, 2);
+});
+
+test("cli xliff pull/push roundtrip", async () => {
+  const dirX = mkdtempSync(join(tmpdir(), "locodeck-clix-"));
+  const link = cliJson(["init", "--project", "cli-demo", "--format", "xliff"], dirX);
+  assert.equal(link.format, "xliff");
+
+  const pulled = cliJson(["pull", "--lang", "vi"], dirX);
+  assert.equal(pulled.written[0].file.endsWith("vi.xlf"), true);
+  const xlf = readFileSync(join(dirX, "locales/vi.xlf"), "utf8");
+  assert.ok(xlf.includes('<trans-unit id="home.start">'));
+
+  const pushed = cliJson(["push", "--file", "locales/vi.xlf"], dirX);
+  assert.equal(pushed.results[0].total_entries >= 1, true);
+});
+
+test("cli webhooks add/list/test/delete", async () => {
+  const add = cliJson(["webhooks", "add", "--url", "http://127.0.0.1:1/unreachable", "--events", "translation.updated"], state.dir);
+  assert.ok(add.secret.startsWith("whsec_"));
+
+  const list = cliJson(["webhooks", "list"], state.dir);
+  assert.equal(list.data.length, 1);
+
+  const testRes = cliJson(["webhooks", "test", add.id], state.dir);
+  assert.equal(testRes.ok, false); // unreachable target, but delivery was attempted
+
+  const del = cliJson(["webhooks", "delete", add.id], state.dir);
+  assert.equal(del.ok, true);
+
+  const after = cliJson(["webhooks", "list"], state.dir);
+  assert.equal(after.data.length, 0);
+});
+
 test("cli errors: usage exit 2, unauth exit 1", async () => {
   const noCmd = cli(["translate"], state.dir); // missing --lang
   assert.equal(noCmd.status, 2);
