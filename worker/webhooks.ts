@@ -102,7 +102,22 @@ function parseEvents(raw: unknown): string {
   return clean.join(",");
 }
 
-function checkUrl(url: string): void {
+function isPrivateHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return (
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h === "0.0.0.0" ||
+    h === "[::1]" ||
+    h === "::1" ||
+    /^127\./.test(h) ||
+    /^10\./.test(h) ||
+    /^192\.168\./.test(h) ||
+    /^172\.(1[6-9]|2[0-9]|3[01])\./.test(h)
+  );
+}
+
+function checkUrl(url: string, allowPrivate: boolean): void {
   let u: URL;
   try {
     u = new URL(url);
@@ -111,6 +126,24 @@ function checkUrl(url: string): void {
   }
   if (u.protocol !== "https:" && u.protocol !== "http:") {
     throw err(400, "validation", "webhook url must be http(s)", { field: "url" });
+  }
+  const host = u.hostname.toLowerCase();
+  // link-local / cloud metadata endpoints are never legitimate targets
+  if (host.startsWith("169.254.")) {
+    throw err(400, "validation", "webhook url must not target link-local addresses", { field: "url" });
+  }
+  // loopback/RFC1918 targets only make sense against a locally-run instance
+  if (!allowPrivate && isPrivateHost(host)) {
+    throw err(400, "validation", "webhook url must be a public host", { field: "url" });
+  }
+}
+
+function allowPrivateWebhookTargets(requestUrl: string): boolean {
+  try {
+    const h = new URL(requestUrl).hostname;
+    return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+  } catch {
+    return false;
   }
 }
 
@@ -133,11 +166,13 @@ webhookRoutes.get("/:slug/webhooks", async (c) => {
 });
 
 webhookRoutes.post("/:slug/webhooks", async (c) => {
-  const a = requireScope(actor(c), "write");
+  // webhook payloads carry translation text, so creating one requires read
+  // scope too — a write-only key must not be able to exfiltrate content
+  const a = requireScope(requireScope(actor(c), "write"), "read");
   const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const url = reqString(body, "url", 1000);
-  checkUrl(url);
+  checkUrl(url, allowPrivateWebhookTargets(c.req.url));
   const events = parseEvents(body["events"]);
   const secret = typeof body["secret"] === "string" && body["secret"] ? body["secret"] : `whsec_${crypto.randomUUID().replace(/-/g, "")}`;
 
@@ -160,7 +195,7 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
 
   const body = await c.req.json().catch(() => ({}));
   const url = typeof body["url"] === "string" && body["url"] ? body["url"] : row.url;
-  checkUrl(url);
+  checkUrl(url, allowPrivateWebhookTargets(c.req.url));
   const events = body["events"] === undefined ? row.events : parseEvents(body["events"]);
   const active = body["active"] === undefined ? row.active : body["active"] ? 1 : 0;
   await c.env.DB
@@ -173,9 +208,17 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
 webhookRoutes.delete("/:slug/webhooks/:id", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  // verify ownership before touching anything: delivery rows are keyed by
+  // webhook id alone, so deleting without the project check would erase
+  // another project's delivery history
+  const row = await c.env.DB
+    .prepare("SELECT id FROM webhooks WHERE id = ? AND project_id = ?")
+    .bind(c.req.param("id"), project.id)
+    .first<{ id: string }>();
+  if (!row) throw err(404, "not_found", "Webhook not found");
   await c.env.DB.batch([
-    c.env.DB.prepare("DELETE FROM webhook_deliveries WHERE webhook_id = ?").bind(c.req.param("id")),
-    c.env.DB.prepare("DELETE FROM webhooks WHERE id = ? AND project_id = ?").bind(c.req.param("id"), project.id),
+    c.env.DB.prepare("DELETE FROM webhook_deliveries WHERE webhook_id = ?").bind(row.id),
+    c.env.DB.prepare("DELETE FROM webhooks WHERE id = ?").bind(row.id),
   ]);
   return json({ ok: true });
 });
