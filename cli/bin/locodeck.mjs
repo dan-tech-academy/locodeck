@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 
 import { homedir } from "node:os";
 import { join, basename } from "node:path";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const CONFIG_DIR = join(homedir(), ".locodeck");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 const LINK_FILE = ".locodeck.json";
@@ -145,6 +145,7 @@ function readEntries(file, format) {
   }
   if (format === "csv" || file.endsWith(".csv")) return { format: "csv", data: content };
   if (format === "po" || file.endsWith(".po")) return { format: "po", data: content };
+  if (format === "xliff" || file.endsWith(".xlf") || file.endsWith(".xliff")) return { format: "xliff", data: content };
   die(`cannot detect format of ${file} (use --format)`);
 }
 
@@ -237,7 +238,7 @@ commands.pull = async ({ flags, jsonMode }) => {
   mkdirSync(dir, { recursive: true });
   const written = [];
   for (const lang of languages) {
-    const ext = format === "json" || format === "flat-json" ? "json" : format;
+    const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
     const text = await call(
       "GET",
       `/v1/projects/${encodeURIComponent(project)}/export?language=${encodeURIComponent(lang)}&format=${format}&namespace=${encodeURIComponent(namespace)}`,
@@ -375,6 +376,115 @@ commands.set = async ({ flags, jsonMode, positional }) => {
   out(res, jsonMode);
 };
 
+commands.review = async ({ flags, positional, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const key = positional[0];
+  const action = positional[1] || flags.action;
+  const lang = flags.lang;
+  if (!key || !lang || !action) {
+    die("usage: locodeck review <key> <approve|reject> --lang <tag> [--namespace ns]", 2, jsonMode);
+  }
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace || "default";
+  const res = await call("POST", `/v1/projects/${encodeURIComponent(project)}/translations/review`, {
+    token,
+    baseUrl,
+    jsonMode,
+    body: { key, namespace, language: lang, action },
+  });
+  if (!jsonMode) process.stdout.write(`${key} [${lang}] -> ${res.state}\n`);
+  out(res, jsonMode);
+};
+
+commands.shot = async ({ flags, positional, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const key = positional[0];
+  const file = flags.file;
+  if (!key || !file) die("usage: locodeck shot <key> --file <image.png> [--namespace ns]", 2, jsonMode);
+  if (!existsSync(file)) die(`file '${file}' does not exist`, 2, jsonMode);
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace || "default";
+  const ext = file.toLowerCase().split(".").pop();
+  const mime = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" }[ext];
+  if (!mime) die(`unsupported image type '.${ext}' (png, jpg, webp, gif)`, 2, jsonMode);
+
+  const bytes = readFileSync(file);
+  const url = `${baseUrl}/v1/projects/${encodeURIComponent(project)}/keys/${encodeURIComponent(key)}/screenshots?namespace=${encodeURIComponent(namespace)}&filename=${encodeURIComponent(basename(file))}`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": mime },
+    body: bytes,
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok) die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
+  if (!jsonMode) process.stdout.write(`uploaded ${j.filename} (${j.size} bytes) for key '${key}'\n`);
+  out(j, jsonMode);
+};
+
+commands.shots = async ({ flags, positional, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const key = positional[0];
+  if (!key) die("usage: locodeck shots <key> [--namespace ns]", 2, jsonMode);
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace || "default";
+  const res = await call(
+    "GET",
+    `/v1/projects/${encodeURIComponent(project)}/keys/${encodeURIComponent(key)}/screenshots?namespace=${encodeURIComponent(namespace)}`,
+    { token, baseUrl, jsonMode },
+  );
+  if (jsonMode) return out(res, jsonMode);
+  printTable(res.data, ["id", "filename", "size", "created_at"]);
+};
+
+commands.webhooks = async ({ flags, positional, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const sub = positional[0] || "list";
+  const base = `/v1/projects/${encodeURIComponent(project)}/webhooks`;
+
+  if (sub === "list") {
+    const res = await call("GET", base, { token, baseUrl, jsonMode });
+    if (jsonMode) return out(res, jsonMode);
+    printTable(res.data, ["id", "url", "events", "active"]);
+    return;
+  }
+  if (sub === "add") {
+    if (!flags.url || !flags.events) {
+      die("usage: locodeck webhooks add --url <https://...> --events key.created,translation.updated [--secret s]", 2, jsonMode);
+    }
+    const body = { url: flags.url, events: flags.events };
+    if (flags.secret) body.secret = flags.secret;
+    const res = await call("POST", base, { token, baseUrl, jsonMode, body });
+    if (!jsonMode) {
+      process.stdout.write(`webhook ${res.id} created\nsecret (store it, shown once): ${res.secret}\n`);
+    }
+    out(res, jsonMode);
+    return;
+  }
+  if (sub === "delete" || sub === "test" || sub === "deliveries") {
+    const id = positional[1];
+    if (!id) die(`usage: locodeck webhooks ${sub} <id>`, 2, jsonMode);
+    if (sub === "delete") {
+      const res = await call("DELETE", `${base}/${encodeURIComponent(id)}`, { token, baseUrl, jsonMode });
+      if (!jsonMode) process.stdout.write(`webhook ${id} deleted\n`);
+      return out(res, jsonMode);
+    }
+    if (sub === "test") {
+      const res = await call("POST", `${base}/${encodeURIComponent(id)}/test`, { token, baseUrl, jsonMode });
+      if (!jsonMode) process.stdout.write(`test delivery: ${res.ok ? `HTTP ${res.status}` : `failed: ${res.error}`}\n`);
+      return out(res, jsonMode);
+    }
+    const res = await call("GET", `${base}/${encodeURIComponent(id)}/deliveries`, { token, baseUrl, jsonMode });
+    if (jsonMode) return out(res, jsonMode);
+    printTable(res.data, ["event", "status", "error", "created_at"]);
+    return;
+  }
+  die(`unknown webhooks subcommand '${sub}' (list, add, delete, test, deliveries)`, 2, jsonMode);
+};
+
 // ---------- main ----------
 
 const USAGE = `locodeck ${VERSION} — translation management CLI
@@ -393,6 +503,10 @@ commands:
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys (loops until done)
   set <key> --lang vi --text "..."                   upsert one translation
+  review <key> approve|reject --lang vi              review workflow state transition
+  shot <key> --file image.png                        attach a screenshot to a key
+  shots <key>                                        list screenshots of a key
+  webhooks list|add|delete|test|deliveries           manage project webhooks
 
 global flags:
   --json                 machine-readable output on stdout

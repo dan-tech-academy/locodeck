@@ -66,7 +66,7 @@ async function batchRun(db: D1Database, stmts: D1PreparedStatement[]): Promise<v
 export async function bulkUpsertTranslations(
   db: D1Database,
   languageId: string,
-  items: { keyId: string; text: string; state: string; mt: number }[],
+  items: { keyId: string; text: string; state?: string; mt: number }[],
   actorType: string,
   actorId: string | null,
 ): Promise<{ inserted: number; updated: number; unchanged: number }> {
@@ -92,12 +92,13 @@ export async function bulkUpsertTranslations(
     const existing = existingByKeyId.get(it.keyId);
     if (!existing) {
       const id = uuid();
+      const state = it.state ?? (it.text === "" ? "untranslated" : "translated");
       stmts.push(
         db
           .prepare(
             "INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
           )
-          .bind(id, it.keyId, languageId, it.text, it.state, it.mt, now),
+          .bind(id, it.keyId, languageId, it.text, state, it.mt, now),
         db
           .prepare(
             "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, NULL, ?, ?, ?)",
@@ -105,11 +106,19 @@ export async function bulkUpsertTranslations(
           .bind(uuid(), id, it.text, actorType, actorId),
       );
       inserted++;
-    } else if (existing.text !== it.text || existing.state !== it.state) {
+      continue;
+    }
+    // When the caller does not specify a state: preserve the existing one if the
+    // text is unchanged (re-imports must not wipe review approvals); when the
+    // text changed it needs re-review — 'translated', or 'untranslated' if the
+    // new text is empty.
+    const textChanged = existing.text !== it.text;
+    const state = it.state ?? (textChanged ? (it.text === "" ? "untranslated" : "translated") : existing.state);
+    if (textChanged || existing.state !== state) {
       stmts.push(
         db
           .prepare("UPDATE translations SET text = ?, state = ?, mt = ?, updated_at = ? WHERE id = ?")
-          .bind(it.text, it.state, it.mt, now, existing.id),
+          .bind(it.text, state, it.mt, now, existing.id),
         db
           .prepare(
             "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, ?, ?, ?, ?)",
