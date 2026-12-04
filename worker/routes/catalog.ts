@@ -9,6 +9,7 @@ import {
   reqString,
   optString,
   uuid,
+  nowIso,
   checkLangTag,
   checkKey,
   limitParam,
@@ -266,7 +267,11 @@ catalogRoutes.get("/:slug/translations", async (c) => {
   if (missingOnly) {
     conds.push("(t.text IS NULL OR t.text = '')");
   }
-  if (stateFilter) {
+  if (stateFilter === "untranslated") {
+    // keys with no translation row are untranslated too
+    conds.push("(t.state = ? OR t.state IS NULL)");
+    params.push(stateFilter);
+  } else if (stateFilter) {
     conds.push("t.state = ?");
     params.push(stateFilter);
   }
@@ -307,7 +312,8 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   const namespace = optString(body, "namespace", 200) || "default";
   const langTag = reqString(body, "language", 20);
   const text = reqString(body, "text", 100000);
-  const state = validState(optString(body, "state", 20) || "translated");
+  const stateRaw = optString(body, "state", 20);
+  const state = stateRaw ? validState(stateRaw) : undefined;
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
   const keyRow = await getKey(c.env.DB, project.id, namespace, key);
@@ -354,30 +360,37 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
   if (!keyRow) throw err(404, "not_found", `Key '${key}' not found in namespace '${namespace}'`);
 
   const existing = await c.env.DB
-    .prepare("SELECT id, text, state, mt FROM translations WHERE key_id = ? AND language_id = ?")
+    .prepare("SELECT id, text, state FROM translations WHERE key_id = ? AND language_id = ?")
     .bind(keyRow.id, lang.id)
-    .first<{ id: string; text: string; state: string; mt: number }>();
+    .first<{ id: string; text: string; state: string }>();
   if (!existing || existing.text === "") {
     throw err(409, "conflict", "Nothing to review: translation is empty");
   }
   const state = action === "approve" ? "reviewed" : "translated";
 
-  const { actorType, actorId } = actorLabel(a);
-  await bulkUpsertTranslations(
-    c.env.DB,
-    lang.id,
-    [{ keyId: keyRow.id, text: existing.text, state, mt: existing.mt }],
-    actorType,
-    actorId,
-  );
-  fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
-    key,
-    namespace,
-    language: lang.tag,
-    text: existing.text,
-    state,
-    review: action,
-  });
+  // Touch only the state column: rewriting the text here could clobber a
+  // concurrent translator edit committed after the SELECT above.
+  if (existing.state !== state) {
+    const { actorType, actorId } = actorLabel(a);
+    await c.env.DB.batch([
+      c.env.DB
+        .prepare("UPDATE translations SET state = ?, updated_at = ? WHERE id = ?")
+        .bind(state, nowIso(), existing.id),
+      c.env.DB
+        .prepare(
+          "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(uuid(), existing.id, existing.text, existing.text, actorType, actorId),
+    ]);
+    fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
+      key,
+      namespace,
+      language: lang.tag,
+      text: existing.text,
+      state,
+      review: action,
+    });
+  }
   return json({ ok: true, key, language: lang.tag, state });
 });
 

@@ -79,10 +79,11 @@ transferRoutes.post("/:slug/import", async (c) => {
   }
 
   const { actorType, actorId } = actorLabel(a);
+  // state left unspecified: bulkUpsertTranslations preserves review approvals
+  // when the text is unchanged and resets to 'translated' when it changed.
   const items = entries.map(([key, text]) => ({
     keyId: keyIdByKey.get(key)!,
     text,
-    state: text === "" ? "untranslated" : "translated",
     mt: 0,
   }));
   const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorType, actorId);
