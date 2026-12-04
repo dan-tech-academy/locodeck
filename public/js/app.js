@@ -421,6 +421,11 @@ async function loadRows(fresh) {
         <a href="#" class="muted" style="font-size:12px" data-shots="${esc(r.key)}" data-ns="${esc(r.namespace)}">shots</a>
       </div>
       ${gridState.langs.map((lang) => langCellHtml(r.key, r.namespace, lang, r.translations[lang])).join("")}`;
+    // textarea innerHTML drops a leading newline (HTML parsing rule); assign
+    // values programmatically so leading newlines survive intact
+    div.querySelectorAll("textarea").forEach((ta) => {
+      ta.value = ta.dataset.saved;
+    });
     rows.appendChild(div);
   }
 }
