@@ -319,6 +319,24 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   const keyRow = await getKey(c.env.DB, project.id, namespace, key);
   if (!keyRow) throw err(404, "not_found", `Key '${key}' not found in namespace '${namespace}'`);
 
+  const existing = await c.env.DB
+    .prepare("SELECT text, state FROM translations WHERE key_id = ? AND language_id = ?")
+    .bind(keyRow.id, lang.id)
+    .first<{ text: string; state: string }>();
+  // mirror bulkUpsertTranslations' state resolution so the webhook payload
+  // carries the state actually saved, not just the one explicitly requested
+  const effState =
+    state ??
+    (existing
+      ? existing.text !== text
+        ? text === ""
+          ? "untranslated"
+          : "translated"
+        : existing.state
+      : text === ""
+        ? "untranslated"
+        : "translated");
+
   const { actorType, actorId } = actorLabel(a);
   const result = await bulkUpsertTranslations(
     c.env.DB,
@@ -334,7 +352,7 @@ catalogRoutes.put("/:slug/translations", async (c) => {
       namespace,
       language: lang.tag,
       text,
-      state,
+      state: effState,
     });
   }
   return json({ ok: true, changed });
