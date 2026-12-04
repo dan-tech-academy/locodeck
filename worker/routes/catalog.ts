@@ -411,7 +411,14 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   checkKey(key);
   const namespace = optString(body, "namespace", 200) || "default";
   const langTag = reqString(body, "language", 20);
-  const text = reqString(body, "text", 100000);
+  // empty text is valid: it means clearing the translation (state -> untranslated)
+  if (typeof body.text !== "string") {
+    throw err(400, "validation", "Missing or invalid field: text", { field: "text" });
+  }
+  if (body.text.length > 100000) {
+    throw err(400, "validation", "Field too long: text (max 100000)", { field: "text" });
+  }
+  const text = body.text;
   const stateRaw = optString(body, "state", 20);
   const state = stateRaw ? validState(stateRaw) : undefined;
 
