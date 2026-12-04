@@ -274,7 +274,7 @@ The Worker serves both the API and the dashboard on the same hostname. No build 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 37 integration tests: real workerd + real local D1 + local R2, plus CLI end-to-end
+npm test        # 41 integration tests: real workerd + real local D1 + local R2, plus CLI end-to-end
 ```
 
 Tests wipe `.wrangler/state`, apply migrations fresh, boot the worker and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes).

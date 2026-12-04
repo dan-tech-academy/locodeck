@@ -878,6 +878,103 @@ test("screenshot oversize upload rejected before buffering", async () => {
   assert.match(body.error.message, /too large/);
 });
 
+test("import emptying a translation marks it untranslated", async () => {
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { namespace: "default", key: "hello.sq", language: "vi", text: "Tạm thời có text" },
+  });
+  const imp = await api("/v1/projects/demo-app/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "flat-json", data: { "hello.sq": "" } },
+  });
+  assert.equal(imp.body.updated, 1);
+  const row = await api("/v1/projects/demo-app/translations?language=vi&q=hello.sq", { token: state.token });
+  assert.equal(row.body.data[0].text, "");
+  assert.equal(row.body.data[0].state, "untranslated");
+});
+
+test("translation webhook carries the state actually saved", async () => {
+  const { createServer } = await import("node:http");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      received.push({ headers: req.headers, body });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((r) => server.listen(8978, "127.0.0.1", r));
+  try {
+    const created = await api("/v1/projects/demo-app/webhooks", {
+      method: "POST",
+      token: state.token,
+      body: { url: "http://127.0.0.1:8978/hook", events: ["translation.updated"] },
+    });
+    assert.equal(created.status, 201);
+
+    // PUT without an explicit state: payload must carry the state actually
+    // saved — text changed here, so it resets to 'translated'
+    await api("/v1/projects/demo-app/translations", {
+      method: "PUT",
+      token: state.token,
+      body: { namespace: "default", key: "home.start", language: "vi", text: "Bắt đầu ngay bây giờ!" },
+    });
+    let hit = null;
+    for (let i = 0; i < 40 && !hit; i++) {
+      hit = received.find((r) => r.headers["x-locodeck-event"] === "translation.updated");
+      if (!hit) await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.ok(hit, "webhook not delivered");
+    const payload = JSON.parse(hit.body);
+    assert.equal(payload.data.state, "translated");
+    assert.equal(payload.data.text, "Bắt đầu ngay bây giờ!");
+
+    await api(`/v1/projects/demo-app/webhooks/${created.body.id}`, { method: "DELETE", token: state.token });
+  } finally {
+    server.close();
+  }
+});
+
+test("xliff id attribute containing '>' and decoy id in other attrs", async () => {
+  const xlf = `<?xml version="1.0"?>
+<xliff version="1.2"><file source-language="en" target-language="vi"><body>
+  <trans-unit id="hello.gt&gt;key"><source>GT</source><target>Lớn hơn</target></trans-unit>
+  <trans-unit resname="id='decoy'" id="hello.real"><source>Real</source><target>Thật</target></trans-unit>
+</body></file></xliff>`;
+  const imp = await api("/v1/projects/demo-app/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "xliff", data: xlf },
+  });
+  assert.equal(imp.status, 200);
+  assert.equal(imp.body.inserted + imp.body.updated, 2);
+  const gt = await api("/v1/projects/demo-app/translations?language=vi&q=hello.gt", { token: state.token });
+  assert.equal(gt.body.data[0].key, "hello.gt>key");
+  assert.equal(gt.body.data[0].text, "Lớn hơn");
+  const real = await api("/v1/projects/demo-app/translations?language=vi&q=hello.real", { token: state.token });
+  assert.equal(real.body.data[0].text, "Thật");
+});
+
+test("public dns names that look like private prefixes are allowed", async () => {
+  const ok1 = await api("/v1/projects/demo-app/webhooks", {
+    method: "POST",
+    token: state.token,
+    body: { url: "https://10.example.com/hook", events: ["key.created"] },
+  });
+  assert.equal(ok1.status, 201);
+  await api(`/v1/projects/demo-app/webhooks/${ok1.body.id}`, { method: "DELETE", token: state.token });
+  // but the metadata ip literal itself is always rejected
+  const meta = await api("/v1/projects/demo-app/webhooks", {
+    method: "POST",
+    token: state.token,
+    body: { url: "http://169.254.169.254/latest", events: ["key.created"] },
+  });
+  assert.equal(meta.status, 400);
+});
+
 test("cors preflight for SDK cross-origin calls", async () => {
   const res = await fetch(`${BASE}/v1/projects/demo-app/keys`, {
     method: "OPTIONS",
