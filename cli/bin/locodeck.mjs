@@ -353,6 +353,44 @@ commands.translate = async ({ flags, jsonMode }) => {
   }
 };
 
+commands.qa = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const lang = flags.lang;
+  if (!lang) die("usage: locodeck qa --lang <tag> [--namespace ns]", 2, jsonMode);
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace;
+  const qs =
+    `?language=${encodeURIComponent(lang)}` +
+    (namespace ? `&namespace=${encodeURIComponent(namespace)}` : "");
+  const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa${qs}`, { token, baseUrl, jsonMode });
+  if (jsonMode) return out(res, jsonMode);
+  if (res.data.length === 0) {
+    process.stdout.write(`no issues for ${lang}\n`);
+    return;
+  }
+  for (const row of res.data) {
+    process.stdout.write(`${row.key} [${row.language}]\n`);
+    for (const i of row.issues) process.stdout.write(`  ${i.code}: ${i.detail}\n`);
+  }
+};
+
+commands.settings = async ({ flags, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const autoMt = flags["auto-mt"];
+  if (autoMt === undefined) die("usage: locodeck settings --auto-mt on|off", 2, jsonMode);
+  const val = autoMt === true || autoMt === "on" || autoMt === "true";
+  await call("PATCH", `/v1/projects/${encodeURIComponent(project)}`, {
+    token,
+    baseUrl,
+    jsonMode,
+    body: { auto_mt: val },
+  });
+  if (!jsonMode) process.stdout.write(`auto-mt ${val ? "on" : "off"} for ${project}\n`);
+  out({ project, auto_mt: val }, jsonMode);
+};
+
 commands.set = async ({ flags, jsonMode, positional }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const project = resolveProject(flags, jsonMode);
@@ -502,6 +540,8 @@ commands:
   keys [--q text] [--namespace ns]                   list keys
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys (loops until done)
+  qa --lang vi                                       report QA issues (placeholder/brace/trailing-space mismatches)
+  settings --auto-mt on|off                          auto machine-translate on base-language edits
   set <key> --lang vi --text "..."                   upsert one translation
   review <key> approve|reject --lang vi              review workflow state transition
   shot <key> --file image.png                        attach a screenshot to a key

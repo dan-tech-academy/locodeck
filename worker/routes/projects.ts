@@ -63,6 +63,7 @@ projectRoutes.get("/:slug", async (c) => {
     id: project.id,
     slug: project.slug,
     name: project.name,
+    auto_mt: !!project.auto_mt,
     languages: langs.results ?? [],
     key_count: keyCount?.n ?? 0,
   });
@@ -73,8 +74,13 @@ projectRoutes.patch("/:slug", async (c) => {
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 200);
-  if (!name) throw err(400, "validation", "Nothing to update (supported: name)");
-  await c.env.DB.prepare("UPDATE projects SET name = ? WHERE id = ?").bind(name, project.id).run();
+  const autoMt = body["auto_mt"];
+  if (!name && autoMt === undefined) throw err(400, "validation", "Nothing to update (supported: name, auto_mt)");
+  if (autoMt !== undefined && typeof autoMt !== "boolean") throw err(400, "validation", "auto_mt must be a boolean");
+  if (name) await c.env.DB.prepare("UPDATE projects SET name = ? WHERE id = ?").bind(name, project.id).run();
+  if (autoMt !== undefined) {
+    await c.env.DB.prepare("UPDATE projects SET auto_mt = ? WHERE id = ?").bind(autoMt ? 1 : 0, project.id).run();
+  }
   return json({ ok: true });
 });
 

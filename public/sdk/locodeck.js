@@ -53,10 +53,65 @@
     });
   }
 
-  function t(key, fallback) {
+  // minimal ICU: simple {var} placeholders and one-level {n, plural, ...} blocks
+  function pluralBlocks(text) {
+    var blocks = [];
+    var re = /\{\s*([A-Za-z_]\w*)\s*,\s*plural\s*,/g;
+    var m;
+    while ((m = re.exec(text))) {
+      var i = m.index + m[0].length;
+      var cases = {};
+      for (;;) {
+        while (i < text.length && /\s/.test(text[i])) i++;
+        if (text[i] === "}") {
+          i++;
+          break;
+        }
+        var sel = /^([A-Za-z]+|=\d+)\s*\{/.exec(text.slice(i));
+        if (!sel) return blocks; // malformed: leave as-is
+        i += sel[0].length;
+        var depth = 1;
+        var bodyStart = i;
+        while (i < text.length && depth > 0) {
+          if (text[i] === "{") depth++;
+          else if (text[i] === "}") depth--;
+          i++;
+        }
+        cases[sel[1]] = text.slice(bodyStart, i - 1);
+      }
+      blocks.push({ name: m[1], start: m.index, end: i, cases: cases });
+    }
+    return blocks;
+  }
+
+  function formatText(text, vars, lang) {
+    var out = text;
+    var blocks = pluralBlocks(text);
+    for (var bi = 0; bi < blocks.length; bi++) {
+      var b = blocks[bi];
+      var count = Number(vars[b.name]);
+      if (!isFinite(count)) continue;
+      var cat = "other";
+      try {
+        cat = new Intl.PluralRules(lang).select(count);
+      } catch (e) {
+        cat = count === 1 ? "one" : "other";
+      }
+      var body = b.cases["=" + count] || b.cases[cat] || b.cases.other || "";
+      var rendered = body.replace(/#/g, String(count)).replace(/\{\s*([A-Za-z_]\w*)\s*\}/g, function (_, n) {
+        return vars[n] === undefined ? "{" + n + "}" : String(vars[n]);
+      });
+      out = out.slice(0, b.start) + rendered + out.slice(b.end);
+    }
+    return out.replace(/\{\s*([A-Za-z_]\w*)\s*\}/g, function (_, n) {
+      return vars[n] === undefined ? "{" + n + "}" : String(vars[n]);
+    });
+  }
+
+  function t(key, fallback, vars) {
     var v = state.bundle[key];
-    if (v !== undefined && v !== "") return v;
-    return fallback !== undefined ? fallback : key;
+    var text = v !== undefined && v !== "" ? v : fallback !== undefined ? fallback : key;
+    return vars ? formatText(text, vars, cfg().language) : text;
   }
 
   function apply(root) {

@@ -2,6 +2,9 @@ import { Hono } from "hono";
 import { requireScope } from "../auth.ts";
 import { getProjectForActor, getLanguage, getKey, bulkUpsertTranslations, actorLabel } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
+import { validateIcu } from "../icu.ts";
+import { qaPair } from "../qa.ts";
+import { getBaseLanguage } from "../core.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -403,6 +406,48 @@ function throwNotFoundLang(found: Set<string>, tag: string): void {
   if (!found.has(tag)) throw err(404, "not_found", `Language '${tag}' not found`);
 }
 
+// QA: compare base text against target-language translations and report issues.
+catalogRoutes.get("/:slug/qa", async (c) => {
+  const a = requireScope(actor(c), "read");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const url = new URL(c.req.url);
+  const langTag = url.searchParams.get("language");
+  if (!langTag) throw err(400, "validation", "Missing required query param: language");
+  const namespace = url.searchParams.get("namespace");
+  const limit = limitParam(url);
+
+  const target = await getLanguage(c.env.DB, project.id, langTag);
+  const base = await getBaseLanguage(c.env.DB, project.id);
+  if (target.id === base.id) throw err(400, "validation", "Target language is the base language");
+
+  const conds = ["k.project_id = ?", "bt.text <> ''"];
+  const params: string[] = [project.id];
+  if (namespace) {
+    conds.push("k.namespace = ?");
+    params.push(namespace);
+  }
+  const rows = await c.env.DB
+    .prepare(
+      `SELECT k.key, k.namespace, bt.text AS source_text, tt.text AS target_text
+       FROM keys k
+       JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
+       LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
+       WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+    )
+    .bind(base.id, target.id, ...params, String(limit * 5))
+    .all<{ key: string; namespace: string; source_text: string; target_text: string | null }>();
+
+  const issues = [];
+  for (const r of rows.results ?? []) {
+    const found = qaPair(r.source_text, r.target_text ?? "");
+    if (found.length > 0) {
+      issues.push({ key: r.key, namespace: r.namespace, language: target.tag, issues: found });
+      if (issues.length >= limit) break;
+    }
+  }
+  return json({ language: target.tag, data: issues });
+});
+
 catalogRoutes.put("/:slug/translations", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
@@ -419,6 +464,7 @@ catalogRoutes.put("/:slug/translations", async (c) => {
     throw err(400, "validation", "Field too long: text (max 100000)", { field: "text" });
   }
   const text = body.text;
+  validateIcu(text);
   const stateRaw = optString(body, "state", 20);
   const state = stateRaw ? validState(stateRaw) : undefined;
 
@@ -455,8 +501,54 @@ catalogRoutes.put("/:slug/translations", async (c) => {
       state: effState,
     });
   }
+
+  // auto-MT: a base-language upsert fills missing translations in the other
+  // project languages in the background (marked machine-translated)
+  if (changed && text !== "" && project.auto_mt && c.env.AI) {
+    const base = await getBaseLanguage(c.env.DB, project.id);
+    if (base.id === lang.id) {
+      c.executionCtx.waitUntil(autoTranslateKey(c.executionCtx, c.env, project, keyRow.id, key, namespace, base));
+    }
+  }
   return json({ ok: true, changed });
 });
+
+async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: import("../core.ts").Project, keyId: string, key: string, namespace: string, base: import("../core.ts").Language): Promise<void> {
+  try {
+    const src = await env.DB
+      .prepare("SELECT text FROM translations WHERE key_id = ? AND language_id = ?")
+      .bind(keyId, base.id)
+      .first<{ text: string }>();
+    if (!src || src.text === "") return;
+    const targets = await env.DB
+      .prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 0")
+      .bind(project.id)
+      .all<{ id: string; tag: string }>();
+    const srcLang = base.tag.split("-")[0].toLowerCase();
+    for (const t of targets.results ?? []) {
+      const existing = await env.DB
+        .prepare("SELECT text FROM translations WHERE key_id = ? AND language_id = ?")
+        .bind(keyId, t.id)
+        .first<{ text: string }>();
+      if (existing && existing.text !== "") continue;
+      try {
+        const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
+          text: src.text,
+          source_lang: srcLang,
+          target_lang: t.tag.split("-")[0].toLowerCase(),
+        })) as { translated_text?: string };
+        const mtText = result?.translated_text ?? "";
+        if (!mtText) continue;
+        await bulkUpsertTranslations(env.DB, t.id, [{ keyId, text: mtText, state: "translated", mt: 1 }], "machine", null);
+        fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
+      } catch {
+        // best effort per language
+      }
+    }
+  } catch {
+    // auto-MT must never fail the originating request
+  }
+}
 
 // ---------- review workflow ----------
 

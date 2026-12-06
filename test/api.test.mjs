@@ -897,6 +897,87 @@ test("translations matrix: multi-language rows, filters", async () => {
   assert.equal(noLang.status, 400);
 });
 
+test("ICU validation on write paths", async () => {
+  await api("/v1/projects/demo-app/keys", { method: "POST", token: state.token, body: { key: "qa.icucheck" } });
+
+  const badBrace = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "qa.icucheck", language: "en", text: "{count broken" },
+  });
+  assert.equal(badBrace.status, 400);
+
+  const noOther = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "qa.icucheck", language: "en", text: "{count, plural, one{# item}}" },
+  });
+  assert.equal(noOther.status, 400);
+  assert.match(noOther.body.error.message, /other/);
+
+  const good = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "qa.icucheck", language: "en", text: "{count, plural, one{# item} other{# items}}" },
+  });
+  assert.equal(good.status, 200);
+
+  const badImport = await api("/v1/projects/demo-app/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "json", data: { "qa.icucheck": "{unbalanced" } },
+  });
+  assert.equal(badImport.status, 400);
+});
+
+test("QA endpoint flags placeholder mismatches", async () => {
+  await api("/v1/projects/demo-app/keys", { method: "POST", token: state.token, body: { key: "qa.placeholders" } });
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "qa.placeholders", language: "en", text: "Bus {line} arrives in {minutes} minutes" },
+  });
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "qa.placeholders", language: "vi", text: "Xe {line} den" },
+  });
+
+  const res = await api("/v1/projects/demo-app/qa?language=vi", { token: state.token });
+  assert.equal(res.status, 200);
+  const row = res.body.data.find((r) => r.key === "qa.placeholders");
+  assert.ok(row);
+  const codes = row.issues.map((i) => i.code);
+  assert.ok(codes.includes("missing_placeholder"));
+  assert.ok(row.issues.some((i) => i.detail === "{minutes}"));
+
+  const noLang = await api("/v1/projects/demo-app/qa", { token: state.token });
+  assert.equal(noLang.status, 400);
+  const baseTarget = await api("/v1/projects/demo-app/qa?language=en", { token: state.token });
+  assert.equal(baseTarget.status, 400);
+});
+
+test("project auto_mt flag roundtrip", async () => {
+  const on = await api("/v1/projects/demo-app", {
+    method: "PATCH",
+    token: state.token,
+    body: { auto_mt: true },
+  });
+  assert.equal(on.status, 200);
+  const proj = await api("/v1/projects/demo-app", { token: state.token });
+  assert.equal(proj.body.auto_mt, true);
+  await api("/v1/projects/demo-app", { method: "PATCH", token: state.token, body: { auto_mt: false } });
+  const proj2 = await api("/v1/projects/demo-app", { token: state.token });
+  assert.equal(proj2.body.auto_mt, false);
+
+  const bad = await api("/v1/projects/demo-app", {
+    method: "PATCH",
+    token: state.token,
+    body: { auto_mt: "yes" },
+  });
+  assert.equal(bad.status, 400);
+});
+
 test("PUT translations accepts empty text (clearing a translation)", async () => {
   const res = await api("/v1/projects/demo-app/translations", {
     method: "PUT",

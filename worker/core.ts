@@ -1,7 +1,7 @@
 import type { Actor } from "./auth.ts";
 import { err, uuid, nowIso } from "./util.ts";
 
-export type Project = { id: string; slug: string; name: string; owner_id: string };
+export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
 
@@ -9,7 +9,7 @@ const BATCH_CHUNK = 100;
 
 export async function getProjectForActor(db: D1Database, actor: Actor, slug: string): Promise<Project> {
   const project = await db
-    .prepare("SELECT id, slug, name, owner_id FROM projects WHERE slug = ?")
+    .prepare("SELECT id, slug, name, owner_id, auto_mt FROM projects WHERE slug = ?")
     .bind(slug)
     .first<Project>();
   if (!project) throw err(404, "not_found", "Project not found");
