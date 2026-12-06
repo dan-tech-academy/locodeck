@@ -38,3 +38,25 @@ export async function apiText(path) {
   }
   return res.text();
 }
+
+export async function apiUpload(path, bytes, contentType) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: {
+      "content-type": contentType,
+      ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}),
+    },
+    body: bytes,
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(j?.error?.message || `HTTP ${res.status}`);
+  return j;
+}
+
+export async function apiBlobUrl(path) {
+  const res = await fetch(path, {
+    headers: { ...(getToken() ? { authorization: `Bearer ${getToken()}` } : {}) },
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return URL.createObjectURL(await res.blob());
+}

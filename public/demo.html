@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>locodeck in-context demo</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f5f5f7; color: #1d1d1f; }
+  main { max-width: 640px; margin: 40px auto; padding: 0 20px; }
+  .card { background: #fff; border-radius: 14px; padding: 22px; box-shadow: 0 2px 12px rgba(0,0,0,.06); margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 16px; margin: 0 0 10px; }
+  p { margin: 6px 0; color: #555; }
+  input, select { padding: 7px 10px; border: 1px solid #ddd; border-radius: 8px; font: inherit; margin-right: 6px; }
+  button { padding: 7px 14px; border: 0; border-radius: 8px; background: #0071e3; color: #fff; cursor: pointer; font: inherit; }
+  .hint { font-size: 13px; color: #888; }
+  nav { display: flex; gap: 14px; margin: 10px 0; }
+  nav span { font-weight: 600; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #000; color: #f5f5f7; }
+    .card { background: #1c1c1e; }
+    p { color: #aaa; }
+    input, select { background: #2c2c2e; color: #f5f5f7; border-color: #444; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1 data-lk="demo.title">Bus Companion</h1>
+    <p data-lk="demo.tagline">Never miss your bus again.</p>
+    <nav>
+      <span data-lk="demo.nav.home">Home</span>
+      <span data-lk="demo.nav.routes">Routes</span>
+      <span data-lk="demo.nav.settings">Settings</span>
+    </nav>
+  </div>
+
+  <div class="card">
+    <h2 data-lk="demo.departures">Next departures</h2>
+    <p data-lk="demo.departure_line">Bus 22 arrives in 4 minutes.</p>
+    <p data-lk="demo.cta">Find your bus</p>
+  </div>
+
+  <div class="card">
+    <h2>Connect locodeck</h2>
+    <p class="hint">Paste a project API key (read scope loads translations; write scope enables alt+click editing). Saved only in this browser.</p>
+    <p>
+      <input id="cfg-project" placeholder="project slug" size="14" />
+      <input id="cfg-lang" placeholder="language" size="6" value="vi" />
+      <input id="cfg-key" placeholder="ldk_prj_..." size="30" />
+      <button id="cfg-connect">Connect</button>
+    </p>
+    <p class="hint" id="cfg-status"></p>
+    <p class="hint">Hold Alt and click any translated text above to edit it in place.</p>
+  </div>
+</main>
+
+<script src="/sdk/locodeck.js"></script>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const saved = JSON.parse(localStorage.getItem("locodeck_demo") || "{}");
+  if (saved.project) $("cfg-project").value = saved.project;
+  if (saved.language) $("cfg-lang").value = saved.language;
+  if (saved.apiKey) $("cfg-key").value = saved.apiKey;
+
+  async function connect() {
+    const cfg = {
+      baseUrl: location.origin,
+      project: $("cfg-project").value.trim(),
+      language: $("cfg-lang").value.trim(),
+      apiKey: $("cfg-key").value.trim(),
+      edit: true,
+    };
+    localStorage.setItem("locodeck_demo", JSON.stringify(cfg));
+    try {
+      Locodeck.init(cfg);
+      const n = await Locodeck.load();
+      $("cfg-status").textContent = `Loaded ${n} translations for ${cfg.language} — alt+click any text to edit.`;
+    } catch (e) {
+      $("cfg-status").textContent = String(e.message || e);
+    }
+  }
+  $("cfg-connect").addEventListener("click", connect);
+  if (saved.project && saved.apiKey) connect();
+</script>
+</body>
+</html>

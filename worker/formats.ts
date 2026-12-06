@@ -1,6 +1,6 @@
 import { err } from "./util.ts";
 
-export type Entry = { key: string; text: string };
+export type Entry = { key: string; text: string; source?: string; ns?: string };
 
 // ---------- nested JSON ----------
 
@@ -190,15 +190,109 @@ export function parsePo(data: string): Entry[] {
   return out;
 }
 
+// ---------- XLIFF 1.2 (minimal trans-unit catalog) ----------
+
+function xmlEscape(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function xmlUnescape(s: string): string {
+  return s
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function xmlText(inner: string): string {
+  return xmlUnescape(inner.replace(/<[^>]+>/g, ""));
+}
+
+export function serializeXliff(entries: Entry[], language: string, sourceLanguage?: string): string {
+  // XLIFF trans-unit ids must be unique within the file: when the same key
+  // exists in several namespaces, prefix it so units never collide.
+  const keyCounts = new Map<string, number>();
+  for (const e of entries) keyCounts.set(e.key, (keyCounts.get(e.key) ?? 0) + 1);
+  const usedIds = new Set<string>();
+  const unitId = (e: Entry) => {
+    let id = keyCounts.get(e.key)! > 1 && e.ns ? `${e.ns}:${e.key}` : e.key;
+    // keys may legitimately contain ':', so a prefixed id can collide with a
+    // literal key — disambiguate deterministically instead of merging units
+    if (usedIds.has(id)) {
+      let i = 2;
+      while (usedIds.has(`${id}~${i}`)) i++;
+      id = `${id}~${i}`;
+    }
+    usedIds.add(id);
+    return id;
+  };
+  const units = entries
+    .map(
+      (e) =>
+        `    <trans-unit id="${xmlEscape(unitId(e))}">\n      <source>${xmlEscape(e.source ?? e.key)}</source>\n      <target>${xmlEscape(e.text)}</target>\n    </trans-unit>`,
+    )
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">
+  <file source-language="${xmlEscape(sourceLanguage ?? "en")}" target-language="${xmlEscape(language)}" datatype="plaintext" original="locodeck">
+    <body>
+${units}
+    </body>
+  </file>
+</xliff>
+`;
+}
+
+export function parseXliff(data: string): Entry[] {
+  const out: Entry[] = [];
+  // the opening-tag pattern consumes quoted sections whole, so a '>' inside
+  // an attribute value does not truncate the tag
+  const unitRe = /<trans-unit\b((?:"[^"]*"|'[^']*'|[^"'>])*)>([\s\S]*?)<\/trans-unit>/g;
+  const attrRe = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = unitRe.exec(data)) !== null) {
+    const attrs = m[1];
+    const body = m[2];
+    // pick the attribute named exactly 'id' — an id='…' substring inside
+    // another attribute's value must not redirect the unit
+    let key = "";
+    attrRe.lastIndex = 0;
+    let am: RegExpExecArray | null;
+    while ((am = attrRe.exec(attrs)) !== null) {
+      if (am[1] === "id") {
+        key = xmlUnescape(am[2] ?? am[3] ?? "");
+        break;
+      }
+    }
+    const target = body.match(/<target\b[^>]*>([\s\S]*?)<\/target>/);
+    const selfClosingTarget = /<target\b[^>]*\/\s*>/.test(body);
+    const source = body.match(/<source\b[^>]*>([\s\S]*?)<\/source>/);
+    // an empty or self-closing <target/> means untranslated — never fall back
+    // to the source text in that case; only a fully absent target does that.
+    const text = target ? xmlText(target[1]) : selfClosingTarget ? "" : source ? xmlText(source[1]) : "";
+    if (key) out.push({ key, text });
+  }
+  if (out.length === 0 && !data.includes("<xliff")) {
+    throw err(400, "validation", "data is not valid XLIFF");
+  }
+  return out;
+}
+
 // ---------- dispatch ----------
 
-export type Format = "json" | "flat-json" | "csv" | "po";
+export type Format = "json" | "flat-json" | "csv" | "po" | "xliff";
 
 export function checkFormat(format: string): Format {
-  if (format === "json" || format === "flat-json" || format === "csv" || format === "po") {
+  if (format === "json" || format === "flat-json" || format === "csv" || format === "po" || format === "xliff") {
     return format;
   }
-  throw err(400, "validation", "format must be one of: json, flat-json, csv, po");
+  throw err(400, "validation", "format must be one of: json, flat-json, csv, po, xliff");
 }
 
 export function parseEntries(format: Format, data: unknown): Entry[] {
@@ -215,10 +309,17 @@ export function parseEntries(format: Format, data: unknown): Entry[] {
   if (typeof data !== "string") {
     throw err(400, "validation", `data for format '${format}' must be a string`);
   }
-  return format === "csv" ? parseCsv(data) : parsePo(data);
+  if (format === "csv") return parseCsv(data);
+  if (format === "po") return parsePo(data);
+  return parseXliff(data);
 }
 
-export function serializeEntries(format: Format, entries: Entry[], language: string): { body: string; contentType: string } {
+export function serializeEntries(
+  format: Format,
+  entries: Entry[],
+  language: string,
+  sourceLanguage?: string,
+): { body: string; contentType: string } {
   if (format === "json") {
     return { body: JSON.stringify(unflattenJson(entries), null, 2) + "\n", contentType: "application/json; charset=utf-8" };
   }
@@ -230,5 +331,8 @@ export function serializeEntries(format: Format, entries: Entry[], language: str
   if (format === "csv") {
     return { body: serializeCsv(entries), contentType: "text/csv; charset=utf-8" };
   }
-  return { body: serializePo(entries, language), contentType: "text/plain; charset=utf-8" };
+  if (format === "po") {
+    return { body: serializePo(entries, language), contentType: "text/plain; charset=utf-8" };
+  }
+  return { body: serializeXliff(entries, language, sourceLanguage), contentType: "application/xliff+xml; charset=utf-8" };
 }

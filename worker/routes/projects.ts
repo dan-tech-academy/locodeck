@@ -81,6 +81,15 @@ projectRoutes.patch("/:slug", async (c) => {
 projectRoutes.delete("/:slug", async (c) => {
   const actor = requireUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  if (c.env.SCREENSHOTS) {
+    const shots = await c.env.DB
+      .prepare("SELECT id, key_id FROM screenshots WHERE project_id = ?")
+      .bind(project.id)
+      .all<{ id: string; key_id: string }>();
+    for (const s of shots.results ?? []) {
+      await c.env.SCREENSHOTS.delete(`${project.id}/${s.key_id}/${s.id}`);
+    }
+  }
   // explicit cascades in dependency order (D1 does not enforce FK actions)
   await c.env.DB.batch([
     c.env.DB
@@ -91,9 +100,14 @@ projectRoutes.delete("/:slug", async (c) => {
     c.env.DB
       .prepare("DELETE FROM translations WHERE key_id IN (SELECT id FROM keys WHERE project_id = ?)")
       .bind(project.id),
+    c.env.DB.prepare("DELETE FROM screenshots WHERE project_id = ?").bind(project.id),
     c.env.DB.prepare("DELETE FROM keys WHERE project_id = ?").bind(project.id),
     c.env.DB.prepare("DELETE FROM languages WHERE project_id = ?").bind(project.id),
     c.env.DB.prepare("DELETE FROM api_keys WHERE project_id = ?").bind(project.id),
+    c.env.DB
+      .prepare("DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT id FROM webhooks WHERE project_id = ?)")
+      .bind(project.id),
+    c.env.DB.prepare("DELETE FROM webhooks WHERE project_id = ?").bind(project.id),
     c.env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
   ]);
   return json({ ok: true });
