@@ -866,6 +866,69 @@ test("webhook security: scopes, private hosts, cross-project protection", async 
   assert.equal(delProj.status, 200);
 });
 
+test("translations matrix: multi-language rows, filters", async () => {
+  const res = await api("/v1/projects/demo-app/translations/matrix?languages=en,vi&limit=100", {
+    token: state.token,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.languages, ["en", "vi"]);
+  const row = res.body.data.find((r) => r.key === "home.start");
+  assert.ok(row.translations.en.text.length > 0);
+  assert.equal(row.translations.vi.state, "translated");
+  assert.ok(row.base_text.length > 0);
+
+  // keys without rows appear in untranslated filtering across languages
+  const unt = await api(
+    "/v1/projects/demo-app/translations/matrix?languages=en,vi&state=untranslated&q=never.translated",
+    { token: state.token },
+  );
+  assert.equal(unt.body.data.length, 1);
+  assert.equal(unt.body.data[0].translations.vi, null);
+
+  // missing filter: key missing in at least one selected language
+  const miss = await api("/v1/projects/demo-app/translations/matrix?languages=en,vi&missing=1&q=never.translated", {
+    token: state.token,
+  });
+  assert.equal(miss.body.data.length, 1);
+
+  const badLang = await api("/v1/projects/demo-app/translations/matrix?languages=en,zz", { token: state.token });
+  assert.equal(badLang.status, 404);
+  const noLang = await api("/v1/projects/demo-app/translations/matrix", { token: state.token });
+  assert.equal(noLang.status, 400);
+});
+
+test("PUT translations accepts empty text (clearing a translation)", async () => {
+  const res = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "home.start", language: "vi", text: "" },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.changed, true);
+  const matrix = await api("/v1/projects/demo-app/translations/matrix?languages=en,vi&q=home.start", {
+    token: state.token,
+  });
+  assert.equal(matrix.body.data[0].translations.vi.text, "");
+  assert.equal(matrix.body.data[0].translations.vi.state, "untranslated");
+  // an explicit --state reviewed on empty text is clamped to untranslated
+  const clamp = await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "home.start", language: "vi", text: "", state: "reviewed" },
+  });
+  assert.equal(clamp.status, 200);
+  const matrix2 = await api("/v1/projects/demo-app/translations/matrix?languages=en,vi&q=home.start", {
+    token: state.token,
+  });
+  assert.equal(matrix2.body.data[0].translations.vi.state, "untranslated");
+  // restore for later tests
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "home.start", language: "vi", text: "Bắt đầu" },
+  });
+});
+
 test("screenshot oversize upload rejected before buffering", async () => {
   const big = Buffer.alloc(5 * 1024 * 1024 + 1, 1);
   const res = await fetch(`${BASE}/v1/projects/demo-app/keys/app.title/screenshots?namespace=default`, {

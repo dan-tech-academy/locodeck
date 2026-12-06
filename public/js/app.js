@@ -206,7 +206,7 @@ async function viewTranslations(slug) {
     `<div id="statstrip"></div>
      <div class="card">
        <div class="gridhead">
-         <select id="langsel"></select>
+         <span id="langchips" class="row" style="gap:6px;margin:0"></span>
          <input type="search" id="q" placeholder="Search keys" />
          <select id="statef">
            <option value="">all states</option>
@@ -219,10 +219,7 @@ async function viewTranslations(slug) {
          <button id="addkey">Add key</button>
          <button class="primary" id="mt">Machine translate</button>
        </div>
-       <table>
-         <thead><tr><th style="width:26%">Key</th><th style="width:32%" id="srccol">Base</th><th style="width:36%" id="tgtcol">Translation</th><th style="width:6%"></th></tr></thead>
-         <tbody id="rows"></tbody>
-       </table>
+       <div id="rows"></div>
        <div class="row" style="margin-top:12px"><button id="more" class="hidden">Load more</button></div>
      </div>`;
   bindNav();
@@ -235,25 +232,36 @@ async function viewTranslations(slug) {
   gridState.cursor = null;
   gridState.q = "";
   gridState.missing = false;
+  gridState.langs = langs.slice(0, 10).map((l) => l.tag);
 
-  const langsel = document.getElementById("langsel");
-  langsel.innerHTML = langs
-    .filter((l) => l.tag !== base.tag)
-    .map((l) => `<option value="${esc(l.tag)}">${esc(l.tag)} — ${esc(l.name)}</option>`)
-    .join("");
-  if (langs.length > 1) gridState.lang = langsel.value;
-  else {
-    langsel.innerHTML = `<option value="${esc(base.tag)}">${esc(base.tag)} (base)</option>`;
-    gridState.lang = base.tag;
-  }
-  document.getElementById("srccol").textContent = `Base (${gridState.base})`;
-  document.getElementById("tgtcol").textContent = `Translation (${gridState.lang})`;
-
-  langsel.onchange = () => {
-    gridState.lang = langsel.value;
-    document.getElementById("tgtcol").textContent = `Translation (${gridState.lang})`;
-    reloadRows();
+  // language chips toggle which languages are shown (and filter server-side)
+  const chips = document.getElementById("langchips");
+  const renderChips = () => {
+    chips.innerHTML = langs
+      .map(
+        (l) =>
+          `<button class="chip${gridState.langs.includes(l.tag) ? "" : " off"}" data-langchip="${esc(l.tag)}">${esc(l.tag)}${l.is_base ? " · base" : ""}</button>`,
+      )
+      .join("");
+    chips.querySelectorAll("[data-langchip]").forEach((b) => {
+      b.onclick = () => {
+        const tag = b.dataset.langchip;
+        if (gridState.langs.includes(tag)) {
+          if (gridState.langs.length === 1) return; // keep at least one
+          gridState.langs = gridState.langs.filter((t) => t !== tag);
+        } else {
+          if (gridState.langs.length >= 10) {
+            toast("Show at most 10 languages at once", true);
+            return;
+          }
+          gridState.langs = langs.map((l) => l.tag).filter((t) => t === tag || gridState.langs.includes(t));
+        }
+        renderChips();
+        reloadRows();
+      };
+    });
   };
+  renderChips();
   document.getElementById("q").oninput = debounce((e) => {
     gridState.q = e.target.value;
     reloadRows();
@@ -304,13 +312,16 @@ async function viewTranslations(slug) {
   };
 
   document.getElementById("mt").onclick = () => {
-    const target = gridState.lang;
+    const targets = langs.filter((l) => l.tag !== gridState.base);
     const d = openDialog(`
       <h2>Machine translate</h2>
-      <p class="muted">Fill all missing <b>${esc(target)}</b> translations from base language ${esc(gridState.base)} using Workers AI.</p>
+      <p class="muted">Fill missing translations from base language ${esc(gridState.base)} using Workers AI.</p>
+      <label>Target language</label>
+      <select id="mttarget">${targets.map((l) => `<option value="${esc(l.tag)}">${esc(l.tag)} — ${esc(l.name)}</option>`).join("")}</select>
       <div class="actions"><button id="cancel">Cancel</button><button class="primary" id="ok">Translate</button></div>`);
     d.querySelector("#cancel").onclick = () => d.remove();
     d.querySelector("#ok").onclick = async () => {
+      const target = d.querySelector("#mttarget").value;
       const ok = d.querySelector("#ok");
       ok.disabled = true;
       ok.textContent = "Translating…";
@@ -368,39 +379,58 @@ async function reloadRows() {
   await loadRows(true);
 }
 
+function langCellHtml(key, ns, lang, tr) {
+  const text = tr?.text ?? "";
+  const statePill = text
+    ? tr.mt
+      ? '<span class="pill mt">machine</span>'
+      : tr.state === "reviewed"
+        ? '<span class="pill ok">reviewed</span>'
+        : '<span class="pill ok">translated</span>'
+    : '<span class="pill missing">missing</span>';
+  return `
+    <div class="lrow">
+      <span class="pill lt">${esc(lang)}</span>
+      <textarea data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}" data-saved="${esc(text)}" rows="1">${esc(text)}</textarea>
+      <div class="lside">
+        <div>${statePill}</div>
+        <div class="row" style="gap:8px;margin-top:4px">
+          ${text && tr.state !== "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}">approve</a>` : ""}
+          ${text && tr.state === "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="reject" data-key="${esc(key)}" data-ns="${esc(ns)}" data-lang="${esc(lang)}">unreview</a>` : ""}
+        </div>
+      </div>
+    </div>`;
+}
+
 async function loadRows(fresh) {
-  const qs = new URLSearchParams({ language: gridState.lang, limit: "100" });
+  const qs = new URLSearchParams({ languages: gridState.langs.join(","), limit: "100" });
   if (gridState.q) qs.set("q", gridState.q);
   if (gridState.missing) qs.set("missing", "1");
   if (gridState.state) qs.set("state", gridState.state);
   if (gridState.cursor) qs.set("cursor", gridState.cursor);
-  const res = await api(`/v1/projects/${encodeURIComponent(gridState.slug)}/translations?${qs}`);
+  const res = await api(`/v1/projects/${encodeURIComponent(gridState.slug)}/translations/matrix?${qs}`);
   gridState.cursor = res.next_cursor;
   document.getElementById("more").classList.toggle("hidden", !res.next_cursor);
 
-  const tbody = document.getElementById("rows");
+  const rows = document.getElementById("rows");
   for (const r of res.data) {
-    const tr = document.createElement("tr");
-    const statePill = r.text
-      ? r.mt
-        ? '<span class="pill mt">machine</span>'
-        : r.state === "reviewed"
-          ? '<span class="pill ok">reviewed</span>'
-          : '<span class="pill ok">translated</span>'
-      : '<span class="pill missing">missing</span>';
-    tr.innerHTML = `
-      <td><div class="mono">${esc(r.key)}</div>${r.description ? `<div class="muted" style="font-size:12px">${esc(r.description)}</div>` : ""}${r.namespace !== "default" ? `<span class="pill">${esc(r.namespace)}</span>` : ""}</td>
-      <td><span class="muted">${esc(r.base_text ?? "")}</span></td>
-      <td><textarea data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}" data-saved="${esc(r.text || "")}" rows="1">${esc(r.text || "")}</textarea></td>
-      <td>
-        <div>${statePill}</div>
-        <div class="row" style="gap:8px;margin-top:4px">
-          ${r.text && r.state !== "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}">approve</a>` : ""}
-          ${r.text && r.state === "reviewed" ? `<a href="#" class="muted" style="font-size:12px" data-review="reject" data-key="${esc(r.key)}" data-ns="${esc(r.namespace)}">unreview</a>` : ""}
-          <a href="#" class="muted" style="font-size:12px" data-shots="${esc(r.key)}" data-ns="${esc(r.namespace)}">shots</a>
-        </div>
-      </td>`;
-    tbody.appendChild(tr);
+    const div = document.createElement("div");
+    div.className = "krow";
+    div.innerHTML = `
+      <div class="khead row" style="gap:8px">
+        <span class="mono">${esc(r.key)}</span>
+        ${r.namespace !== "default" ? `<span class="pill">${esc(r.namespace)}</span>` : ""}
+        ${r.description ? `<span class="muted" style="font-size:12px">${esc(r.description)}</span>` : ""}
+        <span class="grow"></span>
+        <a href="#" class="muted" style="font-size:12px" data-shots="${esc(r.key)}" data-ns="${esc(r.namespace)}">shots</a>
+      </div>
+      ${gridState.langs.map((lang) => langCellHtml(r.key, r.namespace, lang, r.translations[lang])).join("")}`;
+    // textarea innerHTML drops a leading newline (HTML parsing rule); assign
+    // values programmatically so leading newlines survive intact
+    div.querySelectorAll("textarea").forEach((ta) => {
+      ta.value = ta.dataset.saved;
+    });
+    rows.appendChild(div);
   }
 }
 
@@ -415,7 +445,7 @@ document.addEventListener("click", async (e) => {
         body: {
           key: rev.dataset.key,
           namespace: rev.dataset.ns || "default",
-          language: gridState.lang,
+          language: rev.dataset.lang,
           action: rev.dataset.review,
         },
       });
@@ -509,17 +539,21 @@ document.addEventListener("focusout", async (e) => {
   try {
     await api(`/v1/projects/${encodeURIComponent(gridState.slug)}/translations`, {
       method: "PUT",
-      body: { namespace: ta.dataset.ns || "default", key: ta.dataset.key, language: gridState.lang, text: ta.value },
+      body: {
+        namespace: ta.dataset.ns || "default",
+        key: ta.dataset.key,
+        language: ta.dataset.lang,
+        text: ta.value,
+      },
     });
-    const pillCell = ta.closest("tr")?.lastElementChild;
-    if (pillCell) {
-      // rebuild the whole cell: pill plus approve/shots links (a fresh save
-      // means the text changed, so the state resets to translated)
-      pillCell.innerHTML = `
+    // rebuild the language line's side cell: pill plus approve link (a fresh
+    // save means the text changed, so the state resets to translated)
+    const side = ta.closest(".lrow")?.querySelector(".lside");
+    if (side) {
+      side.innerHTML = `
         <div>${ta.value ? '<span class="pill ok">translated</span>' : '<span class="pill missing">missing</span>'}</div>
         <div class="row" style="gap:8px;margin-top:4px">
-          ${ta.value ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(ta.dataset.key)}" data-ns="${esc(ta.dataset.ns)}">approve</a>` : ""}
-          <a href="#" class="muted" style="font-size:12px" data-shots="${esc(ta.dataset.key)}" data-ns="${esc(ta.dataset.ns)}">shots</a>
+          ${ta.value ? `<a href="#" class="muted" style="font-size:12px" data-review="approve" data-key="${esc(ta.dataset.key)}" data-ns="${esc(ta.dataset.ns)}" data-lang="${esc(ta.dataset.lang)}">approve</a>` : ""}
         </div>`;
     }
     loadStats();

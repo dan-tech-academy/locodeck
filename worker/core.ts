@@ -92,7 +92,8 @@ export async function bulkUpsertTranslations(
     const existing = existingByKeyId.get(it.keyId);
     if (!existing) {
       const id = uuid();
-      const state = it.state ?? (it.text === "" ? "untranslated" : "translated");
+      // empty text can never be reviewed/translated: it is untranslated by definition
+      const state = it.text === "" ? "untranslated" : (it.state ?? "translated");
       stmts.push(
         db
           .prepare(
@@ -113,7 +114,10 @@ export async function bulkUpsertTranslations(
     // text changed it needs re-review — 'translated', or 'untranslated' if the
     // new text is empty.
     const textChanged = existing.text !== it.text;
-    const state = it.state ?? (textChanged ? (it.text === "" ? "untranslated" : "translated") : existing.state);
+    const state =
+      it.text === ""
+        ? "untranslated"
+        : (it.state ?? (textChanged ? "translated" : existing.state));
     if (textChanged || existing.state !== state) {
       stmts.push(
         db
