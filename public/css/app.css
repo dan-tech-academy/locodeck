@@ -312,3 +312,60 @@ td textarea:focus {
 .gridhead select {
   width: auto;
 }
+
+.chip {
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.chip.off {
+  background: var(--surface-2);
+  color: var(--text-2);
+}
+
+.krow {
+  padding: 10px 12px;
+  border-radius: 10px;
+}
+
+.krow:nth-child(even) {
+  background: var(--surface-2);
+}
+
+.khead {
+  margin-bottom: 6px;
+}
+
+.khead .mono {
+  font-weight: 600;
+}
+
+.lrow {
+  display: grid;
+  grid-template-columns: 64px 1fr auto;
+  gap: 12px;
+  align-items: start;
+  padding: 3px 0;
+}
+
+.pill.lt {
+  text-align: center;
+  margin-top: 6px;
+}
+
+.lrow textarea {
+  background: transparent;
+  padding: 4px 8px;
+}
+
+.lrow textarea:focus {
+  background: var(--surface-2);
+}
+
+.lside {
+  min-width: 110px;
+}
