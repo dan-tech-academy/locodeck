@@ -546,17 +546,20 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
         // non-empty after the initial missing check (a translator saving during
         // machine generation)
         const tid = existing?.id ?? uuid();
+        const writeAt = nowIso();
         const res = await env.DB
           .prepare(
             `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at) VALUES (?, ?, ?, ?, 'translated', 1, ?)
              ON CONFLICT(key_id, language_id) DO UPDATE SET text = excluded.text, state = 'translated', mt = 1, updated_at = excluded.updated_at WHERE translations.text = ''`,
           )
-          .bind(tid, keyId, t.id, mtText, nowIso())
+          .bind(tid, keyId, t.id, mtText, writeAt)
           .run();
         if ((res.meta?.changes ?? 0) === 0) continue;
+        // stamp history with the upsert time so it cannot appear newer than a
+        // human edit that landed between the upsert and this insert
         await env.DB
-          .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, ?, ?, 'machine', NULL)")
-          .bind(uuid(), tid, existing?.text ?? null, mtText)
+          .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, created_at) VALUES (?, ?, ?, ?, 'machine', NULL, ?)")
+          .bind(uuid(), tid, existing?.text ?? null, mtText, writeAt)
           .run();
         fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
       } catch {
