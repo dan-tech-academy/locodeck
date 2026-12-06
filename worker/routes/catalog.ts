@@ -503,8 +503,11 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   }
 
   // auto-MT: a base-language upsert fills missing translations in the other
-  // project languages in the background (marked machine-translated)
-  if (changed && text !== "" && project.auto_mt && c.env.AI) {
+  // project languages in the background (marked machine-translated). Machine
+  // translation consumes the AI binding, so it requires the 'translate' scope
+  // just like the manual translate endpoint — user tokens are unrestricted.
+  const canTranslate = a.type !== "api_key" || a.scopes.includes("translate");
+  if (changed && text !== "" && project.auto_mt && c.env.AI && canTranslate) {
     const base = await getBaseLanguage(c.env.DB, project.id);
     if (base.id === lang.id) {
       c.executionCtx.waitUntil(autoTranslateKey(c.executionCtx, c.env, project, keyRow.id, key, namespace, base));
@@ -527,9 +530,9 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
     const srcLang = base.tag.split("-")[0].toLowerCase();
     for (const t of targets.results ?? []) {
       const existing = await env.DB
-        .prepare("SELECT text FROM translations WHERE key_id = ? AND language_id = ?")
+        .prepare("SELECT id, text FROM translations WHERE key_id = ? AND language_id = ?")
         .bind(keyId, t.id)
-        .first<{ text: string }>();
+        .first<{ id: string; text: string }>();
       if (existing && existing.text !== "") continue;
       try {
         const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
@@ -539,7 +542,22 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
         })) as { translated_text?: string };
         const mtText = result?.translated_text ?? "";
         if (!mtText) continue;
-        await bulkUpsertTranslations(env.DB, t.id, [{ keyId, text: mtText, state: "translated", mt: 1 }], "machine", null);
+        // atomic conditional upsert: never overwrite a translation that became
+        // non-empty after the initial missing check (a translator saving during
+        // machine generation)
+        const tid = existing?.id ?? uuid();
+        const res = await env.DB
+          .prepare(
+            `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at) VALUES (?, ?, ?, ?, 'translated', 1, ?)
+             ON CONFLICT(key_id, language_id) DO UPDATE SET text = excluded.text, state = 'translated', mt = 1, updated_at = excluded.updated_at WHERE translations.text = ''`,
+          )
+          .bind(tid, keyId, t.id, mtText, nowIso())
+          .run();
+        if ((res.meta?.changes ?? 0) === 0) continue;
+        await env.DB
+          .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, ?, ?, 'machine', NULL)")
+          .bind(uuid(), tid, existing?.text ?? null, mtText)
+          .run();
         fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
       } catch {
         // best effort per language
