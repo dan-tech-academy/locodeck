@@ -30,7 +30,9 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - **Translation grid** — inline editing with base-language context, missing-only and state filters, state pills (translated / reviewed / machine)
 - **In-context editing** — tiny JS SDK: your app renders translations live, alt+click any text to edit it in place
 - **Import & export** — nested JSON, flat JSON, CSV, PO and XLIFF; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
-- **Machine translation** — fill missing translations with Workers AI (`m2m100-1.2b`, 100+ languages)
+- **Machine translation** — fill missing translations with Workers AI (`m2m100-1.2b`, 100+ languages); optional **auto-MT** fills every base-language edit into all project languages in the background
+- **Pluralization** — ICU messages (`{count, plural, one{...} other{...}}`) validated at write time, formatted in the SDK with per-locale plural rules (`Intl.PluralRules`)
+- **QA checks** — placeholder mismatch, brace structure, trailing-whitespace and length outliers flagged per key via `GET /qa` or `locodeck qa`
 - **Screenshots on keys** — attach UI captures (R2 storage) so translators see context
 - **Review workflow** — approve/reject transitions, `state` filter, per-language reviewed counts in stats
 - **Webhooks** — HMAC-SHA256 signed POSTs on key/translation/import/translate events, with delivery log and test pings
@@ -124,6 +126,8 @@ node cli/bin/locodeck.mjs push
 
 # machine-translate missing keys, loops until done
 node cli/bin/locodeck.mjs translate --lang vi
+node cli/bin/locodeck.mjs qa --lang vi
+node cli/bin/locodeck.mjs settings --auto-mt on
 
 # one-off upsert
 node cli/bin/locodeck.mjs set home.title --lang vi --text "Tìm xe buýt"
@@ -180,7 +184,7 @@ Errors are always `{ "error": { "code", "message", "details?" } }` with proper H
 |---|---|---|
 | GET | `/v1/projects` | list owned projects |
 | POST | `/v1/projects` | `{name, slug?, base_language?}` |
-| GET/PATCH/DELETE | `/v1/projects/:slug` | read / rename / delete (cascade) |
+| GET/PATCH/DELETE | `/v1/projects/:slug` | read / rename, `auto_mt` toggle / delete (cascade) |
 | GET/POST | `/v1/projects/:slug/api-keys` | list / create `{name, scopes}` (key shown once) |
 | DELETE | `/v1/projects/:slug/api-keys/:id` | revoke |
 
@@ -197,6 +201,7 @@ Errors are always `{ "error": { "code", "message", "details?" } }` with proper H
 | PUT | `/v1/projects/:slug/translations` | upsert `{namespace, key, language, text, state?}` |
 | POST | `/v1/projects/:slug/translations/review` | `{key, language, action: approve\|reject}` → state transition |
 | GET | `/v1/projects/:slug/translations/history` | audit trail per key+language |
+| GET | `/v1/projects/:slug/qa?language=` | QA issues per key: placeholder/brace/trailing-space/length vs base |
 
 ### Screenshots
 

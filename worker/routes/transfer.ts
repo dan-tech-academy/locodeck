@@ -10,6 +10,7 @@ import {
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
+import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, checkKey } from "../util.ts";
 
@@ -41,6 +42,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   for (const e of parsed) {
     checkKey(e.key);
     if (e.key === "") continue;
+    validateIcu(e.text);
     byKey.set(e.key, e.text);
   }
   const entries = [...byKey.entries()];
