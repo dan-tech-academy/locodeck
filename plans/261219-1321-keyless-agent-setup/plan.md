@@ -1,6 +1,6 @@
 # Keyless agent setup: sign in by approving in the browser
 
-Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`. The four points of the automated review of PR #8 are fixed in a follow-up pull request (Follow-ups), which is not merged or deployed yet.
+Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`. The four points of the automated review of PR #8 are fixed in a follow-up (Follow-ups), merged into main with PR #9 (f991db8) and deployed to production on 2026-12-19 at the user's request as Worker version `61210e7c-6038-424e-90bd-0a617fc044f9`.
 
 ## Outcome
 
@@ -80,3 +80,10 @@ Verification of the follow-up:
 - With the old `worker/` and `cli/` and the new tests, the six new or extended tests fail, for the reasons above, and pass with the fix.
 - The Worker bundles with esbuild.
 - Deployment needs no migration: the Worker and the served CLI change, the dashboard files do not.
+
+## Deployment of the follow-up (2026-12-19)
+
+- Restore point before the change: Time Travel bookmark `00000017-00000000-00005146-1f599e46af0f19ebc04031d4e226fb49`, and a SQL export kept outside the repository. No migration was applied and the database was not written.
+- Worker: version `61210e7c-6038-424e-90bd-0a617fc044f9` from main f991db8. It replaced `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494` (`wrangler rollback <version-id>`). No dashboard file changed, so wrangler had no assets to upload.
+- Checked on production without an account: `/v1/health`; the served CLI defaults to the production origin and matches main's CLI apart from that line; the OpenAPI document has `ProjectAccess`, and `Project` requires `access`; reading a project without credentials answers 401; collecting with an unknown device code answers 410, so the query that now reads the project's owner runs; `install.sh`, the dashboard and `/device` answer as before; the served CLI, pointed at the production origin over `http://`, stops with `insecure_base_url` (exit code 2) for `login --project` and for a password login, and saves and sends nothing.
+- Not checked on production: `access.scopes` with real credentials, and the owner's count when a key is collected. Both need an account there.
