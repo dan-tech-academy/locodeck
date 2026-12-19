@@ -51,6 +51,12 @@ Decisions after the second review (orchestrator, 2026-12-19; report `plans/repor
 - After billing is switched off and on within the hour, an operator recounts by deleting the counting cursor (README).
 - Sign-up writes the plan row only with billing on; the hourly recount adds missing rows.
 
+Decisions after the third review (orchestrator, 2026-12-19; report `plans/reports/261219-1945-code-reviewer-third-review.md`):
+
+- No blocker or major. A write that keeps a translation's text, as its read finds it, keeps the text's stored word count, so a state change alone does not move the total or meet the limit, even after a runtime update changes how a text would be counted. A fourth review of that fix (`plans/reports/261219-1956-code-reviewer-fourth-review.md`) found no blocker or major.
+- Accepted rather than built: the same-text decision comes from the write's read. Only if the runtime's word boundaries changed and other requests rewrite the same cell away and back within the same moment can a state change still get 402 (a retry passes) or the total drift until the hourly recount. Deciding it inside the batch would add conditions to every translation write for a case that needs all three at once.
+- Not changed: while a deploy that turns billing on rolls out, a write from an instance still running with billing off can let one lengthening write pass the limit; the hourly recount corrects the total. Migration 0009 was checked as not applied on the production database before it was applied there.
+
 ## Contract
 
 ### Configuration (`Bindings` in `worker/types.ts`)
