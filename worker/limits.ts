@@ -237,11 +237,14 @@ export function writeLimits(env: Bindings): WriteLimits {
   };
 }
 
+// The usage_daily metric of one account's total.
+const accountMetric = (userId: string) => `rows:user:${userId}`;
+
 // The usage_daily metrics a request's writes add to: the instance total and, with credentials, the
 // total of the account they act for. A project API key acts for the project's owner.
 export function writeMetrics(actor: Actor | null): string[] {
   if (!actor) return ["rows"];
-  return ["rows", `rows:user:${actor.type === "user" ? actor.userId : actor.ownerId}`];
+  return ["rows", accountMetric(actor.type === "user" ? actor.userId : actor.ownerId)];
 }
 
 // Requests the budget can refuse: those that create or change something. Reading is never
@@ -328,12 +331,22 @@ export class WriteMeter {
   private rows = 0;
   private finished = false;
   private pending = false;
+  private readonly metrics: string[];
 
   constructor(
     private readonly db: D1Database,
-    private readonly metrics: string[],
+    metrics: string[],
     private readonly waitUntil: (p: Promise<unknown>) => void,
-  ) {}
+  ) {
+    this.metrics = [...metrics];
+  }
+
+  // Counts the request's rows for this account too, once: for a request without credentials that
+  // acts for an account, such as collecting a key that the project's owner approved.
+  addAccount(userId: string): void {
+    const metric = accountMetric(userId);
+    if (!this.metrics.includes(metric)) this.metrics.push(metric);
+  }
 
   add(rows: unknown): void {
     if (typeof rows !== "number" || !(rows > 0)) return;

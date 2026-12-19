@@ -646,6 +646,27 @@ test("the rows a request writes count for its account and for the instance", { s
   assert.equal(await rowsReach(metric, withKey + 4), withKey + 4);
 });
 
+test("collecting a key approved in the browser counts its rows for the project's owner, and once for the instance", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("device-rows");
+  const metric = await accountMetric(u.token);
+  const slug = await newProject(u.token, "device-rows");
+  const started = await post("/v1/auth/device", { project: slug });
+  assert.equal(started.status, 201);
+  const approved = await post(`/v1/auth/device/${started.body.user_code}/approve`, undefined, { token: u.token });
+  assert.equal(approved.status, 200);
+  // the totals are written after each response
+  await delay(1500);
+  const before = { owner: rowsUsed(metric), instance: rowsUsed("rows") };
+
+  // the request that collects the key has no credentials: it acts for the owner, who approved it
+  const collected = await post("/v1/auth/device/token", { device_code: started.body.device_code });
+  assert.equal(collected.status, 200);
+  const owner = (await rowsReach(metric, before.owner + 1)) - before.owner;
+  assert.ok(owner > 0, "the key and the removed request count for the owner");
+  await delay(500);
+  assert.equal(rowsUsed("rows") - before.instance, owner, "and for the instance, once");
+});
+
 test("writes stop at the account's daily budget; reading, deleting and signing out go on", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("budget");
   const metric = await accountMetric(u.token);

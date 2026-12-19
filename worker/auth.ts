@@ -141,6 +141,12 @@ export function hasScope(actor: Actor, scope: string): boolean {
   return !actor.scopes || actor.scopes.includes(scope);
 }
 
+// What a credential may do, in this order: every scope for a signed-in session, those of the key or
+// the connected app otherwise.
+export function grantedScopes(actor: Actor): string[] {
+  return ["read", "write", "translate"].filter((scope) => hasScope(actor, scope));
+}
+
 export function requireScope(actor: Actor | null, scope: "read" | "write" | "translate"): Actor {
   if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
   if (!hasScope(actor, scope)) {
