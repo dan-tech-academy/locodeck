@@ -2,13 +2,16 @@
 // test/run.mjs starts with billing on and with Polar's API pointed at LOCODECK_TEST_POLAR_PORT. This
 // file plays Polar on that port: a stand-in that answers product, checkout, subscription and customer
 // session requests and records what it received. Webhooks are signed here with the secret the server
-// was given, as Polar signs them. Admin calls use admin@example.test, the server's ADMIN_EMAILS.
+// was given, as Polar signs them. Admin calls use admin@example.test, the server's ADMIN_EMAILS: an
+// account made under another address and then given that one, as an operator lists an admin who
+// has signed up (sign-up refuses a listed address).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
-import { creditPacks, polarBaseUrl, priceOf } from "../worker/polar.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { createCheckout, creditPacks, polarBaseUrl, priceOf, productPrice } from "../worker/polar.ts";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8789";
 const ORIGIN = new URL(BASE).origin;
@@ -35,6 +38,11 @@ const polar = {
   // every request: { method, path, headers, body }
   requests: [],
   checkouts: 0,
+  // the subscriptions GET /v1/subscriptions/:id answers with, by ID: Polar's current state, which a
+  // subscription webhook sets unless it plays a late delivery (see deliver)
+  subscriptions: new Map(),
+  // while above 0, GET /v1/subscriptions/:id answers 500, one fewer each time
+  failures: 0,
   since(mark) {
     return this.requests.slice(mark);
   },
@@ -78,6 +86,14 @@ const standIn = createServer((req, res) => {
       return answer(res, 201, { id: `chk_${polar.checkouts}`, url: `https://polar.test/checkout/chk_${polar.checkouts}` });
     }
     const subscription = /^\/v1\/subscriptions\/([^/]+)$/.exec(path);
+    if (req.method === "GET" && subscription) {
+      if (polar.failures > 0) {
+        polar.failures--;
+        return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+      }
+      const found = polar.subscriptions.get(decodeURIComponent(subscription[1]));
+      return found ? answer(res, 200, found) : answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
+    }
     if (req.method === "PATCH" && subscription) {
       return answer(res, 200, { id: subscription[1], product_id: body?.product_id, status: "active" });
     }
@@ -131,6 +147,25 @@ async function signUp(email, name) {
 }
 const newUser = (name) => signUp(`billing-${name}-${RUN}@example.com`, name);
 
+const logIn = (email) => post("/v1/auth/login", { email, password: "password123" });
+
+// The instance admin. Sign-up refuses ADMIN_EMAILS' address, so the account is made under another
+// address and then given that one, as an operator lists an admin who has already signed up.
+let adminAccount;
+function adminUser() {
+  adminAccount ??= (async () => {
+    let login = await logIn(ADMIN_EMAIL);
+    if (login.status === 401) {
+      const placeholder = await newUser("admin-to-be");
+      d1(`UPDATE users SET email = ${literal(ADMIN_EMAIL)} WHERE id = ${literal(placeholder.id)}`);
+      login = await logIn(ADMIN_EMAIL);
+    }
+    assert.equal(login.status, 200, JSON.stringify(login.body));
+    return { id: login.body.user.id, email: ADMIN_EMAIL, token: login.body.token };
+  })();
+  return adminAccount;
+}
+
 const billing = async (user) => {
   const res = await get("/v1/billing", { token: user.token });
   assert.equal(res.status, 200, JSON.stringify(res.body));
@@ -162,7 +197,12 @@ function signature(id, timestamp, body, form = "standard", secret = SECRET) {
   return `v1,${createHmac("sha256", key).update(`${id}.${timestamp}.${body}`).digest("base64")}`;
 }
 
-async function deliver({ type, data, id = `msg_${randomUUID()}`, timestamp = Math.floor(Date.now() / 1000), form, sign, raw, headers: extra = {} }) {
+// A delivery of an event. A subscription event first makes its payload Polar's current state, as
+// when Polar sends it right after the change; `late` leaves Polar's state as it is, as when a
+// delivery arrives after later changes (Polar does not deliver in order, and retries for hours).
+async function deliver({ type, data, id = `msg_${randomUUID()}`, timestamp = Math.floor(Date.now() / 1000), form, sign, raw, headers: extra = {}, late = false }) {
+  await startPolar();
+  if (!late && typeof type === "string" && type.startsWith("subscription.") && data?.id) polar.subscriptions.set(data.id, data);
   const body = raw ?? JSON.stringify({ type, timestamp: new Date().toISOString(), data });
   const headers = { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": String(timestamp), ...extra };
   headers["webhook-signature"] = sign ? sign(id, timestamp, body) : signature(id, timestamp, body, form);
@@ -238,9 +278,56 @@ test("credit packs and prices are read leniently: a bad entry or price is left o
   assert.equal(priceOf(null), null);
 });
 
+test("a price Polar did not give is asked again after a minute, and a price given is kept for 10 minutes", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const env = { POLAR_ACCESS_TOKEN: "test-token", POLAR_API_URL: "https://polar.unit.test" };
+  let polarAnswers = () => {
+    throw new TypeError("fetch failed");
+  };
+  const fetched = t.mock.method(globalThis, "fetch", async () => polarAnswers());
+  const unavailable = (e) => e.status === 502 && e.code === "billing_unavailable";
+  const at = Date.UTC(2026, 11, 19);
+  await assert.rejects(productPrice(env, "prod_unit", at), unavailable);
+  polarAnswers = () =>
+    new Response(JSON.stringify({ recurring_interval: "month", prices: [{ amount_type: "fixed", price_amount: 900, price_currency: "usd" }] }));
+  await assert.rejects(productPrice(env, "prod_unit", at + 59_999), unavailable);
+  assert.equal(fetched.mock.callCount(), 1, "the failure is remembered for a minute");
+  const price = { amount: 900, currency: "usd", interval: "month" };
+  assert.deepEqual(await productPrice(env, "prod_unit", at + 60_000), price);
+  assert.deepEqual(await productPrice(env, "prod_unit", at + 60_000 + 599_999), price);
+  assert.equal(fetched.mock.callCount(), 2);
+});
+
+test("Polar's pages are followed over https only, unless POLAR_API_URL points at a stand-in", async (t) => {
+  t.mock.method(console, "error", () => {});
+  let page = "";
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({ id: "chk_unit", url: page }), { status: 201 }));
+  const request = {
+    productId: "prod_plus",
+    userId: "user-1",
+    email: "unit@example.com",
+    successUrl: "https://locodeck.example/#/billing",
+    returnUrl: "https://locodeck.example/#/billing",
+    customerIp: null,
+  };
+  const production = { POLAR_ACCESS_TOKEN: "test-token" };
+  page = "https://polar.sh/checkout/chk_unit";
+  assert.equal(await createCheckout(production, request), page);
+  for (const refused of ["http://polar.sh/checkout/chk_unit", "javascript:alert(1)", "not an address"]) {
+    page = refused;
+    await assert.rejects(createCheckout(production, request), (e) => e.status === 502, refused);
+  }
+  page = "http://127.0.0.1:8790/checkout/chk_unit";
+  assert.equal(await createCheckout({ ...production, POLAR_API_URL: "http://127.0.0.1:8790" }, request), page);
+});
+
 // ---------- plans and prices ----------
 
-test("plans show Polar's prices, and no prices while Polar cannot be reached", { skip: SKIP }, async () => {
+// When the first look-up of prices failed: the last test waits until the server stops remembering it.
+let pricesFailedAt = 0;
+
+test("plans show no prices while Polar cannot be reached, and ask Polar again only after a minute", { skip: SKIP }, async () => {
+  pricesFailedAt = Date.now();
   try {
     // nothing listens on the stand-in's port yet: Polar is down
     const down = await get("/v1/billing/plans");
@@ -260,37 +347,30 @@ test("plans show Polar's prices, and no prices while Polar cannot be reached", {
     await startPolar();
   }
 
+  // Polar answers again, but the server remembers the failure for a minute and asks nothing meanwhile
   const mark = polar.requests.length;
-  const up = await get("/v1/billing/plans");
-  assert.equal(up.status, 200);
-  assert.deepEqual(up.body.plans, [
-    { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
-    { id: "plus", name: "Plus", price: { amount: 900, currency: "usd", interval: "month" }, words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
-    { id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null },
-    { id: "enterprise", name: "Enterprise", price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
-  ]);
-  assert.deepEqual(up.body.credit_packs, [
-    { id: "prod_pack_5k", credits: 5000, price: { amount: 500, currency: "usd", interval: null } },
-    { id: "prod_pack_25k", credits: 25000, price: { amount: 2000, currency: "usd", interval: null } },
-    { id: "prod_pack_100k", credits: 100000, price: { amount: 6000, currency: "usd", interval: null } },
-  ]);
-  const asked = polar.since(mark);
-  assert.deepEqual(asked.map((r) => `${r.method} ${r.path}`).sort(), [
-    "GET /v1/products/prod_pack_100k",
-    "GET /v1/products/prod_pack_25k",
-    "GET /v1/products/prod_pack_5k",
-    "GET /v1/products/prod_plus",
-    "GET /v1/products/prod_pro",
-  ]);
-  for (const r of asked) {
-    assert.equal(r.headers.authorization, "Bearer test-token");
-    assert.equal(r.headers["polar-version"], "2026-10");
-  }
+  const soon = await get("/v1/billing/plans");
+  assert.equal(soon.status, 200, JSON.stringify(soon.body));
+  assert.deepEqual(
+    soon.body.plans.map((p) => p.price),
+    [{ amount: 0, currency: "usd", interval: "month" }, null, null, null],
+  );
+  assert.deepEqual(soon.body.credit_packs.map((p) => p.price), [null, null, null]);
+  assert.equal(polar.requests.length, mark);
+});
 
-  // prices are cached: Polar is asked again only after 10 minutes
-  const again = polar.requests.length;
-  assert.equal((await get("/v1/billing/plans")).status, 200);
-  assert.equal(polar.requests.length, again);
+// Before any test signs the admin in (adminUser), so no account holds the admin address yet.
+test("sign-up refuses an address listed in ADMIN_EMAILS exactly as it refuses a taken one", { skip: SKIP }, async () => {
+  const holders = () => d1(`SELECT COUNT(*) AS n FROM users WHERE email = ${literal(ADMIN_EMAIL)}`)[0].n;
+  assert.equal(holders(), 0, "the list alone refuses the address");
+  const taken = await newUser("taken");
+  const again = await post("/v1/auth/signup", { email: taken.email, password: "password123", name: "Again" });
+  assert.equal(again.status, 409, JSON.stringify(again.body));
+  for (const email of [ADMIN_EMAIL, "Admin@Example.TEST"]) {
+    const listed = await post("/v1/auth/signup", { email, password: "password123", name: "Admin" });
+    assert.deepEqual(listed, again, email);
+  }
+  assert.equal(holders(), 0);
 });
 
 test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new account on Free", { skip: SKIP }, async () => {
@@ -312,7 +392,7 @@ test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new ac
   assert.equal(view.credits.period_start, monthStart());
   assert.equal((await get("/v1/billing")).status, 401);
 
-  const admin = await signUp(ADMIN_EMAIL, "Admin");
+  const admin = await adminUser();
   assert.equal((await billing(admin)).admin, true);
 });
 
@@ -488,6 +568,38 @@ test("signed deliveries are not rate limited per client address; ones that fail 
   assert.ok(statuses.has(401) && statuses.has(429), [...statuses].join(", "));
 });
 
+// Locally a limit window starts at a multiple of its period on the wall clock. A burst that has to
+// fit in one window starts in a fresh one when too little of the current one is left.
+async function freshWindow(periodSeconds, neededSeconds) {
+  const period = periodSeconds * 1000;
+  const left = period - (Date.now() % period);
+  if (left < neededSeconds * 1000) await delay(left + 50);
+}
+
+test("a webhook body too large is refused and charged against its client address", { skip: SKIP }, async () => {
+  const address = "198.51.100.26";
+  const oversized = async () => {
+    const res = await fetch(`${BASE}/v1/billing/webhook`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": address },
+      body: "x".repeat(1024 * 1024 + 1),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  };
+  await freshWindow(10, 6);
+  // 96 of the address's 100 units: refusals of bad signatures, which alone never reach the limit
+  const event = { type: "checkout.updated", data: { id: "chk_large", status: "open" } };
+  const unsigned = await Promise.all(
+    Array.from({ length: 48 }, () => deliver({ ...event, sign: () => "v1,AAAA", headers: { "cf-connecting-ip": address } })),
+  );
+  assert.deepEqual([...new Set(unsigned.map((r) => r.status))], [401]);
+  // so a 429 for a body too large means it was charged: 98, 100, then 102 units
+  const statuses = [];
+  for (let i = 0; i < 3; i++) statuses.push((await oversized()).status);
+  assert.equal(statuses[0], 400, statuses.join(", "));
+  assert.equal(statuses[2], 429, statuses.join(", "));
+});
+
 // ---------- subscription events ----------
 
 test("subscription.active sets Plus with its period and credits", { skip: SKIP }, async () => {
@@ -561,7 +673,7 @@ test("a revoked subscription returns the account to Free", { skip: SKIP }, async
 });
 
 test("an Enterprise account keeps its plan whatever a subscription says", { skip: SKIP }, async () => {
-  const admin = await signUp(ADMIN_EMAIL, "Admin");
+  const admin = await adminUser();
   const u = await newUser("enterprise-sub");
   const set = await patch(`/v1/admin/accounts/${u.id}`, { plan: "enterprise", monthly_credits: 777 }, { token: admin.token });
   assert.equal(set.status, 200, JSON.stringify(set.body));
@@ -587,6 +699,111 @@ test("events about an unknown user, or no user, change nothing and still answer 
   const u = await newUser("metadata");
   await webhook("subscription.active", { ...subscription(u), customer: { id: "cus_x", external_id: null } });
   assert.equal((await billing(u)).plan.id, "plus");
+});
+
+test("a subscription event applies Polar's current state, so a late event after a revocation leaves Free", { skip: SKIP }, async () => {
+  const u = await newUser("late");
+  const active = subscription(u);
+  await webhook("subscription.active", active);
+  assert.equal((await billing(u)).plan.id, "plus");
+  await webhook("subscription.revoked", subscription(u, { status: "canceled", ended_at: iso(Date.now()) }));
+  let view = await billing(u);
+  assert.deepEqual([view.plan.id, view.credits.plan_left, view.subscription.status], ["free", 100, "canceled"]);
+
+  // Polar retries earlier deliveries late; their payloads still say the subscription is active
+  const mark = polar.requests.length;
+  await webhook("subscription.active", active, { late: true });
+  await webhook("subscription.canceled", subscription(u, { cancel_at_period_end: true }), { late: true });
+  view = await billing(u);
+  assert.deepEqual([view.plan.id, view.credits.plan_left, view.subscription.status], ["free", 100, "canceled"]);
+  const asked = polar.since(mark);
+  assert.deepEqual(
+    asked.map((r) => `${r.method} ${r.path}`),
+    [`GET /v1/subscriptions/${active.id}`, `GET /v1/subscriptions/${active.id}`],
+  );
+  for (const r of asked) {
+    assert.equal(r.headers.authorization, "Bearer test-token");
+    assert.equal(r.headers["polar-version"], "2026-10");
+  }
+});
+
+test("a late event of an ended subscription changes nothing once the account has a newer one", { skip: SKIP }, async () => {
+  const u = await newUser("newer");
+  const old = subscription(u, { id: `sub_old_${u.id}` });
+  await webhook("subscription.active", old);
+  await webhook("subscription.revoked", { ...old, status: "canceled", ended_at: iso(Date.now()) });
+  const pro = subscription(u, { id: `sub_new_${u.id}`, product_id: "prod_pro" });
+  await webhook("subscription.active", pro);
+  const before = await billing(u);
+  assert.deepEqual([before.plan.id, before.credits.plan_left], ["pro", 10000]);
+
+  // the old subscription's active event, delivered late, and its end reported again
+  await webhook("subscription.active", old, { late: true });
+  await webhook("subscription.revoked", { ...old, status: "canceled", ended_at: iso(Date.now()) });
+  assert.deepEqual(await billing(u), before);
+  assert.deepEqual(d1(`SELECT subscription_id FROM account_plans WHERE user_id = ${literal(u.id)}`), [{ subscription_id: pro.id }]);
+});
+
+test("the end of the account's subscription ends its plan, whatever the product", { skip: SKIP }, async () => {
+  const u = await newUser("retired");
+  await webhook("subscription.active", subscription(u));
+  assert.equal((await billing(u)).plan.id, "plus");
+  // Polar now reports the subscription on a product this instance does not sell, as after the
+  // operator points POLAR_PRODUCT_PLUS at a new product
+  await webhook("subscription.revoked", subscription(u, { product_id: "prod_retired", status: "canceled", ended_at: iso(Date.now()) }));
+  const view = await billing(u);
+  assert.deepEqual(
+    [view.plan.id, view.credits.plan_left, view.subscription.status, view.subscription.plan],
+    ["free", 100, "canceled", null],
+  );
+});
+
+test("the same subscription state applied again, in turn or at once, gives its credits once", { skip: SKIP }, async () => {
+  const u = await newUser("again");
+  await webhook("subscription.active", subscription(u));
+  setAccount(u, { plan_credits: 5 });
+  await webhook("subscription.updated", subscription(u));
+  await Promise.all([webhook("subscription.active", subscription(u)), webhook("subscription.updated", subscription(u))]);
+  assert.equal((await billing(u)).credits.plan_left, 5);
+
+  // a new period gives the credits once, however many deliveries report it
+  await Promise.all(Array.from({ length: 3 }, () => webhook("subscription.updated", subscription(u, NEXT_PERIOD))));
+  let view = await billing(u);
+  assert.deepEqual([view.credits.plan_left, view.credits.period_start], [1000, NEXT_PERIOD.current_period_start]);
+  setAccount(u, { plan_credits: 6 });
+  await webhook("subscription.cycled", subscription(u, NEXT_PERIOD));
+  assert.equal((await billing(u)).credits.plan_left, 6);
+
+  // so does an upgrade
+  const pro = subscription(u, { product_id: "prod_pro", ...NEXT_PERIOD });
+  await webhook("subscription.updated", pro);
+  assert.equal((await billing(u)).credits.plan_left, 10000);
+  setAccount(u, { plan_credits: 7 });
+  await webhook("subscription.updated", pro);
+  view = await billing(u);
+  assert.deepEqual([view.plan.id, view.credits.plan_left], ["pro", 7]);
+});
+
+test("a delivery that fails is not recorded, and Polar's retry of it applies the event", { skip: SKIP }, async () => {
+  const u = await newUser("retry");
+  const recorded = (id) => d1(`SELECT COUNT(*) AS n FROM billing_events WHERE id = ${literal(id)}`)[0].n;
+  // Polar's API fails while the event applies: the delivery fails, so Polar retries it
+  polar.failures = 1;
+  const failed = await deliver({ type: "subscription.active", data: subscription(u) });
+  assert.equal(failed.status, 502, JSON.stringify(failed.body));
+  assert.equal(failed.body.error.code, "billing_unavailable");
+  assert.equal(polar.failures, 0);
+  assert.equal(recorded(failed.id), 0);
+  assert.equal((await billing(u)).plan.id, "free");
+
+  await webhook("subscription.active", subscription(u), { id: failed.id });
+  assert.equal((await billing(u)).plan.id, "plus");
+  assert.equal(recorded(failed.id), 1);
+
+  // a subscription Polar does not have changes nothing, and its delivery is done
+  const gone = await webhook("subscription.updated", subscription(u, { id: `sub_gone_${u.id}`, product_id: "prod_pro" }), { late: true });
+  assert.equal((await billing(u)).plan.id, "plus");
+  assert.equal(recorded(gone.id), 1);
 });
 
 // ---------- credit packs ----------
@@ -642,6 +859,22 @@ test("a refunded credit pack takes its credits back, never below 0", { skip: SKI
   assert.equal((await billing(u)).credits.purchased, 40);
 });
 
+test("two partial refunds of one order processed at once take back the pack's credits at most", { skip: SKIP }, async () => {
+  const u = await newUser("refund-race");
+  await webhook("order.paid", order(u));
+  const large = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
+  await webhook("order.paid", large);
+  assert.equal((await billing(u)).credits.purchased, 30000);
+  await Promise.all([
+    webhook("order.refunded", { ...large, status: "partially_refunded", refunded_amount: 1000 }),
+    webhook("order.refunded", { ...large, status: "refunded", refunded_amount: 2000 }),
+  ]);
+  // the other pack's 5,000 credits stay
+  assert.equal((await billing(u)).credits.purchased, 5000);
+  const refunds = grantsOf(u).filter((g) => g.kind === "refund");
+  assert.equal(refunds.reduce((sum, g) => sum + g.credits, 0), -25000);
+});
+
 // ---------- instance admins ----------
 
 test("only instance admins manage accounts", { skip: SKIP }, async () => {
@@ -659,7 +892,7 @@ test("only instance admins manage accounts", { skip: SKIP }, async () => {
 });
 
 test("an admin finds accounts by email and lists the newest without a search", { skip: SKIP }, async () => {
-  const admin = await signUp(ADMIN_EMAIL, "Admin");
+  const admin = await adminUser();
   const u = await newUser("findme");
   const found = await get(`/v1/admin/accounts?q=${encodeURIComponent(`FINDME-${RUN}`)}`, { token: admin.token });
   assert.equal(found.status, 200, JSON.stringify(found.body));
@@ -685,7 +918,7 @@ test("an admin finds accounts by email and lists the newest without a search", {
 });
 
 test("an admin sets Enterprise with custom limits, which then apply, and grants credits", { skip: SKIP }, async () => {
-  const admin = await signUp(ADMIN_EMAIL, "Admin");
+  const admin = await adminUser();
   const u = await newUser("custom");
   const path = `/v1/admin/accounts/${u.id}`;
 
@@ -757,3 +990,41 @@ test("an admin sets Enterprise with custom limits, which then apply, and grants 
   const free = await patch(path, { plan: "free" }, { token: admin.token });
   assert.deepEqual([free.body.plan, free.body.limits], ["free", { words: 20000, monthly_credits: 100, api_keys_per_project: 1 }]);
 });
+
+// Last, so the failure the first price test left has aged out by now; it waits for what is left.
+test("plans show Polar's prices once Polar answers, and ask for them again only after 10 minutes", { skip: SKIP }, async () => {
+  await startPolar();
+  await delay(Math.max(0, pricesFailedAt + 65_000 - Date.now()));
+  const mark = polar.requests.length;
+  const up = await get("/v1/billing/plans");
+  assert.equal(up.status, 200);
+  assert.deepEqual(up.body.plans, [
+    { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
+    { id: "plus", name: "Plus", price: { amount: 900, currency: "usd", interval: "month" }, words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
+    { id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null },
+    { id: "enterprise", name: "Enterprise", price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
+  ]);
+  assert.deepEqual(up.body.credit_packs, [
+    { id: "prod_pack_5k", credits: 5000, price: { amount: 500, currency: "usd", interval: null } },
+    { id: "prod_pack_25k", credits: 25000, price: { amount: 2000, currency: "usd", interval: null } },
+    { id: "prod_pack_100k", credits: 100000, price: { amount: 6000, currency: "usd", interval: null } },
+  ]);
+  const asked = polar.since(mark);
+  assert.deepEqual(asked.map((r) => `${r.method} ${r.path}`).sort(), [
+    "GET /v1/products/prod_pack_100k",
+    "GET /v1/products/prod_pack_25k",
+    "GET /v1/products/prod_pack_5k",
+    "GET /v1/products/prod_plus",
+    "GET /v1/products/prod_pro",
+  ]);
+  for (const r of asked) {
+    assert.equal(r.headers.authorization, "Bearer test-token");
+    assert.equal(r.headers["polar-version"], "2026-10");
+  }
+
+  // prices are cached: Polar is asked again only after 10 minutes
+  const again = polar.requests.length;
+  assert.equal((await get("/v1/billing/plans")).status, 200);
+  assert.equal(polar.requests.length, again);
+});
+

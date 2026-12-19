@@ -43,6 +43,24 @@ test("billing is off without Polar: no prices, and payments are refused", async 
   assert.equal(webhook.body.error.code, "billing_disabled");
 });
 
+test("billing is off: Polar's webhook path is rate limited per client address like any other", async () => {
+  // A client address gets 100 units per 10 seconds and a POST costs 2. 120 requests cost 240 units,
+  // so whichever way a window boundary splits them, one window goes over.
+  const statuses = await Promise.all(
+    Array.from({ length: 120 }, async () => {
+      const res = await fetch(`${BASE}/v1/billing/webhook`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "192.0.2.61" },
+        body: JSON.stringify({ type: "order.paid", data: {} }),
+      });
+      await res.body?.cancel();
+      return res.status;
+    }),
+  );
+  const seen = new Set(statuses);
+  assert.ok(seen.has(404) && seen.has(429), [...seen].join(", "));
+});
+
 test("signup, login, me, token errors", async () => {
   const signup = await api("/v1/auth/signup", {
     method: "POST",

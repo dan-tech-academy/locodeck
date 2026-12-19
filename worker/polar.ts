@@ -1,10 +1,11 @@
 // The Polar API (https://polar.sh/docs/api-reference), as billing (worker/billing.ts) uses it:
-// product prices, checkouts, plan switches of a subscription, customer portal sessions, and the
-// signature on the webhooks Polar sends. Polar is the merchant of record: payments, invoices and
-// taxes happen on its side, and this instance learns of them from webhooks.
+// product prices, checkouts, a subscription's current state and plan switches, customer portal
+// sessions, and the signature on the webhooks Polar sends. Polar is the merchant of record:
+// payments, invoices and taxes happen on its side, and this instance learns of them from webhooks.
 //
 // Every failure to reach Polar, or an answer it refuses with, becomes 502 billing_unavailable with a
-// short message. Neither the access token nor the webhook secret is ever logged or sent back.
+// short message; only a subscription Polar does not have reads as none. Neither the access token
+// nor the webhook secret is ever logged or sent back.
 
 import type { Bindings } from "./types.ts";
 import { ApiError } from "./util.ts";
@@ -19,6 +20,9 @@ const TIMEOUT_MS = 10_000;
 // Prices change rarely and the pricing page is public, so they are asked at most every 10 minutes
 // per product and isolate; a price change shows within that time.
 const PRICE_TTL_MS = 10 * 60 * 1000;
+// A price Polar did not give is asked again after a minute, so while Polar is down a page view does
+// not wait on a timed-out request for every product.
+const PRICE_FAILURE_TTL_MS = 60 * 1000;
 
 // The API base URL: POLAR_API_URL when set (tests point it at a local stand-in), else Polar's
 // sandbox or production server.
@@ -69,8 +73,15 @@ async function polarErrorName(res: Response): Promise<string | null> {
 }
 
 // One request to Polar's API. Its logs hold the method, the path and Polar's status and error name,
-// never the token or a body.
-async function polarRequest(env: Bindings, method: string, path: string, body?: unknown): Promise<unknown> {
+// never the token or a body. With `missing: "null"`, an answer of 404 (Polar has no such resource)
+// is null instead of an error.
+async function polarRequest(
+  env: Bindings,
+  method: string,
+  path: string,
+  body?: unknown,
+  options: { missing?: "error" | "null" } = {},
+): Promise<unknown> {
   const token = env.POLAR_ACCESS_TOKEN?.trim();
   if (!token) throw unavailable("Billing is not configured on this instance");
   let res: Response;
@@ -90,6 +101,10 @@ async function polarRequest(env: Bindings, method: string, path: string, body?: 
     logFailure("Polar request failed", { method, path, error: e instanceof Error ? e.name : "unknown" });
     throw unavailable("Polar, the payment provider, could not be reached. Try again in a minute.");
   }
+  if (res.status === 404 && options.missing === "null") {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
   if (!res.ok) {
     const name = await polarErrorName(res);
     logFailure("Polar refused a request", { method, path, status: res.status, error: name });
@@ -105,13 +120,15 @@ async function polarRequest(env: Bindings, method: string, path: string, body?: 
   }
 }
 
-// An address from Polar's answer that the dashboard sends the browser to: only http(s).
-function addressIn(answer: unknown, field: string, path: string): string {
+// An address from Polar's answer that the dashboard sends the browser to: only https, or http too
+// while POLAR_API_URL points the instance at a stand-in for Polar (the tests).
+function addressIn(env: Bindings, answer: unknown, field: string, path: string): string {
   const value = isObject(answer) ? answer[field] : null;
+  const standIn = Boolean(env.POLAR_API_URL?.trim());
   if (typeof value === "string") {
     try {
       const url = new URL(value);
-      if (url.protocol === "https:" || url.protocol === "http:") return url.href;
+      if (url.protocol === "https:" || (standIn && url.protocol === "http:")) return url.href;
     } catch {
       // falls through to the error below
     }
@@ -148,22 +165,32 @@ export function priceOf(product: unknown): Price | null {
   return null;
 }
 
-const priceCache = new Map<string, { expires: number; price: Price | null }>();
+type CachedPrice = { expires: number; price: Price | null } | { expires: number; failure: ApiError };
+
+const priceCache = new Map<string, CachedPrice>();
 
 /**
- * The product's price, from this isolate's cache when it is less than 10 minutes old. A failure is
- * not cached, so the next request asks Polar again; it throws 502 billing_unavailable.
+ * The product's price, from this isolate's cache: a price for 10 minutes, a failure to get one for
+ * a minute. A failure throws 502 billing_unavailable, the cached one too.
  */
 export async function productPrice(env: Bindings, productId: string, now = Date.now()): Promise<Price | null> {
   const key = `${polarBaseUrl(env)} ${productId}`;
   const cached = priceCache.get(key);
-  if (cached && cached.expires > now) return cached.price;
-  const product = await polarRequest(env, "GET", `/v1/products/${encodeURIComponent(productId)}`);
-  const price = priceOf(product);
+  if (cached && cached.expires > now) {
+    if ("failure" in cached) throw cached.failure;
+    return cached.price;
+  }
   // a handful of products per instance; the cache starts over rather than grow without bound
   if (priceCache.size >= 64) priceCache.clear();
-  priceCache.set(key, { expires: now + PRICE_TTL_MS, price });
-  return price;
+  try {
+    const price = priceOf(await polarRequest(env, "GET", `/v1/products/${encodeURIComponent(productId)}`));
+    priceCache.set(key, { expires: now + PRICE_TTL_MS, price });
+    return price;
+  } catch (e) {
+    const failure = e instanceof ApiError ? e : unavailable("Polar, the payment provider, could not be reached. Try again in a minute.");
+    priceCache.set(key, { expires: now + PRICE_FAILURE_TTL_MS, failure });
+    throw failure;
+  }
 }
 
 // ---------- checkouts, subscriptions and the customer portal ----------
@@ -193,7 +220,24 @@ export async function createCheckout(env: Bindings, request: CheckoutRequest): P
     // no external ID
     metadata: { user_id: request.userId },
   });
-  return addressIn(answer, "url", "/v1/checkouts/");
+  return addressIn(env, answer, "url", "/v1/checkouts/");
+}
+
+/**
+ * A subscription as Polar has it now (GET /v1/subscriptions/{id}), or null when Polar has no such
+ * subscription. Billing applies this state rather than a webhook's payload, which may be older than
+ * what Polar sent since: Polar does not deliver webhooks in order, and retries failed ones for hours.
+ * Any other failure throws 502 billing_unavailable, so the delivery fails and Polar retries it.
+ */
+export async function getSubscription(env: Bindings, subscriptionId: string): Promise<Record<string, unknown> | null> {
+  const path = `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`;
+  const answer = await polarRequest(env, "GET", path, undefined, { missing: "null" });
+  if (answer === null) return null;
+  if (!isObject(answer)) {
+    logFailure("Polar's answer is not a subscription", { path });
+    throw unavailable("Polar, the payment provider, sent an answer that could not be read. Try again in a minute.");
+  }
+  return answer;
 }
 
 // invoice: the switch applies now and Polar bills the prorated difference at once (an upgrade).
@@ -216,7 +260,7 @@ export async function createPortalSession(env: Bindings, userId: string, returnU
     external_customer_id: userId,
     return_url: returnUrl,
   });
-  return addressIn(answer, "customer_portal_url", "/v1/customer-sessions/");
+  return addressIn(env, answer, "customer_portal_url", "/v1/customer-sessions/");
 }
 
 // ---------- webhook signatures ----------

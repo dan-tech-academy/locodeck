@@ -60,18 +60,22 @@ app.use("/v1/*", async (c, next) => {
     }
   };
   const db = c.env.DB;
-  const actor = internalActors.get(c.req.raw) ?? (await resolveActor(db, c.req.header("authorization") ?? null, waitUntil));
+  // While billing is on, Polar's webhook deliveries are neither rate limited nor held to a write
+  // budget here. They come from a few Polar addresses that would share one client allowance, and a
+  // delivery refused with 429 counts as failed: Polar retries it only so many times, and stops
+  // sending to an endpoint that keeps failing. No account's budget may decide whether a payment is
+  // recorded either, so no credentials are looked up for it. The route checks the body and the
+  // signature before it touches the database, and charges every request it refuses before the
+  // signature passes against its client address (worker/billing.ts), so unsigned floods are still
+  // limited. With billing off the path is charged here like any other, before its 404.
+  const polarWebhook = c.req.method === "POST" && c.req.path === "/v1/billing/webhook" && billingEnabled(c.env);
+  const actor = polarWebhook
+    ? null
+    : (internalActors.get(c.req.raw) ?? (await resolveActor(db, c.req.header("authorization") ?? null, waitUntil)));
   c.set("actor", actor);
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
-  // Polar's webhook deliveries are neither rate limited nor held to a write budget here. They come
-  // from a few Polar addresses that would share one client allowance, and a delivery refused with
-  // 429 counts as failed: Polar retries it only so many times, and stops sending to an endpoint
-  // that keeps failing. No account's budget may decide whether a payment is recorded either. The
-  // route checks the signature before it touches the database, and charges a request that fails
-  // the check against its client address (worker/billing.ts), so unsigned floods are still limited.
-  const polarWebhook = c.req.method === "POST" && c.req.path === "/v1/billing/webhook";
   if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
     await chargeRequest(c, actor);
