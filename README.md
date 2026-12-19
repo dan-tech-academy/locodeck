@@ -13,6 +13,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - [Quick start](#quick-start)
 - [In-context editing SDK](#in-context-editing-sdk)
 - [CLI](#cli)
+- [MCP server for AI agents](#mcp-server-for-ai-agents)
 - [REST API](#rest-api)
 - [File formats](#file-formats)
 - [Machine translation](#machine-translation)
@@ -27,7 +28,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 
 - **Projects & languages** — unlimited projects, any number of languages per project, one base language as translation source
 - **Keys & namespaces** — dot-style keys (`home.title`), grouped into namespaces, optional descriptions
-- **Translation grid** — inline editing with base-language context, missing-only and state filters, state pills (translated / reviewed / machine)
+- **Translation grid** — every shown language side by side with the base language, keyboard editing, missing-only and state filters, state markers (translated / machine / reviewed / missing) and per-cell history
 - **In-context editing** — tiny JS SDK: your app renders translations live, alt+click any text to edit it in place
 - **Import & export** — nested JSON, flat JSON, CSV, PO and XLIFF; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
 - **Machine translation** — fill missing translations with Workers AI (`m2m100-1.2b`, 100+ languages); optional **auto-MT** fills every base-language edit into all project languages in the background
@@ -38,19 +39,21 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - **Webhooks** — HMAC-SHA256 signed POSTs on key/translation/import/translate events, with delivery log and test pings
 - **Translation history** — every write is recorded with old/new text and actor
 - **Scoped API keys** — project-level keys with `read` / `write` / `translate` scopes for CI and agents
-- **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step
+- **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step. Light and dark themes, a Developers area (CLI, MCP, tokens, connected apps) and a built-in API reference
 - **Agent-friendly** — consistent error envelopes, cursor pagination, natural-key addressing (`namespace` + `key` + `language`, no internal IDs needed), `--json` output on every CLI command
+- MCP server at `/mcp` with built-in OAuth 2.1: connect claude.ai, ChatGPT, Claude Code, Cursor or VS Code by URL, or run `locodeck mcp` for local agents
+- One-line CLI install from any instance (`curl <instance>/install.sh | sh`), and an OpenAPI 3.1 document at `/v1/openapi.json`
 
 ## Architecture
 
 ```
 ┌────────────┐   ┌─────────────┐   ┌──────────────────────────────┐
 │ Web dash   │   │ CLI         │   │ Agents / CI                  │
-│ (static,   │   │ (zero-dep   │   │ (LOCODECK_API_KEY, REST)     │
-│ zero-build)│   │  Node.js)   │   │                              │
+│ (static,   │   │ (zero-dep   │   │ (MCP over /mcp with OAuth or │
+│ zero-build)│   │  Node.js)   │   │  tokens, or REST /v1)        │
 └─────┬──────┘   └──────┬──────┘   └──────────────┬───────────────┘
       └─────────────────┴─────────────────────────┘
-                        │ HTTPS /v1/*
+                        │ HTTPS /v1/*, /mcp, /oauth/*
             ┌───────────▼────────────┐
             │ Cloudflare Worker      │
             │ Hono router, PBKDF2    │
@@ -63,7 +66,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
           └─────────┘ └───────┘ └──────────┘
 ```
 
-- `worker/` — TypeScript API (Hono), bundled by wrangler's esbuild in milliseconds
+- `worker/` — TypeScript API (Hono), bundled by wrangler's esbuild in milliseconds. `worker/mcp.ts` is the MCP server, `worker/oauth.ts` the OAuth authorization server, `worker/openapi.ts` the API description, `worker/cli-dist.ts` the CLI installers
 - `public/` — dashboard: hand-written HTML/CSS/JS modules, served as Worker static assets
 - `cli/` — dependency-free Node.js CLI (`node cli/bin/locodeck.mjs`)
 - `migrations/` — D1 SQL migrations (tracked in `d1_migrations`)
@@ -109,44 +112,58 @@ Hold **Alt** — every translatable element highlights — and click one to open
 
 Zero dependencies, Node.js 18+. Every command supports `--json` and never prompts interactively.
 
+Install it from the instance you use. The downloaded copy talks to that instance by default:
+
+```bash
+# macOS, Linux, WSL: installs to ~/.local/bin/locodeck (set LOCODECK_INSTALL_DIR to change)
+curl -fsSL https://locodeck.dan-tran.workers.dev/install.sh | sh
+```
+
+```powershell
+# Windows PowerShell: installs to ~\.locodeck\bin and adds it to your PATH
+irm https://locodeck.dan-tran.workers.dev/install.ps1 | iex
+```
+
+From a checkout of this repository, `node cli/bin/locodeck.mjs` runs the same CLI.
+
 ```bash
 # authenticate (user PAT)
-node cli/bin/locodeck.mjs login --email you@example.com --password '…'
-# or with a project API key — no login state needed
+locodeck login --email you@example.com --password '…'
+# or with a project API key, no login state needed
 export LOCODECK_API_KEY=ldk_prj_…
 
 # link a directory to a project
-node cli/bin/locodeck.mjs init --project my-app
+locodeck init --project my-app
 
 # pull all languages into locales/<lang>.json
-node cli/bin/locodeck.mjs pull
+locodeck pull
 
 # push local files (idempotent: re-push reports all "unchanged")
-node cli/bin/locodeck.mjs push
+locodeck push
 
 # machine-translate missing keys, loops until done
-node cli/bin/locodeck.mjs translate --lang vi
-node cli/bin/locodeck.mjs qa --lang vi
-node cli/bin/locodeck.mjs settings --auto-mt on
+locodeck translate --lang vi
+locodeck qa --lang vi
+locodeck settings --auto-mt on
 
 # one-off upsert
-node cli/bin/locodeck.mjs set home.title --lang vi --text "Tìm xe buýt"
+locodeck set home.title --lang vi --text "Tìm xe buýt"
 
 # completion matrix
-node cli/bin/locodeck.mjs stats
+locodeck stats
 
 # list keys
-node cli/bin/locodeck.mjs keys --q home
+locodeck keys --q home
 
 # review workflow
-node cli/bin/locodeck.mjs review home.title approve --lang vi
+locodeck review home.title approve --lang vi
 
 # attach a screenshot to a key
-node cli/bin/locodeck.mjs shot home.title --file home.png
+locodeck shot home.title --file home.png
 
 # webhooks
-node cli/bin/locodeck.mjs webhooks add --url https://example.com/hook --events translation.updated
-node cli/bin/locodeck.mjs webhooks list
+locodeck webhooks add --url https://example.com/hook --events translation.updated
+locodeck webhooks list
 ```
 
 Environment variables: `LOCODECK_BASE_URL`, `LOCODECK_API_KEY`, `LOCODECK_PROJECT`.
@@ -162,11 +179,63 @@ en   5           5           100      0         0
 vi   5           5           100      0         5
 ```
 
+## MCP server for AI agents
+
+Every instance is a remote MCP server at `https://<instance>/mcp` (Streamable HTTP, protocol versions 2025-11-25 back to 2024-11-05). Agents read and write translations through 15 tools that run the same code as the REST API, so permissions, validation, history and webhooks behave the same.
+
+Connect with OAuth: give the client the URL and approve the request on the locodeck consent screen. The client registers itself (dynamic client registration or a client ID metadata document), and you choose nothing but the account to sign in with.
+
+- claude.ai or Claude Desktop: add a custom connector with the URL `https://locodeck.dan-tran.workers.dev/mcp`.
+- ChatGPT: create a connector in developer mode with the same URL.
+- Claude Code: `claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/mcp`, then run `/mcp` to sign in.
+- Cursor (`~/.cursor/mcp.json`): `{ "mcpServers": { "locodeck": { "url": "https://locodeck.dan-tran.workers.dev/mcp" } } }`
+- VS Code (`.vscode/mcp.json`): `{ "servers": { "locodeck": { "type": "http", "url": "https://locodeck.dan-tran.workers.dev/mcp" } } }`
+
+Or connect with a static token: send `Authorization: Bearer <token>` with a personal access token (`ldk_pat_…`, full access) or a project API key (`ldk_prj_…`, one project, limited to its scopes). With a project key the `project` argument is optional.
+
+```bash
+claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/mcp \
+  --header "Authorization: Bearer ldk_prj_…"
+```
+
+Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with your saved login or `LOCODECK_API_KEY`:
+
+```json
+{
+  "mcpServers": {
+    "locodeck": {
+      "command": "locodeck",
+      "args": ["mcp"],
+      "env": { "LOCODECK_API_KEY": "ldk_prj_…" }
+    }
+  }
+}
+```
+
+If the agent does not see your shell's `PATH`, use the full path of the installed CLI, such as `~/.local/bin/locodeck`, as the command.
+
+| Tool | Scope | What it does |
+|---|---|---|
+| `list_projects`, `get_project` | read | projects, languages, progress per language |
+| `list_translations` | read | keys with base text and translations side by side; `missing`, `state`, `q`, `namespace` filters, cursor paging |
+| `set_translations` | write | bulk create or update up to 500 translations; missing keys are created |
+| `review_translation` | write | approve or reject a translation |
+| `update_key`, `delete_key` | write | rename, move, describe, delete (delete needs `confirm: true`) |
+| `add_language` | write | add a target language |
+| `import_translations`, `export_translations` | write, read | files in json, flat-json, csv, po, xliff |
+| `run_qa`, `get_translation_history` | read | QA issues per language, change history per translation |
+| `machine_translate` | translate | fill a language from the base language with Workers AI |
+| `create_project`, `update_project` | write | user tokens and OAuth only |
+
+OAuth scopes are the API key scopes: `read`, `write` and `translate`. A client sees only the tools its scopes allow, and turning on automatic machine translation (`update_project` with `auto_mt`) needs `translate`. Access tokens last one hour and work only on `/mcp`. Refresh tokens rotate; presenting a spent one again signs out that sign-in only, so the same app on your other devices stays connected. A malformed authorization request is reported on locodeck's own page and never sent back to the app before you decide. Translation history records an app's edits under the app's name, apart from your own. The Developers page of the dashboard lists connected apps, and disconnecting one revokes its tokens on every device at once.
+
 ## REST API
 
 Base URL `/v1`. Auth: `Authorization: Bearer <token>` where token is a user PAT (`ldk_pat_…`, from signup/login) or project API key (`ldk_prj_…`).
 
 Errors are always `{ "error": { "code", "message", "details?" } }` with proper HTTP status. List endpoints use cursor pagination: `limit` + `cursor` → `next_cursor`.
+
+The full reference is the OpenAPI 3.1 document at `GET /v1/openapi.json` (no auth; import it into Postman, Insomnia or a client generator). The dashboard renders it as a browsable API reference (API reference in the sidebar, `#/api`). A test fails when a route and the document disagree.
 
 ### Auth
 
@@ -177,6 +246,11 @@ Errors are always `{ "error": { "code", "message", "details?" } }` with proper H
 | POST | `/v1/auth/logout` | revoke current token |
 | GET | `/v1/me` | current user |
 | GET/POST/DELETE | `/v1/auth/tokens[/:id]` | manage extra PATs |
+| GET | `/v1/oauth/requests/:id` | pending OAuth consent request (used by the consent screen) |
+| POST | `/v1/oauth/requests/:id/approve`, `/deny` | decide it, `{ redirect_to }` |
+| GET/DELETE | `/v1/oauth/grants[/:id]` | list / disconnect connected apps |
+
+OAuth protocol endpoints live outside `/v1`: `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`.
 
 ### Projects
 
@@ -267,11 +341,15 @@ Prereqs: a Cloudflare account, `npm install`.
 npx wrangler d1 create locodeck
 npx wrangler r2 bucket create locodeck-screenshots
 # 2. paste the database_id into wrangler.jsonc
-# 3. apply migrations
-npx wrangler d1 migrations apply locodeck
+# 3. apply migrations to the remote database (without --remote, wrangler applies them locally)
+npx wrangler d1 migrations apply locodeck --remote
 # 4. ship it
 npx wrangler deploy
 ```
+
+When you upgrade an existing instance, run step 3 again before `npx wrangler deploy`, so new tables and columns (such as the OAuth tables behind the MCP endpoint) exist before the new code needs them.
+
+`wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens and apps nobody uses, and a Rate Limiting binding (`OAUTH_RATE_LIMITER`), which limits client registrations and authorization requests to about 30 a minute per address (Cloudflare counts each location separately). `wrangler deploy` sets up both.
 
 The Worker serves both the API and the dashboard on the same hostname. No build step for the frontend, no servers to babysit, free tier covers small teams.
 
@@ -280,15 +358,16 @@ The Worker serves both the API and the dashboard on the same hostname. No build 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 41 integration tests: real workerd + real local D1 + local R2, plus CLI end-to-end
+npm test        # 84 integration tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
 ```
 
-Tests wipe `.wrangler/state`, apply migrations fresh, boot the worker and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes).
+Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), and compare every route with the OpenAPI document.
 
 ## Agent integration
 
 Designed for AI agents and CI:
 
+- MCP at `/mcp` for chat agents and coding agents (see [MCP server for AI agents](#mcp-server-for-ai-agents)), OpenAPI at `/v1/openapi.json` for code generators
 - Natural-key operations — no internal IDs needed for day-to-day writes
 - `--json` everywhere; errors are structured `{code, message}` on stdout
 - Project API keys scoped per permission (`read`, `write`, `translate`)
