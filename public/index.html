@@ -3,12 +3,29 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f9" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111318" />
+    <meta name="description" content="locodeck: self-hosted translation management for your apps." />
     <title>locodeck</title>
-    <link rel="stylesheet" href="/css/app.css" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='0.9em' font-size='90'%3E%F0%9F%97%84%3C/text%3E%3C/svg%3E" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/css/tokens.css" />
+    <link rel="stylesheet" href="/css/base.css" />
+    <link rel="stylesheet" href="/css/components.css" />
+    <link rel="stylesheet" href="/css/shell.css" />
+    <link rel="stylesheet" href="/css/views.css" />
+    <link rel="stylesheet" href="/css/grid.css" />
+    <link rel="modulepreload" href="/js/api.js" />
+    <link rel="modulepreload" href="/js/ui/dom.js" />
+    <link rel="modulepreload" href="/js/ui/icons.js" />
+    <link rel="modulepreload" href="/js/ui/widgets.js" />
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <noscript>
+        <p class="noscript">locodeck needs JavaScript to run the dashboard. The REST API at /v1 works without it.</p>
+      </noscript>
+    </div>
     <script type="module" src="/js/app.js"></script>
   </body>
 </html>
