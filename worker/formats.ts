@@ -149,18 +149,25 @@ export function serializePo(entries: Entry[], language: string): string {
   return `${head}\n${body}\n`;
 }
 
+// A key holds one text, so plural entries (msgid_plural with msgstr[0], msgstr[1] ...) have no
+// place to go. They are refused rather than imported empty: an empty text clears the translation.
+// ICU plural messages hold every form in one text.
 export function parsePo(data: string): Entry[] {
   const out: Entry[] = [];
+  const plurals: string[] = [];
   let msgid: string | null = null;
   let msgstr: string | null = null;
-  let current: "msgid" | "msgstr" | null = null;
+  let plural = false;
+  let current: "msgid" | "msgstr" | "other" | null = null;
 
   const flush = () => {
     if (msgid !== null && msgid !== "") {
-      out.push({ key: msgid, text: msgstr ?? "" });
+      if (plural) plurals.push(msgid);
+      else out.push({ key: msgid, text: msgstr ?? "" });
     }
     msgid = null;
     msgstr = null;
+    plural = false;
     current = null;
   };
 
@@ -183,12 +190,30 @@ export function parsePo(data: string): Entry[] {
     } else if (line.startsWith("msgstr ")) {
       msgstr = strLit(line.slice(7));
       current = "msgstr";
+    } else if (line.startsWith("msgid_plural") || line.startsWith("msgstr[")) {
+      plural = true;
+      current = "other";
+    } else if (line.startsWith("msgctxt")) {
+      // a context line starts the next entry
+      if (msgid !== null) flush();
+      current = "other";
     } else if (line.startsWith('"') && current) {
+      // continuation lines of msgid_plural, msgstr[n] and msgctxt belong to neither text
       if (current === "msgid") msgid = (msgid ?? "") + strLit(line);
-      else msgstr = (msgstr ?? "") + strLit(line);
+      else if (current === "msgstr") msgstr = (msgstr ?? "") + strLit(line);
     }
   }
   flush();
+  if (plurals.length) {
+    const sample = plurals.slice(0, 5).map((id) => JSON.stringify(id)).join(", ");
+    throw err(
+      400,
+      "validation",
+      `Gettext plural entries are not supported (${plurals.length}: ${sample}${plurals.length > 5 ? ", ..." : ""}). ` +
+        "Write each as one ICU plural message, such as {count, plural, one {# file} other {# files}}, and import it as JSON.",
+      { plural_entries: plurals.length },
+    );
+  }
   return out;
 }
 

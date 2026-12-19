@@ -1,0 +1,63 @@
+# Review fixes, daily write budgets and Turnstile at sign-up
+
+Status: implemented on branch `claude/peaceful-gauss-waai4l`, in a new pull request into main. Not deployed: the user decides about deploying after reading the report.
+
+## Outcome
+
+1. Every finding of the automated review on PR #5 is checked against the code, fixed, and covered by a test.
+2. D1 writes have a daily budget per account and one for the whole instance, so no number of clients can make the instance write without bound.
+3. Sign-up can require a Cloudflare Turnstile check, off until the instance owner configures it.
+
+## Decisions
+
+- The user asked on 2026-12-19 to merge PR #5 and do the rest in a new pull request; their earlier rule stands: push, report screenshots and test results, and deploy only after they say so.
+- The per-account budget was asked for; the instance-wide budget on top of it is this session's decision, to report to the user so they can change it. Defaults: 200,000 rows per account and 1,000,000 for the instance per UTC day. A month at the instance budget (30 million rows) stays within the 50 million rows the Workers Paid plan includes. The account's plan could not be read from the session (the subscriptions endpoint answered Forbidden), so the README tells Free-plan owners to lower both.
+- Turnstile stays off unless both `TURNSTILE_SITE_KEY` (var) and `TURNSTILE_SECRET` (secret) are set. This session creates no widget and stores no secret: that needs the user's go-ahead.
+
+## Review findings and fixes
+
+| Finding | Fix | Test |
+|---|---|---|
+| Regional imports overwrite base strings | `detectLanguage` matches the most specific project tag first (`pt-BR` before `pt`) | `test/dashboard.test.mjs` |
+| Unusable Unix CLI on Node 18 | `install.sh` installs `locodeck.mjs` plus a `sh` launcher and checks that the CLI starts | `test/cli.test.mjs` (installer under a Node 18 stand-in) |
+| Free-plan MCP writes stop mid-batch | `set_translations` sends one `PUT /translations/batch` request for every language and namespace | `test/api.test.mjs`, `test/mcp.test.mjs` |
+| Agent edits skip automatic translation | the batch endpoint starts auto-MT for changed base-language texts, as single edits do, within 40 model calls per request | `test/api.test.mjs` |
+| MCP rejects its own pagination cursors | cursor `maxLength` is 6,000, above the longest cursor the encoder can make (5,610) | `test/mcp.test.mjs` |
+| SDK example loads the wrong namespace | the overview's sample key carries its namespace into the snippet | `test/dashboard.test.mjs` |
+| Installed CLI exposes keys across instances | a key from `--api-key`, `LOCODECK_API_KEY` or `--token` goes to `--base-url`/`LOCODECK_BASE_URL`, or to the one instance the CLI copy, the saved login and the linked project agree on; otherwise exit 2 `base_url_required` | `test/cli.test.mjs` |
+| SDK example turns translations into markup | the snippet escapes HTML text and JavaScript strings | `test/dashboard.test.mjs` |
+| Setup pushes mixed files incorrectly | the prompt passes `--format`, and `push --file` takes the format from the file's extension | `test/cli.test.mjs` |
+| Setup silently drops gettext plurals | PO import refuses plural entries with 400 and lists them; the prompt says how to convert them to ICU | `test/api.test.mjs`, `test/cli.test.mjs` |
+| Saved project key overrides the login in linked repos | `projects` and `settings` use the login | `test/cli.test.mjs` |
+| Write-only keys cannot add languages | `languages add` treats 409 as "already there" when the key cannot list languages | `test/cli.test.mjs` |
+| Inherited property overrides saved login | saved keys are looked up with `Object.hasOwn` | `test/cli.test.mjs` |
+| Fitting translations blocked until midnight | machine translation selects texts that fit the rest of the day's characters first | `test/limits.test.mjs` |
+| Rate-limited logout leaves sessions active | `POST /v1/auth/logout` with a valid user token skips the rate limit and the write budget | `test/limits.test.mjs` |
+
+## Write budget design
+
+- Every `/v1` request gets the D1 binding wrapped in a meter (`worker/limits.ts`) that adds up `meta.rows_written` of each statement and batch, the background work the request starts included (auto-MT, webhook delivery logs). The total goes to `usage_daily` as `rows` (instance) and `rows:user:<id>` (the account; a project API key counts for the project's owner) once the response is ready, and at most once a second for later background writes. No migration: the table came with 0007.
+- Before a POST, PUT or PATCH with credentials, one SELECT reads both totals; at the budget the request gets 429 `quota_exceeded` with `details.scope` (`account` or `instance`) and `Retry-After` until 00:00 UTC. A budget of 0 answers 503 `read_only`. Reads, deletes, sign-in and sign-out are never refused. Sign-ups pause while the instance's budget is used up.
+- Measured locally (rows as D1 counts them, index entries included): sign-up 7, project 8, new key with text 12, new translation 8, changed 4, unchanged 0, deleting a project with 200 keys and 400 translations 1,204.
+- Known limits, documented: a request that starts under budget runs to the end (an import of 2,000 entries writes about 24,000 rows); the OAuth endpoints, the hourly cron and last-used times are not counted; background auto-MT makes about 2 D1 queries per key plus 5 per target language, so on the Free plan's 50 queries per request it can stop part way, as it could before this change.
+
+## Turnstile design
+
+- `GET /v1/auth/config` returns `{turnstile_site_key}` (null when off). The sign-up form, also used by the OAuth consent screen, renders the widget explicitly with action `signup`, sends `turnstile_token`, and resets the widget after every attempt.
+- `worker/turnstile.ts` posts to siteverify with a 10 second timeout and fails closed: no token 400 `validation` (field `turnstile_token`), failed or expired 403 `captcha_failed`, siteverify unreachable 503 `captcha_unavailable`. A token passes only with `success: true`, action `signup` and a hostname from `TURNSTILE_HOSTNAMES`, or else the request's own hostname.
+- Turnstile's test secrets answer with hostname `example.com` and no action, so the strict check refuses them; the pass path is unit tested with a stand-in for siteverify, and the real flow needs real keys.
+
+## Validation
+
+- `npm test`: 124 tests pass (106 in the first group, 18 in the limits suite).
+- Bundle check with esbuild for the Worker.
+- Browser check against a local dev server, in two runs:
+  - Turnstile on, with the always-pass test site key and secret: the sign-up form shows the widget, which solves itself. Submitting answers "The browser check did not pass or has expired. Complete it again and resubmit", because the strict check refuses test-key tokens (see above); the widget resets and solves again, and no account is created. Also seen in the phone layout with the dark theme.
+  - Turnstile off: `GET /v1/auth/config` returns a null site key and sign-up works. With the account's write budget used up, editing a cell shows the budget message inline and keeps the text in the editor, and reading still works.
+
+## Deployment (when the user approves)
+
+1. Time Travel bookmark of the remote database, and an export.
+2. `wrangler d1 migrations apply locodeck --remote` for 0007 (from PR #5).
+3. Deploy; the dashboard assets changed, so in a cloud session upload them through the Cloudflare API first (see the deployment notes of the previous plan).
+4. Optional, with the user: create the Turnstile widget, set `TURNSTILE_SITE_KEY`, `wrangler secret put TURNSTILE_SECRET`.

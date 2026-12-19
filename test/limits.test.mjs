@@ -519,3 +519,174 @@ test("the OpenAPI document describes 429 on every operation and the cap in trans
   assert.ok(result.required.includes("deferred_keys") && result.required.includes("mt_quota"));
   assert.match(doc.info.description, /## Rate limits/);
 });
+
+// ---------- signing out ----------
+
+test("a signed-in client can sign out after using up its allowance", async () => {
+  const u = await newUser("signout");
+  await freshWindow(10, 7);
+  const ip = address();
+  let limited = null;
+  for (let i = 0; i < 120 && !limited; i++) {
+    const res = await get("/v1/me", { token: u.token, ip });
+    if (res.status === 429) limited = res;
+  }
+  assert.ok(limited, "the allowance ran out");
+  const out = await post("/v1/auth/logout", undefined, { token: u.token, ip });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  // the token is gone; without valid credentials the address's own allowance applies
+  assert.equal((await get("/v1/me", { token: u.token, ip })).status, 401);
+});
+
+// ---------- the daily write budget ----------
+
+// ACCOUNT_DAILY_WRITE_LIMIT and DAILY_WRITE_LIMIT in wrangler.jsonc
+const ACCOUNT_DAILY_WRITES = 200_000;
+const DAILY_WRITES = 1_000_000;
+const rowsUsed = (metric) => d1(`SELECT used FROM usage_daily WHERE day = '${utcDay()}' AND metric = '${metric}'`)[0]?.used ?? 0;
+const setRowsUsed = (metric, n) =>
+  d1(
+    `INSERT INTO usage_daily (day, metric, used) VALUES ('${utcDay()}', '${metric}', ${n})
+     ON CONFLICT (day, metric) DO UPDATE SET used = excluded.used`,
+  );
+const accountMetric = async (token) => `rows:user:${(await get("/v1/me", { token })).body.user.id}`;
+// the totals are written after the response: wait until a metric reaches a value
+async function rowsReach(metric, n) {
+  for (let i = 0; i < 40 && rowsUsed(metric) < n; i++) await delay(250);
+  return rowsUsed(metric);
+}
+
+test("the rows a request writes count for its account and for the instance", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("rows");
+  const metric = await accountMetric(u.token);
+  const slug = await newProject(u.token, "rows");
+  // the project, its base language and their index entries
+  assert.equal(await rowsReach(metric, 8), 8);
+
+  const instanceBefore = rowsUsed("rows");
+  const imported = await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: flat(10, "rows") }, { token: u.token });
+  assert.equal(imported.status, 200);
+  // a new key with its text: the key, the translation, the history entry and their indexes
+  assert.equal(await rowsReach(metric, 8 + 120), 8 + 120);
+  assert.ok(rowsUsed("rows") >= instanceBefore + 120);
+
+  // an unchanged import writes nothing
+  await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: flat(10, "rows") }, { token: u.token });
+  await delay(1500);
+  assert.equal(rowsUsed(metric), 128);
+
+  // a project API key writes for the project's owner
+  const key = (await post(`/v1/projects/${slug}/api-keys`, { name: "writer", scopes: "read,write" }, { token: u.token })).body.key;
+  const withKey = await rowsReach(metric, 129);
+  const changed = await call("PUT", `/v1/projects/${slug}/translations`, {
+    token: key,
+    body: { key: "rows.k0000", language: "en", text: "Changed" },
+  });
+  assert.equal(changed.status, 200);
+  assert.equal(await rowsReach(metric, withKey + 4), withKey + 4);
+});
+
+test("writes stop at the account's daily budget; reading, deleting and signing out go on", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("budget");
+  const metric = await accountMetric(u.token);
+  const slug = await newProject(u.token, "budget");
+  const apiKey = (await post(`/v1/projects/${slug}/api-keys`, { name: "writer", scopes: "read,write" }, { token: u.token })).body;
+  const other = await newUser("budget-other");
+  const createKey = (token) => post(`/v1/projects/${slug}/keys`, { key: "budget.new" }, { token });
+
+  try {
+    setRowsUsed(metric, ACCOUNT_DAILY_WRITES);
+    const res = await createKey(u.token);
+    assert.equal(res.status, 429);
+    assert.equal(res.body.error.code, "quota_exceeded");
+    assert.equal(
+      res.body.error.message,
+      "Your account has used its daily budget of 200,000 database rows written. Changes are paused until 00:00 UTC; reading still works.",
+    );
+    const now = new Date();
+    const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    const { retry_after: retryAfter, used, ...details } = res.body.error.details;
+    assert.deepEqual(details, { scope: "account", limit: ACCOUNT_DAILY_WRITES, resets_at: new Date(midnight).toISOString() });
+    assert.ok(used >= ACCOUNT_DAILY_WRITES);
+    assert.equal(res.headers.get("retry-after"), String(retryAfter));
+    assert.ok(Math.abs(retryAfter - (midnight - Date.now()) / 1000) < 60, `retry-after ${retryAfter}`);
+
+    // the project's API key writes for the same account, and so do MCP tools
+    const byKey = await createKey(apiKey.key);
+    assert.equal(byKey.status, 429);
+    assert.match(byKey.body.error.message, /^The account that owns this project has used its daily budget/);
+    const tool = await mcp(u.token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "set_translations", arguments: { project: slug, language: "en", items: [{ key: "budget.mcp", text: "x" }] } },
+    });
+    assert.equal(tool.body.result.isError, true);
+    assert.match(tool.body.result.content[0].text, /\(quota_exceeded\)/);
+
+    // reading, deleting and signing out are never refused, and other accounts are not affected
+    assert.equal((await get(`/v1/projects/${slug}/keys`, { token: u.token })).status, 200);
+    assert.equal((await call("DELETE", `/v1/projects/${slug}/api-keys/${apiKey.id}`, { token: u.token })).status, 200);
+    const session = await post("/v1/auth/login", { email: u.email, password: u.password });
+    assert.equal(session.status, 200);
+    assert.equal((await post("/v1/auth/logout", undefined, { token: session.body.token })).status, 200);
+    await newProject(other.token, "budget-other");
+  } finally {
+    d1(`DELETE FROM usage_daily WHERE metric = '${metric}'`);
+  }
+  assert.equal((await createKey(u.token)).status, 201);
+});
+
+test("writes stop at the instance's daily budget, for every account", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("instance");
+  const slug = await newProject(u.token, "instance");
+  const saved = rowsUsed("rows");
+  try {
+    setRowsUsed("rows", DAILY_WRITES);
+    const res = await post(`/v1/projects/${slug}/keys`, { key: "instance.new" }, { token: u.token });
+    assert.equal(res.status, 429);
+    assert.equal(res.body.error.code, "quota_exceeded");
+    assert.equal(res.body.error.details.scope, "instance");
+    assert.match(res.body.error.message, /^This instance has used its daily budget of 1,000,000 database rows written\./);
+    // signing in still works, so people can read; sign-ups wait, as a new account could not write
+    assert.equal((await post("/v1/auth/login", { email: u.email, password: u.password })).status, 200);
+    const signup = await post("/v1/auth/signup", { email: `limits-paused-${RUN}@example.com`, password: "password123" });
+    assert.equal(signup.status, 429);
+    assert.equal(signup.body.error.code, "quota_exceeded");
+    assert.equal(
+      signup.body.error.message,
+      "This instance has used its daily budget of 1,000,000 database rows written. Sign-ups are paused until 00:00 UTC.",
+    );
+    assert.equal(signup.body.error.details.scope, "instance");
+  } finally {
+    setRowsUsed("rows", saved);
+  }
+  assert.equal((await post(`/v1/projects/${slug}/keys`, { key: "instance.new" }, { token: u.token })).status, 201);
+  assert.equal((await post("/v1/auth/signup", { email: `limits-paused-${RUN}@example.com`, password: "password123" })).status, 201);
+});
+
+// ---------- machine translation near the daily cap ----------
+
+test("machine translation takes the strings that fit what is left today first", { skip: NEEDS_STATE }, async (t) => {
+  const u = await newUser("mt-fit");
+  const slug = await newProject(u.token, "mt-fit");
+  assert.equal((await post(`/v1/projects/${slug}/languages`, { tag: "vi" }, { token: u.token })).status, 201);
+  const data = { ...flat(6, "fit.long", () => "A sentence much longer than what is left today."), "fit.short": "Hi" };
+  assert.equal((await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data }, { token: u.token })).status, 200);
+  try {
+    setMtUsed(MT_DAILY_CHARS - 10);
+    // one key per call, and only the short text fits: it is picked whatever the order of the keys
+    const res = await post(`/v1/projects/${slug}/translate`, { language: "vi", limit: 1 }, { token: u.token });
+    t.diagnostic(res.status === 200 ? "Workers AI answered" : "no Workers AI here: the call got past the quota");
+    if (res.status === 200) {
+      assert.deepEqual(res.body.deferred_keys, []);
+      assert.equal(res.body.translated + res.body.failed_keys.length, 1);
+      if (res.body.failed_keys.length) assert.deepEqual(res.body.failed_keys, ["fit.short"]);
+    } else {
+      assert.equal(res.status, 502, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "mt_unavailable");
+    }
+  } finally {
+    d1("DELETE FROM usage_daily WHERE metric = 'mt_chars'");
+  }
+});

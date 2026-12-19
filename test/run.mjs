@@ -50,9 +50,10 @@ function killTree() {
 await waitReady();
 console.log("dev server ready, running tests");
 
-// The limits suite fills the instance-wide daily machine translation counter, which would fail
-// the translate calls of the other suites, so it runs after them instead of alongside.
-const runs = [["api", "cli", "mcp", "oauth", "openapi"], ["limits"]];
+// The limits suite fills the instance-wide daily counters (machine translation characters, rows
+// written), which would fail the calls of the other suites, so it runs after them instead of
+// alongside. The dashboard and turnstile suites need no server; they run with the first group.
+const runs = [["api", "cli", "dashboard", "mcp", "oauth", "openapi", "turnstile"], ["limits"]];
 let status = 0;
 for (const names of runs) {
   const t = spawnSync("node", ["--test", ...names.map((name) => `test/${name}.test.mjs`)], {

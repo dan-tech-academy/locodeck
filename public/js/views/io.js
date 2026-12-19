@@ -25,17 +25,21 @@ function detectFormat(name) {
   return "json";
 }
 
-function detectLanguage(name, tags) {
+// The project language a file name names, most specific match first: the whole name, then each
+// dot or path segment from the end (messages.fr.json, fr/messages.json). Inside a segment, runs
+// of "_" or "-" separated parts are tried longest first and left to right, so en_GB.json picks
+// en-GB over en, and de_CH.json picks de over ch (Chamorro).
+export function detectLanguage(name, tags) {
+  const byLower = new Map(tags.map((t) => [t.toLowerCase(), t]));
   const stem = name.replace(/\.[^.]+$/, "");
-  const parts = [stem, ...stem.split(/[./\\]/), ...stem.split(/[._]/)].filter(Boolean);
-  const lower = new Map(tags.map((t) => [t.toLowerCase(), t]));
-  for (const p of parts.reverse()) {
-    const c = p.replace(/_/g, "-").toLowerCase();
-    if (lower.has(c)) return lower.get(c);
-  }
-  for (const p of parts) {
-    const c = p.replace(/_/g, "-").toLowerCase().split("-")[0];
-    if (lower.has(c)) return lower.get(c);
+  for (const segment of [stem, ...stem.split(/[./\\]/).filter(Boolean).reverse()]) {
+    const parts = segment.split(/[_-]/).filter(Boolean);
+    for (let len = parts.length; len >= 1; len--) {
+      for (let i = 0; i + len <= parts.length; i++) {
+        const tag = byLower.get(parts.slice(i, i + len).join("-").toLowerCase());
+        if (tag) return tag;
+      }
+    }
   }
   return null;
 }

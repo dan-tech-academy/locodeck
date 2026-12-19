@@ -57,37 +57,36 @@ async function batchRun(db: D1Database, stmts: D1PreparedStatement[]): Promise<v
   }
 }
 
-/**
- * Idempotent bulk upsert of translations for one language.
- * Returns counts: inserted, updated, unchanged. Records history for inserts/updates.
- */
-export async function bulkUpsertTranslations(
-  db: D1Database,
-  languageId: string,
-  items: { keyId: string; text: string; state?: string; mt: number }[],
-  by: HistoryActor,
-): Promise<{ inserted: number; updated: number; unchanged: number }> {
-  let inserted = 0;
-  let updated = 0;
-  let unchanged = 0;
+export type TranslationWrite = { keyId: string; languageId: string; text: string; state?: string; mt: number };
+export type WriteOutcome = "inserted" | "updated" | "unchanged";
 
-  const keyIds = items.map((it) => it.keyId);
-  const existingByKeyId = new Map<string, { id: string; text: string; state: string }>();
+/**
+ * Idempotent bulk upsert of translations in any number of languages. Returns what happened to
+ * each item, in order. Records history for inserts and updates. Items name each key and language
+ * once; the reads take one query per 500 keys and the writes go out in batches.
+ */
+export async function upsertTranslations(db: D1Database, items: TranslationWrite[], by: HistoryActor): Promise<WriteOutcome[]> {
+  const pair = (keyId: string, languageId: string) => `${keyId}\n${languageId}`;
+  const languageIds = JSON.stringify([...new Set(items.map((it) => it.languageId))]);
+  const keyIds = [...new Set(items.map((it) => it.keyId))];
+  const existingByPair = new Map<string, { id: string; text: string; state: string }>();
   for (let i = 0; i < keyIds.length; i += D1_LIST_CHUNK) {
     const chunk = keyIds.slice(i, i + D1_LIST_CHUNK);
     const rows = await db
       .prepare(
-        "SELECT id, key_id, text, state FROM translations WHERE language_id = ? AND key_id IN (SELECT value FROM json_each(?))",
+        `SELECT id, key_id, language_id, text, state FROM translations
+         WHERE key_id IN (SELECT value FROM json_each(?)) AND language_id IN (SELECT value FROM json_each(?))`,
       )
-      .bind(languageId, JSON.stringify(chunk))
-      .all<{ id: string; key_id: string; text: string; state: string }>();
-    for (const r of rows.results ?? []) existingByKeyId.set(r.key_id, r);
+      .bind(JSON.stringify(chunk), languageIds)
+      .all<{ id: string; key_id: string; language_id: string; text: string; state: string }>();
+    for (const r of rows.results ?? []) existingByPair.set(pair(r.key_id, r.language_id), r);
   }
 
   const now = nowIso();
   const stmts: D1PreparedStatement[] = [];
+  const outcomes: WriteOutcome[] = [];
   for (const it of items) {
-    const existing = existingByKeyId.get(it.keyId);
+    const existing = existingByPair.get(pair(it.keyId, it.languageId));
     if (!existing) {
       const id = uuid();
       // empty text can never be reviewed/translated: it is untranslated by definition
@@ -97,14 +96,14 @@ export async function bulkUpsertTranslations(
           .prepare(
             "INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
           )
-          .bind(id, it.keyId, languageId, it.text, state, it.mt, now),
+          .bind(id, it.keyId, it.languageId, it.text, state, it.mt, now),
         db
           .prepare(
             "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name) VALUES (?, ?, NULL, ?, ?, ?, ?)",
           )
           .bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName),
       );
-      inserted++;
+      outcomes.push("inserted");
       continue;
     }
     // When the caller does not specify a state: preserve the existing one if the
@@ -127,13 +126,32 @@ export async function bulkUpsertTranslations(
           )
           .bind(uuid(), existing.id, existing.text, it.text, by.actorType, by.actorId, by.actorName),
       );
-      updated++;
+      outcomes.push("updated");
     } else {
-      unchanged++;
+      outcomes.push("unchanged");
     }
   }
   await batchRun(db, stmts);
-  return { inserted, updated, unchanged };
+  return outcomes;
+}
+
+export function countOutcomes(outcomes: WriteOutcome[]): { inserted: number; updated: number; unchanged: number } {
+  const counts = { inserted: 0, updated: 0, unchanged: 0 };
+  for (const o of outcomes) counts[o]++;
+  return counts;
+}
+
+/**
+ * Idempotent bulk upsert of translations for one language.
+ * Returns counts: inserted, updated, unchanged. Records history for inserts/updates.
+ */
+export async function bulkUpsertTranslations(
+  db: D1Database,
+  languageId: string,
+  items: { keyId: string; text: string; state?: string; mt: number }[],
+  by: HistoryActor,
+): Promise<{ inserted: number; updated: number; unchanged: number }> {
+  return countOutcomes(await upsertTranslations(db, items.map((it) => ({ ...it, languageId })), by));
 }
 
 // Who a history entry names. A connected app acts for its user, but history records the app (its

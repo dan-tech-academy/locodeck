@@ -933,6 +933,11 @@ a.pcard:active {
   margin-top: var(--space-2);
 }
 
+/* the Turnstile widget is 65px tall; the space is kept while it loads */
+.auth-form__check:not([hidden]) {
+  min-height: 65px;
+}
+
 .auth-form__switch {
   color: var(--text-muted);
   text-align: center;

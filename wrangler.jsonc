@@ -53,7 +53,16 @@
   "vars": {
     // most characters of source text machine translation may send to Workers AI per UTC day, for
     // the whole instance; 0 turns machine translation off
-    "MT_DAILY_CHAR_LIMIT": "300000"
+    "MT_DAILY_CHAR_LIMIT": "300000",
+    // most D1 rows (table rows and index entries) REST API and MCP requests may write per UTC day,
+    // for each account and for the whole instance; 0 makes the instance read-only. A month at the
+    // instance limit stays within the 50 million rows the Workers Paid plan includes. The Free plan
+    // stops every D1 database of the Cloudflare account at 100,000 rows a day: set both lower there,
+    // as the README's "Rate limits and costs" describes.
+    "ACCOUNT_DAILY_WRITE_LIMIT": "200000",
+    "DAILY_WRITE_LIMIT": "1000000"
+    // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
+    // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see the README
   },
   // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
   "triggers": {

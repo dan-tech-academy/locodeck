@@ -210,7 +210,9 @@ export function mtErrorMessage(err) {
     const local = Number.isFinite(resumes)
       ? ` That is ${new Date(resumes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} your time.`
       : "";
-    return { title: "Daily machine translation limit reached", detail: `${err.message}${local}` };
+    // details.scope marks the daily write budget, which pauses every change, not only this one
+    const title = err.details?.scope ? "Daily change budget used up" : "Daily machine translation limit reached";
+    return { title, detail: `${err.message}${local}` };
   }
   if (err?.code === "rate_limited") return { title: "Too many requests", detail: err.message };
   if (err?.code === "mt_unavailable" || err?.status === 503 || err?.status === 502) {

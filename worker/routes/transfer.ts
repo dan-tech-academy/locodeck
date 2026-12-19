@@ -10,7 +10,7 @@ import {
   MACHINE,
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
-import { chargeWork, mtQuota, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
+import { chargeWork, mtChars, mtQuota, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
@@ -238,6 +238,11 @@ transferRoutes.post("/:slug/translate", async (c) => {
   } else {
     conds.push("(tt.text IS NULL OR tt.text = '')");
   }
+  // The instance-wide daily cap on characters sent to the model (worker/limits.ts). Strings that
+  // fit what is left today come first, so near the cap a long string cannot keep shorter ones out
+  // of the page (SQLite's length() counts characters the way mtChars does).
+  const quota = await mtQuota(c.env);
+  const left = Math.max(0, quota.limit - quota.used);
   const rows = await c.env.DB
     .prepare(
       `SELECT k.id AS key_id, k.key, bt.text AS source_text
@@ -245,28 +250,27 @@ transferRoutes.post("/:slug/translate", async (c) => {
        JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
        LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
        WHERE ${conds.join(" AND ")} AND bt.text <> ''
-       ORDER BY k.id LIMIT ?`,
+       ORDER BY length(bt.text) > ?, k.id LIMIT ?`,
     )
-    .bind(base.id, target.id, ...params, String(limit))
+    .bind(base.id, target.id, ...params, left, String(limit))
     .all<{ key_id: string; key: string; source_text: string }>();
 
   const candidates = rows.results ?? [];
   const items: { keyId: string; text: string; state: string; mt: number }[] = [];
   const failures: string[] = [];
 
-  // The instance-wide daily cap on characters sent to the model (worker/limits.ts): take the
-  // strings that fit what is left today, reserved before the first call. The rest wait for tomorrow.
-  const quota = await mtQuota(c.env);
+  // take the strings that fit, reserved before the first call; the rest wait for tomorrow
   const batch: typeof candidates = [];
   const deferred: string[] = [];
   let batchChars = 0;
   for (const r of candidates) {
-    if (batchChars + r.source_text.length > quota.limit - quota.used) {
+    const chars = mtChars(r.source_text);
+    if (batchChars + chars > left) {
       deferred.push(r.key);
       continue;
     }
     batch.push(r);
-    batchChars += r.source_text.length;
+    batchChars += chars;
   }
   if (candidates.length && !batch.length) throw mtQuotaExceeded(quota);
   const reservation = await reserveMt(c.env, batchChars);
@@ -286,7 +290,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
         const text = result?.translated_text ?? "";
         if (text) {
           items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
-          translatedChars += r.source_text.length;
+          translatedChars += mtChars(r.source_text);
         } else {
           failures.push(r.key);
         }

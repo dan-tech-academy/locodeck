@@ -32,6 +32,7 @@ type SchemaName =
   | "OpenApiDocument"
   | "User"
   | "UserProfile"
+  | "AuthConfig"
   | "SignupRequest"
   | "LoginRequest"
   | "AuthSession"
@@ -70,6 +71,9 @@ type SchemaName =
   | "TranslationMatrix"
   | "TranslationUpsertRequest"
   | "TranslationUpsertResult"
+  | "TranslationBatchItem"
+  | "TranslationBatchRequest"
+  | "TranslationBatchResult"
   | "ReviewRequest"
   | "ReviewResult"
   | "HistoryEntry"
@@ -123,6 +127,8 @@ type ResponseName =
   | "NotFound"
   | "Conflict"
   | "TooManyRequests"
+  | "CaptchaFailed"
+  | "SignupUnavailable"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable";
@@ -397,6 +403,29 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "string",
         maxLength: 100,
         description: "Display name. Defaults to the part of the email before the @.",
+      },
+      turnstile_token: {
+        type: "string",
+        maxLength: 2048,
+        writeOnly: true,
+        description: text(
+          "Token from the Cloudflare Turnstile widget, rendered with the site key from GET /v1/auth/config and the",
+          "action signup. Required when that site key is not null, ignored otherwise. A token works for one",
+          "sign-up and expires after 300 seconds.",
+        ),
+      },
+    },
+  },
+  AuthConfig: {
+    type: "object",
+    required: ["turnstile_site_key"],
+    properties: {
+      turnstile_site_key: {
+        type: ["string", "null"],
+        description: text(
+          "Cloudflare Turnstile site key when sign-ups on this instance need a browser check, else null. A sign-up",
+          "form renders the widget with it and sends the widget's token as turnstile_token.",
+        ),
       },
     },
   },
@@ -833,6 +862,71 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
     },
   },
+  TranslationBatchItem: {
+    type: "object",
+    required: ["key", "language", "text"],
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      language: schemaRef("LanguageTag"),
+      text: {
+        type: "string",
+        maxLength: 100000,
+        description: "ICU message text, checked as in PUT /translations. An empty string clears the translation.",
+      },
+    },
+  },
+  TranslationBatchRequest: {
+    type: "object",
+    required: ["items"],
+    properties: {
+      items: {
+        ...arrayOf(schemaRef("TranslationBatchItem")),
+        minItems: 1,
+        maxItems: 500,
+        description: text(
+          "At most 500 items, in at most 10 combinations of language and namespace. When the same key, namespace",
+          "and language appear more than once, the last item wins.",
+        ),
+      },
+    },
+  },
+  TranslationBatchResult: {
+    type: "object",
+    required: ["results", "auto_mt"],
+    properties: {
+      results: {
+        ...arrayOf(schemaRef("ImportResult")),
+        description: text(
+          "Counters per language and namespace, in the order they first appear in items. A key created for",
+          "several languages counts in created_keys once, in the first of them.",
+        ),
+      },
+      auto_mt: {
+        ...nullable({
+          type: "object",
+          required: ["queued_keys", "skipped_keys"],
+          properties: {
+            queued_keys: {
+              ...COUNT,
+              description: "Base-language keys whose text changed and that are machine translated in the background.",
+            },
+            skipped_keys: {
+              ...COUNT,
+              description: text(
+                "Changed base-language keys left out: one request queues at most 40 model calls, one per key and",
+                "target language. Fill them in with POST /v1/projects/{slug}/translate.",
+              ),
+            },
+          },
+        }),
+        description: text(
+          "null when auto-MT does not apply: the project has auto_mt off, the instance has no Workers AI, the",
+          "credential lacks the translate scope or the project has no other language.",
+        ),
+      },
+    },
+  },
   ReviewRequest: {
     type: "object",
     required: ["key", "language", "action"],
@@ -936,7 +1030,8 @@ const schemas: Record<SchemaName, JsonObject> = {
       "json: nested objects, keys joined with dots.",
       "flat-json: one object mapping key to text.",
       "csv: header row key,text, RFC 4180 quoting.",
-      "po: gettext catalog where msgid is the key and msgstr the text.",
+      "po: gettext catalog where msgid is the key and msgstr the text; msgctxt is ignored. Plural entries",
+      "(msgid_plural) are refused with 400: write each as one ICU plural message in a json file instead.",
       "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source.",
     ),
   },
@@ -1451,9 +1546,9 @@ const responses: Record<ResponseName, JsonObject> = {
   TooManyRequests: {
     description: text(
       "Rate limited (code rate_limited): the caller used up its allowance for a few seconds. Wait the number of",
-      "seconds in Retry-After (also details.retry_after), then send the request again. Machine translation can also",
-      "answer quota_exceeded: the instance's daily character limit is used up, and Retry-After counts down to",
-      "00:00 UTC. See Rate limits in the API description.",
+      "seconds in Retry-After (also details.retry_after), then send the request again. quota_exceeded is a daily",
+      "limit instead: the instance's machine translation characters, or the database rows that the account or the",
+      "whole instance may write. Retry-After then counts down to 00:00 UTC. See Rate limits in the API description.",
     ),
     headers: {
       "Retry-After": { description: "Seconds to wait before sending the request again.", schema: { type: "integer", minimum: 1 } },
@@ -1476,6 +1571,43 @@ const responses: Record<ResponseName, JsonObject> = {
         "quota_exceeded",
         "Machine translation is paused until 00:00 UTC: this instance's daily limit of 300,000 characters is used up.",
         { retry_after: 20512, limit: 300000, used: 300000, resets_at: "2026-12-20T00:00:00.000Z" },
+      ),
+      dailyWrites: errorExample(
+        "Daily write budget",
+        "quota_exceeded",
+        "Your account has used its daily budget of 200,000 database rows written. Changes are paused until 00:00 UTC; reading still works.",
+        { retry_after: 20512, scope: "account", limit: 200000, used: 200143, resets_at: "2026-12-20T00:00:00.000Z" },
+      ),
+    }),
+  },
+  CaptchaFailed: {
+    description: text(
+      "The Turnstile browser check failed (code captcha_failed): Cloudflare refused the token, it was used before",
+      "or expired, or it was solved for another action or site. Render a fresh widget and send its new token.",
+    ),
+    content: errorContent({
+      failed: errorExample(
+        "Check failed",
+        "captcha_failed",
+        "The browser check did not pass or has expired. Complete it again and resubmit",
+      ),
+    }),
+  },
+  SignupUnavailable: {
+    description: text(
+      "Sign-up cannot go ahead right now: Cloudflare Turnstile could not verify the token in time (code",
+      "captcha_unavailable; try again shortly), or the instance is read-only (code read_only, see Rate limits).",
+    ),
+    content: errorContent({
+      unavailable: errorExample(
+        "Siteverify did not answer",
+        "captcha_unavailable",
+        "The browser check cannot be verified right now. Try again in a minute",
+      ),
+      readOnly: errorExample(
+        "Read-only instance",
+        "read_only",
+        "Changes are turned off on this instance (DAILY_WRITE_LIMIT is 0). Reading still works.",
       ),
     }),
   },
@@ -1557,6 +1689,21 @@ const paths: JsonObject = {
       },
     }),
   },
+  "/v1/auth/config": {
+    get: operation({
+      operationId: "getAuthConfig",
+      tag: "Auth",
+      summary: "Get sign-up settings",
+      description: text(
+        "Tells a sign-up form whether this instance asks for a Cloudflare Turnstile browser check at sign-up, and",
+        "with which site key. No side effects.",
+      ),
+      access: PUBLIC,
+      responses: {
+        "200": jsonResponse("Sign-up settings.", schemaRef("AuthConfig"), { turnstile_site_key: null }),
+      },
+    }),
+  },
   "/v1/auth/signup": {
     post: operation({
       operationId: "signup",
@@ -1564,7 +1711,10 @@ const paths: JsonObject = {
       summary: "Create an account",
       description: text(
         "Creates a user account and returns a new user PAT (named signup) for it.",
-        "Not idempotent: signing up again with the same email returns 409.",
+        "Not idempotent: signing up again with the same email returns 409. When GET /v1/auth/config returns a",
+        "turnstile_site_key, the request needs turnstile_token from the Turnstile widget: without one it gets 400,",
+        "with one that does not pass 403. Sign-ups therefore happen in a browser on such instances. Sign-ups pause",
+        "with 429 quota_exceeded once the instance has used up its daily write budget (see Rate limits).",
       ),
       access: PUBLIC,
       requestBody: jsonBody("SignupRequest", { email: "ana@example.com", password: "correct-horse-42", name: "Ana" }),
@@ -1572,6 +1722,7 @@ const paths: JsonObject = {
       responses: {
         "201": jsonResponse("Account created.", schemaRef("AuthSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT }),
       },
+      extraResponses: { "403": responseRef("CaptchaFailed"), "503": responseRef("SignupUnavailable") },
     }),
   },
   "/v1/auth/login": {
@@ -1599,7 +1750,8 @@ const paths: JsonObject = {
       summary: "Revoke the current token",
       description: text(
         "Deletes the PAT sent in the Authorization header; it gets 401 from now on. The user's other PATs stay valid.",
-        "No request body.",
+        "No request body. With a valid token it is never rate limited, so a client that used up its allowance can",
+        "still sign out.",
       ),
       access: USER_ONLY,
       responses: OK_RESPONSE,
@@ -2020,6 +2172,43 @@ const paths: JsonObject = {
         "200": jsonResponse("Saved, or already up to date.", schemaRef("TranslationUpsertResult"), {
           ok: true,
           changed: true,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/translations/batch": {
+    parameters: [slugParameter],
+    put: operation({
+      operationId: "upsertTranslationsBatch",
+      tag: "Translations",
+      summary: "Create or update many translations",
+      description: text(
+        "Sets up to 500 translations in one request, across at most 10 combinations of language and namespace,",
+        "and creates the keys that do not exist yet. Every item is checked before anything is written, so one bad",
+        "item rejects the whole request: the message starts with items[i] and details.index names the item.",
+        "Unknown languages return 404. Idempotent: unchanged texts keep their review state and changed texts become",
+        "translated. Changes are recorded in the history, and each language and namespace fires import.completed.",
+        "When the project has auto_mt on and the credential may translate, changed base-language texts are",
+        "machine translated in the background, up to 40 model calls per request: auto_mt says how many keys were",
+        "queued and how many were left out.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("TranslationBatchRequest", {
+        items: [
+          { key: "home.title", language: "en", text: "Find your bus" },
+          { key: "home.title", language: "vi", text: "Tìm xe buýt" },
+          { key: "e.404", namespace: "errors", language: "vi", text: "Không tìm thấy" },
+        ],
+      }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Counters per language and namespace.", schemaRef("TranslationBatchResult"), {
+          results: [
+            { language: "en", namespace: "default", total_entries: 1, created_keys: 1, inserted: 1, updated: 0, unchanged: 0 },
+            { language: "vi", namespace: "default", total_entries: 1, created_keys: 0, inserted: 1, updated: 0, unchanged: 0 },
+            { language: "vi", namespace: "errors", total_entries: 1, created_keys: 0, inserted: 0, updated: 1, unchanged: 0 },
+          ],
+          auto_mt: { queued_keys: 1, skipped_keys: 0 },
         }),
       },
     }),
@@ -2877,7 +3066,8 @@ function describeApi(origin: string): string {
     text(
       "Codes: `validation` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404, also for unknown",
       "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
-      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503) and `internal` (500).",
+      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
+      "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, and `internal` (500).",
     ),
     "## Rate limits",
     text(
@@ -2893,6 +3083,16 @@ function describeApi(origin: string): string {
       "wait that long and send it again. The CLI does this by itself. Machine translation also has a daily limit",
       "for the whole instance, counted in characters of source text: when it is used up, calls get 429",
       "`quota_exceeded` until 00:00 UTC.",
+    ),
+    text(
+      "Writes have a daily budget too, counted in the database rows they write (table rows and index entries,",
+      "as Cloudflare D1 counts them): one for each account, which a project API key shares with the project's",
+      "owner, and one for the whole instance. By default an account may write 200,000 rows a UTC day and the",
+      "instance 1,000,000. A new key with its first text writes about 12 rows, a new translation 8, a changed one",
+      "4 and an unchanged one none. Once a budget is used up, POST, PUT and PATCH calls get 429 `quota_exceeded`",
+      "(`details.scope` is `account` or `instance`) until 00:00 UTC; reads, deletes, sign-in and sign-out still",
+      "work. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
+      "read-only and answers 503 `read_only` instead.",
     ),
     "## Pagination",
     text(

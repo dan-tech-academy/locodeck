@@ -58,6 +58,9 @@ set -eu
 
 ORIGIN="${origin}"
 INSTALL_DIR="\${LOCODECK_INSTALL_DIR:-$HOME/.local/bin}"
+# The CLI keeps its .mjs extension: Node.js 18 and 20 run a file as an ES module only because of
+# it (or a package.json nearby). The locodeck command is a small launcher next to it.
+SCRIPT="$INSTALL_DIR/locodeck.mjs"
 TARGET="$INSTALL_DIR/locodeck"
 
 if ! command -v node >/dev/null 2>&1; then
@@ -71,8 +74,9 @@ if [ "$NODE_MAJOR" -lt 18 ]; then
 fi
 
 mkdir -p "$INSTALL_DIR"
-TMP="$TARGET.download.$$"
-trap 'rm -f "$TMP"' EXIT
+TMP="$SCRIPT.download.$$"
+LAUNCHER="$TARGET.new.$$"
+trap 'rm -f "$TMP" "$LAUNCHER"' EXIT
 if command -v curl >/dev/null 2>&1; then
   curl -fsSL "$ORIGIN/cli/locodeck.mjs" -o "$TMP"
 elif command -v wget >/dev/null 2>&1; then
@@ -81,11 +85,21 @@ else
   echo "locodeck installer needs curl or wget" >&2
   exit 1
 fi
-chmod +x "$TMP"
-mv "$TMP" "$TARGET"
+mv -f "$TMP" "$SCRIPT"
+cat > "$LAUNCHER" <<'EOF'
+#!/bin/sh
+exec node "$(dirname "$0")/locodeck.mjs" "$@"
+EOF
+chmod +x "$LAUNCHER"
+mv -f "$LAUNCHER" "$TARGET"
 trap - EXIT
 
-echo "Installed locodeck $("$TARGET" version) to $TARGET"
+# report success only once the installed command has started
+if ! VERSION=$("$TARGET" version); then
+  echo "locodeck was installed to $TARGET but does not start with Node.js $(node -v)" >&2
+  exit 1
+fi
+echo "Installed locodeck $VERSION to $TARGET"
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *) echo "Add it to your PATH:  export PATH=\\"$INSTALL_DIR:\\$PATH\\"" ;;

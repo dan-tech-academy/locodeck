@@ -55,7 +55,8 @@ export async function verifyPassword(password: string, stored: string): Promise<
 // connected app and may only do what those scopes allow. Without `scopes` it is a full session.
 export type Actor =
   | { type: "user"; userId: string; tokenId: string; scopes?: string[]; oauthClientId?: string; oauthClientName?: string }
-  | { type: "api_key"; projectId: string; apiKeyId: string; scopes: string[] };
+  // ownerId: the project owner, whose account the key's requests count against (worker/limits.ts)
+  | { type: "api_key"; projectId: string; apiKeyId: string; ownerId: string; scopes: string[] };
 
 // Requests built in-process by the MCP endpoint carry the caller's already-resolved actor here.
 // Only code holding the Request object can add an entry, so nothing from the network can set it.
@@ -101,12 +102,21 @@ export async function resolveActor(
 
   if (token.startsWith("ldk_prj_")) {
     const row = await db
-      .prepare("SELECT id, project_id, scopes, last_used_at FROM api_keys WHERE key_hash = ?")
+      .prepare(
+        `SELECT a.id, a.project_id, a.scopes, a.last_used_at, p.owner_id
+         FROM api_keys a JOIN projects p ON p.id = a.project_id WHERE a.key_hash = ?`,
+      )
       .bind(hash)
-      .first<{ id: string; project_id: string; scopes: string; last_used_at: string | null }>();
+      .first<{ id: string; project_id: string; scopes: string; last_used_at: string | null; owner_id: string }>();
     if (!row) return null;
     touch("api_keys", row.id, row.last_used_at);
-    return { type: "api_key", projectId: row.project_id, apiKeyId: row.id, scopes: row.scopes.split(",") };
+    return {
+      type: "api_key",
+      projectId: row.project_id,
+      apiKeyId: row.id,
+      ownerId: row.owner_id,
+      scopes: row.scopes.split(","),
+    };
   }
 
   return null;

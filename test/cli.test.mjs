@@ -241,13 +241,32 @@ test("the instance serves an installable CLI that defaults to itself", async () 
   const home = mkdtempSync(join(tmpdir(), "locodeck-install-"));
   writeFileSync(join(home, "install.sh"), await sh.text());
   const binDir = join(home, "bin");
+  // Node.js 18 and 20 run a file as an ES module only for its .mjs extension or a package.json;
+  // without syntax detection, this node behaves the same way
+  const nodeDir = join(home, "node18");
+  mkdirSync(nodeDir);
+  writeFileSync(join(nodeDir, "node"), `#!/bin/sh\nexec "${process.execPath}" --no-experimental-detect-module "$@"\n`, { mode: 0o755 });
+  const PATH = `${nodeDir}:${process.env.PATH}`;
   const install = spawnSync("sh", [join(home, "install.sh")], {
     cwd: home,
-    env: { ...process.env, HOME: home, LOCODECK_INSTALL_DIR: binDir },
+    env: { ...process.env, HOME: home, PATH, LOCODECK_INSTALL_DIR: binDir },
     encoding: "utf8",
   });
   assert.equal(install.status, 0, install.stderr + install.stdout);
-  assert.ok(existsSync(join(binDir, "locodeck")));
+  assert.ok(existsSync(join(binDir, "locodeck")) && existsSync(join(binDir, "locodeck.mjs")));
+  assert.match(install.stdout, /Installed locodeck \d+\.\d+\.\d+ to /);
+
+  // a download that is not the CLI fails the installer instead of reporting success: here the
+  // "CLI" is the install script itself, which node cannot run
+  const notCli = `${BASE}/install.sh?path=`;
+  const badInstall = spawnSync("sh", ["-c", `sed 's#^ORIGIN=.*#ORIGIN="${notCli}"#' "$0" | sh`, join(home, "install.sh")], {
+    cwd: home,
+    env: { ...process.env, HOME: home, PATH, LOCODECK_INSTALL_DIR: join(home, "bin-bad") },
+    encoding: "utf8",
+  });
+  assert.notEqual(badInstall.status, 0);
+  assert.match(badInstall.stderr, /does not start/);
+  assert.doesNotMatch(badInstall.stdout, /Installed locodeck/);
 
   // no --base-url, no LOCODECK_BASE_URL: the downloaded copy talks to the instance it came from
   const keyRes = await api("/v1/projects/cli-demo/api-keys", {
@@ -489,9 +508,10 @@ test("the agent setup prompt's commands link an empty project and push the repos
   const pushed = JSON.parse(push.stdout).results;
   assert.equal(pushed[0].language, "en");
   assert.deepEqual(pushed.map((r) => r.language).sort(), ["en", "ja", "vi"]);
-  const fileLine = promptLine(prompt, /: (locodeck push --file <path> --lang <tag>)\./m)
+  const fileLine = promptLine(prompt, /: (locodeck push --file <path> --lang <tag> --format <format>), with/m)
     .replace("<path>", "public/locales/en/common.json")
-    .replace("<tag>", "en");
+    .replace("<tag>", "en")
+    .replace("<format>", "json");
   const ns = run(`${fileLine} --namespace common --json`);
   assert.equal(ns.status, 0, ns.stderr);
   assert.equal(JSON.parse(ns.stdout).results[0].created_keys, 2);
@@ -552,4 +572,161 @@ test("cli push with a key that may only write still pushes, without the language
   const missing = run(["push", "--project", "cli-demo", "--file", "locales/xx.json", "--json"]);
   assert.equal(missing.status, 1);
   assert.equal(JSON.parse(missing.stdout).error.code, "not_found");
+});
+
+// ---------- which instance gets a credential ----------
+
+// Runs a CLI file without blocking this process, so a stand-in server here can still answer.
+function runNode(file, args, { cwd, env }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [file, ...args], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+test("a key given on the command line goes only to the instance everything agrees on", async () => {
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "explicit", scopes: "read" },
+  });
+  const key = keyRes.body.key;
+  // the copy of the CLI this instance serves, which defaults to it
+  const home = mkdtempSync(join(tmpdir(), "locodeck-instances-"));
+  const served = join(home, "locodeck.mjs");
+  writeFileSync(served, await (await fetch(`${BASE}/cli/locodeck.mjs`)).text());
+  // signed in to another instance, which records every request that reaches it
+  const seen = [];
+  const other = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "internal", message: "not this instance" } }));
+  });
+  await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
+  const otherUrl = `http://127.0.0.1:${other.address().port}`;
+  mkdirSync(join(home, ".locodeck"));
+  writeFileSync(join(home, ".locodeck/config.json"), JSON.stringify({ base_url: otherUrl, token: "ldk_pat_other_instance" }));
+  const env = { ...process.env, HOME: home };
+  delete env.LOCODECK_BASE_URL;
+  delete env.LOCODECK_API_KEY;
+
+  try {
+    // the CLI's own instance and the login's disagree: it asks instead of guessing
+    const asked = await runNode(served, ["keys", "--project", "cli-demo", "--api-key", key, "--json"], { cwd: home, env });
+    assert.equal(asked.status, 2, asked.stderr);
+    const error = JSON.parse(asked.stdout).error;
+    assert.equal(error.code, "base_url_required");
+    assert.ok(error.message.includes(BASE) && error.message.includes(otherUrl), error.message);
+    const fromEnv = await runNode(served, ["keys", "--project", "cli-demo", "--json"], {
+      cwd: home,
+      env: { ...env, LOCODECK_API_KEY: key },
+    });
+    assert.equal(fromEnv.status, 2, fromEnv.stderr);
+
+    // naming the instance settles it
+    const named = await runNode(served, ["keys", "--project", "cli-demo", "--api-key", key, "--base-url", BASE, "--json"], {
+      cwd: home,
+      env,
+    });
+    assert.equal(named.status, 0, named.stderr);
+    assert.ok(JSON.parse(named.stdout).data.some((k) => k.key === "home.start"));
+    assert.deepEqual(seen, [], "the key never reached the other instance");
+  } finally {
+    await new Promise((resolve) => other.close(resolve));
+  }
+});
+
+test("account commands use the login even where a project key is saved", async () => {
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "saved for the repository", scopes: "read,write" },
+  });
+  const home = mkdtempSync(join(tmpdir(), "locodeck-both-"));
+  const repo = mkdtempSync(join(tmpdir(), "locodeck-both-repo-"));
+  const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: BASE };
+  delete env.LOCODECK_API_KEY;
+  delete env.LOCODECK_PROJECT;
+  const run = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: repo, env, encoding: "utf8" });
+  assert.equal(run(["login", "--api-key", keyRes.body.key, "--project", "cli-demo"]).status, 0);
+  const signIn = run(["login", "--email", "cli@example.com", "--password", "password123"]);
+  assert.equal(signIn.status, 0, signIn.stderr);
+  assert.equal(run(["init", "--project", "cli-demo"]).status, 0);
+
+  try {
+    // commands about the linked project use its saved key...
+    const who = run(["whoami", "--json"]);
+    assert.equal(who.status, 0, who.stderr);
+    assert.equal(JSON.parse(who.stdout).api_key.project.slug, "cli-demo");
+    // ...and those only a signed-in user may run use the login
+    const projects = run(["projects", "--json"]);
+    assert.equal(projects.status, 0, projects.stderr);
+    assert.ok(JSON.parse(projects.stdout).data.some((p) => p.slug === "cli-demo"));
+    const settings = run(["settings", "--auto-mt", "off", "--json"]);
+    assert.equal(settings.status, 0, settings.stderr);
+
+    // a project named like a property every object has is just a project with no saved key
+    const odd = run(["keys", "--project", "constructor", "--json"]);
+    assert.equal(odd.status, 1);
+    assert.equal(JSON.parse(odd.stdout).error.code, "not_found");
+  } finally {
+    run(["logout"]);
+  }
+});
+
+test("cli languages add works with a key that may only write, and runs again safely", async () => {
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "write only languages", scopes: "write" },
+  });
+  const dir = mkdtempSync(join(tmpdir(), "locodeck-cli-lang-"));
+  const env = { ...process.env, HOME: dir, LOCODECK_BASE_URL: BASE, LOCODECK_API_KEY: keyRes.body.key };
+  const run = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: "utf8" });
+  // the key cannot list the languages: the server's conflict answer tells which exist
+  const first = run(["languages", "add", "fr", "--project", "cli-demo", "--json"]);
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.deepEqual(JSON.parse(first.stdout).results.map((r) => [r.tag, r.created]), [["fr", true]]);
+  const again = run(["languages", "add", "fr", "vi", "--project", "cli-demo", "--json"]);
+  assert.equal(again.status, 0, again.stderr + again.stdout);
+  assert.deepEqual(JSON.parse(again.stdout).results, [
+    { tag: "fr", created: false },
+    { tag: "vi", created: false },
+  ]);
+});
+
+test("cli push --file takes a .po file in a repository linked to JSON files", async () => {
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "po push", scopes: "read,write" },
+  });
+  const dir = mkdtempSync(join(tmpdir(), "locodeck-cli-po-"));
+  const env = { ...process.env, HOME: dir, LOCODECK_BASE_URL: BASE, LOCODECK_API_KEY: keyRes.body.key };
+  const run = (args) => spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env, encoding: "utf8" });
+  const link = run(["init", "--project", "cli-demo", "--json"]);
+  assert.equal(JSON.parse(link.stdout).format, "json");
+
+  writeFileSync(join(dir, "messages.po"), 'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n\nmsgid "home.stop"\nmsgstr "Dừng lại"\n');
+  const pushed = run(["push", "--file", "messages.po", "--lang", "vi", "--json"]);
+  assert.equal(pushed.status, 0, pushed.stderr + pushed.stdout);
+  assert.equal(JSON.parse(pushed.stdout).results[0].total_entries, 1);
+  const exported = await api("/v1/projects/cli-demo/export?language=vi&format=flat-json", { token: state.token });
+  assert.equal(exported.body["home.stop"], "Dừng lại");
+
+  // the server refuses Gettext plural entries, and the CLI passes the reason on
+  writeFileSync(
+    join(dir, "plural.po"),
+    'msgid "home.files"\nmsgid_plural "home.files"\nmsgstr[0] "tệp"\n',
+  );
+  const plural = run(["push", "--file", "plural.po", "--lang", "vi", "--json"]);
+  assert.equal(plural.status, 1);
+  const error = JSON.parse(plural.stdout).error;
+  assert.equal(error.code, "validation");
+  assert.match(error.message, /Gettext plural entries are not supported/);
 });

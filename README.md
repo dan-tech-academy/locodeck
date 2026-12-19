@@ -45,6 +45,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - MCP server at `/mcp` with built-in OAuth 2.1: connect claude.ai, ChatGPT, Claude Code, Cursor or VS Code by URL, or run `locodeck mcp` for local agents
 - **Set up with an AI agent** — a project without keys offers one prompt to paste into Claude Code, Cursor, Codex or another coding agent: it installs the CLI and the MCP server, links the repository to the project and pushes the translations the repository already has, while the dashboard shows the keys arriving
 - One-line CLI install from any instance (`curl <instance>/install.sh | sh`), and an OpenAPI 3.1 document at `/v1/openapi.json`
+- **Cost guards** — rate limits per account, key and address, a daily machine translation cap, daily budgets for the database rows each account and the whole instance write, and optional Turnstile bot protection at sign-up
 
 ## Architecture
 
@@ -150,6 +151,8 @@ locodeck pull
 # project lacks stops the push before anything is written
 locodeck push
 locodeck push --file public/locales/en/common.json --lang en --namespace common
+# one file in another format than the linked one: its extension tells (.po, .csv, .xlf), or --format
+locodeck push --file po/vi.po --lang vi
 
 # machine-translate missing keys, loops until done
 locodeck translate --lang vi
@@ -178,7 +181,9 @@ locodeck webhooks list
 
 Environment variables: `LOCODECK_BASE_URL`, `LOCODECK_API_KEY`, `LOCODECK_PROJECT`.
 
-Credentials, most specific first: `--api-key` or `LOCODECK_API_KEY`, then `--token`, then a project key saved with `login --api-key` (used only for its own project on its own instance), then the saved login. `logout` revokes the login and forgets saved project keys.
+Credentials, most specific first: `--api-key` or `LOCODECK_API_KEY`, then `--token`, then a project key saved with `login --api-key` (used only for its own project on its own instance), then the saved login. `projects` and `settings` act for your account, so they use the saved login even where a project key is saved. `logout` revokes the login and forgets saved project keys.
+
+A credential goes only to the instance it belongs to. A key or token given with `--api-key`, `LOCODECK_API_KEY` or `--token` goes to `--base-url` or `LOCODECK_BASE_URL` when one is set. Otherwise it goes to the instance that this copy of the CLI comes from, the saved login and the linked project all point to; when they point to different instances, the CLI exits with code 2 (`base_url_required`) instead of guessing.
 
 Exit codes: `0` ok, `1` error (error envelope on stderr/stdout), `2` usage.
 
@@ -230,7 +235,7 @@ If the agent does not see your shell's `PATH`, use the full path of the installe
 |---|---|---|
 | `list_projects`, `get_project` | read | projects, languages, progress per language |
 | `list_translations` | read | keys with base text and translations side by side; `missing`, `state`, `q`, `namespace` filters, cursor paging |
-| `set_translations` | write | bulk create or update up to 500 translations; missing keys are created |
+| `set_translations` | write | create or update up to 500 translations in up to 10 languages and namespaces with one request; missing keys are created |
 | `review_translation` | write | approve or reject a translation |
 | `update_key`, `delete_key` | write | rename, move, describe, delete (delete needs `confirm: true`) |
 | `add_language` | write | add a target language |
@@ -253,7 +258,8 @@ The full reference is the OpenAPI 3.1 document at `GET /v1/openapi.json` (no aut
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/auth/signup` | `{email, password, name?}` → `{user, token}` |
+| GET | `/v1/auth/config` | sign-up settings: `{turnstile_site_key}`, null unless [bot protection](#turn-on-bot-protection-at-sign-up) is on |
+| POST | `/v1/auth/signup` | `{email, password, name?, turnstile_token?}` → `{user, token}` |
 | POST | `/v1/auth/login` | `{email, password}` → `{user, token}` |
 | POST | `/v1/auth/logout` | revoke current token |
 | GET | `/v1/me` | current user |
@@ -285,6 +291,7 @@ OAuth protocol endpoints live outside `/v1`: `/.well-known/oauth-protected-resou
 | GET | `/v1/projects/:slug/translations?language=` | grid rows incl. `base_text`; `missing=1`, `state=`, `q`, cursor |
 | GET | `/v1/projects/:slug/translations/matrix?languages=en,vi,ja` | multi-language rows: one entry per key with per-language `{text, state, mt}` objects (max 10 tags); filters apply across all selected languages |
 | PUT | `/v1/projects/:slug/translations` | upsert `{namespace, key, language, text, state?}` |
+| PUT | `/v1/projects/:slug/translations/batch` | upsert `{items: [{key, language, text, namespace?}]}`: up to 500 items in up to 10 languages and namespaces, all or nothing; missing keys are created → `{results, auto_mt}` |
 | POST | `/v1/projects/:slug/translations/review` | `{key, language, action: approve\|reject}` → state transition |
 | GET | `/v1/projects/:slug/translations/history` | audit trail per key+language |
 | GET | `/v1/projects/:slug/qa?language=` | QA issues per key: placeholder/brace/trailing-space/length vs base |
@@ -325,7 +332,7 @@ Import is capped at 2000 entries per request — split bigger files and import i
 | `json` | yes | yes | nested objects flattened to dot keys |
 | `flat-json` | yes | yes | `{"home.title": "…"}` |
 | `csv` | yes | yes | `key,text` header, RFC-4180 quoting |
-| `po` | yes | yes | minimal `msgid`/`msgstr` catalog |
+| `po` | yes | yes | minimal `msgid`/`msgstr` catalog; `msgctxt` is ignored, and plural entries (`msgid_plural`) are refused: write them as ICU plural messages and import those as JSON |
 | `xliff` | yes | yes | XLIFF 1.2 `trans-unit` with base-language `<source>` |
 
 ## Machine translation
@@ -344,20 +351,25 @@ Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Wo
 | Work counted once it is done | 1 more unit per 20 rows an import changed, per 2 strings machine translated, per 256 KB of screenshot | the same allowance as the request |
 | OAuth client registrations and authorization requests | 30 a minute | client address |
 | Machine translation | 300,000 characters of source text per UTC day | the whole instance |
+| D1 rows written by REST API and MCP requests | 200,000 per UTC day for each account, 1,000,000 for the instance | the account a request acts for (a project API key acts for the project's owner), and the whole instance |
 
 A limited request gets HTTP 429 with code `rate_limited` and a `Retry-After` header (also in `details.retry_after`). The CLI and the `locodeck mcp` bridge wait and retry up to five times, and the dashboard's machine translation waits as well. Reads with a project API key count per visitor, so a key shipped in a web page with the SDK does not run out for everyone at once.
 
 When the day's machine translation characters are used up, `POST /translate` answers 429 `quota_exceeded` until 00:00 UTC. A call that only partly fits translates what fits and lists the other keys in `deferred_keys`, and every result reports `mt_quota` (`limit`, `used`, `resets_at`). Change the cap with `MT_DAILY_CHAR_LIMIT` under `vars` in `wrangler.jsonc`, or set it to `0` to turn machine translation off. The default keeps short UI strings close to the 10,000 neurons Workers AI gives away each day.
+
+D1 bills the rows a write touches, index entries included, so locodeck counts the rows each REST API and MCP request writes (D1's `rows_written`), the background work it starts included, and adds them to the day's total of the account it acts for and to the instance's. A sign-up writes about 7 rows, a new project 8, a new key with its text 12, a new translation 8, a changed one 4 and an unchanged one none. Once a total reaches its budget, requests that create or change something get 429 `quota_exceeded`, with `details.scope` set to `account` or `instance`, until 00:00 UTC. Reading, deleting, signing in and signing out still work, and sign-ups pause while the instance's budget is used up. A request that starts with budget left runs to the end, so one import of 2,000 new keys can go about 24,000 rows over.
+
+Change the budgets with `ACCOUNT_DAILY_WRITE_LIMIT` and `DAILY_WRITE_LIMIT` under `vars` in `wrangler.jsonc`; `0` makes the instance read-only (503 `read_only`). The defaults keep a month of full days (30 million rows) inside the 50 million rows a month the Workers Paid plan includes. On the Workers Free plan, D1 stops every database of your Cloudflare account for the rest of the day after 100,000 rows written, so set both lower there, for example 10,000 per account and 50,000 for the instance, which leaves room for overruns and for the writes the budget does not count: the OAuth endpoints, the hourly cleanup and last-used times.
 
 The per-minute limits use Workers Rate Limiting bindings, which cost nothing, count separately in each Cloudflare location and are approximate. The time a token or API key was last used is written at most every five minutes, which saves a D1 write on most requests.
 
 What the limits cannot do, and what to set up in the Cloudflare dashboard:
 
 - A request answered with 429 still runs the Worker, and Cloudflare bills it. On the Workers Paid plan, set a spend limit under Billing > Spend limits and add budget alerts.
-- D1, R2 and Workers AI have no spend limit of their own. The limits above slow one account or address down; they do not stop many of them at once.
+- D1, R2 and Workers AI have no spend limit of their own. The daily write budget and machine translation cap bound D1 writes and model calls for the whole instance; D1 reads and R2 storage only have the per-request limits, which slow one account or address down but do not stop many of them at once.
+- Many new accounts can each use their own write budget until the instance's runs out. [Bot protection at sign-up](#turn-on-bot-protection-at-sign-up) makes creating them in bulk much harder.
 - On a custom domain, WAF rate limiting rules stop abusive traffic before it reaches the Worker. A `workers.dev` hostname cannot have them.
 - On the Workers Free plan, Workers, D1 and Workers AI stop at their free daily allowances instead of billing more. R2 bills storage past its free tier.
-
 ## Review workflow
 
 States follow the Tolgee model: `untranslated` → `translated` → `reviewed`. `POST /translations/review` with `action: approve` marks a translation reviewed; `reject` drops it back to `translated`. The grid filters by state, and `stats` reports reviewed counts per language. Machine output starts as `translated` with `mt=1` — review is how you sign it off.
@@ -387,7 +399,18 @@ npx wrangler deploy
 
 When you upgrade an existing instance, run step 3 again before `npx wrangler deploy`, so new tables and columns (such as the OAuth tables behind the MCP endpoint) exist before the new code needs them.
 
-`wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses and daily usage totals older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them.
+`wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses and daily usage totals older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them. Its `vars` hold the daily limits (`MT_DAILY_CHAR_LIMIT`, `ACCOUNT_DAILY_WRITE_LIMIT`, `DAILY_WRITE_LIMIT`); on the Workers Free plan, lower the write budgets as [Rate limits and costs](#rate-limits-and-costs) describes.
+
+### Turn on bot protection at sign-up
+
+Sign-up can require a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check, which makes creating accounts in bulk much harder. It is off until both parts below are set; with only one of them, sign-up stays open without a check.
+
+1. In the Cloudflare dashboard, open Turnstile and add a widget in managed mode for the hostname the dashboard is served on (such as `locodeck.example.workers.dev`). Do not add `localhost` to the widget of a production instance.
+2. Put the widget's site key in `wrangler.jsonc` under `vars` as `"TURNSTILE_SITE_KEY"`.
+3. Store the secret key with `npx wrangler secret put TURNSTILE_SECRET`, which asks for it, so it never lands in a file or your shell history.
+4. Deploy.
+
+The sign-up form (also on the OAuth consent screen) then shows the check, and `POST /v1/auth/signup` needs the widget's token as `turnstile_token`. The server verifies it with Cloudflare and accepts only a token solved for the `signup` action on the instance's own hostname. When the sign-up form is served on other hostnames than the API, list every hostname it is served on in the var `TURNSTILE_HOSTNAMES`, separated by commas; the list replaces the API's own hostname. A missing token gets 400 `validation`, one that fails or expired 403 `captcha_failed`, and when Cloudflare cannot be reached the sign-up fails with 503 `captcha_unavailable` instead of going ahead unchecked. `GET /v1/auth/config` tells a client whether the check is on. Turnstile's test keys answer for the hostname `example.com` without an action, which the server refuses, so try the whole flow with the real keys.
 
 The Worker serves both the API and the dashboard on the same hostname. No build step for the frontend, no servers to babysit, free tier covers small teams.
 
@@ -396,10 +419,10 @@ The Worker serves both the API and the dashboard on the same hostname. No build 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 100 integration tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
+npm test        # 124 tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
 ```
 
-Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, the daily machine translation cap and the CLI's retries; it runs after the others because it fills the instance-wide translation counter.
+Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
 
 ## Agent integration
 

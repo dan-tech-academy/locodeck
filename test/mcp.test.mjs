@@ -183,6 +183,8 @@ test("tools cover the translation workflow end to end", async () => {
   const mt = await client.callTool({ name: "machine_translate", arguments: { project, language: "vi" } });
   if (mt.isError) assert.match(mt.content[0].text, /mt_unavailable|Machine translation/);
   else assert.equal(typeof mt.structuredContent.translated, "number");
+  // the later tests write base-language texts: none of them should start machine translation
+  await ok(client, "update_project", { project, auto_mt: false });
   await client.close();
 });
 
@@ -330,4 +332,31 @@ test("Streamable HTTP transport details", async () => {
   assert.equal(preflight.status, 204);
   assert.match(preflight.headers.get("access-control-allow-headers"), /mcp-protocol-version/);
   assert.match(preflight.headers.get("access-control-expose-headers"), /www-authenticate/);
+});
+
+test("the cursor after a long key name is accepted for the next page", async () => {
+  const { client } = await connect(state.token);
+  // 400 characters of two UTF-8 bytes each: a cursor of more than 1,000 characters
+  const long = "é".repeat(400);
+  const written = await ok(client, "set_translations", {
+    project: "mcp-demo",
+    language: "en",
+    namespace: "long",
+    items: [
+      { key: long, text: "Long" },
+      { key: `${long}.next`, text: "Next" },
+    ],
+  });
+  assert.deepEqual(written, {
+    results: [{ language: "en", namespace: "long", total_entries: 2, created_keys: 2, inserted: 2, updated: 0, unchanged: 0 }],
+    auto_mt: null,
+  });
+
+  const first = await ok(client, "list_translations", { project: "mcp-demo", namespace: "long", limit: 1 });
+  assert.deepEqual(first.data.map((r) => r.key), [long]);
+  assert.ok(first.next_cursor.length > 1000, `a cursor of ${first.next_cursor.length} characters`);
+  const second = await ok(client, "list_translations", { project: "mcp-demo", namespace: "long", limit: 1, cursor: first.next_cursor });
+  assert.deepEqual(second.data.map((r) => r.key), [`${long}.next`]);
+  assert.equal(second.next_cursor, null);
+  await client.close();
 });
