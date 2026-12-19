@@ -500,7 +500,7 @@ Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https:
 
 1. Create an organization on [Polar](https://polar.sh). Under Settings > Subscriptions, keep Allow multiple subscriptions off, as it is by default, so a customer has at most one active subscription: an account follows one subscription, and with two active ones it would follow whichever changed last while both bill.
 2. Under Catalog, create the products. Plus and Pro are recurring products billed every month with a fixed price ($9 and $29 for the prices in the plans table). The credit packs are three one-time products with fixed prices ($5, $20 and $60).
-3. Put the product IDs in `wrangler.jsonc` under `vars`. Keep a product configured while it has subscribers: a subscription to a product the instance no longer sells still ends its plan when it ends, but its renewals give no credits.
+3. Put the product IDs in `wrangler.jsonc` under `vars`. Keep a product configured while it has subscribers: a subscription to a product the instance no longer sells still ends its plan when it ends, but its renewals give no credits. Keep a credit pack's credits as they are once it has sold; to sell a different pack, create a new product. Refunds and late payments of an order are worked out with the pack's credits at the time they arrive.
 
    ```jsonc
    "vars": {
