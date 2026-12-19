@@ -23,6 +23,7 @@ import {
   releaseWords,
   reserveCredits,
   wordsAccount,
+  wordsLimitAborted,
 } from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
@@ -742,10 +743,13 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
     // With plans on, each language costs the project owner's AI credits, one per source word, taken
     // before the model call, and the words of the output must fit the owner's plan. Running out of
     // either stops the work quietly: the remaining languages stay missing like any other
-    // untranslated string. The words are tracked from one read of the account, so requests racing
-    // near the limit can pass it by a little, as everywhere else; the hourly recount corrects it.
+    // untranslated string. The words are checked against one read of the account before each fill,
+    // and the fill's batch holds the limit exactly (fillWordsStatement). Without plans no words are
+    // counted: the fill stores NULL words, as every write does then.
     const account = billingEnabled(env) ? await getAccountPlan(env.DB, env, project.owner_id) : null;
-    const credits = countWords(src.text, base.tag);
+    const credits = account ? countWords(src.text, base.tag) : 0;
+    // the owner's words limit, null when unlimited or without plans
+    const allowed = account?.limits.words ?? null;
     let wordsUsed = account?.words_used ?? 0;
     const srcLang = base.tag.split("-")[0].toLowerCase();
     for (const t of targets.results ?? []) {
@@ -773,8 +777,8 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
             if (!mtText) await refundMt(env, reservation, reservation.chars);
           }
           if (!mtText) continue;
-          const words = countWords(mtText, t.tag);
-          if (account && account.limits.words !== null && words > 0 && wordsUsed + words > account.limits.words) return;
+          const words = account ? countWords(mtText, t.tag) : null;
+          if (words !== null && allowed !== null && words > 0 && wordsUsed + words > allowed) return;
           // atomic conditional upsert: never overwrite a translation that became
           // non-empty after the initial missing check (a translator saving during
           // machine generation). It returns the row it wrote, which is another
@@ -787,14 +791,21 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
                RETURNING id`,
             )
             .bind(existing?.id ?? uuid(), keyId, t.id, mtText, writeAt, words);
-          // with plans on, the owner's words grow in the same transaction, exactly when the fill writes
-          const results = await env.DB.batch<{ id: string }>(
-            account ? [fillWordsStatement(env.DB, project.owner_id, keyId, t.id, words), fill] : [fill],
-          );
+          // with plans on, the owner's words grow in the same transaction, exactly when the fill
+          // writes; a fill that would pass the limit aborts there, and the work stops
+          let results: D1Result<{ id: string }>[];
+          try {
+            results = await env.DB.batch<{ id: string }>(
+              words !== null ? [fillWordsStatement(env.DB, project.owner_id, keyId, t.id, words, allowed), fill] : [fill],
+            );
+          } catch (e) {
+            if (words !== null && wordsLimitAborted(e)) return;
+            throw e;
+          }
           const written = results[results.length - 1]?.results?.[0];
           if (!written) continue;
           kept = true;
-          wordsUsed += words;
+          wordsUsed += words ?? 0;
           // stamp history with the upsert time so it cannot appear newer than a
           // human edit that landed between the upsert and this insert
           await env.DB

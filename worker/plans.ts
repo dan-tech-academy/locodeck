@@ -6,12 +6,15 @@
 //
 // Words are those of every stored translation (base language, every target language, machine
 // output included) in every project the account owns, whoever writes them: the user, a project API
-// key or a connected app. Each translation keeps its own count (translations.words), and with
-// billing on the account's total (account_plans.words_used) moves by the exact difference in the
-// same transaction as the write, worked out in SQL from the stored counts when the batch runs. The
-// check before the write uses the planning read's estimate, so two requests racing near the limit
-// can go over it by the size of one of them, like the daily write budget; the hourly cron recounts
-// every account's total.
+// key or a connected app. Words are counted only while billing is on, so a write on an instance
+// without plans costs what it did before plans existed: each translation's count
+// (translations.words) is then NULL, as for rows from before counting, and the hourly cron counts
+// those once billing is on. With billing on, the account's total (account_plans.words_used) moves by
+// the exact difference in the same transaction as the write, worked out in SQL from the stored
+// counts when the batch runs. The limit holds exactly, also for requests that run at the same time:
+// the statement that moves the total aborts the write's whole batch when the new total would pass
+// it. A check before the write, from the planning read, refuses most writes over the limit without
+// sending the batch.
 //
 // One AI credit is one source word machine translated into one language. The plan's credits renew
 // each period and do not roll over; purchased credits never expire and are spent after the plan's.
@@ -209,11 +212,21 @@ export function accountPlanInsert(db: D1Database, userId: string, now = new Date
 const readRow = (db: D1Database, userId: string) =>
   db.prepare(`SELECT ${COLUMNS} FROM account_plans WHERE user_id = ?`).bind(userId).first<AccountPlanRow>();
 
+// Polar subscription states in which the subscription still gives its plan and Polar renews its
+// billing period.
+const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
+
 // Free and Enterprise periods are calendar months that renew whenever an account is next used; so
-// does a Plus or Pro plan an admin set without a Polar subscription. Polar renews the others.
+// does a Plus or Pro plan without a live Polar subscription, such as one an admin set, also after a
+// subscription of the account ended. Polar renews the others.
 const renewsByCalendar = (row: AccountPlanRow) => {
   const plan = planOf(row);
-  return plan === "free" || plan === "enterprise" || row.subscription_id === null;
+  return (
+    plan === "free" ||
+    plan === "enterprise" ||
+    row.subscription_id === null ||
+    !LIVE_SUBSCRIPTION_STATUSES.has(row.subscription_status ?? "")
+  );
 };
 
 // Starts the current calendar month with the plan's full allowance. The condition on the old end
@@ -233,8 +246,8 @@ async function renewPeriod(db: D1Database, row: AccountPlanRow, now: Date): Prom
 
 /**
  * The account's plan with the limits that apply, creating its row when it has none (an account from
- * before plans existed, should the migration have missed it). A Free or Enterprise period that has
- * ended is renewed here, the first time the account is used after it ends.
+ * before plans existed, should the migration have missed it). A calendar-month period that has
+ * ended (renewsByCalendar) is renewed here, the first time the account is used after it ends.
  */
 export async function getAccountPlan(db: D1Database, env: Bindings, userId: string, now = new Date()): Promise<AccountPlan> {
   let row = await readRow(db, userId);
@@ -251,7 +264,7 @@ export async function getAccountPlan(db: D1Database, env: Bindings, userId: stri
  * The plans of several accounts for a list, such as an instance admin's account search: one query,
  * which a page of accounts needs because a request may make only so many D1 calls, and no writes.
  * Each reads as getAccountPlan would report it: an account without a row as a new Free account,
- * and a Free or Enterprise period that has ended as renewed, which its next use stores.
+ * and a calendar-month period that has ended as renewed, which its next use stores.
  */
 export async function listAccountPlans(
   db: D1Database,
@@ -346,9 +359,10 @@ export function planLimitError(kind: PlanLimitKind, figures: PlanLimitFigures, o
 // ---------- words ----------
 
 // The account a translation write counts words for: the project's owner. Null when billing is off:
-// each translation's words are still stored, but no account total is checked or moved, so a write
-// costs the D1 rows it cost before plans existed. The hourly cron recounts the totals once billing
-// is on.
+// then no words are counted and no account total is checked or moved, so a write costs the CPU and
+// D1 rows it cost before plans existed. Each translation it writes or changes stores NULL words, so
+// a count from an earlier text never outlives it; the hourly cron counts those rows once billing is
+// on.
 export type WordsAccount = { env: Bindings; ownerId: string; origin: string };
 
 export function wordsAccount(env: Bindings, project: { owner_id: string }, origin: string): WordsAccount | null {
@@ -356,57 +370,103 @@ export function wordsAccount(env: Bindings, project: { owner_id: string }, origi
 }
 
 /**
- * Refuses a write that would raise the account's words above its plan's limit (402 plan_limit).
- * `delta` is the write's estimate from its planning read; a write that keeps or lowers the total
- * always passes, so deleting and shortening work over the limit too.
+ * The check before a write: refuses it (402 plan_limit) when `delta`, the write's estimate from its
+ * planning read, would raise the account's words above its plan's limit. A write that keeps or
+ * lowers the total always passes, so deleting and shortening work over the limit too. Returns the
+ * limit (null when unlimited) for the guard in the write's batch (wordsDeltaStatement), which holds
+ * it exactly when other writes change the total between this check and the batch.
  */
-export async function checkWords(db: D1Database, account: WordsAccount, delta: number, now = new Date()): Promise<void> {
-  if (delta <= 0) return;
+export async function checkWords(db: D1Database, account: WordsAccount, delta: number, now = new Date()): Promise<number | null> {
   const plan = await getAccountPlan(db, account.env, account.ownerId, now);
   const allowed = plan.limits.words;
-  if (allowed === null || plan.words_used + delta <= allowed) return;
-  throw planLimitError("words", { plan: plan.plan, used: plan.words_used, allowed, needed: delta }, account.origin);
+  if (allowed !== null && delta > 0 && plan.words_used + delta > allowed) {
+    throw planLimitError("words", { plan: plan.plan, used: plan.words_used, allowed, needed: delta }, account.origin);
+  }
+  return allowed;
 }
 
-// A cell a write plans to change: its key and language, the words of its new text, 1 when the plan
-// inserts it (0 when it updates a row the read found), and the words the read found there.
-export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number];
+// A cell a write plans to change: its key and language, the words of its new text, and 1 when the
+// plan inserts it (0 when it updates a row the read found).
+export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1];
+
+// The difference a write's cells (?1, a JSON array of WordsCell) make to the account's words, from
+// the rows as they are when it runs: a cell another request saved since the read counts with its
+// words, a cell planned as an update that is gone by then counts nothing, and one planned as an
+// insert that exists by then is updated by the write, so it counts as an update. A row whose words
+// were never counted (NULL) was never part of the total, so the write adds its new words in full
+// and takes nothing off.
+const CELLS_DELTA = `SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
+                                       WHEN t.words IS NULL THEN c.words
+                                       ELSE c.words - t.words END), 0) AS delta
+  FROM (SELECT json_extract(value, '$[0]') AS key_id, json_extract(value, '$[1]') AS language_id,
+               json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts
+        FROM json_each(?1)) c
+  LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id`;
+
+// The account's total after a write adds `delta` words, or NULL when the write adds words and the
+// new total would pass `allowed` (NULL: unlimited). words_used is NOT NULL, so the NULL aborts the
+// statement and with it the write's whole batch, which D1 runs as one transaction: nothing of the
+// write is stored. The guard sees the total as the batch runs, so requests that run at the same
+// time cannot pass the limit together.
+const guardedTotal = (delta: string, allowed: string) =>
+  `CASE WHEN ${allowed} IS NOT NULL AND ${delta} > 0 AND account_plans.words_used + ${delta} > ${allowed} THEN NULL
+        ELSE max(0, account_plans.words_used + ${delta}) END`;
 
 /**
- * The statement that moves the account's total by the difference a write makes, for the start of
- * the write's batch, before its cells change. The difference is worked out from the rows as they
- * are when the batch runs: a cell another request saved since the read counts with its words, a
- * cell planned as an update that is gone by then counts nothing, and one planned as an insert that
- * exists by then is updated by the write, so it counts as an update. A row not counted yet (words
- * NULL, from before words were stored) counts the words the read found, which SQL cannot count.
+ * The statement that moves the account's total by the difference a write makes (CELLS_DELTA), for
+ * the start of the write's batch, before its cells change. It aborts the batch when the write would
+ * take the total past `allowed`, the plan's limit from checkWords (null: unlimited).
  */
-export function wordsDeltaStatement(db: D1Database, ownerId: string, cells: WordsCell[]): D1PreparedStatement {
+export function wordsDeltaStatement(db: D1Database, ownerId: string, cells: WordsCell[], allowed: number | null): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE account_plans SET words_used = max(0, words_used + (
-         SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words ELSE c.words - COALESCE(t.words, c.found) END), 0)
-         FROM (SELECT json_extract(value, '$[0]') AS key_id, json_extract(value, '$[1]') AS language_id,
-                      json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts,
-                      json_extract(value, '$[4]') AS found
-               FROM json_each(?1)) c
-         LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id))
-       WHERE user_id = ?2`,
+      `UPDATE account_plans SET words_used = ${guardedTotal("d.delta", "?3")}
+       FROM (${CELLS_DELTA}) AS d
+       WHERE account_plans.user_id = ?2`,
     )
-    .bind(JSON.stringify(cells), ownerId);
+    .bind(JSON.stringify(cells), ownerId, allowed);
 }
 
 /**
  * For machine translation that fills an empty translation: adds `words` to the account's total
  * when the cell is still missing or empty as the batch runs, which is exactly when the fill that
- * follows it in the batch writes.
+ * follows it in the batch writes. Like wordsDeltaStatement, it aborts the batch when the total
+ * would pass `allowed` (null: unlimited).
  */
-export function fillWordsStatement(db: D1Database, ownerId: string, keyId: string, languageId: string, words: number): D1PreparedStatement {
+export function fillWordsStatement(
+  db: D1Database,
+  ownerId: string,
+  keyId: string,
+  languageId: string,
+  words: number,
+  allowed: number | null,
+): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE account_plans SET words_used = words_used + ?1
+      `UPDATE account_plans SET words_used = ${guardedTotal("?1", "?5")}
        WHERE user_id = ?2 AND NOT EXISTS (SELECT 1 FROM translations WHERE key_id = ?3 AND language_id = ?4 AND text <> '')`,
     )
-    .bind(words, ownerId, keyId, languageId);
+    .bind(words, ownerId, keyId, languageId, allowed);
+}
+
+// Whether a batch failed because the words guard of wordsDeltaStatement or fillWordsStatement
+// refused it, in which case nothing of it was written.
+export function wordsLimitAborted(e: unknown): boolean {
+  return /NOT NULL constraint failed: account_plans\.words_used/.test(e instanceof Error ? e.message : String(e));
+}
+
+/**
+ * The 402 plan_limit for a write whose batch the words guard aborted, with the figures read after
+ * the failure: the account's words and limit, and what the write's cells would add now.
+ */
+export async function wordsLimitRefusal(db: D1Database, account: WordsAccount, cells: WordsCell[]): Promise<ApiError> {
+  const plan = await getAccountPlan(db, account.env, account.ownerId);
+  const row = await db.prepare(CELLS_DELTA).bind(JSON.stringify(cells)).first<{ delta: number }>();
+  return planLimitError(
+    "words",
+    { plan: plan.plan, used: plan.words_used, allowed: plan.limits.words, needed: Math.max(1, row?.delta ?? 1) },
+    account.origin,
+  );
 }
 
 export type WordsScope = { keyId: string } | { languageId: string } | { projectId: string };
@@ -807,36 +867,79 @@ export async function grantCredits(
 
 // ---------- the hourly cron ----------
 
-// Rows the cron counts words for per run, for translations stored before words were.
+// Translations the cron reads per run while it counts the words of uncounted ones.
 export const WORDS_BACKFILL_ROWS = 1000;
 
+// billing_state's row that keeps the place of the pass counting uncounted words: the last
+// translations rowid read, or PASS_COMPLETE.
+const WORDS_CURSOR = "words_cursor";
+const PASS_COMPLETE = "complete";
+
+// What one run of countUncountedWords did: the rows it read and counted, and whether the pass is
+// complete.
+export type WordsBackfill = { read: number; counted: number; complete: boolean };
+
 /**
- * Counts the words of translations stored before words were counted, up to `limit` rows a run,
- * found through a partial index that holds only them. A row a write changed since the read already
- * has its words and is left alone. Returns the rows read.
+ * For the hourly cron while billing is on: counts the words of translations stored without them,
+ * before migration 0009 or while billing was off. One pass goes over the table in rowid order,
+ * `limit` rows a run, and counts those whose words are NULL; billing_state keeps its place, saved
+ * in the same transaction as the counts. The run that reads fewer rows than `limit` completes the
+ * pass, and later runs read nothing more: rows written while billing is on are counted as they are
+ * written, so one pass after billing is switched on is enough. A row a write counted since the read
+ * is left alone.
  */
-export async function countUncountedWords(db: D1Database, limit = WORDS_BACKFILL_ROWS): Promise<number> {
+export async function countUncountedWords(db: D1Database, limit = WORDS_BACKFILL_ROWS): Promise<WordsBackfill> {
+  const cursor = await db.prepare("SELECT value FROM billing_state WHERE name = ?").bind(WORDS_CURSOR).first<{ value: string }>();
+  if (cursor?.value === PASS_COMPLETE) return { read: 0, counted: 0, complete: true };
+  // a place that is no rowid starts the pass over, which counts nothing twice
+  const stored = Number(cursor?.value ?? 0);
+  const after = Number.isSafeInteger(stored) && stored > 0 ? stored : 0;
+  // the text and tag only of rows to count, so counted rows cost no transfer
   const { results } = await db
     .prepare(
-      `SELECT t.id, t.text, l.tag FROM translations t JOIN languages l ON l.id = t.language_id
-       WHERE t.words IS NULL LIMIT ?`,
+      `SELECT t.rowid AS rid,
+              CASE WHEN t.words IS NULL THEN t.text END AS text,
+              CASE WHEN t.words IS NULL THEN (SELECT l.tag FROM languages l WHERE l.id = t.language_id) END AS tag
+       FROM translations t WHERE t.rowid > ?1 ORDER BY t.rowid LIMIT ?2`,
     )
-    .bind(limit)
-    .all<{ id: string; text: string; tag: string }>();
-  if (!results?.length) return 0;
-  await db
-    .prepare(
-      `UPDATE translations SET words = c.words
-       FROM (SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS words FROM json_each(?)) AS c
-       WHERE translations.id = c.id AND translations.words IS NULL`,
-    )
-    .bind(JSON.stringify(results.map((r) => [r.id, countWords(r.text, r.tag)])))
-    .run();
-  return results.length;
+    .bind(after, limit)
+    .all<{ rid: number; text: string | null; tag: string | null }>();
+  const rows = results ?? [];
+  const counts = rows.flatMap((r) => (r.text === null ? [] : [[r.rid, countWords(r.text, r.tag ?? "und")]]));
+  const complete = rows.length < limit;
+  const statements: D1PreparedStatement[] = [];
+  if (counts.length) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE translations SET words = c.words
+           FROM (SELECT json_extract(value, '$[0]') AS rid, json_extract(value, '$[1]') AS words FROM json_each(?)) AS c
+           WHERE translations.rowid = c.rid AND translations.words IS NULL`,
+        )
+        .bind(JSON.stringify(counts)),
+    );
+  }
+  statements.push(
+    db
+      .prepare("INSERT INTO billing_state (name, value) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET value = excluded.value")
+      .bind(WORDS_CURSOR, complete ? PASS_COMPLETE : String(rows[rows.length - 1].rid)),
+  );
+  await db.batch(statements);
+  return { read: rows.length, counted: counts.length, complete };
 }
 
-// Sets every account's words to the sum over its projects, where it drifted: requests racing near
-// a limit, rows counted after their account's total was set. One statement, so it reads one state.
+/**
+ * For the hourly cron while billing is off, when nothing counts words: forgets the place of the
+ * counting pass, so that switching billing on again starts a new pass from the beginning, which
+ * counts the rows written meanwhile. Writes nothing when there is no place to forget.
+ */
+export async function forgetWordsCursor(db: D1Database): Promise<void> {
+  await db.prepare("DELETE FROM billing_state WHERE name = ?").bind(WORDS_CURSOR).run();
+}
+
+// Sets every account's words to the sum over its projects, where it drifted: rows the cron counted
+// after their account's total was set, totals from while billing was off, and anything a failed
+// statement left. Rows not counted yet add nothing. One statement, so it reads one state.
 export async function recountWords(db: D1Database): Promise<void> {
   await db
     .prepare(

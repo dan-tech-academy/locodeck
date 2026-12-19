@@ -1,14 +1,21 @@
 -- Account plans (worker/plans.ts): what each account may store and spend when the instance sells
 -- locodeck with Polar billing. Plans apply only when Polar is configured; without it nothing here
--- limits anything, but every translation's words are still counted, so turning billing on later
--- starts from correct totals.
+-- limits anything, and writes cost what they cost before: no words are counted and no account
+-- total moves.
 
--- The words of `text`, counted with the language's word boundaries. Every write sets it. NULL means
--- not counted yet (rows from before this migration): the hourly cron counts them in bounded chunks,
--- finding them through the partial index, which is empty once they are all counted and so costs
--- new rows nothing.
+-- The words of `text`, counted with the language's word boundaries while billing is on: every
+-- write then sets it. NULL means not counted: rows from before this migration, and rows written or
+-- changed while billing was off. While billing is on, the hourly cron counts them, a chunk at a time,
+-- in one pass over the table that billing_state keeps the place of. There is no index on it, so a
+-- write while billing is off touches no more rows than before.
 ALTER TABLE translations ADD COLUMN words INTEGER;
-CREATE INDEX idx_translations_words_uncounted ON translations(id) WHERE words IS NULL;
+
+-- Small values the billing code keeps between runs of the hourly cron. words_cursor: how far the
+-- pass that counts uncounted words has come (the last translations rowid read), or 'complete'.
+CREATE TABLE billing_state (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 
 -- One row per account. Sign-up inserts it together with the user; code that finds none creates it.
 CREATE TABLE account_plans (
@@ -19,8 +26,10 @@ CREATE TABLE account_plans (
   words_limit INTEGER,
   monthly_credits INTEGER,
   keys_per_project INTEGER,
-  -- the words of every translation in every project the account owns; writes move it in the same
-  -- transaction, and the hourly cron recounts it while billing is on
+  -- the words of every counted translation in every project the account owns; while billing is on,
+  -- writes move it in the same transaction and the hourly cron recounts it. NOT NULL is also the
+  -- words limit's guard: a write that would pass the limit sets it to NULL, which aborts the write's
+  -- whole batch
   words_used INTEGER NOT NULL DEFAULT 0,
   -- the credit period: a UTC calendar month for Free and Enterprise, the Polar billing period for
   -- Plus and Pro
