@@ -42,6 +42,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step. Light and dark themes, a Developers area (CLI, MCP, tokens, connected apps) and a built-in API reference
 - **Agent-friendly** — consistent error envelopes, cursor pagination, natural-key addressing (`namespace` + `key` + `language`, no internal IDs needed), `--json` output on every CLI command
 - MCP server at `/mcp` with built-in OAuth 2.1: connect claude.ai, ChatGPT, Claude Code, Cursor or VS Code by URL, or run `locodeck mcp` for local agents
+- **Set up with an AI agent** — a project without keys offers one prompt to paste into Claude Code, Cursor, Codex or another coding agent: it installs the CLI and the MCP server, links the repository to the project and pushes the translations the repository already has, while the dashboard shows the keys arriving
 - One-line CLI install from any instance (`curl <instance>/install.sh | sh`), and an OpenAPI 3.1 document at `/v1/openapi.json`
 
 ## Architecture
@@ -129,17 +130,25 @@ From a checkout of this repository, `node cli/bin/locodeck.mjs` runs the same CL
 ```bash
 # authenticate (user PAT)
 locodeck login --email you@example.com --password '…'
-# or with a project API key, no login state needed
+# or save a project API key for that project only (kept in ~/.locodeck/config.json)
+locodeck login --api-key ldk_prj_… --project my-app
+# or pass a project API key per run, nothing saved
 export LOCODECK_API_KEY=ldk_prj_…
 
 # link a directory to a project
 locodeck init --project my-app
 
+# list or add languages (adding one the project has is a no-op; --base makes it the source)
+locodeck languages
+locodeck languages add vi ja
+
 # pull all languages into locales/<lang>.json
 locodeck pull
 
-# push local files (idempotent: re-push reports all "unchanged")
+# push local files (idempotent: re-push reports all "unchanged"); a file whose language the
+# project lacks stops the push before anything is written
 locodeck push
+locodeck push --file public/locales/en/common.json --lang en --namespace common
 
 # machine-translate missing keys, loops until done
 locodeck translate --lang vi
@@ -167,6 +176,8 @@ locodeck webhooks list
 ```
 
 Environment variables: `LOCODECK_BASE_URL`, `LOCODECK_API_KEY`, `LOCODECK_PROJECT`.
+
+Credentials, most specific first: `--api-key` or `LOCODECK_API_KEY`, then `--token`, then a project key saved with `login --api-key` (used only for its own project on its own instance), then the saved login. `logout` revokes the login and forgets saved project keys.
 
 Exit codes: `0` ok, `1` error (error envelope on stderr/stdout), `2` usage.
 
@@ -198,7 +209,7 @@ claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/m
   --header "Authorization: Bearer ldk_prj_…"
 ```
 
-Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with your saved login or `LOCODECK_API_KEY`:
+Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with `LOCODECK_API_KEY`, the project key saved for `--project`, or your saved login. With a saved key the configuration holds no secret: `claude mcp add locodeck -- locodeck mcp --project my-app`.
 
 ```json
 {
@@ -358,7 +369,7 @@ The Worker serves both the API and the dashboard on the same hostname. No build 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 84 integration tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
+npm test        # 87 integration tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
 ```
 
 Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), and compare every route with the OpenAPI document.
@@ -382,6 +393,8 @@ locodeck pull                       # sync down
 locodeck translate --lang vi        # fill missing with AI
 locodeck push                       # sync up local edits
 ```
+
+To start from an existing repository, open a project that has no keys yet and choose **Create setup prompt** (on the overview, or **Set up with an AI agent** in the empty editor). The prompt carries a new `read,write` key for that project, shown once and revocable in Settings, and walks a coding agent through `install.sh`, `locodeck login --api-key`, `locodeck mcp --project`, `locodeck init`, `locodeck languages add` and `locodeck push`. The dashboard watches for the first keys and links to the editor when they arrive.
 
 ## Roadmap
 

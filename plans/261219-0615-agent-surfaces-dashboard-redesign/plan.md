@@ -1,6 +1,6 @@
 # Agent surfaces (CLI, API, MCP + OAuth) and dashboard redesign
 
-Status: deployed to production on 2026-12-19 from commit caf12b9, after the user's review
+Status: deployed to production on 2026-12-19 from commit caf12b9, after the user's review. The follow-up below (setup prompt for empty projects) is pushed to the same branch and not deployed yet.
 Branch: claude/peaceful-gauss-waai4l
 
 ## Outcome
@@ -87,3 +87,14 @@ OAuth scopes: `read` (projects, keys, translations), `write` (create and edit ke
 - Checked on production without an account: the new dashboard and its assets, frame protection headers, `/v1/health`, the OpenAPI document, both OAuth metadata documents, `/mcp` answering 401 with `resource_metadata`, the HTML error page of `/oauth/authorize`, and the CLI installer and source defaulting to the instance.
 - Deploying from a Claude Code cloud session: the session proxy replaces the `Authorization` header on every request to `api.cloudflare.com`, including the asset upload token, so `wrangler deploy` fails with 401 on `workers/assets/upload` when static assets changed. Upload the changed assets through the Cloudflare MCP server (`assets-upload-session`, then `workers/assets/upload` with the upload token), then run `wrangler deploy`, which then finds nothing to upload. From a normal machine `wrangler deploy` works as is.
 - There is no built-in admin account; everyone signs up. With the user's go-ahead, the 21 test accounts and 8 test projects left by earlier verification runs were deleted (with their 23 sessions, 22 languages, 17 keys, 33 translations and 33 history rows; no screenshots, webhooks or API keys). The owner's own account, created that morning, was kept. Restore point taken just before: Time Travel bookmark `00000007-00000020-00005146-d76416bd83329b4f4b40e57a145438a0`.
+
+## Follow-up: setup prompt for empty projects (2026-12-19)
+
+Requested by the user after the deployment: every project without keys offers a prompt to paste into a coding agent, which then installs the CLI and the MCP server, links the repository to that project and pushes the translations the repository already has.
+
+- The overview of a project without keys shows "Set up with your AI agent"; the empty translation editor opens the same flow in a dialog. "Create setup prompt" creates a project API key named "AI agent setup" with `read,write` (no `translate`), shown once inside the prompt and revocable in Settings. Nothing is created before that click.
+- The agent saves the key with `locodeck login --api-key <key> --project <slug>`. The CLI keeps it in `~/.locodeck/config.json` by instance and project and sends it only for that project on that instance, so fresh shells and `locodeck mcp --project <slug>` work without environment variables, and neither the repository nor the MCP configuration holds a secret.
+- The prompt adds the MCP server as that stdio bridge rather than the OAuth URL: it needs no sign-in step from the user and is bound to the one project. The OAuth route stays on the Developers page.
+- Imports need existing languages, so the CLI gained `languages` (list, and an idempotent `add` with `--base`). `push` checks every file's language before writing anything and names the command that adds the missing ones; with a key that may only write it pushes unchecked, as before.
+- While the prompt is on screen, the page checks the key count every 4 seconds (visible tab only, up to 30 minutes, stopped on navigation) and offers "Open editor" once keys arrive.
+- Checked: `npm test` 87/87, including a test that runs the prompt's own commands against an empty project; a browser run on the local dev server (installer from the instance, the prompt's commands in a fresh HOME, the page noticing the keys, the dialog reloading the editor behind it, 390 px and dark theme, no console errors), 20/20 checks.
