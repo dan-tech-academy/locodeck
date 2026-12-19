@@ -1,0 +1,790 @@
+// Account plans: what each account may store and spend on an instance that sells locodeck with
+// Polar billing. Every plan has every feature; plans differ in the words an account stores, the AI
+// credits it gets each period and the API keys it may have in each project. Plans apply only when
+// billing is configured (billingEnabled): a self-hosted instance without Polar has no plan limits,
+// and nothing here refuses anything there.
+//
+// Words are those of every stored translation (base language, every target language, machine
+// output included) in every project the account owns, whoever writes them: the user, a project API
+// key or a connected app. Each translation keeps its own count (translations.words), and with
+// billing on the account's total (account_plans.words_used) moves by the exact difference in the
+// same transaction as the write, worked out in SQL from the stored counts when the batch runs. The
+// check before the write uses the planning read's estimate, so two requests racing near the limit
+// can go over it by the size of one of them, like the daily write budget; the hourly cron recounts
+// every account's total.
+//
+// One AI credit is one source word machine translated into one language. The plan's credits renew
+// each period and do not roll over; purchased credits never expire and are spent after the plan's.
+
+import type { Bindings } from "./types.ts";
+import { ApiError, err, uuid } from "./util.ts";
+
+// ---------- plans ----------
+
+export type PlanId = "free" | "plus" | "pro" | "enterprise";
+export const PLAN_IDS: readonly PlanId[] = ["free", "plus", "pro", "enterprise"];
+
+// What a plan allows; null is unlimited.
+export type PlanLimits = { words: number | null; monthly_credits: number | null; api_keys_per_project: number | null };
+export type Plan = PlanLimits & { id: PlanId; name: string };
+
+// Enterprise's figures are its defaults until an instance admin sets the account's own.
+export const PLANS: Readonly<Record<PlanId, Plan>> = {
+  free: { id: "free", name: "Free", words: 20_000, monthly_credits: 100, api_keys_per_project: 1 },
+  plus: { id: "plus", name: "Plus", words: 100_000, monthly_credits: 1_000, api_keys_per_project: 5 },
+  pro: { id: "pro", name: "Pro", words: null, monthly_credits: 10_000, api_keys_per_project: null },
+  enterprise: { id: "enterprise", name: "Enterprise", words: null, monthly_credits: 10_000, api_keys_per_project: null },
+};
+
+export const isPlanId = (value: unknown): value is PlanId => typeof value === "string" && (PLAN_IDS as readonly string[]).includes(value);
+
+// The plans Polar subscriptions sell, in order: moving right is an upgrade.
+const PLAN_RANK: Record<PlanId, number> = { free: 0, plus: 1, pro: 2, enterprise: 3 };
+
+const isSet = (value: string | undefined) => typeof value === "string" && value.trim() !== "";
+
+// Plans apply only when the instance can take payments: Polar's access token, the webhook secret and
+// both subscription products are all set.
+export function billingEnabled(env: Bindings): boolean {
+  return (
+    isSet(env.POLAR_ACCESS_TOKEN) &&
+    isSet(env.POLAR_WEBHOOK_SECRET) &&
+    isSet(env.POLAR_PRODUCT_PLUS) &&
+    isSet(env.POLAR_PRODUCT_PRO)
+  );
+}
+
+// ---------- counting words ----------
+
+// Segmenters by language tag. A project has a handful of languages, so the cache stays small; it
+// starts over past 64 tags rather than grow with every tag an instance ever sees.
+const segmenters = new Map<string, Intl.Segmenter>();
+
+function wordSegmenter(tag: string): Intl.Segmenter {
+  const cached = segmenters.get(tag);
+  if (cached) return cached;
+  let segmenter: Intl.Segmenter;
+  try {
+    segmenter = new Intl.Segmenter(tag, { granularity: "word" });
+  } catch {
+    // a tag that passes checkLangTag but is not a valid locale, such as en-a1
+    segmenter = new Intl.Segmenter("und", { granularity: "word" });
+  }
+  if (segmenters.size >= 64) segmenters.clear();
+  segmenters.set(tag, segmenter);
+  return segmenter;
+}
+
+// The words of a text in a language: the word-like segments of ICU's word boundaries, so Japanese,
+// Chinese and Thai count dictionary words rather than whole runs of text, and punctuation and
+// spaces count nothing. ICU messages count as written: placeholders and plural keywords are words.
+export function countWords(text: string, tag: string): number {
+  if (!text) return 0;
+  let words = 0;
+  for (const segment of wordSegmenter(tag).segment(text)) if (segment.isWordLike) words++;
+  return words;
+}
+
+// ---------- an account's plan ----------
+
+// Limits an instance admin sets for one account, mostly for Enterprise: a number, null for
+// unlimited, or absent for the plan's default. Stored as the number, -1 and NULL.
+export type PlanOverrides = { words_limit?: number | null; monthly_credits?: number | null; api_keys_per_project?: number | null };
+
+export type AccountPlan = {
+  user_id: string;
+  plan: PlanId;
+  // the limits that apply: the plan's, with the account's overrides (null is unlimited)
+  limits: PlanLimits;
+  overrides: PlanOverrides;
+  words_used: number;
+  // the credit period: a UTC calendar month for Free and Enterprise, the Polar billing period for
+  // Plus and Pro
+  period_start: string;
+  period_end: string;
+  // credits left of this period's allowance, and purchased credits left
+  plan_credits: number;
+  purchased_credits: number;
+  subscription_id: string | null;
+  subscription_status: string | null;
+  cancel_at_period_end: boolean;
+  updated_at: string;
+  // whether plan limits apply on this instance (billingEnabled)
+  enforced: boolean;
+};
+
+type AccountPlanRow = {
+  user_id: string;
+  plan: string;
+  words_limit: number | null;
+  monthly_credits: number | null;
+  keys_per_project: number | null;
+  words_used: number;
+  period_start: string;
+  period_end: string;
+  plan_credits: number;
+  purchased_credits: number;
+  subscription_id: string | null;
+  subscription_status: string | null;
+  cancel_at_period_end: number;
+  updated_at: string;
+};
+
+const COLUMNS = `user_id, plan, words_limit, monthly_credits, keys_per_project, words_used, period_start, period_end,
+  plan_credits, purchased_credits, subscription_id, subscription_status, cancel_at_period_end, updated_at`;
+
+// The UTC calendar month around `now`, the credit period of Free and Enterprise.
+export function calendarMonth(now: Date): { start: string; end: string } {
+  return {
+    start: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString(),
+    end: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(),
+  };
+}
+
+const planOf = (row: { plan: string }): PlanId => (isPlanId(row.plan) ? row.plan : "free");
+
+const applyOverride = (planDefault: number | null, stored: number | null): number | null =>
+  stored === null ? planDefault : stored < 0 ? null : stored;
+
+const decodeOverride = (stored: number | null): number | null | undefined => (stored === null ? undefined : stored < 0 ? null : stored);
+
+const encodeOverride = (value: number | null | undefined): number | null => (value === undefined ? null : value === null ? -1 : value);
+
+function limitsOf(plan: PlanId, row: Pick<AccountPlanRow, "words_limit" | "monthly_credits" | "keys_per_project">): PlanLimits {
+  const defaults = PLANS[plan];
+  return {
+    words: applyOverride(defaults.words, row.words_limit),
+    monthly_credits: applyOverride(defaults.monthly_credits, row.monthly_credits),
+    api_keys_per_project: applyOverride(defaults.api_keys_per_project, row.keys_per_project),
+  };
+}
+
+function toAccountPlan(row: AccountPlanRow, enforced: boolean): AccountPlan {
+  const plan = planOf(row);
+  const overrides: PlanOverrides = {};
+  const words = decodeOverride(row.words_limit);
+  const credits = decodeOverride(row.monthly_credits);
+  const keys = decodeOverride(row.keys_per_project);
+  if (words !== undefined) overrides.words_limit = words;
+  if (credits !== undefined) overrides.monthly_credits = credits;
+  if (keys !== undefined) overrides.api_keys_per_project = keys;
+  return {
+    user_id: row.user_id,
+    plan,
+    limits: limitsOf(plan, row),
+    overrides,
+    words_used: row.words_used,
+    period_start: row.period_start,
+    period_end: row.period_end,
+    plan_credits: row.plan_credits,
+    purchased_credits: row.purchased_credits,
+    subscription_id: row.subscription_id,
+    subscription_status: row.subscription_status,
+    cancel_at_period_end: row.cancel_at_period_end === 1,
+    updated_at: row.updated_at,
+    enforced,
+  };
+}
+
+// A new account's row: Free, with this month's credits. Sign-up sends it in the same batch as the
+// user; it does nothing when the row exists.
+export function accountPlanInsert(db: D1Database, userId: string, now = new Date()): D1PreparedStatement {
+  const month = calendarMonth(now);
+  return db
+    .prepare(
+      `INSERT INTO account_plans (user_id, plan, period_start, period_end, plan_credits, updated_at)
+       VALUES (?, 'free', ?, ?, ?, ?) ON CONFLICT (user_id) DO NOTHING`,
+    )
+    .bind(userId, month.start, month.end, PLANS.free.monthly_credits ?? 0, now.toISOString());
+}
+
+const readRow = (db: D1Database, userId: string) =>
+  db.prepare(`SELECT ${COLUMNS} FROM account_plans WHERE user_id = ?`).bind(userId).first<AccountPlanRow>();
+
+// Free and Enterprise periods are calendar months that renew whenever an account is next used; so
+// does a Plus or Pro plan an admin set without a Polar subscription. Polar renews the others.
+const renewsByCalendar = (row: AccountPlanRow) => {
+  const plan = planOf(row);
+  return plan === "free" || plan === "enterprise" || row.subscription_id === null;
+};
+
+// Starts the current calendar month with the plan's full allowance. The condition on the old end
+// makes two requests that find the period over renew it once.
+async function renewPeriod(db: D1Database, row: AccountPlanRow, now: Date): Promise<AccountPlanRow> {
+  const month = calendarMonth(now);
+  const allowance = limitsOf(planOf(row), row).monthly_credits;
+  const renewed = await db
+    .prepare(
+      `UPDATE account_plans SET period_start = ?, period_end = ?, plan_credits = ?, updated_at = ?
+       WHERE user_id = ? AND period_end = ? RETURNING ${COLUMNS}`,
+    )
+    .bind(month.start, month.end, allowance ?? 0, now.toISOString(), row.user_id, row.period_end)
+    .first<AccountPlanRow>();
+  return renewed ?? (await readRow(db, row.user_id)) ?? row;
+}
+
+/**
+ * The account's plan with the limits that apply, creating its row when it has none (an account from
+ * before plans existed, should the migration have missed it). A Free or Enterprise period that has
+ * ended is renewed here, the first time the account is used after it ends.
+ */
+export async function getAccountPlan(db: D1Database, env: Bindings, userId: string, now = new Date()): Promise<AccountPlan> {
+  let row = await readRow(db, userId);
+  if (!row) {
+    await accountPlanInsert(db, userId, now).run();
+    row = await readRow(db, userId);
+    if (!row) throw new Error("account_plans: the account's row could not be created");
+  }
+  if (renewsByCalendar(row) && Date.parse(row.period_end) <= now.getTime()) row = await renewPeriod(db, row, now);
+  return toAccountPlan(row, billingEnabled(env));
+}
+
+// ---------- the 402 plan_limit error ----------
+
+export type PlanLimitKind = "words" | "credits" | "api_keys";
+
+export type PlanLimitFigures = {
+  plan: PlanId;
+  // words stored, plan credits spent this period, or API keys in the project
+  used: number;
+  // the plan's limit; null is unlimited
+  allowed: number | null;
+  // what the refused request needed: words it would add, credits it would spend, keys it would add
+  needed: number;
+  // credits: the plan's and purchased credits left, for the message
+  left?: number;
+};
+
+const figure = (n: number | null) => (n === null ? "unlimited" : n.toLocaleString("en-US"));
+const counted = (n: number, one: string, many: string) => `${figure(n)} ${n === 1 ? one : many}`;
+
+// HTTP 402 with code plan_limit: what was refused, the figures behind it and where to upgrade.
+export function planLimitError(kind: PlanLimitKind, figures: PlanLimitFigures, origin: string): ApiError {
+  const name = PLANS[figures.plan].name;
+  const { used, allowed, needed } = figures;
+  let message: string;
+  if (kind === "words") {
+    message =
+      `This change would add ${counted(needed, "word", "words")}, but the account that owns this project stores ` +
+      `${figure(used)} of the ${figure(allowed)} words its ${name} plan allows. Upgrade the plan, or delete or ` +
+      "shorten translations to make room; reading, exporting and deleting still work.";
+  } else if (kind === "credits") {
+    message =
+      `Machine translation needs ${counted(needed, "AI credit", "AI credits")}, but the account that owns this ` +
+      `project has ${figure(figures.left ?? 0)} left. Buy a credit pack or upgrade the plan; the ${name} plan's ` +
+      `${figure(allowed)} monthly credits renew with each period.`;
+  } else {
+    message =
+      `This project already has ${counted(used, "API key", "API keys")}, the most the ${name} plan allows per ` +
+      "project. Revoke a key or upgrade the plan to add another.";
+  }
+  return new ApiError(402, "plan_limit", message, {
+    limit: kind,
+    plan: figures.plan,
+    used,
+    allowed,
+    needed,
+    upgrade_url: `${origin}/#/billing`,
+  });
+}
+
+// ---------- words ----------
+
+// The account a translation write counts words for: the project's owner. Null when billing is off:
+// each translation's words are still stored, but no account total is checked or moved, so a write
+// costs the D1 rows it cost before plans existed. The hourly cron recounts the totals once billing
+// is on.
+export type WordsAccount = { env: Bindings; ownerId: string; origin: string };
+
+export function wordsAccount(env: Bindings, project: { owner_id: string }, origin: string): WordsAccount | null {
+  return billingEnabled(env) ? { env, ownerId: project.owner_id, origin } : null;
+}
+
+/**
+ * Refuses a write that would raise the account's words above its plan's limit (402 plan_limit).
+ * `delta` is the write's estimate from its planning read; a write that keeps or lowers the total
+ * always passes, so deleting and shortening work over the limit too.
+ */
+export async function checkWords(db: D1Database, account: WordsAccount, delta: number, now = new Date()): Promise<void> {
+  if (delta <= 0) return;
+  const plan = await getAccountPlan(db, account.env, account.ownerId, now);
+  const allowed = plan.limits.words;
+  if (allowed === null || plan.words_used + delta <= allowed) return;
+  throw planLimitError("words", { plan: plan.plan, used: plan.words_used, allowed, needed: delta }, account.origin);
+}
+
+// A cell a write plans to change: its key and language, the words of its new text, 1 when the plan
+// inserts it (0 when it updates a row the read found), and the words the read found there.
+export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number];
+
+/**
+ * The statement that moves the account's total by the difference a write makes, for the start of
+ * the write's batch, before its cells change. The difference is worked out from the rows as they
+ * are when the batch runs: a cell another request saved since the read counts with its words, a
+ * cell planned as an update that is gone by then counts nothing, and one planned as an insert that
+ * exists by then is updated by the write, so it counts as an update. A row not counted yet (words
+ * NULL, from before words were stored) counts the words the read found, which SQL cannot count.
+ */
+export function wordsDeltaStatement(db: D1Database, ownerId: string, cells: WordsCell[]): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE account_plans SET words_used = max(0, words_used + (
+         SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words ELSE c.words - COALESCE(t.words, c.found) END), 0)
+         FROM (SELECT json_extract(value, '$[0]') AS key_id, json_extract(value, '$[1]') AS language_id,
+                      json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts,
+                      json_extract(value, '$[4]') AS found
+               FROM json_each(?1)) c
+         LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id))
+       WHERE user_id = ?2`,
+    )
+    .bind(JSON.stringify(cells), ownerId);
+}
+
+/**
+ * For machine translation that fills an empty translation: adds `words` to the account's total
+ * when the cell is still missing or empty as the batch runs, which is exactly when the fill that
+ * follows it in the batch writes.
+ */
+export function fillWordsStatement(db: D1Database, ownerId: string, keyId: string, languageId: string, words: number): D1PreparedStatement {
+  return db
+    .prepare(
+      `UPDATE account_plans SET words_used = words_used + ?1
+       WHERE user_id = ?2 AND NOT EXISTS (SELECT 1 FROM translations WHERE key_id = ?3 AND language_id = ?4 AND text <> '')`,
+    )
+    .bind(words, ownerId, keyId, languageId);
+}
+
+export type WordsScope = { keyId: string } | { languageId: string } | { projectId: string };
+
+/**
+ * For a delete's batch, before the rows go: takes the words of the translations it removes off the
+ * owner's total. None when billing is off. Rows not counted yet were never added to the total, so
+ * they take nothing off it.
+ */
+export function releaseWords(db: D1Database, account: WordsAccount | null, scope: WordsScope): D1PreparedStatement[] {
+  if (!account) return [];
+  const [where, id] =
+    "keyId" in scope
+      ? ["key_id = ?1", scope.keyId]
+      : "languageId" in scope
+        ? ["language_id = ?1", scope.languageId]
+        : ["key_id IN (SELECT id FROM keys WHERE project_id = ?1)", scope.projectId];
+  return [
+    db
+      .prepare(
+        `UPDATE account_plans SET words_used = max(0, words_used - (SELECT COALESCE(SUM(words), 0) FROM translations WHERE ${where}))
+         WHERE user_id = ?2`,
+      )
+      .bind(id, account.ownerId),
+  ];
+}
+
+// ---------- API keys ----------
+
+export type ApiKeyLimit = { plan: PlanId; allowed: number };
+
+// The most API keys the owner's plan allows in one project, or null when nothing limits them.
+export async function apiKeyLimit(db: D1Database, env: Bindings, ownerId: string, now = new Date()): Promise<ApiKeyLimit | null> {
+  if (!billingEnabled(env)) return null;
+  const account = await getAccountPlan(db, env, ownerId, now);
+  const allowed = account.limits.api_keys_per_project;
+  return allowed === null ? null : { plan: account.plan, allowed };
+}
+
+export async function countApiKeys(db: D1Database, projectId: string): Promise<number> {
+  const row = await db.prepare("SELECT COUNT(*) AS n FROM api_keys WHERE project_id = ?").bind(projectId).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export function apiKeysExceeded(limit: ApiKeyLimit, used: number, origin: string): ApiError {
+  return planLimitError("api_keys", { plan: limit.plan, used, allowed: limit.allowed, needed: 1 }, origin);
+}
+
+// Refuses a new API key in a project that has as many as its owner's plan allows. Keys that exist
+// keep working after a downgrade; only adding one is refused. The insert that follows repeats the
+// count in its own condition, so requests that race cannot pass the limit together.
+export async function checkApiKeys(db: D1Database, env: Bindings, project: { id: string; owner_id: string }, origin: string): Promise<void> {
+  const limit = await apiKeyLimit(db, env, project.owner_id);
+  if (!limit) return;
+  const used = await countApiKeys(db, project.id);
+  if (used >= limit.allowed) throw apiKeysExceeded(limit, used, origin);
+}
+
+// ---------- AI credits ----------
+
+// Credits taken for model calls, and the buckets they came from. Refunds take from it, so it always
+// holds what is still reserved.
+export type CreditReservation = {
+  userId: string;
+  // taken from the allowance of the period that started at periodStart
+  plan: number;
+  purchased: number;
+  periodStart: string;
+};
+
+// What an account can spend now; unlimited when its plan has no monthly limit.
+export function creditsLeft(account: AccountPlan): number {
+  return account.limits.monthly_credits === null ? Infinity : account.plan_credits + account.purchased_credits;
+}
+
+// The balance a machine translation result reports.
+export function creditsSummary(account: AccountPlan): { plan: number | null; purchased: number; period_end: string } {
+  return {
+    plan: account.limits.monthly_credits === null ? null : account.plan_credits,
+    purchased: account.purchased_credits,
+    period_end: account.period_end,
+  };
+}
+
+export function creditsExceeded(account: AccountPlan, needed: number, origin: string): ApiError {
+  const allowed = account.limits.monthly_credits;
+  return planLimitError(
+    "credits",
+    {
+      plan: account.plan,
+      used: allowed === null ? 0 : Math.max(0, allowed - account.plan_credits),
+      allowed,
+      needed,
+      left: account.plan_credits + account.purchased_credits,
+    },
+    origin,
+  );
+}
+
+/**
+ * Takes `credits` from the account before model calls: the plan's credits first, then purchased
+ * ones; all of them, or none (null) when the account has too few. One transaction reads the
+ * balances and takes the credits, so the reservation knows exactly which buckets they came from.
+ * An account whose plan has unlimited monthly credits spends none. `account` must come from
+ * getAccountPlan, which renews an ended period first.
+ */
+export async function reserveCredits(db: D1Database, account: AccountPlan, credits: number): Promise<CreditReservation | null> {
+  const none: CreditReservation = { userId: account.user_id, plan: 0, purchased: 0, periodStart: account.period_start };
+  if (credits < 1 || account.limits.monthly_credits === null) return none;
+  const [before, taken] = await db.batch<Record<string, unknown>>([
+    db.prepare("SELECT plan_credits, period_start FROM account_plans WHERE user_id = ?").bind(account.user_id),
+    db
+      .prepare(
+        `UPDATE account_plans SET plan_credits = plan_credits - min(max(plan_credits, 0), ?1),
+           purchased_credits = purchased_credits - (?1 - min(max(plan_credits, 0), ?1))
+         WHERE user_id = ?2 AND max(plan_credits, 0) + purchased_credits >= ?1
+         RETURNING plan_credits`,
+      )
+      .bind(credits, account.user_id),
+  ]);
+  const found = before.results?.[0] as { plan_credits: number; period_start: string } | undefined;
+  if (!found || !taken.results?.length) return null;
+  const fromPlan = Math.min(Math.max(found.plan_credits, 0), credits);
+  return { userId: account.user_id, plan: fromPlan, purchased: credits - fromPlan, periodStart: found.period_start };
+}
+
+/**
+ * Gives back up to `credits` of a reservation that bought nothing: the model failed or returned
+ * nothing, or the write was refused. The last credits taken go back first: purchased ones, then the
+ * plan's, which go back only while the period they were taken from lasts. A refund that fails is
+ * logged; the credits stay spent.
+ */
+export async function refundCredits(db: D1Database, reservation: CreditReservation, credits: number): Promise<void> {
+  const n = Math.min(Math.max(0, credits), reservation.plan + reservation.purchased);
+  if (!(n >= 1)) return;
+  const purchased = Math.min(n, reservation.purchased);
+  const plan = n - purchased;
+  reservation.purchased -= purchased;
+  reservation.plan -= plan;
+  try {
+    await db
+      .prepare(
+        `UPDATE account_plans SET purchased_credits = purchased_credits + ?1,
+           plan_credits = plan_credits + CASE WHEN period_start = ?2 THEN ?3 ELSE 0 END
+         WHERE user_id = ?4`,
+      )
+      .bind(purchased, reservation.periodStart, plan, reservation.userId)
+      .run();
+  } catch (e) {
+    console.error(JSON.stringify({ level: "error", message: "AI credit refund failed", credits: n, error: e instanceof Error ? e.message : String(e) }));
+  }
+}
+
+// ---------- plan changes and grants (billing webhooks and instance admins) ----------
+
+// A credit allowance compared with another: unlimited is more than any number.
+const allowanceValue = (credits: number | null) => (credits === null ? Infinity : credits);
+
+/**
+ * Puts the account on a plan with the given overrides (absent fields go back to the plan's
+ * default). A higher monthly allowance gives its full credits at once; a lower one caps what is
+ * left of this period. Moving to Free or Enterprise from a plan Polar bills starts a calendar-month
+ * period.
+ */
+export async function setPlan(
+  db: D1Database,
+  env: Bindings,
+  userId: string,
+  plan: PlanId,
+  overrides: PlanOverrides = {},
+  now = new Date(),
+): Promise<AccountPlan> {
+  if (!isPlanId(plan)) throw err(400, "validation", "plan must be one of: free, plus, pro, enterprise", { field: "plan" });
+  for (const [field, value] of Object.entries(overrides)) {
+    if (value !== undefined && value !== null && !(Number.isInteger(value) && value >= 0)) {
+      throw err(400, "validation", `${field} must be a whole number of at least 0, or null for unlimited`, { field });
+    }
+  }
+  const current = await getAccountPlan(db, env, userId, now);
+  const stored = {
+    words_limit: encodeOverride(overrides.words_limit),
+    monthly_credits: encodeOverride(overrides.monthly_credits),
+    keys_per_project: encodeOverride(overrides.api_keys_per_project),
+  };
+  const before = allowanceValue(current.limits.monthly_credits);
+  const after = limitsOf(plan, stored).monthly_credits;
+  const calendar = (plan === "free" || plan === "enterprise") && !(current.plan === "free" || current.plan === "enterprise");
+  const month = calendarMonth(now);
+  await db
+    .prepare(
+      `UPDATE account_plans SET plan = ?1, words_limit = ?2, monthly_credits = ?3, keys_per_project = ?4,
+         plan_credits = CASE WHEN ?5 THEN ?6 ELSE min(plan_credits, ?6) END,
+         period_start = CASE WHEN ?7 THEN ?8 ELSE period_start END,
+         period_end = CASE WHEN ?7 THEN ?9 ELSE period_end END,
+         updated_at = ?10
+       WHERE user_id = ?11`,
+    )
+    .bind(
+      plan,
+      stored.words_limit,
+      stored.monthly_credits,
+      stored.keys_per_project,
+      // full credits for a higher allowance, a new period, or coming from an unlimited one
+      calendar || allowanceValue(after) > before || before === Infinity ? 1 : 0,
+      after ?? 0,
+      calendar ? 1 : 0,
+      month.start,
+      month.end,
+      now.toISOString(),
+      userId,
+    )
+    .run();
+  return getAccountPlan(db, env, userId, now);
+}
+
+// A Polar subscription as billing reads it from a webhook.
+export type SubscriptionUpdate = {
+  // the plan of the subscription's product
+  plan: "plus" | "pro";
+  subscriptionId: string;
+  // Polar's status: active, trialing, past_due, canceled, unpaid, ...
+  status: string;
+  cancelAtPeriodEnd: boolean;
+  // the current billing period, as Polar sends it
+  periodStart: string | null;
+  periodEnd: string | null;
+  // true when the subscription no longer gives access (revoked or ended): the account goes back to Free
+  ended: boolean;
+};
+
+function isoTime(value: string | null, field: string): string | null {
+  if (value === null) return null;
+  const ms = Date.parse(value);
+  if (Number.isNaN(ms)) throw err(400, "validation", `${field} is not a date and time`, { field });
+  return new Date(ms).toISOString();
+}
+
+// The account's overrides as stored, for working out a plan's limits with them.
+const storedOverrides = (account: AccountPlan) => ({
+  words_limit: encodeOverride(account.overrides.words_limit),
+  monthly_credits: encodeOverride(account.overrides.monthly_credits),
+  keys_per_project: encodeOverride(account.overrides.api_keys_per_project),
+});
+
+/**
+ * Applies a Polar subscription to the account. A new period (one that starts after the stored one)
+ * or an upgrade gives the plan's full monthly credits, and a downgrade caps what is left; a change
+ * within the same period may move its end. A subscription that ended puts the account on Free with
+ * a calendar-month period, unless the account has moved to another subscription since or is on Free
+ * already. An Enterprise account keeps its plan, period and credits whatever the subscription says:
+ * only the subscription's own fields are stored for it.
+ */
+export async function applySubscription(
+  db: D1Database,
+  env: Bindings,
+  userId: string,
+  update: SubscriptionUpdate,
+  now = new Date(),
+): Promise<AccountPlan> {
+  if (update.plan !== "plus" && update.plan !== "pro") {
+    throw err(400, "validation", "A subscription's plan is plus or pro", { field: "plan" });
+  }
+  const periodStart = isoTime(update.periodStart, "periodStart");
+  const periodEnd = isoTime(update.periodEnd, "periodEnd");
+  const current = await getAccountPlan(db, env, userId, now);
+  const stamp = now.toISOString();
+  const recordOnly = () =>
+    db
+      .prepare(
+        `UPDATE account_plans SET subscription_id = ?, subscription_status = ?, cancel_at_period_end = ?, updated_at = ?
+         WHERE user_id = ?`,
+      )
+      .bind(update.subscriptionId, update.status, update.cancelAtPeriodEnd && !update.ended ? 1 : 0, stamp, userId)
+      .run();
+
+  if (current.plan === "enterprise") {
+    await recordOnly();
+    return getAccountPlan(db, env, userId, now);
+  }
+
+  if (update.ended) {
+    // the end of a subscription the account has already left changes nothing
+    if (current.subscription_id !== null && current.subscription_id !== update.subscriptionId) return current;
+    if (current.plan === "free") {
+      await recordOnly();
+    } else {
+      const month = calendarMonth(now);
+      await db
+        .prepare(
+          `UPDATE account_plans SET plan = 'free', period_start = ?, period_end = ?, plan_credits = ?,
+             subscription_id = ?, subscription_status = ?, cancel_at_period_end = 0, updated_at = ?
+           WHERE user_id = ?`,
+        )
+        .bind(
+          month.start,
+          month.end,
+          limitsOf("free", storedOverrides(current)).monthly_credits ?? 0,
+          update.subscriptionId,
+          update.status,
+          stamp,
+          userId,
+        )
+        .run();
+    }
+    return getAccountPlan(db, env, userId, now);
+  }
+
+  // A period that starts later than the stored one is new. One that starts at the same time is
+  // the same period, whose end Polar may have moved; an earlier one comes from an older event.
+  const start = periodStart === null ? null : Date.parse(periodStart);
+  const storedStart = Date.parse(current.period_start);
+  const newPeriod = start !== null && start > storedStart;
+  const takesEnd = periodEnd !== null && start !== null && start >= storedStart;
+  const upgrade = PLAN_RANK[update.plan] > PLAN_RANK[current.plan];
+  const allowance = limitsOf(update.plan, storedOverrides(current)).monthly_credits;
+  await db
+    .prepare(
+      `UPDATE account_plans SET plan = ?1,
+         plan_credits = CASE WHEN ?2 THEN ?3 ELSE min(plan_credits, ?3) END,
+         period_start = CASE WHEN ?4 THEN ?5 ELSE period_start END,
+         period_end = CASE WHEN ?6 THEN ?7 ELSE period_end END,
+         subscription_id = ?8, subscription_status = ?9, cancel_at_period_end = ?10, updated_at = ?11
+       WHERE user_id = ?12`,
+    )
+    .bind(
+      update.plan,
+      newPeriod || upgrade ? 1 : 0,
+      allowance ?? 0,
+      newPeriod ? 1 : 0,
+      periodStart,
+      takesEnd ? 1 : 0,
+      periodEnd,
+      update.subscriptionId,
+      update.status,
+      update.cancelAtPeriodEnd ? 1 : 0,
+      stamp,
+      userId,
+    )
+    .run();
+  return getAccountPlan(db, env, userId, now);
+}
+
+
+export type CreditGrantKind = "purchase" | "refund" | "admin";
+
+/**
+ * Adds credits that never expire: a credit pack bought (purchase), a refund of one (negative
+ * credits) or a grant by an instance admin. With an external ID (the Polar order) the grant counts
+ * once however often it is applied: the grant row and the balance change go out in one batch, and
+ * the balance changes only when that batch inserted the row. Returns whether it was applied. The
+ * balance never goes below 0.
+ */
+export async function grantCredits(
+  db: D1Database,
+  userId: string,
+  credits: number,
+  kind: CreditGrantKind,
+  externalId?: string | null,
+  note?: string | null,
+  now = new Date(),
+): Promise<boolean> {
+  if (!Number.isInteger(credits) || credits === 0) {
+    throw err(400, "validation", "credits must be a whole number other than 0", { field: "credits" });
+  }
+  if (kind !== "purchase" && kind !== "refund" && kind !== "admin") {
+    throw err(400, "validation", "kind must be one of: purchase, refund, admin", { field: "kind" });
+  }
+  const id = uuid();
+  const results = await db.batch([
+    accountPlanInsert(db, userId, now),
+    db
+      .prepare(
+        `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (external_id) DO NOTHING`,
+      )
+      .bind(id, userId, kind, credits, externalId ?? null, note ?? null, now.toISOString()),
+    db
+      .prepare(
+        `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + ?), updated_at = ?
+         WHERE user_id = ? AND EXISTS (SELECT 1 FROM credit_grants WHERE id = ?)`,
+      )
+      .bind(credits, now.toISOString(), userId, id),
+  ]);
+  return (results[2]?.meta?.changes ?? 0) > 0;
+}
+
+// ---------- the hourly cron ----------
+
+// Rows the cron counts words for per run, for translations stored before words were.
+export const WORDS_BACKFILL_ROWS = 1000;
+
+/**
+ * Counts the words of translations stored before words were counted, up to `limit` rows a run,
+ * found through a partial index that holds only them. A row a write changed since the read already
+ * has its words and is left alone. Returns the rows read.
+ */
+export async function countUncountedWords(db: D1Database, limit = WORDS_BACKFILL_ROWS): Promise<number> {
+  const { results } = await db
+    .prepare(
+      `SELECT t.id, t.text, l.tag FROM translations t JOIN languages l ON l.id = t.language_id
+       WHERE t.words IS NULL LIMIT ?`,
+    )
+    .bind(limit)
+    .all<{ id: string; text: string; tag: string }>();
+  if (!results?.length) return 0;
+  await db
+    .prepare(
+      `UPDATE translations SET words = c.words
+       FROM (SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS words FROM json_each(?)) AS c
+       WHERE translations.id = c.id AND translations.words IS NULL`,
+    )
+    .bind(JSON.stringify(results.map((r) => [r.id, countWords(r.text, r.tag)])))
+    .run();
+  return results.length;
+}
+
+// Sets every account's words to the sum over its projects, where it drifted: requests racing near
+// a limit, rows counted after their account's total was set. One statement, so it reads one state.
+export async function recountWords(db: D1Database): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE account_plans SET words_used = totals.words
+       FROM (SELECT a.user_id, COALESCE(SUM(t.words), 0) AS words FROM account_plans a
+             LEFT JOIN projects p ON p.owner_id = a.user_id
+             LEFT JOIN keys k ON k.project_id = p.id
+             LEFT JOIN translations t ON t.key_id = k.id
+             GROUP BY a.user_id) AS totals
+       WHERE account_plans.user_id = totals.user_id AND account_plans.words_used <> totals.words`,
+    )
+    .run();
+}
+
+// Webhook deliveries are remembered for 30 days, far longer than Polar retries one.
+export async function pruneBillingEvents(db: D1Database, now = new Date()): Promise<void> {
+  await db.prepare("DELETE FROM billing_events WHERE received_at < ?").bind(new Date(now.getTime() - 30 * 86_400_000).toISOString()).run();
+}

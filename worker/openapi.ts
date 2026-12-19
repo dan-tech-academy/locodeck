@@ -143,12 +143,14 @@ type ResponseName =
   | "DeviceLoginDenied"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
-  | "MachineTranslationUnavailable";
+  | "MachineTranslationUnavailable"
+  | "PlanLimit";
 
-type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 429;
+type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 429;
 
 const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
   400: "BadRequest",
+  402: "PlanLimit",
   401: "Unauthorized",
   403: "Forbidden",
   404: "NotFound",
@@ -309,6 +311,7 @@ const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   deferred_keys: [],
   remaining_missing: 0,
   mt_quota: { limit: 300000, used: 1842, resets_at: "2026-12-20T00:00:00.000Z" },
+  credits: { plan: 94, purchased: 5000, period_end: "2027-01-01T00:00:00.000Z" },
 };
 
 // ---------- tags ----------
@@ -363,7 +366,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             type: "string",
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, not_found, conflict,",
-              "mt_unavailable, storage_unavailable or internal.",
+              "plan_limit, mt_unavailable, storage_unavailable or internal.",
             ),
             examples: ["validation"],
           },
@@ -1283,7 +1286,16 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   TranslateResult: {
     type: "object",
-    required: ["language", "namespace", "translated", "failed_keys", "deferred_keys", "remaining_missing", "mt_quota"],
+    required: [
+      "language",
+      "namespace",
+      "translated",
+      "failed_keys",
+      "deferred_keys",
+      "remaining_missing",
+      "mt_quota",
+      "credits",
+    ],
     properties: {
       language: { type: "string" },
       namespace: { type: "string" },
@@ -1293,7 +1305,8 @@ const schemas: Record<SchemaName, JsonObject> = {
         ...arrayOf({ type: "string" }),
         description: text(
           "Keys this call left untranslated because their base text did not fit what is left of today's machine",
-          "translation limit (mt_quota). They can be translated after mt_quota.resets_at.",
+          "translation limit (mt_quota), or, on an instance with plans, the AI credits the project's owner has",
+          "left (credits). They can be translated after mt_quota.resets_at, or once the owner has more credits.",
         ),
       },
       remaining_missing: {
@@ -1312,6 +1325,29 @@ const schemas: Record<SchemaName, JsonObject> = {
           used: { ...COUNT, description: "Characters sent to the model today." },
           resets_at: { ...TIMESTAMP, description: "The next 00:00 UTC." },
         },
+      },
+      credits: {
+        description: text(
+          "The AI credits of the project owner's account after this call, on an instance with plans (null on an",
+          "instance without them). A string costs one credit per word of its base text; credits of strings that",
+          "failed, came back empty or could not be stored are given back.",
+        ),
+        anyOf: [
+          {
+            type: "object",
+            required: ["plan", "purchased", "period_end"],
+            properties: {
+              plan: {
+                type: ["integer", "null"],
+                minimum: 0,
+                description: "Credits left of the plan's allowance this period; null when the plan's credits are unlimited.",
+              },
+              purchased: { ...COUNT, description: "Purchased credits left. They never expire and are spent after the plan's." },
+              period_end: { ...TIMESTAMP, description: "When the plan's credits renew." },
+            },
+          },
+          { type: "null" },
+        ],
       },
     },
   },
@@ -1859,6 +1895,36 @@ const responses: Record<ResponseName, JsonObject> = {
       noBinding: errorExample("No AI binding", "mt_unavailable", "Workers AI binding is not configured"),
     }),
   },
+  PlanLimit: {
+    description: text(
+      "The request needs more than the project owner's plan allows (code plan_limit), on an instance with plans:",
+      "details.limit is words (the words stored in all of the account's projects), credits (AI credits for",
+      "machine translation) or api_keys (API keys in one project). details also holds the plan, what is used,",
+      "what the plan allows (null is unlimited), what the request needed and upgrade_url, the dashboard's",
+      "billing page. Nothing was written. Make room (delete or shorten translations, revoke a key), buy",
+      "credits or upgrade the plan, then send the request again. See Plans in the API description.",
+    ),
+    content: errorContent({
+      words: errorExample(
+        "Words limit",
+        "plan_limit",
+        "This change would add 120 words, but the account that owns this project stores 19,950 of the 20,000 words its Free plan allows. Upgrade the plan, or delete or shorten translations to make room; reading, exporting and deleting still work.",
+        { limit: "words", plan: "free", used: 19950, allowed: 20000, needed: 120, upgrade_url: "https://locodeck.example.com/#/billing" },
+      ),
+      credits: errorExample(
+        "AI credits used up",
+        "plan_limit",
+        "Machine translation needs 42 AI credits, but the account that owns this project has 0 left. Buy a credit pack or upgrade the plan; the Free plan's 100 monthly credits renew with each period.",
+        { limit: "credits", plan: "free", used: 100, allowed: 100, needed: 42, upgrade_url: "https://locodeck.example.com/#/billing" },
+      ),
+      apiKeys: errorExample(
+        "API keys per project",
+        "plan_limit",
+        "This project already has 1 API key, the most the Free plan allows per project. Revoke a key or upgrade the plan to add another.",
+        { limit: "api_keys", plan: "free", used: 1, allowed: 1, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
+      ),
+    }),
+  },
 };
 
 // ---------- paths ----------
@@ -2027,11 +2093,13 @@ const paths: JsonObject = {
         "interval seconds. 200: approved; the response holds the new project API key, created now and handed out",
         "this once, and the request is used up. 403 access_denied: the owner denied it. 410 expired: it expired,",
         "was already collected, or the device code is unknown. While pending, a call only reads, so asking costs",
-        "the instance no writes; it still counts against the client address's allowance.",
+        "the instance no writes; it still counts against the client address's allowance. 402 plan_limit: on an",
+        "instance with plans, the project got as many API keys as its owner's plan allows after the approval;",
+        "the request stays approved, so asking again works once the owner revokes a key, until it expires.",
       ),
       access: PUBLIC,
       requestBody: jsonBody("DeviceLoginTokenRequest", { device_code: EXAMPLE_DEVICE_CODE }),
-      errors: [400],
+      errors: [400, 402],
       responses: {
         "200": jsonResponse("Approved: the new key.", schemaRef("DeviceLoginApproved"), {
           status: "approved",
@@ -2089,10 +2157,11 @@ const paths: JsonObject = {
         "Only the project's owner can approve: anyone else gets 404, as for the project itself. Approve only a",
         "request you started yourself, when the client shows the same code. The client has at least 5 more",
         "minutes to collect the key. A request is decided once: deciding again gets 409. No request body. Apps",
-        "connected through OAuth cannot call this operation.",
+        "connected through OAuth cannot call this operation. On an instance with plans, approving is refused",
+        "with 402 plan_limit while the project has as many API keys as the owner's plan allows; denying works.",
       ),
       access: USER_ONLY,
-      errors: [400, 403, 404, 409],
+      errors: [400, 402, 403, 404, 409],
       responses: {
         "200": jsonResponse("Approved.", schemaRef("DeviceLoginDecision"), {
           status: "approved",
@@ -2262,6 +2331,7 @@ const paths: JsonObject = {
       description: text(
         "Permanently deletes the project and everything in it: languages, keys, translations and their history,",
         "screenshots including the stored images, API keys, webhooks and their delivery logs. Cannot be undone.",
+        "On an instance with plans, the words of its translations no longer count for the owner.",
       ),
       access: USER_ONLY,
       errors: [404],
@@ -2292,11 +2362,13 @@ const paths: JsonObject = {
       description: text(
         "Creates a key bound to this project for CI, SDKs and agents. scopes is a comma-separated string",
         "(default read,write); add translate to allow machine translation. Keys embedded in public web pages should",
-        "only have read. The key value is returned only in this response. Not idempotent.",
+        "only have read. The key value is returned only in this response. Not idempotent. On an instance with",
+        "plans, a project holds at most the API keys the owner's plan allows: another one gets 402 plan_limit.",
+        "Keys that exist keep working after a downgrade.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("ApiKeyCreateRequest", { name: "ci", scopes: "read,write,translate" }, false),
-      errors: [400, 404],
+      errors: [400, 402, 404],
       responses: {
         "201": jsonResponse("API key created.", schemaRef("ApiKeyCreated"), {
           id: API_KEY_ID,
@@ -2379,7 +2451,8 @@ const paths: JsonObject = {
       summary: "Delete a language",
       description: text(
         "Deletes the language with all its translations and their history. Cannot be undone.",
-        "The base language cannot be deleted (409); make another language the base first.",
+        "The base language cannot be deleted (409); make another language the base first. On an instance with",
+        "plans, the words of its translations no longer count for the project's owner.",
       ),
       access: projectKey("write"),
       errors: [404, 409],
@@ -2461,7 +2534,8 @@ const paths: JsonObject = {
       summary: "Delete a key",
       description: text(
         "Deletes the key with its translations in every language, their history and its screenshots, then fires",
-        "the key.deleted webhook. Cannot be undone.",
+        "the key.deleted webhook. Cannot be undone. On an instance with plans, the words of its translations no",
+        "longer count for the project's owner.",
       ),
       access: projectKey("write"),
       parameters: [parameterRef("NamespaceSelector")],
@@ -2533,7 +2607,10 @@ const paths: JsonObject = {
         "translated. Idempotent: changed is false when nothing changed. A change is recorded in the history and",
         "fires translation.updated. When the project has auto_mt on and this is the base language, empty",
         "translations in the other languages are machine translated in the background (only for user PATs and",
-        "API keys that also have the translate scope).",
+        "API keys that also have the translate scope). On an instance with plans, a text that would take the",
+        "project owner's words over the plan's limit gets 402 plan_limit and is not saved; texts that keep or",
+        "lower the words, such as shorter or empty ones, are always saved. Background machine translation",
+        "spends the owner's AI credits and stops quietly when they or the words run out.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("TranslationUpsertRequest", {
@@ -2542,7 +2619,7 @@ const paths: JsonObject = {
         language: "vi",
         text: "Tìm xe buýt",
       }),
-      errors: [400, 404],
+      errors: [400, 402, 404],
       responses: {
         "200": jsonResponse("Saved, or already up to date.", schemaRef("TranslationUpsertResult"), {
           ok: true,
@@ -2568,7 +2645,9 @@ const paths: JsonObject = {
         "translated. Changes are recorded in the history, and each language and namespace fires import.completed.",
         "When the project has auto_mt on and the credential may translate, changed base-language texts are",
         "machine translated in the background, up to 40 model calls per request, one per empty translation:",
-        "auto_mt says how many keys were queued and how many were left out.",
+        "auto_mt says how many keys were queued and how many were left out. On an instance with plans, a batch",
+        "that would take the project owner's words over the plan's limit gets 402 plan_limit and writes nothing;",
+        "background machine translation spends the owner's AI credits and stops quietly when they run out.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("TranslationBatchRequest", {
@@ -2578,7 +2657,7 @@ const paths: JsonObject = {
           { key: "e.404", namespace: "errors", language: "vi", text: "Không tìm thấy" },
         ],
       }),
-      errors: [400, 404, 409],
+      errors: [400, 402, 404, 409],
       responses: {
         "200": jsonResponse("Counters per language and namespace.", schemaRef("TranslationBatchResult"), {
           results: [
@@ -2764,7 +2843,9 @@ const paths: JsonObject = {
         "appears twice, the last entry wins. Keys, translations and history are written in one transaction: when",
         "the request fails, nothing is written. 409 means other requests kept creating the same keys meanwhile;",
         "send the request again. Idempotent: the counters report what changed, unchanged texts keep their review",
-        "state and changed texts become translated. Fires import.completed. Does not trigger auto-MT.",
+        "state and changed texts become translated. Fires import.completed. Does not trigger auto-MT. On an",
+        "instance with plans, an import that would take the project owner's words over the plan's limit gets",
+        "402 plan_limit and writes nothing.",
       ),
       access: projectKey("write"),
       requestBody: jsonBodyExamples("ImportRequest", {
@@ -2807,7 +2888,7 @@ const paths: JsonObject = {
           },
         },
       }),
-      errors: [400, 404, 409],
+      errors: [400, 402, 404, 409],
       responses: {
         "200": jsonResponse("Import counters.", schemaRef("ImportResult"), EXAMPLE_IMPORT_RESULT),
       },
@@ -2970,10 +3051,16 @@ const paths: JsonObject = {
         "result): a call translates the keys that still fit and lists the others in deferred_keys, and once",
         "nothing fits it returns 429 quota_exceeded until 00:00 UTC. With the limit set to 0, machine",
         "translation is off and calls return 503.",
+        "On an instance with plans, each string costs the project owner's AI credits, one per word of its base",
+        "text, taken before the model is called: a call translates the strings that fit the credits left and",
+        "lists the others in deferred_keys, and when none fits it returns 402 plan_limit without calling the",
+        "model. Credits of strings that failed or came back empty are given back, and all of them when the",
+        "output would take the owner's words over the plan's limit (402 plan_limit, nothing stored). credits in",
+        "the result is the balance after the call (null without plans).",
       ),
       access: projectKey("translate"),
       requestBody: jsonBody("TranslateRequest", { language: "vi", namespace: "default", limit: 50 }),
-      errors: [400, 404, 409],
+      errors: [400, 402, 404, 409],
       extraResponses: {
         "502": responseRef("MachineTranslationFailed"),
         "503": responseRef("MachineTranslationUnavailable"),
@@ -3449,7 +3536,8 @@ function describeApi(origin: string): string {
     "Every error response uses the same JSON envelope; `details` is optional:",
     '```json\n{"error": {"code": "validation", "message": "Missing or invalid field: key", "details": {"field": "key"}}}\n```',
     text(
-      "Codes: `validation` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404, also for unknown",
+      "Codes: `validation` (400), `unauthorized` (401), `plan_limit` (402, see Plans), `forbidden` (403),",
+      "`not_found` (404, also for unknown",
       "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
@@ -3480,6 +3568,23 @@ function describeApi(origin: string): string {
       "(`details.scope` is `account` or `instance`) until 00:00 UTC; reads, deletes, sign-in and sign-out still",
       "work. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
       "read-only and answers 503 `read_only` instead.",
+    ),
+    "## Plans",
+    text(
+      "An instance that sells locodeck as a service limits each account by its plan; a self-hosted instance",
+      "without billing has no plan limits. A plan sets the words stored in all of the account's projects (the",
+      "words of every translation, in every language, machine output included), the AI credits it gets each",
+      "period (one credit is one source word machine translated into one language; purchased credits never",
+      "expire and are spent after the plan's) and the API keys it may have per project. Whoever writes to a",
+      "project (its owner, a project API key or a connected app) uses the owner's plan.",
+    ),
+    text(
+      "A request that needs more than the plan allows gets 402 `plan_limit` and changes nothing.",
+      "`details.limit` says which limit (`words`, `credits` or `api_keys`); `details` also holds `plan`, `used`,",
+      "`allowed`, `needed` and `upgrade_url`. Writes that keep or lower the words (shorter or empty texts) and",
+      "deletes always work, and so does reading and exporting. Machine translation translates the strings the",
+      "credits left pay for and defers the rest; background machine translation (auto_mt) stops quietly when",
+      "credits or words run out.",
     ),
     "## Pagination",
     text(
