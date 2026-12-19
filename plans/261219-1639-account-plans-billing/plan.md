@@ -32,8 +32,17 @@ Defaults chosen by the orchestrator (reversible):
 - Words are counted with `Intl.Segmenter(<language tag>, { granularity: "word" })`, counting segments with `isWordLike`; an invalid tag falls back to `"und"`. So Japanese, Chinese and Thai count by dictionary words. ICU messages count as written.
 - Free and Enterprise credit periods are UTC calendar months; Plus and Pro follow the Polar billing period. An upgrade gives the new plan's full monthly credits at once.
 - Keys that exist keep working after a downgrade; only creating keys is refused.
-- Two requests racing near the words limit can overshoot it by the size of one request, like the daily write budget. The hourly cron recounts each account's words.
 - Prices shown come from the Polar products (cached for 10 minutes), so a price change needs only Polar. Limits live in `worker/plans.ts`.
+
+Decisions after the isolated review (orchestrator, 2026-12-19; report `plans/reports/261219-1812-code-reviewer-plans-billing.md`):
+
+- Subscription webhooks are notifications: the current subscription is read from Polar (`GET /v1/subscriptions/{id}`, token scope `subscriptions:read`) and applied, so late or reordered deliveries cannot restore an ended plan or override a newer subscription.
+- A webhook delivery is recorded only after it applied; every handler is idempotent.
+- The words limit is exact, also for parallel requests: a guard in the write's own D1 batch aborts it when the total would pass the limit. This replaces the earlier default that racing requests could overshoot by one request.
+- With billing off nothing costs more than before: words are counted only while billing is on, the cron backfills uncounted rows by a rowid cursor only while billing is on, and there is no partial index.
+- Admins stay identified by `ADMIN_EMAILS` (as confirmed), but sign-up refuses a listed address the same way as a taken one, and admin actions are logged. Admins sign up first, then get listed.
+- An admin-set Plus or Pro plan renews by calendar month when the account has no live subscription.
+- Follow-ups filed instead of built: faster backfill of existing words (issue 11), calling off a scheduled downgrade (issue 12).
 
 ## Contract
 
