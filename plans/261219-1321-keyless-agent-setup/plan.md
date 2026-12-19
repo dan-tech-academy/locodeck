@@ -1,6 +1,6 @@
 # Keyless agent setup: sign in by approving in the browser
 
-Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`.
+Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`. The four points of the automated review of PR #8 are fixed in a follow-up pull request (Follow-ups), which is not merged or deployed yet.
 
 ## Outcome
 
@@ -53,3 +53,30 @@ Back up the database (Time Travel bookmark and an export), apply migration 0008 
 - Worker: version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494` from main 122cc1f. It replaced `1abba45c-3585-4361-ad89-11d37b41107e` (`wrangler rollback <version-id>`). The five dashboard files that changed (`public/css/views.css`, `public/js/app.js`, `public/js/snippets.js`, `public/js/views/agent-setup.js` and the new `public/js/views/device.js`) were uploaded through the Cloudflare API first, as for the earlier deployments, and the temporary staging object was deleted afterwards.
 - Checked on production without an account: `/v1/health`; `GET /device` sends the browser to the approval page, with and without a code; the five files are served byte for byte as in main; the OpenAPI document lists the five device routes; starting a request with a malformed slug answers 400, collecting with an unknown device code answers 410 (so the new table is queried), and looking a code up without a session answers 401; the served CLI defaults to the production origin and offers `login --project`; the approval page, opened signed out, asks to log in and logs no errors.
 - Not checked on production: a whole approval, which needs an account there and leaves a key in a project.
+
+## Follow-ups
+
+The automated review of PR #8 raised four points. Each was checked against the code, and the first three were reproduced against a local instance. None exposes a key or lets anyone else into a project. The user asked on 2026-12-19 to fix all four in a new pull request; each fix comes with a test that fails on the old code.
+
+1. A saved key that may only read counted as working: `login --project` asked nobody, the setup prompt then stopped at `languages add` or `push` with 403, and running the login again changed nothing.
+   Fixed: `GET /v1/projects/:slug` returns `access.scopes`, what the credential that asks may do in the project (all three scopes for a signed-in user, the key's own, or a connected app's). `login --project` keeps a saved key only when it may read and write, and otherwise asks for approval; the approved key replaces it. An instance without `access` keeps the old behaviour.
+2. The CLI dropped a saved request once the deadline it saved at the start had passed, without asking the instance. An approval moves the instance's deadline to at least 5 minutes after it, so an approval in the last minutes, collected after the 15 minutes, started a second request for the owner to approve.
+   Fixed: the CLI asks the instance about a saved request every time (410 when it is really over) and takes the deadline from the answer, which also covers a clock that differs from the server's.
+3. Collecting an approved key has no credentials, so its rows (5, measured) counted for the instance only, while a key the owner creates in the dashboard (4 rows) counts for both.
+   Fixed: the collect route adds the project's owner to the request's write meter before it creates the key; the instance still counts the rows once.
+4. The CLI sent passwords, tokens and keys to any `http://` instance, and the browser sign-in followed the same pattern. Production answers plain HTTP without redirecting, though browsers only open `*.dev` over HTTPS, so the setup prompt the dashboard builds always names an `https://` instance.
+   Fixed: the CLI refuses an `http://` instance other than `localhost`, `127.0.0.1` or `[::1]` with exit code 2 (`insecure_base_url`) before anything is sent, for every command and the MCP bridge. There is no override. `logout` still asks the instance that issued a saved login to revoke it, since that only takes access away.
+
+| Point | Test |
+|---|---|
+| 1 | `test/api.test.mjs` (`access` for a session, a read-only key and a full key); `test/cli.test.mjs` (a saved read-only key is replaced after an approval, then kept) |
+| 2 | `test/cli.test.mjs` (an approved request is collected after the saved deadline) |
+| 3 | `test/limits.test.mjs` (the owner's and the instance's totals grow by the same rows) |
+| 4 | `test/cli.test.mjs` (password, token, key, browser sign-in, `whoami`, the environment and the MCP bridge are refused; `http://localhost` works) |
+
+Verification of the follow-up:
+
+- `npm test`: 151 tests pass (125, then 22 in the limits suite, then 4 in the writes suite).
+- With the old `worker/` and `cli/` and the new tests, the six new or extended tests fail, for the reasons above, and pass with the fix.
+- The Worker bundles with esbuild.
+- Deployment needs no migration: the Worker and the served CLI change, the dashboard files do not.
