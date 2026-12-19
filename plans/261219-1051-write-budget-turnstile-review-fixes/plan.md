@@ -1,6 +1,6 @@
 # Review fixes, daily write budgets and Turnstile at sign-up
 
-Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026-12-19 at the user's request, as Worker version `57f8b6af-53e3-4d91-9137-68471b46a0f7`. Turnstile is not configured there, so it stays off. Six points from the automated review of PR #6 are open (Follow-ups).
+Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026-12-19 at the user's request, as Worker version `57f8b6af-53e3-4d91-9137-68471b46a0f7`. Turnstile is not configured there, so it stays off. The six points from the automated review of PR #6 are fixed on branch `claude/peaceful-gauss-waai4l` for a follow-up pull request, not yet merged or deployed (Follow-ups).
 
 ## Outcome
 
@@ -65,11 +65,17 @@ Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026
 
 ## Follow-ups
 
-The automated review of PR #6 raised six points. Each was checked against the code and holds; none blocked the deployment, since they need two instances, rare timing or unusual input, and none damages stored data:
+The automated review of PR #6 raised six points. Each was checked against the code and held; none blocked the deployment, since they need two instances, rare timing or unusual input, and none damages stored data. All six are fixed in the follow-up pull request, each with a test that fails on the old code:
 
 1. The agent setup prompt pins only `login` to its instance: with the same project slug saved on two instances and a login on the other one, `init` and the MCP command can pick the other instance.
+   Fixed: the prompt's `init` and every MCP form carry `--base-url`, and the CLI exits with code 2 (`base_url_required`) when keys for the project are saved for several instances and neither `--base-url`, `LOCODECK_BASE_URL` nor a link names one.
 2. `detectLanguage` tries partial matches in the whole name before exact dot segments (`en_US.fr.po` picks en over fr), and can take a region subtag for a language (`en-CA.json` as Catalan when only `ca` exists).
+   Fixed: an exact match of a whole segment wins first, then the longest match that starts at a language subtag; a region or script subtag is never read as a language.
 3. The batch endpoint, like imports, is not atomic: when someone saves the same empty cell between its read and its insert, it fails after its new keys were created.
+   Fixed: batches and imports write keys, translations and history in one D1 batch, which is one transaction. A cell found empty is inserted with `ON CONFLICT DO NOTHING` and then updated, and history rows read the stored text inside the transaction, so a save made meanwhile is updated and recorded instead of failing. When another request creates one of the same new keys first, the write is planned again, up to three times, and then answers 409 with nothing written.
 4. The batch endpoint adds no work units for the rows it writes, unlike imports (`chargeWork`), so MCP `set_translations` costs less of the rate limit than it did through imports.
+   Fixed: the batch charges the keys it created and the translations it inserted or updated, as imports do.
 5. The batch endpoint compares language tags case-sensitively (`pt-br` against a stored `pt-BR` gives 404), unlike imports.
+   Fixed: tags match ignoring case, items that differ only in the case of their tag name the same cell, and results use the project's spelling.
 6. Batch auto-MT spends its 40 model calls on changed keys in order, including keys whose targets are already filled, so a later key with a missing target can be skipped.
+   Fixed: each changed key costs one call per target language whose translation is empty; keys with none are not queued, and a key that does not fit no longer stops the keys after it.
