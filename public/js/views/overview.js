@@ -6,6 +6,8 @@ import { icon, stateGlyph } from "../ui/icons.js";
 import { pageHeader, coverageBar, coverageParts, codeBlock, inlineCopy, tabsMarkup, wireTabs, skeletonLines } from "../ui/widgets.js";
 import { addLanguageDialog, machineTranslateDialog, crumbsFor, notFoundProject, langName, langTagged, sameAsTag } from "./shared.js";
 import { cliInstall, cliQuickstart, sdkSnippet, mcpUrl, restCurl } from "../snippets.js";
+import { agentSetupPanel, mountAgentSetup } from "./agent-setup.js";
+import { navigate } from "../router.js";
 
 function kpi(label, value, sub = "", primary = false) {
   return html`<div class="kpi${primary ? " kpi--primary" : ""}">
@@ -160,6 +162,7 @@ export async function render(ctx) {
     </div>
     <div class="overview-grid">
       <div class="stack overview-main">
+        ${stats.total_keys === 0 ? agentSetupPanel() : ""}
         ${nextSteps(slug, stats)}
         <section class="panel" aria-labelledby="coverage-title">
           <div class="panel__head">
@@ -214,6 +217,15 @@ export async function render(ctx) {
     },
     { signal: ctx.signal },
   );
+
+  const agentSetup = ctx.root.querySelector("[data-agent-setup]");
+  if (agentSetup) {
+    mountAgentSetup(agentSetup, {
+      slug,
+      signal: ctx.signal,
+      onOpenEditor: () => navigate(`#/p/${enc(slug)}/translations`),
+    });
+  }
 
   // a real key from the project makes the SDK snippet copy-ready
   let sample = { lang: sampleLang, key: "home.title", text: "Welcome" };

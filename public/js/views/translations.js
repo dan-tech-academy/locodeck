@@ -12,6 +12,7 @@ import { openDialog, confirmDialog } from "../ui/dialog.js";
 import { openMenu, selectMarkup, mountSelect } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { crumbsFor, notFoundProject, machineTranslateDialog, addLanguageDialog, langName, sameAsTag } from "./shared.js";
+import { agentSetupDialog } from "./agent-setup.js";
 
 const PAGE_SIZE = 100;
 const MAX_COLS = 10;
@@ -423,8 +424,8 @@ export async function render(ctx) {
         emptyState({
           icon: "file-text",
           title: "No keys yet",
-          text: "Add keys one by one, import a file, or push your source strings from the CLI.",
-          actions: html`<button type="button" class="btn btn--primary" data-action="add-key">${icon("plus")}<span>Add key</span></button><a class="btn" href="#/p/${enc(slug)}/io">${icon("upload")}<span>Import a file</span></a>`,
+          text: "Add keys one by one, import a file, push from the CLI, or let your AI agent set it all up.",
+          actions: html`<button type="button" class="btn btn--primary" data-action="add-key">${icon("plus")}<span>Add key</span></button><a class="btn" href="#/p/${enc(slug)}/io">${icon("upload")}<span>Import a file</span></a><button type="button" class="btn" data-action="agent-setup">${icon("bot")}<span>Set up with an AI agent</span></button>`,
         }),
       );
       emptyBox.insertAdjacentHTML("beforeend", String(html`<div class="editor__cli">${inlineCopy(`locodeck push --project ${slug} --lang ${base}`, { label: "Copy CLI command" })}</div>`));
@@ -1462,6 +1463,13 @@ export async function render(ctx) {
       else if (a === "more") loadMore();
       else if (a === "add-language") addLanguage();
       else if (a === "reload") load();
+      else if (a === "agent-setup") {
+        agentSetupDialog(slug, {
+          onKeys: () => {
+            if (!ctx.signal.aborted) ctx.rerender();
+          },
+        });
+      }
     },
     { signal: ctx.signal },
   );

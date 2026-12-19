@@ -479,6 +479,91 @@ a.pcard:active {
   padding: 0 var(--space-4);
 }
 
+/* "Set up with your AI agent", on projects without keys */
+.agent-setup {
+  border-color: var(--accent-border);
+}
+
+.agent-setup__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-4) 0;
+}
+
+.agent-setup__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-h);
+  height: var(--control-h);
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.agent-setup__titles {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.agent-setup__intro {
+  max-width: var(--measure);
+  color: var(--text-muted);
+}
+
+.agent-setup__body {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.agent-setup__body--dialog {
+  padding: 0;
+}
+
+.agent-setup__start {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.agent-setup__hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+/* the prompt is prose: wrap it, and keep the panel a sensible height */
+.agent-setup__prompt pre {
+  max-height: 20rem;
+  overflow: auto;
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-setup__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+}
+
+.agent-setup__status[data-state="arrived"] {
+  color: var(--text);
+}
+
+.agent-setup__status[data-state="arrived"] > .icon {
+  color: var(--success-text);
+}
+
+.agent-setup__status > .btn {
+  margin-left: auto;
+}
+
 /* ---------- import / export ---------- */
 .io-grid {
   display: grid;
