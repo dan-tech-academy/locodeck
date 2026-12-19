@@ -459,12 +459,13 @@ test("the agent setup prompt's commands link an empty project and push the repos
 
   // step 3: every client gets the same stdio command, which works with the saved key alone
   const mcpCommand = promptLine(prompt, /^\s*Claude Code: claude mcp add locodeck -- (.+)$/m);
-  assert.equal(mcpCommand, "locodeck mcp --project agent-repo");
+  assert.equal(mcpCommand, `locodeck mcp --project agent-repo --base-url ${BASE}`);
   assert.equal(promptLine(prompt, /^\s*Codex: codex mcp add locodeck -- (.+)$/m), mcpCommand);
+  const mcpArgs = ["mcp", "--project", "agent-repo", "--base-url", BASE];
   const cursor = JSON.parse(promptLine(prompt, /^\s*Cursor .*?: (\{.+\})$/m));
-  assert.deepEqual(cursor.mcpServers.locodeck, { command: "locodeck", args: ["mcp", "--project", "agent-repo"] });
+  assert.deepEqual(cursor.mcpServers.locodeck, { command: "locodeck", args: mcpArgs });
   const vscode = JSON.parse(promptLine(prompt, /^\s*VS Code .*?: (\{.+\})$/m));
-  assert.deepEqual(vscode.servers.locodeck, { type: "stdio", command: "locodeck", args: ["mcp", "--project", "agent-repo"] });
+  assert.deepEqual(vscode.servers.locodeck, { type: "stdio", command: "locodeck", args: mcpArgs });
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
   const client = new Client({ name: "agent-setup-test", version: "1.0.0" });
@@ -542,6 +543,97 @@ test("the agent setup prompt's commands link an empty project and push the repos
   assert.equal(logout.status, 0, logout.stderr);
   assert.equal(JSON.parse(logout.stdout).removed_project_keys, 1);
   assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")), {});
+});
+
+test("the agent setup prompt keeps the agent on its instance when another one has a project with the same slug", async () => {
+  const created = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: "Twin Repo", slug: "twin-repo", base_language: "en" },
+  });
+  assert.equal(created.status, 201);
+  const keyRes = await api("/v1/projects/twin-repo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "AI agent setup", scopes: "read,write" },
+  });
+  const project = (await api("/v1/projects/twin-repo", { token: state.token })).body;
+  const { agentSetupPrompt } = await import("../public/js/snippets.js");
+  const prompt = agentSetupPrompt({ origin: BASE, project, key: keyRes.body.key });
+
+  // This machine is signed in to another instance and keeps a key for that instance's own
+  // twin-repo. The other instance records every request that reaches it.
+  const seen = [];
+  const other = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "internal", message: "not this instance" } }));
+  });
+  await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
+  const otherUrl = `http://127.0.0.1:${other.address().port}`;
+  const home = mkdtempSync(join(tmpdir(), "locodeck-twin-home-"));
+  const repo = mkdtempSync(join(tmpdir(), "locodeck-twin-repo-"));
+  mkdirSync(join(home, ".locodeck"));
+  writeFileSync(
+    join(home, ".locodeck/config.json"),
+    JSON.stringify({ base_url: otherUrl, token: "ldk_pat_other_instance", api_keys: { [otherUrl]: { "twin-repo": "ldk_prj_other_instance" } } }),
+  );
+  // the CLI as the prompt installs it: the copy this instance serves, which defaults to it
+  const served = join(home, "locodeck.mjs");
+  writeFileSync(served, await (await fetch(`${BASE}/cli/locodeck.mjs`)).text());
+  const env = { ...process.env, HOME: home };
+  delete env.LOCODECK_BASE_URL;
+  delete env.LOCODECK_API_KEY;
+  delete env.LOCODECK_PROJECT;
+  const run = (line) => {
+    const [bin, ...args] = line.trim().split(/\s+/);
+    assert.equal(bin, "locodeck", `not a locodeck command: ${line}`);
+    return runNode(served, args, { cwd: repo, env });
+  };
+
+  try {
+    // step 2 saves this instance's key next to the other one
+    const login = await run(promptLine(prompt, /^\s*(locodeck login .+)$/m));
+    assert.equal(login.status, 0, login.stderr);
+    const cfg = JSON.parse(readFileSync(join(home, ".locodeck/config.json"), "utf8"));
+    assert.deepEqual(Object.keys(cfg.api_keys).sort(), [BASE, otherUrl].sort());
+
+    // a command that names neither the instance nor a linked repository asks which one: neither
+    // the login nor the instance the CLI comes from decides
+    const asked = await run("locodeck whoami --project twin-repo --json");
+    assert.equal(asked.status, 2, asked.stderr);
+    const error = JSON.parse(asked.stdout).error;
+    assert.equal(error.code, "base_url_required");
+    assert.ok(error.message.includes(BASE) && error.message.includes(otherUrl), error.message);
+
+    // step 3: the MCP server the prompt configures talks to this instance
+    const mcpCommand = promptLine(prompt, /^\s*Claude Code: claude mcp add locodeck -- (.+)$/m);
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+    const client = new Client({ name: "twin-setup-test", version: "1.0.0" });
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args: [served, ...mcpCommand.split(" ").slice(1)], env, stderr: "pipe" }),
+    );
+    const viaMcp = await client.callTool({ name: "get_project", arguments: {} });
+    assert.ok(!viaMcp.isError, viaMcp.content[0].text);
+    assert.equal(viaMcp.structuredContent.name, "Twin Repo");
+    await client.close();
+
+    // step 5 links this instance, and the next steps follow the link
+    const init = await run(promptLine(prompt, /^\s*(locodeck init .+)$/m).replace("<folder>", "locales").replace("<format>", "json"));
+    assert.equal(init.status, 0, init.stderr);
+    assert.equal(JSON.parse(readFileSync(join(repo, ".locodeck.json"), "utf8")).base_url, BASE);
+    mkdirSync(join(repo, "locales"));
+    writeFileSync(join(repo, "locales/en.json"), JSON.stringify({ hello: "Hello" }));
+    const push = await run("locodeck push --json");
+    assert.equal(push.status, 0, push.stderr);
+    assert.equal(JSON.parse(push.stdout).results[0].created_keys, 1);
+    assert.equal((await api("/v1/projects/twin-repo", { token: state.token })).body.key_count, 1);
+
+    assert.deepEqual(seen, [], "nothing reached the other instance");
+  } finally {
+    await new Promise((resolve) => other.close(resolve));
+  }
 });
 
 test("cli flags that need a value say so instead of falling back", async () => {

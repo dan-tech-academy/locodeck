@@ -167,18 +167,28 @@ function savedKey(cfg, baseUrl, project) {
   return typeof key === "string" && key ? key : null;
 }
 
-// The one instance that holds a saved key for this project, or null when none or several do.
-function savedKeyInstance(cfg, project) {
+// The instance that holds the saved key for this project, or null when none does. The same slug
+// can name different projects on different instances, so when keys for it are saved for several,
+// the CLI asks instead of letting the saved login or its own default instance pick one.
+function savedKeyInstance(cfg, project, jsonMode) {
   if (!project) return null;
-  const hits = Object.keys(cfg.api_keys || {}).filter((url) => savedKey(cfg, url, project));
-  return hits.length === 1 ? trimSlash(hits[0]) : null;
+  const hits = [...new Set(Object.keys(cfg.api_keys || {}).filter((url) => savedKey(cfg, url, project)).map(trimSlash))];
+  if (hits.length <= 1) return hits[0] ?? null;
+  die(
+    `keys for project '${project}' are saved for more than one instance (${hits.join(", ")}): pass --base-url or set LOCODECK_BASE_URL`,
+    2,
+    jsonMode,
+    { code: "base_url_required" },
+  );
 }
 
 // A credential only ever goes to the instance it belongs to.
 // - --api-key, LOCODECK_API_KEY or --token: the instance --base-url or LOCODECK_BASE_URL names, or
 //   else the one instance everything else points to: where this copy of the CLI comes from, the
 //   saved login and the linked project. When they differ, the CLI asks instead of guessing.
-// - a project key saved with `login --api-key`: its own project on its own instance.
+// - a project key saved with `login --api-key`: its own project on its own instance. When keys for
+//   the project are saved for several instances, --base-url, LOCODECK_BASE_URL or the linked
+//   project has to name one.
 // - the saved login: the instance that issued it.
 // Commands whose endpoints need a signed-in user (`user: true`) skip saved project keys.
 function resolveAuth(flags, { user = false } = {}) {
@@ -197,7 +207,7 @@ function resolveAuth(flags, { user = false } = {}) {
   let baseUrl = trimSlash(given || loginBase || DEFAULT_BASE_URL);
   if (!user) {
     const project = contextProject(flags);
-    baseUrl = trimSlash(given || linkBase || savedKeyInstance(cfg, project) || loginBase || DEFAULT_BASE_URL);
+    baseUrl = trimSlash(given || linkBase || savedKeyInstance(cfg, project, jsonMode) || loginBase || DEFAULT_BASE_URL);
     const key = savedKey(cfg, baseUrl, project);
     if (key) return { token: key, baseUrl, source: "saved-key", project };
   }
