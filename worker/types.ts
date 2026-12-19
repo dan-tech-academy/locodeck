@@ -18,6 +18,11 @@ export type Bindings = {
   // most D1 rows the REST API and MCP may write per UTC day, for each account and for the instance
   ACCOUNT_DAILY_WRITE_LIMIT?: string | number;
   DAILY_WRITE_LIMIT?: string | number;
+  // Turnstile at sign-up (worker/turnstile.ts): on when the site key var and the secret are both set
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET?: string;
+  // comma-separated hostnames the widget may be solved on; unset means the host of the request
+  TURNSTILE_HOSTNAMES?: string;
 };
 
 export type Variables = {

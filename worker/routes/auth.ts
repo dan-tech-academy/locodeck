@@ -1,12 +1,16 @@
 import { Hono } from "hono";
 import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
+import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid } from "../util.ts";
 
 export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+// What a sign-up form needs to know: the Turnstile site key when sign-ups need a browser check.
+authRoutes.get("/config", (c) => json({ turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null }));
 
 authRoutes.post("/signup", async (c) => {
   await limitAuthAttempt(c, "signup");
@@ -17,6 +21,24 @@ authRoutes.post("/signup", async (c) => {
   const password = reqString(body, "password", 1024);
   if (password.length < 8) throw err(400, "validation", "Password must be at least 8 characters");
   const name = optString(body, "name", 100) || email.split("@")[0];
+
+  // With Turnstile configured, the browser check comes before anything is looked up or stored.
+  const turnstile = turnstileConfig(c.env);
+  if (turnstile) {
+    const outcome = await verifyTurnstile(turnstile, body["turnstile_token"], {
+      requestHost: new URL(c.req.url).hostname,
+      remoteIp: c.req.header("cf-connecting-ip") ?? null,
+    });
+    if (outcome === "missing") {
+      throw err(400, "validation", "Complete the browser check on the sign-up form first", { field: "turnstile_token" });
+    }
+    if (outcome === "failed") {
+      throw err(403, "captcha_failed", "The browser check did not pass or has expired. Complete it again and resubmit");
+    }
+    if (outcome === "unavailable") {
+      throw err(503, "captcha_unavailable", "The browser check cannot be verified right now. Try again in a minute");
+    }
+  }
 
   const existing = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
   if (existing) throw err(409, "conflict", "Email already registered");

@@ -61,6 +61,8 @@
     // as the README's "Rate limits and costs" describes.
     "ACCOUNT_DAILY_WRITE_LIMIT": "200000",
     "DAILY_WRITE_LIMIT": "1000000"
+    // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
+    // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see the README
   },
   // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
   "triggers": {

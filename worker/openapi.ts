@@ -32,6 +32,7 @@ type SchemaName =
   | "OpenApiDocument"
   | "User"
   | "UserProfile"
+  | "AuthConfig"
   | "SignupRequest"
   | "LoginRequest"
   | "AuthSession"
@@ -126,6 +127,8 @@ type ResponseName =
   | "NotFound"
   | "Conflict"
   | "TooManyRequests"
+  | "CaptchaFailed"
+  | "SignupUnavailable"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable";
@@ -400,6 +403,29 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "string",
         maxLength: 100,
         description: "Display name. Defaults to the part of the email before the @.",
+      },
+      turnstile_token: {
+        type: "string",
+        maxLength: 2048,
+        writeOnly: true,
+        description: text(
+          "Token from the Cloudflare Turnstile widget, rendered with the site key from GET /v1/auth/config and the",
+          "action signup. Required when that site key is not null, ignored otherwise. A token works for one",
+          "sign-up and expires after 300 seconds.",
+        ),
+      },
+    },
+  },
+  AuthConfig: {
+    type: "object",
+    required: ["turnstile_site_key"],
+    properties: {
+      turnstile_site_key: {
+        type: ["string", "null"],
+        description: text(
+          "Cloudflare Turnstile site key when sign-ups on this instance need a browser check, else null. A sign-up",
+          "form renders the widget with it and sends the widget's token as turnstile_token.",
+        ),
       },
     },
   },
@@ -1554,6 +1580,37 @@ const responses: Record<ResponseName, JsonObject> = {
       ),
     }),
   },
+  CaptchaFailed: {
+    description: text(
+      "The Turnstile browser check failed (code captcha_failed): Cloudflare refused the token, it was used before",
+      "or expired, or it was solved for another action or site. Render a fresh widget and send its new token.",
+    ),
+    content: errorContent({
+      failed: errorExample(
+        "Check failed",
+        "captcha_failed",
+        "The browser check did not pass or has expired. Complete it again and resubmit",
+      ),
+    }),
+  },
+  SignupUnavailable: {
+    description: text(
+      "Sign-up cannot go ahead right now: Cloudflare Turnstile could not verify the token in time (code",
+      "captcha_unavailable; try again shortly), or the instance is read-only (code read_only, see Rate limits).",
+    ),
+    content: errorContent({
+      unavailable: errorExample(
+        "Siteverify did not answer",
+        "captcha_unavailable",
+        "The browser check cannot be verified right now. Try again in a minute",
+      ),
+      readOnly: errorExample(
+        "Read-only instance",
+        "read_only",
+        "Changes are turned off on this instance (DAILY_WRITE_LIMIT is 0). Reading still works.",
+      ),
+    }),
+  },
   StorageUnavailable: {
     description: "This instance has no R2 bucket bound for screenshots (code storage_unavailable).",
     content: errorContent({
@@ -1632,6 +1689,21 @@ const paths: JsonObject = {
       },
     }),
   },
+  "/v1/auth/config": {
+    get: operation({
+      operationId: "getAuthConfig",
+      tag: "Auth",
+      summary: "Get sign-up settings",
+      description: text(
+        "Tells a sign-up form whether this instance asks for a Cloudflare Turnstile browser check at sign-up, and",
+        "with which site key. No side effects.",
+      ),
+      access: PUBLIC,
+      responses: {
+        "200": jsonResponse("Sign-up settings.", schemaRef("AuthConfig"), { turnstile_site_key: null }),
+      },
+    }),
+  },
   "/v1/auth/signup": {
     post: operation({
       operationId: "signup",
@@ -1639,8 +1711,10 @@ const paths: JsonObject = {
       summary: "Create an account",
       description: text(
         "Creates a user account and returns a new user PAT (named signup) for it.",
-        "Not idempotent: signing up again with the same email returns 409. Sign-ups pause with 429 quota_exceeded",
-        "once the instance has used up its daily write budget (see Rate limits).",
+        "Not idempotent: signing up again with the same email returns 409. When GET /v1/auth/config returns a",
+        "turnstile_site_key, the request needs turnstile_token from the Turnstile widget: without one it gets 400,",
+        "with one that does not pass 403. Sign-ups therefore happen in a browser on such instances. Sign-ups pause",
+        "with 429 quota_exceeded once the instance has used up its daily write budget (see Rate limits).",
       ),
       access: PUBLIC,
       requestBody: jsonBody("SignupRequest", { email: "ana@example.com", password: "correct-horse-42", name: "Ana" }),
@@ -1648,6 +1722,7 @@ const paths: JsonObject = {
       responses: {
         "201": jsonResponse("Account created.", schemaRef("AuthSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT }),
       },
+      extraResponses: { "403": responseRef("CaptchaFailed"), "503": responseRef("SignupUnavailable") },
     }),
   },
   "/v1/auth/login": {
@@ -2991,8 +3066,8 @@ function describeApi(origin: string): string {
     text(
       "Codes: `validation` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404, also for unknown",
       "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
-      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits)",
-      "and `internal` (500).",
+      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
+      "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, and `internal` (500).",
     ),
     "## Rate limits",
     text(

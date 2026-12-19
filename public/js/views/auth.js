@@ -9,6 +9,75 @@ import { setBusy } from "../ui/widgets.js";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
+// ---------- Turnstile on the sign-up form ----------
+// Instances that set TURNSTILE_SITE_KEY and TURNSTILE_SECRET ask for a Cloudflare Turnstile check
+// at sign-up; GET /v1/auth/config gives the site key, or null. The widget is rendered explicitly so
+// it can be reset after every attempt: a token is good for one sign-up only.
+let configRequest = null;
+const authConfig = () =>
+  (configRequest ??= api("/v1/auth/config").catch(() => {
+    configRequest = null;
+    return { turnstile_site_key: null };
+  }));
+
+const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=locodeckTurnstileLoaded";
+let scriptRequest = null;
+function turnstileApi() {
+  scriptRequest ??= new Promise((resolve, reject) => {
+    if (window.turnstile) return resolve(window.turnstile);
+    window.locodeckTurnstileLoaded = () => resolve(window.turnstile);
+    const script = document.createElement("script");
+    script.src = TURNSTILE_SCRIPT;
+    script.async = true;
+    script.onerror = () => {
+      scriptRequest = null;
+      script.remove();
+      reject(new Error("The browser check did not load. Check your connection or content blocker, then reload the page."));
+    };
+    document.head.append(script);
+  });
+  return scriptRequest;
+}
+
+function browserCheck(slot, signal) {
+  let turnstile = null;
+  let widgetId = null;
+  let loadError = "";
+  const ready = (async () => {
+    const { turnstile_site_key: siteKey } = await authConfig();
+    if (!siteKey || signal?.aborted) return;
+    slot.hidden = false;
+    try {
+      turnstile = await turnstileApi();
+    } catch (e) {
+      loadError = e.message;
+      return;
+    }
+    if (signal?.aborted || !slot.isConnected) return;
+    widgetId = turnstile.render(slot, { sitekey: siteKey, action: "signup", theme: "auto", size: "flexible" });
+    signal?.addEventListener("abort", () => turnstile.remove(widgetId), { once: true });
+  })();
+  return {
+    ready,
+    // what to send: { token } when solved, { error } when it is needed and missing, {} without a check
+    async response() {
+      await ready;
+      if (loadError) return { error: loadError };
+      if (widgetId === null) return {};
+      const token = turnstile.getResponse(widgetId);
+      return token ? { token } : { error: "Complete the browser check above the button first." };
+    },
+    reset() {
+      if (widgetId === null || !slot.isConnected) return;
+      try {
+        turnstile.reset(widgetId);
+      } catch {
+        /* the widget is gone with its form */
+      }
+    },
+  };
+}
+
 export function authForm(container, { mode = "login", onSuccess, onModeChange, signal, switchHref = null }) {
   const id = nextId("auth");
   const isSignup = mode === "signup";
@@ -34,6 +103,7 @@ export function authForm(container, { mode = "login", onSuccess, onModeChange, s
       ${isSignup ? html`<p class="field__help" id="${id}-password-help">At least 8 characters.</p>` : html`<span id="${id}-password-help" hidden></span>`}
       <p class="field__error" id="${id}-password-err" hidden></p>
     </div>
+    ${isSignup ? html`<div class="auth-form__check" data-turnstile hidden></div>` : ""}
     <button type="submit" class="btn btn--primary btn--lg btn--block auth-form__submit">${isSignup ? "Create account" : "Log in"}</button>
     <p class="auth-form__switch">
       ${isSignup ? "Already have an account?" : "New to locodeck?"}
@@ -48,6 +118,7 @@ export function authForm(container, { mode = "login", onSuccess, onModeChange, s
   const submit = form.querySelector(".auth-form__submit");
   const email = form.querySelector(`#${id}-email`);
   const password = form.querySelector(`#${id}-password`);
+  const check = isSignup ? browserCheck(form.querySelector("[data-turnstile]"), signal) : null;
   const fieldError = (input, msg) => {
     const p = form.querySelector(`#${input.id}-err`);
     if (msg) {
@@ -59,6 +130,10 @@ export function authForm(container, { mode = "login", onSuccess, onModeChange, s
       p.hidden = true;
     }
     return !msg;
+  };
+  const showError = (message) => {
+    errorBox.querySelector(".callout__body").textContent = message;
+    errorBox.hidden = false;
   };
   const checkEmail = () => fieldError(email, EMAIL_RE.test(email.value.trim()) ? "" : "Enter an email address like you@example.com.");
   const checkPassword = () =>
@@ -93,21 +168,30 @@ export function authForm(container, { mode = "login", onSuccess, onModeChange, s
         return;
       }
       setBusy(submit, true, isSignup ? "Creating account" : "Logging in");
+      let sent = false;
       try {
         const body = { email: email.value.trim(), password: password.value };
         if (isSignup) body.name = form.querySelector(`#${id}-name`).value.trim();
+        const proof = check ? await check.response() : {};
+        if (proof.error) {
+          showError(proof.error);
+          return;
+        }
+        if (proof.token) body.turnstile_token = proof.token;
+        sent = true;
         const res = await api(`/v1/auth/${isSignup ? "signup" : "login"}`, { method: "POST", body });
         clearSession();
         setToken(res.token);
         onSuccess?.(res);
       } catch (err) {
         if (signal?.aborted) return;
-        errorBox.querySelector(".callout__body").textContent =
-          err.status === 409 ? "That email already has an account. Log in instead." : err.message;
-        errorBox.hidden = false;
+        showError(err.status === 409 ? "That email already has an account. Log in instead." : err.message);
+        if (err.details?.field === "turnstile_token" || String(err.code).startsWith("captcha_")) return;
         password.focus();
         password.select();
       } finally {
+        // a token is spent once sent, so every attempt that leaves the form open gets a new check
+        if (sent) check?.reset();
         if (form.isConnected) setBusy(submit, false);
       }
     },
