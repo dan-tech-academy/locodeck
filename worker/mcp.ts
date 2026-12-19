@@ -161,6 +161,9 @@ const LANGUAGE: Schema = {
   description: 'Language tag of a project language, e.g. "vi" or "pt-BR".',
 };
 const KEY: Schema = { type: "string", minLength: 1, maxLength: 500, description: 'Translation key, e.g. "checkout.pay_button".' };
+// A cursor is base64url of the JSON pair [namespace, key] (encodeKeyCursor). JSON spends at most 6
+// bytes on a character of the 200 + 500 the two may hold, so a cursor never exceeds 5,610 characters.
+const CURSOR: Schema = { type: "string", maxLength: 6000, description: "next_cursor from the previous page." };
 const FORMAT: Schema = {
   type: "string",
   enum: ["json", "flat-json", "csv", "po", "xliff"],
@@ -374,7 +377,7 @@ const TOOLS: Tool[] = [
       q: { type: "string", maxLength: 200, description: "Substring of the key name." },
       namespace: NAMESPACE,
       limit: { type: "integer", minimum: 1, maximum: 200, description: "Page size (default 50)." },
-      cursor: { type: "string", maxLength: 500, description: "next_cursor from the previous page." },
+      cursor: CURSOR,
     }),
     async run(ctx, a) {
       const path = await projectPath(ctx, a);
@@ -402,7 +405,7 @@ const TOOLS: Tool[] = [
     name: "set_translations",
     title: "Set translations",
     description:
-      "Create or update translations in bulk (up to 500). Keys that do not exist yet are created. A changed text becomes 'translated'; an unchanged one keeps its state, so approvals survive. An empty text clears the translation.",
+      "Create or update translations in bulk: up to 500 items in at most 10 language and namespace combinations. Keys that do not exist yet are created. A changed text becomes 'translated'; an unchanged one keeps its state, so approvals survive. An empty text clears the translation. When the project translates automatically and you have the translate scope, changed base-language texts are machine translated into the other languages in the background, about 40 model calls per call; auto_mt.skipped_keys counts those left for machine_translate.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
@@ -430,34 +433,14 @@ const TOOLS: Tool[] = [
     ),
     async run(ctx, a) {
       const path = await projectPath(ctx, a);
-      const groups = new Map<string, { language: string; namespace: string; data: Record<string, string> }>();
-      for (const [i, item] of (a.items as Args[]).entries()) {
+      const items = (a.items as Args[]).map((item, i) => {
         const language = item.language ?? a.language;
         if (!language) throw new ToolFailure(`items[${i}] has no language and no default language was given`);
-        const namespace = item.namespace || a.namespace || "default";
-        const id = JSON.stringify([language, namespace]);
-        // no prototype, so a key named "__proto__" is stored like any other key
-        if (!groups.has(id)) groups.set(id, { language, namespace, data: Object.create(null) });
-        groups.get(id)!.data[item.key] = item.text;
-      }
-      if (groups.size > 10) throw new ToolFailure("Too many language/namespace combinations in one call (max 10); split the call");
-      const results: Record<string, unknown>[] = [];
-      let failed = 0;
-      for (const g of groups.values()) {
-        try {
-          results.push(
-            await api(ctx, "POST", `${path}/import`, {
-              body: { language: g.language, namespace: g.namespace, format: "flat-json", data: g.data },
-            }),
-          );
-        } catch (e) {
-          if (!(e instanceof ToolFailure)) throw e;
-          failed++;
-          results.push({ language: g.language, namespace: g.namespace, error: e.message });
-        }
-      }
-      if (failed) throw new ToolFailure(`${failed} of ${groups.size} group(s) failed: ${JSON.stringify(results)}`, { results });
-      return { results };
+        return { key: item.key, text: item.text, language, namespace: item.namespace || a.namespace || "default" };
+      });
+      // one request for every language and namespace, so the work fits the D1 queries a request
+      // may make on the Workers Free plan
+      return api(ctx, "PUT", `${path}/translations/batch`, { body: { items } });
     },
   },
   {

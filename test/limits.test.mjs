@@ -519,3 +519,47 @@ test("the OpenAPI document describes 429 on every operation and the cap in trans
   assert.ok(result.required.includes("deferred_keys") && result.required.includes("mt_quota"));
   assert.match(doc.info.description, /## Rate limits/);
 });
+
+// ---------- signing out ----------
+
+test("a signed-in client can sign out after using up its allowance", async () => {
+  const u = await newUser("signout");
+  await freshWindow(10, 7);
+  const ip = address();
+  let limited = null;
+  for (let i = 0; i < 120 && !limited; i++) {
+    const res = await get("/v1/me", { token: u.token, ip });
+    if (res.status === 429) limited = res;
+  }
+  assert.ok(limited, "the allowance ran out");
+  const out = await post("/v1/auth/logout", undefined, { token: u.token, ip });
+  assert.equal(out.status, 200, JSON.stringify(out.body));
+  // the token is gone; without valid credentials the address's own allowance applies
+  assert.equal((await get("/v1/me", { token: u.token, ip })).status, 401);
+});
+
+// ---------- machine translation near the daily cap ----------
+
+test("machine translation takes the strings that fit what is left today first", { skip: NEEDS_STATE }, async (t) => {
+  const u = await newUser("mt-fit");
+  const slug = await newProject(u.token, "mt-fit");
+  assert.equal((await post(`/v1/projects/${slug}/languages`, { tag: "vi" }, { token: u.token })).status, 201);
+  const data = { ...flat(6, "fit.long", () => "A sentence much longer than what is left today."), "fit.short": "Hi" };
+  assert.equal((await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data }, { token: u.token })).status, 200);
+  try {
+    setMtUsed(MT_DAILY_CHARS - 10);
+    // one key per call, and only the short text fits: it is picked whatever the order of the keys
+    const res = await post(`/v1/projects/${slug}/translate`, { language: "vi", limit: 1 }, { token: u.token });
+    t.diagnostic(res.status === 200 ? "Workers AI answered" : "no Workers AI here: the call got past the quota");
+    if (res.status === 200) {
+      assert.deepEqual(res.body.deferred_keys, []);
+      assert.equal(res.body.translated + res.body.failed_keys.length, 1);
+      if (res.body.failed_keys.length) assert.deepEqual(res.body.failed_keys, ["fit.short"]);
+    } else {
+      assert.equal(res.status, 502, JSON.stringify(res.body));
+      assert.equal(res.body.error.code, "mt_unavailable");
+    }
+  } finally {
+    d1("DELETE FROM usage_daily WHERE metric = 'mt_chars'");
+  }
+});

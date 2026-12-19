@@ -132,15 +132,28 @@ export async function chargeWork(c: Ctx, units: number): Promise<void> {
 // strings that is about the 10,000 neurons Workers AI gives away each day.
 export const DEFAULT_MT_DAILY_CHARS = 300_000;
 
-export function mtDailyLimit(env: Bindings): number {
-  const raw = String(env.MT_DAILY_CHAR_LIMIT ?? "").trim();
+// A daily limit from a var: a whole number of at least 0, or the default when unset or invalid.
+function dailyLimit(value: unknown, fallback: number): number {
+  const raw = String(value ?? "").trim();
   const n = Number(raw);
-  return raw !== "" && Number.isInteger(n) && n >= 0 ? n : DEFAULT_MT_DAILY_CHARS;
+  return raw !== "" && Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+export function mtDailyLimit(env: Bindings): number {
+  return dailyLimit(env.MT_DAILY_CHAR_LIMIT, DEFAULT_MT_DAILY_CHARS);
 }
 
 const utcDay = (now: Date) => now.toISOString().slice(0, 10);
 const nextUtcMidnight = (now: Date) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+
+// Characters as the cap counts them: Unicode code points, the way SQLite's length() counts, so an
+// emoji is one character.
+export function mtChars(text: string): number {
+  let n = 0;
+  for (const _ of text) n++;
+  return n;
+}
 
 export type MtQuota = { limit: number; used: number; resets_at: string };
 export type MtReservation = { day: string; chars: number };

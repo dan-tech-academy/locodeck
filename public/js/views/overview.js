@@ -99,7 +99,7 @@ function connectPanel(slug, sample) {
     </div>
     <div class="panel__body" ${tabs.panelAttrs("sdk")}>
       <div class="stack">
-        ${codeBlock(sdkSnippet(slug, lang, sample.key, sample.text), { lang: "html", label: "HTML" })}
+        ${codeBlock(sdkSnippet(slug, lang, sample.key, sample.text, sample.namespace), { lang: "html", label: "HTML" })}
         <p class="muted">The SDK swaps in live translations; hold Alt and click text to edit it in place. Use a key with only the read scope on public pages. <a href="#/p/${enc(slug)}/settings">Create an API key</a>.</p>
       </div>
     </div>
@@ -228,11 +228,11 @@ export async function render(ctx) {
   }
 
   // a real key from the project makes the SDK snippet copy-ready
-  let sample = { lang: sampleLang, key: "home.title", text: "Welcome" };
+  let sample = { lang: sampleLang, key: "home.title", text: "Welcome", namespace: "default" };
   try {
     const m = await api(projectPath(slug, `/translations/matrix?languages=${enc(base.tag)}&limit=1`), { signal: ctx.signal });
     const row = m.data[0];
-    if (row) sample = { lang: sampleLang, key: row.key, text: row.base_text || row.key };
+    if (row) sample = { lang: sampleLang, key: row.key, text: row.base_text || row.key, namespace: row.namespace };
   } catch (e) {
     if (e?.name === "AbortError") return;
   }

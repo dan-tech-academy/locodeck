@@ -1,11 +1,19 @@
 import { Hono } from "hono";
 import { requireScope, hasScope } from "../auth.ts";
-import { getProjectForActor, getLanguage, getKey, bulkUpsertTranslations, actorLabel } from "../core.ts";
-import { fireWebhooks } from "../webhooks.ts";
+import {
+  getProjectForActor,
+  getLanguage,
+  getKey,
+  bulkUpsertTranslations,
+  upsertTranslations,
+  countOutcomes,
+  actorLabel,
+} from "../core.ts";
+import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
-import { refundMt, reserveMt } from "../limits.ts";
+import { mtChars, refundMt, reserveMt } from "../limits.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -19,6 +27,9 @@ import {
   limitParam,
   encodeKeyCursor,
   decodeKeyCursor,
+  ApiError,
+  D1_BATCH_CHUNK,
+  D1_LIST_CHUNK,
 } from "../util.ts";
 
 export const catalogRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -522,6 +533,167 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   return json({ ok: true, changed });
 });
 
+// ---------- batch upsert: many keys, languages and namespaces at once ----------
+
+const BATCH_MAX_ITEMS = 500;
+// each language and namespace in a batch is reported, and announced to webhooks, on its own
+const BATCH_MAX_GROUPS = 10;
+// Base-language edits in a batch are machine translated after the response, like single edits,
+// within the time a request keeps running in the background: at most this many model calls.
+export const BATCH_AUTO_MT_CALLS = 40;
+
+type BatchItem = { key: string; namespace: string; language: string; text: string };
+
+function batchItem(raw: unknown, i: number): BatchItem {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw err(400, "validation", `items[${i}] must be an object`, { field: `items[${i}]` });
+  }
+  const item = raw as Record<string, unknown>;
+  try {
+    const key = reqString(item, "key", 500);
+    checkKey(key);
+    const language = reqString(item, "language", 20);
+    const namespace = optString(item, "namespace", 200) || "default";
+    // empty text is valid: it clears the translation
+    if (typeof item.text !== "string") throw err(400, "validation", "Missing or invalid field: text", { field: "text" });
+    if (item.text.length > 100000) throw err(400, "validation", "Field too long: text (max 100000)", { field: "text" });
+    validateIcu(item.text);
+    return { key, namespace, language, text: item.text };
+  } catch (e) {
+    if (e instanceof ApiError) throw err(e.status, e.code, `items[${i}]: ${e.message}`, { ...(e.details ?? {}), index: i });
+    throw e;
+  }
+}
+
+catalogRoutes.put("/:slug/translations/batch", async (c) => {
+  const a = requireScope(actor(c), "write");
+  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const body = await c.req.json().catch(() => ({}));
+  const raw = body.items;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw err(400, "validation", "items must be a non-empty array", { field: "items" });
+  }
+  if (raw.length > BATCH_MAX_ITEMS) {
+    throw err(400, "validation", `Too many items in one request (max ${BATCH_MAX_ITEMS}); split them`, { field: "items" });
+  }
+  // the last item for a key, namespace and language wins, as in an import
+  const items = new Map<string, BatchItem>();
+  for (const [i, r] of raw.entries()) {
+    const item = batchItem(r, i);
+    items.set(JSON.stringify([item.namespace, item.key, item.language]), item);
+  }
+  const groups = new Map<string, { language: string; namespace: string; items: BatchItem[] }>();
+  for (const item of items.values()) {
+    const id = JSON.stringify([item.language, item.namespace]);
+    if (!groups.has(id)) groups.set(id, { language: item.language, namespace: item.namespace, items: [] });
+    groups.get(id)!.items.push(item);
+  }
+  if (groups.size > BATCH_MAX_GROUPS) {
+    throw err(400, "validation", `Too many language and namespace combinations in one request (max ${BATCH_MAX_GROUPS}); split them`, {
+      field: "items",
+    });
+  }
+
+  const langRows = await c.env.DB
+    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ?")
+    .bind(project.id)
+    .all<import("../core.ts").Language>();
+  const languages = langRows.results ?? [];
+  const langByTag = new Map(languages.map((l) => [l.tag, l]));
+  for (const g of groups.values()) {
+    if (!langByTag.has(g.language)) throw err(404, "not_found", `Language '${g.language}' not found`);
+  }
+
+  // the keys that exist, then the ones to create
+  const pairs = [...new Map([...items.values()].map((it) => [JSON.stringify([it.namespace, it.key]), it])).values()];
+  const keyIds = new Map<string, string>();
+  for (let i = 0; i < pairs.length; i += D1_LIST_CHUNK) {
+    const chunk = pairs.slice(i, i + D1_LIST_CHUNK).map((it) => [it.namespace, it.key]);
+    const rows = await c.env.DB
+      .prepare(
+        `SELECT k.id, k.namespace, k.key FROM json_each(?) j
+         JOIN keys k ON k.project_id = ? AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`,
+      )
+      .bind(JSON.stringify(chunk), project.id)
+      .all<{ id: string; namespace: string; key: string }>();
+    for (const r of rows.results ?? []) keyIds.set(JSON.stringify([r.namespace, r.key]), r.id);
+  }
+  const created = new Set<string>();
+  const inserts: D1PreparedStatement[] = [];
+  for (const it of pairs) {
+    const id = JSON.stringify([it.namespace, it.key]);
+    if (keyIds.has(id)) continue;
+    const keyId = uuid();
+    keyIds.set(id, keyId);
+    created.add(id);
+    inserts.push(
+      c.env.DB
+        .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, '')")
+        .bind(keyId, project.id, it.namespace, it.key),
+    );
+  }
+  for (let i = 0; i < inserts.length; i += D1_BATCH_CHUNK) await c.env.DB.batch(inserts.slice(i, i + D1_BATCH_CHUNK));
+
+  // state left unspecified: unchanged texts keep their review state, changed ones become translated
+  const ordered = [...groups.values()].flatMap((g) => g.items);
+  const outcomes = await upsertTranslations(
+    c.env.DB,
+    ordered.map((it) => ({
+      keyId: keyIds.get(JSON.stringify([it.namespace, it.key]))!,
+      languageId: langByTag.get(it.language)!.id,
+      text: it.text,
+      mt: 0,
+    })),
+    actorLabel(a),
+  );
+
+  let offset = 0;
+  const counted = new Set<string>();
+  const results = [...groups.values()].map((g) => {
+    const counts = countOutcomes(outcomes.slice(offset, offset + g.items.length));
+    offset += g.items.length;
+    // a key created for several languages counts once, in the first of them
+    let createdKeys = 0;
+    for (const it of g.items) {
+      const id = JSON.stringify([it.namespace, it.key]);
+      if (created.has(id) && !counted.has(id)) {
+        counted.add(id);
+        createdKeys++;
+      }
+    }
+    return { language: g.language, namespace: g.namespace, total_entries: g.items.length, created_keys: createdKeys, ...counts };
+  });
+  // a batch is announced like an import: one import.completed per language and namespace
+  fireWebhookEvents(
+    c.executionCtx,
+    c.env.DB,
+    project,
+    results.map((r) => ({ event: "import.completed", data: r })),
+  );
+
+  // auto-MT, as for a single base-language edit: same conditions, background work, daily cap
+  let autoMt: { queued_keys: number; skipped_keys: number } | null = null;
+  const base = languages.find((l) => l.is_base);
+  const targets = languages.length - 1;
+  if (project.auto_mt && c.env.AI && hasScope(a, "translate") && base && targets > 0) {
+    const changed = ordered.filter((it, i) => it.language === base.tag && it.text !== "" && outcomes[i] !== "unchanged");
+    const queued = changed.slice(0, Math.floor(BATCH_AUTO_MT_CALLS / targets));
+    autoMt = { queued_keys: queued.length, skipped_keys: changed.length - queued.length };
+    if (queued.length) {
+      const env = c.env;
+      const ctx = c.executionCtx;
+      ctx.waitUntil(
+        (async () => {
+          for (const it of queued) {
+            await autoTranslateKey(ctx, env, project, keyIds.get(JSON.stringify([it.namespace, it.key]))!, it.key, it.namespace, base);
+          }
+        })(),
+      );
+    }
+  }
+  return json({ results, auto_mt: autoMt });
+});
+
 async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: import("../core.ts").Project, keyId: string, key: string, namespace: string, base: import("../core.ts").Language): Promise<void> {
   try {
     const src = await env.DB
@@ -542,7 +714,7 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
       if (existing && existing.text !== "") continue;
       // the instance-wide daily cap (worker/limits.ts): once today's allowance is used up, the
       // remaining languages stay missing like any other untranslated string
-      const reservation = await reserveMt(env, src.text.length);
+      const reservation = await reserveMt(env, mtChars(src.text));
       if (!reservation) return;
       try {
         let mtText = "";

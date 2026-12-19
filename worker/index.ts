@@ -59,8 +59,11 @@ app.use("/v1/*", async (c, next) => {
       }
     }));
   c.set("actor", actor);
+  // Signing out with a valid token only takes that token away, once, so it is never refused: a
+  // client that used up its allowance can still end its session. Without one it counts as usual.
+  const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
   // per credential, or per client address without valid credentials (worker/limits.ts)
-  await chargeRequest(c, actor);
+  if (!signOut) await chargeRequest(c, actor);
   await next();
 });
 

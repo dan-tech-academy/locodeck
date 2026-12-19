@@ -2,7 +2,7 @@
 // locodeck CLI — zero-dependency, agent-friendly (all commands support --json, no interactive prompts)
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, basename } from "node:path";
+import { join, basename, extname } from "node:path";
 
 const VERSION = "0.2.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
@@ -115,8 +115,9 @@ function rateLimitWait(res, body, attempt) {
   return Math.max(1, Math.ceil(seconds));
 }
 
-// Sends a request and waits out rate limits. Dies on a network error or any other failure.
-async function request(url, init, { baseUrl, jsonMode }) {
+// Sends a request and waits out rate limits. Dies on a network error or any other failure, except
+// for the statuses in `allow`, which the caller handles.
+async function request(url, init, { baseUrl, jsonMode, allow = [] }) {
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
@@ -124,7 +125,7 @@ async function request(url, init, { baseUrl, jsonMode }) {
     } catch (e) {
       die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
     }
-    if (res.ok) return res;
+    if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
     if (wait === null) die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
@@ -133,7 +134,8 @@ async function request(url, init, { baseUrl, jsonMode }) {
   }
 }
 
-async function call(method, path, { token, body, baseUrl, raw = false, jsonMode }) {
+// The response body, or null for a status in `allow`.
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [] }) {
   const res = await request(
     `${baseUrl}${path}`,
     {
@@ -144,8 +146,9 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode 
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { baseUrl, jsonMode },
+    { baseUrl, jsonMode, allow },
   );
+  if (!res.ok) return null;
   return raw ? res.text() : res.json().catch(() => null);
 }
 
@@ -156,21 +159,62 @@ function contextProject(flags) {
   return flags.project || process.env.LOCODECK_PROJECT || loadLink()?.project || null;
 }
 
-// Credentials, most specific first: --api-key or LOCODECK_API_KEY, then --token, then the project
-// key saved with `login --api-key` for this instance and project, then the saved login. A saved
-// project key is only ever sent for its own project on its own instance.
-function resolveAuth(flags) {
+// The key saved with `login --api-key` for this project on this instance, if any.
+function savedKey(cfg, baseUrl, project) {
+  const keys = project ? cfg.api_keys?.[baseUrl] : null;
+  const key = keys && Object.hasOwn(keys, project) ? keys[project] : null;
+  return typeof key === "string" && key ? key : null;
+}
+
+// The one instance that holds a saved key for this project, or null when none or several do.
+function savedKeyInstance(cfg, project) {
+  if (!project) return null;
+  const hits = Object.keys(cfg.api_keys || {}).filter((url) => savedKey(cfg, url, project));
+  return hits.length === 1 ? trimSlash(hits[0]) : null;
+}
+
+// A credential only ever goes to the instance it belongs to.
+// - --api-key, LOCODECK_API_KEY or --token: the instance --base-url or LOCODECK_BASE_URL names, or
+//   else the one instance everything else points to: where this copy of the CLI comes from, the
+//   saved login and the linked project. When they differ, the CLI asks instead of guessing.
+// - a project key saved with `login --api-key`: its own project on its own instance.
+// - the saved login: the instance that issued it.
+// Commands whose endpoints need a signed-in user (`user: true`) skip saved project keys.
+function resolveAuth(flags, { user = false } = {}) {
   const jsonMode = !!flags.json;
   const cfg = loadConfig();
-  const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || cfg.base_url || DEFAULT_BASE_URL);
+  const given = flags["base-url"] || process.env.LOCODECK_BASE_URL;
+  const loginBase = cfg.token && cfg.base_url ? trimSlash(cfg.base_url) : null;
+  const linkBase = loadLink()?.base_url ? trimSlash(loadLink().base_url) : null;
+
   const apiKey = flags["api-key"] || process.env.LOCODECK_API_KEY;
-  if (apiKey) return { token: apiKey, baseUrl, source: "api-key" };
-  if (flags.token) return { token: flags.token, baseUrl, source: "token" };
-  const project = contextProject(flags);
-  const saved = project ? cfg.api_keys?.[baseUrl]?.[project] : undefined;
-  if (saved) return { token: saved, baseUrl, source: "saved-key", project };
-  if (cfg.token) return { token: cfg.token, baseUrl, source: "login" };
+  if (apiKey || flags.token) {
+    const baseUrl = given ? trimSlash(given) : credentialInstance([DEFAULT_BASE_URL, loginBase, linkBase], jsonMode);
+    return apiKey ? { token: apiKey, baseUrl, source: "api-key" } : { token: flags.token, baseUrl, source: "token" };
+  }
+
+  let baseUrl = trimSlash(given || loginBase || DEFAULT_BASE_URL);
+  if (!user) {
+    const project = contextProject(flags);
+    baseUrl = trimSlash(given || linkBase || savedKeyInstance(cfg, project) || loginBase || DEFAULT_BASE_URL);
+    const key = savedKey(cfg, baseUrl, project);
+    if (key) return { token: key, baseUrl, source: "saved-key", project };
+  }
+  if (cfg.token && baseUrl === loginBase) return { token: cfg.token, baseUrl, source: "login" };
+  if (cfg.token) {
+    die(`not signed in to ${baseUrl} (your login is for ${loginBase}): run \`locodeck login --base-url ${baseUrl}\``, 1, jsonMode, {
+      code: "unauthorized",
+    });
+  }
   die("not authenticated: run `locodeck login` or set LOCODECK_API_KEY", 1, jsonMode, { code: "unauthorized" });
+}
+
+function credentialInstance(candidates, jsonMode) {
+  const urls = [...new Set(candidates.filter(Boolean).map(trimSlash))];
+  if (urls.length === 1) return urls[0];
+  die(`which instance is this credential for: ${urls.join(" or ")}? Pass --base-url or set LOCODECK_BASE_URL`, 2, jsonMode, {
+    code: "base_url_required",
+  });
 }
 
 function resolveProject(flags, jsonMode) {
@@ -181,16 +225,26 @@ function resolveProject(flags, jsonMode) {
 
 // ---------- file format helpers ----------
 
-function readEntries(file, format) {
+const EXTENSION_FORMATS = { csv: "csv", po: "po", pot: "po", xlf: "xliff", xliff: "xliff" };
+
+// A file's format: --format when given, or else its extension. A .json file follows the linked
+// format when that is json or flat-json, as the extension cannot tell nested JSON from flat.
+function fileFormat(file, explicit, linked) {
+  if (explicit) return explicit;
+  const ext = extname(file).slice(1).toLowerCase();
+  if (ext === "json") return linked === "flat-json" ? "flat-json" : "json";
+  return EXTENSION_FORMATS[ext] || linked || null;
+}
+
+function readEntries(file, format, jsonMode) {
+  if (!format) die(`cannot detect the format of ${file} (use --format)`, 2, jsonMode);
   const content = readFileSync(file, "utf8");
-  if (format === "json" || format === "flat-json" || file.endsWith(".json")) {
-    const obj = JSON.parse(content);
-    return { format: file.endsWith(".json") && format !== "flat-json" ? "json" : format, data: obj };
+  if (format !== "json" && format !== "flat-json") return { format, data: content };
+  try {
+    return { format, data: JSON.parse(content) };
+  } catch (e) {
+    die(`${file} is not valid JSON (${e.message}); pass --format if it is another format`, 1, jsonMode, { code: "invalid_file" });
   }
-  if (format === "csv" || file.endsWith(".csv")) return { format: "csv", data: content };
-  if (format === "po" || file.endsWith(".po")) return { format: "po", data: content };
-  if (format === "xliff" || file.endsWith(".xlf") || file.endsWith(".xliff")) return { format: "xliff", data: content };
-  die(`cannot detect format of ${file} (use --format)`);
 }
 
 function langFromFilename(file) {
@@ -238,20 +292,13 @@ async function saveProjectKey(flags, cfg, jsonMode) {
   if (!key.startsWith("ldk_prj_")) {
     die("--api-key takes a project API key (ldk_prj_...); sign in with --token for a personal access token", 2, jsonMode);
   }
-  const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || cfg.base_url || DEFAULT_BASE_URL);
+  // the key is checked against, and saved for, the instance resolveAuth would send it to
+  const { baseUrl } = resolveAuth(flags);
   const p = await call("GET", `/v1/projects/${encodeURIComponent(project)}`, { token: key, baseUrl, jsonMode });
   const apiKeys = { ...(cfg.api_keys || {}) };
   apiKeys[baseUrl] = { ...(apiKeys[baseUrl] || {}), [p.slug]: key };
-  const next = { ...cfg, api_keys: apiKeys };
-  // with no login on this machine, the key's instance becomes the default one
-  if (!cfg.token) next.base_url = baseUrl;
-  saveConfig(next);
-  if (!jsonMode) {
-    process.stdout.write(`saved the API key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
-    if (next.base_url && trimSlash(next.base_url) !== baseUrl) {
-      process.stderr.write(`note: your login is for ${next.base_url}; pass --base-url ${baseUrl} to use this key\n`);
-    }
-  }
+  saveConfig({ ...cfg, api_keys: apiKeys });
+  if (!jsonMode) process.stdout.write(`saved the API key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
   out({ project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
 }
 
@@ -291,7 +338,7 @@ commands.whoami = async ({ flags, jsonMode }) => {
 };
 
 commands.projects = async ({ flags, jsonMode }) => {
-  const { token, baseUrl } = resolveAuth(flags);
+  const { token, baseUrl } = resolveAuth(flags, { user: true });
   const res = await call("GET", "/v1/projects", { token, baseUrl, jsonMode });
   if (jsonMode) return out(res, jsonMode);
   printTable(res.data, ["slug", "name", "created_at"]);
@@ -331,15 +378,22 @@ commands.languages = async ({ flags, positional, jsonMode }) => {
     const tags = positional.slice(1);
     if (tags.length === 0) die("usage: locodeck languages add <tag>... [--name <name>] [--base]", 2, jsonMode);
     if (tags.length > 1 && (flags.name || flags.base)) die("--name and --base take a single language", 2, jsonMode);
-    // adding a language the project already has is a no-op, so a setup script can run again safely
-    const existing = new Set((await list()).map((l) => l.tag));
+    // adding a language the project already has is a no-op, so a setup script can run again safely.
+    // A key without the read scope cannot list them: then the server's conflict answer tells.
+    const existing = new Set(((await listLanguages(project, { token, baseUrl })) ?? []).map((l) => l.tag));
     const results = [];
     for (const tag of tags) {
       if (existing.has(tag)) {
         results.push({ tag, created: false });
         continue;
       }
-      const res = await call("POST", path, { token, baseUrl, jsonMode, body: flags.name ? { tag, name: flags.name } : { tag } });
+      const body = flags.name ? { tag, name: flags.name } : { tag };
+      const res = await call("POST", path, { token, baseUrl, jsonMode, body, allow: [409] });
+      if (!res) {
+        existing.add(tag);
+        results.push({ tag, created: false });
+        continue;
+      }
       existing.add(res.tag);
       results.push({ tag: res.tag, name: res.name, created: true });
     }
@@ -403,7 +457,7 @@ commands.push = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
-  const format = flags.format || link.format || "json";
+  const linkedFormat = link.format || "json";
   const dir = flags.dir || link.dir || "locales";
   const namespace = flags.namespace || link.namespace || "default";
 
@@ -443,7 +497,7 @@ commands.push = async ({ flags, jsonMode }) => {
 
   const results = [];
   for (const { file, lang } of files) {
-    const parsed = readEntries(file, format);
+    const parsed = readEntries(file, fileFormat(file, flags.format, linkedFormat), jsonMode);
     const res = await call("POST", `/v1/projects/${encodeURIComponent(project)}/import`, {
       token,
       baseUrl,
@@ -561,7 +615,8 @@ commands.qa = async ({ flags, jsonMode }) => {
 };
 
 commands.settings = async ({ flags, jsonMode }) => {
-  const { token, baseUrl } = resolveAuth(flags);
+  // project settings belong to the signed-in owner; a project API key cannot change them
+  const { token, baseUrl } = resolveAuth(flags, { user: true });
   const project = resolveProject(flags, jsonMode);
   const autoMt = flags["auto-mt"];
   if (autoMt === undefined) die("usage: locodeck settings --auto-mt on|off", 2, jsonMode);

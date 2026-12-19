@@ -1322,3 +1322,149 @@ test("imports far beyond 100 entries, and lists of 100 keys, stay within D1's pa
 
   assert.equal((await api("/v1/projects/bulk-import", { method: "DELETE", token: state.token })).status, 200);
 });
+
+test("gettext plural entries are refused, and msgctxt lines stay out of keys and texts", async () => {
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "PO edges", slug: "po-edges" } });
+  assert.equal(created.status, 201);
+  const po = [
+    'msgid ""',
+    'msgstr ""',
+    '"Content-Type: text/plain; charset=UTF-8\\n"',
+    "",
+    'msgctxt "menu"',
+    'msgid "po.open"',
+    'msgstr "Open"',
+    "",
+    'msgctxt ""',
+    '"toolbar"',
+    'msgid ""',
+    '"po.save"',
+    'msgstr "Sa"',
+    '"ve"',
+    "",
+  ].join("\n");
+  const ok = await api("/v1/projects/po-edges/import", { method: "POST", token: state.token, body: { language: "en", format: "po", data: po } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  const exported = await api("/v1/projects/po-edges/export?language=en&format=flat-json", { token: state.token, raw: true });
+  assert.deepEqual(JSON.parse(exported.text), { "po.open": "Open", "po.save": "Save" });
+
+  const plural = [
+    'msgid "po.files"',
+    'msgid_plural "po.files"',
+    'msgstr[0] "{n} file"',
+    'msgstr[1] "{n} files"',
+    "",
+    'msgid "po.ok"',
+    'msgstr "OK"',
+    "",
+  ].join("\n");
+  const refused = await api("/v1/projects/po-edges/import", { method: "POST", token: state.token, body: { language: "en", format: "po", data: plural } });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error.code, "validation");
+  assert.match(refused.body.error.message, /^Gettext plural entries are not supported \(1: "po\.files"\)\. Write each as one ICU plural message/);
+  assert.equal(refused.body.error.details.plural_entries, 1);
+  // nothing from the refused file was written
+  const keys = await api("/v1/projects/po-edges/keys", { token: state.token });
+  assert.deepEqual(keys.body.data.map((k) => k.key).sort(), ["po.open", "po.save"]);
+
+  assert.equal((await api("/v1/projects/po-edges", { method: "DELETE", token: state.token })).status, 200);
+});
+
+test("translations batch: many languages and namespaces in one request", async () => {
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Batch", slug: "batch-demo", base_language: "en" } });
+  assert.equal(created.status, 201);
+  assert.equal((await api("/v1/projects/batch-demo/languages", { method: "POST", token: state.token, body: { tag: "vi" } })).status, 201);
+  const items = [
+    { key: "home.title", language: "en", text: "Find your bus" },
+    { key: "home.title", language: "vi", text: "Tìm xe buýt" },
+    { key: "home.go", language: "en", text: "Go" },
+    { key: "e.404", namespace: "errors", language: "vi", text: "Không tìm thấy" },
+    // the same key, namespace and language again: the last one wins
+    { key: "home.go", language: "en", text: "Go!" },
+  ];
+  const batch = (body, token = state.token) => api("/v1/projects/batch-demo/translations/batch", { method: "PUT", token, body });
+
+  const first = await batch({ items });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.deepEqual(first.body, {
+    results: [
+      { language: "en", namespace: "default", total_entries: 2, created_keys: 2, inserted: 2, updated: 0, unchanged: 0 },
+      { language: "vi", namespace: "default", total_entries: 1, created_keys: 0, inserted: 1, updated: 0, unchanged: 0 },
+      { language: "vi", namespace: "errors", total_entries: 1, created_keys: 1, inserted: 1, updated: 0, unchanged: 0 },
+    ],
+    auto_mt: null,
+  });
+  const en = await api("/v1/projects/batch-demo/export?language=en&format=flat-json", { token: state.token, raw: true });
+  assert.deepEqual(JSON.parse(en.text), { "home.go": "Go!", "home.title": "Find your bus" });
+
+  // the same batch again changes nothing; a changed text is counted as updated and recorded
+  const again = await batch({ items });
+  assert.deepEqual(again.body.results.map((r) => [r.created_keys, r.inserted, r.updated, r.unchanged]), [
+    [0, 0, 0, 2],
+    [0, 0, 0, 1],
+    [0, 0, 0, 1],
+  ]);
+  const edit = await batch({ items: [{ key: "home.title", language: "vi", text: "Tìm xe buýt nhanh" }] });
+  assert.deepEqual(edit.body.results[0], { language: "vi", namespace: "default", total_entries: 1, created_keys: 0, inserted: 0, updated: 1, unchanged: 0 });
+  const history = await api("/v1/projects/batch-demo/translations/history?key=home.title&language=vi", { token: state.token });
+  assert.deepEqual(history.body.data.map((h) => h.new_text), ["Tìm xe buýt nhanh", "Tìm xe buýt"]);
+
+  // a key that may only read cannot write
+  const reader = await api("/v1/projects/batch-demo/api-keys", { method: "POST", token: state.token, body: { name: "reader", scopes: "read" } });
+  const denied = await batch({ items }, reader.body.key);
+  assert.equal(denied.status, 403);
+});
+
+test("translations batch: one bad item, an unknown language or too much work rejects the whole request", async () => {
+  const batch = (items) => api("/v1/projects/batch-demo/translations/batch", { method: "PUT", token: state.token, body: { items } });
+  const keyNames = async () => (await api("/v1/projects/batch-demo/keys?limit=200", { token: state.token })).body.data.map((k) => k.key);
+  const before = await keyNames();
+
+  const badIcu = await batch([
+    { key: "batch.fine", language: "en", text: "Fine" },
+    { key: "batch.broken", language: "en", text: "{count, plural, one {# stop}}" },
+  ]);
+  assert.equal(badIcu.status, 400);
+  assert.match(badIcu.body.error.message, /^items\[1\]: /);
+  assert.equal(badIcu.body.error.details.index, 1);
+  const noText = await batch([{ key: "batch.fine", language: "en" }]);
+  assert.equal(noText.status, 400);
+  assert.equal(noText.body.error.message, "items[0]: Missing or invalid field: text");
+  assert.deepEqual(noText.body.error.details, { field: "text", index: 0 });
+  const unknown = await batch([
+    { key: "batch.fine", language: "en", text: "Fine" },
+    { key: "batch.fine", language: "fr", text: "Bien" },
+  ]);
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.error.message, "Language 'fr' not found");
+  assert.deepEqual(await keyNames(), before, "a rejected batch writes nothing");
+
+  for (const [items, message] of [
+    [[], /items must be a non-empty array/],
+    [Array.from({ length: 501 }, (_, i) => ({ key: `k${i}`, language: "en", text: "x" })), /max 500/],
+    [Array.from({ length: 11 }, (_, i) => ({ key: "k", namespace: `ns${i}`, language: "en", text: "x" })), /max 10\)/],
+  ]) {
+    const res = await batch(items);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.match(res.body.error.message, message);
+  }
+});
+
+test("translations batch reports auto-MT only when it applies", async () => {
+  const batch = (items, token = state.token) => api("/v1/projects/batch-demo/translations/batch", { method: "PUT", token, body: { items } });
+  assert.equal((await api("/v1/projects/batch-demo", { method: "PATCH", token: state.token, body: { auto_mt: true } })).status, 200);
+  try {
+    // only target-language texts changed: nothing to machine translate, and no model call
+    const targetOnly = await batch([{ key: "home.go", language: "vi", text: "Đi" }]);
+    assert.equal(targetOnly.status, 200, JSON.stringify(targetOnly.body));
+    assert.deepEqual(targetOnly.body.auto_mt, { queued_keys: 0, skipped_keys: 0 });
+    // a key without the translate scope does not start machine translation
+    const writer = await api("/v1/projects/batch-demo/api-keys", { method: "POST", token: state.token, body: { name: "writer", scopes: "read,write" } });
+    const byKey = await batch([{ key: "home.go", language: "en", text: "Go now" }], writer.body.key);
+    assert.equal(byKey.status, 200, JSON.stringify(byKey.body));
+    assert.equal(byKey.body.auto_mt, null);
+  } finally {
+    await api("/v1/projects/batch-demo", { method: "PATCH", token: state.token, body: { auto_mt: false } });
+  }
+  assert.equal((await api("/v1/projects/batch-demo", { method: "DELETE", token: state.token })).status, 200);
+});

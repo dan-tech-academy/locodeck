@@ -72,15 +72,29 @@ export function fireWebhooks(
   event: string,
   data: unknown,
 ): void {
+  fireWebhookEvents(ctx, db, project, [{ event, data }]);
+}
+
+// Several events from one request: the project's webhooks are read once.
+export function fireWebhookEvents(
+  ctx: ExecutionCtxLike,
+  db: D1Database,
+  project: { id: string; slug: string },
+  events: { event: string; data: unknown }[],
+): void {
+  if (events.length === 0) return;
   const task = (async () => {
     const rows = await db
       .prepare("SELECT id, url, secret, events FROM webhooks WHERE project_id = ? AND active = 1")
       .bind(project.id)
       .all<WebhookRow>();
-    const targets = (rows.results ?? []).filter((w) => w.events.split(",").map((s) => s.trim()).includes(event));
-    if (targets.length === 0) return;
-    const body = JSON.stringify({ event, project: project.slug, data, at: nowIso() });
-    for (const w of targets) await deliverOne(db, w, event, body);
+    const hooks = rows.results ?? [];
+    for (const { event, data } of events) {
+      const targets = hooks.filter((w) => w.events.split(",").map((s) => s.trim()).includes(event));
+      if (targets.length === 0) continue;
+      const body = JSON.stringify({ event, project: project.slug, data, at: nowIso() });
+      for (const w of targets) await deliverOne(db, w, event, body);
+    }
   })().catch(() => {});
   try {
     ctx.waitUntil(task);

@@ -33,21 +33,32 @@ export function cliCi(slug = "my-app") {
   return [`export LOCODECK_API_KEY=ldk_prj_...`, `export LOCODECK_PROJECT=${slug}`, "locodeck pull"].join("\n");
 }
 
-export function sdkSnippet(slug = "my-app", lang = "vi", key = "home.title", text = "Welcome") {
+// The snippet gets pasted into someone's site, and the sample key and text come from the project,
+// which a connected app or an API key can write: escape them for where they land, so the sample
+// shows up as text and never as markup or script.
+const htmlText = (s) =>
+  String(s).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+// a JavaScript string literal that cannot end the inline <script> it sits in
+const jsString = (s) =>
+  JSON.stringify(String(s)).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+
+export function sdkSnippet(slug = "my-app", lang = "vi", key = "home.title", text = "Welcome", namespace = "default") {
   const o = origin();
   return [
     `<script src="${o}/sdk/locodeck.js"></script>`,
     "<script>",
     "  Locodeck.init({",
-    `    baseUrl: "${o}",`,
-    `    project: "${slug}",`,
+    `    baseUrl: ${jsString(o)},`,
+    `    project: ${jsString(slug)},`,
     `    apiKey: "ldk_prj_...", // read scope on public pages`,
-    `    language: "${lang}",`,
+    `    language: ${jsString(lang)},`,
+    // the SDK loads the "default" namespace unless told otherwise
+    ...(namespace && namespace !== "default" ? [`    namespace: ${jsString(namespace)},`] : []),
     "  });",
     "  Locodeck.load();",
     "</script>",
     "",
-    `<span data-lk="${key}">${text}</span>`,
+    `<span data-lk="${htmlText(key)}">${htmlText(text)}</span>`,
   ].join("\n");
 }
 
@@ -145,8 +156,8 @@ Run these steps yourself, from the root of the repository. If a step fails, stop
    Windows PowerShell: irm ${o}/install.ps1 | iex
    If locodeck is not on your PATH afterwards, call it by the full path the installer printed.
 
-2. Save the key on this machine. It is stored in ~/.locodeck/config.json, outside the repository:
-   locodeck login --api-key ${key} --project ${slug}
+2. Save the key on this machine. It is stored in ~/.locodeck/config.json, outside the repository, for this project on this instance only:
+   locodeck login --api-key ${key} --project ${slug} --base-url ${o}
 
 3. Add the locodeck MCP server to your own MCP settings, so you can work on these translations later. The server is the command locodeck mcp --project ${slug}. It uses the key saved in step 2, so the configuration holds no secret.
    Claude Code: claude mcp add locodeck -- locodeck mcp --project ${slug}
@@ -167,8 +178,9 @@ Run these steps yourself, from the root of the repository. If a step fails, stop
 
 7. Push the translations. Pushing again is safe: it only writes what changed.
    - Files named <language>.<extension> in the linked folder: locodeck push
-   - Any other supported file: locodeck push --file <path> --lang <tag>. When one language is split over several files (as in i18next), add --namespace <file name without extension>.
-   - Formats the CLI cannot read (YAML, ARB, Android, iOS and others): convert each file to nested JSON in a temporary folder outside the repository, push it with --file and --lang, then delete the temporary files. Keep keys, placeholders such as {name} or %s, and plural forms exactly as they are.
+   - Any other supported file: locodeck push --file <path> --lang <tag> --format <format>, with the format of that file (json, flat-json, csv, po or xliff), which can differ from the linked one. When one language is split over several files (as in i18next), add --namespace <file name without extension>.
+   - Formats the CLI cannot read (YAML, ARB, Android, iOS and others): convert each file to nested JSON in a temporary folder outside the repository, push it with --file <path> --lang <tag> --format json, then delete the temporary files. Keep keys and placeholders such as {name} or %s exactly as they are, and write plural forms as one ICU message, such as {count, plural, one {# file} other {# files}}.
+   - Gettext plural entries (msgid_plural with msgstr[0], msgstr[1] and so on) are refused, so a .po file that has them does not upload. Convert those entries to ICU plural messages in nested JSON the same way, keyed by their msgid, and push a temporary copy of the .po file without them; if you cannot map the forms to plural categories with confidence, leave those entries out and list them in your summary.
 
 8. Check the result: locodeck stats
 

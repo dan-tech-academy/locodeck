@@ -70,6 +70,9 @@ type SchemaName =
   | "TranslationMatrix"
   | "TranslationUpsertRequest"
   | "TranslationUpsertResult"
+  | "TranslationBatchItem"
+  | "TranslationBatchRequest"
+  | "TranslationBatchResult"
   | "ReviewRequest"
   | "ReviewResult"
   | "HistoryEntry"
@@ -833,6 +836,71 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
     },
   },
+  TranslationBatchItem: {
+    type: "object",
+    required: ["key", "language", "text"],
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      language: schemaRef("LanguageTag"),
+      text: {
+        type: "string",
+        maxLength: 100000,
+        description: "ICU message text, checked as in PUT /translations. An empty string clears the translation.",
+      },
+    },
+  },
+  TranslationBatchRequest: {
+    type: "object",
+    required: ["items"],
+    properties: {
+      items: {
+        ...arrayOf(schemaRef("TranslationBatchItem")),
+        minItems: 1,
+        maxItems: 500,
+        description: text(
+          "At most 500 items, in at most 10 combinations of language and namespace. When the same key, namespace",
+          "and language appear more than once, the last item wins.",
+        ),
+      },
+    },
+  },
+  TranslationBatchResult: {
+    type: "object",
+    required: ["results", "auto_mt"],
+    properties: {
+      results: {
+        ...arrayOf(schemaRef("ImportResult")),
+        description: text(
+          "Counters per language and namespace, in the order they first appear in items. A key created for",
+          "several languages counts in created_keys once, in the first of them.",
+        ),
+      },
+      auto_mt: {
+        ...nullable({
+          type: "object",
+          required: ["queued_keys", "skipped_keys"],
+          properties: {
+            queued_keys: {
+              ...COUNT,
+              description: "Base-language keys whose text changed and that are machine translated in the background.",
+            },
+            skipped_keys: {
+              ...COUNT,
+              description: text(
+                "Changed base-language keys left out: one request queues at most 40 model calls, one per key and",
+                "target language. Fill them in with POST /v1/projects/{slug}/translate.",
+              ),
+            },
+          },
+        }),
+        description: text(
+          "null when auto-MT does not apply: the project has auto_mt off, the instance has no Workers AI, the",
+          "credential lacks the translate scope or the project has no other language.",
+        ),
+      },
+    },
+  },
   ReviewRequest: {
     type: "object",
     required: ["key", "language", "action"],
@@ -936,7 +1004,8 @@ const schemas: Record<SchemaName, JsonObject> = {
       "json: nested objects, keys joined with dots.",
       "flat-json: one object mapping key to text.",
       "csv: header row key,text, RFC 4180 quoting.",
-      "po: gettext catalog where msgid is the key and msgstr the text.",
+      "po: gettext catalog where msgid is the key and msgstr the text; msgctxt is ignored. Plural entries",
+      "(msgid_plural) are refused with 400: write each as one ICU plural message in a json file instead.",
       "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source.",
     ),
   },
@@ -1599,7 +1668,8 @@ const paths: JsonObject = {
       summary: "Revoke the current token",
       description: text(
         "Deletes the PAT sent in the Authorization header; it gets 401 from now on. The user's other PATs stay valid.",
-        "No request body.",
+        "No request body. With a valid token it is never rate limited, so a client that used up its allowance can",
+        "still sign out.",
       ),
       access: USER_ONLY,
       responses: OK_RESPONSE,
@@ -2020,6 +2090,43 @@ const paths: JsonObject = {
         "200": jsonResponse("Saved, or already up to date.", schemaRef("TranslationUpsertResult"), {
           ok: true,
           changed: true,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/translations/batch": {
+    parameters: [slugParameter],
+    put: operation({
+      operationId: "upsertTranslationsBatch",
+      tag: "Translations",
+      summary: "Create or update many translations",
+      description: text(
+        "Sets up to 500 translations in one request, across at most 10 combinations of language and namespace,",
+        "and creates the keys that do not exist yet. Every item is checked before anything is written, so one bad",
+        "item rejects the whole request: the message starts with items[i] and details.index names the item.",
+        "Unknown languages return 404. Idempotent: unchanged texts keep their review state and changed texts become",
+        "translated. Changes are recorded in the history, and each language and namespace fires import.completed.",
+        "When the project has auto_mt on and the credential may translate, changed base-language texts are",
+        "machine translated in the background, up to 40 model calls per request: auto_mt says how many keys were",
+        "queued and how many were left out.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("TranslationBatchRequest", {
+        items: [
+          { key: "home.title", language: "en", text: "Find your bus" },
+          { key: "home.title", language: "vi", text: "Tìm xe buýt" },
+          { key: "e.404", namespace: "errors", language: "vi", text: "Không tìm thấy" },
+        ],
+      }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Counters per language and namespace.", schemaRef("TranslationBatchResult"), {
+          results: [
+            { language: "en", namespace: "default", total_entries: 1, created_keys: 1, inserted: 1, updated: 0, unchanged: 0 },
+            { language: "vi", namespace: "default", total_entries: 1, created_keys: 0, inserted: 1, updated: 0, unchanged: 0 },
+            { language: "vi", namespace: "errors", total_entries: 1, created_keys: 0, inserted: 0, updated: 1, unchanged: 0 },
+          ],
+          auto_mt: { queued_keys: 1, skipped_keys: 0 },
         }),
       },
     }),
