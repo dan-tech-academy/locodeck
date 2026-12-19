@@ -746,6 +746,152 @@ test("login --project gets a key that the owner approves in the browser, and nev
   for (const text of outputs) assert.ok(!text.includes(key), "the key is never printed");
 });
 
+// a fresh HOME, so each test starts with no saved login, keys or requests
+function deviceSandbox(name) {
+  const home = mkdtempSync(join(tmpdir(), `locodeck-${name}-home-`));
+  const cwd = mkdtempSync(join(tmpdir(), `locodeck-${name}-cwd-`));
+  const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: BASE };
+  delete env.LOCODECK_API_KEY;
+  delete env.LOCODECK_PROJECT;
+  const cfgFile = join(home, ".locodeck/config.json");
+  return {
+    run: (...args) => runNode(CLI, args, { cwd, env }),
+    cfgFile,
+    config: () => JSON.parse(readFileSync(cfgFile, "utf8")),
+  };
+}
+
+test("login --project asks for a new key when the saved one cannot write, and the new key replaces it", async () => {
+  const created = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: "Pull Only", slug: "pull-only", base_language: "en" },
+  });
+  assert.equal(created.status, 201);
+  const reader = await api("/v1/projects/pull-only/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "pull", scopes: "read" },
+  });
+  assert.equal(reader.status, 201);
+  const { run, config } = deviceSandbox("read-only");
+  const outputs = [];
+  const keep = (res) => (outputs.push(res.stdout, res.stderr), res);
+
+  // a key saved to pull translations works, but a setup that pushes needs one that may also write
+  assert.equal((await run("login", "--api-key", reader.body.key, "--project", "pull-only")).status, 0);
+  const asked = keep(await run("login", "--project", "pull-only"));
+  assert.equal(asked.status, 0, asked.stderr);
+  assert.ok(
+    asked.stdout.includes(`the key saved for project 'pull-only' on ${BASE} may only read: asking for one that may read and write, to replace it\n`),
+    asked.stdout,
+  );
+  const code = asked.stdout.match(/\/device\?code=([A-Z]{4}-[A-Z]{4})/)?.[1];
+  assert.ok(code, asked.stdout);
+  assert.equal((await api(`/v1/auth/device/${code}/approve`, { method: "POST", token: state.token })).status, 200);
+  const done = keep(await run("login", "--project", "pull-only", "--wait", "--json"));
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(JSON.parse(done.stdout).scopes, ["read", "write"]);
+
+  const replaced = config().api_keys[BASE]["pull-only"];
+  assert.notEqual(replaced, reader.body.key);
+  assert.deepEqual((await api("/v1/projects/pull-only", { token: replaced })).body.access, { scopes: ["read", "write"] });
+  // the setup's next steps work with it, and a login run again keeps it
+  const added = keep(await run("languages", "add", "fr", "--project", "pull-only"));
+  assert.equal(added.status, 0, added.stderr);
+  const again = keep(await run("login", "--project", "pull-only"));
+  assert.match(again.stdout, /already has a working key for project 'pull-only'/);
+  for (const text of outputs) assert.ok(!text.includes(replaced), "the key is never printed");
+});
+
+test("login --project collects an approved request after the deadline saved with it has passed", async () => {
+  const created = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: "Late Approval", slug: "late-approval", base_language: "en" },
+  });
+  assert.equal(created.status, 201);
+  const { run, cfgFile, config } = deviceSandbox("late");
+  const first = await run("login", "--project", "late-approval", "--json");
+  assert.equal(first.status, 0, first.stderr);
+  const started = JSON.parse(first.stdout);
+  assert.equal((await api(`/v1/auth/device/${started.user_code}/approve`, { method: "POST", token: state.token })).status, 200);
+
+  // The server keeps an approved request for at least 5 minutes after the approval, past the
+  // deadline the CLI saved when the request started; that deadline has passed here (an approval
+  // in the last minutes, or a clock that runs ahead).
+  const cfg = config();
+  cfg.pending_logins[BASE]["late-approval"].expires_at = new Date(Date.now() - 60_000).toISOString();
+  writeFileSync(cfgFile, JSON.stringify(cfg, null, 2));
+
+  const rerun = await run("login", "--project", "late-approval", "--json");
+  assert.equal(rerun.status, 0, rerun.stderr);
+  const result = JSON.parse(rerun.stdout);
+  assert.equal(result.status, "approved", "the approved request is collected instead of a new one started");
+  assert.deepEqual(result.project, { slug: "late-approval", name: "Late Approval" });
+  assert.match(config().api_keys[BASE]["late-approval"], /^ldk_prj_[0-9a-f]{48}$/);
+  assert.equal(config().pending_logins, undefined);
+});
+
+test("the CLI sends nothing to a plain HTTP instance that is not on this machine", async () => {
+  const home = mkdtempSync(join(tmpdir(), "locodeck-plain-http-home-"));
+  const cwd = mkdtempSync(join(tmpdir(), "locodeck-plain-http-cwd-"));
+  const env = { ...process.env, HOME: home };
+  delete env.LOCODECK_BASE_URL;
+  delete env.LOCODECK_API_KEY;
+  delete env.LOCODECK_PROJECT;
+  const run = (...args) => runNode(CLI, args, { cwd, env });
+  const remote = "http://locodeck.example.invalid";
+  const key = `ldk_prj_${"0".repeat(48)}`;
+
+  // a password, a token, a key or a browser sign-in: refused before anything is sent (exit 2, not a
+  // network error), and nothing is saved
+  for (const args of [
+    ["login", "--email", "cli@example.com", "--password", "password123"],
+    ["login", "--token", `ldk_pat_${"0".repeat(48)}`],
+    ["login", "--api-key", key, "--project", "plain-http"],
+    ["login", "--project", "plain-http"],
+    ["whoami", "--api-key", key, "--project", "plain-http"],
+  ]) {
+    const res = await run(...args, "--base-url", `${remote}/`, "--json");
+    assert.equal(res.status, 2, `${args.join(" ")}: ${res.stdout}${res.stderr}`);
+    const { error } = JSON.parse(res.stdout);
+    assert.equal(error.code, "insecure_base_url");
+    assert.equal(
+      error.message,
+      `${remote} is plain HTTP, which would send passwords, tokens and keys unencrypted: use its https:// address ` +
+        "(plain HTTP works only on this machine: localhost, 127.0.0.1 or [::1])",
+    );
+  }
+  assert.ok(!existsSync(join(home, ".locodeck/config.json")), "nothing is saved");
+
+  // the same for the environment, and for the MCP bridge, which an agent starts without a terminal
+  const fromEnv = await runNode(CLI, ["whoami", "--api-key", key, "--project", "plain-http"], {
+    cwd,
+    env: { ...env, LOCODECK_BASE_URL: remote },
+  });
+  assert.equal(fromEnv.status, 2);
+  assert.match(fromEnv.stderr, /^error: http:\/\/locodeck\.example\.invalid is plain HTTP/);
+  const bridge = await run("mcp", "--api-key", key, "--base-url", remote);
+  assert.equal(bridge.status, 2);
+  assert.match(bridge.stderr, /^error: http:\/\/locodeck\.example\.invalid is plain HTTP/);
+
+  // plain HTTP on this machine is fine, by name as well as by address
+  const local = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ slug: "plain-http", name: "Plain HTTP", access: { scopes: ["read", "write"] } }));
+  });
+  await new Promise((resolve) => local.listen(0, "localhost", resolve));
+  try {
+    const port = local.address().port;
+    const saved = await run("login", "--api-key", key, "--project", "plain-http", "--base-url", `http://localhost:${port}`, "--json");
+    assert.equal(saved.status, 0, saved.stdout + saved.stderr);
+    assert.equal(JSON.parse(saved.stdout).base_url, `http://localhost:${port}`);
+  } finally {
+    local.close();
+  }
+});
+
 test("login --project explains what to do on an instance that cannot approve sign-ins", async () => {
   const old = createServer((req, res) => {
     res.writeHead(404, { "content-type": "application/json" });

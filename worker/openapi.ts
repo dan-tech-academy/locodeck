@@ -50,6 +50,7 @@ type SchemaName =
   | "ProjectCreateRequest"
   | "ProjectCreated"
   | "Project"
+  | "ProjectAccess"
   | "ProjectUpdateRequest"
   | "Stats"
   | "LanguageStats"
@@ -678,7 +679,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Project: {
     type: "object",
-    required: ["id", "slug", "name", "auto_mt", "languages", "key_count"],
+    required: ["id", "slug", "name", "auto_mt", "languages", "key_count", "access"],
     properties: {
       id: UUID,
       slug: { type: "string" },
@@ -689,6 +690,21 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       languages: { ...arrayOf(schemaRef("LanguageSummary")), description: "Base language first, then by tag." },
       key_count: COUNT,
+      access: schemaRef("ProjectAccess"),
+    },
+  },
+  ProjectAccess: {
+    type: "object",
+    required: ["scopes"],
+    description: "What the credential that made this request may do in the project.",
+    properties: {
+      scopes: {
+        ...arrayOf(schemaRef("Scope")),
+        description: text(
+          "In the order read, write, translate: all three for a signed-in user, the key's own for a project API",
+          "key, those granted for a connected app.",
+        ),
+      },
     },
   },
   ProjectUpdateRequest: {
@@ -2205,7 +2221,10 @@ const paths: JsonObject = {
       operationId: "getProject",
       tag: "Projects",
       summary: "Get a project",
-      description: "Returns the project settings, its languages (base language first) and its number of keys.",
+      description: text(
+        "Returns the project settings, its languages (base language first), its number of keys and what the",
+        "credential that asks may do in it.",
+      ),
       access: projectKey(),
       errors: [404],
       responses: {
@@ -2219,6 +2238,7 @@ const paths: JsonObject = {
             { tag: "vi", name: "Tiếng Việt", is_base: false },
           ],
           key_count: 2,
+          access: { scopes: ["read", "write"] },
         }),
       },
     }),

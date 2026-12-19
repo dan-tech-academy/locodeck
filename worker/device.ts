@@ -158,7 +158,7 @@ deviceRoutes.post("/token", async (c) => {
   const deviceCode = reqString(body, "device_code", 200);
   const row = await db
     .prepare(
-      `SELECT d.id, d.status, d.client_name, d.scopes, d.expires_at, p.slug, p.name
+      `SELECT d.id, d.status, d.client_name, d.scopes, d.expires_at, p.slug, p.name, p.owner_id
        FROM device_logins d LEFT JOIN projects p ON p.id = d.project_id WHERE d.device_code_hash = ?`,
     )
     .bind(await sha256hex(deviceCode))
@@ -170,6 +170,7 @@ deviceRoutes.post("/token", async (c) => {
       expires_at: string;
       slug: string | null;
       name: string | null;
+      owner_id: string | null;
     }>();
   if (!row || row.expires_at <= nowIso()) throw gone();
   if (row.status === "denied") throw err(403, "access_denied", "The project's owner denied this sign-in request");
@@ -178,7 +179,10 @@ deviceRoutes.post("/token", async (c) => {
   }
 
   // Approved: the key is made now and handed out this once. One transaction creates it and removes
-  // the request, so two checks that race cannot both get a key.
+  // the request, so two checks that race cannot both get a key. The request carries no credentials,
+  // but it acts for the project's owner, who approved it: its writes count for them too, as they do
+  // when the owner creates a key in the dashboard.
+  if (row.owner_id) c.get("writeMeter")?.addAccount(row.owner_id);
   const id = uuid();
   const key = randomToken("prj");
   const results = await db.batch([

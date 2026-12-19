@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { requireUser, requireSessionUser, requireScope } from "../auth.ts";
+import { grantedScopes, requireUser, requireSessionUser, requireScope } from "../auth.ts";
 import { getProjectForActor, actorLabel } from "../core.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
@@ -73,6 +73,9 @@ projectRoutes.get("/:slug", async (c) => {
     auto_mt: !!project.auto_mt,
     languages: (langs.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })),
     key_count: keyCount?.n ?? 0,
+    // what the credential of this request may do here, so a client can tell whether a key it holds
+    // is enough for a job before it starts (the CLI replaces a saved key that cannot write)
+    access: { scopes: grantedScopes(actor) },
   });
 });
 

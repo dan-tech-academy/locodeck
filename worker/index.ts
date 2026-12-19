@@ -70,6 +70,7 @@ app.use("/v1/*", async (c, next) => {
   }
   // the D1 rows this request and its background work write count against today's write budgets
   const meter = new WriteMeter(db, writeMetrics(actor), waitUntil);
+  c.set("writeMeter", meter);
   c.env = { ...c.env, DB: meteredDb(db, meter) };
   try {
     await next();

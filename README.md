@@ -189,7 +189,9 @@ Credentials, most specific first: `--api-key` or `LOCODECK_API_KEY`, then `--tok
 
 A credential goes only to the instance it belongs to. A key or token given with `--api-key`, `LOCODECK_API_KEY` or `--token` goes to `--base-url` or `LOCODECK_BASE_URL` when one is set. Otherwise it goes to the instance that this copy of the CLI comes from, the saved login and the linked project all point to; when they point to different instances, the CLI exits with code 2 (`base_url_required`) instead of guessing. With both `LOCODECK_API_KEY` and `LOCODECK_BASE_URL` set, the key belongs to that instance: a `--base-url` naming another one exits with code 2 (`base_url_required`) instead of sending the key there, which also keeps an MCP server that inherits your shell's environment from handing it to another instance. The same slug can name different projects on different instances, so when keys for a project are saved for more than one instance, a command needs `--base-url`, `LOCODECK_BASE_URL` or a linked repository to pick one, and otherwise exits with code 2 (`base_url_required`) too.
 
-`login --project <slug>` without a credential asks for access to that one project, so no key has to be copied anywhere. It prints a link to `<instance>/device` with a code of 8 letters, such as `BCDF-GHJK`. The project's owner opens the link, signs in if needed, checks that the page shows the same code, and approves. `login --project <slug> --wait` then saves a new project API key with the `read` and `write` scopes, named after the machine, in `~/.locodeck/config.json`, and never prints it, also not with `--json`. A request lasts 15 minutes: running either command again continues it, and a denied or expired one exits with code 1 (`access_denied` or `expired`). When a working key for the project is already saved, the command asks nobody. The owner can revoke the key in the project's settings, under API keys, like any other.
+The CLI talks to an instance over HTTPS, or over plain HTTP only on the same machine (`localhost`, `127.0.0.1` or `[::1]`, such as a local `wrangler dev`), so passwords, tokens, keys and sign-in codes never cross a network unencrypted. Any other `http://` instance, from `--base-url`, `LOCODECK_BASE_URL`, a link or a saved login, exits with code 2 (`insecure_base_url`) before anything is sent.
+
+`login --project <slug>` without a credential asks for access to that one project, so no key has to be copied anywhere. It prints a link to `<instance>/device` with a code of 8 letters, such as `BCDF-GHJK`. The project's owner opens the link, signs in if needed, checks that the page shows the same code, and approves. `login --project <slug> --wait` then saves a new project API key with the `read` and `write` scopes, named after the machine, in `~/.locodeck/config.json`, and never prints it, also not with `--json`. A request lasts 15 minutes: running either command again continues it, and a denied or expired one exits with code 1 (`access_denied` or `expired`). The instance decides whether a request is over, so an approval in its last minutes still reaches a command run after the 15 minutes. When a key for the project that may read and write is already saved, the command asks nobody; one with fewer scopes, such as a read-only key saved for `pull`, is replaced by the approved key. The owner can revoke the key in the project's settings, under API keys, like any other.
 
 Exit codes: `0` ok, `1` error (error envelope on stderr/stdout), `2` usage.
 
@@ -286,7 +288,7 @@ OAuth protocol endpoints live outside `/v1`: `/.well-known/oauth-protected-resou
 |---|---|---|
 | GET | `/v1/projects` | list owned projects |
 | POST | `/v1/projects` | `{name, slug?, base_language?}` |
-| GET/PATCH/DELETE | `/v1/projects/:slug` | read / rename, `auto_mt` toggle / delete (cascade) |
+| GET/PATCH/DELETE | `/v1/projects/:slug` | read (with `access.scopes`: what the credential that asks may do in the project) / rename, `auto_mt` toggle / delete (cascade) |
 | GET/POST | `/v1/projects/:slug/api-keys` | list / create `{name, scopes}` (key shown once) |
 | DELETE | `/v1/projects/:slug/api-keys/:id` | revoke |
 
@@ -363,7 +365,7 @@ Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Wo
 | Work counted once it is done | 1 more unit per 20 rows an import changed, per 2 strings machine translated, per 256 KB of screenshot | the same allowance as the request |
 | OAuth client registrations and authorization requests | 30 a minute | client address |
 | Machine translation | 300,000 characters of source text per UTC day | the whole instance |
-| D1 rows written by REST API and MCP requests | 200,000 per UTC day for each account, 1,000,000 for the instance | the account a request acts for (a project API key acts for the project's owner), and the whole instance |
+| D1 rows written by REST API and MCP requests | 200,000 per UTC day for each account, 1,000,000 for the instance | the account a request acts for (a project API key, and collecting a key approved in the browser, act for the project's owner), and the whole instance |
 
 A limited request gets HTTP 429 with code `rate_limited` and a `Retry-After` header (also in `details.retry_after`). The CLI and the `locodeck mcp` bridge wait and retry up to five times, and the dashboard's machine translation waits as well. Reads with a project API key count per visitor, so a key shipped in a web page with the SDK does not run out for everyone at once.
 
@@ -431,7 +433,7 @@ The Worker serves both the API and the dashboard on the same hostname. No build 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 124 tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
+npm test        # 151 tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
 ```
 
 Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner decides, once, before it expires, and the key is handed out once), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.

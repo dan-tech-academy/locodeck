@@ -119,9 +119,32 @@ function rateLimitWait(res, body, attempt) {
   return Math.max(1, Math.ceil(seconds));
 }
 
+// Passwords, tokens, keys and sign-in codes never cross a network unencrypted: the CLI talks to an
+// instance over HTTPS, or over plain HTTP only on this machine (a local `wrangler dev`). The same
+// loopback names as for OAuth redirect URIs on the server.
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function requireSecureInstance(url, jsonMode) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return; // not a URL: fetch says so
+  }
+  if (u.protocol !== "http:" || LOOPBACK_HOSTS.has(u.hostname)) return;
+  die(
+    `${u.origin} is plain HTTP, which would send passwords, tokens and keys unencrypted: use its https:// address ` +
+      "(plain HTTP works only on this machine: localhost, 127.0.0.1 or [::1])",
+    2,
+    jsonMode,
+    { code: "insecure_base_url" },
+  );
+}
+
 // Sends a request and waits out rate limits. Dies on a network error or any other failure, except
 // for the statuses in `allow`, which the caller handles.
 async function request(url, init, { baseUrl, jsonMode, allow = [] }) {
+  requireSecureInstance(url, jsonMode);
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
@@ -342,8 +365,9 @@ async function deviceLogin(flags, jsonMode) {
   );
   const again = ["locodeck login --project", project, ...(baseUrl === trimSlash(DEFAULT_BASE_URL) ? [] : ["--base-url", baseUrl])].join(" ");
 
-  // A key saved for the project that still works is kept, so running a setup again asks nobody. One
-  // the owner revoked is replaced.
+  // A key saved for the project that still works and may read and write is kept, so running a setup
+  // again asks nobody. One the owner revoked is replaced, and so is one with fewer scopes, such as a
+  // key saved to pull translations: the setup pushes.
   const saved = savedKey(loadConfig(), baseUrl, project);
   if (saved) {
     const res = await request(
@@ -353,14 +377,26 @@ async function deviceLogin(flags, jsonMode) {
     );
     if (res.ok) {
       const p = await res.json();
-      if (!jsonMode) process.stdout.write(`this machine already has a working key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
-      return out({ status: "approved", already: true, project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
+      // an instance from before `access` does not say what the key may do: it is kept, as it was then
+      const scopes = Array.isArray(p.access?.scopes) ? p.access.scopes : null;
+      if (!scopes || (scopes.includes("read") && scopes.includes("write"))) {
+        if (!jsonMode) process.stdout.write(`this machine already has a working key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
+        return out({ status: "approved", already: true, project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
+      }
+      if (!jsonMode) {
+        const can = scopes.length ? `may only ${scopes.join(" and ")}` : "may do nothing";
+        process.stdout.write(
+          `the key saved for project '${p.slug}' on ${baseUrl} ${can}: asking for one that may read and write, to replace it\n`,
+        );
+      }
     }
   }
 
-  // a request this machine started before: collected, reused, or dropped once it is over
+  // A request this machine started before: collected, reused, or dropped once it is over. The server
+  // says whether it is over, not the deadline saved with it: an approval moves the deadline on, and
+  // the clock here may differ from the server's.
   let pending = pendingLogin(loadConfig(), baseUrl, project);
-  if (pending && Date.parse(pending.expires_at) > Date.now()) {
+  if (pending) {
     const res = await collectDeviceKey(baseUrl, pending, jsonMode);
     if (res.status === 200) return finishDeviceLogin(baseUrl, project, res.body, jsonMode);
     if (res.status === 403) {
@@ -369,9 +405,11 @@ async function deviceLogin(flags, jsonMode) {
         code: "access_denied",
       });
     }
-    if (res.status !== 202) pending = null;
-  } else {
-    pending = null;
+    if (res.status === 202) {
+      if (typeof res.body?.expires_at === "string") pending = { ...pending, expires_at: res.body.expires_at };
+    } else {
+      pending = null;
+    }
   }
   if (!pending) {
     const res = await request(
@@ -496,7 +534,9 @@ commands.logout = async ({ jsonMode }) => {
   const cfg = loadConfig();
   const keys = Object.values(cfg.api_keys || {}).reduce((n, byProject) => n + Object.keys(byProject || {}).length, 0);
   if (cfg.token) {
-    // best effort: a token the server no longer knows is still removed here
+    // Best effort: a token the server no longer knows is still removed here. This goes to the
+    // instance that issued the token even over plain HTTP (a login saved by an older CLI): revoking
+    // it only takes access away.
     await fetch(`${trimSlash(cfg.base_url || DEFAULT_BASE_URL)}/v1/auth/logout`, {
       method: "POST",
       headers: { authorization: `Bearer ${cfg.token}` },
@@ -570,7 +610,7 @@ commands.languages = async ({ flags, positional, jsonMode }) => {
     if (tags.length > 1 && (flags.name || flags.base)) die("--name and --base take a single language", 2, jsonMode);
     // adding a language the project already has is a no-op, so a setup script can run again safely.
     // A key without the read scope cannot list them: then the server's conflict answer tells.
-    const existing = new Set(((await listLanguages(project, { token, baseUrl })) ?? []).map((l) => l.tag));
+    const existing = new Set(((await listLanguages(project, { token, baseUrl, jsonMode })) ?? []).map((l) => l.tag));
     const results = [];
     for (const tag of tags) {
       if (existing.has(tag)) {
@@ -635,7 +675,8 @@ commands.pull = async ({ flags, jsonMode }) => {
 };
 
 // The project's languages, or null when this credential may not list them.
-async function listLanguages(project, { token, baseUrl }) {
+async function listLanguages(project, { token, baseUrl, jsonMode }) {
+  requireSecureInstance(baseUrl, jsonMode);
   const res = await fetch(`${baseUrl}/v1/projects/${encodeURIComponent(project)}/languages`, {
     headers: { authorization: `Bearer ${token}` },
   }).catch(() => null);
@@ -669,7 +710,7 @@ commands.push = async ({ flags, jsonMode }) => {
   // the command that adds it, and the base language goes first. Listing languages needs the read
   // scope: with a key that may only write, the push goes ahead unchecked, as the server still
   // refuses a language the project lacks.
-  const langs = await listLanguages(project, { token, baseUrl });
+  const langs = await listLanguages(project, { token, baseUrl, jsonMode });
   if (langs) {
     const known = new Set(langs.map((l) => l.tag));
     const missing = [...new Set(files.map((f) => f.lang).filter((tag) => !known.has(tag)))];
@@ -960,6 +1001,7 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
 commands.mcp = async ({ flags }) => {
   const { token, baseUrl, source, project } = resolveAuth({ ...flags, json: false });
   const endpoint = `${baseUrl}/mcp`;
+  requireSecureInstance(endpoint, false);
   const credential = {
     "api-key": "the API key from --api-key or LOCODECK_API_KEY",
     token: "the --token value",
