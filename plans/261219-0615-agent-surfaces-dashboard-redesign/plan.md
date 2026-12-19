@@ -1,6 +1,6 @@
 # Agent surfaces (CLI, API, MCP + OAuth) and dashboard redesign
 
-Status: implemented and pushed to the branch; waiting for the user's review before deploying (remote migrations 0005 and 0006 first)
+Status: deployed to production on 2026-12-19 from commit caf12b9, after the user's review
 Branch: claude/peaceful-gauss-waai4l
 
 ## Outcome
@@ -79,3 +79,11 @@ OAuth scopes: `read` (projects, keys, translations), `write` (create and edit ke
 2. In parallel: OAuth + MCP + CLI (lead), OpenAPI spec (agent), dashboard (agent).
 3. Integration: full test run, screenshots, review, fixes.
 4. Docs, commit, push; ask the user before deploying.
+
+## Deployment (2026-12-19)
+
+- Remote D1: migrations 0005 and 0006 applied. Restore point taken just before: Time Travel bookmark `00000006-00000002-00005146-191568cca8e55f2039de0ea0d152439d` (`wrangler d1 time-travel restore locodeck --bookmark=<bookmark>`). The previous Worker code runs unchanged on the new schema (new tables and one nullable column).
+- Worker: version `3e202d1e-ed14-43ca-9c72-49e7d52cd647`, with the hourly cron `23 * * * *` and the `OAUTH_RATE_LIMITER` binding. The version it replaced is `652f633c-df6e-4630-a422-b464deb83d5e` (`wrangler rollback <version-id>`).
+- Checked on production without an account: the new dashboard and its assets, frame protection headers, `/v1/health`, the OpenAPI document, both OAuth metadata documents, `/mcp` answering 401 with `resource_metadata`, the HTML error page of `/oauth/authorize`, and the CLI installer and source defaulting to the instance.
+- Deploying from a Claude Code cloud session: the session proxy replaces the `Authorization` header on every request to `api.cloudflare.com`, including the asset upload token, so `wrangler deploy` fails with 401 on `workers/assets/upload` when static assets changed. Upload the changed assets through the Cloudflare MCP server (`assets-upload-session`, then `workers/assets/upload` with the upload token), then run `wrangler deploy`, which then finds nothing to upload. From a normal machine `wrangler deploy` works as is.
+- Production holds only test accounts and test projects created by earlier verification runs; there is no built-in admin account.
