@@ -11,6 +11,7 @@ import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { handleMcp } from "./mcp.ts";
+import { chargeRequest, pruneUsage } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
 
@@ -23,6 +24,7 @@ app.use(
     origin: "*",
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowHeaders: ["authorization", "content-type"],
+    exposeHeaders: ["retry-after"],
     maxAge: 86400,
   }),
 );
@@ -35,7 +37,7 @@ app.use(
     origin: "*",
     allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
     allowHeaders: ["authorization", "content-type", "accept", "mcp-protocol-version", "mcp-session-id", "last-event-id"],
-    exposeHeaders: ["www-authenticate", "mcp-session-id", "mcp-protocol-version"],
+    exposeHeaders: ["www-authenticate", "mcp-session-id", "mcp-protocol-version", "retry-after"],
     maxAge: 86400,
   }),
 );
@@ -47,14 +49,26 @@ for (const path of ["/oauth/register", "/oauth/token", "/oauth/revoke", "/.well-
 }
 
 app.use("/v1/*", async (c, next) => {
-  const actor = internalActors.get(c.req.raw) ?? (await resolveActor(c.env.DB, c.req.header("authorization") ?? null));
+  const actor =
+    internalActors.get(c.req.raw) ??
+    (await resolveActor(c.env.DB, c.req.header("authorization") ?? null, (p) => {
+      try {
+        c.executionCtx.waitUntil(p);
+      } catch {
+        /* no execution context (in-process callers): the update still runs, unawaited */
+      }
+    }));
   c.set("actor", actor);
+  // per credential, or per client address without valid credentials (worker/limits.ts)
+  await chargeRequest(c, actor);
   await next();
 });
 
 app.onError((e, c) => {
   if (e instanceof ApiError) {
-    return json({ error: { code: e.code, message: e.message, details: e.details } }, e.status);
+    const res = json({ error: { code: e.code, message: e.message, details: e.details } }, e.status);
+    for (const [name, value] of Object.entries(e.headers ?? {})) res.headers.set(name, value);
+    return res;
   }
   console.error(JSON.stringify({ level: "error", message: e instanceof Error ? e.message : String(e), stack: e instanceof Error ? e.stack : undefined }));
   return json({ error: { code: "internal", message: "Internal error" } }, 500);
@@ -87,8 +101,9 @@ app.all("*", async (c) => {
 export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
-  // grants with nothing left and clients nobody uses
+  // grants with nothing left and clients nobody uses, and daily usage totals older than 30 days
   async scheduled(_controller: ScheduledController, env: Bindings) {
     await cleanupOAuth(env.DB);
+    await pruneUsage(env.DB);
   },
 };

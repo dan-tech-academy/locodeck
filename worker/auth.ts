@@ -61,35 +61,51 @@ export type Actor =
 // Only code holding the Request object can add an entry, so nothing from the network can set it.
 export const internalActors = new WeakMap<Request, Actor>();
 
-export async function resolveActor(db: D1Database, authHeader: string | null): Promise<Actor | null> {
+// Token, key and connected-app lists show when each was last used. A D1 write costs far more than
+// a read, so the time is written at most once per interval, not on every request.
+export const ACTIVITY_UPDATE_INTERVAL = 5 * 60 * 1000;
+
+export function activityIsStale(lastUsedAt: string | null): boolean {
+  return !lastUsedAt || Date.parse(lastUsedAt) < Date.now() - ACTIVITY_UPDATE_INTERVAL;
+}
+
+// `waitUntil` keeps the activity update alive after the response is sent.
+export async function resolveActor(
+  db: D1Database,
+  authHeader: string | null,
+  waitUntil?: (p: Promise<unknown>) => void,
+): Promise<Actor | null> {
   if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
   const token = authHeader.slice(7).trim();
   if (!token.startsWith("ldk_")) return null;
   const hash = await sha256hex(token);
+  const touch = (table: "tokens" | "api_keys", id: string, lastUsedAt: string | null) => {
+    if (!activityIsStale(lastUsedAt)) return;
+    const update = db
+      .prepare(`UPDATE ${table} SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
+      .bind(id)
+      .run()
+      .catch(() => {});
+    waitUntil?.(update);
+  };
 
   if (token.startsWith("ldk_pat_")) {
     const row = await db
-      .prepare("SELECT id, user_id FROM tokens WHERE token_hash = ?")
+      .prepare("SELECT id, user_id, last_used_at FROM tokens WHERE token_hash = ?")
       .bind(hash)
-      .first<{ id: string; user_id: string }>();
+      .first<{ id: string; user_id: string; last_used_at: string | null }>();
     if (!row) return null;
-    db.prepare("UPDATE tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
-      .bind(row.id)
-      .run()
-      .catch(() => {});
+    touch("tokens", row.id, row.last_used_at);
     return { type: "user", userId: row.user_id, tokenId: row.id };
   }
 
   if (token.startsWith("ldk_prj_")) {
     const row = await db
-      .prepare("SELECT id, project_id, scopes FROM api_keys WHERE key_hash = ?")
+      .prepare("SELECT id, project_id, scopes, last_used_at FROM api_keys WHERE key_hash = ?")
       .bind(hash)
-      .first<{ id: string; project_id: string; scopes: string }>();
+      .first<{ id: string; project_id: string; scopes: string; last_used_at: string | null }>();
     if (!row) return null;
-    db.prepare("UPDATE api_keys SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
-      .bind(row.id)
-      .run()
-      .catch(() => {});
+    touch("api_keys", row.id, row.last_used_at);
     return { type: "api_key", projectId: row.project_id, apiKeyId: row.id, scopes: row.scopes.split(",") };
   }
 

@@ -205,6 +205,14 @@ export async function addLanguageDialog(slug) {
 // ---------- machine translation ----------
 
 export function mtErrorMessage(err) {
+  if (err?.code === "quota_exceeded") {
+    const resumes = Date.parse(err.details?.resets_at);
+    const local = Number.isFinite(resumes)
+      ? ` That is ${new Date(resumes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} your time.`
+      : "";
+    return { title: "Daily machine translation limit reached", detail: `${err.message}${local}` };
+  }
+  if (err?.code === "rate_limited") return { title: "Too many requests", detail: err.message };
   if (err?.code === "mt_unavailable" || err?.status === 503 || err?.status === 502) {
     return {
       title: "Machine translation is unavailable",
@@ -262,9 +270,20 @@ export async function machineTranslateDialog(slug, { preselect = [] } = {}) {
       try {
         for (const tag of langs) {
           done[tag] = 0;
-          for (;;) {
+          for (let waits = 0; ; ) {
             progress.textContent = `Translating ${tag}: ${fmtNumber(done[tag])} done so far`;
-            const res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit: 100 } });
+            let res;
+            try {
+              res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit: 100 } });
+              waits = 0;
+            } catch (err) {
+              // a short rate limit (seconds) is waited out; the daily cap and other errors stop the run
+              const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
+              if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
+              progress.textContent = `Translating ${tag}: ${fmtNumber(done[tag])} done so far, waiting ${wait} s for the rate limit`;
+              await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+              continue;
+            }
             done[tag] += res.translated;
             failed += res.failed_keys?.length || 0;
             if (res.remaining_missing === 0 || res.translated === 0) break;

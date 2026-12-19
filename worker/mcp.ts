@@ -5,6 +5,7 @@
 import type { Context } from "hono";
 import { hasScope, internalActors, type Actor } from "./auth.ts";
 import { OAUTH_SCOPES, resolveMcpActor } from "./oauth.ts";
+import { chargeRequest } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { VERSION, json } from "./util.ts";
 
@@ -168,7 +169,9 @@ const FORMAT: Schema = {
 
 // ---------- tool runtime ----------
 
-type ToolCtx = { actor: Actor; origin: string; dispatch: Dispatch; db: D1Database };
+// clientIp: the caller's address, passed on to the API calls a tool makes so they count against
+// the caller's rate limit allowance (worker/limits.ts)
+type ToolCtx = { actor: Actor; origin: string; dispatch: Dispatch; db: D1Database; clientIp: string | null };
 type Args = Record<string, any>;
 
 type Tool = {
@@ -199,9 +202,11 @@ async function call(
   for (const [k, v] of Object.entries(opts.query ?? {})) {
     if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
   }
-  const init: RequestInit = { method };
+  const headers: Record<string, string> = {};
+  if (ctx.clientIp) headers["cf-connecting-ip"] = ctx.clientIp;
+  const init: RequestInit = { method, headers };
   if (opts.body !== undefined) {
-    init.headers = { "content-type": "application/json" };
+    headers["content-type"] = "application/json";
     init.body = JSON.stringify(opts.body);
   }
   const req = new Request(url, init);
@@ -505,7 +510,7 @@ const TOOLS: Tool[] = [
     name: "machine_translate",
     title: "Machine translate",
     description:
-      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. Results are marked as machine translations for review.",
+      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. Results are marked as machine translations for review. The instance caps the characters sent to the model per UTC day: the result's mt_quota shows the limit and what is used, deferred_keys lists keys left for after the reset, and a quota_exceeded error means nothing fits until 00:00 UTC.",
     scope: "translate",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: obj(
@@ -748,6 +753,9 @@ export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Re
       /* no execution context (in-process callers): the update still runs, unawaited */
     }
   });
+  // One unit per request, per caller (or per client address without valid credentials). The API
+  // calls a tool makes count on their own, at the cost of the same REST calls.
+  await chargeRequest(c, actor, 1);
   if (!actor) return unauthorized(origin, !!authHeader && /^bearer\s+\S/i.test(authHeader));
 
   if (c.req.method !== "POST") {
@@ -785,7 +793,7 @@ export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Re
     if ((body as unknown[]).length > 50) return json(rpcError(null, INVALID_REQUEST, "Batch too large (max 50)"), 400);
   }
 
-  const ctx: ToolCtx = { actor, origin, dispatch, db: c.env.DB };
+  const ctx: ToolCtx = { actor, origin, dispatch, db: c.env.DB, clientIp: c.req.header("cf-connecting-ip") ?? null };
   const responses: RpcResponse[] = [];
   for (const msg of batch ? (body as unknown[]) : [body]) {
     const r = await handleMessage(ctx, msg);

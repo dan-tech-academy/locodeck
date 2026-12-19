@@ -98,33 +98,55 @@ function loadLink() {
 
 // ---------- http ----------
 
+// A 429 with code rate_limited means a credential or address used up its allowance for a window of
+// a few seconds (Retry-After): wait that long and send the request again, a few times. Any other
+// 429 is final, such as quota_exceeded, the daily machine translation cap that lasts until 00:00 UTC.
+const RATE_LIMIT_RETRIES = 5;
+const MAX_RETRY_WAIT_SECONDS = 60;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// seconds to wait before sending again, or null when the response is final
+function rateLimitWait(res, body, attempt) {
+  if (res.status !== 429 || attempt >= RATE_LIMIT_RETRIES) return null;
+  if ((body?.error?.code ?? "rate_limited") !== "rate_limited") return null;
+  const header = res.headers.get("retry-after");
+  const seconds = header !== null && header.trim() !== "" ? Number(header) : Number(body?.error?.details?.retry_after);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > MAX_RETRY_WAIT_SECONDS) return null;
+  return Math.max(1, Math.ceil(seconds));
+}
+
+// Sends a request and waits out rate limits. Dies on a network error or any other failure.
+async function request(url, init, { baseUrl, jsonMode }) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, init);
+    } catch (e) {
+      die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
+    }
+    if (res.ok) return res;
+    const j = await res.json().catch(() => null);
+    const wait = rateLimitWait(res, j, attempt);
+    if (wait === null) die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
+    process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
+    await sleep(wait * 1000);
+  }
+}
+
 async function call(method, path, { token, body, baseUrl, raw = false, jsonMode }) {
-  const url = `${baseUrl}${path}`;
-  let res;
-  try {
-    res = await fetch(url, {
+  const res = await request(
+    `${baseUrl}${path}`,
+    {
       method,
       headers: {
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (e) {
-    die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
-  }
-  if (raw) {
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
-    }
-    return res.text();
-  }
-  const j = await res.json().catch(() => null);
-  if (!res.ok) {
-    die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
-  }
-  return j;
+    },
+    { baseUrl, jsonMode },
+  );
+  return raw ? res.text() : res.json().catch(() => null);
 }
 
 const trimSlash = (url) => String(url).replace(/\/+$/, "");
@@ -486,12 +508,30 @@ commands.translate = async ({ flags, jsonMode }) => {
     });
     total += res.translated;
     rounds++;
-    if (res.remaining_missing === 0 || res.translated === 0 || rounds >= 50) {
-      out({ language: lang, namespace, translated: total, remaining_missing: res.remaining_missing, failed_keys: res.failed_keys }, jsonMode);
+    // deferred keys mean today's machine translation limit is reached: another call would fail
+    const deferred = res.deferred_keys ?? [];
+    if (res.remaining_missing === 0 || res.translated === 0 || deferred.length || rounds >= 50) {
+      out(
+        {
+          language: lang,
+          namespace,
+          translated: total,
+          remaining_missing: res.remaining_missing,
+          failed_keys: res.failed_keys,
+          deferred_keys: deferred,
+          mt_quota: res.mt_quota,
+        },
+        jsonMode,
+      );
       if (!jsonMode) {
         process.stdout.write(
           `${lang}: ${total} translated, ${res.remaining_missing} still missing\n`,
         );
+        if (deferred.length) {
+          process.stderr.write(
+            `note: this instance's daily machine translation limit is reached; translate the rest after ${res.mt_quota?.resets_at ?? "00:00 UTC"}\n`,
+          );
+        }
       }
       return;
     }
@@ -595,13 +635,12 @@ commands.shot = async ({ flags, positional, jsonMode }) => {
 
   const bytes = readFileSync(file);
   const url = `${baseUrl}/v1/projects/${encodeURIComponent(project)}/keys/${encodeURIComponent(key)}/screenshots?namespace=${encodeURIComponent(namespace)}&filename=${encodeURIComponent(basename(file))}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": mime },
-    body: bytes,
-  });
+  const res = await request(
+    url,
+    { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": mime }, body: bytes },
+    { baseUrl, jsonMode },
+  );
   const j = await res.json().catch(() => null);
-  if (!res.ok) die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
   if (!jsonMode) process.stdout.write(`uploaded ${j.filename} (${j.size} bytes) for key '${key}'\n`);
   out(j, jsonMode);
 };
@@ -745,20 +784,33 @@ commands.mcp = async ({ flags }) => {
       if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
       let res;
       let text;
-      try {
-        res = await fetch(endpoint, { method: "POST", headers, body: line, signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS) });
-        text = await res.text();
-      } catch (e) {
-        const why = e?.name === "TimeoutError" ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
-        log(`request to ${endpoint} failed: ${why}`);
-        failAll(requests, `Request to ${endpoint} failed: ${why}`);
-        return;
+      // an error the server sent outside JSON-RPC, such as a rate limit: { error: { code, message } }
+      let failure = null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await fetch(endpoint, { method: "POST", headers, body: line, signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS) });
+          text = await res.text();
+        } catch (e) {
+          const why = e?.name === "TimeoutError" ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
+          log(`request to ${endpoint} failed: ${why}`);
+          failAll(requests, `Request to ${endpoint} failed: ${why}`);
+          return;
+        }
+        try {
+          failure = res.ok ? null : JSON.parse(text);
+        } catch {
+          failure = null;
+        }
+        const wait = rateLimitWait(res, failure, attempt);
+        if (wait === null) break;
+        log(`rate limited; retrying in ${wait}s`);
+        await sleep(wait * 1000);
       }
       const contentType = res.headers.get("content-type") || "";
       const replies = parseReplies(text, contentType);
       if (!res.ok) {
         const first = replies[0] || {};
-        let message = first.error?.message || `HTTP ${res.status}`;
+        let message = first.error?.message || failure?.error?.message || `HTTP ${res.status}`;
         if (res.status === 401) message = `Unauthorized (${message}). ${unauthorizedHint}`;
         log(message);
         failAll(requests, message);

@@ -50,12 +50,18 @@ function killTree() {
 await waitReady();
 console.log("dev server ready, running tests");
 
-const suites = ["api", "cli", "mcp", "oauth", "openapi"].map((name) => `test/${name}.test.mjs`);
-const t = spawnSync("node", ["--test", ...suites], {
-  stdio: "inherit",
-  // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row
-  env: { ...process.env, LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE },
-});
+// The limits suite fills the instance-wide daily machine translation counter, which would fail
+// the translate calls of the other suites, so it runs after them instead of alongside.
+const runs = [["api", "cli", "mcp", "oauth", "openapi"], ["limits"]];
+let status = 0;
+for (const names of runs) {
+  const t = spawnSync("node", ["--test", ...names.map((name) => `test/${name}.test.mjs`)], {
+    stdio: "inherit",
+    // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row
+    env: { ...process.env, LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE },
+  });
+  status ||= t.status ?? 1;
+}
 
 killTree();
-process.exit(t.status ?? 1);
+process.exit(status);

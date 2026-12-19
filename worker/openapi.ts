@@ -122,11 +122,12 @@ type ResponseName =
   | "Forbidden"
   | "NotFound"
   | "Conflict"
+  | "TooManyRequests"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable";
 
-type ErrorStatus = 400 | 401 | 403 | 404 | 409;
+type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 429;
 
 const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
   400: "BadRequest",
@@ -134,6 +135,7 @@ const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
   403: "Forbidden",
   404: "NotFound",
   409: "Conflict",
+  429: "TooManyRequests",
 };
 
 // ---------- helpers ----------
@@ -193,7 +195,8 @@ type OperationSpec = {
   requestBody?: JsonObject;
   // success responses keyed by status code
   responses: JsonObject;
-  // shared error responses; 401 (any credentialed operation) and 403 (project API key operations) are added automatically
+  // shared error responses; 401 (any credentialed operation), 403 (project API key operations) and
+  // 429 (every operation is rate limited) are added automatically
   errors?: ErrorStatus[];
   // operation-specific failures such as 502 and 503
   extraResponses?: JsonObject;
@@ -216,6 +219,7 @@ function operation(spec: OperationSpec): JsonObject {
   const statuses = new Set<ErrorStatus>(spec.errors ?? []);
   if (spec.access.kind !== "public") statuses.add(401);
   if (spec.access.kind === "project") statuses.add(403);
+  statuses.add(429);
   const responses: JsonObject = { ...spec.responses };
   for (const status of [...statuses].sort((a, b) => a - b)) {
     responses[String(status)] = responseRef(ERROR_RESPONSES[status]);
@@ -277,7 +281,9 @@ const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   namespace: "default",
   translated: 2,
   failed_keys: [],
+  deferred_keys: [],
   remaining_missing: 0,
+  mt_quota: { limit: 300000, used: 1842, resets_at: "2026-12-20T00:00:00.000Z" },
 };
 
 // ---------- tags ----------
@@ -997,15 +1003,35 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   TranslateResult: {
     type: "object",
-    required: ["language", "namespace", "translated", "failed_keys", "remaining_missing"],
+    required: ["language", "namespace", "translated", "failed_keys", "deferred_keys", "remaining_missing", "mt_quota"],
     properties: {
       language: { type: "string" },
       namespace: { type: "string" },
       translated: { ...COUNT, description: "Translations written by this call." },
       failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model returned no text for." },
+      deferred_keys: {
+        ...arrayOf({ type: "string" }),
+        description: text(
+          "Keys this call left untranslated because their base text did not fit what is left of today's machine",
+          "translation limit (mt_quota). They can be translated after mt_quota.resets_at.",
+        ),
+      },
       remaining_missing: {
         ...COUNT,
         description: "Keys of the namespace that have base text but still no target text. Call again until it is 0.",
+      },
+      mt_quota: {
+        type: "object",
+        description: text(
+          "The instance-wide daily cap on machine translation after this call: characters of source text sent to",
+          "the model today (UTC) and the limit. Once used reaches limit, calls get 429 quota_exceeded until resets_at.",
+        ),
+        required: ["limit", "used", "resets_at"],
+        properties: {
+          limit: { ...COUNT, description: "Characters allowed per UTC day (MT_DAILY_CHAR_LIMIT)." },
+          used: { ...COUNT, description: "Characters sent to the model today." },
+          resets_at: { ...TIMESTAMP, description: "The next 00:00 UTC." },
+        },
       },
     },
   },
@@ -1420,6 +1446,37 @@ const responses: Record<ResponseName, JsonObject> = {
         "Key 'home.title' already exists in namespace 'default'",
       ),
       baseLanguage: errorExample("Base language", "conflict", "Cannot delete the base language"),
+    }),
+  },
+  TooManyRequests: {
+    description: text(
+      "Rate limited (code rate_limited): the caller used up its allowance for a few seconds. Wait the number of",
+      "seconds in Retry-After (also details.retry_after), then send the request again. Machine translation can also",
+      "answer quota_exceeded: the instance's daily character limit is used up, and Retry-After counts down to",
+      "00:00 UTC. See Rate limits in the API description.",
+    ),
+    headers: {
+      "Retry-After": { description: "Seconds to wait before sending the request again.", schema: { type: "integer", minimum: 1 } },
+    },
+    content: errorContent({
+      rateLimited: errorExample(
+        "Allowance used up",
+        "rate_limited",
+        "Too many requests for this API key. Wait 10 seconds, then try again.",
+        { retry_after: 10 },
+      ),
+      signIn: errorExample(
+        "Too many sign-in attempts",
+        "rate_limited",
+        "Too many sign-in attempts from your network. Wait a minute, then try again.",
+        { retry_after: 60 },
+      ),
+      dailyMachineTranslation: errorExample(
+        "Daily machine translation limit",
+        "quota_exceeded",
+        "Machine translation is paused until 00:00 UTC: this instance's daily limit of 300,000 characters is used up.",
+        { retry_after: 20512, limit: 300000, used: 300000, resets_at: "2026-12-20T00:00:00.000Z" },
+      ),
     }),
   },
   StorageUnavailable: {
@@ -2340,6 +2397,10 @@ const paths: JsonObject = {
         "text was written.",
         "Keys the model returned nothing for are listed in failed_keys. Returns 400 when the target is the base",
         "language and 409 when the project has no base language.",
+        "The source text sent to the model counts against a daily limit for the whole instance (mt_quota in the",
+        "result): a call translates the keys that still fit and lists the others in deferred_keys, and once",
+        "nothing fits it returns 429 quota_exceeded until 00:00 UTC. With the limit set to 0, machine",
+        "translation is off and calls return 503.",
       ),
       access: projectKey("translate"),
       requestBody: jsonBody("TranslateRequest", { language: "vi", namespace: "default", limit: 50 }),
@@ -2815,8 +2876,23 @@ function describeApi(origin: string): string {
     '```json\n{"error": {"code": "validation", "message": "Missing or invalid field: key", "details": {"field": "key"}}}\n```',
     text(
       "Codes: `validation` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404, also for unknown",
-      "/v1 endpoints and for projects of other users), `conflict` (409), `mt_unavailable` (502 or 503),",
-      "`storage_unavailable` (503) and `internal` (500).",
+      "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
+      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503) and `internal` (500).",
+    ),
+    "## Rate limits",
+    text(
+      "Every call counts against an allowance of 100 units per 10 seconds: the user's (all of their tokens",
+      "together), the project API key's, or the client address's when the request has no valid credentials.",
+      "Reads with a project API key count per client address too, so each visitor of a page that loads",
+      "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
+      "adds 1 unit per 20 keys and translations it created or changed, machine translation 1 per 2 strings and a",
+      "screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a minute per client address, sign-up to 5.",
+    ),
+    text(
+      "Over the limit, a call gets 429 `rate_limited` with `Retry-After` (seconds, also in `details.retry_after`):",
+      "wait that long and send it again. The CLI does this by itself. Machine translation also has a daily limit",
+      "for the whole instance, counted in characters of source text: when it is used up, calls get 429",
+      "`quota_exceeded` until 00:00 UTC.",
     ),
     "## Pagination",
     text(

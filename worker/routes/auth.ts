@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
+import { limitAuthAttempt } from "../limits.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid } from "../util.ts";
 
@@ -8,6 +9,7 @@ export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 authRoutes.post("/signup", async (c) => {
+  await limitAuthAttempt(c, "signup");
   const body = await c.req.json().catch(() => ({}));
   const email = reqString(body, "email", 254).toLowerCase();
   if (!EMAIL_RE.test(email)) throw err(400, "validation", "Invalid email address");
@@ -30,6 +32,8 @@ authRoutes.post("/signup", async (c) => {
 });
 
 authRoutes.post("/login", async (c) => {
+  // counted before the password check, so failed guesses count too
+  await limitAuthAttempt(c, "login");
   const body = await c.req.json().catch(() => ({}));
   const email = reqString(body, "email", 254).toLowerCase();
   const password = reqString(body, "password", 1024);

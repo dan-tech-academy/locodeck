@@ -10,6 +10,7 @@ import {
   MACHINE,
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
+import { chargeWork, mtQuota, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
@@ -86,6 +87,8 @@ transferRoutes.post("/:slug/import", async (c) => {
     mt: 0,
   }));
   const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorLabel(a));
+  // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
+  await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
 
   const summary = {
     language: lang.tag,
@@ -251,32 +254,60 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const items: { keyId: string; text: string; state: string; mt: number }[] = [];
   const failures: string[] = [];
 
+  // The instance-wide daily cap on characters sent to the model (worker/limits.ts): take the
+  // strings that fit what is left today, reserved before the first call. The rest wait for tomorrow.
+  const quota = await mtQuota(c.env);
+  const batch: typeof candidates = [];
+  const deferred: string[] = [];
+  let batchChars = 0;
+  for (const r of candidates) {
+    if (batchChars + r.source_text.length > quota.limit - quota.used) {
+      deferred.push(r.key);
+      continue;
+    }
+    batch.push(r);
+    batchChars += r.source_text.length;
+  }
+  if (candidates.length && !batch.length) throw mtQuotaExceeded(quota);
+  const reservation = await reserveMt(c.env, batchChars);
+  if (!reservation) throw mtQuotaExceeded(await mtQuota(c.env));
+
   const srcLang = base.tag.split("-")[0].toLowerCase();
   const tgtLang = target.tag.split("-")[0].toLowerCase();
-  for (const r of candidates) {
-    try {
-      const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
-        text: r.source_text,
-        source_lang: srcLang,
-        target_lang: tgtLang,
-      })) as { translated_text?: string };
-      const text = result?.translated_text ?? "";
-      if (text) {
-        items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
-      } else {
+  let translatedChars = 0;
+  try {
+    for (const r of batch) {
+      try {
+        const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
+          text: r.source_text,
+          source_lang: srcLang,
+          target_lang: tgtLang,
+        })) as { translated_text?: string };
+        const text = result?.translated_text ?? "";
+        if (text) {
+          items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
+          translatedChars += r.source_text.length;
+        } else {
+          failures.push(r.key);
+        }
+      } catch (e) {
         failures.push(r.key);
-      }
-    } catch (e) {
-      failures.push(r.key);
-      if (items.length === 0 && failures.length === 1) {
-        throw err(
-          502,
-          "mt_unavailable",
-          `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
-        );
+        if (items.length === 0 && failures.length === 1) {
+          throw err(
+            502,
+            "mt_unavailable",
+            `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
       }
     }
+  } finally {
+    // characters of strings that failed or came back empty go back to today's allowance
+    await refundMt(c.env, reservation, batchChars - translatedChars);
   }
+  await chargeWork(c, workUnits.machineTranslated(batch.length));
+  // read again: other calls may have used some of today's allowance meanwhile
+  const quotaAfter = await mtQuota(c.env);
 
   const counts = await bulkUpsertTranslations(c.env.DB, target.id, items, MACHINE);
 
@@ -295,7 +326,9 @@ transferRoutes.post("/:slug/translate", async (c) => {
     namespace,
     translated: counts.inserted + counts.updated,
     failed_keys: failures,
+    deferred_keys: deferred,
     remaining_missing: remaining?.n ?? 0,
+    mt_quota: quotaAfter,
   };
   if (result.translated > 0) {
     fireWebhooks(c.executionCtx, c.env.DB, project, "translate.completed", result);

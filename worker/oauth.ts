@@ -11,7 +11,8 @@
 // - Anything stored for anonymous callers expires, and `cleanupOAuth` (run on a schedule) removes it.
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { requireSessionUser, resolveActor, type Actor } from "./auth.ts";
+import { activityIsStale, requireSessionUser, resolveActor, type Actor } from "./auth.ts";
+import { limitedAddress, take } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { err, json, nowIso, randomToken, sha256hex, uuid } from "./util.ts";
 
@@ -140,17 +141,11 @@ async function readBodyText(c: Ctx, max: number): Promise<string> {
 
 // Per-address limit on the anonymous endpoints that store data or fetch URLs. A call can weigh
 // more than one (a large registration), so what one address can store per minute stays bounded.
-// Nothing is limited without the binding, or for loopback addresses: local development
-// (wrangler dev) sees nothing else, and Cloudflare never reports one for a request it serves.
+// Nothing is limited without the binding, or for loopback addresses (see limitedAddress).
 async function withinRateLimit(c: Ctx, bucket: string, weight = 1): Promise<boolean> {
-  const limiter = c.env.OAUTH_RATE_LIMITER;
-  const ip = c.req.header("cf-connecting-ip");
-  if (!limiter || !ip || /^(127\.|::1$|::ffff:127\.)/.test(ip)) return true;
-  try {
-    return (await limiter.limit({ key: `${bucket}:${ip}`, delta: weight })).success;
-  } catch {
-    return true; // the limiter guards the endpoint; it must not take it down
-  }
+  const address = limitedAddress(c.req.raw.headers);
+  if (!address) return true;
+  return take(c.env.OAUTH_RATE_LIMITER, `${bucket}:${address}`, weight);
 }
 
 // ---------- scopes, resources, redirect URIs ----------
@@ -909,8 +904,6 @@ oauthProtocolRoutes.post(
 
 // ---------- resource side: actors for /mcp ----------
 
-const ACTIVITY_UPDATE_INTERVAL = 5 * 60 * 1000;
-
 // The MCP endpoint accepts OAuth access tokens bound to it, and also PATs and project API keys
 // (for clients configured with a static bearer token). `waitUntil` keeps the activity update
 // alive after the response is sent.
@@ -922,7 +915,7 @@ export async function resolveMcpActor(
 ): Promise<Actor | null> {
   if (!authHeader || !/^bearer\s/i.test(authHeader)) return null;
   const token = authHeader.slice(7).trim();
-  if (!token.startsWith("ldk_oat_")) return resolveActor(db, `Bearer ${token}`);
+  if (!token.startsWith("ldk_oat_")) return resolveActor(db, `Bearer ${token}`, waitUntil);
   const row = await db
     .prepare(
       `SELECT t.id, t.scope, t.resource, t.expires_at, g.id AS grant_id, g.user_id, g.client_id, g.last_used_at,
@@ -943,8 +936,8 @@ export async function resolveMcpActor(
       client_name: string;
     }>();
   if (!row || row.expires_at < nowIso() || row.resource !== mcpResourceUrl(origin)) return null;
-  // the connected-apps list shows activity to the minute or so; no write on every call
-  if (!row.last_used_at || Date.parse(row.last_used_at) < Date.now() - ACTIVITY_UPDATE_INTERVAL) {
+  // the connected-apps list shows activity to within a few minutes; no write on every call
+  if (activityIsStale(row.last_used_at)) {
     const touch = db
       .prepare("UPDATE oauth_grants SET last_used_at = ? WHERE id = ?")
       .bind(nowIso(), row.grant_id)

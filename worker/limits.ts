@@ -1,0 +1,201 @@
+// Rate limits and the daily machine translation cap. They bound what one client can make this
+// instance spend (Worker requests, D1 rows written, Workers AI inference) and slow down password
+// guessing.
+//
+// The per-minute limits use Workers Rate Limiting bindings (ratelimits in wrangler.jsonc). They
+// cost nothing extra, count separately in each Cloudflare location and are approximate. A binding
+// window is at most a minute, so the daily machine translation cap is a counter in D1 instead.
+
+import type { Context } from "hono";
+import type { Actor } from "./auth.ts";
+import type { Bindings, RateLimiter, Variables } from "./types.ts";
+import { ApiError } from "./util.ts";
+
+type Ctx = Context<{ Bindings: Bindings; Variables: Variables }>;
+
+// windows of the bindings in wrangler.jsonc, sent back as Retry-After
+const AUTH_WINDOW_SECONDS = 60;
+const API_WINDOW_SECONDS = 10;
+
+// ---------- shared ----------
+
+// The client address Cloudflare reports, as a rate limit key. IPv6 clients count by /64 prefix,
+// since one client usually holds the whole prefix. Null when the request did not come through
+// Cloudflare: local development (wrangler dev) sees loopback addresses only, Cloudflare never
+// reports one, and nothing is limited there.
+export function limitedAddress(headers: Headers): string | null {
+  const ip = headers.get("cf-connecting-ip")?.trim().toLowerCase();
+  if (!ip || /^(127\.|::1$|::ffff:127\.)/.test(ip)) return null;
+  const v4 = /^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
+  if (v4) return v4[1];
+  if (!ip.includes(":")) return ip;
+  const [head, tail] = ip.split("::");
+  const front = head ? head.split(":") : [];
+  const back = tail === undefined ? [] : tail ? tail.split(":") : [];
+  const groups =
+    tail === undefined ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back];
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, ""))
+    .join(":")}::/64`;
+}
+
+// Takes `units` from an allowance. A limiter that fails lets the request through: it guards the
+// service and must not take it down.
+export async function take(limiter: RateLimiter | undefined, key: string, units = 1): Promise<boolean> {
+  if (!limiter) return true;
+  try {
+    return (await limiter.limit({ key, delta: Math.max(1, Math.ceil(units)) })).success;
+  } catch {
+    return true;
+  }
+}
+
+export function tooManyRequests(
+  seconds: number,
+  message: string,
+  code = "rate_limited",
+  details: Record<string, unknown> = {},
+): ApiError {
+  return new ApiError(429, code, message, { retry_after: seconds, ...details }, { "retry-after": String(seconds) });
+}
+
+// ---------- sign-in and sign-up: AUTH_RATE_LIMITER, 10 units a minute per client address ----------
+
+// A sign-up costs 2 units: ten sign-in attempts or five sign-ups a minute from one address.
+export async function limitAuthAttempt(c: Ctx, kind: "login" | "signup"): Promise<void> {
+  const address = limitedAddress(c.req.raw.headers);
+  if (!address) return;
+  if (await take(c.env.AUTH_RATE_LIMITER, `${kind}:${address}`, kind === "signup" ? 2 : 1)) return;
+  const what = kind === "signup" ? "sign-ups" : "sign-in attempts";
+  throw tooManyRequests(AUTH_WINDOW_SECONDS, `Too many ${what} from your network. Wait a minute, then try again.`);
+}
+
+// ---------- REST API and MCP calls: API_RATE_LIMITER, 100 units per 10 seconds ----------
+
+// A read costs 1 unit and a write 2. Work whose size shows only once it is done adds units
+// afterwards (chargeWork), so the next requests wait instead of a large one failing halfway.
+const READ_UNITS = 1;
+const WRITE_UNITS = 2;
+
+export const workUnits = {
+  // translations and keys an import inserted or changed: 20 per unit
+  imported: (rows: number) => Math.floor(rows / 20),
+  // strings sent to the translation model: 2 per unit
+  machineTranslated: (strings: number) => Math.ceil(strings / 2),
+  // bytes of a stored screenshot: 256 KiB per unit
+  stored: (bytes: number) => Math.floor(bytes / (256 * 1024)),
+};
+
+const isRead = (method: string) => method === "GET" || method === "HEAD";
+
+// Whose allowance a request uses: a signed-in user (all their tokens and connected apps together),
+// a project API key, or the client address when there are no valid credentials. Reads with a
+// project API key count per client address as well: a read key can ship in a public web page (the
+// SDK), where every visitor has an allowance of their own. Writes with the key share one.
+function allowanceFor(actor: Actor | null, method: string, address: string): string {
+  if (!actor) return `ip:${address}`;
+  if (actor.type === "user") return `user:${actor.userId}`;
+  return isRead(method) ? `key:${actor.apiKeyId}:${address}` : `key:${actor.apiKeyId}`;
+}
+
+function whose(allowance: string): string {
+  if (allowance.startsWith("user:")) return "your account";
+  if (allowance.startsWith("key:")) return "this API key";
+  return "your network";
+}
+
+// Counts one request, before it does any work. `units` overrides the read/write cost.
+export async function chargeRequest(c: Ctx, actor: Actor | null, units?: number): Promise<void> {
+  const address = limitedAddress(c.req.raw.headers);
+  if (!address || !c.env.API_RATE_LIMITER) return;
+  const allowance = allowanceFor(actor, c.req.method, address);
+  c.set("allowance", allowance);
+  const cost = units ?? (isRead(c.req.method) ? READ_UNITS : WRITE_UNITS);
+  if (await take(c.env.API_RATE_LIMITER, allowance, cost)) return;
+  throw tooManyRequests(
+    API_WINDOW_SECONDS,
+    `Too many requests for ${whose(allowance)}. Wait ${API_WINDOW_SECONDS} seconds, then try again.`,
+  );
+}
+
+// Counts work a request has done, against the allowance chargeRequest picked for it.
+export async function chargeWork(c: Ctx, units: number): Promise<void> {
+  const allowance = c.get("allowance");
+  if (!allowance || units < 1) return;
+  await take(c.env.API_RATE_LIMITER, allowance, units);
+}
+
+// ---------- daily machine translation cap: D1 table usage_daily ----------
+
+// Characters of source text sent to Workers AI per UTC day, for the whole instance. With short UI
+// strings that is about the 10,000 neurons Workers AI gives away each day.
+export const DEFAULT_MT_DAILY_CHARS = 300_000;
+
+export function mtDailyLimit(env: Bindings): number {
+  const raw = String(env.MT_DAILY_CHAR_LIMIT ?? "").trim();
+  const n = Number(raw);
+  return raw !== "" && Number.isInteger(n) && n >= 0 ? n : DEFAULT_MT_DAILY_CHARS;
+}
+
+const utcDay = (now: Date) => now.toISOString().slice(0, 10);
+const nextUtcMidnight = (now: Date) =>
+  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+
+export type MtQuota = { limit: number; used: number; resets_at: string };
+export type MtReservation = { day: string; chars: number };
+
+export async function mtQuota(env: Bindings, now = new Date()): Promise<MtQuota> {
+  const row = await env.DB.prepare("SELECT used FROM usage_daily WHERE day = ? AND metric = 'mt_chars'")
+    .bind(utcDay(now))
+    .first<{ used: number }>();
+  return { limit: mtDailyLimit(env), used: row?.used ?? 0, resets_at: nextUtcMidnight(now).toISOString() };
+}
+
+// Takes `chars` from today's allowance before the model is called: all of them, or none (null).
+export async function reserveMt(env: Bindings, chars: number, now = new Date()): Promise<MtReservation | null> {
+  const day = utcDay(now);
+  const limit = mtDailyLimit(env);
+  if (chars < 1) return { day, chars: 0 };
+  if (chars > limit) return null;
+  const res = await env.DB.prepare(
+    `INSERT INTO usage_daily (day, metric, used) VALUES (?, 'mt_chars', ?)
+     ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used
+     WHERE usage_daily.used + excluded.used <= ?`,
+  )
+    .bind(day, chars, limit)
+    .run();
+  return (res.meta?.changes ?? 0) > 0 ? { day, chars } : null;
+}
+
+// Gives back reserved characters that were not translated (the model failed or returned nothing).
+export async function refundMt(env: Bindings, reservation: MtReservation, chars: number): Promise<void> {
+  const n = Math.min(chars, reservation.chars);
+  if (n < 1) return;
+  try {
+    await env.DB.prepare("UPDATE usage_daily SET used = max(0, used - ?) WHERE day = ? AND metric = 'mt_chars'")
+      .bind(n, reservation.day)
+      .run();
+  } catch {
+    // the count stays a little high until the day ends; nothing else depends on it
+  }
+}
+
+export function mtQuotaExceeded(quota: MtQuota, now = new Date()): ApiError {
+  if (quota.limit === 0) {
+    return new ApiError(503, "mt_unavailable", "Machine translation is turned off on this instance (MT_DAILY_CHAR_LIMIT is 0)");
+  }
+  const seconds = Math.max(1, Math.ceil((Date.parse(quota.resets_at) - now.getTime()) / 1000));
+  const limit = quota.limit.toLocaleString("en-US");
+  return tooManyRequests(
+    seconds,
+    `Machine translation is paused until 00:00 UTC: this instance's daily limit of ${limit} characters is used up.`,
+    "quota_exceeded",
+    { limit: quota.limit, used: quota.used, resets_at: quota.resets_at },
+  );
+}
+
+// The hourly cron keeps 30 days of daily totals.
+export async function pruneUsage(db: D1Database, now = new Date()): Promise<void> {
+  await db.prepare("DELETE FROM usage_daily WHERE day < ?").bind(utcDay(new Date(now.getTime() - 30 * 86_400_000))).run();
+}

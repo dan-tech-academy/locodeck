@@ -5,6 +5,7 @@ import { fireWebhooks } from "../webhooks.ts";
 import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
+import { refundMt, reserveMt } from "../limits.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -539,13 +540,22 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
         .bind(keyId, t.id)
         .first<{ id: string; text: string }>();
       if (existing && existing.text !== "") continue;
+      // the instance-wide daily cap (worker/limits.ts): once today's allowance is used up, the
+      // remaining languages stay missing like any other untranslated string
+      const reservation = await reserveMt(env, src.text.length);
+      if (!reservation) return;
       try {
-        const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
-          text: src.text,
-          source_lang: srcLang,
-          target_lang: t.tag.split("-")[0].toLowerCase(),
-        })) as { translated_text?: string };
-        const mtText = result?.translated_text ?? "";
+        let mtText = "";
+        try {
+          const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
+            text: src.text,
+            source_lang: srcLang,
+            target_lang: t.tag.split("-")[0].toLowerCase(),
+          })) as { translated_text?: string };
+          mtText = result?.translated_text ?? "";
+        } finally {
+          if (!mtText) await refundMt(env, reservation, reservation.chars);
+        }
         if (!mtText) continue;
         // atomic conditional upsert: never overwrite a translation that became
         // non-empty after the initial missing check (a translator saving during

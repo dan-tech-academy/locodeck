@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { requireScope } from "../auth.ts";
 import type { Actor } from "../auth.ts";
 import { getProjectForActor, getKey } from "../core.ts";
+import { chargeWork, workUnits } from "../limits.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, uuid } from "../util.ts";
 
@@ -73,6 +74,8 @@ screenshotRoutes.post("/:slug/keys/:key/screenshots", async (c) => {
     )
     .bind(id, project.id, keyRow.id, filename, contentType, body.byteLength)
     .run();
+  // stored bytes count against the caller's rate limit allowance
+  await chargeWork(c, workUnits.stored(body.byteLength));
   return json({ id, key: keyRow.key, namespace, filename, content_type: contentType, size: body.byteLength }, 201);
 });
 

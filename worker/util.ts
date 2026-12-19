@@ -6,6 +6,8 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public details?: unknown,
+    // response headers that go with the error, such as Retry-After on a 429
+    public headers?: Record<string, string>,
   ) {
     super(message);
   }
