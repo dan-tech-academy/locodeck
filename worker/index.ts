@@ -13,6 +13,7 @@ import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
 import { handleMcp } from "./mcp.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
+import { billingEnabled, countUncountedWords, pruneBillingEvents, recountWords } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
 
@@ -124,10 +125,15 @@ export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
   // grants with nothing left and clients nobody uses, expired sign-in requests, and daily usage
-  // totals older than 30 days
+  // totals older than 30 days; counts the words of translations stored before words were counted,
+  // a chunk at a time, recounts every account's words while billing is on (worker/plans.ts), and
+  // forgets billing webhook deliveries older than 30 days
   async scheduled(_controller: ScheduledController, env: Bindings) {
     await cleanupOAuth(env.DB);
     await cleanupDeviceLogins(env.DB);
     await pruneUsage(env.DB);
+    await countUncountedWords(env.DB);
+    if (billingEnabled(env)) await recountWords(env.DB);
+    await pruneBillingEvents(env.DB);
   },
 };

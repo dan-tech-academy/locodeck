@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
+import { accountPlanInsert } from "../plans.ts";
 import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid } from "../util.ts";
@@ -45,10 +46,11 @@ authRoutes.post("/signup", async (c) => {
 
   const id = uuid();
   const pwHash = await hashPassword(password);
-  await c.env.DB
-    .prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)")
-    .bind(id, email, name, pwHash)
-    .run();
+  // the account starts on the Free plan, in the same transaction as the user (worker/plans.ts)
+  await c.env.DB.batch([
+    c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)").bind(id, email, name, pwHash),
+    accountPlanInsert(c.env.DB, id),
+  ]);
 
   const pat = await createPat(c.env.DB, id, "signup");
   return json({ user: { id, email, name }, token: pat.token }, 201);
