@@ -55,7 +55,7 @@ console.log("dev server ready, running tests");
 // alongside. The writes suite adds triggers to the database; it runs last, alone, so no other
 // suite's writes meet them. The core, dashboard and turnstile suites need no server; they run with
 // the first group.
-const runs = [["api", "cli", "core", "dashboard", "mcp", "oauth", "openapi", "turnstile"], ["limits"], ["writes"]];
+const runs = [["api", "cli", "core", "dashboard", "device", "mcp", "oauth", "openapi", "turnstile"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   const t = spawnSync("node", ["--test", ...names.map((name) => `test/${name}.test.mjs`)], {

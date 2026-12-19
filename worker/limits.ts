@@ -60,15 +60,24 @@ export function tooManyRequests(
   return new ApiError(429, code, message, { retry_after: seconds, ...details }, { "retry-after": String(seconds) });
 }
 
-// ---------- sign-in and sign-up: AUTH_RATE_LIMITER, 10 units a minute per client address ----------
+// ---------- sign-in and sign-up: AUTH_RATE_LIMITER, 10 units a minute ----------
 
-// A sign-up costs 2 units: ten sign-in attempts or five sign-ups a minute from one address.
-export async function limitAuthAttempt(c: Ctx, kind: "login" | "signup"): Promise<void> {
+// Per client address. A sign-up, or a sign-in request for browser approval (worker/device.ts),
+// costs 2 units: ten sign-in attempts, five sign-ups or five requests a minute from one address.
+export async function limitAuthAttempt(c: Ctx, kind: "login" | "signup" | "device"): Promise<void> {
   const address = limitedAddress(c.req.raw.headers);
   if (!address) return;
-  if (await take(c.env.AUTH_RATE_LIMITER, `${kind}:${address}`, kind === "signup" ? 2 : 1)) return;
-  const what = kind === "signup" ? "sign-ups" : "sign-in attempts";
+  if (await take(c.env.AUTH_RATE_LIMITER, `${kind}:${address}`, kind === "login" ? 1 : 2)) return;
+  const what = { login: "sign-in attempts", signup: "sign-ups", device: "sign-in requests" }[kind];
   throw tooManyRequests(AUTH_WINDOW_SECONDS, `Too many ${what} from your network. Wait a minute, then try again.`);
+}
+
+// Per user: looking up, approving or denying a sign-in code (worker/device.ts) costs 1 unit, so a
+// signed-in account checks at most ten codes a minute and cannot guess other people's codes.
+export async function limitCodeCheck(c: Ctx, userId: string): Promise<void> {
+  if (!limitedAddress(c.req.raw.headers)) return;
+  if (await take(c.env.AUTH_RATE_LIMITER, `device-code:${userId}`, 1)) return;
+  throw tooManyRequests(AUTH_WINDOW_SECONDS, "Too many sign-in codes checked from your account. Wait a minute, then try again.");
 }
 
 // ---------- REST API and MCP calls: API_RATE_LIMITER, 100 units per 10 seconds ----------
@@ -257,10 +266,15 @@ export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Act
   }
 }
 
-// Refuses a sign-up when the instance's budget is used up today: the new account could not write
-// anything, and sign-ups, which no account's budget covers, would keep writing past it. Signing in
-// stays open, so people can still read.
-export async function checkSignupBudget(db: D1Database, env: Bindings, now = new Date()): Promise<void> {
+// Refuses a sign-up, or a sign-in request for browser approval, when the instance's budget is used
+// up today: the new account or key could not write anything, and these requests, which no account's
+// budget covers, would keep writing past it. Signing in with a password stays open, so people can
+// still read.
+export async function checkSignupBudget(
+  db: D1Database,
+  env: Bindings,
+  { now = new Date(), paused = "Sign-ups are paused until 00:00 UTC." } = {},
+): Promise<void> {
   const limit = writeLimits(env).instance;
   const row = await db
     .prepare("SELECT used FROM usage_daily WHERE day = ? AND metric = ?")
@@ -268,7 +282,7 @@ export async function checkSignupBudget(db: D1Database, env: Bindings, now = new
     .first<{ used: number }>();
   const used = row?.used ?? 0;
   if (used >= limit) {
-    throw writeBudgetExceeded("instance", "This instance", limit, used, now, "Sign-ups are paused until 00:00 UTC.");
+    throw writeBudgetExceeded("instance", "This instance", limit, used, now, paused);
   }
 }
 

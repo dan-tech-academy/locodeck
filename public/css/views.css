@@ -1112,6 +1112,59 @@ a.pcard:active {
   color: var(--accent);
 }
 
+.consent__problem-icon--success {
+  background: var(--success-soft);
+  color: var(--success-text);
+}
+
+.consent__problem-icon--neutral {
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+}
+
+/* titles take focus from script (tabindex="-1") so screen readers read the new state */
+.consent__problem .focus-card__title:focus,
+.consent__intro .focus-card__title:focus {
+  outline: none;
+}
+
+/* ---------- Device sign-in (#/device) ---------- */
+.device-code {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  padding: var(--space-4);
+  border: var(--line) solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-sunken);
+  text-align: center;
+}
+
+.device-code__value {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.12em;
+}
+
+.device-code__hint {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.device-entry {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.device-entry__input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.12em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
 /* ---------- API reference ---------- */
 .apiref {
   display: grid;

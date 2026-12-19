@@ -126,6 +126,42 @@ test("sign-in attempts and sign-ups are limited per client address", async () =>
   assert.equal((await attempt(user.password, from)).status, 200);
 });
 
+test("sign-in requests for browser approval are limited per client address, code checks per account", async () => {
+  const owner = await newUser("device");
+  const slug = await newProject(owner.token, "device");
+  await freshWindow(60, 20);
+  const ip = address();
+  const start = (from = ip) => post("/v1/auth/device", { project: slug }, { ip: from });
+
+  // a request costs two units: five a minute from one address
+  const codes = [];
+  for (let i = 1; i <= 5; i++) {
+    const res = await start();
+    assert.equal(res.status, 201, `request ${i}: ${JSON.stringify(res.body)}`);
+    codes.push(res.body.user_code);
+  }
+  const sixth = await start();
+  assert.equal(sixth.status, 429);
+  assert.equal(sixth.headers.get("retry-after"), "60");
+  assert.equal(sixth.body.error.code, "rate_limited");
+  assert.match(sixth.body.error.message, /Too many sign-in requests from your network/);
+  // another address, and sign-ins from this one, have allowances of their own
+  assert.equal((await start(address())).status, 201);
+  assert.equal((await post("/v1/auth/login", { email: owner.email, password: owner.password }, { ip })).status, 200);
+
+  // looking up, approving or denying a code costs one unit of ten a minute per account, from any address
+  const check = (code, from) => get(`/v1/auth/device/${code}`, { token: owner.token, ip: from });
+  for (let i = 1; i <= 9; i++) assert.equal((await check(codes[i % codes.length], address())).status, 200, `check ${i}`);
+  assert.equal((await post(`/v1/auth/device/${codes[0]}/approve`, undefined, { token: owner.token, ip: address() })).status, 200);
+  const limited = await post(`/v1/auth/device/${codes[1]}/deny`, undefined, { token: owner.token, ip: address() });
+  assert.equal(limited.status, 429);
+  assert.match(limited.body.error.message, /Too many sign-in codes checked from your account/);
+  assert.equal((await check(codes[1], address())).status, 429);
+  // another account has its own allowance
+  const other = await newUser("device-other");
+  assert.equal((await get(`/v1/auth/device/${codes[1]}`, { token: other.token, ip })).status, 200);
+});
+
 // ---------- REST API ----------
 
 test("API requests are limited per account; other accounts and local requests are not", async () => {
@@ -682,11 +718,19 @@ test("writes stop at the instance's daily budget, for every account", { skip: NE
       "This instance has used its daily budget of 1,000,000 database rows written. Sign-ups are paused until 00:00 UTC.",
     );
     assert.equal(signup.body.error.details.scope, "instance");
+    // so do sign-in requests for browser approval, whose key could not write either
+    const device = await post("/v1/auth/device", { project: slug });
+    assert.equal(device.status, 429);
+    assert.equal(
+      device.body.error.message,
+      "This instance has used its daily budget of 1,000,000 database rows written. New sign-in requests are paused until 00:00 UTC.",
+    );
   } finally {
     setRowsUsed("rows", saved);
   }
   assert.equal((await post(`/v1/projects/${slug}/keys`, { key: "instance.new" }, { token: u.token })).status, 201);
   assert.equal((await post("/v1/auth/signup", { email: `limits-paused-${RUN}@example.com`, password: "password123" })).status, 201);
+  assert.equal((await post("/v1/auth/device", { project: slug })).status, 201);
 });
 
 // ---------- machine translation near the daily cap ----------

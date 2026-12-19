@@ -1,6 +1,6 @@
 # Review fixes, daily write budgets and Turnstile at sign-up
 
-Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026-12-19 at the user's request, as Worker version `57f8b6af-53e3-4d91-9137-68471b46a0f7`. Turnstile is not configured there, so it stays off. The six points from the automated review of PR #6 are fixed on branch `claude/peaceful-gauss-waai4l` for a follow-up pull request, not yet merged or deployed (Follow-ups).
+Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026-12-19 at the user's request, as Worker version `57f8b6af-53e3-4d91-9137-68471b46a0f7`. The review points in Follow-ups were handled in PR #7, merged as a871c32 and deployed the same day at the user's request, as Worker version `1abba45c-3585-4361-ad89-11d37b41107e` (Deployment of the follow-up). Turnstile is not configured in production, so it stays off.
 
 ## Outcome
 
@@ -62,6 +62,14 @@ Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026
 - Worker: version `57f8b6af-53e3-4d91-9137-68471b46a0f7` from main 1b5ae7d, with the three rate limiters, the hourly cron and the budget variables at their defaults. It replaced `3e202d1e-ed14-43ca-9c72-49e7d52cd647` (`wrangler rollback <version-id>`). The 8 dashboard files that changed were uploaded through the Cloudflare API first, as the previous plan's deployment notes describe, and the temporary staging object was deleted afterwards.
 - Checked on production without an account: `/v1/health`; `GET /v1/auth/config` with a null site key; the OpenAPI document with the batch endpoint and the write budget paragraph; the dashboard, its new modules and the frame protection header; the installer and the CLI source; `/mcp` answering 401 with `resource_metadata`; a sign-up with an invalid email reaching validation, so the sign-up budget check read the new table; a failed sign-in.
 - Not done: Turnstile, which needs a widget and the secret, with the user. The budgets keep their defaults; the account's plan (Free or Paid) is still unknown.
+
+## Deployment of the follow-up (2026-12-19)
+
+- Restore point before any change: Time Travel bookmark `00000011-00000000-00005146-ec6a1ee13f88f45d032e8304ef658b69` (`wrangler d1 time-travel restore locodeck --bookmark=<bookmark>`), and a SQL export kept outside the repository.
+- Remote D1: no migration.
+- Worker: version `1abba45c-3585-4361-ad89-11d37b41107e` from main a871c32. It replaced `57f8b6af-53e3-4d91-9137-68471b46a0f7` (`wrangler rollback <version-id>`). The two dashboard files that changed (`public/js/views/io.js`, `public/js/snippets.js`) were uploaded through the Cloudflare API first, as before, and the temporary staging object was deleted afterwards.
+- Checked on production without an account: `/v1/health`; the served CLI refuses ambiguous saved keys and an environment key paired with another instance, and defaults to the production origin; the served `io.js` and `snippets.js` are byte for byte main's; the OpenAPI document lists 409 on the batch and import endpoints; `/mcp` answers 401 without a token; the dashboard loads.
+- Not checked on production: an import or a machine translation, which need an account there.
 
 ## Follow-ups
 

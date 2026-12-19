@@ -17,6 +17,7 @@ const view = (name) => () => import(`./views/${name}.js`);
 defineRoute("/login", view("auth"), { layout: "focus", public: true, authMode: "login" });
 defineRoute("/signup", view("auth"), { layout: "focus", public: true, authMode: "signup" });
 defineRoute("/authorize/:id", view("authorize"), { layout: "focus", public: true });
+defineRoute("/device", view("device"), { layout: "focus", public: true });
 defineRoute("/projects", view("projects"), { section: "projects" });
 defineRoute("/p/:slug", view("overview"), { section: "overview" });
 defineRoute("/p/:slug/translations", view("translations"), { section: "translations" });
@@ -149,7 +150,8 @@ onUnauthorized(() => {
   setToken("");
   clearSession();
   const h = currentHash();
-  if (h.startsWith("#/authorize/") || h.startsWith("#/login") || h.startsWith("#/signup")) return;
+  // these pages sign in inline and stay where they are
+  if (h.startsWith("#/authorize/") || h.startsWith("#/device") || h.startsWith("#/login") || h.startsWith("#/signup")) return;
   if (!expiredNotice) {
     expiredNotice = true;
     toast("Your session ended", { type: "info", detail: "Log in again to continue." });

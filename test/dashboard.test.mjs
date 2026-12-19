@@ -71,17 +71,19 @@ test("the SDK snippet escapes the sample key and text, and names a namespace oth
   assert.ok(!sdkSnippet("my-app", "vi", "k", "t").includes("namespace:"));
 });
 
-test("the agent setup prompt pins the key, the link and the MCP server to its instance, and names the file format", () => {
+test("the agent setup prompt holds no key, pins the sign-in, the link and the MCP server to its instance, and names the file format", () => {
   const prompt = agentSetupPrompt({
     origin: "https://locodeck.test",
     project: { slug: "my-app", name: "My app", base_language: "en", languages: [{ tag: "en", is_base: true }] },
-    key: "ldk_prj_example",
   });
-  assert.match(prompt, /locodeck login --api-key ldk_prj_example --project my-app --base-url https:\/\/locodeck\.test$/m);
+  assert.ok(!/ldk_|--api-key|--token|--password/.test(prompt), "the prompt holds no secret and asks for none");
+  // the agent asks for access, then waits for the owner's approval in the browser
+  assert.match(prompt, /^ {3}locodeck login --project my-app --base-url https:\/\/locodeck\.test$/m);
+  assert.match(prompt, /^ {3}locodeck login --project my-app --base-url https:\/\/locodeck\.test --wait$/m);
   assert.match(prompt, /^ {3}locodeck init --project my-app --base-url https:\/\/locodeck\.test --dir <folder> --format <format>$/m);
   // the commands that run before the repository is linked name the instance themselves
   const unlinked = prompt.match(/locodeck (login|init|mcp) --[^\n]*/g);
-  assert.equal(unlinked.length, 5, unlinked.join("\n"));
+  assert.equal(unlinked.length, 6, unlinked.join("\n"));
   for (const command of unlinked) assert.match(command, / --base-url https:\/\/locodeck\.test(?=\s|\.\s|\.?$)/, command);
   for (const line of prompt.split("\n").filter((l) => /^ {3}(Cursor|VS Code) /.test(l))) {
     const config = JSON.parse(line.slice(line.indexOf("{")));

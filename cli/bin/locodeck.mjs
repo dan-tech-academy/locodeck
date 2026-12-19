@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // locodeck CLI — zero-dependency, agent-friendly (all commands support --json, no interactive prompts)
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from "node:fs";
-import { homedir } from "node:os";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { join, basename, extname } from "node:path";
 
 const VERSION = "0.2.0";
@@ -16,7 +16,7 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -84,6 +84,9 @@ function loadConfig() {
 
 function saveConfig(cfg) {
   mkdirSync(CONFIG_DIR, { recursive: true });
+  // The mode below applies only to a new file. One made by hand or by another tool may be readable
+  // by others, so it is narrowed before keys and tokens are written into it.
+  if (existsSync(CONFIG_FILE)) chmodSync(CONFIG_FILE, 0o600);
   writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600 });
 }
 
@@ -188,9 +191,9 @@ function savedKeyInstance(cfg, project, jsonMode) {
 //   saved login and the linked project. When they differ, the CLI asks instead of guessing. With
 //   LOCODECK_BASE_URL set, LOCODECK_API_KEY is that instance's key and never goes to another one
 //   that --base-url names (an agent's MCP server inherits the environment it starts in).
-// - a project key saved with `login --api-key`: its own project on its own instance. When keys for
-//   the project are saved for several instances, --base-url, LOCODECK_BASE_URL or the linked
-//   project has to name one.
+// - a project key saved with `login --api-key`, or by `login --project` once approved in the
+//   browser: its own project on its own instance. When keys for the project are saved for several
+//   instances, --base-url, LOCODECK_BASE_URL or the linked project has to name one.
 // - the saved login: the instance that issued it.
 // Commands whose endpoints need a signed-in user (`user: true`) skip saved project keys.
 function resolveAuth(flags, { user = false } = {}) {
@@ -279,11 +282,13 @@ function langFromFilename(file) {
 const commands = {};
 
 const LOGIN_USAGE =
-  "usage: locodeck login --email <email> --password <password> | --token <pat> | --api-key <ldk_prj_...> --project <slug>";
+  "usage: locodeck login --project <slug> [--wait] | --email <email> --password <password> | --token <pat> | --api-key <ldk_prj_...> --project <slug>";
 
 commands.login = async ({ flags, jsonMode }) => {
   const cfg = loadConfig();
   if (flags["api-key"]) return saveProjectKey(flags, cfg, jsonMode);
+  if (!flags.token && !flags.email && !flags.password && contextProject(flags)) return deviceLogin(flags, jsonMode);
+  if (flags.wait) die("--wait goes with --project: locodeck login --project <slug> --wait", 2, jsonMode);
   const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || DEFAULT_BASE_URL);
   let token = flags.token;
   let user;
@@ -322,6 +327,169 @@ async function saveProjectKey(flags, cfg, jsonMode) {
   saveConfig({ ...cfg, api_keys: apiKeys });
   if (!jsonMode) process.stdout.write(`saved the API key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
   out({ project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
+}
+
+// `login --project <slug>` with no credential: a sign-in that the project's owner approves in the
+// browser (worker/device.ts), so nobody copies a key. The first run prints a link and a code and
+// keeps the pending request in the config file. Running it again, or with --wait, collects a new
+// project API key once the request is approved and saves it like `login --api-key`; --wait also
+// waits for the decision. The key is never printed, not even with --json.
+async function deviceLogin(flags, jsonMode) {
+  const project = contextProject(flags);
+  const link = loadLink();
+  const baseUrl = trimSlash(
+    flags["base-url"] || process.env.LOCODECK_BASE_URL || (link?.project === project && link?.base_url) || DEFAULT_BASE_URL,
+  );
+  const again = ["locodeck login --project", project, ...(baseUrl === trimSlash(DEFAULT_BASE_URL) ? [] : ["--base-url", baseUrl])].join(" ");
+
+  // A key saved for the project that still works is kept, so running a setup again asks nobody. One
+  // the owner revoked is replaced.
+  const saved = savedKey(loadConfig(), baseUrl, project);
+  if (saved) {
+    const res = await request(
+      `${baseUrl}/v1/projects/${encodeURIComponent(project)}`,
+      { headers: { authorization: `Bearer ${saved}` } },
+      { baseUrl, jsonMode, allow: [401, 403, 404] },
+    );
+    if (res.ok) {
+      const p = await res.json();
+      if (!jsonMode) process.stdout.write(`this machine already has a working key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
+      return out({ status: "approved", already: true, project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
+    }
+  }
+
+  // a request this machine started before: collected, reused, or dropped once it is over
+  let pending = pendingLogin(loadConfig(), baseUrl, project);
+  if (pending && Date.parse(pending.expires_at) > Date.now()) {
+    const res = await collectDeviceKey(baseUrl, pending, jsonMode);
+    if (res.status === 200) return finishDeviceLogin(baseUrl, project, res.body, jsonMode);
+    if (res.status === 403) {
+      updatePending(baseUrl, project, null);
+      die(`the owner of project '${project}' denied this sign-in request; run \`${again}\` to ask again`, 1, jsonMode, {
+        code: "access_denied",
+      });
+    }
+    if (res.status !== 202) pending = null;
+  } else {
+    pending = null;
+  }
+  if (!pending) {
+    const res = await request(
+      `${baseUrl}/v1/auth/device`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ project, client_name: `locodeck CLI on ${hostname()}` }),
+      },
+      { baseUrl, jsonMode, allow: [404] },
+    );
+    const body = await res.json().catch(() => null);
+    if (res.status === 404 || !body?.device_code) {
+      die(
+        `${baseUrl} cannot approve sign-ins in the browser: create an API key for '${project}' in its dashboard and run \`locodeck login --api-key <key> --project ${project} --base-url ${baseUrl}\``,
+        1,
+        jsonMode,
+        { code: "unsupported" },
+      );
+    }
+    pending = {
+      device_code: body.device_code,
+      user_code: body.user_code,
+      verification_uri: body.verification_uri,
+      verification_uri_complete: body.verification_uri_complete,
+      expires_at: body.expires_at,
+      interval: body.interval,
+    };
+    updatePending(baseUrl, project, pending);
+  }
+
+  const minutes = Math.max(1, Math.round((Date.parse(pending.expires_at) - Date.now()) / 60_000));
+  const steps =
+    `To give this machine access to project '${project}' on ${baseUrl}, open this link in a browser where you ` +
+    `are signed in to locodeck:\n\n  ${pending.verification_uri_complete}\n\n` +
+    `Check that the page shows the code ${pending.user_code}, then approve. The request expires in ${minutes} minute${minutes === 1 ? "" : "s"}.\n`;
+  if (!flags.wait) {
+    if (!jsonMode) process.stdout.write(`${steps}Once it is approved, run: ${again} --wait\n`);
+    return out(
+      {
+        status: "pending",
+        project,
+        base_url: baseUrl,
+        user_code: pending.user_code,
+        verification_uri: pending.verification_uri,
+        verification_uri_complete: pending.verification_uri_complete,
+        expires_at: pending.expires_at,
+        next: `${again} --wait`,
+      },
+      jsonMode,
+    );
+  }
+
+  // --wait: the steps go to stderr with --json, so stdout holds only the result
+  (jsonMode ? process.stderr : process.stdout).write(`${steps}Waiting for the decision...\n`);
+  for (;;) {
+    await sleep(Math.max(1, Number(pending.interval) || 5) * 1000);
+    const res = await collectDeviceKey(baseUrl, pending, jsonMode);
+    if (res.status === 200) return finishDeviceLogin(baseUrl, project, res.body, jsonMode);
+    if (res.status === 202) continue;
+    updatePending(baseUrl, project, null);
+    if (res.status === 403) {
+      die(`the owner of project '${project}' denied this sign-in request`, 1, jsonMode, { code: "access_denied" });
+    }
+    die(`the sign-in request expired before it was approved; run \`${again}\` to start a new one`, 1, jsonMode, {
+      code: "expired",
+    });
+  }
+}
+
+// One check of a pending request: 200 with the key, 202 still pending, 403 denied, 410 over.
+async function collectDeviceKey(baseUrl, pending, jsonMode) {
+  const res = await request(
+    `${baseUrl}/v1/auth/device/token`,
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ device_code: pending.device_code }) },
+    { baseUrl, jsonMode, allow: [403, 404, 410] },
+  );
+  return { status: res.status === 404 ? 410 : res.status, body: await res.json().catch(() => null) };
+}
+
+function finishDeviceLogin(baseUrl, project, got, jsonMode) {
+  const slug = got.project?.slug || project;
+  // read again: another command may have saved something while this one waited
+  const cfg = loadConfig();
+  const apiKeys = { ...(cfg.api_keys || {}) };
+  apiKeys[baseUrl] = { ...(apiKeys[baseUrl] || {}), [slug]: got.key };
+  saveConfig(withPending({ ...cfg, api_keys: apiKeys }, baseUrl, project, null));
+  if (!jsonMode) {
+    process.stdout.write(
+      `approved: saved a key for project '${slug}' (${got.project?.name ?? slug}) on ${baseUrl} in ${CONFIG_FILE}, ` +
+        `named "${got.name}" with the ${got.scopes.join(" and ")} scopes\n`,
+    );
+  }
+  out({ status: "approved", project: got.project, base_url: baseUrl, key_name: got.name, scopes: got.scopes }, jsonMode);
+}
+
+// Pending sign-in requests live in the config file, by instance and project. The device code in
+// them collects the key, so it stays in the file, which only this user can read.
+function pendingLogin(cfg, baseUrl, project) {
+  const forBase = cfg.pending_logins?.[baseUrl];
+  const entry = forBase && Object.hasOwn(forBase, project) ? forBase[project] : null;
+  return entry && typeof entry.device_code === "string" && typeof entry.expires_at === "string" ? entry : null;
+}
+
+function withPending(cfg, baseUrl, project, entry) {
+  const all = { ...(cfg.pending_logins || {}) };
+  const forBase = { ...(all[baseUrl] || {}) };
+  if (entry) forBase[project] = entry;
+  else delete forBase[project];
+  if (Object.keys(forBase).length) all[baseUrl] = forBase;
+  else delete all[baseUrl];
+  const next = { ...cfg, pending_logins: all };
+  if (!Object.keys(all).length) delete next.pending_logins;
+  return next;
+}
+
+function updatePending(baseUrl, project, entry) {
+  saveConfig(withPending(loadConfig(), baseUrl, project, entry));
 }
 
 commands.logout = async ({ jsonMode }) => {
@@ -948,6 +1116,7 @@ const USAGE = `locodeck ${VERSION} — translation management CLI
 usage: locodeck <command> [flags]
 
 commands:
+  login --project <slug> [--wait]                    get a key for one project by approving in the browser
   login --email <e> --password <p> | --token <pat>   sign in (saved in ~/.locodeck/config.json)
   login --api-key <ldk_prj_..> --project <slug>      save a project API key, used for that project only
   logout                                             revoke the login and forget saved keys
