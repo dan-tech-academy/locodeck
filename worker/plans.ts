@@ -898,29 +898,21 @@ export async function applySubscription(
 }
 
 
-export type CreditGrantKind = "purchase" | "refund" | "admin";
-
 /**
- * Adds credits that never expire: a credit pack bought (purchase), a refund of one (negative
- * credits) or a grant by an instance admin. With an external ID (the Polar order) the grant counts
- * once however often it is applied: the grant row and the balance change go out in one batch, and
- * the balance changes only when that batch inserted the row. Returns whether it was applied. The
- * balance never goes below 0.
+ * Adds credits an instance admin grants, which never expire, as one grant row and the balance change
+ * in one batch. The balance never goes below 0. Credit packs and their refunds are not recorded here:
+ * the webhook handlers in worker/billing.ts record them per Polar order, since a refund can arrive
+ * before its purchase. Returns whether it was applied.
  */
 export async function grantCredits(
   db: D1Database,
   userId: string,
   credits: number,
-  kind: CreditGrantKind,
-  externalId?: string | null,
   note?: string | null,
   now = new Date(),
 ): Promise<boolean> {
   if (!Number.isInteger(credits) || credits === 0) {
     throw err(400, "validation", "credits must be a whole number other than 0", { field: "credits" });
-  }
-  if (kind !== "purchase" && kind !== "refund" && kind !== "admin") {
-    throw err(400, "validation", "kind must be one of: purchase, refund, admin", { field: "kind" });
   }
   const id = uuid();
   const results = await db.batch([
@@ -928,9 +920,9 @@ export async function grantCredits(
     db
       .prepare(
         `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (external_id) DO NOTHING`,
+         VALUES (?, ?, 'admin', ?, NULL, ?, ?)`,
       )
-      .bind(id, userId, kind, credits, externalId ?? null, note ?? null, now.toISOString()),
+      .bind(id, userId, credits, note ?? null, now.toISOString()),
     db
       .prepare(
         `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + ?), updated_at = ?

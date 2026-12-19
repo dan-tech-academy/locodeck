@@ -977,6 +977,35 @@ test("a refund Polar delivers before its purchase is taken off the purchase, whi
   );
 });
 
+test("a refund never takes credits its order did not add: another account's order, a pack resized in between", { skip: SKIP }, async () => {
+  const u = await newUser("refund-owner");
+  const v = await newUser("refund-other");
+  const purchased = async (user) => (await billing(user)).credits.purchased;
+  await webhook("order.paid", order(u));
+  await webhook("order.paid", order(v));
+
+  // a refund of u's order that names v records nothing, so the report that names u still applies
+  const bought = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
+  await webhook("order.paid", bought);
+  const refund = { ...bought, status: "refunded", refunded_amount: 2000 };
+  await webhook("order.refunded", { ...refund, customer: { id: `cus_${v.id}`, external_id: v.id } });
+  assert.equal(await purchased(v), 5000);
+  assert.equal(grantsOf(v).filter((g) => g.kind === "refund").length, 0);
+  assert.equal(await purchased(u), 30000);
+  await webhook("order.refunded", refund);
+  assert.equal(await purchased(u), 5000);
+
+  // a refund recorded first for a pack of 30,000 credits, which is resized to 25,000 before its
+  // purchase arrives: the purchase adds nothing and leaves the account's other credits alone
+  const resized = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
+  d1(
+    `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
+     VALUES (${literal(`grant-${resized.id}`)}, ${literal(u.id)}, 'refund', -30000, ${literal(`refund:${resized.id}:2000`)}, 'Refund', ${literal(new Date().toISOString())})`,
+  );
+  await webhook("order.paid", resized);
+  assert.equal(await purchased(u), 5000);
+});
+
 test("two partial refunds of one order processed at once take back the pack's credits at most", { skip: SKIP }, async () => {
   const u = await newUser("refund-race");
   await webhook("order.paid", order(u));

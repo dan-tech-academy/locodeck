@@ -432,8 +432,9 @@ const orderRefundsSql = (user: string, prefix: string) =>
  *
  * Polar does not deliver events in order, so a refund of the order may have been recorded already
  * (applyOrderRefunded records it without touching the balance while the purchase is missing). The
- * purchase therefore adds its credits less what the order's recorded refunds take back. One batch
- * records the purchase and moves the balance, and moves it only when that batch recorded the
+ * purchase therefore adds its credits less what the order's recorded refunds take back, 0 at least,
+ * so it never takes the account's other credits, even if the pack's size changed in between. One
+ * batch records the purchase and moves the balance, and moves it only when that batch recorded the
  * purchase, so a repeated report adds nothing. D1 runs batches one at a time, so a refund recorded
  * at the same moment is counted either here or by the refund's own batch, never both.
  */
@@ -457,7 +458,7 @@ async function applyOrderPaid(env: Bindings, config: BillingConfig, data: Record
       .bind(id, userId, credits, orderId, `Credit pack ${productId}`, now.toISOString()),
     db
       .prepare(
-        `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + ?1 + (${orderRefundsSql("?3", "?5")})),
+        `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + max(0, ?1 + (${orderRefundsSql("?3", "?5")}))),
            updated_at = ?2
          WHERE user_id = ?3 AND EXISTS (SELECT 1 FROM credit_grants WHERE id = ?4)`,
       )
@@ -471,7 +472,8 @@ async function applyOrderPaid(env: Bindings, config: BillingConfig, data: Record
  * price (refunded_amount of net_amount, both before tax); refunds of one order add up to its
  * credits at most. The pack's credits are those of the purchase as recorded or, while no purchase
  * is recorded, those config.packs gives the order's product. A refund of an order that is no credit
- * pack (a subscription's, a product the instance does not sell) records nothing.
+ * pack (a subscription's, a product the instance does not sell) records nothing, nor does one that
+ * names another account than the order's recorded purchase.
  *
  * Each refund is one grant per refunded total, so a repeated report of the same refund takes nothing
  * more. What a refund takes is worked out in the statement that records it, from the refunds of the
@@ -490,9 +492,15 @@ async function applyOrderRefunded(env: Bindings, config: BillingConfig, data: Re
   if (!userId) return;
   const db = env.DB;
   const purchase = await db
-    .prepare("SELECT credits FROM credit_grants WHERE external_id = ? AND user_id = ? AND kind = 'purchase'")
-    .bind(orderId, userId)
-    .first<{ credits: number }>();
+    .prepare("SELECT user_id, credits FROM credit_grants WHERE external_id = ? AND kind = 'purchase'")
+    .bind(orderId)
+    .first<{ user_id: string; credits: number }>();
+  if (purchase && purchase.user_id !== userId) {
+    // the event names another account than the purchase did: recording it under this one would
+    // keep a later, correct report of the same refund out (external IDs are unique)
+    console.warn(JSON.stringify({ level: "warn", message: "refund names another account than its purchase", order_id: orderId }));
+    return;
+  }
   const productId = productIdOf(data);
   const bought = purchase ? purchase.credits : productId === null ? 0 : (config.packs.get(productId) ?? 0);
   if (!(bought > 0)) return;
@@ -664,7 +672,7 @@ adminRoutes.post("/accounts/:id/credits", async (c) => {
   }
   const note = optString(body, "note", 200).trim() || null;
   const user = await accountUser(c);
-  await grantCredits(c.env.DB, user.id, credits, "admin", null, note);
+  await grantCredits(c.env.DB, user.id, credits, note);
   const account = await getAccountPlan(c.env.DB, c.env, user.id);
   logAdminAction(admin, user, "grant_credits", { credits, purchased: account.purchased_credits });
   return json(adminAccountView(user, account));
