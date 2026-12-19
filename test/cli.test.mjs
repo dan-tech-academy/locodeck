@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -295,4 +296,71 @@ test("locodeck mcp bridges a local MCP client to the instance", async () => {
   const rejected = new Client({ name: "stdio-test", version: "1.0.0" });
   await assert.rejects(() => rejected.connect(bridge("ldk_prj_not_a_real_key")), /Unauthorized/);
   await rejected.close().catch(() => {});
+});
+
+test("locodeck mcp answers every request, even when the server does not", async () => {
+  // a stand-in for a wrong base URL or a failing network, one behavior per request
+  let mode = "html";
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      if (mode === "html") {
+        res.writeHead(200, { "content-type": "text/html" });
+        res.end("<!doctype html><title>dashboard</title>");
+      } else if (mode === "partial") {
+        const [first] = JSON.parse(body);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify([{ jsonrpc: "2.0", id: first.id, result: {} }]));
+      } else {
+        res.writeHead(200, { "content-type": "application/json", "content-length": "1000" });
+        res.write('{"jsonrpc":"2.0",');
+        setTimeout(() => res.destroy(), 20);
+      }
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const home = mkdtempSync(join(tmpdir(), "locodeck-bridge-"));
+  const bridge = (messages) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [CLI, "mcp"], {
+        env: { HOME: home, LOCODECK_BASE_URL: `http://127.0.0.1:${server.address().port}`, LOCODECK_API_KEY: "ldk_prj_stand_in" },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error(`the bridge did not finish; output so far: ${out}`));
+      }, 20_000);
+      child.on("exit", () => {
+        clearTimeout(timer);
+        resolve(out.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
+      });
+      child.stdin.end(messages.map((m) => JSON.stringify(m)).join("\n") + "\n");
+    });
+  try {
+    mode = "html";
+    const [html] = await bridge([{ jsonrpc: "2.0", id: 1, method: "ping" }]);
+    assert.equal(html.id, 1);
+    assert.match(html.error.message, /did not answer with JSON-RPC/);
+
+    mode = "partial";
+    const partial = await bridge([
+      [
+        { jsonrpc: "2.0", id: 1, method: "ping" },
+        { jsonrpc: "2.0", id: 2, method: "ping" },
+      ],
+    ]);
+    assert.deepEqual(partial.map((r) => r.id).sort(), [1, 2]);
+    assert.deepEqual(partial.find((r) => r.id === 1).result, {});
+    assert.match(partial.find((r) => r.id === 2).error.message, /no reply/);
+
+    mode = "broken";
+    const [broken] = await bridge([{ jsonrpc: "2.0", id: "b", method: "ping" }]);
+    assert.equal(broken.id, "b");
+    assert.equal(broken.error.code, -32603);
+  } finally {
+    server.close();
+  }
 });

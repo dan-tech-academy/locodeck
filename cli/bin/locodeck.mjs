@@ -10,6 +10,8 @@ const DEFAULT_BASE_URL = "https://locodeck.dan-tran.workers.dev";
 const CONFIG_DIR = join(homedir(), ".locodeck");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 const LINK_FILE = ".locodeck.json";
+// longest wait for one MCP message forwarded by `locodeck mcp` (machine translation can be slow)
+const MCP_REQUEST_TIMEOUT_MS = 300_000;
 
 // ---------- arg parsing ----------
 
@@ -541,6 +543,35 @@ commands.mcp = async ({ flags }) => {
     for (const r of requests) write({ jsonrpc: "2.0", id: r.id, error: { code: -32603, message } });
   };
 
+  function parseReplies(text, contentType) {
+    const replies = [];
+    const add = (value) => {
+      for (const r of Array.isArray(value) ? value : [value]) {
+        if (r && typeof r === "object" && !Array.isArray(r) && r.jsonrpc === "2.0") replies.push(r);
+      }
+    };
+    if (contentType.includes("text/event-stream")) {
+      for (const event of text.split(/\r?\n\r?\n/)) {
+        const data = event
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trimStart())
+          .join("\n");
+        if (!data) continue;
+        try {
+          add(JSON.parse(data));
+        } catch {}
+      }
+    } else if (text) {
+      try {
+        add(JSON.parse(text));
+      } catch {}
+    }
+    return replies;
+  }
+
+  // Every request read from stdin gets exactly one reply: the server's, or an error saying why
+  // there is none. A client waiting on an id that never comes back would hang.
   async function forward(line) {
     let msg;
     try {
@@ -552,62 +583,65 @@ commands.mcp = async ({ flags }) => {
     const requests = (Array.isArray(msg) ? msg : [msg]).filter(
       (m) => m && typeof m.method === "string" && (typeof m.id === "string" || typeof m.id === "number"),
     );
-    const headers = {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      authorization: `Bearer ${token}`,
-      "user-agent": `locodeck-cli/${VERSION}`,
-    };
-    if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
-    let res;
+    const answered = new Set();
     try {
-      res = await fetch(endpoint, { method: "POST", headers, body: line });
-    } catch (e) {
-      log(`cannot reach ${endpoint}: ${e.message}`);
-      failAll(requests, `Cannot reach ${endpoint}: ${e.message}`);
-      return;
-    }
-    if (res.status === 202) return;
-    const text = await res.text();
-    let replies = [];
-    if ((res.headers.get("content-type") || "").includes("text/event-stream")) {
-      for (const event of text.split(/\r?\n\r?\n/)) {
-        const data = event
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith("data:"))
-          .map((l) => l.slice(5).trimStart())
-          .join("\n");
-        if (!data) continue;
-        try {
-          replies.push(JSON.parse(data));
-        } catch {}
-      }
-    } else if (text) {
+      const headers = {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+        "user-agent": `locodeck-cli/${VERSION}`,
+      };
+      if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
+      let res;
+      let text;
       try {
-        const parsed = JSON.parse(text);
-        replies = Array.isArray(parsed) ? parsed : [parsed];
-      } catch {}
-    }
-    if (!res.ok) {
-      // answer every request, so the client is never left waiting on an HTTP-level failure
-      const first = replies[0] || {};
-      let message = first.error?.message || `HTTP ${res.status}`;
-      if (res.status === 401) message = `Unauthorized (${message}). Run 'locodeck login' or set LOCODECK_API_KEY.`;
-      log(message);
-      failAll(requests, message);
-      return;
-    }
-    for (const r of replies) {
-      const init = requests.find((q) => q.method === "initialize" && q.id === r?.id);
-      if (init && r.result?.protocolVersion) protocolVersion = r.result.protocolVersion;
-      write(r);
+        res = await fetch(endpoint, { method: "POST", headers, body: line, signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS) });
+        text = await res.text();
+      } catch (e) {
+        const why = e?.name === "TimeoutError" ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
+        log(`request to ${endpoint} failed: ${why}`);
+        failAll(requests, `Request to ${endpoint} failed: ${why}`);
+        return;
+      }
+      const contentType = res.headers.get("content-type") || "";
+      const replies = parseReplies(text, contentType);
+      if (!res.ok) {
+        const first = replies[0] || {};
+        let message = first.error?.message || `HTTP ${res.status}`;
+        if (res.status === 401) message = `Unauthorized (${message}). Run 'locodeck login' or set LOCODECK_API_KEY.`;
+        log(message);
+        failAll(requests, message);
+        return;
+      }
+      for (const r of replies) {
+        const init = requests.find((q) => q.method === "initialize" && q.id === r.id);
+        if (init && r.result?.protocolVersion) protocolVersion = r.result.protocolVersion;
+        if (typeof r.id === "string" || typeof r.id === "number") answered.add(r.id);
+        write(r);
+      }
+      const missing = requests.filter((q) => !answered.has(q.id));
+      if (missing.length) {
+        const message = replies.length
+          ? "The server sent no reply for this request"
+          : `${endpoint} did not answer with JSON-RPC (HTTP ${res.status}, ${contentType || "no content type"}); check the base URL`;
+        log(message);
+        failAll(missing, message);
+      }
+    } catch (e) {
+      log(`unexpected error: ${e.message}`);
+      failAll(requests.filter((q) => !answered.has(q.id)), `Unexpected error in the bridge: ${e.message}`);
     }
   }
 
+  // Messages are forwarded concurrently and replies matched by id, so a slow tool call does not
+  // hold up pings or other calls.
   let buffer = "";
-  let queue = Promise.resolve();
+  const inflight = new Set();
   const enqueue = (line) => {
-    queue = queue.then(() => forward(line)).catch((e) => log(`unexpected error: ${e.message}`));
+    const task = forward(line)
+      .catch((e) => log(`unexpected error: ${e.message}`))
+      .finally(() => inflight.delete(task));
+    inflight.add(task);
   };
   process.stdout.on("error", () => process.exit(0));
   process.stdin.setEncoding("utf8");
@@ -622,7 +656,7 @@ commands.mcp = async ({ flags }) => {
   });
   process.stdin.on("end", () => {
     if (buffer.trim()) enqueue(buffer.trim());
-    queue.then(() => process.exit(0));
+    Promise.allSettled([...inflight]).then(() => process.exit(0));
   });
   log(`forwarding MCP messages to ${endpoint}`);
 };
