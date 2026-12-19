@@ -1,6 +1,6 @@
 # Account plans: Free, Plus, Pro and Enterprise with Polar billing
 
-Status: in progress. Tracking issue: https://github.com/dan-tech-academy/locodeck/issues/10
+Status: done, deployed with billing off (2026-12-19). Tracking issue: https://github.com/dan-tech-academy/locodeck/issues/10, pull request https://github.com/dan-tech-academy/locodeck/pull/13
 
 ## Outcome
 
@@ -151,3 +151,11 @@ MCP calls go through the same REST routes, so they get the same errors. The exis
 6. OpenAPI covers every new route (drift test passes); README documents plans, billing and turning Polar on.
 7. `npm test` passes; an isolated review leaves no blocker; the pull request is merged.
 8. Production: D1 restore point recorded, migration 0009 applied, Worker deployed, behaviour unchanged with billing off.
+
+## Deployment (2026-12-19)
+
+- Merged to `main` as `0a23466` (pull request 13, squashed).
+- Remote D1: migration `0009_account_plans.sql` applied. Restore points taken just before: Time Travel bookmark `00000022-00000000-00005146-5a07bea3611d7cecc69798c264430a02` (`wrangler d1 time-travel restore locodeck --bookmark=<bookmark>`) and a `wrangler d1 export` kept outside the repository. After it: 1 user with 1 Free plan row, 0 translations, 0 credit grants. The previous Worker answered `/v1/health` on the new schema before the deploy.
+- Worker: version `1edba41c-0cdb-45c1-884b-0d1d41476911`, replacing `b5d21b83-2b26-49f1-a3a2-49da39dbd5c1` (`wrangler rollback <version-id>`). The 20 changed dashboard files went up through the Cloudflare MCP server first, as the cloud session requires, and `wrangler deploy` then found nothing to upload.
+- No Polar secrets or product variables are set, so billing is off: `/v1/auth/config` reports `billing: false`, `/v1/billing/plans` reports `enabled: false` with no prices or packs, the webhook answers 404 `billing_disabled`, `/v1/health` is OK, the OpenAPI document lists the billing and admin routes, the served dashboard files match `main`, and the sign-in page keeps its Pricing link hidden, with no JavaScript errors.
+- To turn billing on, follow README "Turn on plans and billing with Polar" once the Polar organization exists.
