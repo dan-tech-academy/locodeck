@@ -250,15 +250,78 @@ test("changing a row whose words were never counted adds its new words in full",
   // shortening it afterwards takes the difference off, as for any counted row
   await writeCells(db, "project-1", [cell("a", "en", "one two")], ACTOR, account);
   assert.deepEqual([cellWords(db)["a:lang-en"], stored(db).words_used], [2, 2]);
+});
 
-  // the check before the write counts the new words in full too: at the limit, even shortening an
-  // uncounted row adds words
-  db.sqlite.exec("UPDATE translations SET words = NULL; UPDATE account_plans SET plan = 'enterprise', words_limit = 2, words_used = 2");
-  await assert.rejects(
-    writeCells(db, "project-1", [cell("a", "en", "one")], ACTOR, account),
-    (e) => e.status === 402 && e.details.needed === 1 && e.details.used === 2,
+test("at the limit, a row never counted can be shortened, cleared or reviewed, adding its new words; lengthening it is refused", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  // written while billing was off: stored without a count, so not in the total
+  await writeCells(
+    db,
+    "project-1",
+    [cell("a", "en", "one two three four five six"), cell("b", "en", "seven eight"), cell("c", "en", "alpha beta")],
+    ACTOR,
+    null,
   );
-  assert.deepEqual([cellWords(db)["a:lang-en"], stored(db).words_used], [null, 2]);
+  db.sqlite.exec("UPDATE account_plans SET plan = 'enterprise', words_limit = 10, words_used = 9");
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  const keyId = (key) => db.sqlite.prepare("SELECT id FROM keys WHERE key = ?").get(key).id;
+
+  // shortened from six words to three: the text loses words, and the total gains the three new
+  // ones, which takes it past the limit
+  await writeCells(db, "project-1", [cell("a", "en", "one two three")], ACTOR, account);
+  assert.deepEqual([cellWords(db)["a:lang-en"], stored(db).words_used], [3, 12]);
+
+  // only the state changes: the text keeps its words, and the total gains them
+  const reviewed = await bulkUpsertTranslations(db, { id: "lang-en", tag: "en" }, [{ keyId: keyId("b"), text: "seven eight", state: "reviewed", mt: 0 }], ACTOR, account);
+  assert.deepEqual(reviewed, { inserted: 0, updated: 1, unchanged: 0 });
+  assert.deepEqual([cellWords(db)["b:lang-en"], stored(db).words_used], [2, 14]);
+  assert.equal(db.sqlite.prepare("SELECT state FROM translations WHERE key_id = ?").get(keyId("b")).state, "reviewed");
+
+  // one word longer: refused before anything is sent, with what the total would gain
+  const batches = db.batches();
+  await assert.rejects(
+    writeCells(db, "project-1", [cell("c", "en", "alpha beta gamma")], ACTOR, account),
+    (e) => e.status === 402 && e.code === "plan_limit" && e.details.needed === 3 && e.details.used === 14 && e.details.allowed === 10,
+  );
+  assert.equal(db.batches(), batches);
+  assert.deepEqual([cellWords(db)["c:lang-en"], stored(db).words_used], [null, 14]);
+
+  // cleared: no words, and nothing for the total
+  await writeCells(db, "project-1", [cell("c", "en", "")], ACTOR, account);
+  assert.deepEqual([cellWords(db)["c:lang-en"], stored(db).words_used], [0, 14]);
+});
+
+test("the words guard in the write's batch passes a write that shortens its texts, even over the limit", { skip: NO_SQLITE }, async () => {
+  // before the second batch, another request takes the account far past its limit
+  const db = database((sql, n) => n === 2 && sql.exec("UPDATE account_plans SET words_used = words_used + 100"));
+  planRow(db, { plan: "enterprise", words_limit: 10 });
+  // a row never counted and a counted one
+  await writeCells(db, "project-1", [cell("a", "en", "one two three four five six"), cell("a", "vi", "một hai ba bốn")], ACTOR, null);
+  db.sqlite.exec("UPDATE translations SET words = 4 WHERE language_id = 'lang-vi'; UPDATE account_plans SET words_used = 4");
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  // together the texts lose three words (six to two, four to five); the total gains the two new
+  // words of the uncounted row and the one of the counted row
+  const result = await writeCells(db, "project-1", [cell("a", "en", "one two"), cell("a", "vi", "một hai ba bốn năm")], ACTOR, account);
+  assert.deepEqual(result.outcomes, ["updated", "updated"]);
+  assert.deepEqual(cellWords(db), { "a:lang-en": 2, "a:lang-vi": 5 });
+  assert.equal(stored(db).words_used, 107);
+});
+
+test("the words guard in the write's batch refuses lengthening a row never counted past the limit", { skip: NO_SQLITE }, async () => {
+  // between the write's check and its batch, another request stores eight words
+  const db = database((sql, n) => n === 2 && sql.exec("UPDATE account_plans SET words_used = words_used + 8"));
+  planRow(db, { plan: "enterprise", words_limit: 10 });
+  await writeCells(db, "project-1", [cell("a", "en", "one two")], ACTOR, null);
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  // checked at a total of 0, its three words fit; when the batch runs the total is 8, and they do not
+  await assert.rejects(
+    writeCells(db, "project-1", [cell("a", "en", "one two three")], ACTOR, account),
+    (e) => e.status === 402 && e.details.used === 8 && e.details.needed === 3,
+  );
+  assert.equal(db.batches(), 2);
+  assert.deepEqual({ ...db.sqlite.prepare("SELECT text, words FROM translations").get() }, { text: "one two", words: null });
+  assert.equal(stored(db).words_used, 8);
 });
 
 test("a write that another request takes past the limit before its batch runs is aborted whole", { skip: NO_SQLITE }, async () => {
@@ -511,6 +574,95 @@ test("a subscription sets the plan, its credits and its period; one that ends go
     [account.plan, account.period_start, account.period_end, account.plan_credits, account.subscription_status],
     ["free", "2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z", 100, "revoked"],
   );
+});
+
+// A state of sub_1 on Plus, live in the current period; `fields` changes it.
+const subscriptionState = (fields = {}) => ({
+  plan: "plus",
+  subscriptionId: "sub_1",
+  status: "active",
+  cancelAtPeriodEnd: false,
+  periodStart: "2026-12-19T10:00:00Z",
+  periodEnd: "2027-01-19T10:00:00Z",
+  ended: false,
+  ...fields,
+});
+
+test("a subscription state older than the one the account holds changes nothing; a newer one applies", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  const modified = () => stored(db).subscription_modified_at;
+  // an upgrade to Pro that Polar made at 10:05
+  let account = await apply({ plan: "pro", modifiedAt: "2026-12-19T10:05:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["pro", 10_000, "2026-12-19T10:05:00.000Z"]);
+
+  // states read before the upgrade and applied after it: Plus, and a pause
+  account = await apply({ modifiedAt: "2026-12-19T10:01:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["pro", 10_000, "2026-12-19T10:05:00.000Z"]);
+  account = await apply({ status: "paused", ended: true, modifiedAt: "2026-12-19T10:02:00Z" });
+  assert.deepEqual([account.plan, account.subscription_status], ["pro", "active"]);
+
+  // the same state again applies, without its credits twice
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 5");
+  account = await apply({ plan: "pro", modifiedAt: "2026-12-19T10:05:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits], ["pro", 5]);
+
+  // a newer state applies: a downgrade, with the time as Polar writes it
+  account = await apply({ modifiedAt: "2026-12-19T10:09:00.123456+00:00" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["plus", 5, "2026-12-19T10:09:00.123Z"]);
+
+  // a state without modified_at applies by the other rules alone, and the stored time stays
+  account = await apply({ plan: "pro" });
+  assert.deepEqual([account.plan, modified()], ["pro", "2026-12-19T10:09:00.123Z"]);
+
+  // another subscription's state is not compared with this one's time, and brings its own
+  account = await apply({ subscriptionId: "sub_2", modifiedAt: "2026-12-01T00:00:00Z" });
+  assert.deepEqual([account.plan, account.subscription_id, modified()], ["plus", "sub_2", "2026-12-01T00:00:00.000Z"]);
+});
+
+test("unpaid ends a live plan for good, so a past_due state applied after it changes nothing", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  let account = await apply({ status: "past_due" });
+  assert.equal(account.plan, "plus");
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 0");
+  // Polar revokes the subscription after its payment retries fail
+  account = await apply({ status: "unpaid", ended: true });
+  assert.deepEqual([account.plan, account.plan_credits, account.subscription_status], ["free", 100, "unpaid"]);
+  // a state read just before the revocation, applied after it
+  account = await apply({ status: "past_due" });
+  assert.deepEqual([account.plan, account.plan_credits, account.subscription_status], ["free", 100, "unpaid"]);
+});
+
+test("a revocation ends the account's subscription even when the state read is live, and only that one", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  await apply({ modifiedAt: "2026-12-19T10:05:00Z" });
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 0");
+
+  // the revocation of another subscription, read live, changes nothing
+  let account = await apply({ subscriptionId: "sub_other", revoked: true });
+  assert.deepEqual([account.plan, account.subscription_id, account.subscription_status], ["plus", "sub_1", "active"]);
+
+  // the revocation of the account's own, read from before it (live, and older than the stored state)
+  account = await apply({ revoked: true, modifiedAt: "2026-12-19T10:01:00Z" });
+  assert.deepEqual(
+    [account.plan, account.plan_credits, account.subscription_id, account.subscription_status],
+    ["free", 100, "sub_1", "canceled"],
+  );
+  assert.equal(stored(db).subscription_modified_at, "2026-12-19T10:05:00.000Z");
+  // it stays ended, whatever a later read says
+  account = await apply({ modifiedAt: "2026-12-19T10:30:00Z" });
+  assert.deepEqual([account.plan, account.subscription_status], ["free", "canceled"]);
+
+  // an account without a subscription: a revocation read live changes nothing
+  const fresh = database();
+  planRow(fresh);
+  account = await applySubscription(fresh, BILLING, "user-1", subscriptionState({ revoked: true }), NOW);
+  assert.deepEqual([account.plan, account.subscription_id], ["free", null]);
 });
 
 test("an admin sets Enterprise with its own limits, which no subscription changes", { skip: NO_SQLITE }, async () => {

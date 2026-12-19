@@ -15,6 +15,7 @@ import type { Context } from "hono";
 import { requireSessionUser, requireUser } from "./auth.ts";
 import { chargeRequest } from "./limits.ts";
 import {
+  LIVE_SUBSCRIPTION_STATUSES,
   PLANS,
   PLAN_IDS,
   applySubscription,
@@ -221,10 +222,6 @@ billingRoutes.get("/", async (c) => {
 
 // ---------- checkout, plan switches and the portal ----------
 
-// Subscription states in which the subscription gives its plan, and so is switched in place
-// instead of buying a second one.
-const LIVE_STATUSES = new Set(["active", "trialing", "past_due"]);
-
 const RANK: Record<SubscriptionPlanId, number> = { plus: 1, pro: 2 };
 
 billingRoutes.post("/checkout", async (c) => {
@@ -248,7 +245,8 @@ billingRoutes.post("/checkout", async (c) => {
       throw err(409, "conflict", "This account is on Enterprise, whose plan the instance admin sets. Credit packs can still be bought.");
     }
     const subscriptionId = account.subscription_id;
-    if (subscriptionId !== null && LIVE_STATUSES.has(account.subscription_status ?? "")) {
+    // a subscription that gives its plan is switched in place instead of buying a second one
+    if (subscriptionId !== null && LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? "")) {
       const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
       const name = PLANS[plan].name;
       if (plan === current) throw err(409, "conflict", `This account is already on ${name}.`);
@@ -357,24 +355,42 @@ const productIdOf = (data: Record<string, unknown>) => str(data.product_id) ?? (
 /**
  * A subscription event says only that the subscription changed: its state comes from Polar now,
  * since Polar delivers events in no particular order and retries failed ones for hours, so the
- * payload may be older than what the account already shows. A subscription Polar does not have
- * changes nothing. The state names the plan its product sells, the plan a scheduled switch moves it
- * to, its status and period. A subscription that gives no access any more (canceled, unpaid, paused,
- * a trial that ended, or past its ended_at) ends the plan, whatever its product: one the instance no
- * longer sells still ends it. A live one for a product the instance does not sell changes nothing,
- * and so does one not paid for yet (incomplete), so it cannot end a plan the account has.
+ * payload may be older than what the account already shows. Two deliveries may still read states on
+ * either side of a change and apply them in the other order, so the state's modified_at goes along:
+ * a state older than the one the account holds changes nothing (applySubscription).
+ *
+ * A subscription Polar does not have changes nothing, and is logged. The state names the plan its
+ * product sells, the plan a scheduled switch moves it to, its status and period. A subscription
+ * that gives no access any more (canceled, unpaid, paused, a trial that ended, or past its ended_at)
+ * ends the plan, whatever its product: one the instance no longer sells still ends it. So does a
+ * revocation (subscription.revoked) of the account's subscription, even when the state read still
+ * looks live: revocation is final in Polar, and a read may come from before it. A live one for a
+ * product the instance does not sell changes nothing, and so does one not paid for yet (incomplete),
+ * so it cannot end a plan the account has.
  */
-async function applySubscriptionEvent(env: Bindings, config: BillingConfig, data: Record<string, unknown>): Promise<void> {
+async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type: string, data: Record<string, unknown>): Promise<void> {
   const subscriptionId = str(data.id);
   if (!subscriptionId || subscriptionId.length > 100) return;
   const subscription = await getSubscription(env, subscriptionId);
-  if (!subscription) return;
+  if (!subscription) {
+    // Most likely POLAR_ACCESS_TOKEN belongs to another organization than the webhook endpoint.
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: "Polar has no subscription that a webhook names (HTTP 404); the event changed nothing. Check that POLAR_ACCESS_TOKEN belongs to the organization that sends the webhooks.",
+        type: type.slice(0, 100),
+        subscription_id: subscriptionId,
+      }),
+    );
+    return;
+  }
   const status = str(subscription.status) ?? "";
   if (status === "incomplete") return;
+  const revoked = type === "subscription.revoked";
   const endedAt = dateOrNull(subscription.ended_at);
-  const ended = !LIVE_STATUSES.has(status) || (endedAt !== null && Date.parse(endedAt) <= Date.now());
+  const ended = !LIVE_SUBSCRIPTION_STATUSES.has(status) || (endedAt !== null && Date.parse(endedAt) <= Date.now());
   const plan = planOfProduct(config, productIdOf(subscription));
-  if (!plan && !ended) return;
+  if (!plan && !ended && !revoked) return;
   const userId = await eventUser(env.DB, subscription);
   if (!userId) return;
   const pending = isObject(subscription.pending_update) ? subscription.pending_update : null;
@@ -387,6 +403,8 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, data
     periodStart: dateOrNull(subscription.current_period_start),
     periodEnd: dateOrNull(subscription.current_period_end),
     ended,
+    modifiedAt: dateOrNull(subscription.modified_at),
+    revoked,
   });
 }
 
@@ -459,7 +477,7 @@ async function applyOrderRefunded(env: Bindings, data: Record<string, unknown>):
 }
 
 async function applyEvent(env: Bindings, config: BillingConfig, type: string, data: Record<string, unknown>): Promise<void> {
-  if (type.startsWith("subscription.")) await applySubscriptionEvent(env, config, data);
+  if (type.startsWith("subscription.")) await applySubscriptionEvent(env, config, type, data);
   else if (type === "order.paid") await applyOrderPaid(env, config, data);
   else if (type === "order.refunded") await applyOrderRefunded(env, data);
   // other events (checkouts, customers, benefits) change nothing here

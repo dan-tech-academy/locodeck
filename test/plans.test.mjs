@@ -278,6 +278,33 @@ test("changing a translation whose words were never counted adds its new words i
   assert.equal(account(u).words_used, 7);
 });
 
+test("at the limit, a translation never counted can be shortened or given a state; lengthening it is refused", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("legacy");
+  const slug = await newProject(u, "legacy");
+  assert.equal((await importFlat(u, slug, "en", { "l.a": "one two three four five six", "l.b": "seven eight" })).status, 200);
+  // as if stored before billing was on: no count, and not part of the total, which is at the limit
+  d1(
+    `UPDATE translations SET words = NULL WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)})`,
+  );
+  setAccount(u, { plan: "enterprise", words_limit: 10, words_used: 9 });
+
+  // the text loses three words; the total gains the three it keeps
+  const shorter = await putText(u.token, slug, "l.a", "en", "one two three");
+  assert.equal(shorter.status, 200, JSON.stringify(shorter.body));
+  assert.equal(account(u).words_used, 12);
+  // the same text with a state: its two words join the total
+  const reviewed = await put(`/v1/projects/${slug}/translations`, { key: "l.b", language: "en", text: "seven eight", state: "reviewed" }, { token: u.token });
+  assert.deepEqual([reviewed.status, reviewed.body], [200, { ok: true, changed: true }]);
+  assert.equal(account(u).words_used, 14);
+  assert.equal(projectWords(slug), 5);
+
+  // a word more is refused, counted or not
+  assertPlanLimit(await putText(u.token, slug, "l.a", "en", "one two three four"), { limit: "words", plan: "enterprise", used: 14, allowed: 10, needed: 1 });
+  d1(`UPDATE translations SET words = NULL WHERE text = 'seven eight' AND key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)})`);
+  assertPlanLimit(await putText(u.token, slug, "l.b", "en", "seven eight nine"), { limit: "words", plan: "enterprise", used: 14, allowed: 10, needed: 3 });
+  assert.equal(account(u).words_used, 14);
+});
+
 test("over the limit, shortening, clearing, reviewing and deleting still work, and deletes free their words", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("over");
   const slug = await newProject(u, "over", ["vi", "fr"]);

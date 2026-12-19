@@ -744,6 +744,53 @@ test("a late event of an ended subscription changes nothing once the account has
   assert.deepEqual(d1(`SELECT subscription_id FROM account_plans WHERE user_id = ${literal(u.id)}`), [{ subscription_id: pro.id }]);
 });
 
+test("a state Polar modified before the one the account holds, applied after it, changes nothing", { skip: SKIP }, async () => {
+  const u = await newUser("stale");
+  const at = Date.now() - 600_000;
+  const modifiedAt = (seconds) => ({ modified_at: iso(at + seconds * 1000) });
+  await webhook("subscription.active", subscription(u, modifiedAt(0)));
+  // an upgrade to Pro, applied
+  await webhook("subscription.updated", subscription(u, { product_id: "prod_pro", ...modifiedAt(120) }));
+  assert.deepEqual([(await billing(u)).plan.id, (await billing(u)).credits.plan_left], ["pro", 10000]);
+  setAccount(u, { plan_credits: 42 });
+
+  // a delivery that read the subscription before the upgrade applies its state after it
+  await webhook("subscription.updated", subscription(u, modifiedAt(60)));
+  let view = await billing(u);
+  assert.deepEqual([view.plan.id, view.credits.plan_left], ["pro", 42]);
+
+  // a later change applies: a downgrade that keeps what is left of the credits
+  await webhook("subscription.updated", subscription(u, modifiedAt(180)));
+  view = await billing(u);
+  assert.deepEqual([view.plan.id, view.credits.plan_left], ["plus", 42]);
+  assert.deepEqual(d1(`SELECT subscription_modified_at FROM account_plans WHERE user_id = ${literal(u.id)}`), [
+    { subscription_modified_at: iso(at + 180_000) },
+  ]);
+});
+
+test("a revocation ends the plan even while Polar still reports the subscription active", { skip: SKIP }, async () => {
+  const u = await newUser("revoked-live");
+  const live = subscription(u);
+  await webhook("subscription.active", live);
+  assert.equal((await billing(u)).plan.id, "plus");
+  // Polar's API still answers with the active state when the revocation arrives
+  await webhook("subscription.revoked", { ...live, status: "canceled", ended_at: iso(Date.now()) }, { late: true });
+  let view = await billing(u);
+  assert.deepEqual([view.plan.id, view.credits.plan_left, view.subscription.status], ["free", 100, "canceled"]);
+  // later deliveries that read the active state change nothing: a revocation is final
+  await webhook("subscription.updated", live, { late: true });
+  view = await billing(u);
+  assert.deepEqual([view.plan.id, view.subscription.status], ["free", "canceled"]);
+
+  // the revocation of a subscription the account does not hold, read active, changes nothing
+  const other = await newUser("revoked-other");
+  const theirs = subscription(other);
+  polar.subscriptions.set(theirs.id, theirs);
+  await webhook("subscription.revoked", theirs, { late: true });
+  view = await billing(other);
+  assert.deepEqual([view.plan.id, view.subscription], ["free", null]);
+});
+
 test("the end of the account's subscription ends its plan, whatever the product", { skip: SKIP }, async () => {
   const u = await newUser("retired");
   await webhook("subscription.active", subscription(u));
