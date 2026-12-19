@@ -21,7 +21,9 @@ type Tag =
   | "Machine translation"
   | "Screenshots"
   | "Webhooks"
-  | "OAuth";
+  | "OAuth"
+  | "Billing"
+  | "Admin";
 
 type Scope = "read" | "write" | "translate";
 
@@ -106,7 +108,22 @@ type SchemaName =
   | "OAuthClient"
   | "OAuthRequest"
   | "OAuthRedirect"
-  | "OAuthGrant";
+  | "OAuthGrant"
+  | "PlanId"
+  | "PlanLimits"
+  | "Price"
+  | "BillingPlan"
+  | "CreditPack"
+  | "BillingCatalog"
+  | "BillingSubscription"
+  | "BillingAccount"
+  | "CheckoutRequest"
+  | "CheckoutResult"
+  | "BillingPortal"
+  | "PolarWebhookEvent"
+  | "AdminAccount"
+  | "AdminAccountUpdateRequest"
+  | "AdminCreditGrantRequest";
 
 type ParameterName =
   | "ProjectSlug"
@@ -119,6 +136,8 @@ type ParameterName =
   | "OAuthRequestId"
   | "OAuthGrantId"
   | "DeviceUserCode"
+  | "AccountId"
+  | "AccountSearch"
   | "LanguageQuery"
   | "NamespaceFilter"
   | "NamespaceSelector"
@@ -144,7 +163,10 @@ type ResponseName =
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable"
-  | "PlanLimit";
+  | "PlanLimit"
+  | "BillingDisabled"
+  | "BillingUnavailable"
+  | "WebhookSignatureInvalid";
 
 type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 429;
 
@@ -262,6 +284,7 @@ const TIMESTAMP: JsonObject = { type: "string", format: "date-time" };
 const NULLABLE_TIMESTAMP: JsonObject = { type: ["string", "null"], format: "date-time" };
 const FLAG: JsonObject = { type: "integer", enum: [0, 1] };
 const COUNT: JsonObject = { type: "integer", minimum: 0 };
+const NULLABLE_COUNT: JsonObject = { type: ["integer", "null"], minimum: 0 };
 const BINARY: JsonObject = { type: "string", format: "binary" };
 const OK_TRUE: JsonObject = { type: "boolean", const: true };
 const PROJECT_NAME: JsonObject = {
@@ -292,6 +315,7 @@ const EXAMPLE_PAT = "ldk_pat_0123456789abcdef0123456789abcdef0123456789abcdef";
 const EXAMPLE_PROJECT_KEY = "ldk_prj_0123456789abcdef0123456789abcdef0123456789abcdef";
 const EXAMPLE_DEVICE_CODE = "ldk_dev_89abcdef0123456789abcdef0123456789abcdef01234567";
 const EXAMPLE_CLIENT_ID = "https://agent.example.com/oauth/client.json";
+const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
 const EXAMPLE_IMPORT_RESULT: JsonObject = {
@@ -348,6 +372,18 @@ const tags: Json[] = [
       "Used by the dashboard consent screen and Developers page.",
     ),
   },
+  {
+    name: "Billing",
+    description: text(
+      "Plans, prices and the signed-in account's plan, usage and AI credits; checkout, plan switches and the",
+      "customer portal through Polar, and the webhook Polar reports payments to. See Plans in the API",
+      "description.",
+    ),
+  },
+  {
+    name: "Admin",
+    description: "Instance admins (ADMIN_EMAILS) find accounts, set their plan and custom limits, and grant AI credits.",
+  },
 ];
 
 // ---------- schemas ----------
@@ -366,7 +402,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             type: "string",
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, not_found, conflict,",
-              "plan_limit, mt_unavailable, storage_unavailable or internal.",
+              "plan_limit, billing_disabled, billing_unavailable, mt_unavailable, storage_unavailable or internal.",
             ),
             examples: ["validation"],
           },
@@ -446,13 +482,20 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AuthConfig: {
     type: "object",
-    required: ["turnstile_site_key"],
+    required: ["turnstile_site_key", "billing"],
     properties: {
       turnstile_site_key: {
         type: ["string", "null"],
         description: text(
           "Cloudflare Turnstile site key when sign-ups on this instance need a browser check, else null. A sign-up",
           "form renders the widget with it and sends the widget's token as turnstile_token.",
+        ),
+      },
+      billing: {
+        type: "boolean",
+        description: text(
+          "Whether this instance sells plans through Polar. When true, accounts are limited by their plan and",
+          "the billing operations work; when false there are no plan limits.",
         ),
       },
     },
@@ -1572,6 +1615,219 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
     },
   },
+
+  // ----- plans, billing and admin -----
+  PlanId: { type: "string", enum: ["free", "plus", "pro", "enterprise"], description: "A plan, from the smallest to the largest." },
+  PlanLimits: {
+    type: "object",
+    description: "What a plan allows; null is unlimited.",
+    required: ["words", "monthly_credits", "api_keys_per_project"],
+    properties: {
+      words: { ...NULLABLE_COUNT, description: "Words stored in all of the account's projects, in every language." },
+      monthly_credits: { ...NULLABLE_COUNT, description: "AI credits each period; one credit is one source word translated into one language." },
+      api_keys_per_project: { ...NULLABLE_COUNT, description: "API keys each project may have." },
+    },
+  },
+  Price: {
+    type: "object",
+    required: ["amount", "currency", "interval"],
+    properties: {
+      amount: { ...COUNT, description: "In the currency's smallest unit: cents for USD." },
+      currency: { type: "string", pattern: "^[a-z]{3}$", description: "ISO 4217 code, lowercase.", examples: ["usd"] },
+      interval: {
+        type: ["string", "null"],
+        description: "How often a subscription bills (month, year); null for a one-time purchase such as a credit pack.",
+        examples: ["month"],
+      },
+    },
+  },
+  BillingPlan: {
+    allOf: [
+      schemaRef("PlanLimits"),
+      {
+        type: "object",
+        required: ["id", "name", "price"],
+        properties: {
+          id: schemaRef("PlanId"),
+          name: { type: "string", examples: ["Plus"] },
+          price: {
+            ...nullable(schemaRef("Price")),
+            description: text(
+              "The Polar product's price. null for Enterprise (sold by contact, see contact_url), on an instance",
+              "without billing, and when Polar cannot be reached.",
+            ),
+          },
+        },
+      },
+    ],
+  },
+  CreditPack: {
+    type: "object",
+    required: ["id", "credits", "price"],
+    properties: {
+      id: { type: "string", description: "The pack's Polar product id; send it as product to POST /v1/billing/checkout." },
+      credits: { type: "integer", minimum: 1, description: "Purchased AI credits the pack adds; they never expire." },
+      price: { ...nullable(schemaRef("Price")), description: "null when Polar cannot be reached." },
+    },
+  },
+  BillingCatalog: {
+    type: "object",
+    required: ["enabled", "plans", "credit_packs", "contact_url"],
+    properties: {
+      enabled: { type: "boolean", description: "Whether this instance sells plans. When false, no plan limits apply." },
+      plans: { ...arrayOf(schemaRef("BillingPlan")), description: "Free, Plus, Pro and Enterprise, in that order." },
+      credit_packs: { ...arrayOf(schemaRef("CreditPack")), description: "Empty when billing is off." },
+      contact_url: {
+        type: ["string", "null"],
+        description: "Where to ask for Enterprise: a mailto: or https: address, or null when none is set.",
+      },
+    },
+  },
+  BillingSubscription: {
+    type: "object",
+    required: ["status", "plan", "cancel_at_period_end", "current_period_end"],
+    properties: {
+      status: {
+        type: ["string", "null"],
+        description: text(
+          "Polar's status: active, trialing and past_due give the plan; canceled, unpaid, paused and others do not.",
+        ),
+        examples: ["active"],
+      },
+      plan: {
+        type: ["string", "null"],
+        enum: ["plus", "pro", null],
+        description: text(
+          "The plan the subscription renews on: the plan of a switch scheduled for the next period, else its",
+          "current plan. It differs from the account's plan while such a switch waits.",
+        ),
+      },
+      cancel_at_period_end: { type: "boolean", description: "The subscription ends at the end of this period; the account then returns to Free." },
+      current_period_end: {
+        ...NULLABLE_TIMESTAMP,
+        description: "End of the billing period; null when the subscription does not set the account's plan.",
+      },
+    },
+  },
+  BillingAccount: {
+    type: "object",
+    description: "With billing off, only enabled (false) and admin.",
+    required: ["enabled", "admin"],
+    properties: {
+      enabled: { type: "boolean" },
+      admin: { type: "boolean", description: "Whether the user is an admin of this instance (ADMIN_EMAILS)." },
+      plan: {
+        type: "object",
+        required: ["id", "name"],
+        properties: { id: schemaRef("PlanId"), name: { type: "string" } },
+      },
+      limits: { ...schemaRef("PlanLimits"), description: "The limits that apply: the plan's, or the account's own on Enterprise." },
+      usage: {
+        type: "object",
+        required: ["words"],
+        properties: { words: { ...COUNT, description: "Words stored in all of the account's projects." } },
+      },
+      credits: {
+        type: "object",
+        required: ["plan_left", "plan_allowance", "purchased", "period_start", "period_end"],
+        properties: {
+          plan_left: { ...NULLABLE_COUNT, description: "Plan credits left this period (they do not roll over); null when unlimited." },
+          plan_allowance: { ...NULLABLE_COUNT, description: "The plan's credits each period; null when unlimited." },
+          purchased: { ...COUNT, description: "Purchased credits left; they never expire and are spent after the plan's." },
+          period_start: TIMESTAMP,
+          period_end: { ...TIMESTAMP, description: "When the plan's credits renew." },
+        },
+      },
+      subscription: { ...nullable(schemaRef("BillingSubscription")), description: "The Polar subscription; null when there is none." },
+    },
+  },
+  CheckoutRequest: {
+    type: "object",
+    required: ["product"],
+    properties: {
+      product: {
+        type: "string",
+        description: "plus, pro, or the id of a credit pack from GET /v1/billing/plans.",
+        examples: ["pro"],
+      },
+    },
+  },
+  CheckoutResult: {
+    oneOf: [
+      {
+        type: "object",
+        description: "A new checkout: send the user to Polar's payment page.",
+        required: ["url"],
+        properties: { url: { type: "string", format: "uri" } },
+      },
+      {
+        type: "object",
+        description: "A live subscription switched plans; the account changes when Polar confirms it.",
+        required: ["changed", "effective"],
+        properties: {
+          changed: OK_TRUE,
+          effective: {
+            type: "string",
+            enum: ["now", "next_period"],
+            description: "now for an upgrade (billed prorated at once), next_period for a downgrade.",
+          },
+        },
+      },
+    ],
+  },
+  BillingPortal: {
+    type: "object",
+    required: ["url"],
+    properties: { url: { type: "string", format: "uri", description: "Polar's customer portal, signed in as this customer." } },
+  },
+  PolarWebhookEvent: {
+    type: "object",
+    description: "A Polar webhook event, as Polar sends it.",
+    required: ["type", "data"],
+    properties: {
+      type: { type: "string", examples: ["subscription.updated"] },
+      timestamp: TIMESTAMP,
+      data: { type: "object", description: "The subscription or order the event is about." },
+    },
+  },
+  AdminAccount: {
+    type: "object",
+    required: ["id", "email", "name", "plan", "limits", "usage", "credits"],
+    properties: {
+      id: UUID,
+      email: { type: "string", format: "email" },
+      name: { type: "string" },
+      plan: schemaRef("PlanId"),
+      limits: schemaRef("PlanLimits"),
+      usage: { type: "object", required: ["words"], properties: { words: COUNT } },
+      credits: {
+        type: "object",
+        required: ["plan_left", "purchased"],
+        properties: {
+          plan_left: { ...NULLABLE_COUNT, description: "Plan credits left this period; null when unlimited." },
+          purchased: COUNT,
+        },
+      },
+    },
+  },
+  AdminAccountUpdateRequest: {
+    type: "object",
+    required: ["plan"],
+    properties: {
+      plan: schemaRef("PlanId"),
+      words_limit: { ...NULLABLE_COUNT, description: "Enterprise only: words stored; null is unlimited, absent the plan's default." },
+      monthly_credits: { ...NULLABLE_COUNT, description: "Enterprise only: AI credits each month; null is unlimited." },
+      api_keys_per_project: { ...NULLABLE_COUNT, description: "Enterprise only: API keys per project; null is unlimited." },
+    },
+  },
+  AdminCreditGrantRequest: {
+    type: "object",
+    required: ["credits"],
+    properties: {
+      credits: { type: "integer", minimum: 1, maximum: 10_000_000, description: "Purchased credits to add; they never expire." },
+      note: { type: "string", maxLength: 200, description: "Why, for the record." },
+    },
+  },
 };
 
 // ---------- parameters ----------
@@ -1625,6 +1881,15 @@ const parameters: Record<ParameterName, JsonObject> = {
     ),
     schema: { type: "string", maxLength: 20 },
     example: "BCDF-GHJK",
+  },
+  AccountId: idParameter("Account (user) id, from GET /v1/admin/accounts.", USER_ID),
+  AccountSearch: {
+    name: "q",
+    in: "query",
+    required: false,
+    description: "Only accounts whose email contains this text, ignoring case. Empty or absent: the most recent accounts.",
+    schema: { type: "string", maxLength: 254 },
+    example: "@example.com",
   },
   LanguageQuery: {
     name: "language",
@@ -1925,6 +2190,39 @@ const responses: Record<ResponseName, JsonObject> = {
       ),
     }),
   },
+  BillingDisabled: {
+    description: "This instance does not sell plans (code billing_disabled): Polar is not configured, and no plan limits apply.",
+    content: errorContent({
+      disabled: errorExample("Billing off", "billing_disabled", "Billing is off on this instance: it has no plans to buy"),
+    }),
+  },
+  BillingUnavailable: {
+    description: text(
+      "Polar, the payment provider, could not be reached or refused the request (code billing_unavailable).",
+      "Nothing changed. Try again in a minute.",
+    ),
+    content: errorContent({
+      unreachable: errorExample(
+        "Polar did not answer",
+        "billing_unavailable",
+        "Polar, the payment provider, could not be reached. Try again in a minute.",
+      ),
+    }),
+  },
+  WebhookSignatureInvalid: {
+    description: text(
+      "The webhook-signature header does not match the body for this webhook-id and webhook-timestamp, a header",
+      "is missing, or the timestamp is more than 5 minutes from now (code unauthorized). Nothing was recorded.",
+    ),
+    content: errorContent({
+      signature: errorExample(
+        "Signature mismatch",
+        "unauthorized",
+        "The webhook-id, webhook-timestamp and webhook-signature headers do not match the body",
+      ),
+      stale: errorExample("Old timestamp", "unauthorized", "The webhook timestamp is more than 5 minutes from now"),
+    }),
+  },
 };
 
 // ---------- paths ----------
@@ -1988,11 +2286,11 @@ const paths: JsonObject = {
       summary: "Get sign-up settings",
       description: text(
         "Tells a sign-up form whether this instance asks for a Cloudflare Turnstile browser check at sign-up, and",
-        "with which site key. No side effects.",
+        "with which site key, and whether the instance sells plans (billing). No side effects.",
       ),
       access: PUBLIC,
       responses: {
-        "200": jsonResponse("Sign-up settings.", schemaRef("AuthConfig"), { turnstile_site_key: null }),
+        "200": jsonResponse("Sign-up settings.", schemaRef("AuthConfig"), { turnstile_site_key: null, billing: false }),
       },
     }),
   },
@@ -3413,6 +3711,271 @@ const paths: JsonObject = {
       responses: OK_RESPONSE,
     }),
   },
+  "/v1/billing/plans": {
+    get: operation({
+      operationId: "getBillingPlans",
+      tag: "Billing",
+      summary: "List plans and prices",
+      description: text(
+        "Lists the plans with their limits and prices, the AI credit packs and where to ask for Enterprise.",
+        "Prices come from the Polar products and are cached for up to 10 minutes; an entry whose price Polar",
+        "could not give has price null. With billing off, enabled is false, no plan has a price and there are no",
+        "packs. No side effects.",
+      ),
+      access: PUBLIC,
+      responses: {
+        "200": jsonResponse("Plans and credit packs.", schemaRef("BillingCatalog"), {
+          enabled: true,
+          plans: [
+            { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
+            { id: "plus", name: "Plus", price: { amount: 900, currency: "usd", interval: "month" }, words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
+            { id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null },
+            { id: "enterprise", name: "Enterprise", price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
+          ],
+          credit_packs: [{ id: POLAR_PRODUCT_ID, credits: 5000, price: { amount: 500, currency: "usd", interval: null } }],
+          contact_url: "mailto:sales@locodeck.example.com",
+        }),
+      },
+    }),
+  },
+  "/v1/billing": {
+    get: operation({
+      operationId: "getBilling",
+      tag: "Billing",
+      summary: "Get the account's plan and usage",
+      description: text(
+        "Returns the signed-in account's plan, the limits that apply, the words it stores, its AI credits this",
+        "period and its Polar subscription, and whether the user is an instance admin. With billing off it returns",
+        "only enabled (false) and admin. No side effects, except that a Free or Enterprise period that has ended",
+        "renews.",
+      ),
+      access: USER_ONLY,
+      responses: {
+        "200": jsonResponse("The account's billing state.", schemaRef("BillingAccount"), {
+          enabled: true,
+          admin: false,
+          plan: { id: "plus", name: "Plus" },
+          limits: { words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
+          usage: { words: 18342 },
+          credits: { plan_left: 740, plan_allowance: 1000, purchased: 5000, period_start: T1, period_end: "2027-01-19T06:15:00.000Z" },
+          subscription: { status: "active", plan: "plus", cancel_at_period_end: false, current_period_end: "2027-01-19T06:15:00.000Z" },
+        }),
+      },
+    }),
+  },
+  "/v1/billing/checkout": {
+    post: operation({
+      operationId: "createCheckout",
+      tag: "Billing",
+      summary: "Buy a plan or a credit pack",
+      description: text(
+        "Opens a Polar checkout for plus, pro or a credit pack and returns the payment page's url; Polar sends the",
+        "user back to <origin>/#/billing?checkout=<id>. The plan or credits change once Polar's webhook confirms",
+        "the payment, usually within seconds. With a live subscription (active, trialing or past_due), plus and pro",
+        "switch it instead: an upgrade applies now and Polar bills the prorated difference, a downgrade applies at",
+        "the next renewal; the answer is changed with effective. The plan the account is already on (or already",
+        "switching to), a subscription set to end, and plans for an Enterprise account get 409. Not idempotent.",
+        "Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBodyExamples("CheckoutRequest", {
+        plan: { summary: "A plan", value: { product: "pro" } },
+        creditPack: { summary: "A credit pack", value: { product: POLAR_PRODUCT_ID } },
+      }),
+      errors: [400, 403, 409],
+      responses: {
+        "200": {
+          description: "A checkout to open, or a subscription switched.",
+          content: {
+            "application/json": {
+              schema: schemaRef("CheckoutResult"),
+              examples: {
+                checkout: { summary: "Checkout", value: { url: "https://polar.sh/checkout/polar_c_example" } },
+                upgrade: { summary: "Subscription upgraded", value: { changed: true, effective: "now" } },
+                downgrade: { summary: "Subscription downgraded", value: { changed: true, effective: "next_period" } },
+              },
+            },
+          },
+        },
+      },
+      extraResponses: { "404": responseRef("BillingDisabled"), "502": responseRef("BillingUnavailable") },
+    }),
+  },
+  "/v1/billing/portal": {
+    post: operation({
+      operationId: "createBillingPortalSession",
+      tag: "Billing",
+      summary: "Open the customer portal",
+      description: text(
+        "Returns the address of Polar's customer portal for this account, where the user changes payment",
+        "methods, downloads invoices and cancels or resumes the subscription. Returns 409 for an account with",
+        "no subscription and no purchase. Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 409],
+      responses: {
+        "200": jsonResponse("The portal.", schemaRef("BillingPortal"), { url: "https://polar.sh/example/portal?customer_session_token=polar_cst_example" }),
+      },
+      extraResponses: { "404": responseRef("BillingDisabled"), "502": responseRef("BillingUnavailable") },
+    }),
+  },
+  "/v1/billing/webhook": {
+    post: operation({
+      operationId: "receivePolarWebhook",
+      tag: "Billing",
+      summary: "Receive a Polar webhook",
+      description: text(
+        "Polar reports subscriptions (subscription.created, active, updated, uncanceled, canceled, past_due,",
+        "cycled and revoked) and credit pack orders (order.paid, order.refunded) here; other events are",
+        "acknowledged and ignored. The request is signed as Standard Webhooks specifies, with the endpoint's",
+        "secret (POLAR_WEBHOOK_SECRET): a bad signature or a timestamp more than 5 minutes off gets 401. A",
+        "webhook-id already processed, an event about an unknown user or product, and an Enterprise account's",
+        "subscription change nothing and still get 200. Not rate limited for signed deliveries.",
+      ),
+      access: PUBLIC,
+      parameters: [
+        {
+          name: "webhook-id",
+          in: "header",
+          required: true,
+          description: "Unique id of the delivery; a repeated id is processed once.",
+          schema: { type: "string" },
+          example: "msg_2Lh7aVuE1Xc3TqkZ",
+        },
+        {
+          name: "webhook-timestamp",
+          in: "header",
+          required: true,
+          description: "Unix time in seconds when Polar signed the delivery.",
+          schema: { type: "string", pattern: "^[0-9]+$" },
+          example: "1797660900",
+        },
+        {
+          name: "webhook-signature",
+          in: "header",
+          required: true,
+          description: "Space-separated v1,<base64 HMAC-SHA256 of webhook-id.webhook-timestamp.body> values; one must match.",
+          schema: { type: "string" },
+          example: "v1,K5oZfzN95Z9UVu1EsfQmfVNQhnkZ2pj9o9NDN/H/pI4=",
+        },
+      ],
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: schemaRef("PolarWebhookEvent"),
+            example: {
+              type: "subscription.active",
+              timestamp: T1,
+              data: {
+                id: "sub_example",
+                status: "active",
+                product_id: POLAR_PRODUCT_ID,
+                current_period_start: T1,
+                current_period_end: "2027-01-19T06:15:00.000Z",
+                cancel_at_period_end: false,
+                customer: { external_id: USER_ID },
+              },
+            },
+          },
+        },
+      },
+      errors: [400],
+      responses: OK_RESPONSE,
+      extraResponses: { "401": responseRef("WebhookSignatureInvalid"), "404": responseRef("BillingDisabled") },
+    }),
+  },
+  "/v1/admin/accounts": {
+    get: operation({
+      operationId: "listAdminAccounts",
+      tag: "Admin",
+      summary: "Find accounts",
+      description: text(
+        "Lists accounts whose email contains q, newest first, at most 50; without q, the 50 newest accounts.",
+        "Each has its plan, limits, words stored and AI credits. Instance admins (ADMIN_EMAILS) only; others get",
+        "403. Works with billing off too. No side effects.",
+      ),
+      access: USER_ONLY,
+      parameters: [parameterRef("AccountSearch")],
+      errors: [400, 403],
+      responses: {
+        "200": jsonResponse("Matching accounts.", listOf("AdminAccount"), {
+          data: [
+            {
+              id: USER_ID,
+              email: "ana@example.com",
+              name: "Ana",
+              plan: "free",
+              limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
+              usage: { words: 1840 },
+              credits: { plan_left: 62, purchased: 0 },
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/admin/accounts/{id}": {
+    parameters: [parameterRef("AccountId")],
+    patch: operation({
+      operationId: "updateAdminAccount",
+      tag: "Admin",
+      summary: "Set an account's plan",
+      description: text(
+        "Puts the account on a plan. Enterprise takes custom limits (words_limit, monthly_credits,",
+        "api_keys_per_project: a whole number, or null for unlimited; one left out takes the plan's default);",
+        "other plans take none. A higher monthly credit allowance gives its full credits at once, a lower one caps",
+        "what is left. A Polar subscription is not changed: cancel it in Polar when the account stops paying",
+        "through it. Instance admins only. Idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBodyExamples("AdminAccountUpdateRequest", {
+        enterprise: {
+          summary: "Enterprise with custom limits",
+          value: { plan: "enterprise", words_limit: 2000000, monthly_credits: 50000, api_keys_per_project: null },
+        },
+        free: { summary: "Back to Free", value: { plan: "free" } },
+      }),
+      errors: [400, 403, 404],
+      responses: {
+        "200": jsonResponse("The account as it is now.", schemaRef("AdminAccount"), {
+          id: USER_ID,
+          email: "ana@example.com",
+          name: "Ana",
+          plan: "enterprise",
+          limits: { words: 2000000, monthly_credits: 50000, api_keys_per_project: null },
+          usage: { words: 1840 },
+          credits: { plan_left: 50000, purchased: 0 },
+        }),
+      },
+    }),
+  },
+  "/v1/admin/accounts/{id}/credits": {
+    parameters: [parameterRef("AccountId")],
+    post: operation({
+      operationId: "grantAdminCredits",
+      tag: "Admin",
+      summary: "Grant AI credits",
+      description: text(
+        "Adds purchased AI credits to the account (1 to 10,000,000), which never expire and are spent after the",
+        "plan's, and records the grant with the note. Instance admins only. Not idempotent: each call adds them.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("AdminCreditGrantRequest", { credits: 20000, note: "Pilot agreement" }),
+      errors: [400, 403, 404],
+      responses: {
+        "200": jsonResponse("The account as it is now.", schemaRef("AdminAccount"), {
+          id: USER_ID,
+          email: "ana@example.com",
+          name: "Ana",
+          plan: "free",
+          limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
+          usage: { words: 1840 },
+          credits: { plan_left: 62, purchased: 20000 },
+        }),
+      },
+    }),
+  },
 };
 
 // ---------- outgoing webhook requests ----------
@@ -3541,7 +4104,8 @@ function describeApi(origin: string): string {
       "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
-      "(410) when collecting a sign-in approved in the browser, and `internal` (500).",
+      "(410) when collecting a sign-in approved in the browser, `billing_disabled` (404) and",
+      "`billing_unavailable` (502) for billing, and `internal` (500).",
     ),
     "## Rate limits",
     text(
@@ -3585,6 +4149,14 @@ function describeApi(origin: string): string {
       "deletes always work, and so does reading and exporting. Machine translation translates the strings the",
       "credits left pay for and defers the rest; background machine translation (auto_mt) stops quietly when",
       "credits or words run out.",
+    ),
+    text(
+      "`GET /v1/auth/config` says whether the instance sells plans (`billing`). Polar takes the payments:",
+      "`GET /v1/billing/plans` lists the plans, prices and AI credit packs, `GET /v1/billing` the account's plan,",
+      "usage and credits, `POST /v1/billing/checkout` opens a checkout (or switches a live subscription) and",
+      "`POST /v1/billing/portal` opens Polar's customer portal. Plans and credits change when Polar's signed",
+      "webhook reaches `POST /v1/billing/webhook`. Instance admins (`ADMIN_EMAILS`) set an account's plan, with",
+      "custom limits for Enterprise, and grant credits under `/v1/admin/accounts`.",
     ),
     "## Pagination",
     text(
