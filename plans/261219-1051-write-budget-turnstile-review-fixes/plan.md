@@ -1,6 +1,6 @@
 # Review fixes, daily write budgets and Turnstile at sign-up
 
-Status: implemented on branch `claude/peaceful-gauss-waai4l`, in a new pull request into main. Not deployed: the user decides about deploying after reading the report.
+Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026-12-19 at the user's request, as Worker version `57f8b6af-53e3-4d91-9137-68471b46a0f7`. Turnstile is not configured there, so it stays off. Six points from the automated review of PR #6 are open (Follow-ups).
 
 ## Outcome
 
@@ -55,9 +55,21 @@ Status: implemented on branch `claude/peaceful-gauss-waai4l`, in a new pull requ
   - Turnstile on, with the always-pass test site key and secret: the sign-up form shows the widget, which solves itself. Submitting answers "The browser check did not pass or has expired. Complete it again and resubmit", because the strict check refuses test-key tokens (see above); the widget resets and solves again, and no account is created. Also seen in the phone layout with the dark theme.
   - Turnstile off: `GET /v1/auth/config` returns a null site key and sign-up works. With the account's write budget used up, editing a cell shows the budget message inline and keeps the text in the editor, and reading still works.
 
-## Deployment (when the user approves)
+## Deployment (2026-12-19)
 
-1. Time Travel bookmark of the remote database, and an export.
-2. `wrangler d1 migrations apply locodeck --remote` for 0007 (from PR #5).
-3. Deploy; the dashboard assets changed, so in a cloud session upload them through the Cloudflare API first (see the deployment notes of the previous plan).
-4. Optional, with the user: create the Turnstile widget, set `TURNSTILE_SITE_KEY`, `wrangler secret put TURNSTILE_SECRET`.
+- Restore point before any change: Time Travel bookmark `0000000e-00000000-00005146-3a2c4b254e10b19b901aa78066cdffac` (`wrangler d1 time-travel restore locodeck --bookmark=<bookmark>`), and a SQL export kept outside the repository.
+- Remote D1: migration 0007 applied, which adds `usage_daily`. The previous Worker ran unchanged on it.
+- Worker: version `57f8b6af-53e3-4d91-9137-68471b46a0f7` from main 1b5ae7d, with the three rate limiters, the hourly cron and the budget variables at their defaults. It replaced `3e202d1e-ed14-43ca-9c72-49e7d52cd647` (`wrangler rollback <version-id>`). The 8 dashboard files that changed were uploaded through the Cloudflare API first, as the previous plan's deployment notes describe, and the temporary staging object was deleted afterwards.
+- Checked on production without an account: `/v1/health`; `GET /v1/auth/config` with a null site key; the OpenAPI document with the batch endpoint and the write budget paragraph; the dashboard, its new modules and the frame protection header; the installer and the CLI source; `/mcp` answering 401 with `resource_metadata`; a sign-up with an invalid email reaching validation, so the sign-up budget check read the new table; a failed sign-in.
+- Not done: Turnstile, which needs a widget and the secret, with the user. The budgets keep their defaults; the account's plan (Free or Paid) is still unknown.
+
+## Follow-ups
+
+The automated review of PR #6 raised six points. Each was checked against the code and holds; none blocked the deployment, since they need two instances, rare timing or unusual input, and none damages stored data:
+
+1. The agent setup prompt pins only `login` to its instance: with the same project slug saved on two instances and a login on the other one, `init` and the MCP command can pick the other instance.
+2. `detectLanguage` tries partial matches in the whole name before exact dot segments (`en_US.fr.po` picks en over fr), and can take a region subtag for a language (`en-CA.json` as Catalan when only `ca` exists).
+3. The batch endpoint, like imports, is not atomic: when someone saves the same empty cell between its read and its insert, it fails after its new keys were created.
+4. The batch endpoint adds no work units for the rows it writes, unlike imports (`chargeWork`), so MCP `set_translations` costs less of the rate limit than it did through imports.
+5. The batch endpoint compares language tags case-sensitively (`pt-br` against a stored `pt-BR` gives 404), unlike imports.
+6. Batch auto-MT spends its 40 model calls on changed keys in order, including keys whose targets are already filled, so a later key with a missing target can be skipped.
