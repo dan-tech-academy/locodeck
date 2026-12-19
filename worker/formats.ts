@@ -22,14 +22,16 @@ export function flattenJson(obj: unknown, prefix = ""): Entry[] {
   return out;
 }
 
+// Objects without a prototype: a key such as "__proto__.x" becomes a nested key like any other,
+// instead of reaching Object.prototype, which every request in the isolate shares.
 export function unflattenJson(entries: Entry[]): Record<string, unknown> {
-  const root: Record<string, unknown> = {};
+  const root: Record<string, unknown> = Object.create(null);
   for (const { key, text } of entries) {
     const parts = key.split(".");
     let node = root;
     for (let i = 0; i < parts.length - 1; i++) {
       const p = parts[i];
-      if (typeof node[p] !== "object" || node[p] === null) node[p] = {};
+      if (typeof node[p] !== "object" || node[p] === null) node[p] = Object.create(null);
       node = node[p] as Record<string, unknown>;
     }
     node[parts[parts.length - 1]] = text;

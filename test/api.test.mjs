@@ -1258,3 +1258,26 @@ test("key lists are ordered by namespace and key, page after page", async () => 
 
   assert.equal((await api(`/v1/projects/${slug}`, { method: "DELETE", token: state.token })).status, 200);
 });
+
+test("nested JSON export keeps object-member names as plain keys", async () => {
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Proto check", slug: "proto-check" } });
+  assert.equal(created.status, 201);
+  const imported = await api("/v1/projects/proto-check/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "en", format: "flat-json", data: { "__proto__.auto_mt": "on", "app.title": "Title" } },
+  });
+  assert.ok(imported.status < 300, JSON.stringify(imported.body));
+
+  const exported = await api("/v1/projects/proto-check/export?language=en&format=json", { token: state.token, raw: true });
+  assert.equal(exported.status, 200);
+  const doc = JSON.parse(exported.text);
+  assert.ok(Object.hasOwn(doc, "__proto__"), exported.text);
+  assert.equal(doc.app.title, "Title");
+  // the prototype every request in the isolate shares was left alone: a body without auto_mt
+  // is not read as having one
+  const renamed = await api("/v1/projects/proto-check", { method: "PATCH", token: state.token, body: { name: "Proto check 2" } });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.equal((await api("/v1/projects/proto-check", { token: state.token })).body.auto_mt, false);
+  assert.equal((await api("/v1/projects/proto-check", { method: "DELETE", token: state.token })).status, 200);
+});
