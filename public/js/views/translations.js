@@ -7,7 +7,7 @@ import { getProject, invalidateProject } from "../session.js";
 import { setQuery } from "../router.js";
 import { html, raw, esc, nextId, debounce, fmtNumber, fmtPercent, fmtBytes, fmtRelative, timeAgo, plural, modKey } from "../ui/dom.js";
 import { icon, stateGlyph, STATE_LABEL } from "../ui/icons.js";
-import { setBusy, emptyState, coverageBar, coverageParts, copyText, announce, inlineCopy, skeletonLines } from "../ui/widgets.js";
+import { setBusy, emptyState, coverageBar, coverageParts, copyText, announce, inlineCopy, skeletonLines, errorDetail } from "../ui/widgets.js";
 import { openDialog, confirmDialog } from "../ui/dialog.js";
 import { openMenu, selectMarkup, mountSelect } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
@@ -729,8 +729,8 @@ export async function render(ctx) {
     if (focusCell) ed.td.focus({ preventScroll: true });
   }
 
-  function showEditorError(ed, message) {
-    ed.errEl.textContent = message;
+  function showEditorError(ed, err) {
+    ed.errEl.innerHTML = String(errorDetail(err, { inline: true, fallback: "Could not save" }));
     ed.errEl.hidden = false;
     ed.input.setAttribute("aria-invalid", "true");
   }
@@ -767,7 +767,7 @@ export async function render(ctx) {
         ed.td.classList.remove("is-saving");
         ed.input.readOnly = false;
         setBusy(ed.saveBtn, false);
-        showEditorError(ed, err?.message || "Could not save");
+        showEditorError(ed, err);
         if (reason !== "blur") ed.input.focus();
         return false;
       } finally {
@@ -1127,7 +1127,9 @@ export async function render(ctx) {
             created.text = text;
           } catch (err) {
             const e = new Error(`The key was added, but the base text was not saved. ${err.message}`);
-            e.details = { field: "text" };
+            // keeps the API's code, so a plan_limit refusal still shows its Upgrade action
+            e.code = err?.code;
+            e.details = { ...err?.details, field: "text" };
             throw e;
           }
         }

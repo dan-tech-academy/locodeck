@@ -2,7 +2,7 @@
 // the OAuth consent screen to sign in inline.
 import { api, setToken } from "../api.js";
 import { navigate, safeNext } from "../router.js";
-import { clearSession } from "../session.js";
+import { clearSession, getAuthConfig } from "../session.js";
 import { html, nextId } from "../ui/dom.js";
 import { icon, logoMark } from "../ui/icons.js";
 import { setBusy } from "../ui/widgets.js";
@@ -13,12 +13,6 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 // Instances that set TURNSTILE_SITE_KEY and TURNSTILE_SECRET ask for a Cloudflare Turnstile check
 // at sign-up; GET /v1/auth/config gives the site key, or null. The widget is rendered explicitly so
 // it can be reset after every attempt: a token is good for one sign-up only.
-let configRequest = null;
-const authConfig = () =>
-  (configRequest ??= api("/v1/auth/config").catch(() => {
-    configRequest = null;
-    return { turnstile_site_key: null };
-  }));
 
 const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=locodeckTurnstileLoaded";
 let scriptRequest = null;
@@ -44,7 +38,7 @@ function browserCheck(slot, signal) {
   let widgetId = null;
   let loadError = "";
   const ready = (async () => {
-    const { turnstile_site_key: siteKey } = await authConfig();
+    const { turnstile_site_key: siteKey } = await getAuthConfig();
     if (!siteKey || signal?.aborted) return;
     slot.hidden = false;
     try {
@@ -214,7 +208,12 @@ export async function render(ctx) {
       <div class="auth-slot"></div>
     </section>
     <p class="focus-foot">Self-hosted translation management. The REST API, CLI and MCP server live on this same instance.</p>
+    <p class="focus-foot" data-pricing hidden><a href="#/pricing">Pricing</a></p>
   </div>`);
+  // Plans exist only where the instance sells them, so the link waits for the instance settings.
+  getAuthConfig().then(({ billing }) => {
+    if (billing && !ctx.signal.aborted) ctx.root.querySelector("[data-pricing]").hidden = false;
+  });
   authForm(ctx.root.querySelector(".auth-slot"), {
     mode,
     signal: ctx.signal,

@@ -7,7 +7,7 @@ import { navigate } from "../router.js";
 import { getMe, logout } from "../session.js";
 import { html, nextId, timeAgo } from "../ui/dom.js";
 import { icon, logoMark } from "../ui/icons.js";
-import { setBusy, skeletonLines } from "../ui/widgets.js";
+import { setBusy, skeletonLines, showErrorBox } from "../ui/widgets.js";
 import { authForm } from "./auth.js";
 
 // the same alphabet and length as the server: no vowels and no digits that look like letters
@@ -247,8 +247,8 @@ export async function render(ctx) {
         setBusy(btn, false);
         approve.disabled = false;
         deny.disabled = false;
-        errorBox.querySelector(".callout__body").textContent = err?.message || "Something went wrong. Try again.";
-        errorBox.hidden = false;
+        // a plan with no room for another key in this project shows its Upgrade action here
+        showErrorBox(errorBox, err || "Something went wrong. Try again.");
       }
     };
     approve.addEventListener("click", () => decide("approve"), { signal: ctx.signal });

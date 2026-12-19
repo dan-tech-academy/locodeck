@@ -184,6 +184,10 @@
   --editor-input-max: 50vh;
   --search-w: 320px;
   --skel-title-w: 15rem;
+  /* pricing: four plan cards side by side on a wide screen, one per row on a phone */
+  --pricing-w: 1040px;
+  --plan-min: 220px;
+  --pack-min: 168px;
 
   /* Motion: state changes only */
   --dur-fast: 100ms;

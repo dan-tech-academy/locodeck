@@ -4,7 +4,7 @@ import { api, apiText, projectPath, enc } from "../api.js";
 import { getProject, baseLanguage, invalidateProject } from "../session.js";
 import { html, raw, nextId, fmtBytes, fmtNumber, downloadText } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { pageHeader, setBusy, inlineCopy, skeletonLines } from "../ui/widgets.js";
+import { pageHeader, setBusy, inlineCopy, skeletonLines, showErrorBox } from "../ui/widgets.js";
 import { selectMarkup, mountSelect } from "../ui/menu.js";
 import { toast } from "../ui/toast.js";
 import { crumbsFor, notFoundProject, langName, langNameAndTag } from "./shared.js";
@@ -197,10 +197,8 @@ export async function render(ctx) {
   ctx.root.querySelector(`#${ids.imLang}`).setAttribute("aria-labelledby", `${ids.imLang}-label ${ids.imLang}`);
   let file = null;
 
-  const showError = (msg) => {
-    importError.querySelector(".callout__body").textContent = msg;
-    importError.hidden = !msg;
-  };
+  // a message, or the API error itself so a plan_limit refusal shows its Upgrade action
+  const showError = (err) => showErrorBox(importError, err);
   const setFile = (f) => {
     file = f;
     showError("");
@@ -294,7 +292,7 @@ export async function render(ctx) {
         </div>`);
         toast("Import complete", { detail: `${fmtNumber(res.inserted)} inserted, ${fmtNumber(res.updated)} updated, ${fmtNumber(res.unchanged)} unchanged.` });
       } catch (err) {
-        if (!ctx.signal.aborted) showError(err.message);
+        if (!ctx.signal.aborted) showError(err);
       } finally {
         if (importBtn.isConnected) setBusy(importBtn, false);
       }

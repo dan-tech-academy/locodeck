@@ -4,7 +4,7 @@
 import { html, el, initials } from "./ui/dom.js";
 import { icon, logoMark } from "./ui/icons.js";
 import { openMenu } from "./ui/menu.js";
-import { getMe, getProject, listProjects, lastProject, setLastProject, onSessionChange } from "./session.js";
+import { getMe, getProject, listProjects, lastProject, setLastProject, onSessionChange, getAuthConfig, getBilling } from "./session.js";
 
 const PROJECT_NAV = [
   { id: "overview", label: "Overview", icon: "layout-dashboard", path: "" },
@@ -14,10 +14,14 @@ const PROJECT_NAV = [
   { id: "settings", label: "Settings", icon: "settings", path: "/settings" },
 ];
 
+// Billing shows only where the instance sells plans, and Admin only to its admins; both start
+// hidden and appear once the instance settings and the account's billing state are known.
 const GLOBAL_NAV = [
   { id: "projects", label: "Projects", icon: "folder", href: "#/projects" },
   { id: "developers", label: "Developers", icon: "terminal", href: "#/developers" },
   { id: "api", label: "API reference", icon: "book-open", href: "#/api" },
+  { id: "billing", label: "Billing", icon: "credit-card", href: "#/billing", hidden: true },
+  { id: "admin", label: "Admin", icon: "shield-check", href: "#/admin", hidden: true },
 ];
 
 export function createShell({ onLogout, onNewProject }) {
@@ -37,7 +41,7 @@ export function createShell({ onLogout, onNewProject }) {
       <nav class="nav" aria-label="Project" data-nav="project" hidden></nav>
       <nav class="nav" aria-label="Workspace" data-nav="global">
         <div class="nav__label">Workspace</div>
-        ${GLOBAL_NAV.map((n) => html`<a class="nav__link" href="${n.href}" data-section="${n.id}">${icon(n.icon)}<span>${n.label}</span></a>`)}
+        ${GLOBAL_NAV.map((n) => html`<a class="nav__link" href="${n.href}" data-section="${n.id}" ${n.hidden ? "hidden" : ""}>${icon(n.icon)}<span>${n.label}</span></a>`)}
       </nav>
     </aside>
     <div class="drawer-backdrop" data-action="close-drawer" hidden></div>
@@ -202,6 +206,24 @@ export function createShell({ onLogout, onNewProject }) {
     }
   }
 
+  // GET /v1/billing is asked only when billing is on: an instance without it has no plans to
+  // show, and its admins reach the admin page by its address.
+  async function renderAccountNav() {
+    const billingLink = root.querySelector('[data-nav="global"] [data-section="billing"]');
+    const adminLink = root.querySelector('[data-nav="global"] [data-section="admin"]');
+    const { billing } = await getAuthConfig();
+    billingLink.hidden = !billing;
+    let admin = false;
+    if (billing) {
+      try {
+        admin = (await getBilling())?.admin === true;
+      } catch {
+        admin = false;
+      }
+    }
+    adminLink.hidden = !admin;
+  }
+
   function update({ section = "", slug = "" } = {}) {
     state = { section, slug };
     if (slug) setLastProject(slug);
@@ -237,6 +259,7 @@ export function createShell({ onLogout, onNewProject }) {
         container.replaceChildren(root);
         me = null;
         renderUser();
+        renderAccountNav();
       }
     },
     unmount() {
