@@ -29,6 +29,26 @@ test("an imported file's name picks the most specific project language", () => {
   assert.equal(detectLanguage("pt_PT.json", ["pt", "en"]), "pt");
 });
 
+test("an exact locale in the name wins, and a region or script is never taken for a language", () => {
+  // a whole dot segment that is a project tag beats a partial match elsewhere in the name
+  assert.equal(detectLanguage("en_US.fr.po", ["en", "fr"]), "fr");
+  assert.equal(detectLanguage("fr.en_US.po", ["en", "fr"]), "fr");
+  // Canadian English, Brazilian Portuguese and Swiss French name no Catalan, Breton or Chamorro
+  assert.equal(detectLanguage("en-CA.json", ["ca", "vi"]), null);
+  assert.equal(detectLanguage("en_ca.json", ["ca", "vi"]), null);
+  assert.equal(detectLanguage("pt-br.json", ["br", "en"]), null);
+  assert.equal(detectLanguage("messages_fr_CH.json", ["ch", "en"]), null);
+  assert.equal(detectLanguage("zh_Hant_TW.json", ["tw", "en"]), null);
+  // falling back toward the language
+  assert.equal(detectLanguage("messages_fr_CA.json", ["fr", "fr-CA", "ca"]), "fr-CA");
+  assert.equal(detectLanguage("messages_fr_CA.json", ["fr", "ca"]), "fr");
+  assert.equal(detectLanguage("es-419.json", ["es", "en"]), "es");
+  // a language inside a longer name, in either case
+  assert.equal(detectLanguage("app_en.arb", ["en", "vi"]), "en");
+  assert.equal(detectLanguage("messages_EN.json", ["en", "vi"]), "en");
+  assert.equal(detectLanguage("values-fr-rCA/strings.xml", ["fr", "en"]), "fr");
+});
+
 test("the SDK snippet escapes the sample key and text, and names a namespace other than default", () => {
   const snippet = sdkSnippet("my-app", "vi", 'a"b<c>', "</script><b>&'", "errors");
   assert.ok(snippet.includes('<span data-lk="a&quot;b&lt;c&gt;">&lt;/script&gt;&lt;b&gt;&amp;&#39;</span>'), snippet);

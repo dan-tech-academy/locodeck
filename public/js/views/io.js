@@ -25,18 +25,40 @@ function detectFormat(name) {
   return "json";
 }
 
-// The project language a file name names, most specific match first: the whole name, then each
-// dot or path segment from the end (messages.fr.json, fr/messages.json). Inside a segment, runs
-// of "_" or "-" separated parts are tried longest first and left to right, so en_GB.json picks
-// en-GB over en, and de_CH.json picks de over ch (Chamorro).
+// A dot or path segment that is a locale and nothing else: a language with a script and region
+// written as such (en_US, zh-Hant-TW, es-419), or all in lower case after a two-letter language
+// (pt-br, zh-hant-tw). app_en is a name with a language in it, not a locale.
+const LOCALE_SEGMENT = [/^[a-zA-Z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|\d{3}))?$/, /^[a-z]{2}(-[a-z]{4})?(-([a-z]{2}|\d{3}))?$/];
+// a part written as a region or script, not as a language
+const SUBTAG = /^([A-Z]{2}|\d{3}|[A-Z][a-z]{3})$/;
+
+// The project language a file name names, or null. Exact first: a dot or path segment that is a
+// project tag, from the end, so en_US.fr.po is French. Then, from the end again, a locale segment
+// falls back toward its language and never to its region or script: de_CH.json is German, not
+// Chamorro, and en-CA.json is not Catalan. In other segments (messages_fr, app_en_GB) a run of "_"
+// or "-" separated parts starts at a language, left to right, and is tried longest first, so
+// app_en_GB.json picks en-GB over en; a region or script after a language starts no run.
 export function detectLanguage(name, tags) {
   const byLower = new Map(tags.map((t) => [t.toLowerCase(), t]));
-  const stem = name.replace(/\.[^.]+$/, "");
-  for (const segment of [stem, ...stem.split(/[./\\]/).filter(Boolean).reverse()]) {
-    const parts = segment.split(/[_-]/).filter(Boolean);
-    for (let len = parts.length; len >= 1; len--) {
-      for (let i = 0; i + len <= parts.length; i++) {
-        const tag = byLower.get(parts.slice(i, i + len).join("-").toLowerCase());
+  const tagOf = (parts) => byLower.get(parts.join("-").toLowerCase());
+  const segments = name
+    .replace(/\.[^.]+$/, "")
+    .split(/[./\\]/)
+    .filter(Boolean)
+    .reverse()
+    .map((segment) => segment.split(/[_-]/).filter(Boolean));
+  for (const parts of segments) {
+    const tag = tagOf(parts);
+    if (tag) return tag;
+  }
+  for (const parts of segments) {
+    const locale = LOCALE_SEGMENT.some((re) => re.test(parts.join("-")));
+    const subtag = parts.map(() => false);
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) subtag[i] = locale || (SUBTAG.test(parts[i]) && (subtag[i - 1] || /^[a-z]{2,3}$/i.test(parts[i - 1])));
+      if (subtag[i]) continue;
+      for (let end = parts.length; end > i; end--) {
+        const tag = tagOf(parts.slice(i, end));
         if (tag) return tag;
       }
     }
