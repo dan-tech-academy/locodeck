@@ -83,10 +83,12 @@ function validate(schema: Schema, value: unknown, path: string): string | null {
       const obj = value as Record<string, unknown>;
       const props = schema.properties ?? {};
       for (const name of schema.required ?? []) {
-        if (obj[name] === undefined || obj[name] === null) return `Missing required argument: ${path ? `${path}.` : ""}${name}`;
+        const v = Object.hasOwn(obj, name) ? obj[name] : undefined;
+        if (v === undefined || v === null) return `Missing required argument: ${path ? `${path}.` : ""}${name}`;
       }
       for (const [name, v] of Object.entries(obj)) {
-        const sub = props[name];
+        // own properties only: "constructor" or "toString" are unknown arguments, not inherited schemas
+        const sub = Object.hasOwn(props, name) ? props[name] : undefined;
         if (!sub) {
           if (schema.additionalProperties === false) {
             const allowed = Object.keys(props);
@@ -425,7 +427,8 @@ const TOOLS: Tool[] = [
         if (!language) throw new ToolFailure(`items[${i}] has no language and no default language was given`);
         const namespace = item.namespace || a.namespace || "default";
         const id = JSON.stringify([language, namespace]);
-        if (!groups.has(id)) groups.set(id, { language, namespace, data: {} });
+        // no prototype, so a key named "__proto__" is stored like any other key
+        if (!groups.has(id)) groups.set(id, { language, namespace, data: Object.create(null) });
         groups.get(id)!.data[item.key] = item.text;
       }
       if (groups.size > 10) throw new ToolFailure("Too many language/namespace combinations in one call (max 10); split the call");

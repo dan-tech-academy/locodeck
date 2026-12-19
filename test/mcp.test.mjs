@@ -196,6 +196,20 @@ test("bad arguments come back as tool errors the model can fix", async () => {
   assert.match(await toolError(client, "list_translations", { project: "mcp-demo", languages: ["xx"] }), /Language 'xx' not found/);
   // null for an optional argument means "not given"
   await ok(client, "list_translations", { project: "mcp-demo", namespace: null });
+  // members every object inherits are not arguments
+  assert.match(await toolError(client, "get_project", { project: "mcp-demo", constructor: 1 }), /Unknown argument: constructor/);
+  // keys named like those members are stored like any other key
+  await ok(client, "set_translations", {
+    project: "mcp-demo",
+    language: "vi",
+    namespace: "proto",
+    items: [
+      { key: "__proto__", text: "một" },
+      { key: "constructor", text: "hai" },
+    ],
+  });
+  const stored = await api("/v1/projects/mcp-demo/keys?namespace=proto", { token: state.token });
+  assert.deepEqual(stored.body.data.map((k) => k.key).sort(), ["__proto__", "constructor"]);
 
   await assert.rejects(
     () => client.callTool({ name: "drop_database", arguments: {} }),
