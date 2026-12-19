@@ -92,6 +92,15 @@ export function optString(obj: Record<string, unknown>, field: string, max = 100
   return v;
 }
 
+// A name a client gives itself, as one readable line for a consent or approval screen: no control,
+// format (bidi overrides, zero-width), separator or unpaired surrogate characters that could
+// disguise it, at most 100 characters.
+export function cleanName(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback;
+  const name = raw.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+  return [...name].slice(0, 100).join("") || fallback;
+}
+
 export function slugify(name: string): string {
   return name
     .toLowerCase()

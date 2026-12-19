@@ -43,7 +43,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step. Light and dark themes, a Developers area (CLI, MCP, tokens, connected apps) and a built-in API reference
 - **Agent-friendly** — consistent error envelopes, cursor pagination, natural-key addressing (`namespace` + `key` + `language`, no internal IDs needed), `--json` output on every CLI command
 - MCP server at `/mcp` with built-in OAuth 2.1: connect claude.ai, ChatGPT, Claude Code, Cursor or VS Code by URL, or run `locodeck mcp` for local agents
-- **Set up with an AI agent** — a project without keys offers one prompt to paste into Claude Code, Cursor, Codex or another coding agent: it installs the CLI and the MCP server, links the repository to the project and pushes the translations the repository already has, while the dashboard shows the keys arriving
+- **Set up with an AI agent** — a project without keys offers one prompt to paste into Claude Code, Cursor, Codex or another coding agent: it installs the CLI and the MCP server, links the repository to the project and pushes the translations the repository already has, while the dashboard shows the keys arriving. The prompt holds no key: the agent asks for access to the project, and you approve it in your browser
 - One-line CLI install from any instance (`curl <instance>/install.sh | sh`), and an OpenAPI 3.1 document at `/v1/openapi.json`
 - **Cost guards** — rate limits per account, key and address, a daily machine translation cap, daily budgets for the database rows each account and the whole instance write, and optional Turnstile bot protection at sign-up
 
@@ -134,6 +134,10 @@ From a checkout of this repository, `node cli/bin/locodeck.mjs` runs the same CL
 locodeck login --email you@example.com --password '…'
 # or save a project API key for that project only (kept in ~/.locodeck/config.json)
 locodeck login --api-key ldk_prj_… --project my-app
+# or get a key for one project by approving it in a browser where you are signed in:
+# the first command prints a link and a code, --wait saves the key once you approve
+locodeck login --project my-app
+locodeck login --project my-app --wait
 # or pass a project API key per run, nothing saved
 export LOCODECK_API_KEY=ldk_prj_…
 
@@ -181,9 +185,11 @@ locodeck webhooks list
 
 Environment variables: `LOCODECK_BASE_URL`, `LOCODECK_API_KEY`, `LOCODECK_PROJECT`.
 
-Credentials, most specific first: `--api-key` or `LOCODECK_API_KEY`, then `--token`, then a project key saved with `login --api-key` (used only for its own project on its own instance), then the saved login. `projects` and `settings` act for your account, so they use the saved login even where a project key is saved. `logout` revokes the login and forgets saved project keys.
+Credentials, most specific first: `--api-key` or `LOCODECK_API_KEY`, then `--token`, then a project key saved with `login --api-key` or `login --project` (used only for its own project on its own instance), then the saved login. `projects` and `settings` act for your account, so they use the saved login even where a project key is saved. `logout` revokes the login and forgets saved project keys.
 
 A credential goes only to the instance it belongs to. A key or token given with `--api-key`, `LOCODECK_API_KEY` or `--token` goes to `--base-url` or `LOCODECK_BASE_URL` when one is set. Otherwise it goes to the instance that this copy of the CLI comes from, the saved login and the linked project all point to; when they point to different instances, the CLI exits with code 2 (`base_url_required`) instead of guessing. With both `LOCODECK_API_KEY` and `LOCODECK_BASE_URL` set, the key belongs to that instance: a `--base-url` naming another one exits with code 2 (`base_url_required`) instead of sending the key there, which also keeps an MCP server that inherits your shell's environment from handing it to another instance. The same slug can name different projects on different instances, so when keys for a project are saved for more than one instance, a command needs `--base-url`, `LOCODECK_BASE_URL` or a linked repository to pick one, and otherwise exits with code 2 (`base_url_required`) too.
+
+`login --project <slug>` without a credential asks for access to that one project, so no key has to be copied anywhere. It prints a link to `<instance>/device` with a code of 8 letters, such as `BCDF-GHJK`. The project's owner opens the link, signs in if needed, checks that the page shows the same code, and approves. `login --project <slug> --wait` then saves a new project API key with the `read` and `write` scopes, named after the machine, in `~/.locodeck/config.json`, and never prints it, also not with `--json`. A request lasts 15 minutes: running either command again continues it, and a denied or expired one exits with code 1 (`access_denied` or `expired`). When a working key for the project is already saved, the command asks nobody. The owner can revoke the key in the project's settings, under API keys, like any other.
 
 Exit codes: `0` ok, `1` error (error envelope on stderr/stdout), `2` usage.
 
@@ -264,11 +270,15 @@ The full reference is the OpenAPI 3.1 document at `GET /v1/openapi.json` (no aut
 | POST | `/v1/auth/logout` | revoke current token |
 | GET | `/v1/me` | current user |
 | GET/POST/DELETE | `/v1/auth/tokens[/:id]` | manage extra PATs |
+| POST | `/v1/auth/device` | `{project, client_name?}` → start a sign-in that the project's owner approves in the browser (no auth): `{device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval}` |
+| POST | `/v1/auth/device/token` | `{device_code}` → 202 while pending, 200 with a new project API key once approved (handed out once), 403 `access_denied`, 410 `expired` |
+| GET | `/v1/auth/device/:code` | a sign-in request, for the approval page (signed-in users) |
+| POST | `/v1/auth/device/:code/approve`, `/deny` | decide it; only the owner of the project it names can |
 | GET | `/v1/oauth/requests/:id` | pending OAuth consent request (used by the consent screen) |
 | POST | `/v1/oauth/requests/:id/approve`, `/deny` | decide it, `{ redirect_to }` |
 | GET/DELETE | `/v1/oauth/grants[/:id]` | list / disconnect connected apps |
 
-OAuth protocol endpoints live outside `/v1`: `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`.
+OAuth protocol endpoints live outside `/v1`: `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`. So does `GET /device`, the short link the CLI prints, which opens the dashboard's approval page.
 
 ### Projects
 
@@ -347,6 +357,8 @@ Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Wo
 |---|---|---|
 | Sign-in attempts, failed ones included | 10 a minute | client address |
 | Sign-ups | 5 a minute | client address |
+| Sign-in requests approved in the browser (`login --project`) | 5 a minute | client address |
+| Sign-in codes looked up, approved or denied | 10 a minute | signed-in account |
 | REST API and MCP requests | 100 units per 10 seconds: a read costs 1, a write 2 | signed-in account (all its tokens and connected apps together); project API key for writes, key and client address for reads; client address without valid credentials |
 | Work counted once it is done | 1 more unit per 20 rows an import changed, per 2 strings machine translated, per 256 KB of screenshot | the same allowance as the request |
 | OAuth client registrations and authorization requests | 30 a minute | client address |
@@ -357,7 +369,7 @@ A limited request gets HTTP 429 with code `rate_limited` and a `Retry-After` hea
 
 When the day's machine translation characters are used up, `POST /translate` answers 429 `quota_exceeded` until 00:00 UTC. A call that only partly fits translates what fits and lists the other keys in `deferred_keys`, and every result reports `mt_quota` (`limit`, `used`, `resets_at`). Change the cap with `MT_DAILY_CHAR_LIMIT` under `vars` in `wrangler.jsonc`, or set it to `0` to turn machine translation off. The default keeps short UI strings close to the 10,000 neurons Workers AI gives away each day.
 
-D1 bills the rows a write touches, index entries included, so locodeck counts the rows each REST API and MCP request writes (D1's `rows_written`), the background work it starts included, and adds them to the day's total of the account it acts for and to the instance's. A sign-up writes about 7 rows, a new project 8, a new key with its text 12, a new translation 8, a changed one 4 and an unchanged one none. Once a total reaches its budget, requests that create or change something get 429 `quota_exceeded`, with `details.scope` set to `account` or `instance`, until 00:00 UTC. Reading, deleting, signing in and signing out still work, and sign-ups pause while the instance's budget is used up. A request that starts with budget left runs to the end, so one import of 2,000 new keys can go about 24,000 rows over.
+D1 bills the rows a write touches, index entries included, so locodeck counts the rows each REST API and MCP request writes (D1's `rows_written`), the background work it starts included, and adds them to the day's total of the account it acts for and to the instance's. A sign-up writes about 7 rows, a new project 8, a new key with its text 12, a new translation 8, a changed one 4 and an unchanged one none. Once a total reaches its budget, requests that create or change something get 429 `quota_exceeded`, with `details.scope` set to `account` or `instance`, until 00:00 UTC. Reading, deleting, signing in and signing out still work, and sign-ups and new browser sign-in requests pause while the instance's budget is used up. A request that starts with budget left runs to the end, so one import of 2,000 new keys can go about 24,000 rows over.
 
 Change the budgets with `ACCOUNT_DAILY_WRITE_LIMIT` and `DAILY_WRITE_LIMIT` under `vars` in `wrangler.jsonc`; `0` makes the instance read-only (503 `read_only`). The defaults keep a month of full days (30 million rows) inside the 50 million rows a month the Workers Paid plan includes. On the Workers Free plan, D1 stops every database of your Cloudflare account for the rest of the day after 100,000 rows written, so set both lower there, for example 10,000 per account and 50,000 for the instance, which leaves room for overruns and for the writes the budget does not count: the OAuth endpoints, the hourly cleanup and last-used times.
 
@@ -422,7 +434,7 @@ npm run dev     # wrangler dev --local on :8787
 npm test        # 124 tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
 ```
 
-Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
+Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner decides, once, before it expires, and the key is handed out once), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
 
 ## Agent integration
 
@@ -444,7 +456,7 @@ locodeck translate --lang vi        # fill missing with AI
 locodeck push                       # sync up local edits
 ```
 
-To start from an existing repository, open a project that has no keys yet and choose **Create setup prompt** (on the overview, or **Set up with an AI agent** in the empty editor). The prompt carries a new `read,write` key for that project, shown once and revocable in Settings, and walks a coding agent through `install.sh`, `locodeck login --api-key`, `locodeck mcp --project`, `locodeck init`, `locodeck languages add` and `locodeck push`. The login, MCP and `init` commands name the instance with `--base-url`, and the commands after `init` follow the link, so a project with the same slug on another instance is never touched. The dashboard watches for the first keys and links to the editor when they arrive.
+To start from an existing repository, open a project that has no keys yet and choose **Show setup prompt** (on the overview, or **Set up with an AI agent** in the empty editor). The prompt holds no key. It walks a coding agent through `install.sh`, `locodeck login --project` (the agent shows you a link and a code, you approve in the browser, and `--wait` saves a `read,write` key for that project on the agent's machine), `locodeck mcp --project`, `locodeck init`, `locodeck languages add` and `locodeck push`. The login, MCP and `init` commands name the instance with `--base-url`, and the commands after `init` follow the link, so a project with the same slug on another instance is never touched. The dashboard watches for the first keys and links to the editor when they arrive.
 
 ## Roadmap
 

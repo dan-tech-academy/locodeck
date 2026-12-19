@@ -1,7 +1,8 @@
 // "Set up with an AI agent", offered while a project has no keys: one prompt that a coding agent
 // follows to install the CLI and the MCP server, link the repository to this project and push
-// the translations the repository already has. The prompt carries a project API key made for it,
-// so it is only built when the user asks for it, and the page then watches for the first keys.
+// the translations the repository already has. The prompt holds no secret: the agent asks for
+// access with `locodeck login --project`, and the user approves it on the #/device page. Once the
+// prompt is shown, the page watches for the first keys.
 import { api, projectPath } from "../api.js";
 import { getProject, invalidateProject } from "../session.js";
 import { html, plural } from "../ui/dom.js";
@@ -11,7 +12,6 @@ import { openDialog } from "../ui/dialog.js";
 import { toast, toastError } from "../ui/toast.js";
 import { agentSetupPrompt } from "../snippets.js";
 
-const KEY_NAME = "AI agent setup";
 const POLL_MS = 4000;
 const POLL_FOR_MS = 30 * 60 * 1000;
 
@@ -20,15 +20,15 @@ export const AGENT_SETUP_INTRO =
 
 function startMarkup() {
   return html`<div class="agent-setup__start">
-    <button type="button" class="btn btn--primary" data-action="agent-prompt">${icon("bot")}<span>Create setup prompt</span></button>
-    <span class="agent-setup__hint">Adds an API key named “${KEY_NAME}” to this project. You can revoke it in Settings.</span>
+    <button type="button" class="btn btn--primary" data-action="agent-prompt">${icon("bot")}<span>Show setup prompt</span></button>
+    <span class="agent-setup__hint">The prompt holds no key. Your agent asks for access, and you approve it in this browser.</span>
   </div>`;
 }
 
 function promptMarkup(prompt) {
-  return html`<div class="callout callout--warning">${icon("lock")}<div class="callout__body">
-      <span class="callout__title">This prompt contains a new API key</span>
-      <span>It can read and write this project and is shown only now. Paste the prompt into your agent only, and revoke the key in Settings when you no longer need it.</span>
+  return html`<div class="callout callout--accent">${icon("shield-check")}<div class="callout__body">
+      <span class="callout__title">No secret in this prompt</span>
+      <span>Your agent asks for access to this project and shows you a link and a code. Approve only when the page shows the code your agent gave you. The key it gets can read and write this project only, and you can revoke it in Settings, under API keys.</span>
     </div></div>
     <div class="code agent-setup__prompt">
       <div class="code__head"><span class="code__label">Prompt for your agent</span>${copyButton(prompt, { label: "Copy prompt", withLabel: true, variant: "primary" })}</div>
@@ -80,8 +80,7 @@ function watchForKeys(slug, statusEl, signal, onArrived) {
   setTimeout(tick, POLL_MS);
 }
 
-// Runs the flow inside a container that shows the start button: create the key, show the prompt,
-// watch for keys. `onOpenEditor` runs from the "Open editor" button once keys have arrived, and
+// Runs the flow inside a container that shows the start button: show the prompt, watch for keys. `onOpenEditor` runs from the "Open editor" button once keys have arrived, and
 // `onArrived` with the key count each time it grows.
 export function mountAgentSetup(container, { slug, signal, onOpenEditor, onArrived }) {
   container.addEventListener(
@@ -94,16 +93,11 @@ export function mountAgentSetup(container, { slug, signal, onOpenEditor, onArriv
         return;
       }
       if (t.dataset.action !== "agent-prompt") return;
-      setBusy(t, true, "Creating key");
+      setBusy(t, true, "Loading");
       let prompt;
       try {
-        const project = await getProject(slug, { force: true });
-        const res = await api(projectPath(slug, "/api-keys"), {
-          method: "POST",
-          body: { name: KEY_NAME, scopes: "read,write" },
-          signal,
-        });
-        prompt = agentSetupPrompt({ project, key: res.key });
+        // fresh languages: the prompt lists the ones the project already has
+        prompt = agentSetupPrompt({ project: await getProject(slug, { force: true }) });
       } catch (err) {
         if (err?.name === "AbortError") return;
         setBusy(t, false);

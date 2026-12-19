@@ -14,7 +14,7 @@ import type { Context } from "hono";
 import { activityIsStale, requireSessionUser, resolveActor, type Actor } from "./auth.ts";
 import { limitedAddress, take } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { err, json, nowIso, randomToken, sha256hex, uuid } from "./util.ts";
+import { cleanName, err, json, nowIso, randomToken, sha256hex, uuid } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 type Ctx = Context<Env>;
@@ -241,14 +241,6 @@ function httpsUrlOrNull(raw: unknown): string | null {
   } catch {
     return null;
   }
-}
-
-function cleanName(raw: unknown, fallback: string): string {
-  if (typeof raw !== "string") return fallback;
-  // a single readable line on the consent screen: no control, format (bidi overrides,
-  // zero-width), separator or unpaired surrogate characters that could disguise the name
-  const name = raw.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
-  return [...name].slice(0, 100).join("") || fallback;
 }
 
 function timingSafeEqualStr(a: string, b: string): boolean {

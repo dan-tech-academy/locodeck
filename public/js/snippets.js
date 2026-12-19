@@ -131,12 +131,13 @@ export function mcpTokenVariants() {
 // and the MCP server, links the repository to this project and pushes the translations the
 // repository already has. `key` is a project API key made for the agent. Every command in it is
 // one the CLI runs as written (test/cli.test.mjs checks that).
-export function agentSetupPrompt({ origin: o = origin(), project, key }) {
+export function agentSetupPrompt({ origin: o = origin(), project }) {
   const slug = project.slug;
   const base = project.languages.find((l) => l.is_base)?.tag || "en";
   const tags = project.languages.map((l) => l.tag);
   // every command that is not run inside the linked repository names the instance itself: the same
   // slug can be a different project on another instance this machine has a key or login for
+  const login = `locodeck login --project ${slug} --base-url ${o}`;
   const mcpArgs = ["mcp", "--project", slug, "--base-url", o];
   const mcpCommand = `locodeck ${mcpArgs.join(" ")}`;
   const stdio = JSON.stringify({ mcpServers: { locodeck: { command: "locodeck", args: mcpArgs } } });
@@ -148,9 +149,8 @@ Project details
 - Project: ${project.name} (slug: ${slug})
 - Base (source) language: ${base}
 - Languages already in the project: ${tags.join(", ")}
-- Project API key: ${key}
 
-The API key can read and write this one project. Use it only in the locodeck login command below, and keep it out of the repository, commit messages, logs and your summary.
+You need no API key or password: in step 2 you ask for access to this one project, and I approve it in my browser. Never ask me to paste a key, a token or a password into this chat.
 
 Run these steps yourself, from the root of the repository. If a step fails, stop and show me the command and its error instead of working around it.
 
@@ -159,8 +159,11 @@ Run these steps yourself, from the root of the repository. If a step fails, stop
    Windows PowerShell: irm ${o}/install.ps1 | iex
    If locodeck is not on your PATH afterwards, call it by the full path the installer printed.
 
-2. Save the key on this machine. It is stored in ~/.locodeck/config.json, outside the repository, for this project on this instance only:
-   locodeck login --api-key ${key} --project ${slug} --base-url ${o}
+2. Ask me for access to the project:
+   ${login}
+   It prints a link and a code. Show me both, and ask me to open the link, check that the page shows the same code, and approve. If it says instead that this machine already has a working key for the project, go on with step 3. Then run:
+   ${login} --wait
+   It waits until I have decided, then saves a key for this project in ~/.locodeck/config.json, outside the repository, without printing it. If your tool stops the command before I decide, run it again: it continues the same request. If I deny the request, stop and ask me what to do. If the request expires (after 15 minutes), start again with the first command.
 
 3. Add the locodeck MCP server to your own MCP settings, so you can work on these translations later. The server is the command ${mcpCommand}. It uses the key saved in step 2, so the configuration holds no secret.
    Claude Code: claude mcp add locodeck -- ${mcpCommand}

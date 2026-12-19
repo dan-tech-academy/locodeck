@@ -121,6 +121,7 @@ projectRoutes.delete("/:slug", async (c) => {
     c.env.DB.prepare("DELETE FROM keys WHERE project_id = ?").bind(project.id),
     c.env.DB.prepare("DELETE FROM languages WHERE project_id = ?").bind(project.id),
     c.env.DB.prepare("DELETE FROM api_keys WHERE project_id = ?").bind(project.id),
+    c.env.DB.prepare("DELETE FROM device_logins WHERE project_id = ? OR project_slug = ?").bind(project.id, project.slug),
     c.env.DB
       .prepare("DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT id FROM webhooks WHERE project_id = ?)")
       .bind(project.id),

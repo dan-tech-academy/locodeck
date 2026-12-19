@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
@@ -407,6 +407,30 @@ const promptLine = (prompt, re) => {
   return m[1].trim();
 };
 
+// Step 2 of the prompt: the first login command prints a link and a code, the project's owner
+// approves the code as the dashboard's #/device page does, and the --wait command collects the key.
+// Returns the saved key, after checking that no output shows it.
+async function promptSignIn(prompt, run, cfgFile, slug) {
+  const ask = await run(promptLine(prompt, /^\s*(locodeck login --project \S+ --base-url \S+)$/m));
+  assert.equal(ask.status, 0, ask.stderr);
+  const link = ask.stdout.match(/^ {2}(\S+\/device\?code=([A-Z]{4}-[A-Z]{4}))$/m);
+  assert.ok(link, `no approval link in: ${ask.stdout}`);
+  assert.equal(link[1], `${BASE}/device?code=${link[2]}`);
+  assert.ok(ask.stdout.includes(`shows the code ${link[2]}`), ask.stdout);
+  const approved = await api(`/v1/auth/device/${link[2]}/approve`, { method: "POST", token: state.token });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+  const collect = await run(promptLine(prompt, /^\s*(locodeck login --project \S+ --base-url \S+ --wait)$/m));
+  assert.equal(collect.status, 0, collect.stderr);
+  assert.match(collect.stdout, new RegExp(`^approved: saved a key for project '${slug}'`, "m"));
+  assert.equal(statSync(cfgFile).mode & 0o777, 0o600);
+  const cfg = JSON.parse(readFileSync(cfgFile, "utf8"));
+  const key = cfg.api_keys[BASE][slug];
+  assert.match(key, /^ldk_prj_[0-9a-f]{48}$/);
+  assert.equal(cfg.pending_logins, undefined);
+  for (const out of [ask.stdout, ask.stderr, collect.stdout, collect.stderr]) assert.ok(!out.includes(key), "the key is never printed");
+  return key;
+}
+
 test("the agent setup prompt's commands link an empty project and push the repository's files", async () => {
   const created = await api("/v1/projects", {
     method: "POST",
@@ -414,17 +438,11 @@ test("the agent setup prompt's commands link an empty project and push the repos
     body: { name: "Agent Repo", slug: "agent-repo", base_language: "en" },
   });
   assert.equal(created.status, 201);
-  const keyRes = await api("/v1/projects/agent-repo/api-keys", {
-    method: "POST",
-    token: state.token,
-    body: { name: "AI agent setup", scopes: "read,write" },
-  });
-  const key = keyRes.body.key;
   const project = (await api("/v1/projects/agent-repo", { token: state.token })).body;
   const { agentSetupPrompt } = await import("../public/js/snippets.js");
-  const prompt = agentSetupPrompt({ origin: BASE, project, key });
+  const prompt = agentSetupPrompt({ origin: BASE, project });
   assert.ok(prompt.includes(`${BASE}/install.sh`) && prompt.includes(`${BASE}/install.ps1`));
-  assert.equal(prompt.split(key).length - 1, 2, "the key appears in the details and the login command only");
+  assert.ok(!prompt.includes("ldk_") && !prompt.includes("--api-key"), "the prompt holds no key");
 
   // a repository with flat <lang>.json files and an i18next-style namespace file
   const home = mkdtempSync(join(tmpdir(), "locodeck-agent-home-"));
@@ -437,15 +455,16 @@ test("the agent setup prompt's commands link an empty project and push the repos
   writeFileSync(join(repo, "public/locales/en/common.json"), JSON.stringify({ ok: "OK", cancel: "Cancel" }));
   const run = agentShell(home, repo);
 
-  // step 2: save the key, exactly as the prompt writes it
-  const login = run(promptLine(prompt, /^\s*(locodeck login .+)$/m));
-  assert.equal(login.status, 0, login.stderr);
-  assert.ok(!login.stdout.includes(key) && !login.stderr.includes(key), "the key is never printed");
+  // step 2: ask for access, approve it as the owner, collect the key, exactly as the prompt says
   const cfgFile = join(home, ".locodeck/config.json");
-  assert.equal(statSync(cfgFile).mode & 0o777, 0o600);
-  const cfg = JSON.parse(readFileSync(cfgFile, "utf8"));
-  assert.equal(cfg.api_keys[BASE]["agent-repo"], key);
-  assert.equal(cfg.token, undefined);
+  const key = await promptSignIn(prompt, run, cfgFile, "agent-repo");
+  assert.equal(JSON.parse(readFileSync(cfgFile, "utf8")).token, undefined);
+  // the key is listed in the project's settings, named after the machine, without machine translation
+  const listed = (await api("/v1/projects/agent-repo/api-keys", { token: state.token })).body.data;
+  assert.deepEqual(
+    listed.map((k) => [k.name, k.scopes]),
+    [[`locodeck CLI on ${hostname()}`, ["read", "write"]]],
+  );
 
   // a wrong key is refused and nothing is saved
   const bad = run("locodeck login --api-key ldk_prj_wrong --project agent-repo");
@@ -552,14 +571,9 @@ test("the agent setup prompt keeps the agent on its instance when another one ha
     body: { name: "Twin Repo", slug: "twin-repo", base_language: "en" },
   });
   assert.equal(created.status, 201);
-  const keyRes = await api("/v1/projects/twin-repo/api-keys", {
-    method: "POST",
-    token: state.token,
-    body: { name: "AI agent setup", scopes: "read,write" },
-  });
   const project = (await api("/v1/projects/twin-repo", { token: state.token })).body;
   const { agentSetupPrompt } = await import("../public/js/snippets.js");
-  const prompt = agentSetupPrompt({ origin: BASE, project, key: keyRes.body.key });
+  const prompt = agentSetupPrompt({ origin: BASE, project });
 
   // This machine is signed in to another instance and keeps a key for that instance's own
   // twin-repo. The other instance records every request that reaches it.
@@ -574,6 +588,7 @@ test("the agent setup prompt keeps the agent on its instance when another one ha
   const home = mkdtempSync(join(tmpdir(), "locodeck-twin-home-"));
   const repo = mkdtempSync(join(tmpdir(), "locodeck-twin-repo-"));
   mkdirSync(join(home, ".locodeck"));
+  // written as another tool might, readable by others: the CLI narrows it before saving a key in it
   writeFileSync(
     join(home, ".locodeck/config.json"),
     JSON.stringify({ base_url: otherUrl, token: "ldk_pat_other_instance", api_keys: { [otherUrl]: { "twin-repo": "ldk_prj_other_instance" } } }),
@@ -592,11 +607,11 @@ test("the agent setup prompt keeps the agent on its instance when another one ha
   };
 
   try {
-    // step 2 saves this instance's key next to the other one
-    const login = await run(promptLine(prompt, /^\s*(locodeck login .+)$/m));
-    assert.equal(login.status, 0, login.stderr);
+    // step 2 asks this instance, and saves its key next to the other one
+    await promptSignIn(prompt, run, join(home, ".locodeck/config.json"), "twin-repo");
     const cfg = JSON.parse(readFileSync(join(home, ".locodeck/config.json"), "utf8"));
     assert.deepEqual(Object.keys(cfg.api_keys).sort(), [BASE, otherUrl].sort());
+    assert.equal(cfg.api_keys[otherUrl]["twin-repo"], "ldk_prj_other_instance");
 
     // a command that names neither the instance nor a linked repository asks which one: neither
     // the login nor the instance the CLI comes from decides
@@ -633,6 +648,120 @@ test("the agent setup prompt keeps the agent on its instance when another one ha
     assert.deepEqual(seen, [], "nothing reached the other instance");
   } finally {
     await new Promise((resolve) => other.close(resolve));
+  }
+});
+
+test("login --project gets a key that the owner approves in the browser, and never prints it", async () => {
+  const created = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: "Approved Repo", slug: "approved-repo", base_language: "en" },
+  });
+  assert.equal(created.status, 201);
+  const CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
+  const home = mkdtempSync(join(tmpdir(), "locodeck-device-home-"));
+  const cwd = mkdtempSync(join(tmpdir(), "locodeck-device-cwd-"));
+  const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: BASE };
+  delete env.LOCODECK_API_KEY;
+  delete env.LOCODECK_PROJECT;
+  const run = (...args) => runNode(CLI, args, { cwd, env });
+  const cfgFile = join(home, ".locodeck/config.json");
+  const config = () => JSON.parse(readFileSync(cfgFile, "utf8"));
+  const outputs = [];
+  const keep = (res) => (outputs.push(res.stdout, res.stderr), res);
+
+  // the first run prints a link and a code, and keeps the request for the next run
+  const first = keep(await run("login", "--project", "approved-repo", "--json"));
+  assert.equal(first.status, 0, first.stderr);
+  const started = JSON.parse(first.stdout);
+  assert.equal(started.status, "pending");
+  assert.match(started.user_code, CODE);
+  assert.equal(started.verification_uri_complete, `${BASE}/device?code=${started.user_code}`);
+  assert.equal(started.next, `locodeck login --project approved-repo --base-url ${BASE} --wait`);
+  const pending = config().pending_logins[BASE]["approved-repo"];
+  assert.match(pending.device_code, /^ldk_dev_[0-9a-f]{48}$/);
+  assert.ok(!first.stdout.includes(pending.device_code), "the device code stays in the config file");
+  assert.equal(statSync(cfgFile).mode & 0o777, 0o600);
+
+  // running it again shows the same request
+  const second = keep(await run("login", "--project", "approved-repo"));
+  assert.equal(second.status, 0, second.stderr);
+  assert.ok(second.stdout.includes(`  ${BASE}/device?code=${started.user_code}\n`), second.stdout);
+  assert.ok(second.stdout.includes(`Once it is approved, run: locodeck login --project approved-repo --base-url ${BASE} --wait`));
+  assert.equal(config().pending_logins[BASE]["approved-repo"].device_code, pending.device_code);
+
+  // --wait waits for the decision: the owner approves while it runs
+  const waiting = run("login", "--project", "approved-repo", "--wait", "--json");
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  const approved = await api(`/v1/auth/device/${started.user_code}/approve`, { method: "POST", token: state.token });
+  assert.equal(approved.status, 200);
+  const done = keep(await waiting);
+  assert.equal(done.status, 0, done.stderr);
+  const result = JSON.parse(done.stdout);
+  assert.equal(result.status, "approved");
+  assert.deepEqual(result.project, { slug: "approved-repo", name: "Approved Repo" });
+  assert.deepEqual(result.scopes, ["read", "write"]);
+  assert.ok(done.stderr.includes(started.user_code), "with --json the steps go to stderr");
+  const key = config().api_keys[BASE]["approved-repo"];
+  assert.match(key, /^ldk_prj_[0-9a-f]{48}$/);
+  assert.equal(config().pending_logins, undefined);
+  assert.equal(statSync(cfgFile).mode & 0o777, 0o600);
+  const whoami = await run("whoami", "--project", "approved-repo", "--json");
+  assert.equal(JSON.parse(whoami.stdout).api_key.project.slug, "approved-repo");
+
+  // with a working key saved, running the login again asks nobody
+  const already = keep(await run("login", "--project", "approved-repo"));
+  assert.equal(already.status, 0, already.stderr);
+  assert.match(already.stdout, /already has a working key for project 'approved-repo'/);
+  assert.equal(config().pending_logins, undefined);
+
+  // once the owner revokes it, the login asks again; a denial ends the wait and drops the request
+  const keys = (await api("/v1/projects/approved-repo/api-keys", { token: state.token })).body.data;
+  for (const k of keys) await api(`/v1/projects/approved-repo/api-keys/${k.id}`, { method: "DELETE", token: state.token });
+  const asked = JSON.parse(keep(await run("login", "--project", "approved-repo", "--json")).stdout);
+  assert.equal(asked.status, "pending");
+  assert.notEqual(asked.user_code, started.user_code);
+  assert.equal((await api(`/v1/auth/device/${asked.user_code}/deny`, { method: "POST", token: state.token })).status, 200);
+  const denied = keep(await run("login", "--project", "approved-repo", "--wait", "--json"));
+  assert.equal(denied.status, 1);
+  assert.equal(JSON.parse(denied.stdout).error.code, "access_denied");
+  assert.equal(config().pending_logins, undefined);
+
+  // a request that is over (here: collected elsewhere) is replaced by a new one
+  const third = JSON.parse(keep(await run("login", "--project", "approved-repo", "--json")).stdout);
+  assert.equal((await api(`/v1/auth/device/${third.user_code}/approve`, { method: "POST", token: state.token })).status, 200);
+  const elsewhere = await api("/v1/auth/device/token", {
+    method: "POST",
+    body: { device_code: config().pending_logins[BASE]["approved-repo"].device_code },
+  });
+  assert.equal(elsewhere.status, 200);
+  const fourth = JSON.parse(keep(await run("login", "--project", "approved-repo", "--json")).stdout);
+  assert.equal(fourth.status, "pending");
+  assert.notEqual(fourth.user_code, third.user_code);
+
+  // without a project there is nothing to ask for
+  const usage = await runNode(CLI, ["login", "--wait"], { cwd, env: { ...env, HOME: mkdtempSync(join(tmpdir(), "locodeck-device-empty-")) } });
+  assert.equal(usage.status, 2);
+
+  for (const text of outputs) assert.ok(!text.includes(key), "the key is never printed");
+});
+
+test("login --project explains what to do on an instance that cannot approve sign-ins", async () => {
+  const old = createServer((req, res) => {
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "not_found", message: "Unknown endpoint" } }));
+  });
+  await new Promise((resolve) => old.listen(0, "127.0.0.1", resolve));
+  const oldUrl = `http://127.0.0.1:${old.address().port}`;
+  try {
+    const home = mkdtempSync(join(tmpdir(), "locodeck-device-old-"));
+    const res = await runNode(CLI, ["login", "--project", "shop", "--base-url", oldUrl, "--json"], { cwd: home, env: { ...process.env, HOME: home } });
+    assert.equal(res.status, 1);
+    const error = JSON.parse(res.stdout).error;
+    assert.equal(error.code, "unsupported");
+    assert.match(error.message, /locodeck login --api-key <key> --project shop/);
+  } finally {
+    await new Promise((resolve) => old.close(resolve));
   }
 });
 

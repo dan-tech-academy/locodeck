@@ -10,6 +10,7 @@ import { webhookRoutes } from "./webhooks.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
+import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
 import { handleMcp } from "./mcp.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
@@ -91,6 +92,7 @@ app.get("/v1/health", (c) => json({ ok: true, version: VERSION }));
 app.get("/v1/openapi.json", (c) => json(openApiDocument(new URL(c.req.url).origin)));
 app.get("/v1/me", meHandler);
 
+app.route("/v1/auth/device", deviceRoutes);
 app.route("/v1/auth", authRoutes);
 app.route("/v1/oauth", oauthApiRoutes);
 app.route("/v1/projects", projectRoutes);
@@ -102,6 +104,12 @@ app.route("/v1/projects", webhookRoutes);
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
 
 app.route("/", oauthProtocolRoutes);
+// The short link `locodeck login` shows for approving a sign-in in the browser (worker/device.ts):
+// the dashboard page is /#/device, which a person would have to type with the hash.
+app.get("/device", (c) => {
+  const code = new URL(c.req.url).searchParams.get("code");
+  return c.redirect(code ? `/#/device?code=${encodeURIComponent(code)}` : "/#/device", 302);
+});
 app.all("/mcp", (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
 app.route("/", cliDistRoutes);
 
@@ -114,9 +122,11 @@ app.all("*", async (c) => {
 export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
-  // grants with nothing left and clients nobody uses, and daily usage totals older than 30 days
+  // grants with nothing left and clients nobody uses, expired sign-in requests, and daily usage
+  // totals older than 30 days
   async scheduled(_controller: ScheduledController, env: Bindings) {
     await cleanupOAuth(env.DB);
+    await cleanupDeviceLogins(env.DB);
     await pruneUsage(env.DB);
   },
 };

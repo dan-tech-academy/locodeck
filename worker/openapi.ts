@@ -36,6 +36,13 @@ type SchemaName =
   | "SignupRequest"
   | "LoginRequest"
   | "AuthSession"
+  | "DeviceLoginStartRequest"
+  | "DeviceLoginStarted"
+  | "DeviceLoginTokenRequest"
+  | "DeviceLoginPending"
+  | "DeviceLoginApproved"
+  | "DeviceLogin"
+  | "DeviceLoginDecision"
   | "Token"
   | "TokenCreateRequest"
   | "TokenCreated"
@@ -110,6 +117,7 @@ type ParameterName =
   | "WebhookId"
   | "OAuthRequestId"
   | "OAuthGrantId"
+  | "DeviceUserCode"
   | "LanguageQuery"
   | "NamespaceFilter"
   | "NamespaceSelector"
@@ -129,6 +137,9 @@ type ResponseName =
   | "TooManyRequests"
   | "CaptchaFailed"
   | "SignupUnavailable"
+  | "ReadOnlyInstance"
+  | "DeviceLoginExpired"
+  | "DeviceLoginDenied"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable";
@@ -250,6 +261,12 @@ const FLAG: JsonObject = { type: "integer", enum: [0, 1] };
 const COUNT: JsonObject = { type: "integer", minimum: 0 };
 const BINARY: JsonObject = { type: "string", format: "binary" };
 const OK_TRUE: JsonObject = { type: "boolean", const: true };
+const PROJECT_NAME: JsonObject = {
+  type: "object",
+  required: ["slug", "name"],
+  properties: { slug: { type: "string" }, name: { type: "string" } },
+};
+const USER_CODE_LETTERS = "[BCDFGHJKLMNPQRSTVWXZ]";
 
 // example values (all fictional)
 const T1 = "2026-12-19T06:15:00.000Z";
@@ -270,6 +287,7 @@ const OAUTH_REQUEST_ID = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928";
 const GRANT_ID = "a1c3e5f7-2b4d-4f6a-8c0e-6d8f0b2d4f37";
 const EXAMPLE_PAT = "ldk_pat_0123456789abcdef0123456789abcdef0123456789abcdef";
 const EXAMPLE_PROJECT_KEY = "ldk_prj_0123456789abcdef0123456789abcdef0123456789abcdef";
+const EXAMPLE_DEVICE_CODE = "ldk_dev_89abcdef0123456789abcdef0123456789abcdef01234567";
 const EXAMPLE_CLIENT_ID = "https://agent.example.com/oauth/client.json";
 
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
@@ -296,7 +314,13 @@ const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
 
 const tags: Json[] = [
   { name: "Health", description: "Service status and this machine-readable API description." },
-  { name: "Auth", description: "Accounts: sign up, log in, log out and read the current user." },
+  {
+    name: "Auth",
+    description: text(
+      "Accounts: sign up, log in, log out and read the current user. A CLI or an AI agent can also get a project",
+      "API key by a sign-in that the project's owner approves in the browser.",
+    ),
+  },
   { name: "Tokens", description: "User personal access tokens (PATs) for scripts, CI and agents that act as the user." },
   { name: "Projects", description: "Projects, their settings and translation progress." },
   { name: "API keys", description: "Project API keys: credentials bound to one project and limited by scopes." },
@@ -447,6 +471,148 @@ const schemas: Record<SchemaName, JsonObject> = {
         pattern: PAT_PATTERN,
         description: "A new user PAT. It is shown only in this response; send it as `Authorization: Bearer <token>`.",
       },
+    },
+  },
+  DeviceLoginStartRequest: {
+    type: "object",
+    required: ["project"],
+    properties: {
+      project: {
+        type: "string",
+        maxLength: 64,
+        pattern: SLUG_PATTERN,
+        description: text(
+          "Slug of the project the key is for. Any well-formed slug is accepted: whether the project exists shows",
+          "only to its owner, on the approval page.",
+        ),
+      },
+      client_name: {
+        type: "string",
+        maxLength: 200,
+        default: "locodeck CLI",
+        description: text(
+          "What the client calls itself. The approval page shows it as reported, and it becomes the name of the",
+          "key. Control and invisible characters become spaces, and at most 100 characters are kept.",
+        ),
+        examples: ["locodeck CLI on build-box"],
+      },
+    },
+  },
+  DeviceLoginStarted: {
+    type: "object",
+    required: [
+      "device_code",
+      "user_code",
+      "verification_uri",
+      "verification_uri_complete",
+      "expires_in",
+      "expires_at",
+      "interval",
+      "project",
+      "scopes",
+    ],
+    properties: {
+      device_code: {
+        type: "string",
+        pattern: "^ldk_dev_[0-9a-f]{48}$",
+        description: "Secret that collects the key once the request is approved. Keep it to the client; never show it.",
+      },
+      user_code: {
+        type: "string",
+        pattern: `^${USER_CODE_LETTERS}{4}-${USER_CODE_LETTERS}{4}$`,
+        description: "The code to show the user, who checks that the approval page shows the same one.",
+      },
+      verification_uri: {
+        type: "string",
+        format: "uri",
+        description: "Where the user approves: /device on this instance, which opens the dashboard's approval page.",
+      },
+      verification_uri_complete: {
+        type: "string",
+        format: "uri",
+        description: "verification_uri with the code filled in. Show this link together with user_code.",
+      },
+      expires_in: { type: "integer", minimum: 1, description: "Seconds until the request expires (900)." },
+      expires_at: TIMESTAMP,
+      interval: {
+        type: "integer",
+        minimum: 1,
+        description: "Seconds to wait between two calls of POST /v1/auth/device/token.",
+      },
+      project: { type: "string", description: "The project slug, as requested." },
+      scopes: { ...arrayOf(schemaRef("Scope")), description: "What the key will be allowed to do: read and write." },
+    },
+  },
+  DeviceLoginTokenRequest: {
+    type: "object",
+    required: ["device_code"],
+    properties: {
+      device_code: {
+        type: "string",
+        maxLength: 200,
+        writeOnly: true,
+        description: "device_code from POST /v1/auth/device.",
+      },
+    },
+  },
+  DeviceLoginPending: {
+    type: "object",
+    required: ["status", "interval", "expires_at"],
+    properties: {
+      status: { type: "string", const: "pending" },
+      interval: { type: "integer", minimum: 1, description: "Seconds to wait before asking again." },
+      expires_at: { ...TIMESTAMP, description: "When the request expires unless it is approved before." },
+    },
+  },
+  DeviceLoginApproved: {
+    type: "object",
+    required: ["status", "key", "key_id", "name", "scopes", "project"],
+    properties: {
+      status: { type: "string", const: "approved" },
+      key: {
+        type: "string",
+        pattern: PROJECT_KEY_PATTERN,
+        description: text(
+          "The new project API key, handed out once, in this response. Store it where only this client can read",
+          "it and never show it; send it as `Authorization: Bearer <key>`.",
+        ),
+      },
+      key_id: { ...UUID, description: "The key's id in GET /v1/projects/{slug}/api-keys, where the owner can revoke it." },
+      name: { type: "string", description: "The key's name: the client_name of the request." },
+      scopes: arrayOf(schemaRef("Scope")),
+      project: PROJECT_NAME,
+    },
+  },
+  DeviceLogin: {
+    type: "object",
+    required: ["user_code", "status", "client_name", "scopes", "requested_project", "project", "created_at", "expires_at"],
+    properties: {
+      user_code: { type: "string", description: "The code, written XXXX-XXXX." },
+      status: {
+        type: "string",
+        enum: ["pending", "approved", "denied"],
+        description: "approved: the client has not collected its key yet.",
+      },
+      client_name: { type: "string", description: "What the client calls itself. Any client can claim any name." },
+      scopes: { ...arrayOf(schemaRef("Scope")), description: "What the key will be allowed to do." },
+      requested_project: { type: "string", description: "The project slug the client asked for." },
+      project: {
+        ...nullable(PROJECT_NAME),
+        description: "The project when the signed-in user owns it, else null: only the project's owner can decide.",
+      },
+      created_at: TIMESTAMP,
+      expires_at: TIMESTAMP,
+    },
+  },
+  DeviceLoginDecision: {
+    type: "object",
+    required: ["status", "user_code", "client_name", "scopes", "project"],
+    properties: {
+      status: { type: "string", enum: ["approved", "denied"] },
+      user_code: { type: "string" },
+      client_name: { type: "string" },
+      scopes: arrayOf(schemaRef("Scope")),
+      project: PROJECT_NAME,
     },
   },
   Token: {
@@ -1398,6 +1564,16 @@ const parameters: Record<ParameterName, JsonObject> = {
   WebhookId: idParameter("Webhook id, from GET /v1/projects/{slug}/webhooks.", WEBHOOK_ID),
   OAuthRequestId: idParameter("Authorization request id, from the consent screen URL (/#/authorize/<id>).", OAUTH_REQUEST_ID),
   OAuthGrantId: idParameter("Grant id, from GET /v1/oauth/grants.", GRANT_ID),
+  DeviceUserCode: {
+    name: "code",
+    in: "path",
+    required: true,
+    description: text(
+      "The sign-in code the client shows, such as BCDF-GHJK: 8 letters, in any case, with or without the hyphen.",
+    ),
+    schema: { type: "string", maxLength: 20 },
+    example: "BCDF-GHJK",
+  },
   LanguageQuery: {
     name: "language",
     in: "query",
@@ -1614,6 +1790,37 @@ const responses: Record<ResponseName, JsonObject> = {
       ),
     }),
   },
+  ReadOnlyInstance: {
+    description: "The instance is read-only (code read_only): a daily write budget is set to 0. See Rate limits.",
+    content: errorContent({
+      readOnly: errorExample(
+        "Read-only instance",
+        "read_only",
+        "Changes are turned off on this instance (DAILY_WRITE_LIMIT is 0). Reading still works.",
+      ),
+    }),
+  },
+  DeviceLoginExpired: {
+    description: text(
+      "The sign-in request expired, its key was already collected, or the device code is unknown (code expired).",
+      "Start a new request with POST /v1/auth/device.",
+    ),
+    content: errorContent({
+      expired: errorExample(
+        "Expired or already used",
+        "expired",
+        "This sign-in request expired or was already used. Start a new one with `locodeck login --project <slug>`.",
+      ),
+    }),
+  },
+  DeviceLoginDenied: {
+    description: text(
+      "The project's owner denied the request (code access_denied). Asking again only makes sense when they say so.",
+    ),
+    content: errorContent({
+      denied: errorExample("Denied", "access_denied", "The project's owner denied this sign-in request"),
+    }),
+  },
   StorageUnavailable: {
     description: "This instance has no R2 bucket bound for screenshots (code storage_unavailable).",
     content: errorContent({
@@ -1758,6 +1965,151 @@ const paths: JsonObject = {
       ),
       access: USER_ONLY,
       responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/auth/device": {
+    post: operation({
+      operationId: "startDeviceLogin",
+      tag: "Auth",
+      summary: "Start a sign-in approved in the browser",
+      description: text(
+        "Starts a request for a project API key that the project's owner approves in the browser, so a CLI or an AI",
+        "agent gets a key without anyone copying one. It is shaped like the OAuth device authorization grant",
+        "(RFC 8628). Show the user verification_uri_complete and user_code: they open the link while signed in,",
+        "check that the page shows the same code, and approve or deny. Meanwhile call POST /v1/auth/device/token",
+        "with device_code every interval seconds. The request expires after 15 minutes. The key gets the read and",
+        "write scopes on the named project only. Not idempotent: every call starts another request. Starting counts",
+        "against the sign-in limit of the client address (5 requests a minute) and pauses with sign-ups while the",
+        "instance's daily write budget is used up.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("DeviceLoginStartRequest", { project: "my-app", client_name: "locodeck CLI on build-box" }),
+      errors: [400],
+      responses: {
+        "201": jsonResponse("Request started.", schemaRef("DeviceLoginStarted"), {
+          device_code: EXAMPLE_DEVICE_CODE,
+          user_code: "BCDF-GHJK",
+          verification_uri: "https://locodeck.example.com/device",
+          verification_uri_complete: "https://locodeck.example.com/device?code=BCDF-GHJK",
+          expires_in: 900,
+          expires_at: T3,
+          interval: 5,
+          project: "my-app",
+          scopes: ["read", "write"],
+        }),
+      },
+      extraResponses: { "503": responseRef("ReadOnlyInstance") },
+    }),
+  },
+  "/v1/auth/device/token": {
+    post: operation({
+      operationId: "collectDeviceLogin",
+      tag: "Auth",
+      summary: "Collect the key of an approved sign-in",
+      description: text(
+        "Asks whether the request from POST /v1/auth/device was decided. 202: still pending, ask again after",
+        "interval seconds. 200: approved; the response holds the new project API key, created now and handed out",
+        "this once, and the request is used up. 403 access_denied: the owner denied it. 410 expired: it expired,",
+        "was already collected, or the device code is unknown. While pending, a call only reads, so asking costs",
+        "the instance no writes; it still counts against the client address's allowance.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("DeviceLoginTokenRequest", { device_code: EXAMPLE_DEVICE_CODE }),
+      errors: [400],
+      responses: {
+        "200": jsonResponse("Approved: the new key.", schemaRef("DeviceLoginApproved"), {
+          status: "approved",
+          key: EXAMPLE_PROJECT_KEY,
+          key_id: API_KEY_ID,
+          name: "locodeck CLI on build-box",
+          scopes: ["read", "write"],
+          project: { slug: "my-app", name: "My app" },
+        }),
+        "202": jsonResponse("Not decided yet.", schemaRef("DeviceLoginPending"), {
+          status: "pending",
+          interval: 5,
+          expires_at: T3,
+        }),
+      },
+      extraResponses: { "403": responseRef("DeviceLoginDenied"), "410": responseRef("DeviceLoginExpired") },
+    }),
+  },
+  "/v1/auth/device/{code}": {
+    parameters: [parameterRef("DeviceUserCode")],
+    get: operation({
+      operationId: "getDeviceLogin",
+      tag: "Auth",
+      summary: "Look up a sign-in request by its code",
+      description: text(
+        "Returns the request a code names, for the approval page: what the client calls itself, the scopes and the",
+        "project it asked for. project is null unless the signed-in user owns that project, since only the owner",
+        "can decide. 404 once the request expired or was collected. A signed-in account can check 10 codes a",
+        "minute. No side effects. Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [400, 403, 404],
+      responses: {
+        "200": jsonResponse("The request.", schemaRef("DeviceLogin"), {
+          user_code: "BCDF-GHJK",
+          status: "pending",
+          client_name: "locodeck CLI on build-box",
+          scopes: ["read", "write"],
+          requested_project: "my-app",
+          project: { slug: "my-app", name: "My app" },
+          created_at: T2,
+          expires_at: T3,
+        }),
+      },
+    }),
+  },
+  "/v1/auth/device/{code}/approve": {
+    parameters: [parameterRef("DeviceUserCode")],
+    post: operation({
+      operationId: "approveDeviceLogin",
+      tag: "Auth",
+      summary: "Approve a sign-in request",
+      description: text(
+        "Lets the client collect a project API key for the project it named, with the read and write scopes.",
+        "Only the project's owner can approve: anyone else gets 404, as for the project itself. Approve only a",
+        "request you started yourself, when the client shows the same code. The client has at least 5 more",
+        "minutes to collect the key. A request is decided once: deciding again gets 409. No request body. Apps",
+        "connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [400, 403, 404, 409],
+      responses: {
+        "200": jsonResponse("Approved.", schemaRef("DeviceLoginDecision"), {
+          status: "approved",
+          user_code: "BCDF-GHJK",
+          client_name: "locodeck CLI on build-box",
+          scopes: ["read", "write"],
+          project: { slug: "my-app", name: "My app" },
+        }),
+      },
+    }),
+  },
+  "/v1/auth/device/{code}/deny": {
+    parameters: [parameterRef("DeviceUserCode")],
+    post: operation({
+      operationId: "denyDeviceLogin",
+      tag: "Auth",
+      summary: "Deny a sign-in request",
+      description: text(
+        "Refuses the request: the client gets 403 access_denied and no key is made. Only the project's owner can",
+        "deny; anyone else gets 404. A request is decided once: deciding again gets 409. No request body. Apps",
+        "connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [400, 403, 404, 409],
+      responses: {
+        "200": jsonResponse("Denied.", schemaRef("DeviceLoginDecision"), {
+          status: "denied",
+          user_code: "BCDF-GHJK",
+          client_name: "locodeck CLI on build-box",
+          scopes: ["read", "write"],
+          project: { slug: "my-app", name: "My app" },
+        }),
+      },
     }),
   },
   "/v1/auth/tokens": {
@@ -3061,6 +3413,11 @@ function describeApi(origin: string): string {
       ),
     ].join("\n"),
     text(
+      "A CLI or an AI agent can get a project API key without anyone copying it: `POST /v1/auth/device` starts a",
+      "sign-in that the project's owner approves in the browser, and `POST /v1/auth/device/token` collects the",
+      "key once approved. `locodeck login --project <slug>` does both.",
+    ),
+    text(
       "Each operation lists the credentials it accepts in `x-credentials` (`user_pat`, `project_api_key`; empty",
       "for public operations). When a project API key may call it, `x-required-scope` lists every scope the key",
       "needs (an empty list means any key of the project). Accounts, tokens, project settings, API keys and",
@@ -3075,7 +3432,8 @@ function describeApi(origin: string): string {
       "Codes: `validation` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404, also for unknown",
       "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
-      "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, and `internal` (500).",
+      "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
+      "(410) when collecting a sign-in approved in the browser, and `internal` (500).",
     ),
     "## Rate limits",
     text(
@@ -3084,7 +3442,8 @@ function describeApi(origin: string): string {
       "Reads with a project API key count per client address too, so each visitor of a page that loads",
       "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
       "adds 1 unit per 20 keys and translations it created or changed, machine translation 1 per 2 strings and a",
-      "screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a minute per client address, sign-up to 5.",
+      "screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a minute per client address, sign-up and",
+      "starting a sign-in approved in the browser to 5. A signed-in account can check 10 sign-in codes a minute.",
     ),
     text(
       "Over the limit, a call gets 429 `rate_limited` with `Retry-After` (seconds, also in `details.retry_after`):",
