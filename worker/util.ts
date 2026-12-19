@@ -1,9 +1,13 @@
+export const VERSION = "0.2.0";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
     message: string,
     public details?: unknown,
+    // response headers that go with the error, such as Retry-After on a 429
+    public headers?: Record<string, string>,
   ) {
     super(message);
   }
@@ -41,16 +45,26 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
-export function encodeCursor(id: string): string {
-  return btoa(id);
+// Cursor for lists of keys ordered by (namespace, key), a pair that is unique within a project.
+// base64url of the JSON pair, so any key text survives a query string unescaped.
+export function encodeKeyCursor(namespace: string, key: string): string {
+  let bin = "";
+  for (const b of te.encode(JSON.stringify([namespace, key]))) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
-export function decodeCursor(cursor: string): string {
+export function decodeKeyCursor(cursor: string): [string, string] {
   try {
-    return atob(cursor);
+    const b64 = cursor.replace(/-/g, "+").replace(/_/g, "/");
+    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+    const pair: unknown = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+    if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string") {
+      return [pair[0], pair[1]];
+    }
   } catch {
-    throw err(400, "validation", "Invalid cursor");
+    // not base64 or not JSON: same answer as a well-formed but wrong cursor
   }
+  throw err(400, "validation", "Invalid cursor");
 }
 
 export function reqString(obj: Record<string, unknown>, field: string, max = 1000): string {
@@ -80,7 +94,8 @@ export function slugify(name: string): string {
     .replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
+    .slice(0, 64)
+    .replace(/-+$/, ""); // cutting at 64 can leave a trailing hyphen
 }
 
 export function checkLangTag(tag: string): void {
@@ -89,11 +104,25 @@ export function checkLangTag(tag: string): void {
   }
 }
 
+export const MAX_KEY_LENGTH = 500;
+
 export function checkKey(key: string): void {
+  if (key.length > MAX_KEY_LENGTH) {
+    throw err(400, "validation", `Key too long: ${key.length} characters (max ${MAX_KEY_LENGTH})`, {
+      key: `${key.slice(0, 60)}…`,
+    });
+  }
   if (key.includes("/")) {
     throw err(400, "validation", "Keys must not contain '/'", { key });
   }
 }
+
+// D1 limits (https://developers.cloudflare.com/d1/platform/limits/): a statement binds at most 100
+// parameters and a value holds at most 2 MB; on the Workers Free plan a request makes at most 50 D1
+// calls, a batch counting as one. So a list of keys is bound as one JSON array per statement
+// (`IN (SELECT value FROM json_each(?))`), and writes go out in large batches.
+export const D1_LIST_CHUNK = 500; // 500 keys of at most 500 characters stay far below 2 MB
+export const D1_BATCH_CHUNK = 500;
 
 export function limitParam(url: URL, def = 50, max = 200): number {
   const raw = url.searchParams.get("limit");

@@ -1,5 +1,6 @@
 import { Hono } from "hono";
-import { hashPassword, verifyPassword, createPat, requireUser } from "../auth.ts";
+import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
+import { limitAuthAttempt } from "../limits.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid } from "../util.ts";
 
@@ -8,6 +9,7 @@ export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 authRoutes.post("/signup", async (c) => {
+  await limitAuthAttempt(c, "signup");
   const body = await c.req.json().catch(() => ({}));
   const email = reqString(body, "email", 254).toLowerCase();
   if (!EMAIL_RE.test(email)) throw err(400, "validation", "Invalid email address");
@@ -30,6 +32,8 @@ authRoutes.post("/signup", async (c) => {
 });
 
 authRoutes.post("/login", async (c) => {
+  // counted before the password check, so failed guesses count too
+  await limitAuthAttempt(c, "login");
   const body = await c.req.json().catch(() => ({}));
   const email = reqString(body, "email", 254).toLowerCase();
   const password = reqString(body, "password", 1024);
@@ -48,7 +52,7 @@ authRoutes.post("/login", async (c) => {
 });
 
 authRoutes.post("/logout", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   await c.env.DB.prepare("DELETE FROM tokens WHERE id = ?").bind(actor.tokenId).run();
   return json({ ok: true });
 });
@@ -67,7 +71,7 @@ export async function meHandler(c: {
 }
 
 authRoutes.get("/tokens", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const rows = await c.env.DB
     .prepare("SELECT id, name, created_at, last_used_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC")
     .bind(actor.userId)
@@ -76,7 +80,7 @@ authRoutes.get("/tokens", async (c) => {
 });
 
 authRoutes.post("/tokens", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100) || "token";
   const pat = await createPat(c.env.DB, actor.userId, name);
@@ -84,7 +88,7 @@ authRoutes.post("/tokens", async (c) => {
 });
 
 authRoutes.delete("/tokens/:id", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const res = await c.env.DB
     .prepare("DELETE FROM tokens WHERE id = ? AND user_id = ?")
     .bind(c.req.param("id"), actor.userId)

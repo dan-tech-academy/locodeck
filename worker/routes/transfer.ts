@@ -7,16 +7,16 @@ import {
   getBaseLanguage,
   bulkUpsertTranslations,
   actorLabel,
+  MACHINE,
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
+import { chargeWork, mtQuota, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optString, uuid, checkKey } from "../util.ts";
+import { err, json, reqString, optString, uuid, checkKey, D1_BATCH_CHUNK, D1_LIST_CHUNK } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
-
-const IN_CHUNK = 100;
 
 function actor(c: { get: (k: string) => unknown }): Actor {
   const a = c.get("actor");
@@ -52,12 +52,11 @@ transferRoutes.post("/:slug/import", async (c) => {
 
   // ensure keys exist
   const keyIdByKey = new Map<string, string>();
-  for (let i = 0; i < entries.length; i += IN_CHUNK) {
-    const chunk = entries.slice(i, i + IN_CHUNK).map(([k]) => k);
-    const placeholders = chunk.map(() => "?").join(", ");
+  for (let i = 0; i < entries.length; i += D1_LIST_CHUNK) {
+    const chunk = entries.slice(i, i + D1_LIST_CHUNK).map(([k]) => k);
     const rows = await c.env.DB
-      .prepare(`SELECT id, key FROM keys WHERE project_id = ? AND namespace = ? AND key IN (${placeholders})`)
-      .bind(project.id, namespace, ...chunk)
+      .prepare("SELECT id, key FROM keys WHERE project_id = ? AND namespace = ? AND key IN (SELECT value FROM json_each(?))")
+      .bind(project.id, namespace, JSON.stringify(chunk))
       .all<{ id: string; key: string }>();
     for (const r of rows.results ?? []) keyIdByKey.set(r.key, r.id);
   }
@@ -76,11 +75,10 @@ transferRoutes.post("/:slug/import", async (c) => {
       createdKeys++;
     }
   }
-  for (let i = 0; i < insertStmts.length; i += IN_CHUNK) {
-    await c.env.DB.batch(insertStmts.slice(i, i + IN_CHUNK));
+  for (let i = 0; i < insertStmts.length; i += D1_BATCH_CHUNK) {
+    await c.env.DB.batch(insertStmts.slice(i, i + D1_BATCH_CHUNK));
   }
 
-  const { actorType, actorId } = actorLabel(a);
   // state left unspecified: bulkUpsertTranslations preserves review approvals
   // when the text is unchanged and resets to 'translated' when it changed.
   const items = entries.map(([key, text]) => ({
@@ -88,7 +86,9 @@ transferRoutes.post("/:slug/import", async (c) => {
     text,
     mt: 0,
   }));
-  const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorType, actorId);
+  const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorLabel(a));
+  // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
+  await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
 
   const summary = {
     language: lang.tag,
@@ -213,7 +213,11 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const langTag = reqString(body, "language", 20);
   const namespace = optString(body, "namespace", 200) || "default";
-  const keysFilter = Array.isArray(body["keys"]) ? (body["keys"] as string[]).slice(0, 100) : null;
+  const rawKeys = body["keys"];
+  if (rawKeys != null && (!Array.isArray(rawKeys) || rawKeys.some((k) => typeof k !== "string"))) {
+    throw err(400, "validation", "keys must be an array of key names (strings)", { field: "keys" });
+  }
+  const keysFilter = Array.isArray(rawKeys) ? (rawKeys as string[]).slice(0, 100) : null;
   let limit = 50;
   if (body["limit"] !== undefined) {
     const n = Number(body["limit"]);
@@ -229,8 +233,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const params: string[] = [project.id, namespace];
   if (keysFilter) {
     for (const k of keysFilter) checkKey(k);
-    conds.push(`k.key IN (${keysFilter.map(() => "?").join(", ")})`);
-    params.push(...keysFilter);
+    conds.push("k.key IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(keysFilter));
   } else {
     conds.push("(tt.text IS NULL OR tt.text = '')");
   }
@@ -250,34 +254,62 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const items: { keyId: string; text: string; state: string; mt: number }[] = [];
   const failures: string[] = [];
 
+  // The instance-wide daily cap on characters sent to the model (worker/limits.ts): take the
+  // strings that fit what is left today, reserved before the first call. The rest wait for tomorrow.
+  const quota = await mtQuota(c.env);
+  const batch: typeof candidates = [];
+  const deferred: string[] = [];
+  let batchChars = 0;
+  for (const r of candidates) {
+    if (batchChars + r.source_text.length > quota.limit - quota.used) {
+      deferred.push(r.key);
+      continue;
+    }
+    batch.push(r);
+    batchChars += r.source_text.length;
+  }
+  if (candidates.length && !batch.length) throw mtQuotaExceeded(quota);
+  const reservation = await reserveMt(c.env, batchChars);
+  if (!reservation) throw mtQuotaExceeded(await mtQuota(c.env));
+
   const srcLang = base.tag.split("-")[0].toLowerCase();
   const tgtLang = target.tag.split("-")[0].toLowerCase();
-  for (const r of candidates) {
-    try {
-      const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
-        text: r.source_text,
-        source_lang: srcLang,
-        target_lang: tgtLang,
-      })) as { translated_text?: string };
-      const text = result?.translated_text ?? "";
-      if (text) {
-        items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
-      } else {
+  let translatedChars = 0;
+  try {
+    for (const r of batch) {
+      try {
+        const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
+          text: r.source_text,
+          source_lang: srcLang,
+          target_lang: tgtLang,
+        })) as { translated_text?: string };
+        const text = result?.translated_text ?? "";
+        if (text) {
+          items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
+          translatedChars += r.source_text.length;
+        } else {
+          failures.push(r.key);
+        }
+      } catch (e) {
         failures.push(r.key);
-      }
-    } catch (e) {
-      failures.push(r.key);
-      if (items.length === 0 && failures.length === 1) {
-        throw err(
-          502,
-          "mt_unavailable",
-          `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
-        );
+        if (items.length === 0 && failures.length === 1) {
+          throw err(
+            502,
+            "mt_unavailable",
+            `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
       }
     }
+  } finally {
+    // characters of strings that failed or came back empty go back to today's allowance
+    await refundMt(c.env, reservation, batchChars - translatedChars);
   }
+  await chargeWork(c, workUnits.machineTranslated(batch.length));
+  // read again: other calls may have used some of today's allowance meanwhile
+  const quotaAfter = await mtQuota(c.env);
 
-  const counts = await bulkUpsertTranslations(c.env.DB, target.id, items, "machine", null);
+  const counts = await bulkUpsertTranslations(c.env.DB, target.id, items, MACHINE);
 
   const remaining = await c.env.DB
     .prepare(
@@ -294,7 +326,9 @@ transferRoutes.post("/:slug/translate", async (c) => {
     namespace,
     translated: counts.inserted + counts.updated,
     failed_keys: failures,
+    deferred_keys: deferred,
     remaining_missing: remaining?.n ?? 0,
+    mt_quota: quotaAfter,
   };
   if (result.translated > 0) {
     fireWebhooks(c.executionCtx, c.env.DB, project, "translate.completed", result);

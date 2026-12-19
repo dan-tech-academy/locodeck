@@ -51,39 +51,61 @@ export async function verifyPassword(password: string, stored: string): Promise<
   return timingSafeEqual(bits, expected);
 }
 
+// A user actor with `scopes` is delegated: it comes from an OAuth access token granted to a
+// connected app and may only do what those scopes allow. Without `scopes` it is a full session.
 export type Actor =
-  | { type: "user"; userId: string; tokenId: string }
+  | { type: "user"; userId: string; tokenId: string; scopes?: string[]; oauthClientId?: string; oauthClientName?: string }
   | { type: "api_key"; projectId: string; apiKeyId: string; scopes: string[] };
 
-export async function resolveActor(db: D1Database, authHeader: string | null): Promise<Actor | null> {
+// Requests built in-process by the MCP endpoint carry the caller's already-resolved actor here.
+// Only code holding the Request object can add an entry, so nothing from the network can set it.
+export const internalActors = new WeakMap<Request, Actor>();
+
+// Token, key and connected-app lists show when each was last used. A D1 write costs far more than
+// a read, so the time is written at most once per interval, not on every request.
+export const ACTIVITY_UPDATE_INTERVAL = 5 * 60 * 1000;
+
+export function activityIsStale(lastUsedAt: string | null): boolean {
+  return !lastUsedAt || Date.parse(lastUsedAt) < Date.now() - ACTIVITY_UPDATE_INTERVAL;
+}
+
+// `waitUntil` keeps the activity update alive after the response is sent.
+export async function resolveActor(
+  db: D1Database,
+  authHeader: string | null,
+  waitUntil?: (p: Promise<unknown>) => void,
+): Promise<Actor | null> {
   if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
   const token = authHeader.slice(7).trim();
   if (!token.startsWith("ldk_")) return null;
   const hash = await sha256hex(token);
+  const touch = (table: "tokens" | "api_keys", id: string, lastUsedAt: string | null) => {
+    if (!activityIsStale(lastUsedAt)) return;
+    const update = db
+      .prepare(`UPDATE ${table} SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
+      .bind(id)
+      .run()
+      .catch(() => {});
+    waitUntil?.(update);
+  };
 
   if (token.startsWith("ldk_pat_")) {
     const row = await db
-      .prepare("SELECT id, user_id FROM tokens WHERE token_hash = ?")
+      .prepare("SELECT id, user_id, last_used_at FROM tokens WHERE token_hash = ?")
       .bind(hash)
-      .first<{ id: string; user_id: string }>();
+      .first<{ id: string; user_id: string; last_used_at: string | null }>();
     if (!row) return null;
-    db.prepare("UPDATE tokens SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
-      .bind(row.id)
-      .run()
-      .catch(() => {});
+    touch("tokens", row.id, row.last_used_at);
     return { type: "user", userId: row.user_id, tokenId: row.id };
   }
 
   if (token.startsWith("ldk_prj_")) {
     const row = await db
-      .prepare("SELECT id, project_id, scopes FROM api_keys WHERE key_hash = ?")
+      .prepare("SELECT id, project_id, scopes, last_used_at FROM api_keys WHERE key_hash = ?")
       .bind(hash)
-      .first<{ id: string; project_id: string; scopes: string }>();
+      .first<{ id: string; project_id: string; scopes: string; last_used_at: string | null }>();
     if (!row) return null;
-    db.prepare("UPDATE api_keys SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?")
-      .bind(row.id)
-      .run()
-      .catch(() => {});
+    touch("api_keys", row.id, row.last_used_at);
     return { type: "api_key", projectId: row.project_id, apiKeyId: row.id, scopes: row.scopes.split(",") };
   }
 
@@ -97,10 +119,23 @@ export function requireUser(actor: Actor | null): Extract<Actor, { type: "user" 
   return actor;
 }
 
+// Full user session (PAT from login/signup or a personal token), never a delegated OAuth actor.
+// Used where a connected app must not act: approving consents and managing connected apps.
+export function requireSessionUser(actor: Actor | null): Extract<Actor, { type: "user" }> {
+  const user = requireUser(actor);
+  if (user.scopes) throw err(403, "forbidden", "This action needs a signed-in session, not a connected app");
+  return user;
+}
+
+export function hasScope(actor: Actor, scope: string): boolean {
+  return !actor.scopes || actor.scopes.includes(scope);
+}
+
 export function requireScope(actor: Actor | null, scope: "read" | "write" | "translate"): Actor {
   if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
-  if (actor.type === "api_key" && !actor.scopes.includes(scope)) {
-    throw err(403, "forbidden", `API key lacks the '${scope}' scope`);
+  if (!hasScope(actor, scope)) {
+    const who = actor.type === "api_key" ? "API key" : "Connected app";
+    throw err(403, "forbidden", `${who} lacks the '${scope}' scope`);
   }
   return actor;
 }

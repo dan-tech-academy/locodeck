@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- locodeck mark: a small deck of string cards on the accent tile -->
+  <rect width="24" height="24" rx="6" fill="#3665e4"/>
+  <rect x="7.25" y="5" width="11.75" height="8.5" rx="2" fill="none" stroke="#ffffff" stroke-opacity=".55" stroke-width="1.5"/>
+  <rect x="5" y="9" width="12" height="10" rx="2" fill="#ffffff"/>
+  <path d="M7.9 12.6h6.2M7.9 15.6h3.8" stroke="#3665e4" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

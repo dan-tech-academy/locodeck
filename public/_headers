@@ -1,0 +1,7 @@
+# Security headers for the dashboard and static files (Workers static assets).
+# The dashboard hosts the OAuth consent screen, so no other site may frame it.
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'

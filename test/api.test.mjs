@@ -91,7 +91,7 @@ test("project create, duplicate slug, get, list", async () => {
 
   const got = await api("/v1/projects/demo-app", { token: state.token });
   assert.equal(got.status, 200);
-  assert.deepEqual(got.body.languages, [{ tag: "en", name: "en", is_base: 1 }]);
+  assert.deepEqual(got.body.languages, [{ tag: "en", name: "en", is_base: true }]);
   assert.equal(got.body.key_count, 0);
 
   const list = await api("/v1/projects", { token: state.token });
@@ -109,7 +109,7 @@ test("languages add, conflicts, base protection", async () => {
     body: { tag: "vi", name: "Tiếng Việt" },
   });
   assert.equal(add.status, 201);
-  assert.equal(add.body.is_base, 0);
+  assert.equal(add.body.is_base, false);
 
   const dup = await api("/v1/projects/demo-app/languages", {
     method: "POST",
@@ -122,7 +122,8 @@ test("languages add, conflicts, base protection", async () => {
   assert.equal(list.status, 200);
   assert.equal(list.body.data.length, 2);
   assert.equal(list.body.data[0].tag, "en"); // base first
-  assert.equal(list.body.data[0].is_base, 1);
+  assert.equal(list.body.data[0].is_base, true);
+  assert.equal(list.body.data[1].is_base, false);
 
   const badTag = await api("/v1/projects/demo-app/languages", {
     method: "POST",
@@ -394,6 +395,9 @@ test("api keys scopes enforced", async () => {
 
   const listKeys = await api("/v1/projects/demo-app/api-keys", { token: state.token });
   assert.equal(listKeys.body.data.length, 2);
+  // scopes are an array in the list, as in the create response
+  const scopesByName = Object.fromEntries(listKeys.body.data.map((k) => [k.name, k.scopes]));
+  assert.deepEqual(scopesByName, { ro: ["read"], rw: ["read", "write", "translate"] });
 
   const del = await api(`/v1/projects/demo-app/api-keys/${created.body.id}`, {
     method: "DELETE",
@@ -416,6 +420,18 @@ test("machine translation endpoint validation", async () => {
     body: { language: "en" },
   });
   assert.equal(baseTarget.status, 400);
+
+  // keys must be an array of strings: anything else is a validation error, never a 500
+  for (const keys of [[123], ["home.start", { key: "x" }], "home.start", { key: "home.start" }]) {
+    const badKeys = await api("/v1/projects/demo-app/translate", {
+      method: "POST",
+      token: state.token,
+      body: { language: "vi", keys },
+    });
+    assert.equal(badKeys.status, 400, `keys=${JSON.stringify(keys)}`);
+    assert.equal(badKeys.body.error.code, "validation");
+    assert.equal(badKeys.body.error.details.field, "keys");
+  }
 
   // real run: Workers AI may be unavailable locally; accept translated counts or mt_unavailable envelope
   const run = await api("/v1/projects/demo-app/translate", {
@@ -635,7 +651,10 @@ test("webhooks: crud, real delivery with valid HMAC signature", async () => {
 
     const list = await api("/v1/projects/demo-app/webhooks", { token: state.token });
     assert.equal(list.body.data.length, 1);
-    assert.equal(list.body.data[0].active, 1);
+    // same types as the create response: events is an array, active a boolean
+    assert.equal(list.body.data[0].active, true);
+    assert.deepEqual(list.body.data[0].events, ["translation.updated"]);
+    assert.deepEqual(created.body.events, ["translation.updated"]);
 
     const badEvent = await api("/v1/projects/demo-app/webhooks", {
       method: "POST",
@@ -685,6 +704,21 @@ test("webhooks: crud, real delivery with valid HMAC signature", async () => {
       body: { active: false },
     });
     assert.equal(toggle.status, 200);
+    const paused = await api("/v1/projects/demo-app/webhooks", { token: state.token });
+    assert.equal(paused.body.data[0].active, false);
+
+    // updates enforce the same 1000-character URL limit as creation
+    const longUrl = `http://127.0.0.1:8979/${"a".repeat(1000)}`;
+    const tooLong = await api(`/v1/projects/demo-app/webhooks/${whId}`, {
+      method: "PATCH",
+      token: state.token,
+      body: { url: longUrl },
+    });
+    assert.equal(tooLong.status, 400);
+    assert.equal(tooLong.body.error.code, "validation");
+    assert.equal(tooLong.body.error.details.field, "url");
+    const unchanged = await api("/v1/projects/demo-app/webhooks", { token: state.token });
+    assert.equal(unchanged.body.data[0].url, "http://127.0.0.1:8979/hook");
 
     const del = await api(`/v1/projects/demo-app/webhooks/${whId}`, {
       method: "DELETE",
@@ -891,8 +925,19 @@ test("translations matrix: multi-language rows, filters", async () => {
   });
   assert.equal(miss.body.data.length, 1);
 
+  // tags match case-insensitively, like every other language lookup; the response uses the stored tags
+  const mixedCase = await api("/v1/projects/demo-app/translations/matrix?languages=EN,Vi,vi&q=home.start", {
+    token: state.token,
+  });
+  assert.equal(mixedCase.status, 200);
+  assert.deepEqual(mixedCase.body.languages, ["en", "vi"]);
+  const startRow = mixedCase.body.data.find((r) => r.key === "home.start");
+  assert.deepEqual(Object.keys(startRow.translations), ["en", "vi"]);
+  assert.equal(startRow.translations.vi.state, "translated");
+
   const badLang = await api("/v1/projects/demo-app/translations/matrix?languages=en,zz", { token: state.token });
   assert.equal(badLang.status, 404);
+  assert.match(badLang.body.error.message, /'zz'/);
   const noLang = await api("/v1/projects/demo-app/translations/matrix", { token: state.token });
   assert.equal(noLang.status, 400);
 });
@@ -1130,4 +1175,150 @@ test("cors preflight for SDK cross-origin calls", async () => {
   });
   assert.ok([200, 204].includes(res.status));
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
+});
+
+test("project slugs start and end with a letter or digit", async () => {
+  for (const slug of ["-", "-a", "a-", "A", "a_b", "a b"]) {
+    const bad = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Slug check", slug } });
+    assert.equal(bad.status, 400, `slug ${JSON.stringify(slug)}`);
+    assert.equal(bad.body.error.code, "validation");
+    assert.equal(bad.body.error.details.field, "slug");
+  }
+
+  // one letter or digit is a valid slug
+  const single = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Seven", slug: "7" } });
+  assert.equal(single.status, 201);
+  assert.equal(single.body.slug, "7");
+  assert.equal((await api("/v1/projects/7", { method: "DELETE", token: state.token })).status, 200);
+
+  // a slug derived from a long name never ends with the hyphen left where it was cut
+  const long = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: `${"q".repeat(63)} tail` },
+  });
+  assert.equal(long.status, 201);
+  assert.equal(long.body.slug, "q".repeat(63));
+  assert.equal((await api(`/v1/projects/${long.body.slug}`, { method: "DELETE", token: state.token })).status, 200);
+});
+
+test("key lists are ordered by namespace and key, page after page", async () => {
+  const slug = "order-app";
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Order", slug } });
+  assert.equal(created.status, 201);
+  await api(`/v1/projects/${slug}/languages`, { method: "POST", token: state.token, body: { tag: "vi" } });
+  // created out of order, in two namespaces, with keys a query string would mangle if a cursor carried them raw
+  const keys = [
+    ["default", "nav.home"],
+    ["errors", "e.404"],
+    ["default", "home.title"],
+    ["default", "zürich.title"],
+    ["default", "a+b c&d=1"],
+    ["errors", "e.500"],
+    ["default", "cart.items"],
+  ];
+  for (const [namespace, key] of keys) {
+    const r = await api(`/v1/projects/${slug}/keys`, { method: "POST", token: state.token, body: { namespace, key } });
+    assert.equal(r.status, 201, key);
+  }
+  const expected = [
+    "default/a+b c&d=1",
+    "default/cart.items",
+    "default/home.title",
+    "default/nav.home",
+    "default/zürich.title",
+    "errors/e.404",
+    "errors/e.500",
+  ];
+
+  const walk = async (path) => {
+    const seen = [];
+    let cursor = null;
+    for (let i = 0; i < 10; i++) {
+      const sep = path.includes("?") ? "&" : "?";
+      const res = await api(`${path}${sep}limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, {
+        token: state.token,
+      });
+      assert.equal(res.status, 200, path);
+      seen.push(...res.body.data.map((r) => `${r.namespace}/${r.key}`));
+      cursor = res.body.next_cursor;
+      if (!cursor) return seen;
+    }
+    throw new Error(`${path}: pagination did not end`);
+  };
+  assert.deepEqual(await walk(`/v1/projects/${slug}/keys`), expected);
+  assert.deepEqual(await walk(`/v1/projects/${slug}/translations?language=vi`), expected);
+  assert.deepEqual(await walk(`/v1/projects/${slug}/translations/matrix?languages=en,vi`), expected);
+
+  for (const cursor of ["not-a-cursor", "%%%", "WyJvbmx5LW9uZSJd"]) {
+    const bad = await api(`/v1/projects/${slug}/keys?cursor=${encodeURIComponent(cursor)}`, { token: state.token });
+    assert.equal(bad.status, 400, cursor);
+    assert.equal(bad.body.error.code, "validation");
+  }
+
+  assert.equal((await api(`/v1/projects/${slug}`, { method: "DELETE", token: state.token })).status, 200);
+});
+
+test("nested JSON export keeps object-member names as plain keys", async () => {
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Proto check", slug: "proto-check" } });
+  assert.equal(created.status, 201);
+  const imported = await api("/v1/projects/proto-check/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "en", format: "flat-json", data: { "__proto__.auto_mt": "on", "app.title": "Title" } },
+  });
+  assert.ok(imported.status < 300, JSON.stringify(imported.body));
+
+  const exported = await api("/v1/projects/proto-check/export?language=en&format=json", { token: state.token, raw: true });
+  assert.equal(exported.status, 200);
+  const doc = JSON.parse(exported.text);
+  assert.ok(Object.hasOwn(doc, "__proto__"), exported.text);
+  assert.equal(doc.app.title, "Title");
+  // the prototype every request in the isolate shares was left alone: a body without auto_mt
+  // is not read as having one
+  const renamed = await api("/v1/projects/proto-check", { method: "PATCH", token: state.token, body: { name: "Proto check 2" } });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.equal((await api("/v1/projects/proto-check", { token: state.token })).body.auto_mt, false);
+  assert.equal((await api("/v1/projects/proto-check", { method: "DELETE", token: state.token })).status, 200);
+});
+
+test("imports far beyond 100 entries, and lists of 100 keys, stay within D1's parameter limit", async () => {
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Bulk import", slug: "bulk-import" } });
+  assert.equal(created.status, 201);
+  assert.equal((await api("/v1/projects/bulk-import/languages", { method: "POST", token: state.token, body: { tag: "vi" } })).status, 201);
+  const data = Object.fromEntries(Array.from({ length: 1100 }, (_, i) => [`bulk.k${String(i).padStart(4, "0")}`, `Text ${i}`]));
+  const body = { language: "en", format: "flat-json", data };
+
+  const first = await api("/v1/projects/bulk-import/import", { method: "POST", token: state.token, body });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.created_keys, 1100);
+  assert.equal(first.body.inserted, 1100);
+  const again = await api("/v1/projects/bulk-import/import", { method: "POST", token: state.token, body });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.created_keys, 0);
+  assert.equal(again.body.unchanged, 1100);
+
+  // the documented key length applies to imported keys too
+  const long = await api("/v1/projects/bulk-import/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "en", format: "flat-json", data: { ["k".repeat(501)]: "Too long" } },
+  });
+  assert.equal(long.status, 400);
+  assert.match(long.body.error.message, /Key too long: 501 characters \(max 500\)/);
+
+  // 100 keys plus the statement's other parameters: Workers AI may be unavailable locally
+  const keys = Object.keys(data).slice(0, 100);
+  const run = await api("/v1/projects/bulk-import/translate", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", keys, limit: 100 },
+  });
+  if (run.status === 200) assert.equal(run.body.translated + run.body.failed_keys.length, 100);
+  else {
+    assert.equal(run.status, 502, JSON.stringify(run.body));
+    assert.equal(run.body.error.code, "mt_unavailable");
+  }
+
+  assert.equal((await api("/v1/projects/bulk-import", { method: "DELETE", token: state.token })).status, 200);
 });

@@ -1,10 +1,11 @@
 import { Hono } from "hono";
-import { requireScope } from "../auth.ts";
+import { requireScope, hasScope } from "../auth.ts";
 import { getProjectForActor, getLanguage, getKey, bulkUpsertTranslations, actorLabel } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
+import { refundMt, reserveMt } from "../limits.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -16,8 +17,8 @@ import {
   checkLangTag,
   checkKey,
   limitParam,
-  encodeCursor,
-  decodeCursor,
+  encodeKeyCursor,
+  decodeKeyCursor,
 } from "../util.ts";
 
 export const catalogRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -41,8 +42,8 @@ catalogRoutes.get("/:slug/languages", async (c) => {
   const rows = await c.env.DB
     .prepare("SELECT tag, name, is_base, created_at FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<{ tag: string; name: string; is_base: number; created_at: string }>();
+  return json({ data: (rows.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })) });
 });
 
 catalogRoutes.post("/:slug/languages", async (c) => {
@@ -70,7 +71,7 @@ catalogRoutes.post("/:slug/languages", async (c) => {
     .prepare("INSERT INTO languages (id, project_id, tag, name, is_base) VALUES (?, ?, ?, ?, ?)")
     .bind(id, project.id, tag, name, isBase)
     .run();
-  return json({ id, tag, name, is_base: isBase }, 201);
+  return json({ id, tag, name, is_base: isBase === 1 }, 201);
 });
 
 catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
@@ -133,12 +134,12 @@ catalogRoutes.get("/:slug/keys", async (c) => {
     params.push(`%${q}%`);
   }
   if (cursor) {
-    conds.push("id > ?");
-    params.push(decodeCursor(cursor));
+    conds.push("(namespace, key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
   }
   const rows = await c.env.DB
     .prepare(
-      `SELECT id, namespace, key, description, created_at FROM keys WHERE ${conds.join(" AND ")} ORDER BY id LIMIT ?`,
+      `SELECT id, namespace, key, description, created_at FROM keys WHERE ${conds.join(" AND ")} ORDER BY namespace, key LIMIT ?`,
     )
     .bind(...params, String(limit + 1))
     .all<{ id: string; namespace: string; key: string; description: string; created_at: string }>();
@@ -146,7 +147,8 @@ catalogRoutes.get("/:slug/keys", async (c) => {
   const list = rows.results ?? [];
   const hasMore = list.length > limit;
   const page = hasMore ? list.slice(0, limit) : list;
-  return json({ data: page, next_cursor: hasMore ? encodeCursor(page[page.length - 1].id) : null });
+  const last = page[page.length - 1];
+  return json({ data: page, next_cursor: hasMore ? encodeKeyCursor(last.namespace, last.key) : null });
 });
 
 catalogRoutes.post("/:slug/keys", async (c) => {
@@ -264,8 +266,8 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     params.push(`%${q}%`);
   }
   if (cursor) {
-    conds.push("k.id > ?");
-    params.push(decodeCursor(cursor));
+    conds.push("(k.namespace, k.key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
   }
   if (missingOnly) {
     conds.push("(t.text IS NULL OR t.text = '')");
@@ -290,19 +292,19 @@ catalogRoutes.get("/:slug/translations", async (c) => {
       `SELECT k.id AS key_id, k.namespace, k.key, k.description, t.text, t.state, t.mt, t.updated_at${baseLang ? ", bt.text AS base_text" : ""}
        FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ?
        ${baseJoin}
-       WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+       WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
     .bind(...(baseLang ? [lang.id, baseLang.id] : [lang.id]), ...params, String(limit + 1))
-    .all();
+    .all<Record<string, unknown> & { namespace: string; key: string }>();
 
   const list = rows.results ?? [];
   const hasMore = list.length > limit;
   const page = hasMore ? list.slice(0, limit) : list;
-  const lastId = (page[page.length - 1] as Record<string, string> | undefined)?.key_id;
+  const last = page[page.length - 1];
   return json({
     language: lang.tag,
     data: page,
-    next_cursor: hasMore && lastId ? encodeCursor(lastId) : null,
+    next_cursor: hasMore && last ? encodeKeyCursor(last.namespace, last.key) : null,
   });
 });
 
@@ -315,16 +317,26 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const url = new URL(c.req.url);
   const langsRaw = url.searchParams.get("languages");
   if (!langsRaw) throw err(400, "validation", "Missing required query param: languages");
-  const tags = [...new Set(langsRaw.split(",").map((s) => s.trim()).filter(Boolean))];
-  if (tags.length < 1 || tags.length > 10) {
+  const requested = [...new Set(langsRaw.split(",").map((s) => s.trim()).filter(Boolean))];
+  if (requested.length < 1 || requested.length > 10) {
     throw err(400, "validation", "languages must be 1-10 comma-separated tags");
   }
   const langRows = await c.env.DB
-    .prepare(`SELECT tag FROM languages WHERE project_id = ? AND tag IN (${tags.map(() => "?").join(", ")})`)
-    .bind(project.id, ...tags)
+    .prepare(`SELECT tag FROM languages WHERE project_id = ? AND tag IN (${requested.map(() => "?").join(", ")})`)
+    .bind(project.id, ...requested)
     .all<{ tag: string }>();
-  const found = new Set((langRows.results ?? []).map((r) => r.tag));
-  for (const t of tags) throwNotFoundLang(found, t);
+  // Tags match case-insensitively, like every other language lookup (the column is COLLATE NOCASE,
+  // which folds ASCII only; tags are ASCII). The response uses each language's stored tag.
+  const stored = new Map((langRows.results ?? []).map((r) => [foldAscii(r.tag), r.tag]));
+  const tags = [
+    ...new Set(
+      requested.map((t) => {
+        const tag = stored.get(foldAscii(t));
+        if (!tag) throw err(404, "not_found", `Language '${t}' not found`);
+        return tag;
+      }),
+    ),
+  ];
 
   const limit = limitParam(url);
   const namespace = url.searchParams.get("namespace");
@@ -350,8 +362,8 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     params.push(`%${q}%`);
   }
   if (cursor) {
-    conds.push("k.id > ?");
-    params.push(decodeCursor(cursor));
+    conds.push("(k.namespace, k.key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
   }
   if (missingOnly) {
     conds.push(`(${tags.map(() => `(${expr()} IS NULL OR json_extract(${expr()}, '$.text') = '')`).join(" OR ")})`);
@@ -376,7 +388,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const rows = await c.env.DB
     .prepare(
       `SELECT k.id AS key_id, k.namespace, k.key, k.description, ${baseCol}${langCols}
-       FROM keys k WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+       FROM keys k WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
     .bind(...(baseLang ? [baseLang.id] : []), ...tags, ...params, String(limit + 1))
     .all<Record<string, string | number | null>>();
@@ -394,16 +406,16 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
       tags.map((t, i) => [t, r[`l${i}`] ? JSON.parse(r[`l${i}`] as string) : null]),
     ),
   }));
-  const lastId = (page[page.length - 1] as Record<string, string> | undefined)?.key_id;
+  const last = data[data.length - 1];
   return json({
     languages: tags,
     data,
-    next_cursor: hasMore && lastId ? encodeCursor(lastId) : null,
+    next_cursor: hasMore && last ? encodeKeyCursor(String(last.namespace), String(last.key)) : null,
   });
 });
 
-function throwNotFoundLang(found: Set<string>, tag: string): void {
-  if (!found.has(tag)) throw err(404, "not_found", `Language '${tag}' not found`);
+function foldAscii(s: string): string {
+  return s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 }
 
 // QA: compare base text against target-language translations and report issues.
@@ -432,7 +444,7 @@ catalogRoutes.get("/:slug/qa", async (c) => {
        FROM keys k
        JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
        LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
-       WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+       WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
     .bind(base.id, target.id, ...params, String(limit * 5))
     .all<{ key: string; namespace: string; source_text: string; target_text: string | null }>();
@@ -483,14 +495,7 @@ catalogRoutes.put("/:slug/translations", async (c) => {
       ? "untranslated"
       : (state ?? (existing ? (existing.text !== text ? "translated" : existing.state) : "translated"));
 
-  const { actorType, actorId } = actorLabel(a);
-  const result = await bulkUpsertTranslations(
-    c.env.DB,
-    lang.id,
-    [{ keyId: keyRow.id, text, state, mt: 0 }],
-    actorType,
-    actorId,
-  );
+  const result = await bulkUpsertTranslations(c.env.DB, lang.id, [{ keyId: keyRow.id, text, state, mt: 0 }], actorLabel(a));
   const changed = result.inserted + result.updated > 0;
   if (changed) {
     fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
@@ -505,8 +510,9 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   // auto-MT: a base-language upsert fills missing translations in the other
   // project languages in the background (marked machine-translated). Machine
   // translation consumes the AI binding, so it requires the 'translate' scope
-  // just like the manual translate endpoint — user tokens are unrestricted.
-  const canTranslate = a.type !== "api_key" || a.scopes.includes("translate");
+  // just like the manual translate endpoint. Signed-in users are unrestricted;
+  // API keys and connected apps (OAuth) need the scope.
+  const canTranslate = hasScope(a, "translate");
   if (changed && text !== "" && project.auto_mt && c.env.AI && canTranslate) {
     const base = await getBaseLanguage(c.env.DB, project.id);
     if (base.id === lang.id) {
@@ -534,13 +540,22 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
         .bind(keyId, t.id)
         .first<{ id: string; text: string }>();
       if (existing && existing.text !== "") continue;
+      // the instance-wide daily cap (worker/limits.ts): once today's allowance is used up, the
+      // remaining languages stay missing like any other untranslated string
+      const reservation = await reserveMt(env, src.text.length);
+      if (!reservation) return;
       try {
-        const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
-          text: src.text,
-          source_lang: srcLang,
-          target_lang: t.tag.split("-")[0].toLowerCase(),
-        })) as { translated_text?: string };
-        const mtText = result?.translated_text ?? "";
+        let mtText = "";
+        try {
+          const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
+            text: src.text,
+            source_lang: srcLang,
+            target_lang: t.tag.split("-")[0].toLowerCase(),
+          })) as { translated_text?: string };
+          mtText = result?.translated_text ?? "";
+        } finally {
+          if (!mtText) await refundMt(env, reservation, reservation.chars);
+        }
         if (!mtText) continue;
         // atomic conditional upsert: never overwrite a translation that became
         // non-empty after the initial missing check (a translator saving during
@@ -602,16 +617,16 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
   // Touch only the state column: rewriting the text here could clobber a
   // concurrent translator edit committed after the SELECT above.
   if (existing.state !== state) {
-    const { actorType, actorId } = actorLabel(a);
+    const by = actorLabel(a);
     await c.env.DB.batch([
       c.env.DB
         .prepare("UPDATE translations SET state = ?, updated_at = ? WHERE id = ?")
         .bind(state, nowIso(), existing.id),
       c.env.DB
         .prepare(
-          "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(uuid(), existing.id, existing.text, existing.text, actorType, actorId),
+        .bind(uuid(), existing.id, existing.text, existing.text, by.actorType, by.actorId, by.actorName),
     ]);
     fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
       key,
@@ -638,7 +653,7 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   if (!keyRow) throw err(404, "not_found", "Key not found");
   const rows = await c.env.DB
     .prepare(
-      `SELECT h.old_text, h.new_text, h.actor_type, h.created_at
+      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at
        FROM translation_history h
        JOIN translations t ON t.id = h.translation_id
        WHERE t.key_id = ? AND t.language_id = ?

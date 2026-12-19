@@ -1,0 +1,521 @@
+// Rate limits and the daily machine translation cap (worker/limits.ts), end to end against the
+// local server. The server limits only requests that carry a client address (cf-connecting-ip),
+// which Cloudflare adds to every request in production. The other suites send none, so they are
+// never limited. Each allowance used here gets its own address from a documentation range
+// (RFC 5737).
+//
+// test/run.mjs runs this suite after the others: it fills the instance-wide daily machine
+// translation counter, which would make their translate calls fail.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
+// set by test/run.mjs: the local database of the test server, read and changed with wrangler d1 execute
+const STATE = process.env.LOCODECK_TEST_STATE;
+const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
+const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
+const RUN = randomBytes(4).toString("hex");
+// MT_DAILY_CHAR_LIMIT in wrangler.jsonc
+const MT_DAILY_CHARS = 300_000;
+
+let host = Math.floor(Math.random() * 200);
+const address = () => `203.0.113.${(host++ % 254) + 1}`;
+
+async function call(method, path, { token, body, ip, headers = {} } = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(ip ? { "cf-connecting-ip": ip } : {}),
+      ...headers,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, headers: res.headers, body: await res.json().catch(() => null) };
+}
+const get = (path, opts) => call("GET", path, opts);
+const post = (path, body, opts = {}) => call("POST", path, { ...opts, body });
+
+// JSON-RPC over HTTP to the MCP endpoint
+const mcp = (token, message, ip) =>
+  call("POST", "/mcp", { token, body: message, ip, headers: { accept: "application/json, text/event-stream" } });
+
+async function newUser(name) {
+  const email = `limits-${name}-${RUN}@example.com`;
+  const res = await post("/v1/auth/signup", { email, password: "password123", name });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return { email, password: "password123", token: res.body.token };
+}
+
+async function newProject(token, name) {
+  const slug = `limits-${name}-${RUN}`;
+  const res = await post("/v1/projects", { name: slug, slug, base_language: "en" }, { token });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return slug;
+}
+
+const flat = (count, prefix, text = (i) => `Text ${i}`) =>
+  Object.fromEntries(Array.from({ length: count }, (_, i) => [`${prefix}.k${String(i).padStart(4, "0")}`, text(i)]));
+
+// Locally (Miniflare) a limit window starts at a multiple of its period on the wall clock. A burst
+// that has to fit in one window starts in a fresh one when too little of the current one is left.
+async function freshWindow(periodSeconds, neededSeconds) {
+  const period = periodSeconds * 1000;
+  const left = period - (Date.now() % period);
+  if (left < neededSeconds * 1000) await delay(left + 50);
+}
+
+// Runs SQL on the test server's local database and returns the rows of every statement.
+function d1(command) {
+  const res = spawnSync(
+    "npx",
+    ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
+}
+
+const utcDay = () => new Date().toISOString().slice(0, 10);
+const mtUsed = () => d1(`SELECT used FROM usage_daily WHERE day = '${utcDay()}' AND metric = 'mt_chars'`)[0]?.used ?? 0;
+const setMtUsed = (n) =>
+  d1(
+    `INSERT INTO usage_daily (day, metric, used) VALUES ('${utcDay()}', 'mt_chars', ${n})
+     ON CONFLICT (day, metric) DO UPDATE SET used = excluded.used`,
+  );
+
+// ---------- sign-in and sign-up ----------
+
+test("sign-in attempts and sign-ups are limited per client address", async () => {
+  const user = await newUser("signin");
+  await freshWindow(60, 15);
+  const ip = address();
+  const attempt = (password, from = ip) => post("/v1/auth/login", { email: user.email, password }, { ip: from });
+
+  // ten attempts a minute, and wrong passwords count as well
+  for (let i = 1; i <= 10; i++) assert.equal((await attempt("wrong-password")).status, 401, `attempt ${i}`);
+  const limited = await attempt("wrong-password");
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "60");
+  assert.equal(limited.body.error.code, "rate_limited");
+  assert.equal(limited.body.error.details.retry_after, 60);
+  assert.match(limited.body.error.message, /Too many sign-in attempts from your network/);
+  // the right password waits too, so guessing gains nothing
+  assert.equal((await attempt(user.password)).status, 429);
+  // another address, and a request that did not come through Cloudflare, are not affected
+  assert.equal((await attempt(user.password, address())).status, 200);
+  assert.equal((await post("/v1/auth/login", { email: user.email, password: user.password })).status, 200);
+
+  // a sign-up costs two units: five a minute from one address
+  const from = address();
+  const signup = (i) =>
+    post("/v1/auth/signup", { email: `limits-burst-${i}-${RUN}@example.com`, password: "password123" }, { ip: from });
+  for (let i = 1; i <= 5; i++) assert.equal((await signup(i)).status, 201, `sign-up ${i}`);
+  const sixth = await signup(6);
+  assert.equal(sixth.status, 429);
+  assert.match(sixth.body.error.message, /Too many sign-ups from your network/);
+  // sign-ins from that address have an allowance of their own
+  assert.equal((await attempt(user.password, from)).status, 200);
+});
+
+// ---------- REST API ----------
+
+test("API requests are limited per account; other accounts and local requests are not", async () => {
+  const a = await newUser("api-a");
+  const b = await newUser("api-b");
+  await freshWindow(10, 7);
+  const ip = address();
+
+  // a read costs one unit of 100 per 10 seconds
+  for (let i = 1; i <= 100; i++) assert.equal((await get("/v1/me", { token: a.token, ip })).status, 200, `read ${i}`);
+  const limited = await get("/v1/me", { token: a.token, ip });
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "10");
+  assert.equal(limited.body.error.code, "rate_limited");
+  assert.equal(limited.body.error.details.retry_after, 10);
+  assert.match(limited.body.error.message, /Too many requests for your account/);
+
+  // the allowance belongs to the account, from any address
+  assert.equal((await get("/v1/me", { token: a.token, ip: address() })).status, 429);
+  // another account behind the same address has its own
+  assert.equal((await get("/v1/me", { token: b.token, ip })).status, 200);
+  // nothing is limited without a client address (local development)
+  assert.equal((await get("/v1/me", { token: a.token })).status, 200);
+  // a web page on another origin can read Retry-After
+  const cors = await get("/v1/me", { token: a.token, ip, headers: { origin: "https://app.example" } });
+  assert.equal(cors.status, 429);
+  assert.match(cors.headers.get("access-control-expose-headers") ?? "", /retry-after/i);
+});
+
+test("requests without valid credentials count per client address", async () => {
+  await freshWindow(10, 7);
+  const ip = address();
+  for (let i = 1; i <= 100; i++) assert.equal((await get("/v1/me", { ip })).status, 401, `request ${i}`);
+  const limited = await get("/v1/me", { ip });
+  assert.equal(limited.status, 429);
+  assert.match(limited.body.error.message, /Too many requests for your network/);
+  // a wrong token does not escape the address's allowance
+  assert.equal((await get("/v1/me", { ip, token: "ldk_pat_not-a-real-token" })).status, 429);
+});
+
+test("a project API key's reads count per client address, its writes once for the key", async () => {
+  const owner = await newUser("keys");
+  const slug = await newProject(owner.token, "keys");
+  const seeded = await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: { "home.title": "Home" } }, { token: owner.token });
+  assert.equal(seeded.status, 200);
+  const created = await post(`/v1/projects/${slug}/api-keys`, { name: "site", scopes: "read,write" }, { token: owner.token });
+  assert.equal(created.status, 201);
+  const key = created.body.key;
+  const exportPath = `/v1/projects/${slug}/export?language=en&format=flat-json`;
+
+  // a read key ships in public pages (the SDK): each visitor's address has its own allowance
+  await freshWindow(10, 7);
+  const visitor = address();
+  for (let i = 1; i <= 100; i++) assert.equal((await get(exportPath, { token: key, ip: visitor })).status, 200, `read ${i}`);
+  const limited = await get(exportPath, { token: key, ip: visitor });
+  assert.equal(limited.status, 429);
+  assert.match(limited.body.error.message, /Too many requests for this API key/);
+  assert.equal((await get(exportPath, { token: key, ip: address() })).status, 200);
+
+  // a write costs two units, and the key's writes share one allowance from every address
+  await freshWindow(10, 7);
+  const write = (i, ip) =>
+    call("PUT", `/v1/projects/${slug}/translations`, { token: key, ip, body: { key: "home.title", language: "en", text: `Home ${i}` } });
+  const writers = [address(), address()];
+  for (let i = 1; i <= 50; i++) assert.equal((await write(i, writers[i % 2])).status, 200, `write ${i}`);
+  const over = await write(51, address());
+  assert.equal(over.status, 429);
+  assert.match(over.body.error.message, /Too many requests for this API key/);
+  // reads keep their own allowances
+  assert.equal((await get(exportPath, { token: key, ip: address() })).status, 200);
+});
+
+test("an import adds the rows it changed to the allowance once it is done", async () => {
+  const u = await newUser("import");
+  const slug = await newProject(u.token, "import");
+  const first = flat(1000, "a");
+  const seeded = await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: first }, { token: u.token });
+  assert.equal(seeded.status, 200);
+
+  await freshWindow(10, 8);
+  const ip = address();
+  // nothing changed: the import costs only its request
+  const unchanged = await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: first }, { token: u.token, ip });
+  assert.equal(unchanged.status, 200);
+  assert.equal(unchanged.body.unchanged, 1000);
+  assert.equal((await get("/v1/me", { token: u.token, ip })).status, 200);
+
+  // 1000 new keys and their 1000 texts: a unit per 20 rows, the whole allowance of the window
+  const second = await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: flat(1000, "b") }, { token: u.token, ip });
+  assert.equal(second.status, 200, "the import itself finishes");
+  assert.equal(second.body.created_keys, 1000);
+  const next = await get("/v1/me", { token: u.token, ip });
+  assert.equal(next.status, 429, "the requests after it wait");
+});
+
+// ---------- MCP ----------
+
+test("MCP requests and the API calls their tools make share the caller's allowance", async () => {
+  const u = await newUser("mcp");
+  await freshWindow(10, 7);
+  const ip = address();
+  const listProjects = (id) => mcp(u.token, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "list_projects", arguments: {} } }, ip);
+
+  // one unit for the MCP request and one for the GET /v1/projects the tool makes
+  for (let i = 1; i <= 50; i++) {
+    const res = await listProjects(i);
+    assert.equal(res.status, 200, `call ${i}`);
+    assert.ok(!res.body.result.isError, `call ${i}: ${JSON.stringify(res.body.result)}`);
+  }
+  const limited = await mcp(u.token, { jsonrpc: "2.0", id: 51, method: "ping" }, ip);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "10");
+  assert.equal(limited.body.error.code, "rate_limited");
+  assert.match(limited.headers.get("access-control-expose-headers") ?? "", /retry-after/i);
+});
+
+test("a tool whose API call is limited reports it as a tool error", async () => {
+  const u = await newUser("mcp-tool");
+  await freshWindow(10, 7);
+  const ip = address();
+  // 99 units: the MCP request itself still fits, the API call of its tool does not
+  for (let i = 1; i <= 99; i++) assert.equal((await get("/v1/me", { token: u.token, ip })).status, 200, `read ${i}`);
+  const res = await mcp(u.token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_projects", arguments: {} } }, ip);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.result.isError, true);
+  assert.match(res.body.result.content[0].text, /Too many requests for your account.*\(rate_limited\)/);
+});
+
+// ---------- the daily machine translation cap ----------
+
+test("machine translation stops at the daily limit without calling the model", { skip: NEEDS_STATE }, async (t) => {
+  const u = await newUser("mt");
+  const slug = await newProject(u.token, "mt");
+  assert.equal((await post(`/v1/projects/${slug}/languages`, { tag: "vi" }, { token: u.token })).status, 201);
+  const data = { "mt.short": "Hi", "mt.long": "A sentence that is longer than what is left today." };
+  assert.equal((await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data }, { token: u.token })).status, 200);
+  const translate = () => post(`/v1/projects/${slug}/translate`, { language: "vi" }, { token: u.token });
+
+  try {
+    setMtUsed(MT_DAILY_CHARS);
+    const res = await translate();
+    assert.equal(res.status, 429);
+    assert.equal(res.body.error.code, "quota_exceeded");
+    assert.match(res.body.error.message, /daily limit of 300,000 characters is used up/);
+    const now = new Date();
+    const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    const { retry_after: retryAfter, ...quota } = res.body.error.details;
+    assert.deepEqual(quota, { limit: MT_DAILY_CHARS, used: MT_DAILY_CHARS, resets_at: new Date(midnight).toISOString() });
+    // Retry-After counts the seconds to 00:00 UTC
+    assert.equal(res.headers.get("retry-after"), String(retryAfter));
+    assert.ok(Math.abs(retryAfter - (midnight - Date.now()) / 1000) < 60, `retry-after ${retryAfter}`);
+    assert.equal(mtUsed(), MT_DAILY_CHARS, "nothing was sent to the model");
+
+    // the MCP tool reports the same, as a tool error an agent can read
+    const tool = await mcp(u.token, {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "machine_translate", arguments: { project: slug, language: "vi" } },
+    });
+    assert.equal(tool.body.result.isError, true);
+    assert.match(tool.body.result.content[0].text, /\(quota_exceeded\)/);
+
+    // ten characters left: the short text fits, the long one waits for tomorrow
+    setMtUsed(MT_DAILY_CHARS - 10);
+    const part = await translate();
+    t.diagnostic(part.status === 200 ? "Workers AI answered: checked the charged characters" : "no Workers AI here: checked the refund");
+    if (part.status === 200) {
+      assert.deepEqual(part.body.deferred_keys, ["mt.long"]);
+      assert.equal(part.body.translated + part.body.failed_keys.length, 1);
+      const sent = part.body.translated ? "Hi".length : 0;
+      assert.deepEqual(part.body.mt_quota, {
+        limit: MT_DAILY_CHARS,
+        used: MT_DAILY_CHARS - 10 + sent,
+        resets_at: new Date(midnight).toISOString(),
+      });
+      assert.equal(mtUsed(), MT_DAILY_CHARS - 10 + sent);
+    } else {
+      // no Workers AI in this environment: the reserved characters are given back
+      assert.equal(part.status, 502, JSON.stringify(part.body));
+      assert.equal(part.body.error.code, "mt_unavailable");
+      assert.equal(mtUsed(), MT_DAILY_CHARS - 10);
+    }
+  } finally {
+    d1("DELETE FROM usage_daily WHERE metric = 'mt_chars'");
+  }
+});
+
+test("the hourly cleanup keeps 30 days of daily totals", { skip: NEEDS_STATE }, async () => {
+  d1(`INSERT INTO usage_daily (day, metric, used) VALUES ('2000-01-01', 'test_metric', 5), ('${utcDay()}', 'test_metric', 7)`);
+  try {
+    const res = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
+    assert.equal(res.status, 200);
+    const days = d1("SELECT day FROM usage_daily WHERE metric = 'test_metric'").map((r) => r.day);
+    assert.deepEqual(days, [utcDay()]);
+  } finally {
+    d1("DELETE FROM usage_daily WHERE metric = 'test_metric'");
+  }
+});
+
+// ---------- last-used times ----------
+
+test("a token's last-used time is written at most every five minutes", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("activity");
+  // the token sign-up created
+  const token = `user_id = (SELECT id FROM users WHERE email = '${u.email}') AND name = 'signup'`;
+  const lastUsed = () => d1(`SELECT last_used_at FROM tokens WHERE ${token}`)[0]?.last_used_at ?? null;
+  // the write happens after the response (waitUntil): wait for it
+  const settled = async (check) => {
+    for (let i = 0; i < 40; i++) {
+      const value = lastUsed();
+      if (check(value)) return value;
+      await delay(100);
+    }
+    assert.fail(`last_used_at stayed ${lastUsed()}`);
+  };
+
+  assert.equal((await get("/v1/me", { token: u.token })).status, 200);
+  const first = await settled((v) => v !== null);
+  assert.equal((await get("/v1/me", { token: u.token })).status, 200);
+  await delay(300);
+  assert.equal(lastUsed(), first, "a second request within five minutes writes nothing");
+
+  d1(`UPDATE tokens SET last_used_at = '2000-01-01T00:00:00.000Z' WHERE ${token}`);
+  assert.equal((await get("/v1/me", { token: u.token })).status, 200);
+  const refreshed = await settled((v) => v !== "2000-01-01T00:00:00.000Z");
+  assert.ok(Date.parse(refreshed) >= Date.parse(first));
+});
+
+// ---------- the CLI and its MCP bridge ----------
+
+// A stand-in server: answers each request with the next response of the script.
+async function scriptedServer(script) {
+  const seen = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      seen.push({ method: req.method, url: req.url, body });
+      const next = script[Math.min(seen.length, script.length) - 1](body);
+      res.writeHead(next.status, { "content-type": "application/json", ...next.headers });
+      res.end(JSON.stringify(next.body));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${server.address().port}`, seen, close: () => server.close() };
+}
+
+const rateLimited = () => ({
+  status: 429,
+  headers: { "retry-after": "1" },
+  body: { error: { code: "rate_limited", message: "Too many requests for your account. Wait 10 seconds, then try again.", details: { retry_after: 1 } } },
+});
+const quotaExceeded = () => ({
+  status: 429,
+  headers: { "retry-after": "3600" },
+  body: {
+    error: {
+      code: "quota_exceeded",
+      message: "Machine translation is paused until 00:00 UTC: this instance's daily limit of 300,000 characters is used up.",
+      details: { retry_after: 3600, limit: 300000, used: 300000, resets_at: "2026-12-20T00:00:00.000Z" },
+    },
+  },
+});
+
+// The CLI runs as a child process; the stand-in server answers from this process meanwhile.
+function runCli(args, env, stdin = "") {
+  return new Promise((resolve, reject) => {
+    const home = mkdtempSync(join(tmpdir(), "locodeck-limits-"));
+    const child = spawn(process.execPath, [CLI, ...args], { env: { HOME: home, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`the CLI did not finish: ${stdout} ${stderr}`));
+    }, 30_000);
+    child.on("exit", (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+    child.stdin.end(stdin);
+  });
+}
+
+test("the CLI waits out a short rate limit and stops at the daily cap", async () => {
+  const me = { status: 200, body: { user: { id: "u1", email: "stub@example.com", name: "Stub" } } };
+  const once = await scriptedServer([rateLimited, () => me]);
+  try {
+    const res = await runCli(["whoami", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: once.url });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /stub@example\.com/);
+    assert.match(res.stderr, new RegExp(`note: rate limited by ${once.url}; retrying in 1s`));
+    assert.equal(once.seen.length, 2);
+  } finally {
+    once.close();
+  }
+
+  // a limit that does not lift within a few tries ends the command
+  const always = await scriptedServer([rateLimited]);
+  try {
+    const res = await runCli(["whoami", "--token", "ldk_pat_stand_in", "--json"], { LOCODECK_BASE_URL: always.url });
+    assert.equal(res.status, 1);
+    assert.equal(JSON.parse(res.stdout).error.code, "rate_limited");
+    assert.equal(always.seen.length, 6, "the first try and five retries");
+  } finally {
+    always.close();
+  }
+
+  // the daily machine translation cap lasts until midnight: no retry
+  const capped = await scriptedServer([quotaExceeded]);
+  try {
+    const res = await runCli(["translate", "--lang", "vi", "--project", "demo", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: capped.url });
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /daily limit of 300,000 characters is used up/);
+    assert.equal(capped.seen.length, 1);
+  } finally {
+    capped.close();
+  }
+
+  // when part of a run is left for tomorrow, the CLI stops and says so instead of failing
+  const partial = await scriptedServer([
+    () => ({
+      status: 200,
+      body: {
+        language: "vi",
+        namespace: "default",
+        translated: 3,
+        failed_keys: [],
+        deferred_keys: ["a", "b"],
+        remaining_missing: 2,
+        mt_quota: { limit: 300000, used: 299998, resets_at: "2026-12-20T00:00:00.000Z" },
+      },
+    }),
+  ]);
+  try {
+    const res = await runCli(["translate", "--lang", "vi", "--project", "demo", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: partial.url });
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /vi: 3 translated, 2 still missing/);
+    assert.match(res.stderr, /daily machine translation limit is reached; translate the rest after 2026-12-20T00:00:00\.000Z/);
+    assert.equal(partial.seen.length, 1);
+  } finally {
+    partial.close();
+  }
+});
+
+test("the MCP bridge waits out a short rate limit and passes the daily cap on", async () => {
+  const pong = (body) => ({ status: 200, body: { jsonrpc: "2.0", id: JSON.parse(body).id, result: {} } });
+  const bridge = (url) =>
+    runCli(
+      ["mcp"],
+      { LOCODECK_BASE_URL: url, LOCODECK_API_KEY: "ldk_prj_stand_in" },
+      `${JSON.stringify({ jsonrpc: "2.0", id: 7, method: "ping" })}\n`,
+    ).then((res) => ({ ...res, replies: res.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line)) }));
+
+  const once = await scriptedServer([rateLimited, pong]);
+  try {
+    const res = await bridge(once.url);
+    assert.deepEqual(res.replies, [{ jsonrpc: "2.0", id: 7, result: {} }]);
+    assert.match(res.stderr, /rate limited; retrying in 1s/);
+    assert.equal(once.seen.length, 2);
+  } finally {
+    once.close();
+  }
+
+  const capped = await scriptedServer([quotaExceeded]);
+  try {
+    const res = await bridge(capped.url);
+    assert.equal(res.replies.length, 1);
+    assert.equal(res.replies[0].id, 7);
+    assert.match(res.replies[0].error.message, /daily limit of 300,000 characters is used up/);
+    assert.equal(capped.seen.length, 1);
+  } finally {
+    capped.close();
+  }
+});
+
+// ---------- the API description ----------
+
+test("the OpenAPI document describes 429 on every operation and the cap in translate results", async () => {
+  const doc = (await get("/v1/openapi.json")).body;
+  for (const [path, item] of Object.entries(doc.paths)) {
+    for (const [method, op] of Object.entries(item)) {
+      if (typeof op !== "object" || !op.responses) continue;
+      assert.equal(op.responses["429"]?.$ref, "#/components/responses/TooManyRequests", `${method.toUpperCase()} ${path}`);
+    }
+  }
+  assert.ok(doc.components.responses.TooManyRequests.headers["Retry-After"]);
+  const result = doc.components.schemas.TranslateResult;
+  assert.ok(result.required.includes("deferred_keys") && result.required.includes("mt_quota"));
+  assert.match(doc.info.description, /## Rate limits/);
+});

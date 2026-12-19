@@ -5,11 +5,18 @@ import { homedir } from "node:os";
 import { join, basename } from "node:path";
 
 const VERSION = "0.2.0";
+// The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
+const DEFAULT_BASE_URL = "https://locodeck.dan-tran.workers.dev";
 const CONFIG_DIR = join(homedir(), ".locodeck");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 const LINK_FILE = ".locodeck.json";
+// longest wait for one MCP message forwarded by `locodeck mcp` (machine translation can be slow)
+const MCP_REQUEST_TIMEOUT_MS = 300_000;
 
 // ---------- arg parsing ----------
+
+// switches never take the next word as their value: `languages add --base vi` adds vi
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -20,6 +27,8 @@ function parseArgs(argv) {
       const eq = a.indexOf("=");
       if (eq !== -1) {
         flags[a.slice(2, eq)] = a.slice(eq + 1);
+      } else if (BOOLEAN_FLAGS.has(a.slice(2))) {
+        flags[a.slice(2)] = true;
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
         flags[a.slice(2)] = argv[++i];
       } else {
@@ -89,48 +98,83 @@ function loadLink() {
 
 // ---------- http ----------
 
+// A 429 with code rate_limited means a credential or address used up its allowance for a window of
+// a few seconds (Retry-After): wait that long and send the request again, a few times. Any other
+// 429 is final, such as quota_exceeded, the daily machine translation cap that lasts until 00:00 UTC.
+const RATE_LIMIT_RETRIES = 5;
+const MAX_RETRY_WAIT_SECONDS = 60;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// seconds to wait before sending again, or null when the response is final
+function rateLimitWait(res, body, attempt) {
+  if (res.status !== 429 || attempt >= RATE_LIMIT_RETRIES) return null;
+  if ((body?.error?.code ?? "rate_limited") !== "rate_limited") return null;
+  const header = res.headers.get("retry-after");
+  const seconds = header !== null && header.trim() !== "" ? Number(header) : Number(body?.error?.details?.retry_after);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > MAX_RETRY_WAIT_SECONDS) return null;
+  return Math.max(1, Math.ceil(seconds));
+}
+
+// Sends a request and waits out rate limits. Dies on a network error or any other failure.
+async function request(url, init, { baseUrl, jsonMode }) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, init);
+    } catch (e) {
+      die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
+    }
+    if (res.ok) return res;
+    const j = await res.json().catch(() => null);
+    const wait = rateLimitWait(res, j, attempt);
+    if (wait === null) die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
+    process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
+    await sleep(wait * 1000);
+  }
+}
+
 async function call(method, path, { token, body, baseUrl, raw = false, jsonMode }) {
-  const url = `${baseUrl}${path}`;
-  let res;
-  try {
-    res = await fetch(url, {
+  const res = await request(
+    `${baseUrl}${path}`,
+    {
       method,
       headers: {
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
         ...(token ? { authorization: `Bearer ${token}` } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch (e) {
-    die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
-  }
-  if (raw) {
-    if (!res.ok) {
-      const j = await res.json().catch(() => ({}));
-      die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
-    }
-    return res.text();
-  }
-  const j = await res.json().catch(() => null);
-  if (!res.ok) {
-    die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
-  }
-  return j;
+    },
+    { baseUrl, jsonMode },
+  );
+  return raw ? res.text() : res.json().catch(() => null);
 }
 
+const trimSlash = (url) => String(url).replace(/\/+$/, "");
+
+// The project a command is about, or null when nothing names one.
+function contextProject(flags) {
+  return flags.project || process.env.LOCODECK_PROJECT || loadLink()?.project || null;
+}
+
+// Credentials, most specific first: --api-key or LOCODECK_API_KEY, then --token, then the project
+// key saved with `login --api-key` for this instance and project, then the saved login. A saved
+// project key is only ever sent for its own project on its own instance.
 function resolveAuth(flags) {
   const jsonMode = !!flags.json;
-  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || loadConfig().base_url || "https://locodeck.dan-tran.workers.dev";
+  const cfg = loadConfig();
+  const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || cfg.base_url || DEFAULT_BASE_URL);
   const apiKey = flags["api-key"] || process.env.LOCODECK_API_KEY;
-  const token = apiKey || flags.token || loadConfig().token;
-  if (!token) {
-    die("not authenticated: run `locodeck login` or set LOCODECK_API_KEY", 1, jsonMode, { code: "unauthorized" });
-  }
-  return { token, baseUrl };
+  if (apiKey) return { token: apiKey, baseUrl, source: "api-key" };
+  if (flags.token) return { token: flags.token, baseUrl, source: "token" };
+  const project = contextProject(flags);
+  const saved = project ? cfg.api_keys?.[baseUrl]?.[project] : undefined;
+  if (saved) return { token: saved, baseUrl, source: "saved-key", project };
+  if (cfg.token) return { token: cfg.token, baseUrl, source: "login" };
+  die("not authenticated: run `locodeck login` or set LOCODECK_API_KEY", 1, jsonMode, { code: "unauthorized" });
 }
 
 function resolveProject(flags, jsonMode) {
-  const project = flags.project || process.env.LOCODECK_PROJECT || loadLink()?.project;
+  const project = contextProject(flags);
   if (!project) die("no project: pass --project or run `locodeck init` in this directory", 2, jsonMode);
   return project;
 }
@@ -158,38 +202,89 @@ function langFromFilename(file) {
 
 const commands = {};
 
+const LOGIN_USAGE =
+  "usage: locodeck login --email <email> --password <password> | --token <pat> | --api-key <ldk_prj_...> --project <slug>";
+
 commands.login = async ({ flags, jsonMode }) => {
-  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || "https://locodeck.dan-tran.workers.dev";
+  const cfg = loadConfig();
+  if (flags["api-key"]) return saveProjectKey(flags, cfg, jsonMode);
+  const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || DEFAULT_BASE_URL);
   let token = flags.token;
-  if (!token) {
-    const email = flags.email;
-    const password = flags.password;
-    if (!email || !password) die("usage: locodeck login --email <email> --password <password> | --token <pat>", 2, jsonMode);
+  let user;
+  if (token) {
+    if (token.startsWith("ldk_prj_")) {
+      die("that is a project API key: run `locodeck login --api-key <key> --project <slug>`", 2, jsonMode);
+    }
+    user = (await call("GET", "/v1/me", { token, baseUrl, jsonMode })).user;
+  } else {
+    const { email, password } = flags;
+    if (!email || !password) die(LOGIN_USAGE, 2, jsonMode);
     const res = await call("POST", "/v1/auth/login", { body: { email, password }, baseUrl, jsonMode });
     token = res.token;
-    saveConfig({ base_url: baseUrl, token });
-    if (!jsonMode) process.stdout.write(`logged in as ${res.user.email}\n`);
-    out({ user: res.user }, jsonMode);
-    return;
+    user = res.user;
   }
-  saveConfig({ base_url: baseUrl, token });
-  const me = await call("GET", "/v1/me", { token, baseUrl, jsonMode });
-  if (!jsonMode) process.stdout.write(`logged in as ${me.user.email}\n`);
-  out({ user: me.user }, jsonMode);
+  // saved only once the server accepted it; project keys saved earlier stay
+  saveConfig({ ...cfg, base_url: baseUrl, token });
+  if (!jsonMode) process.stdout.write(`logged in as ${user.email}\n`);
+  out({ user }, jsonMode);
 };
 
-commands.logout = async ({ flags, jsonMode }) => {
+// `login --api-key <key> --project <slug>`: keeps a project key on this machine, outside the
+// repository, so the CLI and `locodeck mcp` use it for that project without an environment variable.
+async function saveProjectKey(flags, cfg, jsonMode) {
+  const key = flags["api-key"];
+  const project = contextProject(flags);
+  if (!project) die("usage: locodeck login --api-key <ldk_prj_...> --project <slug>", 2, jsonMode);
+  if (!key.startsWith("ldk_prj_")) {
+    die("--api-key takes a project API key (ldk_prj_...); sign in with --token for a personal access token", 2, jsonMode);
+  }
+  const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || cfg.base_url || DEFAULT_BASE_URL);
+  const p = await call("GET", `/v1/projects/${encodeURIComponent(project)}`, { token: key, baseUrl, jsonMode });
+  const apiKeys = { ...(cfg.api_keys || {}) };
+  apiKeys[baseUrl] = { ...(apiKeys[baseUrl] || {}), [p.slug]: key };
+  const next = { ...cfg, api_keys: apiKeys };
+  // with no login on this machine, the key's instance becomes the default one
+  if (!cfg.token) next.base_url = baseUrl;
+  saveConfig(next);
+  if (!jsonMode) {
+    process.stdout.write(`saved the API key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
+    if (next.base_url && trimSlash(next.base_url) !== baseUrl) {
+      process.stderr.write(`note: your login is for ${next.base_url}; pass --base-url ${baseUrl} to use this key\n`);
+    }
+  }
+  out({ project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
+}
+
+commands.logout = async ({ jsonMode }) => {
   const cfg = loadConfig();
+  const keys = Object.values(cfg.api_keys || {}).reduce((n, byProject) => n + Object.keys(byProject || {}).length, 0);
   if (cfg.token) {
-    await call("POST", "/v1/auth/logout", { token: cfg.token, baseUrl: cfg.base_url, jsonMode }).catch(() => {});
+    // best effort: a token the server no longer knows is still removed here
+    await fetch(`${trimSlash(cfg.base_url || DEFAULT_BASE_URL)}/v1/auth/logout`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${cfg.token}` },
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => {});
   }
   saveConfig({});
-  if (!jsonMode) process.stdout.write("logged out\n");
-  out({ ok: true }, jsonMode);
+  if (!jsonMode) {
+    process.stdout.write(keys ? `logged out and removed ${keys} saved project key${keys === 1 ? "" : "s"}\n` : "logged out\n");
+  }
+  out({ ok: true, removed_project_keys: keys }, jsonMode);
 };
 
 commands.whoami = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
+  if (token.startsWith("ldk_prj_")) {
+    const project = contextProject(flags);
+    if (!project) {
+      if (!jsonMode) process.stdout.write(`a project API key on ${baseUrl} (pass --project <slug> to check it)\n`);
+      return out({ api_key: { project: null }, base_url: baseUrl }, jsonMode);
+    }
+    const p = await call("GET", `/v1/projects/${encodeURIComponent(project)}`, { token, baseUrl, jsonMode });
+    if (!jsonMode) process.stdout.write(`API key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
+    return out({ api_key: { project: { slug: p.slug, name: p.name } }, base_url: baseUrl }, jsonMode);
+  }
   const me = await call("GET", "/v1/me", { token, baseUrl, jsonMode });
   if (!jsonMode) process.stdout.write(`${me.user.email} (${me.user.name}) on ${baseUrl}\n`);
   out(me, jsonMode);
@@ -217,6 +312,49 @@ commands.init = async ({ flags, jsonMode }) => {
   writeFileSync(LINK_FILE, JSON.stringify(link, null, 2) + "\n");
   if (!jsonMode) process.stdout.write(`linked ${process.cwd()} to project '${project}' (${LINK_FILE})\n`);
   out(link, jsonMode);
+};
+
+commands.languages = async ({ flags, positional, jsonMode }) => {
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const sub = positional[0] || "list";
+  const path = `/v1/projects/${encodeURIComponent(project)}/languages`;
+  const list = async () => (await call("GET", path, { token, baseUrl, jsonMode })).data;
+
+  if (sub === "list") {
+    const langs = await list();
+    if (jsonMode) return out({ data: langs }, jsonMode);
+    printTable(langs.map((l) => ({ ...l, base: l.is_base ? "yes" : "" })), ["tag", "name", "base"]);
+    return;
+  }
+  if (sub === "add") {
+    const tags = positional.slice(1);
+    if (tags.length === 0) die("usage: locodeck languages add <tag>... [--name <name>] [--base]", 2, jsonMode);
+    if (tags.length > 1 && (flags.name || flags.base)) die("--name and --base take a single language", 2, jsonMode);
+    // adding a language the project already has is a no-op, so a setup script can run again safely
+    const existing = new Set((await list()).map((l) => l.tag));
+    const results = [];
+    for (const tag of tags) {
+      if (existing.has(tag)) {
+        results.push({ tag, created: false });
+        continue;
+      }
+      const res = await call("POST", path, { token, baseUrl, jsonMode, body: flags.name ? { tag, name: flags.name } : { tag } });
+      existing.add(res.tag);
+      results.push({ tag: res.tag, name: res.name, created: true });
+    }
+    if (flags.base) {
+      await call("PATCH", `${path}/${encodeURIComponent(tags[0])}`, { token, baseUrl, jsonMode, body: { is_base: true } });
+      results[0].is_base = true;
+    }
+    if (!jsonMode) {
+      for (const r of results) process.stdout.write(r.created ? `added ${r.tag}\n` : `${r.tag} is already in '${project}'\n`);
+      if (flags.base) process.stdout.write(`${tags[0]} is now the base language\n`);
+    }
+    out({ project, results }, jsonMode);
+    return;
+  }
+  die(`unknown languages subcommand '${sub}' (list, add)`, 2, jsonMode);
 };
 
 commands.pull = async ({ flags, jsonMode }) => {
@@ -252,6 +390,15 @@ commands.pull = async ({ flags, jsonMode }) => {
   out({ project, written }, jsonMode);
 };
 
+// The project's languages, or null when this credential may not list them.
+async function listLanguages(project, { token, baseUrl }) {
+  const res = await fetch(`${baseUrl}/v1/projects/${encodeURIComponent(project)}/languages`, {
+    headers: { authorization: `Bearer ${token}` },
+  }).catch(() => null);
+  if (!res?.ok) return null;
+  return (await res.json().catch(() => null))?.data ?? null;
+}
+
 commands.push = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
@@ -272,6 +419,26 @@ commands.push = async ({ flags, jsonMode }) => {
       if (lang) files.push({ file: join(dir, f), lang });
     }
     if (files.length === 0) die(`no locale files found in '${dir}'`, 2, jsonMode);
+  }
+
+  // Every language is checked before anything is written, so a missing one stops the push with
+  // the command that adds it, and the base language goes first. Listing languages needs the read
+  // scope: with a key that may only write, the push goes ahead unchecked, as the server still
+  // refuses a language the project lacks.
+  const langs = await listLanguages(project, { token, baseUrl });
+  if (langs) {
+    const known = new Set(langs.map((l) => l.tag));
+    const missing = [...new Set(files.map((f) => f.lang).filter((tag) => !known.has(tag)))];
+    if (missing.length) {
+      die(
+        `not in project '${project}': ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} first: locodeck languages add ${missing.join(" ")}`,
+        1,
+        jsonMode,
+        { code: "unknown_language" },
+      );
+    }
+    const base = langs.find((l) => l.is_base)?.tag;
+    files.sort((a, b) => (b.lang === base) - (a.lang === base));
   }
 
   const results = [];
@@ -341,12 +508,30 @@ commands.translate = async ({ flags, jsonMode }) => {
     });
     total += res.translated;
     rounds++;
-    if (res.remaining_missing === 0 || res.translated === 0 || rounds >= 50) {
-      out({ language: lang, namespace, translated: total, remaining_missing: res.remaining_missing, failed_keys: res.failed_keys }, jsonMode);
+    // deferred keys mean today's machine translation limit is reached: another call would fail
+    const deferred = res.deferred_keys ?? [];
+    if (res.remaining_missing === 0 || res.translated === 0 || deferred.length || rounds >= 50) {
+      out(
+        {
+          language: lang,
+          namespace,
+          translated: total,
+          remaining_missing: res.remaining_missing,
+          failed_keys: res.failed_keys,
+          deferred_keys: deferred,
+          mt_quota: res.mt_quota,
+        },
+        jsonMode,
+      );
       if (!jsonMode) {
         process.stdout.write(
           `${lang}: ${total} translated, ${res.remaining_missing} still missing\n`,
         );
+        if (deferred.length) {
+          process.stderr.write(
+            `note: this instance's daily machine translation limit is reached; translate the rest after ${res.mt_quota?.resets_at ?? "00:00 UTC"}\n`,
+          );
+        }
       }
       return;
     }
@@ -450,13 +635,12 @@ commands.shot = async ({ flags, positional, jsonMode }) => {
 
   const bytes = readFileSync(file);
   const url = `${baseUrl}/v1/projects/${encodeURIComponent(project)}/keys/${encodeURIComponent(key)}/screenshots?namespace=${encodeURIComponent(namespace)}&filename=${encodeURIComponent(basename(file))}`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": mime },
-    body: bytes,
-  });
+  const res = await request(
+    url,
+    { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": mime }, body: bytes },
+    { baseUrl, jsonMode },
+  );
   const j = await res.json().catch(() => null);
-  if (!res.ok) die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
   if (!jsonMode) process.stdout.write(`uploaded ${j.filename} (${j.size} bytes) for key '${key}'\n`);
   out(j, jsonMode);
 };
@@ -523,6 +707,163 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
   die(`unknown webhooks subcommand '${sub}' (list, add, delete, test, deliveries)`, 2, jsonMode);
 };
 
+// ---------- mcp: stdio bridge to the instance's remote MCP endpoint ----------
+
+// For agents that launch MCP servers as local commands (Claude Desktop, Cursor, Windsurf, ...).
+// Reads newline-delimited JSON-RPC on stdin, posts each message to <base-url>/mcp with the
+// saved login or API key, and writes the replies to stdout. Logs go to stderr only.
+commands.mcp = async ({ flags }) => {
+  const { token, baseUrl, source, project } = resolveAuth({ ...flags, json: false });
+  const endpoint = `${baseUrl}/mcp`;
+  const credential = {
+    "api-key": "the API key from --api-key or LOCODECK_API_KEY",
+    token: "the --token value",
+    "saved-key": `the saved API key for '${project}'`,
+    login: "your saved login",
+  }[source];
+  const unauthorizedHint =
+    source === "saved-key"
+      ? `The saved key for '${project}' may have been revoked: run 'locodeck login --api-key <new key> --project ${project}'.`
+      : "Run 'locodeck login' or set LOCODECK_API_KEY.";
+  const log = (msg) => process.stderr.write(`[locodeck mcp] ${msg}\n`);
+  const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
+  let protocolVersion = null;
+
+  const failAll = (requests, message) => {
+    for (const r of requests) write({ jsonrpc: "2.0", id: r.id, error: { code: -32603, message } });
+  };
+
+  function parseReplies(text, contentType) {
+    const replies = [];
+    const add = (value) => {
+      for (const r of Array.isArray(value) ? value : [value]) {
+        if (r && typeof r === "object" && !Array.isArray(r) && r.jsonrpc === "2.0") replies.push(r);
+      }
+    };
+    if (contentType.includes("text/event-stream")) {
+      for (const event of text.split(/\r?\n\r?\n/)) {
+        const data = event
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trimStart())
+          .join("\n");
+        if (!data) continue;
+        try {
+          add(JSON.parse(data));
+        } catch {}
+      }
+    } else if (text) {
+      try {
+        add(JSON.parse(text));
+      } catch {}
+    }
+    return replies;
+  }
+
+  // Every request read from stdin gets exactly one reply: the server's, or an error saying why
+  // there is none. A client waiting on an id that never comes back would hang.
+  async function forward(line) {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      write({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: not valid JSON" } });
+      return;
+    }
+    const requests = (Array.isArray(msg) ? msg : [msg]).filter(
+      (m) => m && typeof m.method === "string" && (typeof m.id === "string" || typeof m.id === "number"),
+    );
+    const answered = new Set();
+    try {
+      const headers = {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${token}`,
+        "user-agent": `locodeck-cli/${VERSION}`,
+      };
+      if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
+      let res;
+      let text;
+      // an error the server sent outside JSON-RPC, such as a rate limit: { error: { code, message } }
+      let failure = null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await fetch(endpoint, { method: "POST", headers, body: line, signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS) });
+          text = await res.text();
+        } catch (e) {
+          const why = e?.name === "TimeoutError" ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
+          log(`request to ${endpoint} failed: ${why}`);
+          failAll(requests, `Request to ${endpoint} failed: ${why}`);
+          return;
+        }
+        try {
+          failure = res.ok ? null : JSON.parse(text);
+        } catch {
+          failure = null;
+        }
+        const wait = rateLimitWait(res, failure, attempt);
+        if (wait === null) break;
+        log(`rate limited; retrying in ${wait}s`);
+        await sleep(wait * 1000);
+      }
+      const contentType = res.headers.get("content-type") || "";
+      const replies = parseReplies(text, contentType);
+      if (!res.ok) {
+        const first = replies[0] || {};
+        let message = first.error?.message || failure?.error?.message || `HTTP ${res.status}`;
+        if (res.status === 401) message = `Unauthorized (${message}). ${unauthorizedHint}`;
+        log(message);
+        failAll(requests, message);
+        return;
+      }
+      for (const r of replies) {
+        const init = requests.find((q) => q.method === "initialize" && q.id === r.id);
+        if (init && r.result?.protocolVersion) protocolVersion = r.result.protocolVersion;
+        if (typeof r.id === "string" || typeof r.id === "number") answered.add(r.id);
+        write(r);
+      }
+      const missing = requests.filter((q) => !answered.has(q.id));
+      if (missing.length) {
+        const message = replies.length
+          ? "The server sent no reply for this request"
+          : `${endpoint} did not answer with JSON-RPC (HTTP ${res.status}, ${contentType || "no content type"}); check the base URL`;
+        log(message);
+        failAll(missing, message);
+      }
+    } catch (e) {
+      log(`unexpected error: ${e.message}`);
+      failAll(requests.filter((q) => !answered.has(q.id)), `Unexpected error in the bridge: ${e.message}`);
+    }
+  }
+
+  // Messages are forwarded concurrently and replies matched by id, so a slow tool call does not
+  // hold up pings or other calls.
+  let buffer = "";
+  const inflight = new Set();
+  const enqueue = (line) => {
+    const task = forward(line)
+      .catch((e) => log(`unexpected error: ${e.message}`))
+      .finally(() => inflight.delete(task));
+    inflight.add(task);
+  };
+  process.stdout.on("error", () => process.exit(0));
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line) enqueue(line);
+    }
+  });
+  process.stdin.on("end", () => {
+    if (buffer.trim()) enqueue(buffer.trim());
+    Promise.allSettled([...inflight]).then(() => process.exit(0));
+  });
+  log(`forwarding MCP messages to ${endpoint} with ${credential}`);
+};
+
 // ---------- main ----------
 
 const USAGE = `locodeck ${VERSION} — translation management CLI
@@ -530,11 +871,13 @@ const USAGE = `locodeck ${VERSION} — translation management CLI
 usage: locodeck <command> [flags]
 
 commands:
-  login --email <e> --password <p> | --token <pat>   authenticate (saved in ~/.locodeck/config.json)
-  logout                                             revoke token and clear config
-  whoami                                             show current user
+  login --email <e> --password <p> | --token <pat>   sign in (saved in ~/.locodeck/config.json)
+  login --api-key <ldk_prj_..> --project <slug>      save a project API key, used for that project only
+  logout                                             revoke the login and forget saved keys
+  whoami                                             show the account or project key in use
   projects                                           list your projects
   init --project <slug> [--dir locales]              link this directory to a project
+  languages [add <tag>... [--name n] [--base]]       list or add languages (add skips existing ones)
   pull [--lang vi] [--format json]                   export translations to <dir>/<lang>.<ext>
   push [--file f --lang vi]                          import locale files (idempotent upsert)
   keys [--q text] [--namespace ns]                   list keys
@@ -547,6 +890,7 @@ commands:
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
   webhooks list|add|delete|test|deliveries           manage project webhooks
+  mcp [--project <slug>]                             MCP server on stdio for AI agents (Claude Desktop, Cursor, ...)
 
 global flags:
   --json                 machine-readable output on stdout
@@ -556,6 +900,13 @@ global flags:
 
 exit codes: 0 ok, 1 error (details on stderr / error envelope with --json), 2 usage
 `;
+
+// Flags that carry a value. Written without one (`--project` at the end of a line), they are a
+// mistake to report, never a switch that silently falls back to other credentials or defaults.
+const VALUE_FLAGS = [
+  "api-key", "token", "base-url", "project", "email", "password", "file", "lang", "format", "dir",
+  "namespace", "q", "text", "state", "url", "events", "secret", "action", "name",
+];
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -572,6 +923,7 @@ async function main() {
   }
   const fn = commands[cmd];
   if (!fn) die(`unknown command '${cmd}' (run 'locodeck help')`, 2, jsonMode);
+  for (const f of VALUE_FLAGS) if (flags[f] === true) die(`--${f} needs a value`, 2, jsonMode);
   await fn({ flags, positional, jsonMode });
 }
 

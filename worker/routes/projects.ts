@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { requireUser } from "../auth.ts";
+import { requireUser, requireSessionUser, requireScope } from "../auth.ts";
 import { getProjectForActor, actorLabel } from "../core.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
@@ -8,6 +8,7 @@ export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables
 
 projectRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
+  requireScope(actor, "read");
   const rows = await c.env.DB
     .prepare("SELECT id, slug, name, created_at FROM projects WHERE owner_id = ? ORDER BY created_at DESC")
     .bind(actor.userId)
@@ -17,12 +18,18 @@ projectRoutes.get("/", async (c) => {
 
 projectRoutes.post("/", async (c) => {
   const actor = requireUser(c.get("actor"));
+  requireScope(actor, "write");
   const body = await c.req.json().catch(() => ({}));
   const name = reqString(body, "name", 200);
   let slug = optString(body, "slug", 64);
   if (slug) {
-    if (!/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(slug) && slug.length > 1) {
-      throw err(400, "validation", "Slug must be lowercase letters, digits and hyphens");
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(slug)) {
+      throw err(
+        400,
+        "validation",
+        "Slug must be lowercase letters, digits and hyphens, and start and end with a letter or digit",
+        { field: "slug" },
+      );
     }
   } else {
     slug = slugify(name) || "project";
@@ -54,7 +61,7 @@ projectRoutes.get("/:slug", async (c) => {
   const langs = await c.env.DB
     .prepare("SELECT tag, name, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
-    .all();
+    .all<{ tag: string; name: string; is_base: number }>();
   const keyCount = await c.env.DB
     .prepare("SELECT COUNT(*) AS n FROM keys WHERE project_id = ?")
     .bind(project.id)
@@ -64,19 +71,23 @@ projectRoutes.get("/:slug", async (c) => {
     slug: project.slug,
     name: project.name,
     auto_mt: !!project.auto_mt,
-    languages: langs.results ?? [],
+    languages: (langs.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })),
     key_count: keyCount?.n ?? 0,
   });
 });
 
 projectRoutes.patch("/:slug", async (c) => {
   const actor = requireUser(c.get("actor"));
+  requireScope(actor, "write");
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 200);
   const autoMt = body["auto_mt"];
   if (!name && autoMt === undefined) throw err(400, "validation", "Nothing to update (supported: name, auto_mt)");
   if (autoMt !== undefined && typeof autoMt !== "boolean") throw err(400, "validation", "auto_mt must be a boolean");
+  // automatic machine translation spends Workers AI on every later base-language edit, which is
+  // what the translate scope gates
+  if (autoMt === true) requireScope(actor, "translate");
   if (name) await c.env.DB.prepare("UPDATE projects SET name = ? WHERE id = ?").bind(name, project.id).run();
   if (autoMt !== undefined) {
     await c.env.DB.prepare("UPDATE projects SET auto_mt = ? WHERE id = ?").bind(autoMt ? 1 : 0, project.id).run();
@@ -85,7 +96,7 @@ projectRoutes.patch("/:slug", async (c) => {
 });
 
 projectRoutes.delete("/:slug", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   if (c.env.SCREENSHOTS) {
     const shots = await c.env.DB
@@ -122,17 +133,18 @@ projectRoutes.delete("/:slug", async (c) => {
 // ---------- project API keys ----------
 
 projectRoutes.get("/:slug/api-keys", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare("SELECT id, name, scopes, created_at, last_used_at FROM api_keys WHERE project_id = ? ORDER BY created_at DESC")
     .bind(project.id)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<{ id: string; name: string; scopes: string; created_at: string; last_used_at: string | null }>();
+  // scopes are stored comma-separated; responses always use an array, as on creation
+  return json({ data: (rows.results ?? []).map((k) => ({ ...k, scopes: k.scopes.split(",").filter(Boolean) })) });
 });
 
 projectRoutes.post("/:slug/api-keys", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100) || "key";
@@ -153,7 +165,7 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
 });
 
 projectRoutes.delete("/:slug/api-keys/:id", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const res = await c.env.DB
     .prepare("DELETE FROM api_keys WHERE id = ? AND project_id = ?")
