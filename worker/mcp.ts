@@ -494,7 +494,7 @@ const TOOLS: Tool[] = [
     name: "machine_translate",
     title: "Machine translate",
     description:
-      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. Results are marked as machine translations for review. The instance caps the characters sent to the model per UTC day: the result's mt_quota shows the limit and what is used, deferred_keys lists keys left for after the reset, and a quota_exceeded error means nothing fits until 00:00 UTC.",
+      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. Results are marked as machine translations for review. The instance caps the characters sent to the model per UTC day: the result's mt_quota shows the limit and what is used, deferred_keys lists keys left for after the reset, and a quota_exceeded error means nothing fits until 00:00 UTC. On an instance with plans, each string also costs the project owner's AI credits, one per word of its source text: credits shows what is left, deferred_keys also lists keys the credits did not cover, and a plan_limit error means the credits cover none.",
     scope: "translate",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: obj(

@@ -9,12 +9,16 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8789";
 // set by test/run.mjs: the local database of the billing test server
 const STATE = process.env.LOCODECK_TEST_STATE;
 const NEEDS_STATE = !STATE && "needs the local database of the billing test server (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
+const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
 const UPGRADE_URL = `${new URL(BASE).origin}/#/billing`;
 const LONG_AGO = { period_start: "2026-01-01T00:00:00.000Z", period_end: "2026-02-01T00:00:00.000Z" };
 
@@ -313,6 +317,26 @@ test("machine translation stops before the model when the owner's credits run ou
   const res = await tool(u.token, "machine_translate", { project: slug, language: "vi" });
   assert.equal(res.body.result.isError, true);
   assert.match(res.body.result.content[0].text, /\(plan_limit\)/);
+
+  // the CLI names where to buy credits or upgrade, and keeps the refusal's figures with --json; it
+  // runs with a home of its own and no other settings, so only the flags say where to go
+  const cli = (...more) => {
+    const home = mkdtempSync(join(tmpdir(), "locodeck-plans-cli-"));
+    const args = ["translate", "--lang", "vi", "--project", slug, "--token", u.token, "--base-url", BASE, ...more];
+    return spawnSync(process.execPath, [CLI, ...args], { cwd: home, env: { HOME: home }, encoding: "utf8" });
+  };
+  const plain = cli();
+  assert.equal(plain.status, 1, plain.stdout + plain.stderr);
+  assert.match(plain.stderr, /^error: Machine translation needs 6 AI credits/);
+  assert.ok(plain.stderr.includes(`(${UPGRADE_URL})`), plain.stderr);
+  const json = cli("--json");
+  assert.equal(json.status, 1, json.stdout + json.stderr);
+  const { error } = JSON.parse(json.stdout);
+  assert.equal(error.code, "plan_limit");
+  assert.equal(error.details.limit, "credits");
+  assert.equal(error.details.upgrade_url, UPGRADE_URL);
+  assert.ok(!error.message.includes(UPGRADE_URL), "with --json the address is in details only");
+  assert.equal(mtUsed(), sent, "nothing was sent to the model");
 });
 
 test("credits pay for translated strings only, and strings beyond them wait", { skip: NEEDS_STATE }, async (t) => {
