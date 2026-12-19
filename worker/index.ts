@@ -14,7 +14,7 @@ import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
 import { handleMcp } from "./mcp.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
-import { billingEnabled, countUncountedWords, pruneBillingEvents, recountWords } from "./plans.ts";
+import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
 
@@ -135,15 +135,27 @@ export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
   // grants with nothing left and clients nobody uses, expired sign-in requests, and daily usage
-  // totals older than 30 days; counts the words of translations stored before words were counted,
-  // a chunk at a time, recounts every account's words while billing is on (worker/plans.ts), and
-  // forgets billing webhook deliveries older than 30 days
+  // totals older than 30 days; while billing is on, counts the words of translations stored without
+  // them, a chunk at a time, and recounts every account's words (worker/plans.ts); and forgets
+  // billing webhook deliveries older than 30 days. With billing off, the words tasks write nothing
+  // but forget the counting pass's place once. Each task runs on its own: one that fails is logged
+  // and the others still run.
   async scheduled(_controller: ScheduledController, env: Bindings) {
-    await cleanupOAuth(env.DB);
-    await cleanupDeviceLogins(env.DB);
-    await pruneUsage(env.DB);
-    await countUncountedWords(env.DB);
-    if (billingEnabled(env)) await recountWords(env.DB);
-    await pruneBillingEvents(env.DB);
+    const billing = billingEnabled(env);
+    const tasks: [name: string, run: () => Promise<unknown>][] = [
+      ["OAuth cleanup", () => cleanupOAuth(env.DB)],
+      ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
+      ["usage pruning", () => pruneUsage(env.DB)],
+      ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
+      ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
+      ["billing event pruning", () => pruneBillingEvents(env.DB)],
+    ];
+    for (const [name, run] of tasks) {
+      try {
+        await run();
+      } catch (e) {
+        console.error(JSON.stringify({ level: "error", message: `hourly task failed: ${name}`, error: e instanceof Error ? e.message : String(e) }));
+      }
+    }
   },
 };

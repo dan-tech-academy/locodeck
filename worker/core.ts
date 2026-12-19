@@ -1,5 +1,13 @@
 import type { Actor } from "./auth.ts";
-import { checkWords, countWords, wordsDeltaStatement, type WordsAccount, type WordsCell } from "./plans.ts";
+import {
+  checkWords,
+  countWords,
+  wordsDeltaStatement,
+  wordsLimitAborted,
+  wordsLimitRefusal,
+  type WordsAccount,
+  type WordsCell,
+} from "./plans.ts";
 import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 
 export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number };
@@ -52,7 +60,7 @@ export async function getKey(
     .first<KeyRow>();
 }
 
-// `tag` is the language's tag, whose word boundaries count the words of `text`.
+// `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on.
 export type TranslationWrite = { keyId: string; languageId: string; tag: string; text: string; state?: string; mt: number };
 export type WriteOutcome = "inserted" | "updated" | "unchanged";
 
@@ -65,7 +73,8 @@ const nextState = (newText: string, givenState: string, text: string, state: str
    WHEN ${text} = ${newText} THEN ${state} ELSE 'translated' END`;
 
 // A cell that was missing when the write was planned. Another request may have saved it since.
-// Every statement that sets a text sets its words (?8) too.
+// Every statement that sets a text sets its words (?8) too: the count while billing is on, else
+// NULL, so a count from an earlier text never outlives it.
 const INSERT_CELL = `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words)
   VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 = '' THEN 'untranslated' ELSE COALESCE(?5, 'translated') END, ?6, ?7, ?8)
   ON CONFLICT (key_id, language_id) DO NOTHING`;
@@ -84,6 +93,9 @@ type TranslationPlan = {
   statements: D1PreparedStatement[];
   // what happened to each item, from the batch results of `statements`
   outcomes(results: D1Result[]): WriteOutcome[];
+  // the error to throw for a batch holding `statements` that failed with `e`: 402 plan_limit when
+  // the words guard aborted it, else `e` itself
+  failure(e: unknown): Promise<unknown>;
 };
 
 /**
@@ -94,10 +106,11 @@ type TranslationPlan = {
  * cell another request saves in between is updated, not inserted twice. A cell the read finds
  * unchanged gets no statement, as if this write had run before the other one.
  *
- * Every cell written stores the words of its text. With an account (billing on), a write whose
+ * With an account (billing on), every cell written stores the words of its text. A write whose
  * words, estimated from the read, would take the account over its plan's limit is refused before
- * anything is written (402 plan_limit), and the batch starts with the statement that moves the
- * account's total by the exact difference the cells make when they run.
+ * anything is sent (402 plan_limit), and the batch starts with the statement that moves the
+ * account's total by the exact difference the cells make when they run, and aborts the batch when
+ * that would pass the limit. Without one (billing off), no words are counted: the cells store NULL.
  */
 async function planTranslationWrites(
   db: D1Database,
@@ -139,11 +152,13 @@ async function planTranslationWrites(
         continue;
       }
     }
-    const words = countWords(it.text, it.tag);
-    // a row stored before words were counted is counted from the text the read found
-    const found = existing ? (existing.words ?? countWords(existing.text, it.tag)) : 0;
-    cells.push([it.keyId, it.languageId, words, existing ? 0 : 1, found]);
-    addedWords += words - found;
+    let words: number | null = null;
+    if (account) {
+      words = countWords(it.text, it.tag);
+      cells.push([it.keyId, it.languageId, words, existing ? 0 : 1]);
+      // a row whose words were never counted is not part of the total: the new words count in full
+      addedWords += words - (existing?.words ?? 0);
+    }
     // the id this write gives a cell it inserts; for a cell that existed it matches no row
     const id = existing ? "" : uuid();
     let insertAt = -1;
@@ -162,8 +177,8 @@ async function planTranslationWrites(
 
   const counter: D1PreparedStatement[] = [];
   if (account && cells.length) {
-    await checkWords(db, account, addedWords);
-    counter.push(wordsDeltaStatement(db, account.ownerId, cells));
+    const allowed = await checkWords(db, account, addedWords);
+    counter.push(wordsDeltaStatement(db, account.ownerId, cells, allowed));
   }
   const offset = counter.length;
   const changed = (res: D1Result | undefined) => (res?.meta?.changes ?? 0) > 0;
@@ -175,7 +190,18 @@ async function planTranslationWrites(
         if (w.insertAt >= 0 && changed(results[offset + w.insertAt])) return "inserted";
         return changed(results[offset + w.updateAt]) ? "updated" : "unchanged";
       }),
+    failure: async (e) => (account && counter.length && wordsLimitAborted(e) ? wordsLimitRefusal(db, account, cells) : e),
   };
+}
+
+// Runs a write's batch; a batch the words guard aborted wrote nothing and is refused with 402.
+async function runBatch(db: D1Database, statements: D1PreparedStatement[], plan: TranslationPlan): Promise<D1Result[]> {
+  if (!statements.length) return [];
+  try {
+    return await db.batch(statements);
+  } catch (e) {
+    throw await plan.failure(e);
+  }
 }
 
 /**
@@ -190,10 +216,10 @@ export async function upsertTranslations(
   account: WordsAccount | null = null,
 ): Promise<WriteOutcome[]> {
   const plan = await planTranslationWrites(db, items, by, account);
-  return plan.outcomes(plan.statements.length ? await db.batch(plan.statements) : []);
+  return plan.outcomes(await runBatch(db, plan.statements, plan));
 }
 
-// `tag` is the language's tag, whose word boundaries count the words of `text`.
+// `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on.
 export type CellWrite = { namespace: string; key: string; languageId: string; tag: string; text: string; mt: number };
 export type CellWriteResult = {
   // what happened to each cell, in order
@@ -213,7 +239,8 @@ const keyName = (namespace: string, key: string) => JSON.stringify([namespace, k
  * keys first, the transaction fails on the key's unique name and the write is planned again from a
  * fresh read; after three such failures in a row it gives up with 409. `account` is the project
  * owner's words account (wordsAccount), null when billing is off: with one, a write that would take
- * it over its plan's words is refused before anything is written.
+ * it over its plan's words is refused with 402 plan_limit and writes nothing, also when other
+ * requests add words at the same time.
  */
 export async function writeCells(
   db: D1Database,
@@ -271,8 +298,7 @@ async function writeCellsOnce(
     by,
     account,
   );
-  const statements = [...keyInserts, ...plan.statements];
-  const results = statements.length ? await db.batch(statements) : [];
+  const results = await runBatch(db, [...keyInserts, ...plan.statements], plan);
   return { outcomes: plan.outcomes(results.slice(keyInserts.length)), keyIds, created };
 }
 

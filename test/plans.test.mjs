@@ -217,6 +217,67 @@ test("a write that would pass the plan's words is refused whole with 402 plan_li
   assert.match(res.body.result.content[0].text, /would add 3 words.*\(plan_limit\)/);
 });
 
+test("writes sent at the same time cannot pass the words limit together; those refused write nothing", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("parallel");
+  const slug = await newProject(u, "parallel");
+  setAccount(u, { plan: "enterprise", words_limit: 22 });
+  // eight imports of five words each, all at once: four fit
+  const results = await Promise.all(
+    Array.from({ length: 8 }, (_, i) => importFlat(u, slug, "en", { [`p.${i}`]: "one two three four five" })),
+  );
+  const statuses = results.map((r) => r.status);
+  assert.equal(statuses.filter((s) => s === 200).length, 4, JSON.stringify(statuses));
+  for (const res of results.filter((r) => r.status !== 200)) {
+    // the figures are read when the write is refused, by which time the four have been stored
+    assertPlanLimit(res, { limit: "words", plan: "enterprise", used: 20, allowed: 22, needed: 5 });
+  }
+  assert.equal(account(u).words_used, 20);
+  assert.equal(projectWords(slug), 20);
+  const keys = (await get(`/v1/projects/${slug}/keys`, { token: u.token })).body.data;
+  assert.equal(keys.length, 4, "a refused import creates no key");
+});
+
+test("the guard in the write's own transaction refuses words the check before it let through", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("guard");
+  const slug = await newProject(u, "guard");
+  setAccount(u, { plan: "enterprise", words_limit: 10 });
+  // A trigger stands in for another request that stores words after this write's check: when the
+  // write creates its key, in the write's own transaction and before the words statement, it adds
+  // eight words to the total.
+  const key = `g.${RUN}`;
+  d1(`CREATE TRIGGER words_guard_${RUN} AFTER INSERT ON keys WHEN NEW.key = ${literal(key)}
+      BEGIN UPDATE account_plans SET words_used = words_used + 8 WHERE user_id = ${literal(u.id)}; END`);
+  try {
+    // the figures are read after the failure, which rolled the eight words back with everything else
+    assertPlanLimit(await importFlat(u, slug, "en", { [key]: "one two three" }), { limit: "words", plan: "enterprise", used: 0, allowed: 10, needed: 3 });
+  } finally {
+    d1(`DROP TRIGGER words_guard_${RUN}`);
+  }
+  assert.equal(account(u).words_used, 0);
+  assert.deepEqual((await get(`/v1/projects/${slug}/keys`, { token: u.token })).body.data, []);
+  // the same import fits without the other request's words
+  assert.equal((await importFlat(u, slug, "en", { [key]: "one two three" })).status, 200);
+  assert.equal(account(u).words_used, 3);
+});
+
+test("changing a translation whose words were never counted adds its new words in full", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("uncounted");
+  const slug = await newProject(u, "uncounted");
+  assert.equal((await importFlat(u, slug, "en", { "u.a": "one two three four five", "u.b": "six" })).status, 200);
+  assert.equal(account(u).words_used, 6);
+  // as if stored while billing was off: no count, and not part of the total
+  d1(
+    `UPDATE translations SET words = NULL WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)});
+     UPDATE account_plans SET words_used = 0 WHERE user_id = ${literal(u.id)}`,
+  );
+  assert.equal((await putText(u.token, slug, "u.a", "en", "one two three four five six seven")).status, 200);
+  assert.equal(account(u).words_used, 7);
+  assert.equal(projectWords(slug), 7);
+  // deleting a key whose translation was never counted frees nothing
+  assert.equal((await del(`/v1/projects/${slug}/keys/u.b`, { token: u.token })).status, 200);
+  assert.equal(account(u).words_used, 7);
+});
+
 test("over the limit, shortening, clearing, reviewing and deleting still work, and deletes free their words", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("over");
   const slug = await newProject(u, "over", ["vi", "fr"]);
@@ -399,10 +460,24 @@ test("an ended Free or Enterprise period renews with the full allowance; a subsc
   row = account(u);
   assert.deepEqual([row.period_start, row.plan_credits], [month().period_start, left(enterprise, 50)]);
 
-  // Plus and Pro follow the Polar billing period: until Polar renews it, the credits stay used up
-  setAccount(u, { ...LONG_AGO, plan: "plus", monthly_credits: null, subscription_id: `sub_${RUN}`, plan_credits: 0 });
+  // Plus and Pro follow the billing period of a live Polar subscription: until Polar renews it, the
+  // credits stay used up
+  setAccount(u, { ...LONG_AGO, plan: "plus", monthly_credits: null, subscription_id: `sub_${RUN}`, subscription_status: "active", plan_credits: 0 });
   assertPlanLimit(await run(), { limit: "credits", plan: "plus", used: 1000, allowed: 1000, needed: 1 });
   assert.equal(account(u).period_end, LONG_AGO.period_end);
+});
+
+test("a Plus plan without a live subscription, such as one an admin set after a subscription ended, renews each month", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("renew-plus");
+  // the subscription ended (its ID and final state stay), then an admin put the account on Plus,
+  // and its credits were spent in a month long gone
+  setAccount(u, { ...LONG_AGO, plan: "plus", subscription_id: `sub_ended_${RUN}`, subscription_status: "canceled", subscription_plan: "plus", plan_credits: 0 });
+  const view = await get("/v1/billing", { token: u.token });
+  assert.equal(view.status, 200, JSON.stringify(view.body));
+  assert.deepEqual(
+    [view.body.plan.id, view.body.credits.plan_left, view.body.credits.period_start, view.body.credits.period_end],
+    ["plus", 1000, month().period_start, month().period_end],
+  );
 });
 
 test("background machine translation spends credits per language and stops quietly without them", { skip: NEEDS_STATE }, async (t) => {
@@ -444,21 +519,49 @@ test("background machine translation spends credits per language and stops quiet
   assert.equal(account(u).words_used, projectWords(slug));
 });
 
-test("the hourly cron counts words not counted yet, recounts every account and forgets old billing events", { skip: NEEDS_STATE }, async () => {
+test("the hourly cron counts words not counted yet in one pass, recounts every account and forgets old billing events", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("cron");
   const slug = await newProject(u, "cron");
   assert.equal((await importFlat(u, slug, "en", { "k.a": "one two three", "k.b": "four five" })).status, 200);
   const cells = `SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)}`;
   const now = new Date().toISOString();
+  // as when billing has just been switched on: rows without a count, and no counting pass yet
   d1(
-    `UPDATE translations SET words = NULL WHERE key_id IN (${cells});
+    `DELETE FROM billing_state WHERE name = 'words_cursor';
+     UPDATE translations SET words = NULL WHERE key_id IN (${cells});
      UPDATE account_plans SET words_used = 999 WHERE user_id = ${literal(u.id)};
      INSERT INTO billing_events (id, type, received_at) VALUES ('evt_old_${RUN}', 'test', '2000-01-01T00:00:00.000Z'), ('evt_new_${RUN}', 'test', '${now}')`,
   );
-  const res = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
-  assert.equal(res.status, 200);
+  const cursor = () => d1("SELECT value FROM billing_state WHERE name = 'words_cursor'")[0]?.value ?? null;
+  // each run reads up to 1,000 translations after the place the last one saved
+  for (let run = 0; run < 20 && cursor() !== "complete"; run++) {
+    const res = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
+    assert.equal(res.status, 200);
+  }
+  assert.equal(cursor(), "complete");
   assert.equal(d1(`SELECT COUNT(*) AS n FROM translations WHERE words IS NULL AND key_id IN (${cells})`)[0].n, 0);
   assert.equal(projectWords(slug), 5);
+  assert.equal(account(u).words_used, 5);
+  assert.deepEqual(
+    d1(`SELECT id FROM billing_events WHERE id LIKE '%_${RUN}'`).map((r) => r.id),
+    [`evt_new_${RUN}`],
+  );
+
+  // A task that fails is logged, and the tasks after it still run: with counting made to fail (its
+  // place cannot be saved), the recount and the pruning go on.
+  d1(
+    `DELETE FROM billing_state WHERE name = 'words_cursor';
+     CREATE TRIGGER cron_fails_${RUN} BEFORE INSERT ON billing_state BEGIN SELECT RAISE(ABORT, 'counting made to fail'); END;
+     UPDATE account_plans SET words_used = 999 WHERE user_id = ${literal(u.id)};
+     INSERT INTO billing_events (id, type, received_at) VALUES ('evt_older_${RUN}', 'test', '2000-01-01T00:00:00.000Z')`,
+  );
+  try {
+    const res = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
+    assert.equal(res.status, 200);
+  } finally {
+    d1(`DROP TRIGGER cron_fails_${RUN}`);
+  }
+  assert.equal(cursor(), null, "counting failed");
   assert.equal(account(u).words_used, 5);
   assert.deepEqual(
     d1(`SELECT id FROM billing_events WHERE id LIKE '%_${RUN}'`).map((r) => r.id),
