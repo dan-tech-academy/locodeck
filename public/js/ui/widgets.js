@@ -3,6 +3,7 @@
 // installed once through installGlobalUi().
 import { html, raw, esc, nextId, fmtPercent } from "./dom.js";
 import { icon } from "./icons.js";
+import { BILLING_HREF, isPlanLimit, planLimitTitle } from "../plans.js";
 
 // ---------- busy buttons ----------
 
@@ -123,12 +124,42 @@ export function emptyState({ icon: ic = "", title, text = "", actions = "", comp
 }
 
 export function errorState(err, { retry = true } = {}) {
+  const limited = isPlanLimit(err);
   return emptyState({
     icon: "alert-triangle",
-    title: "This page could not load",
+    title: limited ? planLimitTitle(err) : "This page could not load",
     text: err?.message || "Unknown error",
-    actions: retry ? html`<button type="button" class="btn" data-action="retry">${icon("refresh-cw")}<span>Try again</span></button>` : "",
+    actions: html`${limited ? upgradeAction({ size: "" }) : ""}${retry ? html`<button type="button" class="btn" data-action="retry">${icon("refresh-cw")}<span>Try again</span></button>` : ""}`,
   });
+}
+
+// ---------- plan limits ----------
+
+// The way out of every plan_limit refusal: the billing page, where the account upgrades or buys
+// credits. Every place that shows an API error offers it through errorState(), errorDetail(),
+// the dialog error and toastError(), so no view has to know about plans.
+export function upgradeAction({ size = "sm" } = {}) {
+  return html`<a class="btn btn--primary${size ? ` btn--${size}` : ""}" href="${BILLING_HREF}">Upgrade</a>`;
+}
+
+// Markup for an error shown in place: a callout body (the default) or a short inline line such as
+// a field error. A plan_limit error also gets its title (callouts) and the Upgrade action.
+export function errorDetail(err, { inline = false, fallback = "Something went wrong. Try again." } = {}) {
+  const message = typeof err === "string" ? err : err?.message || fallback;
+  if (!isPlanLimit(err)) return html`${message}`;
+  if (inline) return html`${message} <a href="${BILLING_HREF}">Upgrade</a>`;
+  return html`<span class="callout__title">${planLimitTitle(err)}</span><span>${message}</span><span class="callout__actions">${upgradeAction()}</span>`;
+}
+
+// Fills a ".callout" error box (hidden until there is an error) from an error or a message.
+export function showErrorBox(box, err) {
+  if (!box) return;
+  if (!err) {
+    box.hidden = true;
+    return;
+  }
+  box.querySelector(".callout__body").innerHTML = String(errorDetail(err));
+  box.hidden = false;
 }
 
 export function skeletonLines(n = 3) {

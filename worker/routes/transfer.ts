@@ -13,6 +13,18 @@ import {
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { chargeWork, mtChars, mtQuota, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
+import type { MtQuota } from "../limits.ts";
+import {
+  billingEnabled,
+  countWords,
+  creditsExceeded,
+  creditsLeft,
+  creditsSummary,
+  getAccountPlan,
+  refundCredits,
+  reserveCredits,
+  wordsAccount,
+} from "../plans.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
@@ -25,6 +37,9 @@ function actor(c: { get: (k: string) => unknown }): Actor {
   if (!a) throw err(401, "unauthorized", "Missing or invalid credentials");
   return a as Actor;
 }
+
+// The origin the dashboard is served from, for the upgrade link of a plan_limit error.
+const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
 
 // ---------- import ----------
 
@@ -54,12 +69,14 @@ transferRoutes.post("/:slug/import", async (c) => {
 
   // the keys that do not exist yet, the translations and their history, in one transaction. State
   // left unspecified: review approvals survive when the text is unchanged, and a changed text
-  // becomes translated.
+  // becomes translated. The words count for the project's owner; over the plan's limit nothing is
+  // written.
   const written = await writeCells(
     c.env.DB,
     project.id,
-    entries.map(([key, text]) => ({ namespace, key, languageId: lang.id, text, mt: 0 })),
+    entries.map(([key, text]) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0 })),
     actorLabel(a),
+    wordsAccount(c.env, project, originOf(c)),
   );
   const createdKeys = written.created.size;
   const counts = countOutcomes(written.outcomes);
@@ -235,61 +252,103 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const items: { keyId: string; text: string; state: string; mt: number }[] = [];
   const failures: string[] = [];
 
-  // take the strings that fit, reserved before the first call; the rest wait for tomorrow
+  // With plans on, a string costs the project owner's AI credits: one per word of its source text.
+  // Words are counted for the owner whoever calls, so the credits are theirs too.
+  const origin = originOf(c);
+  const account = billingEnabled(c.env) ? await getAccountPlan(c.env.DB, c.env, project.owner_id) : null;
+  const creditsAvailable = account ? creditsLeft(account) : Infinity;
+  const creditsOf = (r: { source_text: string }) => (account ? countWords(r.source_text, base.tag) : 0);
+
+  // take the strings that fit both today's characters and the owner's credits, reserved before the
+  // first call; the rest wait for tomorrow or for more credits
   const batch: typeof candidates = [];
   const deferred: string[] = [];
   let batchChars = 0;
+  let batchCredits = 0;
+  // credits of the strings that fit today's characters, which is what the credits fell short of
+  let creditsWanted = 0;
+  let fitChars = false;
   for (const r of candidates) {
     const chars = mtChars(r.source_text);
     if (batchChars + chars > left) {
       deferred.push(r.key);
       continue;
     }
+    fitChars = true;
+    const credits = creditsOf(r);
+    creditsWanted += credits;
+    if (batchCredits + credits > creditsAvailable) {
+      deferred.push(r.key);
+      continue;
+    }
     batch.push(r);
     batchChars += chars;
+    batchCredits += credits;
   }
-  if (candidates.length && !batch.length) throw mtQuotaExceeded(quota);
-  const reservation = await reserveMt(c.env, batchChars);
-  if (!reservation) throw mtQuotaExceeded(await mtQuota(c.env));
+  if (candidates.length && !batch.length) {
+    // nothing fits: the owner's credits when some strings fit today's characters, else the daily cap
+    throw account && fitChars ? creditsExceeded(account, creditsWanted, origin) : mtQuotaExceeded(quota);
+  }
+  const held = account ? await reserveCredits(c.env.DB, account, batchCredits) : null;
+  if (account && !held) {
+    // another request spent the credits since the read
+    throw creditsExceeded(await getAccountPlan(c.env.DB, c.env, account.user_id), batchCredits, origin);
+  }
 
   const srcLang = base.tag.split("-")[0].toLowerCase();
   const tgtLang = target.tag.split("-")[0].toLowerCase();
-  let translatedChars = 0;
+  let translatedCredits = 0;
+  // the credits of the strings stored, which are all the call spends: none until the write succeeds
+  let spentCredits = 0;
+  let quotaAfter: MtQuota;
+  let counts: { inserted: number; updated: number; unchanged: number };
   try {
-    for (const r of batch) {
-      try {
-        const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
-          text: r.source_text,
-          source_lang: srcLang,
-          target_lang: tgtLang,
-        })) as { translated_text?: string };
-        const text = result?.translated_text ?? "";
-        if (text) {
-          items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
-          translatedChars += mtChars(r.source_text);
-        } else {
+    const reservation = await reserveMt(c.env, batchChars);
+    if (!reservation) throw mtQuotaExceeded(await mtQuota(c.env));
+    let translatedChars = 0;
+    try {
+      for (const r of batch) {
+        try {
+          const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
+            text: r.source_text,
+            source_lang: srcLang,
+            target_lang: tgtLang,
+          })) as { translated_text?: string };
+          const text = result?.translated_text ?? "";
+          if (text) {
+            items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
+            translatedChars += mtChars(r.source_text);
+            translatedCredits += creditsOf(r);
+          } else {
+            failures.push(r.key);
+          }
+        } catch (e) {
           failures.push(r.key);
-        }
-      } catch (e) {
-        failures.push(r.key);
-        if (items.length === 0 && failures.length === 1) {
-          throw err(
-            502,
-            "mt_unavailable",
-            `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
-          );
+          if (items.length === 0 && failures.length === 1) {
+            throw err(
+              502,
+              "mt_unavailable",
+              `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
         }
       }
+    } finally {
+      // characters of strings that failed or came back empty go back
+      await refundMt(c.env, reservation, batchChars - translatedChars);
     }
+    await chargeWork(c, workUnits.machineTranslated(batch.length));
+    // read again: other calls may have used some of today's allowance meanwhile
+    quotaAfter = await mtQuota(c.env);
+    // the output's words count for the project's owner: over the plan's limit nothing is written
+    counts = await bulkUpsertTranslations(c.env.DB, target, items, MACHINE, wordsAccount(c.env, project, origin));
+    spentCredits = translatedCredits;
   } finally {
-    // characters of strings that failed or came back empty go back to today's allowance
-    await refundMt(c.env, reservation, batchChars - translatedChars);
+    // Every credit held and not spent goes back: all of them when anything stopped the call before
+    // the translations were stored (today's characters, the model, the words limit, a database
+    // error), and those of strings that failed or came back empty once they were stored.
+    if (held) await refundCredits(c.env.DB, held, batchCredits - spentCredits);
   }
-  await chargeWork(c, workUnits.machineTranslated(batch.length));
-  // read again: other calls may have used some of today's allowance meanwhile
-  const quotaAfter = await mtQuota(c.env);
-
-  const counts = await bulkUpsertTranslations(c.env.DB, target.id, items, MACHINE);
 
   const remaining = await c.env.DB
     .prepare(
@@ -309,6 +368,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
     deferred_keys: deferred,
     remaining_missing: remaining?.n ?? 0,
     mt_quota: quotaAfter,
+    // the owner's AI credits after this call; null when the instance has no plans
+    credits: account ? creditsSummary(await getAccountPlan(c.env.DB, c.env, account.user_id)) : null,
   };
   if (result.translated > 0) {
     fireWebhooks(c.executionCtx, c.env.DB, project, "translate.completed", result);

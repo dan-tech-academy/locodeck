@@ -7,6 +7,7 @@ import { icon } from "../ui/icons.js";
 import { openDialog } from "../ui/dialog.js";
 import { selectMarkup, mountSelect } from "../ui/menu.js";
 import { toast } from "../ui/toast.js";
+import { isPlanLimit, planLimitTitle } from "../plans.js";
 
 // ---------- languages ----------
 
@@ -205,6 +206,7 @@ export async function addLanguageDialog(slug) {
 // ---------- machine translation ----------
 
 export function mtErrorMessage(err) {
+  if (isPlanLimit(err)) return { title: planLimitTitle(err), detail: err.message };
   if (err?.code === "quota_exceeded") {
     const resumes = Date.parse(err.details?.resets_at);
     const local = Number.isFinite(resumes)
@@ -295,7 +297,7 @@ export async function machineTranslateDialog(slug, { preselect = [] } = {}) {
         const total = Object.values(done).reduce((a, b) => a + b, 0);
         const m = mtErrorMessage(err);
         ctl.close({ error: err, done });
-        toast(m.title, { type: "error", detail: total ? `${plural(total, "string")} translated before it stopped. ${m.detail}` : m.detail });
+        toast(m.title, { type: "error", detail: total ? `${plural(total, "string")} translated before it stopped. ${m.detail}` : m.detail, error: err });
         return { error: err, done };
       }
       const total = Object.values(done).reduce((a, b) => a + b, 0);

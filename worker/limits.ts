@@ -332,13 +332,15 @@ export class WriteMeter {
   private finished = false;
   private pending = false;
   private readonly metrics: string[];
+  // plain fields, not constructor parameter properties: Node runs this file's tests by stripping
+  // the types, which only removes syntax that erases cleanly
+  private readonly db: D1Database;
+  private readonly waitUntil: (p: Promise<unknown>) => void;
 
-  constructor(
-    private readonly db: D1Database,
-    metrics: string[],
-    private readonly waitUntil: (p: Promise<unknown>) => void,
-  ) {
+  constructor(db: D1Database, metrics: string[], waitUntil: (p: Promise<unknown>) => void) {
+    this.db = db;
     this.metrics = [...metrics];
+    this.waitUntil = waitUntil;
   }
 
   // Counts the request's rows for this account too, once: for a request without credentials that
@@ -387,11 +389,14 @@ const unmetered = new WeakMap<object, D1PreparedStatement>();
 const SELECT_ONLY = /^\s*select\b/i;
 
 class MeteredStatement {
-  constructor(
-    private readonly sql: string,
-    private readonly inner: D1PreparedStatement,
-    private readonly meter: WriteMeter,
-  ) {
+  private readonly sql: string;
+  private readonly inner: D1PreparedStatement;
+  private readonly meter: WriteMeter;
+
+  constructor(sql: string, inner: D1PreparedStatement, meter: WriteMeter) {
+    this.sql = sql;
+    this.inner = inner;
+    this.meter = meter;
     unmetered.set(this, inner);
   }
 

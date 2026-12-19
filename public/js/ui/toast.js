@@ -1,6 +1,8 @@
 // Toasts: bottom-right (full width on mobile), at most three, pause on hover or focus.
 import { html, el } from "./dom.js";
 import { icon } from "./icons.js";
+import { navigate } from "../router.js";
+import { BILLING_HREF, isPlanLimit } from "../plans.js";
 
 let container = null;
 const MAX = 3;
@@ -19,7 +21,9 @@ function host() {
 
 const ICONS = { success: "check-circle", error: "alert-circle", info: "info" };
 
-export function toast(title, { type = "success", detail = "", action = null, duration } = {}) {
+// `error` is the API error a toast reports, if any: a plan_limit error gets the Upgrade action.
+export function toast(title, { type = "success", detail = "", action = null, duration, error = null } = {}) {
+  if (!action && isPlanLimit(error)) action = { label: "Upgrade", onClick: () => navigate(BILLING_HREF) };
   const c = host();
   const ms = duration ?? (type === "error" ? 7000 : 4500);
   const node = el(html`<div class="toast toast--${type}" ${type === "error" ? html`role="alert"` : ""}>
@@ -69,5 +73,5 @@ export function toast(title, { type = "success", detail = "", action = null, dur
 
 export function toastError(err, title = "Something went wrong") {
   const message = err?.message || String(err || "");
-  return toast(title, { type: "error", detail: message });
+  return toast(title, { type: "error", detail: message, error: err });
 }

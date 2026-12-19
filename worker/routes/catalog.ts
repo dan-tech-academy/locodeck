@@ -14,6 +14,17 @@ import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, mtChars, refundMt, reserveMt, workUnits } from "../limits.ts";
+import {
+  billingEnabled,
+  countWords,
+  fillWordsStatement,
+  getAccountPlan,
+  refundCredits,
+  releaseWords,
+  reserveCredits,
+  wordsAccount,
+  wordsLimitAborted,
+} from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -38,6 +49,9 @@ function actor(c: { get: (k: string) => unknown }) {
   if (!a) throw err(401, "unauthorized", "Missing or invalid credentials");
   return a as import("../auth.ts").Actor;
 }
+
+// The origin the dashboard is served from, for the upgrade link of a plan_limit error.
+const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
 
 function validState(state: string): string {
   if (state === "untranslated" || state === "translated" || state === "reviewed") return state;
@@ -111,6 +125,8 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
   const lang = await getLanguage(c.env.DB, project.id, c.req.param("tag"));
   if (lang.is_base) throw err(409, "conflict", "Cannot delete the base language");
   await c.env.DB.batch([
+    // the words of the language's translations come off the owner's total in the same transaction
+    ...releaseWords(c.env.DB, wordsAccount(c.env, project, originOf(c)), { languageId: lang.id }),
     c.env.DB
       .prepare(
         "DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE language_id = ?)",
@@ -235,6 +251,8 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
     }
   }
   await c.env.DB.batch([
+    // the words of the key's translations come off the owner's total in the same transaction
+    ...releaseWords(c.env.DB, wordsAccount(c.env, project, originOf(c)), { keyId: row.id }),
     c.env.DB
       .prepare(
         "DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id = ?)",
@@ -505,7 +523,14 @@ catalogRoutes.put("/:slug/translations", async (c) => {
       ? "untranslated"
       : (state ?? (existing ? (existing.text !== text ? "translated" : existing.state) : "translated"));
 
-  const result = await bulkUpsertTranslations(c.env.DB, lang.id, [{ keyId: keyRow.id, text, state, mt: 0 }], actorLabel(a));
+  // the words count for the project's owner, whoever writes them
+  const result = await bulkUpsertTranslations(
+    c.env.DB,
+    lang,
+    [{ keyId: keyRow.id, text, state, mt: 0 }],
+    actorLabel(a),
+    wordsAccount(c.env, project, originOf(c)),
+  );
   const changed = result.inserted + result.updated > 0;
   if (changed) {
     fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
@@ -611,14 +636,13 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
   const { outcomes, keyIds, created } = await writeCells(
     c.env.DB,
     project.id,
-    ordered.map((it) => ({
-      namespace: it.namespace,
-      key: it.key,
-      languageId: langByTag.get(it.language.toLowerCase())!.id,
-      text: it.text,
-      mt: 0,
-    })),
+    ordered.map((it) => {
+      const language = langByTag.get(it.language.toLowerCase())!;
+      return { namespace: it.namespace, key: it.key, languageId: language.id, tag: language.tag, text: it.text, mt: 0 };
+    }),
     actorLabel(a),
+    // the words count for the project's owner; over the plan's limit nothing is written
+    wordsAccount(c.env, project, originOf(c)),
   );
   const total = countOutcomes(outcomes);
   // rows written count against the caller's rate limit allowance, as for an import
@@ -716,50 +740,85 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
       .prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 0")
       .bind(project.id)
       .all<{ id: string; tag: string }>();
+    // With plans on, each language costs the project owner's AI credits, one per source word, taken
+    // before the model call, and the words of the output must fit the owner's plan. Running out of
+    // either stops the work quietly: the remaining languages stay missing like any other
+    // untranslated string. The words are checked against one read of the account before each fill,
+    // and the fill's batch holds the limit exactly (fillWordsStatement). Without plans no words are
+    // counted: the fill stores NULL words, as every write does then.
+    const account = billingEnabled(env) ? await getAccountPlan(env.DB, env, project.owner_id) : null;
+    const credits = account ? countWords(src.text, base.tag) : 0;
+    // the owner's words limit, null when unlimited or without plans
+    const allowed = account?.limits.words ?? null;
+    let wordsUsed = account?.words_used ?? 0;
     const srcLang = base.tag.split("-")[0].toLowerCase();
     for (const t of targets.results ?? []) {
       const existing = byLanguage.get(t.id);
       if (existing && existing.text !== "") continue;
-      // the instance-wide daily cap (worker/limits.ts): once today's allowance is used up, the
-      // remaining languages stay missing like any other untranslated string
-      const reservation = await reserveMt(env, mtChars(src.text));
-      if (!reservation) return;
+      const held = account ? await reserveCredits(env.DB, account, credits) : null;
+      if (account && !held) return;
+      // whether the translation was stored: credits pay for nothing else
+      let kept = false;
       try {
-        let mtText = "";
+        // the instance-wide daily cap (worker/limits.ts): once today's allowance is used up, the
+        // remaining languages stay missing like any other untranslated string
+        const reservation = await reserveMt(env, mtChars(src.text));
+        if (!reservation) return;
         try {
-          const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
-            text: src.text,
-            source_lang: srcLang,
-            target_lang: t.tag.split("-")[0].toLowerCase(),
-          })) as { translated_text?: string };
-          mtText = result?.translated_text ?? "";
-        } finally {
-          if (!mtText) await refundMt(env, reservation, reservation.chars);
+          let mtText = "";
+          try {
+            const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
+              text: src.text,
+              source_lang: srcLang,
+              target_lang: t.tag.split("-")[0].toLowerCase(),
+            })) as { translated_text?: string };
+            mtText = result?.translated_text ?? "";
+          } finally {
+            if (!mtText) await refundMt(env, reservation, reservation.chars);
+          }
+          if (!mtText) continue;
+          const words = account ? countWords(mtText, t.tag) : null;
+          if (words !== null && allowed !== null && words > 0 && wordsUsed + words > allowed) return;
+          // atomic conditional upsert: never overwrite a translation that became
+          // non-empty after the initial missing check (a translator saving during
+          // machine generation). It returns the row it wrote, which is another
+          // request's when that one inserted the empty translation meanwhile.
+          const writeAt = nowIso();
+          const fill = env.DB
+            .prepare(
+              `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words) VALUES (?, ?, ?, ?, 'translated', 1, ?, ?)
+               ON CONFLICT(key_id, language_id) DO UPDATE SET text = excluded.text, words = excluded.words, state = 'translated', mt = 1, updated_at = excluded.updated_at WHERE translations.text = ''
+               RETURNING id`,
+            )
+            .bind(existing?.id ?? uuid(), keyId, t.id, mtText, writeAt, words);
+          // with plans on, the owner's words grow in the same transaction, exactly when the fill
+          // writes; a fill that would pass the limit aborts there, and the work stops
+          let results: D1Result<{ id: string }>[];
+          try {
+            results = await env.DB.batch<{ id: string }>(
+              words !== null ? [fillWordsStatement(env.DB, project.owner_id, keyId, t.id, words, allowed), fill] : [fill],
+            );
+          } catch (e) {
+            if (words !== null && wordsLimitAborted(e)) return;
+            throw e;
+          }
+          const written = results[results.length - 1]?.results?.[0];
+          if (!written) continue;
+          kept = true;
+          wordsUsed += words ?? 0;
+          // stamp history with the upsert time so it cannot appear newer than a
+          // human edit that landed between the upsert and this insert
+          await env.DB
+            .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, created_at) VALUES (?, ?, ?, ?, 'machine', NULL, ?)")
+            .bind(uuid(), written.id, existing?.text ?? null, mtText, writeAt)
+            .run();
+          fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
+        } catch {
+          // best effort per language
         }
-        if (!mtText) continue;
-        // atomic conditional upsert: never overwrite a translation that became
-        // non-empty after the initial missing check (a translator saving during
-        // machine generation). It returns the row it wrote, which is another
-        // request's when that one inserted the empty translation meanwhile.
-        const writeAt = nowIso();
-        const written = await env.DB
-          .prepare(
-            `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at) VALUES (?, ?, ?, ?, 'translated', 1, ?)
-             ON CONFLICT(key_id, language_id) DO UPDATE SET text = excluded.text, state = 'translated', mt = 1, updated_at = excluded.updated_at WHERE translations.text = ''
-             RETURNING id`,
-          )
-          .bind(existing?.id ?? uuid(), keyId, t.id, mtText, writeAt)
-          .first<{ id: string }>();
-        if (!written) continue;
-        // stamp history with the upsert time so it cannot appear newer than a
-        // human edit that landed between the upsert and this insert
-        await env.DB
-          .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, created_at) VALUES (?, ?, ?, ?, 'machine', NULL, ?)")
-          .bind(uuid(), written.id, existing?.text ?? null, mtText, writeAt)
-          .run();
-        fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
-      } catch {
-        // best effort per language
+      } finally {
+        // the credits of a language that got no stored translation go back
+        if (held && !kept) await refundCredits(env.DB, held, credits);
       }
     }
   } catch {

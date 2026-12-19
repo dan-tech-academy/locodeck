@@ -7,12 +7,14 @@ import { catalogRoutes } from "./routes/catalog.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
+import { adminRoutes, billingRoutes } from "./billing.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
 import { handleMcp } from "./mcp.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
+import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
 
@@ -58,12 +60,23 @@ app.use("/v1/*", async (c, next) => {
     }
   };
   const db = c.env.DB;
-  const actor = internalActors.get(c.req.raw) ?? (await resolveActor(db, c.req.header("authorization") ?? null, waitUntil));
+  // While billing is on, Polar's webhook deliveries are neither rate limited nor held to a write
+  // budget here. They come from a few Polar addresses that would share one client allowance, and a
+  // delivery refused with 429 counts as failed: Polar retries it only so many times, and stops
+  // sending to an endpoint that keeps failing. No account's budget may decide whether a payment is
+  // recorded either, so no credentials are looked up for it. The route checks the body and the
+  // signature before it touches the database, and charges every request it refuses before the
+  // signature passes against its client address (worker/billing.ts), so unsigned floods are still
+  // limited. With billing off the path is charged here like any other, before its 404.
+  const polarWebhook = c.req.method === "POST" && c.req.path === "/v1/billing/webhook" && billingEnabled(c.env);
+  const actor = polarWebhook
+    ? null
+    : (internalActors.get(c.req.raw) ?? (await resolveActor(db, c.req.header("authorization") ?? null, waitUntil)));
   c.set("actor", actor);
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
-  if (!signOut) {
+  if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
     await chargeRequest(c, actor);
     if (actor && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
@@ -101,6 +114,8 @@ app.route("/v1/projects", catalogRoutes);
 app.route("/v1/projects", transferRoutes);
 app.route("/v1/projects", screenshotRoutes);
 app.route("/v1/projects", webhookRoutes);
+app.route("/v1/billing", billingRoutes);
+app.route("/v1/admin", adminRoutes);
 
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
 
@@ -124,10 +139,27 @@ export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
   // grants with nothing left and clients nobody uses, expired sign-in requests, and daily usage
-  // totals older than 30 days
+  // totals older than 30 days; while billing is on, counts the words of translations stored without
+  // them, a chunk at a time, and recounts every account's words (worker/plans.ts); and forgets
+  // billing webhook deliveries older than 30 days. With billing off, the words tasks write nothing
+  // but forget the counting pass's place once. Each task runs on its own: one that fails is logged
+  // and the others still run.
   async scheduled(_controller: ScheduledController, env: Bindings) {
-    await cleanupOAuth(env.DB);
-    await cleanupDeviceLogins(env.DB);
-    await pruneUsage(env.DB);
+    const billing = billingEnabled(env);
+    const tasks: [name: string, run: () => Promise<unknown>][] = [
+      ["OAuth cleanup", () => cleanupOAuth(env.DB)],
+      ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
+      ["usage pruning", () => pruneUsage(env.DB)],
+      ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
+      ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
+      ["billing event pruning", () => pruneBillingEvents(env.DB)],
+    ];
+    for (const [name, run] of tasks) {
+      try {
+        await run();
+      } catch (e) {
+        console.error(JSON.stringify({ level: "error", message: `hourly task failed: ${name}`, error: e instanceof Error ? e.message : String(e) }));
+      }
+    }
   },
 };

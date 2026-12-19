@@ -1,11 +1,29 @@
-// Translation writes (worker/core.ts) run in Node against SQLite, the engine under D1, through a
+// Translation writes (worker/core.ts), account plans (worker/plans.ts) and the credits of machine
+// translation (worker/routes/transfer.ts) run in Node against SQLite, the engine under D1, through a
 // small stand-in for the D1 binding. It lets another request act at a chosen moment: after a write
-// read the database and before its batch runs. Needs no server; skipped where Node has no
-// node:sqlite.
+// read the database and before its batch runs. These need no server; they are skipped where Node
+// has no node:sqlite. The last test checks the test server with billing off, which test/run.mjs
+// starts, and is skipped without it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { writeCells } from "../worker/core.ts";
+import { bulkUpsertTranslations, writeCells } from "../worker/core.ts";
+import {
+  applySubscription,
+  countUncountedWords,
+  countWords,
+  fillWordsStatement,
+  forgetWordsCursor,
+  getAccountPlan,
+  grantCredits,
+  recountWords,
+  refundCredits,
+  reserveCredits,
+  setPlan,
+  wordsAccount,
+} from "../worker/plans.ts";
 
 const sqlite = await import("node:sqlite").catch(() => null);
 const NO_SQLITE = !sqlite && "this Node has no node:sqlite";
@@ -44,7 +62,13 @@ function database(beforeBatch = () => {}) {
       beforeBatch(db, batches);
       db.exec("BEGIN");
       try {
-        const results = statements.map((s) => ({ results: [], meta: { changes: Number(db.prepare(s.sql).run(...s.params).changes) } }));
+        const results = statements.map((s) => {
+          const prepared = db.prepare(s.sql);
+          // statements that return rows (SELECT, RETURNING) report them, as D1 does
+          if (prepared.columns().length === 0) return { results: [], meta: { changes: Number(prepared.run(...s.params).changes) } };
+          const rows = prepared.all(...s.params);
+          return { results: rows, meta: { changes: /^\s*select\b/i.test(s.sql) ? 0 : rows.length } };
+        });
         db.exec("COMMIT");
         return results;
       } catch (e) {
@@ -123,4 +147,834 @@ test("a cell another request saves between the read and the write is updated, wi
   );
   // the same text again: nothing to write
   assert.deepEqual((await writeCells(db, "project-1", cell("Ours"), ACTOR)).outcomes, ["unchanged"]);
+});
+
+// ---------- account plans ----------
+
+// Polar configured, so plans apply
+const BILLING = { POLAR_ACCESS_TOKEN: "test-token", POLAR_WEBHOOK_SECRET: "whsec_test", POLAR_PRODUCT_PLUS: "prod_plus", POLAR_PRODUCT_PRO: "prod_pro" };
+const ORIGIN = "https://locodeck.test";
+const OWNER = { owner_id: "user-1" };
+const NOW = new Date("2026-12-19T12:00:00.000Z");
+
+// user-1's account row, with the given columns
+function planRow(db, columns = {}) {
+  db.sqlite.prepare("INSERT INTO account_plans (user_id) VALUES ('user-1')").run();
+  for (const [name, value] of Object.entries(columns)) {
+    db.sqlite.prepare(`UPDATE account_plans SET ${name} = ? WHERE user_id = 'user-1'`).run(value);
+  }
+}
+const stored = (db) => ({ ...db.sqlite.prepare("SELECT * FROM account_plans WHERE user_id = 'user-1'").get() });
+const balances = (db) => {
+  const { plan_credits, purchased_credits } = stored(db);
+  return { plan_credits, purchased_credits };
+};
+const cellWords = (db) =>
+  Object.fromEntries(
+    db.sqlite
+      .prepare("SELECT k.key || ':' || t.language_id AS cell, t.words FROM translations t JOIN keys k ON k.id = t.key_id")
+      .all()
+      .map((r) => [r.cell, r.words]),
+  );
+const cell = (key, language, text) => ({
+  namespace: "default",
+  key,
+  languageId: `lang-${language}`,
+  tag: language,
+  text,
+  mt: 0,
+});
+
+test("words are counted with the language's word boundaries", () => {
+  assert.equal(countWords("Find your bus!", "en"), 3);
+  assert.equal(countWords("", "en"), 0);
+  assert.equal(countWords("… — !!", "en"), 0, "punctuation is no word");
+  assert.equal(countWords("Tìm xe buýt", "vi"), 3);
+  // without spaces between words, Japanese, Chinese and Thai count dictionary words, not whole runs
+  assert.equal(countWords("東京に行きます", "ja"), 4);
+  assert.equal(countWords("我们今天去北京", "zh"), 4);
+  assert.equal(countWords("สวัสดีครับ", "th"), 2);
+  // ICU messages count as written
+  assert.equal(countWords("{count, plural, one {# item} other {# items}}", "en"), 6);
+  // a tag the API accepts that is no valid locale counts with the root locale's boundaries
+  assert.equal(countWords("Find your bus", "en-a1"), 3);
+});
+
+test("a write stores each cell's words and moves the owner's total by the difference", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  await writeCells(db, "project-1", [cell("a", "en", "Find your bus"), cell("a", "vi", "Tìm xe buýt nhanh")], ACTOR, account);
+  assert.deepEqual(cellWords(db), { "a:lang-en": 3, "a:lang-vi": 4 });
+  assert.equal(stored(db).words_used, 7);
+  // a shorter text takes its difference off, an unchanged one nothing
+  await writeCells(db, "project-1", [cell("a", "en", "Find your bus"), cell("a", "vi", "Tìm xe")], ACTOR, account);
+  assert.deepEqual(cellWords(db), { "a:lang-en": 3, "a:lang-vi": 2 });
+  assert.equal(stored(db).words_used, 5);
+
+  // without billing no words are counted: a new cell stores none, a changed one loses its count,
+  // and no account total moves
+  const off = wordsAccount({}, OWNER, ORIGIN);
+  assert.equal(off, null);
+  await writeCells(db, "project-1", [cell("b", "en", "one two three"), cell("a", "vi", "Tìm xe buýt")], ACTOR, off);
+  assert.deepEqual(cellWords(db), { "a:lang-en": 3, "a:lang-vi": null, "b:lang-en": null });
+  assert.equal(stored(db).words_used, 5);
+});
+
+test("the total moves by the exact difference when another request changed the cell since the read", { skip: NO_SQLITE }, async () => {
+  // before the second write's batch, another request saves six words in its cell and counts them
+  const db = database((sql, n) => {
+    if (n !== 2) return;
+    sql.exec("UPDATE translations SET text = 'one two three four five six', words = 6 WHERE language_id = 'lang-en'");
+    sql.exec("UPDATE account_plans SET words_used = words_used + 5");
+  });
+  planRow(db);
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  await writeCells(db, "project-1", [cell("a", "en", "Hello")], ACTOR, account);
+  assert.equal(stored(db).words_used, 1);
+  // planned from a read of one word, it replaces six
+  const result = await writeCells(db, "project-1", [cell("a", "en", "Hello there")], ACTOR, account);
+  assert.deepEqual(result.outcomes, ["updated"]);
+  assert.equal(cellWords(db)["a:lang-en"], 2);
+  assert.equal(stored(db).words_used, 2);
+});
+
+test("changing a row whose words were never counted adds its new words in full", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  // five words written while billing was off: stored without a count, so not in the total
+  await writeCells(db, "project-1", [cell("a", "en", "one two three four five")], ACTOR, null);
+  assert.deepEqual([cellWords(db)["a:lang-en"], stored(db).words_used], [null, 0]);
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  await writeCells(db, "project-1", [cell("a", "en", "one two three four five six seven")], ACTOR, account);
+  assert.deepEqual([cellWords(db)["a:lang-en"], stored(db).words_used], [7, 7]);
+  // shortening it afterwards takes the difference off, as for any counted row
+  await writeCells(db, "project-1", [cell("a", "en", "one two")], ACTOR, account);
+  assert.deepEqual([cellWords(db)["a:lang-en"], stored(db).words_used], [2, 2]);
+});
+
+test("at the limit, a row never counted can be shortened, cleared or reviewed, adding its new words; lengthening it is refused", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  // written while billing was off: stored without a count, so not in the total
+  await writeCells(
+    db,
+    "project-1",
+    [cell("a", "en", "one two three four five six"), cell("b", "en", "seven eight"), cell("c", "en", "alpha beta")],
+    ACTOR,
+    null,
+  );
+  db.sqlite.exec("UPDATE account_plans SET plan = 'enterprise', words_limit = 10, words_used = 9");
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  const keyId = (key) => db.sqlite.prepare("SELECT id FROM keys WHERE key = ?").get(key).id;
+
+  // shortened from six words to three: the text loses words, and the total gains the three new
+  // ones, which takes it past the limit
+  await writeCells(db, "project-1", [cell("a", "en", "one two three")], ACTOR, account);
+  assert.deepEqual([cellWords(db)["a:lang-en"], stored(db).words_used], [3, 12]);
+
+  // only the state changes: the text keeps its words, and the total gains them
+  const reviewed = await bulkUpsertTranslations(db, { id: "lang-en", tag: "en" }, [{ keyId: keyId("b"), text: "seven eight", state: "reviewed", mt: 0 }], ACTOR, account);
+  assert.deepEqual(reviewed, { inserted: 0, updated: 1, unchanged: 0 });
+  assert.deepEqual([cellWords(db)["b:lang-en"], stored(db).words_used], [2, 14]);
+  assert.equal(db.sqlite.prepare("SELECT state FROM translations WHERE key_id = ?").get(keyId("b")).state, "reviewed");
+
+  // one word longer: refused before anything is sent, with what the total would gain
+  const batches = db.batches();
+  await assert.rejects(
+    writeCells(db, "project-1", [cell("c", "en", "alpha beta gamma")], ACTOR, account),
+    (e) => e.status === 402 && e.code === "plan_limit" && e.details.needed === 3 && e.details.used === 14 && e.details.allowed === 10,
+  );
+  assert.equal(db.batches(), batches);
+  assert.deepEqual([cellWords(db)["c:lang-en"], stored(db).words_used], [null, 14]);
+
+  // cleared: no words, and nothing for the total
+  await writeCells(db, "project-1", [cell("c", "en", "")], ACTOR, account);
+  assert.deepEqual([cellWords(db)["c:lang-en"], stored(db).words_used], [0, 14]);
+});
+
+test("the words guard in the write's batch passes a write that shortens its texts, even over the limit", { skip: NO_SQLITE }, async () => {
+  // before the second batch, another request takes the account far past its limit
+  const db = database((sql, n) => n === 2 && sql.exec("UPDATE account_plans SET words_used = words_used + 100"));
+  planRow(db, { plan: "enterprise", words_limit: 10 });
+  // a row never counted and a counted one
+  await writeCells(db, "project-1", [cell("a", "en", "one two three four five six"), cell("a", "vi", "một hai ba bốn")], ACTOR, null);
+  db.sqlite.exec("UPDATE translations SET words = 4 WHERE language_id = 'lang-vi'; UPDATE account_plans SET words_used = 4");
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  // together the texts lose three words (six to two, four to five); the total gains the two new
+  // words of the uncounted row and the one of the counted row
+  const result = await writeCells(db, "project-1", [cell("a", "en", "one two"), cell("a", "vi", "một hai ba bốn năm")], ACTOR, account);
+  assert.deepEqual(result.outcomes, ["updated", "updated"]);
+  assert.deepEqual(cellWords(db), { "a:lang-en": 2, "a:lang-vi": 5 });
+  assert.equal(stored(db).words_used, 107);
+});
+
+test("the words guard in the write's batch refuses lengthening a row never counted past the limit", { skip: NO_SQLITE }, async () => {
+  // between the write's check and its batch, another request stores eight words
+  const db = database((sql, n) => n === 2 && sql.exec("UPDATE account_plans SET words_used = words_used + 8"));
+  planRow(db, { plan: "enterprise", words_limit: 10 });
+  await writeCells(db, "project-1", [cell("a", "en", "one two")], ACTOR, null);
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  // checked at a total of 0, its three words fit; when the batch runs the total is 8, and they do not
+  await assert.rejects(
+    writeCells(db, "project-1", [cell("a", "en", "one two three")], ACTOR, account),
+    (e) => e.status === 402 && e.details.used === 8 && e.details.needed === 3,
+  );
+  assert.equal(db.batches(), 2);
+  assert.deepEqual({ ...db.sqlite.prepare("SELECT text, words FROM translations").get() }, { text: "one two", words: null });
+  assert.equal(stored(db).words_used, 8);
+});
+
+test("a write that another request takes past the limit before its batch runs is aborted whole", { skip: NO_SQLITE }, async () => {
+  // between the second write's read and its batch, another request stores four words and counts them
+  const db = database((sql, n) => {
+    if (n !== 2) return;
+    sql.exec(`INSERT INTO keys (id, project_id, namespace, key) VALUES ('their-key', 'project-1', 'default', 'theirs');
+              INSERT INTO translations (id, key_id, language_id, text, words) VALUES ('their-cell', 'their-key', 'lang-en', 'one two three four', 4);
+              UPDATE account_plans SET words_used = words_used + 4`);
+  });
+  planRow(db, { plan: "enterprise", words_limit: 10 });
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  await writeCells(db, "project-1", [cell("a", "en", "one two three four")], ACTOR, account);
+  assert.equal(stored(db).words_used, 4);
+  const history = db.sqlite.prepare("SELECT COUNT(*) AS n FROM translation_history").get().n;
+
+  // planned from a total of 4, the five words fit; when the batch runs the total is 8, and they do not
+  await assert.rejects(
+    writeCells(db, "project-1", [cell("b", "en", "five six seven eight nine"), cell("a", "vi", "")], ACTOR, account),
+    (e) => {
+      assert.equal(e.status, 402);
+      assert.equal(e.code, "plan_limit");
+      // the figures are read after the failure
+      assert.deepEqual(e.details, { limit: "words", plan: "enterprise", used: 8, allowed: 10, needed: 5, upgrade_url: `${ORIGIN}/#/billing` });
+      return true;
+    },
+  );
+  assert.equal(db.batches(), 2, "the batch ran once and was not planned again");
+  assert.deepEqual(
+    db.sqlite.prepare("SELECT key FROM keys ORDER BY key").all().map((r) => r.key),
+    ["a", "theirs"],
+    "the new key was not created",
+  );
+  assert.deepEqual(cellWords(db), { "a:lang-en": 4, "theirs:lang-en": 4 });
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM translation_history").get().n, history);
+  assert.equal(stored(db).words_used, 8);
+
+  // what still fits goes through, up to the limit itself
+  await writeCells(db, "project-1", [cell("b", "en", "five six")], ACTOR, account);
+  assert.equal(stored(db).words_used, 10);
+});
+
+test("a single upsert that another request takes past the limit before its batch runs is refused the same way", { skip: NO_SQLITE }, async () => {
+  const db = database((sql, n) => n === 2 && sql.exec("UPDATE account_plans SET words_used = words_used + 6"));
+  planRow(db, { plan: "enterprise", words_limit: 10 });
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  await writeCells(db, "project-1", [cell("a", "en", "one two")], ACTOR, account);
+  const keyId = db.sqlite.prepare("SELECT id FROM keys WHERE key = 'a'").get().id;
+  // planned from a total of 2, three words fit; when the batch runs the total is 8, and they do not
+  await assert.rejects(
+    bulkUpsertTranslations(db, { id: "lang-vi", tag: "vi" }, [{ keyId, text: "một hai ba", mt: 0 }], ACTOR, account),
+    (e) => e.status === 402 && e.code === "plan_limit" && e.details.used === 8 && e.details.allowed === 10 && e.details.needed === 3,
+  );
+  assert.deepEqual(cellWords(db), { "a:lang-en": 2 });
+  assert.equal(stored(db).words_used, 8);
+});
+
+test("the words guard in machine translation's fill aborts its batch, and an unlimited plan has none", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db, { plan: "enterprise", words_limit: 5, words_used: 3 });
+  db.sqlite.exec("INSERT INTO keys (id, project_id, namespace, key) VALUES ('key-1', 'project-1', 'default', 'k')");
+  const fill = (text, words) =>
+    db.prepare("INSERT INTO translations (id, key_id, language_id, text, words) VALUES (?, 'key-1', 'lang-vi', ?, ?)").bind("cell-1", text, words);
+  await assert.rejects(db.batch([fillWordsStatement(db, "user-1", "key-1", "lang-vi", 3, 5), fill("một hai ba", 3)]), /NOT NULL constraint failed: account_plans\.words_used/);
+  assert.deepEqual([stored(db).words_used, Object.keys(cellWords(db)).length], [3, 0]);
+  await db.batch([fillWordsStatement(db, "user-1", "key-1", "lang-vi", 3, null), fill("một hai ba", 3)]);
+  assert.deepEqual([stored(db).words_used, cellWords(db)["k:lang-vi"]], [6, 3]);
+});
+
+test("a write over the plan's words is refused before anything is written; shortening still passes", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db, { plan: "enterprise", words_limit: 4 });
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  await writeCells(db, "project-1", [cell("a", "en", "one two three")], ACTOR, account);
+  const batches = db.batches();
+  await assert.rejects(
+    writeCells(db, "project-1", [cell("b", "en", "four five"), cell("a", "vi", "một")], ACTOR, account),
+    (e) => {
+      assert.equal(e.status, 402);
+      assert.equal(e.code, "plan_limit");
+      assert.deepEqual(e.details, {
+        limit: "words",
+        plan: "enterprise",
+        used: 3,
+        allowed: 4,
+        needed: 3,
+        upgrade_url: `${ORIGIN}/#/billing`,
+      });
+      assert.match(e.message, /would add 3 words, but the account that owns this project stores 3 of the 4 words its Enterprise plan allows/);
+      return true;
+    },
+  );
+  assert.equal(db.batches(), batches, "nothing was sent");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM keys").get().n, 1, "the new key was not created");
+
+  // over the limit, as after a downgrade: a write that lowers the words or keeps them passes
+  db.sqlite.exec("UPDATE account_plans SET words_limit = 1");
+  await writeCells(db, "project-1", [cell("a", "en", "one two")], ACTOR, account);
+  await writeCells(db, "project-1", [cell("a", "en", "uno dos")], ACTOR, account);
+  assert.equal(stored(db).words_used, 2);
+});
+
+test("credits come from the plan first, then purchased ones, and go back where they came from", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db, { plan_credits: 3, purchased_credits: 10 });
+  const account = await getAccountPlan(db, BILLING, "user-1");
+  const held = await reserveCredits(db, account, 5);
+  assert.deepEqual({ ...held }, { userId: "user-1", plan: 3, purchased: 2, periodStart: account.period_start });
+  assert.deepEqual(balances(db), { plan_credits: 0, purchased_credits: 8 });
+
+  // the last ones taken go back first
+  await refundCredits(db, held, 1);
+  assert.deepEqual(balances(db), { plan_credits: 0, purchased_credits: 9 });
+  assert.deepEqual([held.plan, held.purchased], [3, 1]);
+  await refundCredits(db, held, 100);
+  assert.deepEqual(balances(db), { plan_credits: 3, purchased_credits: 10 });
+  await refundCredits(db, held, 1);
+  assert.deepEqual(balances(db), { plan_credits: 3, purchased_credits: 10 }, "a reservation gives back no more than it took");
+
+  // too few credits: none are taken
+  assert.equal(await reserveCredits(db, account, 14), null);
+  assert.deepEqual(balances(db), { plan_credits: 3, purchased_credits: 10 });
+  assert.ok(await reserveCredits(db, account, 13));
+  assert.deepEqual(balances(db), { plan_credits: 0, purchased_credits: 0 });
+});
+
+test("plan credits do not go back into a period that renewed since they were taken", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db, { plan_credits: 5, purchased_credits: 2 });
+  const held = await reserveCredits(db, await getAccountPlan(db, BILLING, "user-1"), 7);
+  db.sqlite.exec("UPDATE account_plans SET period_start = '2099-01-01T00:00:00.000Z', plan_credits = 100");
+  await refundCredits(db, held, 7);
+  assert.deepEqual(balances(db), { plan_credits: 100, purchased_credits: 2 });
+});
+
+test("an unlimited monthly allowance spends no credits", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db, { plan: "enterprise", monthly_credits: -1, plan_credits: 0, purchased_credits: 7 });
+  const account = await getAccountPlan(db, BILLING, "user-1");
+  assert.equal(account.limits.monthly_credits, null);
+  const held = await reserveCredits(db, account, 50);
+  assert.deepEqual([held.plan, held.purchased], [0, 0]);
+  assert.deepEqual(balances(db), { plan_credits: 0, purchased_credits: 7 });
+});
+
+test("an ended Free or Enterprise period renews with the full allowance; Polar renews a subscription's", { skip: NO_SQLITE }, async () => {
+  const ended = { period_start: "2026-10-01T00:00:00.000Z", period_end: "2026-11-01T00:00:00.000Z", plan_credits: 0 };
+  const db = database();
+  planRow(db, ended);
+  const free = await getAccountPlan(db, BILLING, "user-1", NOW);
+  assert.deepEqual([free.period_start, free.period_end, free.plan_credits], ["2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z", 100]);
+
+  db.sqlite.prepare("UPDATE account_plans SET plan = 'enterprise', monthly_credits = 50, period_start = ?, period_end = ?, plan_credits = 0").run(ended.period_start, ended.period_end);
+  assert.equal((await getAccountPlan(db, BILLING, "user-1", NOW)).plan_credits, 50);
+
+  db.sqlite
+    .prepare("UPDATE account_plans SET plan = 'plus', subscription_id = 'sub_1', subscription_status = 'active', period_start = ?, period_end = ?, plan_credits = 0")
+    .run(ended.period_start, ended.period_end);
+  const plus = await getAccountPlan(db, BILLING, "user-1", NOW);
+  assert.deepEqual([plus.period_end, plus.plan_credits], [ended.period_end, 0]);
+});
+
+test("a Plus plan without a live subscription renews each calendar month, also after a subscription ended", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  // back on Free after its subscription ended, which leaves the subscription's ID and final state
+  planRow(db, {
+    subscription_id: "sub_a",
+    subscription_status: "canceled",
+    subscription_plan: "plus",
+    period_start: "2026-12-01T00:00:00.000Z",
+    period_end: "2027-01-01T00:00:00.000Z",
+  });
+  // an admin sets Plus; the account spends its credits
+  let account = await setPlan(db, BILLING, "user-1", "plus", {}, NOW);
+  assert.deepEqual([account.period_start, account.plan_credits], ["2026-12-01T00:00:00.000Z", 1000]);
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 0");
+  // in February, a new calendar month with the plan's full credits
+  account = await getAccountPlan(db, BILLING, "user-1", new Date("2027-02-03T08:00:00.000Z"));
+  assert.deepEqual(
+    [account.plan, account.period_start, account.period_end, account.plan_credits],
+    ["plus", "2027-02-01T00:00:00.000Z", "2027-03-01T00:00:00.000Z", 1000],
+  );
+  // any state but active, trialing and past_due is no live subscription
+  for (const [status, renews] of [["active", false], ["trialing", false], ["past_due", false], ["unpaid", true], ["incomplete", true], [null, true]]) {
+    db.sqlite
+      .prepare("UPDATE account_plans SET subscription_status = ?, period_start = '2026-10-01T00:00:00.000Z', period_end = '2026-11-01T00:00:00.000Z', plan_credits = 0")
+      .run(status);
+    assert.equal((await getAccountPlan(db, BILLING, "user-1", NOW)).plan_credits, renews ? 1000 : 0, `status ${status}`);
+  }
+});
+
+test("an admin's credit grants each count, and the balance never goes below 0", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  assert.equal(await grantCredits(db, "user-1", 200, "goodwill"), true);
+  assert.equal(await grantCredits(db, "user-1", 200, "goodwill"), true);
+  assert.equal(stored(db).purchased_credits, 400);
+  assert.equal(await grantCredits(db, "user-1", -9000), true);
+  assert.equal(stored(db).purchased_credits, 0);
+  assert.deepEqual(
+    db.sqlite.prepare("SELECT kind, credits, external_id, note FROM credit_grants ORDER BY created_at, rowid").all().map((r) => ({ ...r })),
+    [
+      { kind: "admin", credits: 200, external_id: null, note: "goodwill" },
+      { kind: "admin", credits: 200, external_id: null, note: "goodwill" },
+      { kind: "admin", credits: -9000, external_id: null, note: null },
+    ],
+  );
+  for (const credits of [0, 1.5]) {
+    await assert.rejects(grantCredits(db, "user-1", credits), (e) => e.status === 400);
+  }
+});
+
+test("a subscription sets the plan, its credits and its period; one that ends goes back to Free", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const sub = (fields = {}) => ({
+    plan: "plus",
+    subscriptionId: "sub_1",
+    status: "active",
+    cancelAtPeriodEnd: false,
+    periodStart: "2026-12-19T10:00:00Z",
+    periodEnd: "2027-01-19T10:00:00Z",
+    ended: false,
+    ...fields,
+  });
+  let account = await applySubscription(db, BILLING, "user-1", sub(), NOW);
+  assert.equal(account.plan, "plus");
+  assert.deepEqual(account.limits, { words: 100_000, monthly_credits: 1000, api_keys_per_project: 5 });
+  assert.deepEqual([account.period_start, account.period_end, account.plan_credits], ["2026-12-19T10:00:00.000Z", "2027-01-19T10:00:00.000Z", 1000]);
+
+  // a change within the period keeps what is left of its credits
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 400");
+  account = await applySubscription(db, BILLING, "user-1", sub({ cancelAtPeriodEnd: true }), NOW);
+  assert.deepEqual([account.plan_credits, account.cancel_at_period_end], [400, true]);
+  // an upgrade gives the new plan's credits at once, a downgrade caps them
+  account = await applySubscription(db, BILLING, "user-1", sub({ plan: "pro" }), NOW);
+  assert.deepEqual([account.plan, account.plan_credits, account.limits.words], ["pro", 10_000, null]);
+  account = await applySubscription(db, BILLING, "user-1", sub(), NOW);
+  assert.deepEqual([account.plan, account.plan_credits], ["plus", 1000]);
+  // a new period renews them
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 3");
+  account = await applySubscription(db, BILLING, "user-1", sub({ periodStart: "2027-01-19T10:00:00Z", periodEnd: "2027-02-19T10:00:00Z" }), NOW);
+  assert.deepEqual([account.period_start, account.period_end, account.plan_credits], ["2027-01-19T10:00:00.000Z", "2027-02-19T10:00:00.000Z", 1000]);
+  // an event about an older period moves nothing back
+  account = await applySubscription(db, BILLING, "user-1", sub(), NOW);
+  assert.equal(account.period_start, "2027-01-19T10:00:00.000Z");
+
+  // the end of a subscription the account has left changes nothing; the end of its own means Free
+  account = await applySubscription(db, BILLING, "user-1", sub({ subscriptionId: "sub_old", status: "revoked", ended: true }), NOW);
+  assert.equal(account.plan, "plus");
+  account = await applySubscription(db, BILLING, "user-1", sub({ status: "revoked", ended: true }), NOW);
+  assert.deepEqual(
+    [account.plan, account.period_start, account.period_end, account.plan_credits, account.subscription_status],
+    ["free", "2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z", 100, "revoked"],
+  );
+});
+
+// A state of sub_1 on Plus, live in the current period; `fields` changes it.
+const subscriptionState = (fields = {}) => ({
+  plan: "plus",
+  subscriptionId: "sub_1",
+  status: "active",
+  cancelAtPeriodEnd: false,
+  periodStart: "2026-12-19T10:00:00Z",
+  periodEnd: "2027-01-19T10:00:00Z",
+  ended: false,
+  ...fields,
+});
+
+test("a subscription state older than the one the account holds changes nothing; a newer one applies", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  const modified = () => stored(db).subscription_modified_at;
+  // an upgrade to Pro that Polar made at 10:05
+  let account = await apply({ plan: "pro", modifiedAt: "2026-12-19T10:05:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["pro", 10_000, "2026-12-19T10:05:00.000Z"]);
+
+  // states read before the upgrade and applied after it: Plus, and a pause
+  account = await apply({ modifiedAt: "2026-12-19T10:01:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["pro", 10_000, "2026-12-19T10:05:00.000Z"]);
+  account = await apply({ status: "paused", ended: true, modifiedAt: "2026-12-19T10:02:00Z" });
+  assert.deepEqual([account.plan, account.subscription_status], ["pro", "active"]);
+
+  // the same state again applies, without its credits twice
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 5");
+  account = await apply({ plan: "pro", modifiedAt: "2026-12-19T10:05:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits], ["pro", 5]);
+
+  // a newer state applies: a downgrade, with the time as Polar writes it
+  account = await apply({ modifiedAt: "2026-12-19T10:09:00.123456+00:00" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["plus", 5, "2026-12-19T10:09:00.123Z"]);
+
+  // a state without modified_at applies by the other rules alone, and the stored time stays
+  account = await apply({ plan: "pro" });
+  assert.deepEqual([account.plan, modified()], ["pro", "2026-12-19T10:09:00.123Z"]);
+
+  // another subscription's state is not compared with this one's time, and brings its own
+  account = await apply({ subscriptionId: "sub_2", modifiedAt: "2026-12-01T00:00:00Z" });
+  assert.deepEqual([account.plan, account.subscription_id, modified()], ["plus", "sub_2", "2026-12-01T00:00:00.000Z"]);
+});
+
+test("unpaid ends a live plan for good, so a past_due state applied after it changes nothing", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  let account = await apply({ status: "past_due" });
+  assert.equal(account.plan, "plus");
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 0");
+  // Polar revokes the subscription after its payment retries fail
+  account = await apply({ status: "unpaid", ended: true });
+  assert.deepEqual([account.plan, account.plan_credits, account.subscription_status], ["free", 100, "unpaid"]);
+  // a state read just before the revocation, applied after it
+  account = await apply({ status: "past_due" });
+  assert.deepEqual([account.plan, account.plan_credits, account.subscription_status], ["free", 100, "unpaid"]);
+});
+
+test("a revocation ends the account's subscription even when the state read is live, and only that one", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  await apply({ modifiedAt: "2026-12-19T10:05:00Z" });
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 0");
+
+  // the revocation of another subscription, read live, changes nothing
+  let account = await apply({ subscriptionId: "sub_other", revoked: true });
+  assert.deepEqual([account.plan, account.subscription_id, account.subscription_status], ["plus", "sub_1", "active"]);
+
+  // the revocation of the account's own, read from before it (live, and older than the stored state)
+  account = await apply({ revoked: true, modifiedAt: "2026-12-19T10:01:00Z" });
+  assert.deepEqual(
+    [account.plan, account.plan_credits, account.subscription_id, account.subscription_status],
+    ["free", 100, "sub_1", "canceled"],
+  );
+  assert.equal(stored(db).subscription_modified_at, "2026-12-19T10:05:00.000Z");
+  // it stays ended, whatever a later read says
+  account = await apply({ modifiedAt: "2026-12-19T10:30:00Z" });
+  assert.deepEqual([account.plan, account.subscription_status], ["free", "canceled"]);
+
+  // an account without a subscription: a revocation read live changes nothing
+  const fresh = database();
+  planRow(fresh);
+  account = await applySubscription(fresh, BILLING, "user-1", subscriptionState({ revoked: true }), NOW);
+  assert.deepEqual([account.plan, account.subscription_id], ["free", null]);
+});
+
+test("an admin sets Enterprise with its own limits, which no subscription changes", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  let account = await setPlan(db, BILLING, "user-1", "enterprise", { words_limit: 500_000, monthly_credits: 50_000, api_keys_per_project: null }, NOW);
+  assert.deepEqual(account.limits, { words: 500_000, monthly_credits: 50_000, api_keys_per_project: null });
+  assert.deepEqual(account.overrides, { words_limit: 500_000, monthly_credits: 50_000, api_keys_per_project: null });
+  assert.equal(account.plan_credits, 50_000);
+  account = await applySubscription(
+    db,
+    BILLING,
+    "user-1",
+    { plan: "pro", subscriptionId: "sub_1", status: "active", cancelAtPeriodEnd: false, periodStart: "2026-12-19T10:00:00Z", periodEnd: "2027-01-19T10:00:00Z", ended: false },
+    NOW,
+  );
+  assert.deepEqual([account.plan, account.plan_credits, account.subscription_id], ["enterprise", 50_000, "sub_1"]);
+  // back to Free: the plan's own limits, and no more credits than Free gives
+  account = await setPlan(db, BILLING, "user-1", "free", {}, NOW);
+  assert.deepEqual(account.limits, { words: 20_000, monthly_credits: 100, api_keys_per_project: 1 });
+  assert.deepEqual(account.overrides, {});
+  assert.equal(account.plan_credits, 100);
+  await assert.rejects(setPlan(db, BILLING, "user-1", "gold", {}, NOW), (e) => e.status === 400);
+  await assert.rejects(setPlan(db, BILLING, "user-1", "enterprise", { words_limit: -5 }, NOW), (e) => e.status === 400);
+});
+
+test("the hourly cron counts uncounted words in one pass, a chunk a run, and recounts each account's total", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const cursor = () => db.sqlite.prepare("SELECT value FROM billing_state WHERE name = 'words_cursor'").get()?.value ?? null;
+  // five rows written while billing was off; one of them counted since
+  await writeCells(
+    db,
+    "project-1",
+    [cell("a", "en", "Find your bus"), cell("a", "vi", "Tìm xe buýt"), cell("b", "en", "Go"), cell("c", "en", "one two"), cell("d", "en", "")],
+    ACTOR,
+    null,
+  );
+  db.sqlite.exec("UPDATE translations SET words = 42 WHERE text = 'Go'; UPDATE account_plans SET words_used = 999");
+  const rowids = db.sqlite.prepare("SELECT rowid AS r FROM translations ORDER BY rowid").all().map((r) => r.r);
+
+  // two rows a run: each run reads the next rows after the place it saved, and counts the uncounted
+  assert.deepEqual({ ...(await countUncountedWords(db, 2)) }, { read: 2, counted: 2, complete: false });
+  assert.equal(cursor(), String(rowids[1]));
+  assert.deepEqual({ ...(await countUncountedWords(db, 2)) }, { read: 2, counted: 1, complete: false });
+  assert.equal(cursor(), String(rowids[3]));
+  // a run that reads fewer rows than it may completes the pass
+  assert.deepEqual({ ...(await countUncountedWords(db, 2)) }, { read: 1, counted: 1, complete: true });
+  assert.equal(cursor(), "complete");
+  assert.deepEqual(cellWords(db), { "a:lang-en": 3, "a:lang-vi": 3, "b:lang-en": 42, "c:lang-en": 2, "d:lang-en": 0 });
+  await recountWords(db);
+  assert.equal(stored(db).words_used, 50);
+
+  // a complete pass reads nothing more: rows written while billing is on are counted as written
+  db.sqlite.exec("UPDATE translations SET words = NULL WHERE text = 'one two'");
+  const batches = db.batches();
+  assert.deepEqual({ ...(await countUncountedWords(db, 2)) }, { read: 0, counted: 0, complete: true });
+  assert.equal(db.batches(), batches, "nothing was written");
+
+  // with billing off the cron forgets the place, so the next pass with billing on starts over
+  await forgetWordsCursor(db);
+  assert.equal(cursor(), null);
+  await forgetWordsCursor(db);
+  assert.deepEqual({ ...(await countUncountedWords(db, 10)) }, { read: 5, counted: 1, complete: true });
+  assert.equal(cellWords(db)["c:lang-en"], 2);
+
+  // a place that is no rowid starts the pass over
+  db.sqlite.exec("UPDATE billing_state SET value = 'junk'; UPDATE translations SET words = NULL WHERE text = ''");
+  assert.deepEqual({ ...(await countUncountedWords(db, 10)) }, { read: 5, counted: 1, complete: true });
+  assert.equal(cellWords(db)["d:lang-en"], 0);
+
+  // an account that signed up while billing was off has no plan row: the recount adds a Free one,
+  // with this month's credits, and leaves the rows that exist as they are
+  db.sqlite.exec("INSERT INTO users (id, email, name, password_hash) VALUES ('user-2', 'late@example.com', 'Late', 'x')");
+  const now = new Date("2027-03-14T10:00:00.000Z");
+  await recountWords(db, now);
+  const late = db.sqlite.prepare("SELECT plan, words_used, period_start, period_end, plan_credits FROM account_plans WHERE user_id = 'user-2'").get();
+  assert.deepEqual({ ...late }, {
+    plan: "free",
+    words_used: 0,
+    period_start: "2027-03-01T00:00:00.000Z",
+    period_end: "2027-04-01T00:00:00.000Z",
+    plan_credits: 100,
+  });
+  assert.equal(stored(db).words_used, 50);
+});
+
+// ---------- machine translation's credits ----------
+
+// POST /v1/projects/:slug/translate runs in process, as worker/index.ts mounts it, loaded with Node's
+// own type stripping like worker/core.ts above.
+const NO_ROUTE = NO_SQLITE;
+let routeModules = null;
+if (!NO_ROUTE) {
+  const [{ Hono }, { transferRoutes }] = await Promise.all([import("hono"), import("../worker/routes/transfer.ts")]);
+  routeModules = { Hono, transferRoutes };
+}
+
+// Workers AI as the route calls it: the answer for a source text, `vi: <text>` unless `answers`
+// gives another, or an Error to throw. `calls` lists the texts sent.
+function model(answers = {}) {
+  const calls = [];
+  return {
+    calls,
+    async run(_name, input) {
+      calls.push(input.text);
+      const answer = input.text in answers ? answers[input.text] : `vi: ${input.text}`;
+      if (answer instanceof Error) throw answer;
+      return { translated_text: answer };
+    },
+  };
+}
+
+// The database, where the statements `fails` picks fail as D1 fails on an error. `fails` gets each
+// statement's SQL and how many statements with the same SQL ran before it.
+function failing(db, fails) {
+  const ran = new Map();
+  const wrap = (statement) => {
+    const check = () => {
+      const n = ran.get(statement.sql) ?? 0;
+      ran.set(statement.sql, n + 1);
+      if (fails(statement.sql, n)) throw new Error("D1_ERROR: the database failed on demand");
+    };
+    return {
+      ...statement,
+      bind: (...values) => wrap(statement.bind(...values)),
+      first: async () => (check(), statement.first()),
+      all: async () => (check(), statement.all()),
+      run: async () => (check(), statement.run()),
+    };
+  };
+  return { ...db, prepare: (sql) => wrap(db.prepare(sql)) };
+}
+
+// Three keys whose English texts have 2, 3 and 1 words, in this order, and user-1's account with 4
+// plan credits and 10 purchased ones. The translation of all three costs 6 credits: the plan's 4
+// and 2 purchased.
+const SOURCES = { a: "one two", b: "three four five", c: "six" };
+function translatable(db, columns = {}) {
+  Object.entries(SOURCES).forEach(([key, text], i) => {
+    db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, 'project-1', 'default', ?)").run(`key-${i + 1}`, key);
+    db.sqlite
+      .prepare("INSERT INTO translations (id, key_id, language_id, text, words) VALUES (?, ?, 'lang-en', ?, ?)")
+      .run(`cell-${i + 1}`, `key-${i + 1}`, text, countWords(text, "en"));
+  });
+  planRow(db, { plan_credits: 4, purchased_credits: 10, words_used: 6, ...columns });
+}
+
+// Calls the route as user-1, with Workers AI played by `ai`. Errors answer as worker/index.ts
+// answers them.
+async function translate(db, ai, body = { language: "vi" }) {
+  const { Hono, transferRoutes } = routeModules;
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    c.set("actor", { type: "user", userId: "user-1", tokenId: "token-1" });
+    await next();
+  });
+  app.route("/v1/projects", transferRoutes);
+  app.onError((e, c) =>
+    typeof e.status === "number"
+      ? c.json({ error: { code: e.code, message: e.message, details: e.details } }, e.status)
+      : c.json({ error: { code: "internal", message: "Internal error" } }, 500),
+  );
+  const background = [];
+  const res = await app.request(
+    "/v1/projects/core/translate",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+    { ...BILLING, DB: db, AI: ai },
+    { waitUntil: (promise) => background.push(promise), passThroughOnException() {} },
+  );
+  await Promise.all(background);
+  return { status: res.status, body: await res.json() };
+}
+
+const machineCells = (db) =>
+  Object.fromEntries(
+    db.sqlite
+      .prepare("SELECT k.key, t.text FROM translations t JOIN keys k ON k.id = t.key_id WHERE t.language_id = 'lang-vi' ORDER BY k.key")
+      .all()
+      .map((r) => [r.key, r.text]),
+  );
+const charsUsed = (db) => db.sqlite.prepare("SELECT COALESCE(SUM(used), 0) AS n FROM usage_daily WHERE metric = 'mt_chars'").get().n;
+
+test("machine translation gives back the credits it holds when the day's characters cannot be reserved", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  translatable(db);
+  const ai = model();
+  const res = await translate(failing(db, (sql) => sql.includes("INSERT INTO usage_daily")), ai);
+  assert.equal(res.status, 500, JSON.stringify(res.body));
+  assert.deepEqual(ai.calls, []);
+  assert.deepEqual(balances(db), { plan_credits: 4, purchased_credits: 10 });
+  assert.deepEqual(machineCells(db), {});
+});
+
+test("machine translation gives back every credit when a database error after the model stops it before storing", { skip: NO_ROUTE }, async () => {
+  // the day's characters cannot be read again once the model translated every string: nothing is
+  // stored, so no credit is spent, while the characters sent to the model stay counted
+  const db = database();
+  translatable(db);
+  const ai = model();
+  const res = await translate(failing(db, (sql, n) => sql.startsWith("SELECT used FROM usage_daily") && n === 1), ai);
+  assert.equal(res.status, 500, JSON.stringify(res.body));
+  assert.deepEqual(ai.calls, Object.values(SOURCES));
+  assert.deepEqual(balances(db), { plan_credits: 4, purchased_credits: 10 });
+  assert.deepEqual(machineCells(db), {});
+  assert.equal(charsUsed(db), Object.values(SOURCES).join("").length);
+});
+
+test("machine translation keeps the credits of the strings it stored, gives back the rest, and reports the balance after that", { skip: NO_ROUTE }, async () => {
+  // b fails and c comes back empty; a is stored
+  const db = database();
+  translatable(db);
+  const ai = model({ [SOURCES.b]: new Error("model overloaded"), [SOURCES.c]: "" });
+  const res = await translate(db, ai);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual([res.body.translated, res.body.failed_keys], [1, ["b", "c"]]);
+  assert.deepEqual(machineCells(db), { a: `vi: ${SOURCES.a}` });
+  // 2 credits spent for a: the purchased ones go back first, then the plan's
+  assert.deepEqual(balances(db), { plan_credits: 2, purchased_credits: 10 });
+  assert.deepEqual(res.body.credits, { plan: 2, purchased: 10, period_end: stored(db).period_end });
+  assert.equal(res.body.mt_quota.used, SOURCES.a.length, "the characters of b and c went back too");
+
+  // the first string fails: 502, and every credit and character goes back
+  const down = database();
+  translatable(down);
+  let failed = await translate(down, model({ [SOURCES.a]: new Error("no backend") }));
+  assert.equal(failed.status, 502, JSON.stringify(failed.body));
+  assert.equal(failed.body.error.code, "mt_unavailable");
+  assert.deepEqual(balances(down), { plan_credits: 4, purchased_credits: 10 });
+  assert.equal(charsUsed(down), 0);
+
+  // the output would pass the words limit: 402, nothing stored, and every credit goes back
+  const full = database();
+  translatable(full, { plan: "enterprise", words_limit: 6 });
+  failed = await translate(full, model());
+  assert.equal(failed.status, 402, JSON.stringify(failed.body));
+  assert.equal(failed.body.error.code, "plan_limit");
+  assert.deepEqual(machineCells(full), {});
+  assert.deepEqual(balances(full), { plan_credits: 4, purchased_credits: 10 });
+});
+
+// ---------- the test server, with billing off ----------
+
+// set by test/run.mjs for the first group of suites: the server with billing off and its database
+const SERVER = process.env.LOCODECK_TEST_BASE;
+const STATE = process.env.LOCODECK_TEST_STATE;
+const NO_SERVER = !(SERVER && STATE) && "needs the test server with billing off and its local database (run through npm test)";
+const RUN = randomBytes(4).toString("hex");
+
+async function call(method, path, { token, body } = {}) {
+  const res = await fetch(`${SERVER}${path}`, {
+    method,
+    headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+// Runs SQL on the server's local database and returns the rows of every statement.
+function d1(command) {
+  const res = spawnSync("npx", ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
+}
+
+test("with billing off, writes count no words and the hourly cron writes nothing for them", { skip: NO_SERVER }, async () => {
+  const signup = await call("POST", "/v1/auth/signup", { body: { email: `core-off-${RUN}@example.com`, password: "password123", name: "Off" } });
+  assert.equal(signup.status, 201, JSON.stringify(signup.body));
+  const { token } = signup.body;
+  const userId = signup.body.user.id;
+  // a sign-up writes what it wrote before plans existed: no plan row
+  assert.deepEqual(d1(`SELECT user_id FROM account_plans WHERE user_id = '${userId}'`), []);
+  const slug = `core-off-${RUN}`;
+  assert.equal((await call("POST", "/v1/projects", { token, body: { name: slug, slug, base_language: "en" } })).status, 201);
+  const imported = await call("POST", `/v1/projects/${slug}/import`, { token, body: { language: "en", format: "flat-json", data: { "w.a": "one two three", "w.b": "four" } } });
+  assert.equal(imported.status, 200, JSON.stringify(imported.body));
+  const words = () =>
+    Object.fromEntries(
+      d1(
+        `SELECT k.key, t.words FROM translations t JOIN keys k ON k.id = t.key_id JOIN projects p ON p.id = k.project_id
+         WHERE p.slug = '${slug}' ORDER BY k.key`,
+      ).map((r) => [r.key, r.words]),
+    );
+  assert.deepEqual(words(), { "w.a": null, "w.b": null });
+
+  // a changed row that had a count, from a time billing was on, loses it
+  d1(`UPDATE translations SET words = 1 WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = '${slug}')`);
+  const edit = await call("PUT", `/v1/projects/${slug}/translations`, { token, body: { key: "w.a", language: "en", text: "one two" } });
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  assert.deepEqual(words(), { "w.a": null, "w.b": 1 });
+
+  // the cron neither counts words nor recounts totals; it only forgets the counting pass's place
+  d1(
+    `UPDATE translations SET words = NULL WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = '${slug}');
+     INSERT INTO account_plans (user_id, words_used) VALUES ('${userId}', 999);
+     INSERT INTO billing_state (name, value) VALUES ('words_cursor', '7') ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
+  );
+  const account = () => d1(`SELECT * FROM account_plans WHERE user_id = '${userId}'`)[0];
+  const before = account();
+  assert.equal(before.words_used, 999);
+  for (let run = 0; run < 2; run++) {
+    const res = await fetch(`${SERVER}/__scheduled?cron=23+*+*+*+*`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(account(), before);
+    assert.deepEqual(d1("SELECT name, value FROM billing_state"), []);
+    assert.deepEqual(words(), { "w.a": null, "w.b": null });
+  }
 });

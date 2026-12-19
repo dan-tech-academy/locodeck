@@ -367,6 +367,10 @@
   text-align: center;
 }
 
+.focus-foot + .focus-foot {
+  margin-top: var(--space-2);
+}
+
 .noscript {
   max-width: 40ch;
   margin: var(--space-10) auto;

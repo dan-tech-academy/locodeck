@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { grantedScopes, requireUser, requireSessionUser, requireScope } from "../auth.ts";
 import { getProjectForActor, actorLabel } from "../core.ts";
+import { apiKeyLimit, apiKeysExceeded, countApiKeys, releaseWords, wordsAccount } from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
 
@@ -112,6 +113,8 @@ projectRoutes.delete("/:slug", async (c) => {
   }
   // explicit cascades in dependency order (D1 does not enforce FK actions)
   await c.env.DB.batch([
+    // the words of the project's translations come off the owner's total in the same transaction
+    ...releaseWords(c.env.DB, wordsAccount(c.env, project, new URL(c.req.url).origin), { projectId: project.id }),
     c.env.DB
       .prepare(
         "DELETE FROM translation_history WHERE translation_id IN (SELECT t.id FROM translations t JOIN keys k ON k.id = t.key_id WHERE k.project_id = ?)",
@@ -161,10 +164,22 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
   const id = uuid();
   const token = randomToken("prj");
   const hash = await sha256hex(token);
-  await c.env.DB
-    .prepare("INSERT INTO api_keys (id, project_id, name, key_hash, scopes) VALUES (?, ?, ?, ?, ?)")
-    .bind(id, project.id, name, hash, scopes.join(","))
+  // With plans on, a project has at most the API keys its owner's plan allows. The insert counts
+  // the keys in its own condition, so two requests that race cannot both pass the limit. Keys that
+  // exist keep working after a downgrade; only adding one is refused.
+  const limit = await apiKeyLimit(c.env.DB, c.env, project.owner_id);
+  const res = await c.env.DB
+    .prepare(
+      limit
+        ? `INSERT INTO api_keys (id, project_id, name, key_hash, scopes)
+           SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT COUNT(*) FROM api_keys WHERE project_id = ?2) < ?6`
+        : "INSERT INTO api_keys (id, project_id, name, key_hash, scopes) VALUES (?1, ?2, ?3, ?4, ?5)",
+    )
+    .bind(id, project.id, name, hash, scopes.join(","), ...(limit ? [limit.allowed] : []))
     .run();
+  if (limit && !res.meta.changes) {
+    throw apiKeysExceeded(limit, await countApiKeys(c.env.DB, project.id), new URL(c.req.url).origin);
+  }
   return json({ id, name, scopes, key: token }, 201);
 });
 

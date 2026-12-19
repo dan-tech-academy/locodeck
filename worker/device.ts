@@ -14,6 +14,7 @@ import type { Context } from "hono";
 import { requireSessionUser } from "./auth.ts";
 import { getProjectForActor } from "./core.ts";
 import { checkSignupBudget, limitAuthAttempt, limitCodeCheck } from "./limits.ts";
+import { apiKeyLimit, apiKeysExceeded, checkApiKeys } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, cleanName, err, json, nowIso, optString, randomToken, reqString, sha256hex, uuid } from "./util.ts";
 
@@ -183,20 +184,44 @@ deviceRoutes.post("/token", async (c) => {
   // but it acts for the project's owner, who approved it: its writes count for them too, as they do
   // when the owner creates a key in the dashboard.
   if (row.owner_id) c.get("writeMeter")?.addAccount(row.owner_id);
+  // With plans on, the project may hold only as many API keys as its owner's plan allows. The
+  // approval checked it, but keys made since then count too: the insert repeats the count in its
+  // condition, and a request refused for it stays approved, so the client can collect the key once
+  // the owner revokes another, until the request expires.
+  const limit = row.owner_id ? await apiKeyLimit(db, c.env, row.owner_id) : null;
   const id = uuid();
   const key = randomToken("prj");
   const results = await db.batch([
     db
       .prepare(
         `INSERT INTO api_keys (id, project_id, name, key_hash, scopes)
-         SELECT ?, project_id, client_name, ?, scopes FROM device_logins
-         WHERE id = ? AND status = 'approved' AND expires_at > ?
-           AND EXISTS (SELECT 1 FROM projects p WHERE p.id = device_logins.project_id)`,
+         SELECT ?1, project_id, client_name, ?2, scopes FROM device_logins
+         WHERE id = ?3 AND status = 'approved' AND expires_at > ?4
+           AND EXISTS (SELECT 1 FROM projects p WHERE p.id = device_logins.project_id)
+           ${limit ? "AND (SELECT COUNT(*) FROM api_keys k WHERE k.project_id = device_logins.project_id) < ?5" : ""}`,
       )
-      .bind(id, await sha256hex(key), row.id, nowIso()),
-    db.prepare("DELETE FROM device_logins WHERE id = ? AND status = 'approved'").bind(row.id),
+      .bind(id, await sha256hex(key), row.id, nowIso(), ...(limit ? [limit.allowed] : [])),
+    limit
+      ? db
+          .prepare("DELETE FROM device_logins WHERE id = ? AND status = 'approved' AND EXISTS (SELECT 1 FROM api_keys WHERE id = ?)")
+          .bind(row.id, id)
+      : db.prepare("DELETE FROM device_logins WHERE id = ? AND status = 'approved'").bind(row.id),
   ]);
-  if (!results[0].meta.changes) throw gone();
+  if (!results[0].meta.changes) {
+    if (limit) {
+      // the request is still there to collect: the only condition left that failed is the count
+      const still = await db
+        .prepare(
+          `SELECT (SELECT COUNT(*) FROM api_keys k WHERE k.project_id = d.project_id) AS keys FROM device_logins d
+           WHERE d.id = ? AND d.status = 'approved' AND d.expires_at > ?
+             AND EXISTS (SELECT 1 FROM projects p WHERE p.id = d.project_id)`,
+        )
+        .bind(row.id, nowIso())
+        .first<{ keys: number }>();
+      if (still && still.keys >= limit.allowed) throw apiKeysExceeded(limit, still.keys, new URL(c.req.url).origin);
+    }
+    throw gone();
+  }
   return json({
     status: "approved",
     key,
@@ -238,6 +263,9 @@ async function decide(c: Ctx, status: "approved" | "denied"): Promise<Response> 
   if (row.status !== "pending") throw decided(row.status);
   // only the project's owner decides: anyone else gets 404, as for the project itself
   const project = await getProjectForActor(db, user, row.project_slug);
+  // With plans on, approving a key the project has no room for is refused, so the owner learns it
+  // here rather than the client when it collects. Denying is always possible.
+  if (status === "approved") await checkApiKeys(db, c.env, project, new URL(c.req.url).origin);
   const now = nowIso();
   // An approval leaves the CLI at least COLLECT_TTL to collect the key. The conditions make the
   // decision happen once, even when approve and deny race.

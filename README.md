@@ -18,6 +18,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - [File formats](#file-formats)
 - [Machine translation](#machine-translation)
 - [Rate limits and costs](#rate-limits-and-costs)
+- [Plans and billing](#plans-and-billing)
 - [Review workflow](#review-workflow)
 - [Webhooks](#webhooks)
 - [Deploy your own](#deploy-your-own)
@@ -266,7 +267,7 @@ The full reference is the OpenAPI 3.1 document at `GET /v1/openapi.json` (no aut
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/v1/auth/config` | sign-up settings: `{turnstile_site_key}`, null unless [bot protection](#turn-on-bot-protection-at-sign-up) is on |
+| GET | `/v1/auth/config` | instance settings: `{turnstile_site_key, billing}`; the site key is null unless [bot protection](#turn-on-bot-protection-at-sign-up) is on, and `billing` is true when [plans and billing](#plans-and-billing) are on |
 | POST | `/v1/auth/signup` | `{email, password, name?, turnstile_token?}` → `{user, token}` |
 | POST | `/v1/auth/login` | `{email, password}` → `{user, token}` |
 | POST | `/v1/auth/logout` | revoke current token |
@@ -337,6 +338,21 @@ OAuth protocol endpoints live outside `/v1`: `/.well-known/oauth-protected-resou
 
 Import is capped at 2000 entries per request — split bigger files and import in chunks.
 
+### Billing and admin
+
+These routes serve [plans and billing](#plans-and-billing). On an instance without billing, the billing routes answer `{ "enabled": false }` or 404 `billing_disabled`, and the admin routes still answer. Checkout, the portal and the admin routes need a signed-in session (a personal token, not a project API key or a connected app); the admin routes also need an email listed in `ADMIN_EMAILS` and answer 403 to everyone else.
+
+| Method | Path | Description |
+|---|---|---|
+| GET | `/v1/billing/plans` | plans with their prices and limits, and the credit packs (no auth): `{enabled, plans, credit_packs, contact_url}`, amounts in cents |
+| GET | `/v1/billing` | the signed-in account's plan, limits, words used, AI credits and subscription, whether the customer portal opens for it (`portal`: it has a subscription or bought a credit pack), and whether it is an instance admin |
+| POST | `/v1/billing/checkout` | `{product: "plus" \| "pro" \| <credit pack product ID>}` → `{url}` of a Polar checkout; with an active subscription, Plus and Pro switch it instead → `{changed: true, effective: "now" \| "next_period"}`; 409 when an Enterprise account asks for Plus or Pro (credit packs are allowed) |
+| POST | `/v1/billing/portal` | → `{url}` of the Polar customer portal |
+| POST | `/v1/billing/webhook` | Polar's webhook deliveries, signed with `POLAR_WEBHOOK_SECRET`; a bad or stale signature gets 401, and a delivery received again changes nothing |
+| GET | `/v1/admin/accounts?q=` | find accounts by email |
+| PATCH | `/v1/admin/accounts/:id` | `{plan, words_limit?, monthly_credits?, api_keys_per_project?}`: set the plan and custom limits, `null` is unlimited |
+| POST | `/v1/admin/accounts/:id/credits` | `{credits, note?}`: grant AI credits |
+
 ## File formats
 
 | Format | Import | Export | Notes |
@@ -353,7 +369,7 @@ Import is capped at 2000 entries per request — split bigger files and import i
 
 ## Rate limits and costs
 
-Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Workers AI inference it runs, so locodeck limits what one client can make an instance spend. The limits apply to requests that come through Cloudflare, which carry the client's address; `wrangler dev` sees no such address and limits nothing.
+Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Workers AI inference it runs, so locodeck limits what one client can make an instance spend. The limits apply to requests that come through Cloudflare, which carry the client's address; `wrangler dev` sees no such address and limits nothing. [Plans](#plans-and-billing) are separate from these guards: an instance that sells plans keeps every limit on this page as well.
 
 | What | Allowance | Counted per |
 |---|---|---|
@@ -373,7 +389,7 @@ When the day's machine translation characters are used up, `POST /translate` ans
 
 D1 bills the rows a write touches, index entries included, so locodeck counts the rows each REST API and MCP request writes (D1's `rows_written`), the background work it starts included, and adds them to the day's total of the account it acts for and to the instance's. A sign-up writes about 7 rows, a new project 8, a new key with its text 12, a new translation 8, a changed one 4 and an unchanged one none. Once a total reaches its budget, requests that create or change something get 429 `quota_exceeded`, with `details.scope` set to `account` or `instance`, until 00:00 UTC. Reading, deleting, signing in and signing out still work, and sign-ups and new browser sign-in requests pause while the instance's budget is used up. A request that starts with budget left runs to the end, so one import of 2,000 new keys can go about 24,000 rows over.
 
-Change the budgets with `ACCOUNT_DAILY_WRITE_LIMIT` and `DAILY_WRITE_LIMIT` under `vars` in `wrangler.jsonc`; `0` makes the instance read-only (503 `read_only`). The defaults keep a month of full days (30 million rows) inside the 50 million rows a month the Workers Paid plan includes. On the Workers Free plan, D1 stops every database of your Cloudflare account for the rest of the day after 100,000 rows written, so set both lower there, for example 10,000 per account and 50,000 for the instance, which leaves room for overruns and for the writes the budget does not count: the OAuth endpoints, the hourly cleanup and last-used times.
+Change the budgets with `ACCOUNT_DAILY_WRITE_LIMIT` and `DAILY_WRITE_LIMIT` under `vars` in `wrangler.jsonc`; `0` makes the instance read-only (503 `read_only`). The defaults keep a month of full days (30 million rows) inside the 50 million rows a month the Workers Paid plan includes. On the Workers Free plan, D1 stops every database of your Cloudflare account for the rest of the day after 100,000 rows written, so set both lower there, for example 10,000 per account and 50,000 for the instance, which leaves room for overruns and for the writes the budget does not count: the OAuth endpoints, the hourly cleanup and last-used times. With [plans](#plans-and-billing) on, the hourly cron also writes the word counts of translations stored without one and corrects account totals; with plans off it writes nothing for them.
 
 The per-minute limits use Workers Rate Limiting bindings, which cost nothing, count separately in each Cloudflare location and are approximate. The time a token or API key was last used is written at most every five minutes, which saves a D1 write on most requests.
 
@@ -384,6 +400,54 @@ What the limits cannot do, and what to set up in the Cloudflare dashboard:
 - Many new accounts can each use their own write budget until the instance's runs out. [Bot protection at sign-up](#turn-on-bot-protection-at-sign-up) makes creating them in bulk much harder.
 - On a custom domain, WAF rate limiting rules stop abusive traffic before it reaches the Worker. A `workers.dev` hostname cannot have them.
 - On the Workers Free plan, Workers, D1 and Workers AI stop at their free daily allowances instead of billing more. R2 bills storage past its free tier.
+
+## Plans and billing
+
+An instance that sells locodeck as a service can limit each account by a plan, with payments through [Polar](https://polar.sh) as the merchant of record. Plans are off unless the instance configures Polar, as [Turn on plans and billing with Polar](#turn-on-plans-and-billing-with-polar) describes. A self-hosted instance without that configuration has no plan limits and no billing pages.
+
+| | Free | Plus | Pro | Enterprise |
+|---|---|---|---|---|
+| Price | $0 | $9 a month | $29 a month | By contact |
+| Words stored | 20,000 | 100,000 | Unlimited | Set by an admin |
+| AI credits a month | 100 | 1,000 | 10,000 | Set by an admin |
+| API keys per project | 1 | 5 | Unlimited | Set by an admin |
+
+Every plan has every feature; plans differ only in the figures above. Credit packs add AI credits on any plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. The prices the dashboard shows come from the Polar products, read again at most every 10 minutes, so a price change needs only Polar; the limits are `PLANS` in `worker/plans.ts`. The dashboard has a public Pricing page, linked from sign-in and sign-up, and a Billing page in the sidebar with the account's plan, what it uses, plan changes and the credit packs.
+
+A plan belongs to the account that owns a project: whoever writes to the project, the owner, a project API key or a connected app, uses the owner's words and credits. A request that needs more than the plan allows gets HTTP 402 with code `plan_limit` and changes nothing; machine translation instead does what the credits allow, as [AI credits](#ai-credits) describes. The error's `details` hold `limit` (`words`, `credits` or `api_keys`), `plan`, `used`, `allowed` (null is unlimited), `needed` and `upgrade_url`, the dashboard's Billing page. The dashboard shows the message with an Upgrade button, and the REST API, the MCP tools and the CLI get the same error.
+
+### How words are counted
+
+The words of an account are those of every stored translation in every project it owns: the base language and every target language, machine output included. Each text is counted with its language's word boundaries (`Intl.Segmenter`), so Japanese, Chinese and Thai count dictionary words, and punctuation and spaces count nothing. ICU messages count as written: `Hello {name}` is 2 words, and `{count, plural, one {# item} other {# items}}` is 6. Deleting a key, a language or a project frees its words, and so does shortening or clearing a text.
+
+Words are counted only while billing is on; an instance without plans counts nothing. Translations stored without a count, before migration `0009_account_plans.sql` or while billing was off, are counted by the hourly cron once billing is on, as [Turn on plans and billing with Polar](#turn-on-plans-and-billing-with-polar) describes. Until then they are not part of the account's words: changing one adds all the words of its new text, and deleting it frees none. At the limit, changing one is still refused only when its new text has more words than the old one.
+
+### At the words limit
+
+A write is refused only when it makes the texts it changes longer in words, counted together, and would take the account over its words. It is then refused whole with 402 `plan_limit`: nothing of a batch, an import or a machine translation run is stored. Shortening, clearing or rewriting a text with as many words, and changing only a translation's state, always pass, whatever the account's total; so do reading, exporting and deleting, and data is never deleted. The limit holds exactly, also for requests sent at the same time: the account's total moves in the same transaction as the write, and a write that lengthens its texts and would take the total past the limit is aborted there and stores nothing.
+
+### AI credits
+
+One AI credit is one source word machine translated into one language: a base text of 5 words costs 5 credits for each language it is translated into. The plan's monthly credits renew each period and do not roll over. Free and Enterprise periods are UTC calendar months; Plus and Pro follow the Polar billing period. Purchased credits, from credit packs or granted by an admin, never expire and are spent after the plan's. A refunded credit pack takes its credits back, down to 0 at most.
+
+`POST /translate` translates the strings that fit both the owner's credits and the instance's [daily character cap](#rate-limits-and-costs), which still applies, and lists the others in `deferred_keys`. When strings fit today's characters but none fits the credits, it answers 402 `plan_limit`. The credits of strings that fail, come back empty or cannot be stored go back. Every result reports the owner's balance after the call in `credits`: `plan` (what is left of the plan's credits this period, null when they are unlimited), `purchased` and `period_end`, when the plan's credits renew. On an instance without plans, `credits` is null.
+
+Automatic machine translation (auto-MT) takes the credits for each language before it calls the model, and stops quietly when the credits or the words run out: the remaining languages stay missing like any untranslated string.
+
+### API keys per project
+
+The limit is checked when a key is created: in the dashboard, with `POST /api-keys`, and when the owner approves `locodeck login --project` in the browser, where the approval page shows the refusal. The key is created only if the project still has room when the CLI collects it, so requests that race cannot pass the limit. When keys were added between the approval and the collection, `locodeck login --project --wait` prints the `plan_limit` message and exits with code 1. The request stays approved, so once the owner revokes a key, running the command again collects the new key, until the request expires. Keys that exist keep working after a downgrade; only creating keys is refused.
+
+### Upgrades, downgrades and cancellation
+
+Plans and credit packs are bought on the Billing page through Polar's checkout, and the account changes once Polar's webhook reaches the instance. With an active subscription, switching from Plus to Pro applies at once, with Pro's full monthly credits, and Polar bills the prorated difference for the rest of the period. Switching from Pro to Plus takes effect at the next period, and the Billing page shows the change waiting. A subscription set to cancel at the end of its period is not switched (409): resume it in the customer portal first. To cancel, choose Manage subscription on the Billing page, which opens Polar's customer portal. The plan returns to Free when the subscription ends, also when its product is no longer `POLAR_PRODUCT_PLUS` or `POLAR_PRODUCT_PRO`. Nothing is deleted: an account over Free's limits keeps its translations and keys, and writes that add words and new keys are refused until there is room.
+
+Polar delivers webhooks in no particular order and retries failed ones for hours, so a subscription event only tells the instance that the subscription changed: the instance then reads the subscription's current state from Polar and applies it, unless the account already holds a later state of the same subscription by Polar's `modified_at`. A late or repeated event therefore never puts an account back on a plan its subscription no longer gives, nor gives a period's credits twice. A subscription that was canceled, expired before its first payment or left unpaid stays ended, and `subscription.revoked` ends the account's subscription even when Polar's API still reports it live, since a revocation is final.
+
+### Enterprise and instance admins
+
+Enterprise is sold by contact: its Contact us button leads to `BILLING_CONTACT_URL`, and payment happens outside locodeck. Instance admins are the accounts whose emails `ADMIN_EMAILS` lists, separated by commas and matched ignoring case. An admin signs up with the address first, and only then is the address added to `ADMIN_EMAILS`: sign-up refuses a listed address with the same answer as an address that already has an account, so nobody can take admin rights by registering a listed address before its owner does, and sign-up does not tell which addresses are listed. Admins get an Admin page in the dashboard, where they find an account by email, set its plan, set an Enterprise account's words, monthly AI credits and API keys per project (each a number or unlimited), and grant AI credits, which count as purchased credits. Until an admin sets them, Enterprise allows unlimited words and API keys and 10,000 AI credits a month. An Enterprise account keeps its plan whatever a Polar subscription says. An admin can also put an account on Plus or Pro without a subscription; its credits then renew each UTC calendar month. Setting a plan does not cancel the account's Polar subscription: cancel that in Polar. Each plan change and credit grant an admin makes is logged in the Worker's logs as one JSON line with the admin's and the account's user IDs, the action and the new values.
+
 ## Review workflow
 
 States follow the Tolgee model: `untranslated` → `translated` → `reviewed`. `POST /translations/review` with `action: approve` marks a translation reviewed; `reject` drops it back to `translated`. The grid filters by state, and `stats` reports reviewed counts per language. Machine output starts as `translated` with `mt=1` — review is how you sign it off.
@@ -428,15 +492,52 @@ The sign-up form (also on the OAuth consent screen) then shows the check, and `P
 
 The Worker serves both the API and the dashboard on the same hostname. No build step for the frontend, no servers to babysit, free tier covers small teams.
 
+### Turn on plans and billing with Polar
+
+[Plans and billing](#plans-and-billing) turn on only when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. With any of them missing, the instance has no plan limits and no billing pages.
+
+Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https://sandbox.polar.sh) with a sandbox token, and set `POLAR_SERVER` to `"sandbox"`. The sandbox and production have separate organizations, products, tokens and webhook secrets, so repeat the steps in production when you switch, and remove `POLAR_SERVER` or set it to `"production"`.
+
+1. Create an organization on [Polar](https://polar.sh). Under Settings > Subscriptions, keep Allow multiple subscriptions off, as it is by default, so a customer has at most one active subscription: an account follows one subscription, and with two active ones it would follow whichever changed last while both bill.
+2. Under Catalog, create the products. Plus and Pro are recurring products billed every month with a fixed price ($9 and $29 for the prices in the plans table). The credit packs are three one-time products with fixed prices ($5, $20 and $60).
+3. Put the product IDs in `wrangler.jsonc` under `vars`. Keep a product configured while it has subscribers: a subscription to a product the instance no longer sells still ends its plan when it ends, but its renewals give no credits. Keep a credit pack's credits as they are once it has sold; to sell a different pack, create a new product. Refunds and late payments of an order are worked out with the pack's credits at the time they arrive.
+
+   ```jsonc
+   "vars": {
+     // the daily limits stay as they are
+     "POLAR_PRODUCT_PLUS": "<Plus product ID>",
+     "POLAR_PRODUCT_PRO": "<Pro product ID>",
+     // productId:credits for each credit pack, separated by commas: a pack adds the credits given here
+     "POLAR_CREDIT_PACKS": "<5,000 pack ID>:5000,<25,000 pack ID>:25000,<100,000 pack ID>:100000",
+     // where Enterprise's Contact us leads: a mailto: or https: address
+     "BILLING_CONTACT_URL": "mailto:sales@example.com",
+     // only while you try it in Polar's sandbox
+     "POLAR_SERVER": "sandbox"
+   }
+   ```
+
+4. Under Settings > Access Tokens, create an organization access token with the scopes `products:read`, `checkouts:write`, `customer_sessions:write`, `subscriptions:read` and `subscriptions:write`. Store it with `npx wrangler secret put POLAR_ACCESS_TOKEN`, which asks for it.
+5. Under Settings > Webhooks, add an endpoint with the URL `https://<instance>/v1/billing/webhook` and the format Raw, and select the events `subscription.created`, `subscription.active`, `subscription.updated`, `subscription.canceled`, `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.cycled`, `order.paid` and `order.refunded`. Copy the endpoint's secret (`whsec_…`) and store it with `npx wrangler secret put POLAR_WEBHOOK_SECRET`. For each subscription event the instance reads the subscription from Polar's API with the token; while that fails, the delivery gets 502 and Polar retries it.
+6. Have each instance admin sign up first, then store their emails, separated by commas, with `npx wrangler secret put ADMIN_EMAILS`. A listed address cannot be used to sign up, so an admin added later signs up before their address joins the list.
+7. Apply the migrations with `npx wrangler d1 migrations apply locodeck --remote`, then deploy with `npx wrangler deploy`.
+
+`GET /v1/auth/config` then reports `billing: true`, sign-in and sign-up link to the Pricing page, and the Billing page appears in the sidebar. Every account that existed before migration `0009_account_plans.sql` starts on Free; admins move accounts to other plans on the Admin page.
+
+Without billing, no words are counted and no account total moves, so writes cost the CPU time and D1 rows they cost before plans existed, and the hourly cron writes nothing for them. Translations written then store no count. Once billing is on, every write counts the words it stores, and the hourly cron counts the translations without a count in one pass over the table, reading 1,000 translations a run (about 8 days for 200,000 translations), and sets every account's total from the stored counts each run. Until the pass is through, an account's words read lower than they are, and its writes are checked against that lower figure. When the hourly cron runs while billing is off, it forgets where the pass got to, so the next time billing is on a new pass starts and counts the translations written in between too. If billing was off for less than an hour, so that no cron run saw it off, a pass that had completed does not start again, and the translations written meanwhile stay out of the accounts' words until they are next edited. To count them, delete the pass's place; the next cron runs then go over the table again:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state WHERE name = 'words_cursor'"
+```
+
 ## Development & testing
 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 154 tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
+npm test        # real workerd + real local D1 + local R2, plus CLI and MCP end-to-end, then a second server with billing on
 ```
 
-Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner decides, once, before it expires, and the key is handed out once), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
+Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner decides, once, before it expires, and the key is handed out once), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. All of these run with billing off, as an instance without Polar does. A second server then starts with billing on, on port 8789 with its own state in `.wrangler/test-state-billing`, `ADMIN_EMAILS` set to a test address and its Polar API (`POLAR_API_URL`) pointed at a stand-in for Polar on port 8790 with fake products. Against it, the plans suite checks each plan limit on each write path, the 402 `plan_limit` envelope and the hourly cron's word counts, and the billing suite, which serves the Polar stand-in, checks checkout, webhooks and the admin routes. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
 
 ## Agent integration
 

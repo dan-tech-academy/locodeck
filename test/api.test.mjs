@@ -25,6 +25,42 @@ test("health endpoint", async () => {
   assert.equal(body.ok, true);
 });
 
+// This server runs without Polar, as a self-hosted instance does: no plans are sold.
+test("billing is off without Polar: no prices, and payments are refused", async () => {
+  const config = await api("/v1/auth/config");
+  assert.equal(config.status, 200);
+  assert.equal(config.body.billing, false);
+  const plans = await api("/v1/billing/plans");
+  assert.equal(plans.status, 200);
+  assert.equal(plans.body.enabled, false);
+  assert.deepEqual(plans.body.credit_packs, []);
+  assert.deepEqual(
+    plans.body.plans.map((p) => [p.id, p.price]),
+    [["free", null], ["plus", null], ["pro", null], ["enterprise", null]],
+  );
+  const webhook = await api("/v1/billing/webhook", { method: "POST", body: { type: "order.paid", data: {} } });
+  assert.equal(webhook.status, 404);
+  assert.equal(webhook.body.error.code, "billing_disabled");
+});
+
+test("billing is off: Polar's webhook path is rate limited per client address like any other", async () => {
+  // A client address gets 100 units per 10 seconds and a POST costs 2. 120 requests cost 240 units,
+  // so whichever way a window boundary splits them, one window goes over.
+  const statuses = await Promise.all(
+    Array.from({ length: 120 }, async () => {
+      const res = await fetch(`${BASE}/v1/billing/webhook`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "192.0.2.61" },
+        body: JSON.stringify({ type: "order.paid", data: {} }),
+      });
+      await res.body?.cancel();
+      return res.status;
+    }),
+  );
+  const seen = new Set(statuses);
+  assert.ok(seen.has(404) && seen.has(429), [...seen].join(", "));
+});
+
 test("signup, login, me, token errors", async () => {
   const signup = await api("/v1/auth/signup", {
     method: "POST",
@@ -1333,7 +1369,7 @@ test("imports far beyond 100 entries, and lists of 100 keys, stay within D1's pa
 test("sign-up settings: no browser check unless the instance turns Turnstile on", async () => {
   const config = await api("/v1/auth/config");
   assert.equal(config.status, 200);
-  assert.deepEqual(config.body, { turnstile_site_key: null });
+  assert.deepEqual(config.body, { turnstile_site_key: null, billing: false });
   // without Turnstile, a token sent anyway is ignored
   const signup = await api("/v1/auth/signup", {
     method: "POST",

@@ -45,7 +45,8 @@ function parseArgs(argv) {
 
 const die = (msg, code = 1, jsonMode = false, extra = {}) => {
   if (jsonMode) {
-    process.stdout.write(JSON.stringify({ error: { code: extra.code || "error", message: msg } }) + "\n");
+    const error = { code: extra.code || "error", message: msg, ...(extra.details ? { details: extra.details } : {}) };
+    process.stdout.write(JSON.stringify({ error }) + "\n");
   } else {
     process.stderr.write(`error: ${msg}\n`);
   }
@@ -162,6 +163,14 @@ function redirectMessage(url, res) {
   return `${from} answered with a redirect to ${to.origin}${to.pathname}, which the CLI does not follow${moved}`;
 }
 
+// An API error as the CLI prints it. A plan limit (402 plan_limit) names where to upgrade the plan or
+// buy AI credits; with --json that address is in the error's details.
+function apiErrorMessage(res, body, jsonMode) {
+  const message = body?.error?.message || `HTTP ${res.status}`;
+  const upgrade = body?.error?.code === "plan_limit" ? body.error.details?.upgrade_url : null;
+  return upgrade && !jsonMode ? `${message} (${upgrade})` : message;
+}
+
 // Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
 // failure, except for the statuses in `allow`, which the caller handles.
 async function request(url, init, { baseUrl, jsonMode, allow = [] }) {
@@ -177,7 +186,7 @@ async function request(url, init, { baseUrl, jsonMode, allow = [] }) {
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
-    if (wait === null) die(j?.error?.message || `HTTP ${res.status}`, 1, jsonMode, { code: j?.error?.code || "http" });
+    if (wait === null) die(apiErrorMessage(res, j, jsonMode), 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
     process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
     await sleep(wait * 1000);
   }
@@ -838,6 +847,22 @@ commands.stats = async ({ flags, jsonMode }) => {
   printTable(res.languages, ["tag", "translated", "total_keys", "percent", "reviewed", "machine"]);
 };
 
+// Why `translate` stopped with keys left: the instance's characters for today, or, when the instance
+// has plans and the owner's monthly credits are limited, possibly the owner's AI credits as well.
+function deferredNote(count, res, baseUrl) {
+  const resets = res.mt_quota?.resets_at ?? "00:00 UTC";
+  const credits = res.credits;
+  if (!credits || credits.plan === null) {
+    return `note: this instance's daily machine translation limit is reached; translate the rest after ${resets}\n`;
+  }
+  const left = credits.plan + credits.purchased;
+  return (
+    `note: ${count} ${count === 1 ? "key was" : "keys were"} left for later: they did not fit today's machine translation ` +
+    `limit (it resets at ${resets}) or the AI credits the project's owner has left (${left}; the plan's monthly ` +
+    `credits renew at ${credits.period_end}, and credit packs are at ${baseUrl}/#/billing)\n`
+  );
+}
+
 commands.translate = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const project = resolveProject(flags, jsonMode);
@@ -857,7 +882,8 @@ commands.translate = async ({ flags, jsonMode }) => {
     });
     total += res.translated;
     rounds++;
-    // deferred keys mean today's machine translation limit is reached: another call would fail
+    // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
+    // the AI credits of the project's owner ran short: another call would fail
     const deferred = res.deferred_keys ?? [];
     if (res.remaining_missing === 0 || res.translated === 0 || deferred.length || rounds >= 50) {
       out(
@@ -869,6 +895,7 @@ commands.translate = async ({ flags, jsonMode }) => {
           failed_keys: res.failed_keys,
           deferred_keys: deferred,
           mt_quota: res.mt_quota,
+          credits: res.credits ?? null,
         },
         jsonMode,
       );
@@ -876,11 +903,7 @@ commands.translate = async ({ flags, jsonMode }) => {
         process.stdout.write(
           `${lang}: ${total} translated, ${res.remaining_missing} still missing\n`,
         );
-        if (deferred.length) {
-          process.stderr.write(
-            `note: this instance's daily machine translation limit is reached; translate the rest after ${res.mt_quota?.resets_at ?? "00:00 UTC"}\n`,
-          );
-        }
+        if (deferred.length) process.stderr.write(deferredNote(deferred.length, res, baseUrl));
       }
       return;
     }

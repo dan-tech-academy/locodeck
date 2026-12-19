@@ -1,0 +1,679 @@
+// Billing and instance administration for an instance that sells locodeck with Polar (worker/polar.ts):
+// the plans with their prices, an account's plan and balances, checkout and plan switches, the
+// customer portal, Polar's webhook, and the tools instance admins (ADMIN_EMAILS) use to set an
+// account's plan and grant credits. Plans and balances live in worker/plans.ts.
+//
+// Payments never change an account directly: Polar reports them with signed webhooks, and only the
+// webhook changes plans and adds purchased credits. A checkout or a plan switch asks Polar to act and
+// answers at once; the dashboard waits for the webhook. A subscription webhook is only a notice: the
+// subscription's state is read from Polar when it arrives, so deliveries may come in any order.
+// Without billing configured (billingEnabled) the plans read as unpriced, checkout, portal and
+// webhook answer 404 billing_disabled, and the admin tools still work.
+
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { requireSessionUser, requireUser } from "./auth.ts";
+import { chargeRequest } from "./limits.ts";
+import {
+  LIVE_SUBSCRIPTION_STATUSES,
+  PLANS,
+  PLAN_IDS,
+  accountPlanInsert,
+  applySubscription,
+  billingEnabled,
+  getAccountPlan,
+  grantCredits,
+  isPlanId,
+  listAccountPlans,
+  setPlan,
+} from "./plans.ts";
+import type { AccountPlan, Plan, PlanOverrides, SubscriptionPlanId } from "./plans.ts";
+import {
+  createCheckout,
+  createPortalSession,
+  creditPacks,
+  getSubscription,
+  productPrice,
+  switchSubscription,
+  verifyWebhook,
+} from "./polar.ts";
+import type { Price } from "./polar.ts";
+import type { Bindings, Variables } from "./types.ts";
+import { err, json, optString, uuid } from "./util.ts";
+
+type Env = { Bindings: Bindings; Variables: Variables };
+type Ctx = Context<Env>;
+
+export const billingRoutes = new Hono<Env>();
+export const adminRoutes = new Hono<Env>();
+
+// ---------- configuration ----------
+
+type BillingConfig = {
+  // the Polar product IDs of the subscriptions
+  plus: string;
+  pro: string;
+  // credit pack product IDs and the credits each adds, in the configured order
+  packs: Map<string, number>;
+};
+
+function billingConfig(env: Bindings): BillingConfig | null {
+  if (!billingEnabled(env)) return null;
+  return {
+    plus: (env.POLAR_PRODUCT_PLUS ?? "").trim(),
+    pro: (env.POLAR_PRODUCT_PRO ?? "").trim(),
+    packs: creditPacks(env.POLAR_CREDIT_PACKS),
+  };
+}
+
+const billingDisabled = () => err(404, "billing_disabled", "Billing is off on this instance: it has no plans to buy");
+
+function requireBilling(env: Bindings): BillingConfig {
+  const config = billingConfig(env);
+  if (!config) throw billingDisabled();
+  return config;
+}
+
+// Where Enterprise's "Contact us" leads: BILLING_CONTACT_URL when it is a mailto: or https: address.
+function contactUrl(env: Bindings): string | null {
+  const raw = env.BILLING_CONTACT_URL?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "mailto:" || url.protocol === "https:" ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+// ADMIN_EMAILS: comma-separated emails, compared trimmed and ignoring case. Sign-up refuses a listed
+// address (worker/routes/auth.ts), so only an account that existed before its address was listed
+// can hold it.
+export function isAdminEmail(env: Bindings, email: string): boolean {
+  const wanted = email.trim().toLowerCase();
+  if (!wanted) return false;
+  return (env.ADMIN_EMAILS ?? "").split(",").some((entry) => entry.trim().toLowerCase() === wanted);
+}
+
+const planOfProduct = (config: BillingConfig, productId: string | null): SubscriptionPlanId | null =>
+  productId === null ? null : productId === config.plus ? "plus" : productId === config.pro ? "pro" : null;
+
+// ---------- small readers ----------
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const str = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
+
+const dateOrNull = (value: unknown): string | null => {
+  const s = str(value);
+  return s !== null && !Number.isNaN(Date.parse(s)) ? s : null;
+};
+
+// A JSON object body; anything else reads as an empty object, so the field checks name what is missing.
+async function jsonObject(c: Ctx): Promise<Record<string, unknown>> {
+  const body: unknown = await c.req.json().catch(() => null);
+  return isObject(body) ? body : {};
+}
+
+const originOf = (c: Ctx) => new URL(c.req.url).origin;
+
+type UserRow = { id: string; email: string; name: string };
+
+const findUser = (db: D1Database, id: string) =>
+  db.prepare("SELECT id, email, name FROM users WHERE id = ?").bind(id).first<UserRow>();
+
+async function sessionUser(c: Ctx, actor: { userId: string }): Promise<UserRow> {
+  const user = await findUser(c.env.DB, actor.userId);
+  if (!user) throw err(401, "unauthorized", "Missing or invalid credentials");
+  return user;
+}
+
+// ---------- views ----------
+
+// The plans the instance sells, from Free to Enterprise.
+function planEntry(plan: Plan, price: Price | null) {
+  return {
+    id: plan.id,
+    name: plan.name,
+    price,
+    words: plan.words,
+    monthly_credits: plan.monthly_credits,
+    api_keys_per_project: plan.api_keys_per_project,
+  };
+}
+
+const FREE_PRICE: Price = { amount: 0, currency: "usd", interval: "month" };
+
+// Plan credits left this period; null when the plan's monthly credits are unlimited.
+const planLeft = (account: AccountPlan) => (account.limits.monthly_credits === null ? null : Math.max(0, account.plan_credits));
+
+const isSubscriptionPlan = (plan: string): plan is SubscriptionPlanId => plan === "plus" || plan === "pro";
+
+function accountView(account: AccountPlan) {
+  const subscribed = isSubscriptionPlan(account.plan) ? account.plan : null;
+  return {
+    plan: { id: account.plan, name: PLANS[account.plan].name },
+    limits: account.limits,
+    usage: { words: account.words_used },
+    credits: {
+      plan_left: planLeft(account),
+      plan_allowance: account.limits.monthly_credits,
+      purchased: account.purchased_credits,
+      period_start: account.period_start,
+      period_end: account.period_end,
+    },
+    subscription:
+      account.subscription_id === null
+        ? null
+        : {
+            status: account.subscription_status,
+            plan: account.subscription_plan ?? subscribed,
+            cancel_at_period_end: account.cancel_at_period_end,
+            // the account's period is the subscription's only while the subscription sets the plan
+            current_period_end: subscribed ? account.period_end : null,
+          },
+  };
+}
+
+function adminAccountView(user: UserRow, account: AccountPlan) {
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    plan: account.plan,
+    limits: account.limits,
+    usage: { words: account.words_used },
+    credits: { plan_left: planLeft(account), purchased: account.purchased_credits },
+  };
+}
+
+// ---------- plans and the account ----------
+
+// Public: the pricing page shows it to visitors. Prices come from Polar; when Polar cannot be
+// reached the paid entries have no price rather than the page failing.
+billingRoutes.get("/plans", async (c) => {
+  const config = billingConfig(c.env);
+  const contact_url = contactUrl(c.env);
+  if (!config) {
+    return json({ enabled: false, plans: PLAN_IDS.map((id) => planEntry(PLANS[id], null)), credit_packs: [], contact_url });
+  }
+  // productPrice logs what went wrong; the page shows "Price not available" for that entry
+  const price = (productId: string) => productPrice(c.env, productId).catch(() => null);
+  const packIds = [...config.packs.keys()];
+  const [plus, pro, ...packPrices] = await Promise.all([price(config.plus), price(config.pro), ...packIds.map(price)]);
+  return json({
+    enabled: true,
+    plans: [planEntry(PLANS.free, FREE_PRICE), planEntry(PLANS.plus, plus), planEntry(PLANS.pro, pro), planEntry(PLANS.enterprise, null)],
+    credit_packs: packIds.map((id, i) => ({ id, credits: config.packs.get(id) ?? 0, price: packPrices[i] ?? null })),
+    contact_url,
+  });
+});
+
+// Whether Polar's customer portal has something for the account: a subscription, or a credit pack
+// it bought. Credits an admin granted alone do not count, since Polar knows nothing of them. The
+// portal route opens the portal only for such an account, and GET /v1/billing reports the same.
+async function portalAvailable(db: D1Database, account: AccountPlan): Promise<boolean> {
+  if (account.subscription_id !== null) return true;
+  const purchase = await db
+    .prepare("SELECT 1 AS found FROM credit_grants WHERE user_id = ? AND kind = 'purchase' LIMIT 1")
+    .bind(account.user_id)
+    .first<{ found: number }>();
+  return purchase !== null;
+}
+
+// The signed-in account's plan, usage and balances. `admin` tells the dashboard whether to show the
+// admin page, which works with billing off too; `portal` whether POST /portal opens the portal.
+billingRoutes.get("/", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const user = await sessionUser(c, actor);
+  const admin = isAdminEmail(c.env, user.email);
+  if (!billingEnabled(c.env)) return json({ enabled: false, admin });
+  const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
+  return json({ enabled: true, admin, ...accountView(account), portal: await portalAvailable(c.env.DB, account) });
+});
+
+// ---------- checkout, plan switches and the portal ----------
+
+const RANK: Record<SubscriptionPlanId, number> = { plus: 1, pro: 2 };
+
+billingRoutes.post("/checkout", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const config = requireBilling(c.env);
+  const body = await jsonObject(c);
+  const product = body.product;
+  const plan = product === "plus" || product === "pro" ? product : null;
+  const pack = plan === null && typeof product === "string" && config.packs.has(product) ? product : null;
+  if (!plan && !pack) {
+    throw err(400, "validation", "product must be plus, pro or the product ID of a credit pack from GET /v1/billing/plans", {
+      field: "product",
+    });
+  }
+  const user = await sessionUser(c, actor);
+  const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
+  const origin = originOf(c);
+
+  if (plan) {
+    if (account.plan === "enterprise") {
+      throw err(409, "conflict", "This account is on Enterprise, whose plan the instance admin sets. Credit packs can still be bought.");
+    }
+    const subscriptionId = account.subscription_id;
+    // a subscription that gives its plan is switched in place instead of buying a second one
+    if (subscriptionId !== null && LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? "")) {
+      const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
+      const name = PLANS[plan].name;
+      if (plan === current) throw err(409, "conflict", `This account is already on ${name}.`);
+      if (plan === account.subscription_plan) {
+        throw err(409, "conflict", `The subscription already changes to ${name} at the end of this period.`);
+      }
+      // A subscription set to end is resumed in the portal before its plan changes, so a switch never
+      // bills for, or waits on, a subscription that is about to stop.
+      if (account.cancel_at_period_end) {
+        throw err(
+          409,
+          "conflict",
+          "The subscription ends at the end of this period. Resume it under Manage subscription first, then change the plan.",
+        );
+      }
+      const upgrade = current === null || RANK[plan] > RANK[current];
+      await switchSubscription(c.env, subscriptionId, config[plan], upgrade ? "invoice" : "next_period");
+      return json({ changed: true, effective: upgrade ? "now" : "next_period" });
+    }
+  }
+
+  const url = await createCheckout(c.env, {
+    productId: plan ? config[plan] : (pack ?? ""),
+    userId: actor.userId,
+    email: user.email,
+    successUrl: `${origin}/#/billing?checkout={CHECKOUT_ID}`,
+    returnUrl: `${origin}/#/billing`,
+    customerIp: clientIp(c.req.header("cf-connecting-ip")),
+  });
+  return json({ url });
+});
+
+// An address Cloudflare reports, passed on only when it looks like one.
+function clientIp(value: string | undefined): string | null {
+  const ip = value?.trim() ?? "";
+  return ip.length <= 45 && /^[0-9A-Fa-f:.]+$/.test(ip) && /[.:]/.test(ip) ? ip : null;
+}
+
+// The customer portal exists for accounts Polar knows: those with a subscription or a purchase.
+billingRoutes.post("/portal", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  requireBilling(c.env);
+  const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
+  if (!(await portalAvailable(c.env.DB, account))) {
+    throw err(409, "conflict", "There is nothing to manage yet: this account has no subscription and has bought no credits.");
+  }
+  const url = await createPortalSession(c.env, actor.userId, `${originOf(c)}/#/billing`);
+  return json({ url });
+});
+
+// ---------- Polar's webhook ----------
+
+// Polar's payloads are a few kilobytes; a larger body is not Polar's.
+const MAX_WEBHOOK_BYTES = 1024 * 1024;
+
+// The raw body, read once, or null when it is larger than `max` or cannot be read.
+async function rawBody(req: Request, max: number): Promise<Uint8Array | null> {
+  const declared = Number(req.headers.get("content-length") ?? "0");
+  if (declared > max) return null;
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const body = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return body;
+}
+
+// The locodeck user a subscription or an order is about: the customer's external ID, which checkout
+// sets to the user, else the user_id checkout put in the metadata. Null for a user this instance
+// does not have.
+async function eventUser(db: D1Database, data: Record<string, unknown>): Promise<string | null> {
+  const customer = isObject(data.customer) ? data.customer : {};
+  const metadata = isObject(data.metadata) ? data.metadata : {};
+  const id = str(customer.external_id) ?? str(metadata.user_id);
+  if (id === null || id.length > 100) return null;
+  const user = await db.prepare("SELECT id FROM users WHERE id = ?").bind(id).first<{ id: string }>();
+  return user ? id : null;
+}
+
+const productIdOf = (data: Record<string, unknown>) => str(data.product_id) ?? (isObject(data.product) ? str(data.product.id) : null);
+
+/**
+ * A subscription event says only that the subscription changed: its state comes from Polar now,
+ * since Polar delivers events in no particular order and retries failed ones for hours, so the
+ * payload may be older than what the account already shows. Two deliveries may still read states on
+ * either side of a change and apply them in the other order, so the state's modified_at goes along:
+ * a state older than the one the account holds changes nothing (applySubscription).
+ *
+ * A subscription Polar does not have changes nothing, and is logged. The state names the plan its
+ * product sells, the plan a scheduled switch moves it to, its status and period. A subscription
+ * that gives no access any more (canceled, unpaid, paused, a trial that ended, or past its ended_at)
+ * ends the plan, whatever its product: one the instance no longer sells still ends it. So does a
+ * revocation (subscription.revoked) of the account's subscription, even when the state read still
+ * looks live: revocation is final in Polar, and a read may come from before it. A live one for a
+ * product the instance does not sell changes nothing, and so does one not paid for yet (incomplete),
+ * so it cannot end a plan the account has.
+ */
+async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type: string, data: Record<string, unknown>): Promise<void> {
+  const subscriptionId = str(data.id);
+  if (!subscriptionId || subscriptionId.length > 100) return;
+  const subscription = await getSubscription(env, subscriptionId);
+  if (!subscription) {
+    // Most likely POLAR_ACCESS_TOKEN belongs to another organization than the webhook endpoint.
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: "Polar has no subscription that a webhook names (HTTP 404); the event changed nothing. Check that POLAR_ACCESS_TOKEN belongs to the organization that sends the webhooks.",
+        type: type.slice(0, 100),
+        subscription_id: subscriptionId,
+      }),
+    );
+    return;
+  }
+  const status = str(subscription.status) ?? "";
+  if (status === "incomplete") return;
+  const revoked = type === "subscription.revoked";
+  const endedAt = dateOrNull(subscription.ended_at);
+  const ended = !LIVE_SUBSCRIPTION_STATUSES.has(status) || (endedAt !== null && Date.parse(endedAt) <= Date.now());
+  const plan = planOfProduct(config, productIdOf(subscription));
+  if (!plan && !ended && !revoked) return;
+  const userId = await eventUser(env.DB, subscription);
+  if (!userId) return;
+  const pending = isObject(subscription.pending_update) ? subscription.pending_update : null;
+  await applySubscription(env.DB, env, userId, {
+    plan,
+    nextPlan: pending ? planOfProduct(config, str(pending.product_id)) : null,
+    subscriptionId,
+    status,
+    cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+    periodStart: dateOrNull(subscription.current_period_start),
+    periodEnd: dateOrNull(subscription.current_period_end),
+    ended,
+    modifiedAt: dateOrNull(subscription.modified_at),
+    revoked,
+  });
+}
+
+// Each refund of a credit pack order is a grant whose external ID starts with the order's prefix.
+const refundPrefix = (orderId: string) => `refund:${orderId}:`;
+
+// SQL for the credits the refunds of one order recorded so far add up to, as one row with one column
+// `credits`: 0 or less, since refund grants are negative. `user` and `prefix` name the parameters
+// that hold the user and the order's refundPrefix.
+const orderRefundsSql = (user: string, prefix: string) =>
+  `SELECT COALESCE(SUM(credits), 0) AS credits FROM credit_grants
+   WHERE user_id = ${user} AND kind = 'refund' AND substr(external_id, 1, length(${prefix})) = ${prefix}`;
+
+/**
+ * A paid credit pack adds its credits once, keyed by the order. Orders of subscriptions need
+ * nothing: each period's renewal arrives as a subscription event.
+ *
+ * Polar does not deliver events in order, so a refund of the order may have been recorded already
+ * (applyOrderRefunded records it without touching the balance while the purchase is missing). The
+ * purchase therefore adds its credits less what the order's recorded refunds take back, 0 at least,
+ * so it never takes the account's other credits, even if the pack's size changed in between. One
+ * batch records the purchase and moves the balance, and moves it only when that batch recorded the
+ * purchase, so a repeated report adds nothing. D1 runs batches one at a time, so a refund recorded
+ * at the same moment is counted either here or by the refund's own batch, never both.
+ */
+async function applyOrderPaid(env: Bindings, config: BillingConfig, data: Record<string, unknown>): Promise<void> {
+  const productId = productIdOf(data);
+  const credits = productId === null ? undefined : config.packs.get(productId);
+  const orderId = str(data.id);
+  if (!credits || !orderId) return;
+  const userId = await eventUser(env.DB, data);
+  if (!userId) return;
+  const db = env.DB;
+  const id = uuid();
+  const now = new Date();
+  await db.batch([
+    accountPlanInsert(db, userId, now),
+    db
+      .prepare(
+        `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
+         VALUES (?1, ?2, 'purchase', ?3, ?4, ?5, ?6) ON CONFLICT (external_id) DO NOTHING`,
+      )
+      .bind(id, userId, credits, orderId, `Credit pack ${productId}`, now.toISOString()),
+    db
+      .prepare(
+        `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + max(0, ?1 + (${orderRefundsSql("?3", "?5")}))),
+           updated_at = ?2
+         WHERE user_id = ?3 AND EXISTS (SELECT 1 FROM credit_grants WHERE id = ?4)`,
+      )
+      .bind(credits, now.toISOString(), userId, id, refundPrefix(orderId)),
+  ]);
+}
+
+/**
+ * A refunded credit pack takes its credits back, never below 0 purchased credits: those already
+ * spent stay spent. A partial refund takes back the same share of the pack's credits as of its
+ * price (refunded_amount of net_amount, both before tax); refunds of one order add up to its
+ * credits at most. The pack's credits are those of the purchase as recorded or, while no purchase
+ * is recorded, those config.packs gives the order's product. A refund of an order that is no credit
+ * pack (a subscription's, a product the instance does not sell) records nothing, nor does one that
+ * names another account than the order's recorded purchase.
+ *
+ * Each refund is one grant per refunded total, so a repeated report of the same refund takes nothing
+ * more. What a refund takes is worked out in the statement that records it, from the refunds of the
+ * order recorded by then, so refunds processed at the same time take the pack's credits once.
+ *
+ * Polar does not deliver events in order, so a refund may arrive before the purchase it refunds. It
+ * is recorded all the same, but the balance moves only when the order's purchase is recorded as the
+ * batch runs; otherwise applyOrderPaid takes the recorded refunds off the credits it adds. So the
+ * balance ends the same in either order and on replays, and a refund that arrives first never takes
+ * the account's other credits.
+ */
+async function applyOrderRefunded(env: Bindings, config: BillingConfig, data: Record<string, unknown>): Promise<void> {
+  const orderId = str(data.id);
+  if (!orderId) return;
+  const userId = await eventUser(env.DB, data);
+  if (!userId) return;
+  const db = env.DB;
+  const purchase = await db
+    .prepare("SELECT user_id, credits FROM credit_grants WHERE external_id = ? AND kind = 'purchase'")
+    .bind(orderId)
+    .first<{ user_id: string; credits: number }>();
+  if (purchase && purchase.user_id !== userId) {
+    // the event names another account than the purchase did: recording it under this one would
+    // keep a later, correct report of the same refund out (external IDs are unique)
+    console.warn(JSON.stringify({ level: "warn", message: "refund names another account than its purchase", order_id: orderId }));
+    return;
+  }
+  const productId = productIdOf(data);
+  const bought = purchase ? purchase.credits : productId === null ? 0 : (config.packs.get(productId) ?? 0);
+  if (!(bought > 0)) return;
+  const refunded = data.refunded_amount;
+  const paid = data.net_amount;
+  // without both amounts (or for an order that cost nothing) the whole pack goes back
+  const amounts =
+    typeof refunded === "number" && Number.isFinite(refunded) && typeof paid === "number" && Number.isFinite(paid) && paid > 0;
+  const share = amounts ? Math.min(1, Math.max(0, refunded / paid)) : 1;
+  // what the order's refunds take back in all once this one applies
+  const target = Math.round(bought * share);
+  if (target <= 0) return;
+  const prefix = refundPrefix(orderId);
+  const id = uuid();
+  const now = new Date().toISOString();
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
+         SELECT ?1, ?2, 'refund', -(?3 + recorded.credits), ?4, ?5, ?6
+         FROM (${orderRefundsSql("?2", "?7")}) AS recorded
+         WHERE ?3 + recorded.credits > 0
+         ON CONFLICT (external_id) DO NOTHING`,
+      )
+      .bind(id, userId, target, `${prefix}${amounts ? refunded : "full"}`, `Refund of order ${orderId}`, now, prefix),
+    db
+      .prepare(
+        `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + (SELECT credits FROM credit_grants WHERE id = ?1)),
+           updated_at = ?2
+         WHERE user_id = ?3 AND EXISTS (SELECT 1 FROM credit_grants WHERE id = ?1)
+           AND EXISTS (SELECT 1 FROM credit_grants WHERE external_id = ?4 AND user_id = ?3 AND kind = 'purchase')`,
+      )
+      .bind(id, now, userId, orderId),
+  ]);
+}
+
+async function applyEvent(env: Bindings, config: BillingConfig, type: string, data: Record<string, unknown>): Promise<void> {
+  if (type.startsWith("subscription.")) await applySubscriptionEvent(env, config, type, data);
+  else if (type === "order.paid") await applyOrderPaid(env, config, data);
+  else if (type === "order.refunded") await applyOrderRefunded(env, config, data);
+  // other events (checkouts, customers, benefits) change nothing here
+}
+
+/**
+ * Polar's deliveries. Billing must be on, and the body small and signed, before anything is read from
+ * the database; a request refused before its signature passes is charged against its client address
+ * (the /v1 middleware does not charge this path while billing is on, see worker/index.ts). A delivery
+ * counts once: its webhook-id is recorded in billing_events once the event has applied, and a
+ * delivery whose id is recorded answers 200 at once. A delivery that fails is not recorded, so
+ * Polar's retry applies it; every event applies idempotently, so a delivery applied twice (a retry
+ * while the first attempt still runs) changes nothing more.
+ */
+billingRoutes.post("/webhook", async (c) => {
+  const config = requireBilling(c.env);
+  const body = await rawBody(c.req.raw, MAX_WEBHOOK_BYTES);
+  if (body === null) {
+    await chargeRequest(c, null);
+    throw err(400, "validation", "The request body could not be read or is larger than 1 MiB");
+  }
+  const verdict = await verifyWebhook((c.env.POLAR_WEBHOOK_SECRET ?? "").trim(), c.req.raw.headers, body);
+  if (verdict !== "ok") {
+    await chargeRequest(c, null);
+    throw err(
+      401,
+      "unauthorized",
+      verdict === "stale"
+        ? "The webhook timestamp is more than 5 minutes from now"
+        : "The webhook-id, webhook-timestamp and webhook-signature headers do not match the body",
+    );
+  }
+  let event: unknown;
+  try {
+    event = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body));
+  } catch {
+    throw err(400, "validation", "The webhook body is not JSON");
+  }
+  const type = isObject(event) ? event.type : null;
+  const data = isObject(event) ? event.data : null;
+  if (typeof type !== "string" || !isObject(data)) throw err(400, "validation", "The webhook body has no type or data");
+  const db = c.env.DB;
+  const deliveryId = (c.req.header("webhook-id") ?? "").trim();
+  const seen = await db.prepare("SELECT 1 AS seen FROM billing_events WHERE id = ?").bind(deliveryId).first<{ seen: number }>();
+  if (seen) return json({ ok: true });
+  await applyEvent(c.env, config, type, data);
+  await db
+    .prepare("INSERT INTO billing_events (id, type, received_at) VALUES (?, ?, ?) ON CONFLICT (id) DO NOTHING")
+    .bind(deliveryId, type.slice(0, 100), new Date().toISOString())
+    .run();
+  return json({ ok: true });
+});
+
+// ---------- instance admins ----------
+
+// The signed-in instance admin.
+async function requireAdmin(c: Ctx): Promise<UserRow> {
+  const actor = requireSessionUser(c.get("actor"));
+  const user = await sessionUser(c, actor);
+  if (!isAdminEmail(c.env, user.email)) throw err(403, "forbidden", "Only the instance's admins (ADMIN_EMAILS) can manage accounts");
+  return user;
+}
+
+// Every change an admin makes to an account goes to the Worker's logs as one JSON line: who made it,
+// to which account, and the values it set. User IDs only, no emails.
+function logAdminAction(admin: UserRow, account: UserRow, action: "set_plan" | "grant_credits", values: Record<string, unknown>): void {
+  console.log(JSON.stringify({ level: "info", message: "admin action", action, admin_id: admin.id, user_id: account.id, ...values }));
+}
+
+const ADMIN_PAGE = 50;
+
+// Accounts whose email contains q, or with no q the most recent ones; newest first, 50 at most.
+adminRoutes.get("/accounts", async (c) => {
+  await requireAdmin(c);
+  const q = (c.req.query("q") ?? "").trim().toLowerCase();
+  if (q.length > 254) throw err(400, "validation", "q is longer than 254 characters", { field: "q" });
+  const statement = q
+    ? c.env.DB.prepare(`SELECT id, email, name FROM users WHERE instr(email, ?) > 0 ORDER BY created_at DESC, rowid DESC LIMIT ${ADMIN_PAGE}`).bind(q)
+    : c.env.DB.prepare(`SELECT id, email, name FROM users ORDER BY created_at DESC, rowid DESC LIMIT ${ADMIN_PAGE}`);
+  const users = (await statement.all<UserRow>()).results ?? [];
+  const plans = await listAccountPlans(c.env.DB, c.env, users.map((u) => u.id));
+  const data = users.flatMap((user) => {
+    const account = plans.get(user.id);
+    return account ? [adminAccountView(user, account)] : [];
+  });
+  return json({ data });
+});
+
+async function accountUser(c: Ctx): Promise<UserRow> {
+  const user = await findUser(c.env.DB, c.req.param("id") ?? "");
+  if (!user) throw err(404, "not_found", "Account not found");
+  return user;
+}
+
+const OVERRIDE_FIELDS = ["words_limit", "monthly_credits", "api_keys_per_project"] as const;
+
+// Sets the account's plan. Custom limits apply to Enterprise only: each a whole number of at least
+// 0, or null for unlimited; one left out takes the plan's default.
+adminRoutes.patch("/accounts/:id", async (c) => {
+  const admin = await requireAdmin(c);
+  const body = await jsonObject(c);
+  const plan = body.plan;
+  if (!isPlanId(plan)) throw err(400, "validation", "plan must be one of: free, plus, pro, enterprise", { field: "plan" });
+  const overrides: PlanOverrides = {};
+  for (const field of OVERRIDE_FIELDS) {
+    const value = body[field];
+    if (value === undefined) continue;
+    if (plan !== "enterprise") throw err(400, "validation", `${field} applies to the enterprise plan only`, { field });
+    if (value !== null && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) {
+      throw err(400, "validation", `${field} must be a whole number of at least 0, or null for unlimited`, { field });
+    }
+    overrides[field] = value;
+  }
+  const user = await accountUser(c);
+  const account = await setPlan(c.env.DB, c.env, user.id, plan, overrides);
+  logAdminAction(admin, user, "set_plan", { plan: account.plan, limits: account.limits });
+  return json(adminAccountView(user, account));
+});
+
+const MAX_ADMIN_GRANT = 10_000_000;
+
+// Adds purchased credits, which never expire, recorded with the note as an admin grant.
+adminRoutes.post("/accounts/:id/credits", async (c) => {
+  const admin = await requireAdmin(c);
+  const body = await jsonObject(c);
+  const credits = body.credits;
+  if (typeof credits !== "number" || !Number.isInteger(credits) || credits < 1 || credits > MAX_ADMIN_GRANT) {
+    throw err(400, "validation", `credits must be a whole number from 1 to ${MAX_ADMIN_GRANT.toLocaleString("en-US")}`, {
+      field: "credits",
+    });
+  }
+  const note = optString(body, "note", 200).trim() || null;
+  const user = await accountUser(c);
+  await grantCredits(c.env.DB, user.id, credits, note);
+  const account = await getAccountPlan(c.env.DB, c.env, user.id);
+  logAdminAction(admin, user, "grant_credits", { credits, purchased: account.purchased_credits });
+  return json(adminAccountView(user, account));
+});

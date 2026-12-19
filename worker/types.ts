@@ -24,6 +24,25 @@ export type Bindings = {
   TURNSTILE_SECRET?: string;
   // comma-separated hostnames the widget may be solved on; unset means the host of the request
   TURNSTILE_HOSTNAMES?: string;
+  // Account plans and Polar billing (worker/plans.ts): plans apply only when the access token, the
+  // webhook secret and both subscription products are set; without them the instance is unlimited.
+  // secret: the Polar organization access token
+  POLAR_ACCESS_TOKEN?: string;
+  // secret: the webhook endpoint's whsec_… secret
+  POLAR_WEBHOOK_SECRET?: string;
+  // production (default) or sandbox
+  POLAR_SERVER?: string;
+  // overrides the Polar API base URL (tests point it at a local stand-in)
+  POLAR_API_URL?: string;
+  // product IDs of the Plus and Pro subscriptions
+  POLAR_PRODUCT_PLUS?: string;
+  POLAR_PRODUCT_PRO?: string;
+  // credit packs: productId:credits,productId:credits,…
+  POLAR_CREDIT_PACKS?: string;
+  // where Enterprise's "Contact us" leads (mailto: or https:)
+  BILLING_CONTACT_URL?: string;
+  // comma-separated emails of instance admins, matched ignoring case (a secret or a var)
+  ADMIN_EMAILS?: string;
 };
 
 export type Variables = {
