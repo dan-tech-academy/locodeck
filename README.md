@@ -17,6 +17,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - [REST API](#rest-api)
 - [File formats](#file-formats)
 - [Machine translation](#machine-translation)
+- [Rate limits and costs](#rate-limits-and-costs)
 - [Review workflow](#review-workflow)
 - [Webhooks](#webhooks)
 - [Deploy your own](#deploy-your-own)
@@ -329,7 +330,33 @@ Import is capped at 2000 entries per request — split bigger files and import i
 
 ## Machine translation
 
-`POST /translate` walks keys whose target translation is missing and fills them from the base language using `@cf/meta/m2m100-1.2b`. Responses include `translated`, `failed_keys`, `remaining_missing`; safe to call repeatedly (or with `limit` up to 100) until `remaining_missing` is 0. Machine-produced rows are flagged `mt=1` and shown as `machine` in the dashboard.
+`POST /translate` walks keys whose target translation is missing and fills them from the base language using `@cf/meta/m2m100-1.2b`. Responses include `translated`, `failed_keys`, `deferred_keys`, `remaining_missing` and `mt_quota`; safe to call repeatedly (or with `limit` up to 100) until `remaining_missing` is 0. Machine-produced rows are flagged `mt=1` and shown as `machine` in the dashboard. The instance caps the characters sent to the model each day: see [Rate limits and costs](#rate-limits-and-costs).
+
+## Rate limits and costs
+
+Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Workers AI inference it runs, so locodeck limits what one client can make an instance spend. The limits apply to requests that come through Cloudflare, which carry the client's address; `wrangler dev` sees no such address and limits nothing.
+
+| What | Allowance | Counted per |
+|---|---|---|
+| Sign-in attempts, failed ones included | 10 a minute | client address |
+| Sign-ups | 5 a minute | client address |
+| REST API and MCP requests | 100 units per 10 seconds: a read costs 1, a write 2 | signed-in account (all its tokens and connected apps together); project API key for writes, key and client address for reads; client address without valid credentials |
+| Work counted once it is done | 1 more unit per 20 rows an import changed, per 2 strings machine translated, per 256 KB of screenshot | the same allowance as the request |
+| OAuth client registrations and authorization requests | 30 a minute | client address |
+| Machine translation | 300,000 characters of source text per UTC day | the whole instance |
+
+A limited request gets HTTP 429 with code `rate_limited` and a `Retry-After` header (also in `details.retry_after`). The CLI and the `locodeck mcp` bridge wait and retry up to five times, and the dashboard's machine translation waits as well. Reads with a project API key count per visitor, so a key shipped in a web page with the SDK does not run out for everyone at once.
+
+When the day's machine translation characters are used up, `POST /translate` answers 429 `quota_exceeded` until 00:00 UTC. A call that only partly fits translates what fits and lists the other keys in `deferred_keys`, and every result reports `mt_quota` (`limit`, `used`, `resets_at`). Change the cap with `MT_DAILY_CHAR_LIMIT` under `vars` in `wrangler.jsonc`, or set it to `0` to turn machine translation off. The default keeps short UI strings close to the 10,000 neurons Workers AI gives away each day.
+
+The per-minute limits use Workers Rate Limiting bindings, which cost nothing, count separately in each Cloudflare location and are approximate. The time a token or API key was last used is written at most every five minutes, which saves a D1 write on most requests.
+
+What the limits cannot do, and what to set up in the Cloudflare dashboard:
+
+- A request answered with 429 still runs the Worker, and Cloudflare bills it. On the Workers Paid plan, set a spend limit under Billing > Spend limits and add budget alerts.
+- D1, R2 and Workers AI have no spend limit of their own. The limits above slow one account or address down; they do not stop many of them at once.
+- On a custom domain, WAF rate limiting rules stop abusive traffic before it reaches the Worker. A `workers.dev` hostname cannot have them.
+- On the Workers Free plan, Workers, D1 and Workers AI stop at their free daily allowances instead of billing more. R2 bills storage past its free tier.
 
 ## Review workflow
 
@@ -360,7 +387,7 @@ npx wrangler deploy
 
 When you upgrade an existing instance, run step 3 again before `npx wrangler deploy`, so new tables and columns (such as the OAuth tables behind the MCP endpoint) exist before the new code needs them.
 
-`wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens and apps nobody uses, and a Rate Limiting binding (`OAUTH_RATE_LIMITER`), which limits client registrations and authorization requests to about 30 a minute per address (Cloudflare counts each location separately). `wrangler deploy` sets up both.
+`wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses and daily usage totals older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them.
 
 The Worker serves both the API and the dashboard on the same hostname. No build step for the frontend, no servers to babysit, free tier covers small teams.
 
@@ -369,10 +396,10 @@ The Worker serves both the API and the dashboard on the same hostname. No build 
 ```bash
 npm install
 npm run dev     # wrangler dev --local on :8787
-npm test        # 87 integration tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
+npm test        # 100 integration tests: real workerd + real local D1 + local R2, plus CLI and MCP end-to-end
 ```
 
-Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), and compare every route with the OpenAPI document.
+Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, the daily machine translation cap and the CLI's retries; it runs after the others because it fills the instance-wide translation counter.
 
 ## Agent integration
 
