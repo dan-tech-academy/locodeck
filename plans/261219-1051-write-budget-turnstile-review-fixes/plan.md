@@ -79,3 +79,14 @@ The automated review of PR #6 raised six points. Each was checked against the co
    Fixed: tags match ignoring case, items that differ only in the case of their tag name the same cell, and results use the project's spelling.
 6. Batch auto-MT spends its 40 model calls on changed keys in order, including keys whose targets are already filled, so a later key with a missing target can be skipped.
    Fixed: each changed key costs one call per target language whose translation is empty; keys with none are not queued, and a key that does not fit no longer stops the keys after it.
+
+The automated review of the follow-up pull request (PR #7) raised four more points, checked against the code before it was merged:
+
+7. Detection read the `FR` of `app_FR.json` as the region of a language "app", so nothing was detected and the import kept the base language; production read French. This came from the fix to point 2.
+   Fixed: a three-letter part counts as a language before a region only when the browser knows the code or the project has that language, so `app_FR.json` and `web-DE.json` name French and German again, while `fil_PH.json` stays Filipino and `en-CA.json` still names no Catalan.
+8. A key deleted between the write's read and its batch loses that key's edits, which count as unchanged, while the other edits are saved.
+   Not changed: the database ends as it would had the edits come before the deletion (the key and its translations gone), and a translation the write would insert for the deleted key fails its foreign key, so the whole batch rolls back. Only the counts in the answer differ.
+9. Background auto-MT read each target language of a queued key with its own query. With point 6 queuing up to 40 keys, a project with many languages could pass the 1,000 D1 queries a request may make on the Paid plan.
+   Fixed: a key's translations are read in one query, so a key costs 2 queries plus about 4 for each translation it fills, at most about 240 for a batch (30 languages with one empty: 6 queries instead of 36). The write returns the row it filled, so its history points at that row even when another request inserted the empty translation meanwhile. A translation saved during the model call is still never overwritten; its model call is spent. On the Free plan's 50 queries per request the work can still stop part way.
+10. The generated MCP command names the instance with `--base-url`, so an MCP server that inherits `LOCODECK_API_KEY` and `LOCODECK_BASE_URL` for another instance sends that key to this one.
+   Fixed: with both variables set, a `--base-url` naming another instance exits with code 2 (`base_url_required`) without sending the key.

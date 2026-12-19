@@ -185,7 +185,9 @@ function savedKeyInstance(cfg, project, jsonMode) {
 // A credential only ever goes to the instance it belongs to.
 // - --api-key, LOCODECK_API_KEY or --token: the instance --base-url or LOCODECK_BASE_URL names, or
 //   else the one instance everything else points to: where this copy of the CLI comes from, the
-//   saved login and the linked project. When they differ, the CLI asks instead of guessing.
+//   saved login and the linked project. When they differ, the CLI asks instead of guessing. With
+//   LOCODECK_BASE_URL set, LOCODECK_API_KEY is that instance's key and never goes to another one
+//   that --base-url names (an agent's MCP server inherits the environment it starts in).
 // - a project key saved with `login --api-key`: its own project on its own instance. When keys for
 //   the project are saved for several instances, --base-url, LOCODECK_BASE_URL or the linked
 //   project has to name one.
@@ -199,6 +201,15 @@ function resolveAuth(flags, { user = false } = {}) {
   const linkBase = loadLink()?.base_url ? trimSlash(loadLink().base_url) : null;
 
   const apiKey = flags["api-key"] || process.env.LOCODECK_API_KEY;
+  const envKeyBase = !flags["api-key"] && apiKey && process.env.LOCODECK_BASE_URL ? trimSlash(process.env.LOCODECK_BASE_URL) : null;
+  if (envKeyBase && flags["base-url"] && trimSlash(flags["base-url"]) !== envKeyBase) {
+    die(
+      `LOCODECK_API_KEY is set with LOCODECK_BASE_URL=${envKeyBase}, so it is not sent to ${trimSlash(flags["base-url"])}: pass --api-key, or unset LOCODECK_API_KEY to use a key saved for that instance or your login`,
+      2,
+      jsonMode,
+      { code: "base_url_required" },
+    );
+  }
   if (apiKey || flags.token) {
     const baseUrl = given ? trimSlash(given) : credentialInstance([DEFAULT_BASE_URL, loginBase, linkBase], jsonMode);
     return apiKey ? { token: apiKey, baseUrl, source: "api-key" } : { token: flags.token, baseUrl, source: "token" };

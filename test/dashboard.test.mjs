@@ -47,6 +47,14 @@ test("an exact locale in the name wins, and a region or script is never taken fo
   assert.equal(detectLanguage("app_en.arb", ["en", "vi"]), "en");
   assert.equal(detectLanguage("messages_EN.json", ["en", "vi"]), "en");
   assert.equal(detectLanguage("values-fr-rCA/strings.xml", ["fr", "en"]), "fr");
+  // after a short word that is no language, an upper-case code is the language, not a region
+  assert.equal(detectLanguage("app_FR.json", ["en", "fr"]), "fr");
+  assert.equal(detectLanguage("web-DE.json", ["en", "de"]), "de");
+  assert.equal(detectLanguage("ios_ES_MX.json", ["en", "es"]), "es");
+  // a three-letter language before its region is still one
+  assert.equal(detectLanguage("fil_PH.json", ["en", "fil"]), "fil");
+  assert.equal(detectLanguage("fil_PH.json", ["en", "ph"]), null);
+  assert.equal(detectLanguage("xyz_DE.json", ["en", "de", "xyz"]), "xyz");
 });
 
 test("the SDK snippet escapes the sample key and text, and names a namespace other than default", () => {

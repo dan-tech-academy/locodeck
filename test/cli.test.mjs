@@ -636,6 +636,48 @@ test("the agent setup prompt keeps the agent on its instance when another one ha
   }
 });
 
+test("a key the environment pairs with one instance is never sent to another that --base-url names", async () => {
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "env pair", scopes: "read" },
+  });
+  assert.equal(keyRes.status, 201);
+  const seen = [];
+  const other = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.writeHead(500, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "internal", message: "not this instance" } }));
+  });
+  await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
+  const otherUrl = `http://127.0.0.1:${other.address().port}`;
+  const home = mkdtempSync(join(tmpdir(), "locodeck-env-pair-"));
+  // what an MCP server inherits from a shell that works with this instance
+  const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: BASE, LOCODECK_API_KEY: keyRes.body.key };
+  delete env.LOCODECK_PROJECT;
+  const run = (args) => runNode(CLI, args, { cwd: home, env });
+  try {
+    for (const args of [
+      ["whoami", "--project", "cli-demo", "--base-url", otherUrl, "--json"],
+      ["mcp", "--project", "cli-demo", "--base-url", `${otherUrl}/`],
+    ]) {
+      const res = await run(args);
+      assert.equal(res.status, 2, `${args[0]}: ${res.stderr}`);
+      const message = args.includes("--json") ? JSON.parse(res.stdout).error.message : res.stderr;
+      assert.match(message, /LOCODECK_API_KEY is set with LOCODECK_BASE_URL=/);
+      if (args.includes("--json")) assert.equal(JSON.parse(res.stdout).error.code, "base_url_required");
+    }
+    assert.deepEqual(seen, [], "the key reached no other instance");
+    // the pair still works for its own instance, named or not
+    for (const args of [["whoami", "--project", "cli-demo", "--json"], ["whoami", "--project", "cli-demo", "--base-url", `${BASE}/`, "--json"]]) {
+      const res = await run(args);
+      assert.equal(res.status, 0, res.stderr);
+    }
+  } finally {
+    await new Promise((resolve) => other.close(resolve));
+  }
+});
+
 test("cli flags that need a value say so instead of falling back", async () => {
   const res = cli(["keys", "--project"], state.dir);
   assert.equal(res.status, 2);
