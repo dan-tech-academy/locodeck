@@ -16,7 +16,7 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -141,17 +141,39 @@ function requireSecureInstance(url, jsonMode) {
   );
 }
 
-// Sends a request and waits out rate limits. Dies on a network error or any other failure, except
-// for the statuses in `allow`, which the caller handles.
+// The CLI follows no redirect: one could take a request, with a password or translations in its
+// body, to another host or to plain HTTP. An instance's API does not redirect, so one means the
+// address is not the API of an instance, or no longer is. The message says where it pointed,
+// without the query string, which could hold anything.
+const isRedirect = (res) => [301, 302, 303, 307, 308].includes(res.status);
+
+function redirectMessage(url, res) {
+  const from = new URL(url).origin;
+  let to = null;
+  try {
+    const location = res.headers.get("location");
+    if (location) to = new URL(location, url);
+  } catch {}
+  if (!to) return `${from} answered with a redirect (HTTP ${res.status}), which the CLI does not follow`;
+  const moved =
+    to.origin !== from && (to.protocol === "https:" || (to.protocol === "http:" && LOOPBACK_HOSTS.has(to.hostname)))
+      ? `; if the instance moved, use --base-url ${to.origin}`
+      : "";
+  return `${from} answered with a redirect to ${to.origin}${to.pathname}, which the CLI does not follow${moved}`;
+}
+
+// Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
+// failure, except for the statuses in `allow`, which the caller handles.
 async function request(url, init, { baseUrl, jsonMode, allow = [] }) {
   requireSecureInstance(url, jsonMode);
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
-      res = await fetch(url, init);
+      res = await fetch(url, { ...init, redirect: "manual" });
     } catch (e) {
       die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
     }
+    if (isRedirect(res)) die(redirectMessage(url, res), 2, jsonMode, { code: "redirected" });
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
@@ -180,6 +202,10 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode,
 }
 
 const trimSlash = (url) => String(url).replace(/\/+$/, "");
+
+// ["read"] reads "read", ["read", "write", "translate"] reads "read, write and translate"
+const words = (list, conjunction) =>
+  list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} ${conjunction} ${list.at(-1)}`;
 
 // The project a command is about, or null when nothing names one.
 function contextProject(flags) {
@@ -305,13 +331,14 @@ function langFromFilename(file) {
 const commands = {};
 
 const LOGIN_USAGE =
-  "usage: locodeck login --project <slug> [--wait] | --email <email> --password <password> | --token <pat> | --api-key <ldk_prj_...> --project <slug>";
+  "usage: locodeck login --project <slug> [--wait] [--replace] | --email <email> --password <password> | --token <pat> | --api-key <ldk_prj_...> --project <slug>";
 
 commands.login = async ({ flags, jsonMode }) => {
   const cfg = loadConfig();
   if (flags["api-key"]) return saveProjectKey(flags, cfg, jsonMode);
   if (!flags.token && !flags.email && !flags.password && contextProject(flags)) return deviceLogin(flags, jsonMode);
   if (flags.wait) die("--wait goes with --project: locodeck login --project <slug> --wait", 2, jsonMode);
+  if (flags.replace) die("--replace goes with --project: locodeck login --project <slug> --replace", 2, jsonMode);
   const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || DEFAULT_BASE_URL);
   let token = flags.token;
   let user;
@@ -363,11 +390,14 @@ async function deviceLogin(flags, jsonMode) {
   const baseUrl = trimSlash(
     flags["base-url"] || process.env.LOCODECK_BASE_URL || (link?.project === project && link?.base_url) || DEFAULT_BASE_URL,
   );
-  const again = ["locodeck login --project", project, ...(baseUrl === trimSlash(DEFAULT_BASE_URL) ? [] : ["--base-url", baseUrl])].join(" ");
+  const onBase = baseUrl === trimSlash(DEFAULT_BASE_URL) ? [] : ["--base-url", baseUrl];
+  const again = ["locodeck login --project", project, ...onBase, ...(flags.replace ? ["--replace"] : [])].join(" ");
 
   // A key saved for the project that still works and may read and write is kept, so running a setup
   // again asks nobody. One the owner revoked is replaced, and so is one with fewer scopes, such as a
-  // key saved to pull translations: the setup pushes.
+  // key saved to pull translations: the setup pushes. An approved key may read and write, nothing
+  // else (worker/device.ts), so replacing a key that may also translate would take that away on this
+  // machine: that needs --replace.
   const saved = savedKey(loadConfig(), baseUrl, project);
   if (saved) {
     const res = await request(
@@ -383,10 +413,25 @@ async function deviceLogin(flags, jsonMode) {
         if (!jsonMode) process.stdout.write(`this machine already has a working key for project '${p.slug}' (${p.name}) on ${baseUrl}\n`);
         return out({ status: "approved", already: true, project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
       }
+      const lost = scopes.filter((s) => s !== "read" && s !== "write");
+      if (lost.length && !flags.replace) {
+        const missing = ["read", "write"].filter((s) => !scopes.includes(s));
+        die(
+          `the key saved for project '${p.slug}' on ${baseUrl} may ${words(scopes, "and")} but not ${words(missing, "or")}, ` +
+            `and a key approved in the browser may not ${words(lost, "or")}: run \`${again} --replace\` to replace it anyway, ` +
+            `or create a key that may ${words(["read", "write", ...lost], "and")} in the dashboard and save it ` +
+            `with \`${["locodeck login --api-key <key> --project", p.slug, ...onBase].join(" ")}\``,
+          2,
+          jsonMode,
+          { code: "replace_required" },
+        );
+      }
       if (!jsonMode) {
         const can = scopes.length ? `may only ${scopes.join(" and ")}` : "may do nothing";
         process.stdout.write(
-          `the key saved for project '${p.slug}' on ${baseUrl} ${can}: asking for one that may read and write, to replace it\n`,
+          `the key saved for project '${p.slug}' on ${baseUrl} ${can}: asking for one that may read and write, to replace it` +
+            (lost.length ? `; the new key may not ${words(lost, "or")}` : "") +
+            "\n",
         );
       }
     }
@@ -533,21 +578,39 @@ function updatePending(baseUrl, project, entry) {
 commands.logout = async ({ jsonMode }) => {
   const cfg = loadConfig();
   const keys = Object.values(cfg.api_keys || {}).reduce((n, byProject) => n + Object.keys(byProject || {}).length, 0);
+  // The saved login is removed here whatever the instance answers. Asking the instance that issued
+  // it to revoke it goes out even over plain HTTP (a login saved by an older CLI), since that only
+  // takes access away; when the instance does not confirm, the user is told to revoke it there.
+  let revoked = null;
+  let warning = null;
   if (cfg.token) {
-    // Best effort: a token the server no longer knows is still removed here. This goes to the
-    // instance that issued the token even over plain HTTP (a login saved by an older CLI): revoking
-    // it only takes access away.
-    await fetch(`${trimSlash(cfg.base_url || DEFAULT_BASE_URL)}/v1/auth/logout`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${cfg.token}` },
-      signal: AbortSignal.timeout(10_000),
-    }).catch(() => {});
+    const base = trimSlash(cfg.base_url || DEFAULT_BASE_URL);
+    let why = null;
+    try {
+      const res = await fetch(`${base}/v1/auth/logout`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${cfg.token}` },
+        redirect: "manual",
+        signal: AbortSignal.timeout(10_000),
+      });
+      // 401: the instance no longer knows the token, so nothing is left to revoke
+      if (!res.ok && res.status !== 401) why = `HTTP ${res.status}`;
+    } catch (e) {
+      why = e?.name === "TimeoutError" ? "no answer within 10 seconds" : e.message;
+    }
+    revoked = why === null;
+    if (why) {
+      warning =
+        `${base} did not confirm that it revoked the login (${why}), so it is only gone from this machine: ` +
+        `revoke it in the dashboard, under Developers, Personal access tokens (${base}/#/developers/tokens)`;
+    }
   }
   saveConfig({});
   if (!jsonMode) {
     process.stdout.write(keys ? `logged out and removed ${keys} saved project key${keys === 1 ? "" : "s"}\n` : "logged out\n");
+    if (warning) process.stderr.write(`warning: ${warning}\n`);
   }
-  out({ ok: true, removed_project_keys: keys }, jsonMode);
+  out({ ok: true, removed_project_keys: keys, ...(revoked === null ? {} : { revoked }), ...(warning ? { warning } : {}) }, jsonMode);
 };
 
 commands.whoami = async ({ flags, jsonMode }) => {
@@ -679,6 +742,7 @@ async function listLanguages(project, { token, baseUrl, jsonMode }) {
   requireSecureInstance(baseUrl, jsonMode);
   const res = await fetch(`${baseUrl}/v1/projects/${encodeURIComponent(project)}/languages`, {
     headers: { authorization: `Bearer ${token}` },
+    redirect: "manual",
   }).catch(() => null);
   if (!res?.ok) return null;
   return (await res.json().catch(() => null))?.data ?? null;
@@ -1075,7 +1139,13 @@ commands.mcp = async ({ flags }) => {
       let failure = null;
       for (let attempt = 0; ; attempt++) {
         try {
-          res = await fetch(endpoint, { method: "POST", headers, body: line, signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS) });
+          res = await fetch(endpoint, {
+            method: "POST",
+            headers,
+            body: line,
+            redirect: "manual",
+            signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS),
+          });
           text = await res.text();
         } catch (e) {
           const why = e?.name === "TimeoutError" ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
@@ -1099,6 +1169,7 @@ commands.mcp = async ({ flags }) => {
         const first = replies[0] || {};
         let message = first.error?.message || failure?.error?.message || `HTTP ${res.status}`;
         if (res.status === 401) message = `Unauthorized (${message}). ${unauthorizedHint}`;
+        if (isRedirect(res)) message = redirectMessage(endpoint, res);
         log(message);
         failAll(requests, message);
         return;
@@ -1158,7 +1229,7 @@ const USAGE = `locodeck ${VERSION} — translation management CLI
 usage: locodeck <command> [flags]
 
 commands:
-  login --project <slug> [--wait]                    get a key for one project by approving in the browser
+  login --project <slug> [--wait] [--replace]        get a key for one project by approving in the browser
   login --email <e> --password <p> | --token <pat>   sign in (saved in ~/.locodeck/config.json)
   login --api-key <ldk_prj_..> --project <slug>      save a project API key, used for that project only
   logout                                             revoke the login and forget saved keys

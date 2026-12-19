@@ -892,6 +892,210 @@ test("the CLI sends nothing to a plain HTTP instance that is not on this machine
   }
 });
 
+test("login --project keeps a saved key that may translate unless --replace says to replace it", async () => {
+  const created = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: "Translate Only", slug: "mt-reader", base_language: "en" },
+  });
+  assert.equal(created.status, 201);
+  const translator = await api("/v1/projects/mt-reader/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "mt", scopes: "read,translate" },
+  });
+  assert.equal(translator.status, 201);
+  const { run, config } = deviceSandbox("translate");
+  const outputs = [];
+  const keep = (res) => (outputs.push(res.stdout, res.stderr), res);
+  assert.equal((await run("login", "--api-key", translator.body.key, "--project", "mt-reader")).status, 0);
+
+  // An approved key may read and write but not translate, so replacing this key would take
+  // something away: the CLI says so and starts no request, unless --replace says to go ahead.
+  const stopped = keep(await run("login", "--project", "mt-reader", "--json"));
+  assert.equal(stopped.status, 2, stopped.stdout + stopped.stderr);
+  assert.deepEqual(JSON.parse(stopped.stdout).error, {
+    code: "replace_required",
+    message:
+      `the key saved for project 'mt-reader' on ${BASE} may read and translate but not write, and a key approved in the ` +
+      `browser may not translate: run \`locodeck login --project mt-reader --base-url ${BASE} --replace\` to replace it anyway, ` +
+      "or create a key that may read, write and translate in the dashboard and save it with " +
+      `\`locodeck login --api-key <key> --project mt-reader --base-url ${BASE}\``,
+  });
+  assert.equal(config().api_keys[BASE]["mt-reader"], translator.body.key);
+  assert.equal(config().pending_logins, undefined, "no request was started");
+
+  const asked = keep(await run("login", "--project", "mt-reader", "--replace"));
+  assert.equal(asked.status, 0, asked.stderr);
+  assert.ok(
+    asked.stdout.includes(
+      `the key saved for project 'mt-reader' on ${BASE} may only read and translate: asking for one that may read and write, ` +
+        "to replace it; the new key may not translate\n",
+    ),
+    asked.stdout,
+  );
+  // the command to run next carries the choice
+  assert.ok(
+    asked.stdout.includes(`Once it is approved, run: locodeck login --project mt-reader --base-url ${BASE} --replace --wait\n`),
+    asked.stdout,
+  );
+  const code = asked.stdout.match(/\/device\?code=([A-Z]{4}-[A-Z]{4})/)?.[1];
+  assert.ok(code, asked.stdout);
+  assert.equal((await api(`/v1/auth/device/${code}/approve`, { method: "POST", token: state.token })).status, 200);
+
+  // the approved request waits for a run that says --replace
+  const without = keep(await run("login", "--project", "mt-reader", "--wait", "--json"));
+  assert.equal(without.status, 2, without.stdout + without.stderr);
+  assert.equal(JSON.parse(without.stdout).error.code, "replace_required");
+  assert.equal(config().api_keys[BASE]["mt-reader"], translator.body.key);
+  assert.ok(config().pending_logins?.[BASE]?.["mt-reader"], "the approved request is kept");
+
+  const done = keep(await run("login", "--project", "mt-reader", "--replace", "--wait", "--json"));
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(JSON.parse(done.stdout).scopes, ["read", "write"]);
+  const replaced = config().api_keys[BASE]["mt-reader"];
+  assert.notEqual(replaced, translator.body.key);
+  assert.deepEqual((await api("/v1/projects/mt-reader", { token: replaced })).body.access, { scopes: ["read", "write"] });
+  for (const text of outputs) {
+    assert.ok(!text.includes(replaced) && !text.includes(translator.body.key), "no key is printed");
+  }
+});
+
+test("the CLI follows no redirect, so a request and what it carries go nowhere else", async () => {
+  // where the redirects point: anything that arrives here was sent there
+  const hits = [];
+  const target = createServer((req, res) => {
+    hits.push(`${req.method} ${req.url}`);
+    req.resume();
+    res.writeHead(500).end();
+  });
+  await new Promise((resolve) => target.listen(0, "127.0.0.1", resolve));
+  const targetBase = `http://127.0.0.1:${target.address().port}`;
+  let location = (path) => `${targetBase}${path}`;
+  const redirector = createServer((req, res) => {
+    req.resume();
+    res.writeHead(307, { location: location(req.url) }).end();
+  });
+  await new Promise((resolve) => redirector.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${redirector.address().port}`;
+  const home = mkdtempSync(join(tmpdir(), "locodeck-redirect-home-"));
+  const cwd = mkdtempSync(join(tmpdir(), "locodeck-redirect-cwd-"));
+  const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: base };
+  delete env.LOCODECK_API_KEY;
+  delete env.LOCODECK_PROJECT;
+  const run = (...args) => runNode(CLI, args, { cwd, env });
+  const key = `ldk_prj_${"0".repeat(48)}`;
+  try {
+    // a password, a key and a browser sign-in: the redirect ends the command with exit code 2
+    for (const [args, path] of [
+      [["login", "--email", "cli@example.com", "--password", "password123"], "/v1/auth/login"],
+      [["whoami", "--api-key", key, "--project", "redirected"], "/v1/projects/redirected"],
+      [["login", "--project", "redirected"], "/v1/auth/device"],
+    ]) {
+      const res = await run(...args, "--json");
+      assert.equal(res.status, 2, `${args.join(" ")}: ${res.stdout}${res.stderr}`);
+      assert.deepEqual(JSON.parse(res.stdout).error, {
+        code: "redirected",
+        message: `${base} answered with a redirect to ${targetBase}${path}, which the CLI does not follow; if the instance moved, use --base-url ${targetBase}`,
+      });
+    }
+    assert.ok(!existsSync(join(home, ".locodeck/config.json")), "nothing is saved");
+
+    // a redirect to plain HTTP on another machine, as a misconfigured instance could send: named
+    // without its query string, and not offered as the instance's new address
+    location = (path) => `http://locodeck.example.invalid${path}?session=abc`;
+    const plain = await run("login", "--email", "cli@example.com", "--password", "password123", "--json");
+    assert.equal(plain.status, 2);
+    assert.equal(
+      JSON.parse(plain.stdout).error.message,
+      `${base} answered with a redirect to http://locodeck.example.invalid/v1/auth/login, which the CLI does not follow`,
+    );
+    location = (path) => `https://moved.example.invalid${path}`;
+    const moved = await run("whoami", "--api-key", key, "--project", "redirected", "--json");
+    assert.match(JSON.parse(moved.stdout).error.message, /; if the instance moved, use --base-url https:\/\/moved\.example\.invalid$/);
+
+    // the MCP bridge answers the client with the reason
+    location = (path) => `${targetBase}${path}`;
+    const replies = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [CLI, "mcp"], {
+        env: { HOME: home, LOCODECK_BASE_URL: base, LOCODECK_API_KEY: key },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.on("error", reject);
+      child.on("exit", () => resolve(out.split("\n").filter(Boolean).map((line) => JSON.parse(line))));
+      child.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) + "\n");
+    });
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].id, 1);
+    assert.equal(
+      replies[0].error.message,
+      `${base} answered with a redirect to ${targetBase}/mcp, which the CLI does not follow; if the instance moved, use --base-url ${targetBase}`,
+    );
+
+    // logout asks the instance to revoke a saved login, does not follow the redirect, and says so
+    mkdirSync(join(home, ".locodeck"), { recursive: true });
+    writeFileSync(join(home, ".locodeck/config.json"), JSON.stringify({ base_url: base, token: `ldk_pat_${"0".repeat(48)}` }));
+    const logout = await run("logout", "--json");
+    assert.equal(logout.status, 0, logout.stderr);
+    const result = JSON.parse(logout.stdout);
+    assert.equal(result.revoked, false);
+    assert.ok(result.warning.startsWith(`${base} did not confirm that it revoked the login (HTTP 307)`), result.warning);
+
+    assert.deepEqual(hits, [], "nothing reached where the redirects pointed");
+  } finally {
+    redirector.close();
+    target.close();
+  }
+});
+
+test("logout says when the instance did not confirm that it revoked the login", async () => {
+  // confirmed: the instance revokes the token, which then stops working
+  const pat = await api("/v1/auth/tokens", { method: "POST", token: state.token, body: { name: "logout check" } });
+  assert.equal(pat.status, 201);
+  const { run, cfgFile } = deviceSandbox("logout");
+  assert.equal((await run("login", "--token", pat.body.token)).status, 0);
+  const confirmed = await run("logout", "--json");
+  assert.equal(confirmed.status, 0, confirmed.stderr);
+  assert.deepEqual(JSON.parse(confirmed.stdout), { ok: true, removed_project_keys: 0, revoked: true });
+  assert.equal((await api("/v1/me", { token: pat.body.token })).status, 401);
+
+  // a token the instance no longer knows: nothing is left to revoke
+  writeFileSync(cfgFile, JSON.stringify({ base_url: BASE, token: pat.body.token }));
+  const unknown = await run("logout", "--json");
+  assert.deepEqual(JSON.parse(unknown.stdout), { ok: true, removed_project_keys: 0, revoked: true });
+
+  // An error, or no answer: the login is gone from this machine all the same, and the user is told
+  // where to revoke it.
+  const failing = createServer((req, res) => {
+    req.resume();
+    res.writeHead(500, { "content-type": "application/json" }).end('{"error":{"code":"internal","message":"down"}}');
+  });
+  await new Promise((resolve) => failing.listen(0, "127.0.0.1", resolve));
+  const failingBase = `http://127.0.0.1:${failing.address().port}`;
+  try {
+    writeFileSync(cfgFile, JSON.stringify({ base_url: failingBase, token: pat.body.token }));
+    const text = await run("logout");
+    assert.equal(text.status, 0, text.stderr);
+    assert.equal(text.stdout, "logged out\n");
+    assert.equal(
+      text.stderr,
+      `warning: ${failingBase} did not confirm that it revoked the login (HTTP 500), so it is only gone from this machine: ` +
+        `revoke it in the dashboard, under Developers, Personal access tokens (${failingBase}/#/developers/tokens)\n`,
+    );
+    assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")), {});
+  } finally {
+    await new Promise((resolve) => failing.close(resolve));
+  }
+  writeFileSync(cfgFile, JSON.stringify({ base_url: failingBase, token: pat.body.token }));
+  const unreachable = await run("logout", "--json");
+  assert.equal(unreachable.status, 0, unreachable.stderr);
+  const result = JSON.parse(unreachable.stdout);
+  assert.equal(result.revoked, false);
+  assert.ok(result.warning.startsWith(`${failingBase} did not confirm that it revoked the login (`), result.warning);
+});
+
 test("login --project explains what to do on an instance that cannot approve sign-ins", async () => {
   const old = createServer((req, res) => {
     res.writeHead(404, { "content-type": "application/json" });

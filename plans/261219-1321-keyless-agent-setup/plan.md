@@ -1,6 +1,6 @@
 # Keyless agent setup: sign in by approving in the browser
 
-Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`. The four points of the automated review of PR #8 are fixed in a follow-up (Follow-ups), merged into main with PR #9 (f991db8) and deployed to production on 2026-12-19 at the user's request as Worker version `61210e7c-6038-424e-90bd-0a617fc044f9`.
+Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`. The four points of the automated review of PR #8 are fixed in a follow-up (Follow-ups), merged into main with PR #9 (f991db8) and deployed to production on 2026-12-19 at the user's request as Worker version `61210e7c-6038-424e-90bd-0a617fc044f9`. The three points of the automated review of PR #9 are fixed on main, committed there directly at the user's request (Review of the follow-up), and not deployed yet.
 
 ## Outcome
 
@@ -87,3 +87,26 @@ Verification of the follow-up:
 - Worker: version `61210e7c-6038-424e-90bd-0a617fc044f9` from main f991db8. It replaced `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494` (`wrangler rollback <version-id>`). No dashboard file changed, so wrangler had no assets to upload.
 - Checked on production without an account: `/v1/health`; the served CLI defaults to the production origin and matches main's CLI apart from that line; the OpenAPI document has `ProjectAccess`, and `Project` requires `access`; reading a project without credentials answers 401; collecting with an unknown device code answers 410, so the query that now reads the project's owner runs; `install.sh`, the dashboard and `/device` answer as before; the served CLI, pointed at the production origin over `http://`, stops with `insecure_base_url` (exit code 2) for `login --project` and for a password login, and saves and sends nothing.
 - Not checked on production: `access.scopes` with real credentials, and the owner's count when a key is collected. Both need an account there.
+
+## Review of the follow-up
+
+The automated review of PR #9 raised three points. Each was checked against the code, and the second was reproduced with local stand-in servers. None exposes a key. On 2026-12-19 the user asked to fix them directly on main, without a pull request.
+
+1. Approving in the browser could take machine translation away. A saved key that may translate but not both read and write, such as `read,translate`, was replaced by the approved key, which may only read and write (machine translation costs money, see Decisions), so `locodeck translate` answered 403 on that machine afterwards.
+   Fixed: `login --project` keeps such a key and exits with code 2 (`replace_required`), naming both ways on: `--replace` to replace it anyway, or a key with all three scopes created in the dashboard and saved with `login --api-key`. The commands it prints next carry `--replace`, and an approved request waits for a run that says it.
+2. Redirects went around the HTTPS check. The CLI checked the address it was given, but fetch followed redirects: a 307 from an allowed address (HTTPS, or HTTP on this machine) to plain HTTP on another host sent the request body there again, a password included. The `Authorization` header did not follow, since fetch drops it on a redirect to another origin.
+   Fixed: the CLI follows no redirect, in every request, the MCP bridge and `logout`. A redirect ends the command with code 2 (`redirected`) and names its target without the query string, with a `--base-url` hint when the target is HTTPS or on this machine; the bridge gives the client the same message.
+3. `logout` sent a saved token over plain HTTP. That stays as it was, on purpose: such a login was saved by an older CLI, so its token had already crossed the network at every use, and this request only revokes it. What was wrong is that `logout` said "logged out" even when the instance never confirmed the revoke.
+   Fixed: when the instance does not confirm (an error, a redirect or no answer; a 401 counts as confirmed, since the instance no longer knows the token), `logout` still removes the login from the machine, warns that it should be revoked in the dashboard and names the page, and its JSON output says `revoked: false` with the `warning`.
+
+| Point | Test (`test/cli.test.mjs`) |
+|---|---|
+| 1 | a saved `read,translate` key is kept and no request starts without `--replace`; an approved request waits for `--replace`; with it the key is replaced |
+| 2 | a password login, a project key, a browser sign-in, the MCP bridge and `logout` each meet a redirect, and nothing reaches its target; the query string is not shown |
+| 3 | `logout` against the instance (revoked, then unknown to it), a server answering 500, and an address nothing listens on |
+
+Verification:
+
+- With the old CLI and the new tests, the three new tests fail (exit code 0 instead of 2, exit code 1 after following the redirect instead of 2, and no `revoked` field), and they pass with the fix.
+- `npm test`: 154 tests pass (128, then 22 in the limits suite, then 4 in the writes suite).
+- The Worker bundles with esbuild. Only the CLI changes, which the Worker serves at `/cli/locodeck.mjs`, so deploying the fixes means deploying the Worker: no migration, no dashboard file.
