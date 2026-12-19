@@ -65,8 +65,7 @@ export async function bulkUpsertTranslations(
   db: D1Database,
   languageId: string,
   items: { keyId: string; text: string; state?: string; mt: number }[],
-  actorType: string,
-  actorId: string | null,
+  by: HistoryActor,
 ): Promise<{ inserted: number; updated: number; unchanged: number }> {
   let inserted = 0;
   let updated = 0;
@@ -101,9 +100,9 @@ export async function bulkUpsertTranslations(
           .bind(id, it.keyId, languageId, it.text, state, it.mt, now),
         db
           .prepare(
-            "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, NULL, ?, ?, ?)",
+            "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name) VALUES (?, ?, NULL, ?, ?, ?, ?)",
           )
-          .bind(uuid(), id, it.text, actorType, actorId),
+          .bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName),
       );
       inserted++;
       continue;
@@ -124,9 +123,9 @@ export async function bulkUpsertTranslations(
           .bind(it.text, state, it.mt, now, existing.id),
         db
           .prepare(
-            "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
           )
-          .bind(uuid(), existing.id, existing.text, it.text, actorType, actorId),
+          .bind(uuid(), existing.id, existing.text, it.text, by.actorType, by.actorId, by.actorName),
       );
       updated++;
     } else {
@@ -137,8 +136,19 @@ export async function bulkUpsertTranslations(
   return { inserted, updated, unchanged };
 }
 
-export function actorLabel(actor: Actor | null): { actorType: string; actorId: string | null } {
-  if (!actor) return { actorType: "user", actorId: null };
-  if (actor.type === "user") return { actorType: "user", actorId: actor.userId };
-  return { actorType: "api_key", actorId: actor.apiKeyId };
+// Who a history entry names. A connected app acts for its user, but history records the app (its
+// client ID, and its name as it was then), so its edits can be told apart from the user's own.
+export type HistoryActor = { actorType: string; actorId: string | null; actorName: string | null };
+
+export const MACHINE: HistoryActor = { actorType: "machine", actorId: null, actorName: null };
+
+export function actorLabel(actor: Actor | null): HistoryActor {
+  if (!actor) return { actorType: "user", actorId: null, actorName: null };
+  if (actor.type === "user") {
+    if (actor.oauthClientId) {
+      return { actorType: "oauth_app", actorId: actor.oauthClientId, actorName: actor.oauthClientName ?? null };
+    }
+    return { actorType: "user", actorId: actor.userId, actorName: null };
+  }
+  return { actorType: "api_key", actorId: actor.apiKeyId, actorName: null };
 }

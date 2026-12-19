@@ -7,6 +7,7 @@ import {
   getBaseLanguage,
   bulkUpsertTranslations,
   actorLabel,
+  MACHINE,
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
@@ -77,7 +78,6 @@ transferRoutes.post("/:slug/import", async (c) => {
     await c.env.DB.batch(insertStmts.slice(i, i + D1_BATCH_CHUNK));
   }
 
-  const { actorType, actorId } = actorLabel(a);
   // state left unspecified: bulkUpsertTranslations preserves review approvals
   // when the text is unchanged and resets to 'translated' when it changed.
   const items = entries.map(([key, text]) => ({
@@ -85,7 +85,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     text,
     mt: 0,
   }));
-  const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorType, actorId);
+  const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorLabel(a));
 
   const summary = {
     language: lang.tag,
@@ -278,7 +278,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
     }
   }
 
-  const counts = await bulkUpsertTranslations(c.env.DB, target.id, items, "machine", null);
+  const counts = await bulkUpsertTranslations(c.env.DB, target.id, items, MACHINE);
 
   const remaining = await c.env.DB
     .prepare(

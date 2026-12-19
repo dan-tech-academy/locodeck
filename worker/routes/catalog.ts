@@ -494,14 +494,7 @@ catalogRoutes.put("/:slug/translations", async (c) => {
       ? "untranslated"
       : (state ?? (existing ? (existing.text !== text ? "translated" : existing.state) : "translated"));
 
-  const { actorType, actorId } = actorLabel(a);
-  const result = await bulkUpsertTranslations(
-    c.env.DB,
-    lang.id,
-    [{ keyId: keyRow.id, text, state, mt: 0 }],
-    actorType,
-    actorId,
-  );
+  const result = await bulkUpsertTranslations(c.env.DB, lang.id, [{ keyId: keyRow.id, text, state, mt: 0 }], actorLabel(a));
   const changed = result.inserted + result.updated > 0;
   if (changed) {
     fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
@@ -614,16 +607,16 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
   // Touch only the state column: rewriting the text here could clobber a
   // concurrent translator edit committed after the SELECT above.
   if (existing.state !== state) {
-    const { actorType, actorId } = actorLabel(a);
+    const by = actorLabel(a);
     await c.env.DB.batch([
       c.env.DB
         .prepare("UPDATE translations SET state = ?, updated_at = ? WHERE id = ?")
         .bind(state, nowIso(), existing.id),
       c.env.DB
         .prepare(
-          "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id) VALUES (?, ?, ?, ?, ?, ?)",
+          "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
-        .bind(uuid(), existing.id, existing.text, existing.text, actorType, actorId),
+        .bind(uuid(), existing.id, existing.text, existing.text, by.actorType, by.actorId, by.actorName),
     ]);
     fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
       key,
@@ -650,7 +643,7 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   if (!keyRow) throw err(404, "not_found", "Key not found");
   const rows = await c.env.DB
     .prepare(
-      `SELECT h.old_text, h.new_text, h.actor_type, h.created_at
+      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at
        FROM translation_history h
        JOIN translations t ON t.id = h.translation_id
        WHERE t.key_id = ? AND t.language_id = ?

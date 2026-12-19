@@ -615,6 +615,49 @@ test("a read-only grant exposes only read tools", async () => {
   assert.equal(read.body.result.structuredContent.slug, "oauth-demo");
 });
 
+test("history names the connected app that made a change, even after the app is removed", async () => {
+  const reg = await register({ client_name: "History Agent", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  assert.equal(reg.status, 201);
+  const clientId = reg.body.client_id;
+  const granted = await exchange(clientId, await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb" }));
+  assert.equal(granted.status, 200);
+  let id = 0;
+  const call = async (name, args) => {
+    const res = await rpc(granted.body.access_token, { jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } });
+    assert.ok(res.body.result && !res.body.result.isError, JSON.stringify(res.body));
+    return res.body.result.structuredContent;
+  };
+  const history = async (language) =>
+    (await api(`/v1/projects/oauth-demo/translations/history?language=${language}&key=hist.title`, { token: state.token })).body.data;
+
+  // the user writes the base text; the app translates it and approves its translation
+  assert.equal((await api("/v1/projects/oauth-demo/languages", { method: "POST", token: state.token, body: { tag: "de" } })).status, 201);
+  const imported = await api("/v1/projects/oauth-demo/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "en", format: "flat-json", data: { "hist.title": "Hello" } },
+  });
+  assert.equal(imported.status, 200);
+  await call("set_translations", { project: "oauth-demo", language: "de", items: [{ key: "hist.title", text: "Hallo" }] });
+  await call("review_translation", { project: "oauth-demo", key: "hist.title", language: "de", action: "approve" });
+
+  const edits = [
+    ["oauth_app", "History Agent", "Hallo"],
+    ["oauth_app", "History Agent", "Hallo"],
+  ];
+  assert.deepEqual((await history("de")).map((h) => [h.actor_type, h.actor_name, h.new_text]), edits);
+  assert.deepEqual((await history("en")).map((h) => [h.actor_type, h.actor_name]), [["user", null]]);
+  // agents read the same entries through MCP
+  const viaMcp = await call("get_translation_history", { project: "oauth-demo", key: "hist.title", language: "de" });
+  assert.deepEqual(viaMcp.data.map((h) => h.actor_name), ["History Agent", "History Agent"]);
+
+  // the name was recorded with each change, so it outlives the app's registration
+  if (STATE) {
+    sql(`DELETE FROM oauth_clients WHERE id = '${clientId}'`);
+    assert.deepEqual((await history("de")).map((h) => [h.actor_type, h.actor_name, h.new_text]), edits);
+  }
+});
+
 test("confidential clients authenticate with their secret; revocation (RFC 7009)", async () => {
   const reg = await register({ client_name: "Backend", redirect_uris: ["https://backend.example/cb"] });
   const { client_id: clientId, client_secret: secret } = reg.body;

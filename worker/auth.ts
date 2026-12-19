@@ -54,7 +54,7 @@ export async function verifyPassword(password: string, stored: string): Promise<
 // A user actor with `scopes` is delegated: it comes from an OAuth access token granted to a
 // connected app and may only do what those scopes allow. Without `scopes` it is a full session.
 export type Actor =
-  | { type: "user"; userId: string; tokenId: string; scopes?: string[]; oauthClientId?: string }
+  | { type: "user"; userId: string; tokenId: string; scopes?: string[]; oauthClientId?: string; oauthClientName?: string }
   | { type: "api_key"; projectId: string; apiKeyId: string; scopes: string[] };
 
 // Requests built in-process by the MCP endpoint carry the caller's already-resolved actor here.

@@ -853,14 +853,24 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   HistoryEntry: {
     type: "object",
-    required: ["old_text", "new_text", "actor_type", "created_at"],
+    required: ["old_text", "new_text", "actor_type", "actor_name", "created_at"],
     properties: {
       old_text: { type: ["string", "null"], description: "Text before the change; null for the first write." },
       new_text: { type: "string", description: "Text after the change. Equals old_text for review decisions." },
       actor_type: {
         type: "string",
-        enum: ["user", "api_key", "machine"],
-        description: "Who made the change: a user PAT, a project API key or machine translation.",
+        enum: ["user", "api_key", "oauth_app", "machine"],
+        description: text(
+          "Who made the change: the user (signed in or with a PAT), a project API key, an app the user connected",
+          "through OAuth (for example an AI agent over MCP), or machine translation.",
+        ),
+      },
+      actor_name: {
+        type: ["string", "null"],
+        description: text(
+          "For oauth_app, the app's name when it made the change, as the app registered it (not verified);",
+          "kept after the app is disconnected. null for every other actor_type.",
+        ),
       },
       created_at: TIMESTAMP,
     },
@@ -2110,8 +2120,8 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("Changes, newest first.", listOf("HistoryEntry"), {
           data: [
-            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "user", created_at: T3 },
-            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", created_at: T2 },
+            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "oauth_app", actor_name: "Claude", created_at: T3 },
+            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", actor_name: null, created_at: T2 },
           ],
         }),
       },

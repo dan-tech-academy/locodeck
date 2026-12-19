@@ -925,8 +925,9 @@ export async function resolveMcpActor(
   if (!token.startsWith("ldk_oat_")) return resolveActor(db, `Bearer ${token}`);
   const row = await db
     .prepare(
-      `SELECT t.id, t.scope, t.resource, t.expires_at, g.id AS grant_id, g.user_id, g.client_id, g.last_used_at
-       FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id
+      `SELECT t.id, t.scope, t.resource, t.expires_at, g.id AS grant_id, g.user_id, g.client_id, g.last_used_at,
+              c.name AS client_name
+       FROM oauth_tokens t JOIN oauth_grants g ON g.id = t.grant_id JOIN oauth_clients c ON c.id = g.client_id
        WHERE t.token_hash = ? AND t.kind = 'access'`,
     )
     .bind(await sha256hex(token))
@@ -939,6 +940,7 @@ export async function resolveMcpActor(
       user_id: string;
       client_id: string;
       last_used_at: string | null;
+      client_name: string;
     }>();
   if (!row || row.expires_at < nowIso() || row.resource !== mcpResourceUrl(origin)) return null;
   // the connected-apps list shows activity to the minute or so; no write on every call
@@ -956,6 +958,7 @@ export async function resolveMcpActor(
     tokenId: row.id,
     scopes: row.scope.split(" ").filter(Boolean),
     oauthClientId: row.client_id,
+    oauthClientName: row.client_name,
   };
 }
 
