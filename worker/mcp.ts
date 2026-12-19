@@ -406,7 +406,7 @@ const TOOLS: Tool[] = [
     name: "set_translations",
     title: "Set translations",
     description:
-      "Create or update translations in bulk: up to 500 items in at most 10 language and namespace combinations. Keys that do not exist yet are created. A changed text becomes 'translated'; an unchanged one keeps its state, so approvals survive. An empty text clears the translation. When the project translates automatically and you have the translate scope, changed base-language texts are machine translated into the other languages in the background, about 40 model calls per call; auto_mt.skipped_keys counts those left for machine_translate.",
+      "Create or update translations in bulk: up to 500 items in at most 10 language and namespace combinations. Keys that do not exist yet are created. A changed text becomes 'translated'; an unchanged one keeps its state, so approvals survive. An empty text clears the translation. Everything is written in one transaction: when the call fails, nothing is written. When the project translates automatically and you have the translate scope, changed base-language texts are machine translated in the background into the languages where their translation is empty, at most 40 model calls per call, one per empty translation; auto_mt.skipped_keys counts the keys left for machine_translate.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(

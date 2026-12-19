@@ -135,7 +135,10 @@ export function agentSetupPrompt({ origin: o = origin(), project, key }) {
   const slug = project.slug;
   const base = project.languages.find((l) => l.is_base)?.tag || "en";
   const tags = project.languages.map((l) => l.tag);
-  const mcpArgs = ["mcp", "--project", slug];
+  // every command that is not run inside the linked repository names the instance itself: the same
+  // slug can be a different project on another instance this machine has a key or login for
+  const mcpArgs = ["mcp", "--project", slug, "--base-url", o];
+  const mcpCommand = `locodeck ${mcpArgs.join(" ")}`;
   const stdio = JSON.stringify({ mcpServers: { locodeck: { command: "locodeck", args: mcpArgs } } });
   const vscode = JSON.stringify({ servers: { locodeck: { type: "stdio", command: "locodeck", args: mcpArgs } } });
   return `Connect this repository to locodeck, my translation management system, and upload the translations it already has.
@@ -159,9 +162,9 @@ Run these steps yourself, from the root of the repository. If a step fails, stop
 2. Save the key on this machine. It is stored in ~/.locodeck/config.json, outside the repository, for this project on this instance only:
    locodeck login --api-key ${key} --project ${slug} --base-url ${o}
 
-3. Add the locodeck MCP server to your own MCP settings, so you can work on these translations later. The server is the command locodeck mcp --project ${slug}. It uses the key saved in step 2, so the configuration holds no secret.
-   Claude Code: claude mcp add locodeck -- locodeck mcp --project ${slug}
-   Codex: codex mcp add locodeck -- locodeck mcp --project ${slug}
+3. Add the locodeck MCP server to your own MCP settings, so you can work on these translations later. The server is the command ${mcpCommand}. It uses the key saved in step 2, so the configuration holds no secret.
+   Claude Code: claude mcp add locodeck -- ${mcpCommand}
+   Codex: codex mcp add locodeck -- ${mcpCommand}
    Cursor (.cursor/mcp.json), Windsurf, Gemini CLI and most other clients: ${stdio}
    VS Code (.vscode/mcp.json): ${vscode}
    If your app does not load your shell's PATH, use the full paths of locodeck and node. On Windows, start it through cmd /c. New MCP servers usually load after a restart; the remaining steps only need the CLI.
@@ -169,8 +172,8 @@ Run these steps yourself, from the root of the repository. If a step fails, stop
 4. Find the translation files: for example locales/en.json, public/locales/en/common.json, src/i18n/vi.json, messages/*.json, *.po, *.xlf, *.csv, YAML or ARB files, Android strings.xml, iOS .strings or .xcstrings. Skip dependencies, build output and test fixtures. Work out which language each file holds and which language is the source.
 
 5. Link the repository to the project:
-   locodeck init --project ${slug} --dir <folder> --format <format>
-   <folder> holds the files named <language>.<extension>, such as locales for locales/en.json. <format> is json for nested JSON, flat-json for JSON with dotted keys, or csv, po or xliff. This writes .locodeck.json, which holds no secrets.
+   locodeck init --project ${slug} --base-url ${o} --dir <folder> --format <format>
+   <folder> holds the files named <language>.<extension>, such as locales for locales/en.json. <format> is json for nested JSON, flat-json for JSON with dotted keys, or csv, po or xliff. This writes .locodeck.json, which holds no secrets and keeps the next commands on this project and instance.
 
 6. Add the languages the files hold (languages already in the project are skipped):
    locodeck languages add <tag> <tag> ...

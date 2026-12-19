@@ -1,6 +1,6 @@
 # Review fixes, daily write budgets and Turnstile at sign-up
 
-Status: implemented on branch `claude/peaceful-gauss-waai4l`, in a new pull request into main. Not deployed: the user decides about deploying after reading the report.
+Status: merged into main with PR #6 (1b5ae7d) and deployed to production on 2026-12-19 at the user's request, as Worker version `57f8b6af-53e3-4d91-9137-68471b46a0f7`. Turnstile is not configured there, so it stays off. The six points from the automated review of PR #6 are fixed on branch `claude/peaceful-gauss-waai4l` for a follow-up pull request, not yet merged or deployed (Follow-ups).
 
 ## Outcome
 
@@ -55,9 +55,38 @@ Status: implemented on branch `claude/peaceful-gauss-waai4l`, in a new pull requ
   - Turnstile on, with the always-pass test site key and secret: the sign-up form shows the widget, which solves itself. Submitting answers "The browser check did not pass or has expired. Complete it again and resubmit", because the strict check refuses test-key tokens (see above); the widget resets and solves again, and no account is created. Also seen in the phone layout with the dark theme.
   - Turnstile off: `GET /v1/auth/config` returns a null site key and sign-up works. With the account's write budget used up, editing a cell shows the budget message inline and keeps the text in the editor, and reading still works.
 
-## Deployment (when the user approves)
+## Deployment (2026-12-19)
 
-1. Time Travel bookmark of the remote database, and an export.
-2. `wrangler d1 migrations apply locodeck --remote` for 0007 (from PR #5).
-3. Deploy; the dashboard assets changed, so in a cloud session upload them through the Cloudflare API first (see the deployment notes of the previous plan).
-4. Optional, with the user: create the Turnstile widget, set `TURNSTILE_SITE_KEY`, `wrangler secret put TURNSTILE_SECRET`.
+- Restore point before any change: Time Travel bookmark `0000000e-00000000-00005146-3a2c4b254e10b19b901aa78066cdffac` (`wrangler d1 time-travel restore locodeck --bookmark=<bookmark>`), and a SQL export kept outside the repository.
+- Remote D1: migration 0007 applied, which adds `usage_daily`. The previous Worker ran unchanged on it.
+- Worker: version `57f8b6af-53e3-4d91-9137-68471b46a0f7` from main 1b5ae7d, with the three rate limiters, the hourly cron and the budget variables at their defaults. It replaced `3e202d1e-ed14-43ca-9c72-49e7d52cd647` (`wrangler rollback <version-id>`). The 8 dashboard files that changed were uploaded through the Cloudflare API first, as the previous plan's deployment notes describe, and the temporary staging object was deleted afterwards.
+- Checked on production without an account: `/v1/health`; `GET /v1/auth/config` with a null site key; the OpenAPI document with the batch endpoint and the write budget paragraph; the dashboard, its new modules and the frame protection header; the installer and the CLI source; `/mcp` answering 401 with `resource_metadata`; a sign-up with an invalid email reaching validation, so the sign-up budget check read the new table; a failed sign-in.
+- Not done: Turnstile, which needs a widget and the secret, with the user. The budgets keep their defaults; the account's plan (Free or Paid) is still unknown.
+
+## Follow-ups
+
+The automated review of PR #6 raised six points. Each was checked against the code and held; none blocked the deployment, since they need two instances, rare timing or unusual input, and none damages stored data. All six are fixed in the follow-up pull request, each with a test that fails on the old code:
+
+1. The agent setup prompt pins only `login` to its instance: with the same project slug saved on two instances and a login on the other one, `init` and the MCP command can pick the other instance.
+   Fixed: the prompt's `init` and every MCP form carry `--base-url`, and the CLI exits with code 2 (`base_url_required`) when keys for the project are saved for several instances and neither `--base-url`, `LOCODECK_BASE_URL` nor a link names one.
+2. `detectLanguage` tries partial matches in the whole name before exact dot segments (`en_US.fr.po` picks en over fr), and can take a region subtag for a language (`en-CA.json` as Catalan when only `ca` exists).
+   Fixed: an exact match of a whole segment wins first, then the longest match that starts at a language subtag; a region or script subtag is never read as a language.
+3. The batch endpoint, like imports, is not atomic: when someone saves the same empty cell between its read and its insert, it fails after its new keys were created.
+   Fixed: batches and imports write keys, translations and history in one D1 batch, which is one transaction. A cell found empty is inserted with `ON CONFLICT DO NOTHING` and then updated, and history rows read the stored text inside the transaction, so a save made meanwhile is updated and recorded instead of failing. When another request creates one of the same new keys first, the write is planned again, up to three times, and then answers 409 with nothing written.
+4. The batch endpoint adds no work units for the rows it writes, unlike imports (`chargeWork`), so MCP `set_translations` costs less of the rate limit than it did through imports.
+   Fixed: the batch charges the keys it created and the translations it inserted or updated, as imports do.
+5. The batch endpoint compares language tags case-sensitively (`pt-br` against a stored `pt-BR` gives 404), unlike imports.
+   Fixed: tags match ignoring case, items that differ only in the case of their tag name the same cell, and results use the project's spelling.
+6. Batch auto-MT spends its 40 model calls on changed keys in order, including keys whose targets are already filled, so a later key with a missing target can be skipped.
+   Fixed: each changed key costs one call per target language whose translation is empty; keys with none are not queued, and a key that does not fit no longer stops the keys after it.
+
+The automated review of the follow-up pull request (PR #7) raised four more points, checked against the code before it was merged:
+
+7. Detection read the `FR` of `app_FR.json` as the region of a language "app", so nothing was detected and the import kept the base language; production read French. This came from the fix to point 2.
+   Fixed: a three-letter part counts as a language before a region only when the browser knows the code or the project has that language, so `app_FR.json` and `web-DE.json` name French and German again, while `fil_PH.json` stays Filipino and `en-CA.json` still names no Catalan.
+8. A key deleted between the write's read and its batch loses that key's edits, which count as unchanged, while the other edits are saved.
+   Not changed: the database ends as it would had the edits come before the deletion (the key and its translations gone), and a translation the write would insert for the deleted key fails its foreign key, so the whole batch rolls back. Only the counts in the answer differ.
+9. Background auto-MT read each target language of a queued key with its own query. With point 6 queuing up to 40 keys, a project with many languages could pass the 1,000 D1 queries a request may make on the Paid plan.
+   Fixed: a key's translations are read in one query, so a key costs 2 queries plus about 4 for each translation it fills, at most about 240 for a batch (30 languages with one empty: 6 queries instead of 36). The write returns the row it filled, so its history points at that row even when another request inserted the empty translation meanwhile. A translation saved during the model call is still never overwritten; its model call is spent. On the Free plan's 50 queries per request the work can still stop part way.
+10. The generated MCP command names the instance with `--base-url`, so an MCP server that inherits `LOCODECK_API_KEY` and `LOCODECK_BASE_URL` for another instance sends that key to this one.
+   Fixed: with both variables set, a `--base-url` naming another instance exits with code 2 (`base_url_required`) without sending the key.

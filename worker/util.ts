@@ -1,15 +1,20 @@
 export const VERSION = "0.2.0";
 
+// Fields are assigned in the constructor rather than declared as parameter properties, so that
+// Node can load this module by stripping the types, as the tests that run without a server do.
 export class ApiError extends Error {
-  constructor(
-    public status: number,
-    public code: string,
-    message: string,
-    public details?: unknown,
-    // response headers that go with the error, such as Retry-After on a 429
-    public headers?: Record<string, string>,
-  ) {
+  status: number;
+  code: string;
+  details?: unknown;
+  // response headers that go with the error, such as Retry-After on a 429
+  headers?: Record<string, string>;
+
+  constructor(status: number, code: string, message: string, details?: unknown, headers?: Record<string, string>) {
     super(message);
+    this.status = status;
+    this.code = code;
+    this.details = details;
+    this.headers = headers;
   }
 }
 
@@ -120,9 +125,9 @@ export function checkKey(key: string): void {
 // D1 limits (https://developers.cloudflare.com/d1/platform/limits/): a statement binds at most 100
 // parameters and a value holds at most 2 MB; on the Workers Free plan a request makes at most 50 D1
 // calls, a batch counting as one. So a list of keys is bound as one JSON array per statement
-// (`IN (SELECT value FROM json_each(?))`), and writes go out in large batches.
+// (`IN (SELECT value FROM json_each(?))`), and a request's writes go out in one batch, which is also
+// one transaction.
 export const D1_LIST_CHUNK = 500; // 500 keys of at most 500 characters stay far below 2 MB
-export const D1_BATCH_CHUNK = 500;
 
 export function limitParam(url: URL, def = 50, max = 200): number {
   const raw = url.searchParams.get("limit");

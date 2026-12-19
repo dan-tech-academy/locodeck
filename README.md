@@ -183,7 +183,7 @@ Environment variables: `LOCODECK_BASE_URL`, `LOCODECK_API_KEY`, `LOCODECK_PROJEC
 
 Credentials, most specific first: `--api-key` or `LOCODECK_API_KEY`, then `--token`, then a project key saved with `login --api-key` (used only for its own project on its own instance), then the saved login. `projects` and `settings` act for your account, so they use the saved login even where a project key is saved. `logout` revokes the login and forgets saved project keys.
 
-A credential goes only to the instance it belongs to. A key or token given with `--api-key`, `LOCODECK_API_KEY` or `--token` goes to `--base-url` or `LOCODECK_BASE_URL` when one is set. Otherwise it goes to the instance that this copy of the CLI comes from, the saved login and the linked project all point to; when they point to different instances, the CLI exits with code 2 (`base_url_required`) instead of guessing.
+A credential goes only to the instance it belongs to. A key or token given with `--api-key`, `LOCODECK_API_KEY` or `--token` goes to `--base-url` or `LOCODECK_BASE_URL` when one is set. Otherwise it goes to the instance that this copy of the CLI comes from, the saved login and the linked project all point to; when they point to different instances, the CLI exits with code 2 (`base_url_required`) instead of guessing. With both `LOCODECK_API_KEY` and `LOCODECK_BASE_URL` set, the key belongs to that instance: a `--base-url` naming another one exits with code 2 (`base_url_required`) instead of sending the key there, which also keeps an MCP server that inherits your shell's environment from handing it to another instance. The same slug can name different projects on different instances, so when keys for a project are saved for more than one instance, a command needs `--base-url`, `LOCODECK_BASE_URL` or a linked repository to pick one, and otherwise exits with code 2 (`base_url_required`) too.
 
 Exit codes: `0` ok, `1` error (error envelope on stderr/stdout), `2` usage.
 
@@ -215,7 +215,7 @@ claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/m
   --header "Authorization: Bearer ldk_prj_…"
 ```
 
-Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with `LOCODECK_API_KEY`, the project key saved for `--project`, or your saved login. With a saved key the configuration holds no secret: `claude mcp add locodeck -- locodeck mcp --project my-app`.
+Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with `LOCODECK_API_KEY`, the project key saved for `--project`, or your saved login. With a saved key the configuration holds no secret, and `--base-url` keeps it on the instance the key belongs to: `claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dan-tran.workers.dev`.
 
 ```json
 {
@@ -444,7 +444,7 @@ locodeck translate --lang vi        # fill missing with AI
 locodeck push                       # sync up local edits
 ```
 
-To start from an existing repository, open a project that has no keys yet and choose **Create setup prompt** (on the overview, or **Set up with an AI agent** in the empty editor). The prompt carries a new `read,write` key for that project, shown once and revocable in Settings, and walks a coding agent through `install.sh`, `locodeck login --api-key`, `locodeck mcp --project`, `locodeck init`, `locodeck languages add` and `locodeck push`. The dashboard watches for the first keys and links to the editor when they arrive.
+To start from an existing repository, open a project that has no keys yet and choose **Create setup prompt** (on the overview, or **Set up with an AI agent** in the empty editor). The prompt carries a new `read,write` key for that project, shown once and revocable in Settings, and walks a coding agent through `install.sh`, `locodeck login --api-key`, `locodeck mcp --project`, `locodeck init`, `locodeck languages add` and `locodeck push`. The login, MCP and `init` commands name the instance with `--base-url`, and the commands after `init` follow the link, so a project with the same slug on another instance is never touched. The dashboard watches for the first keys and links to the editor when they arrive.
 
 ## Roadmap
 

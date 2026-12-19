@@ -909,13 +909,16 @@ const schemas: Record<SchemaName, JsonObject> = {
           properties: {
             queued_keys: {
               ...COUNT,
-              description: "Base-language keys whose text changed and that are machine translated in the background.",
+              description: text(
+                "Base-language keys whose text changed and that are machine translated in the background, into the",
+                "languages where their translation is empty.",
+              ),
             },
             skipped_keys: {
               ...COUNT,
               description: text(
-                "Changed base-language keys left out: one request queues at most 40 model calls, one per key and",
-                "target language. Fill them in with POST /v1/projects/{slug}/translate.",
+                "Changed base-language keys left out: one request queues at most 40 model calls, one per empty",
+                "translation. Fill them in with POST /v1/projects/{slug}/translate.",
               ),
             },
           },
@@ -2186,11 +2189,14 @@ const paths: JsonObject = {
         "Sets up to 500 translations in one request, across at most 10 combinations of language and namespace,",
         "and creates the keys that do not exist yet. Every item is checked before anything is written, so one bad",
         "item rejects the whole request: the message starts with items[i] and details.index names the item.",
-        "Unknown languages return 404. Idempotent: unchanged texts keep their review state and changed texts become",
+        "Language tags match the project's languages ignoring case, and results use the project's spelling;",
+        "unknown languages return 404. Keys, translations and history are written in one transaction: when the",
+        "request fails, nothing is written. 409 means other requests kept creating the same keys meanwhile; send",
+        "the request again. Idempotent: unchanged texts keep their review state and changed texts become",
         "translated. Changes are recorded in the history, and each language and namespace fires import.completed.",
         "When the project has auto_mt on and the credential may translate, changed base-language texts are",
-        "machine translated in the background, up to 40 model calls per request: auto_mt says how many keys were",
-        "queued and how many were left out.",
+        "machine translated in the background, up to 40 model calls per request, one per empty translation:",
+        "auto_mt says how many keys were queued and how many were left out.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("TranslationBatchRequest", {
@@ -2200,7 +2206,7 @@ const paths: JsonObject = {
           { key: "e.404", namespace: "errors", language: "vi", text: "Không tìm thấy" },
         ],
       }),
-      errors: [400, 404],
+      errors: [400, 404, 409],
       responses: {
         "200": jsonResponse("Counters per language and namespace.", schemaRef("TranslationBatchResult"), {
           results: [
@@ -2383,8 +2389,10 @@ const paths: JsonObject = {
         "Upserts the entries of a file into one language and namespace, creating missing keys. Every text is",
         "validated as an ICU message and every key checked before anything is written, so one bad entry rejects",
         "the whole request. At most 2000 distinct keys per request; split larger files into chunks. When a key",
-        "appears twice, the last entry wins. Idempotent: the counters report what changed, unchanged texts keep",
-        "their review state and changed texts become translated. Fires import.completed. Does not trigger auto-MT.",
+        "appears twice, the last entry wins. Keys, translations and history are written in one transaction: when",
+        "the request fails, nothing is written. 409 means other requests kept creating the same keys meanwhile;",
+        "send the request again. Idempotent: the counters report what changed, unchanged texts keep their review",
+        "state and changed texts become translated. Fires import.completed. Does not trigger auto-MT.",
       ),
       access: projectKey("write"),
       requestBody: jsonBodyExamples("ImportRequest", {
@@ -2427,7 +2435,7 @@ const paths: JsonObject = {
           },
         },
       }),
-      errors: [400, 404],
+      errors: [400, 404, 409],
       responses: {
         "200": jsonResponse("Import counters.", schemaRef("ImportResult"), EXAMPLE_IMPORT_RESULT),
       },

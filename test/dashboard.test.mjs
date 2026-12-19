@@ -29,6 +29,34 @@ test("an imported file's name picks the most specific project language", () => {
   assert.equal(detectLanguage("pt_PT.json", ["pt", "en"]), "pt");
 });
 
+test("an exact locale in the name wins, and a region or script is never taken for a language", () => {
+  // a whole dot segment that is a project tag beats a partial match elsewhere in the name
+  assert.equal(detectLanguage("en_US.fr.po", ["en", "fr"]), "fr");
+  assert.equal(detectLanguage("fr.en_US.po", ["en", "fr"]), "fr");
+  // Canadian English, Brazilian Portuguese and Swiss French name no Catalan, Breton or Chamorro
+  assert.equal(detectLanguage("en-CA.json", ["ca", "vi"]), null);
+  assert.equal(detectLanguage("en_ca.json", ["ca", "vi"]), null);
+  assert.equal(detectLanguage("pt-br.json", ["br", "en"]), null);
+  assert.equal(detectLanguage("messages_fr_CH.json", ["ch", "en"]), null);
+  assert.equal(detectLanguage("zh_Hant_TW.json", ["tw", "en"]), null);
+  // falling back toward the language
+  assert.equal(detectLanguage("messages_fr_CA.json", ["fr", "fr-CA", "ca"]), "fr-CA");
+  assert.equal(detectLanguage("messages_fr_CA.json", ["fr", "ca"]), "fr");
+  assert.equal(detectLanguage("es-419.json", ["es", "en"]), "es");
+  // a language inside a longer name, in either case
+  assert.equal(detectLanguage("app_en.arb", ["en", "vi"]), "en");
+  assert.equal(detectLanguage("messages_EN.json", ["en", "vi"]), "en");
+  assert.equal(detectLanguage("values-fr-rCA/strings.xml", ["fr", "en"]), "fr");
+  // after a short word that is no language, an upper-case code is the language, not a region
+  assert.equal(detectLanguage("app_FR.json", ["en", "fr"]), "fr");
+  assert.equal(detectLanguage("web-DE.json", ["en", "de"]), "de");
+  assert.equal(detectLanguage("ios_ES_MX.json", ["en", "es"]), "es");
+  // a three-letter language before its region is still one
+  assert.equal(detectLanguage("fil_PH.json", ["en", "fil"]), "fil");
+  assert.equal(detectLanguage("fil_PH.json", ["en", "ph"]), null);
+  assert.equal(detectLanguage("xyz_DE.json", ["en", "de", "xyz"]), "xyz");
+});
+
 test("the SDK snippet escapes the sample key and text, and names a namespace other than default", () => {
   const snippet = sdkSnippet("my-app", "vi", 'a"b<c>', "</script><b>&'", "errors");
   assert.ok(snippet.includes('<span data-lk="a&quot;b&lt;c&gt;">&lt;/script&gt;&lt;b&gt;&amp;&#39;</span>'), snippet);
@@ -43,13 +71,23 @@ test("the SDK snippet escapes the sample key and text, and names a namespace oth
   assert.ok(!sdkSnippet("my-app", "vi", "k", "t").includes("namespace:"));
 });
 
-test("the agent setup prompt pins the key to its instance and names the file format", () => {
+test("the agent setup prompt pins the key, the link and the MCP server to its instance, and names the file format", () => {
   const prompt = agentSetupPrompt({
     origin: "https://locodeck.test",
     project: { slug: "my-app", name: "My app", base_language: "en", languages: [{ tag: "en", is_base: true }] },
     key: "ldk_prj_example",
   });
   assert.match(prompt, /locodeck login --api-key ldk_prj_example --project my-app --base-url https:\/\/locodeck\.test$/m);
+  assert.match(prompt, /^ {3}locodeck init --project my-app --base-url https:\/\/locodeck\.test --dir <folder> --format <format>$/m);
+  // the commands that run before the repository is linked name the instance themselves
+  const unlinked = prompt.match(/locodeck (login|init|mcp) --[^\n]*/g);
+  assert.equal(unlinked.length, 5, unlinked.join("\n"));
+  for (const command of unlinked) assert.match(command, / --base-url https:\/\/locodeck\.test(?=\s|\.\s|\.?$)/, command);
+  for (const line of prompt.split("\n").filter((l) => /^ {3}(Cursor|VS Code) /.test(l))) {
+    const config = JSON.parse(line.slice(line.indexOf("{")));
+    const server = (config.mcpServers || config.servers).locodeck;
+    assert.deepEqual(server.args, ["mcp", "--project", "my-app", "--base-url", "https://locodeck.test"]);
+  }
   assert.match(prompt, /locodeck push --file <path> --lang <tag> --format <format>/);
   assert.match(prompt, /Gettext plural entries/);
 });

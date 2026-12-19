@@ -5,7 +5,7 @@ import {
   getLanguage,
   getKey,
   bulkUpsertTranslations,
-  upsertTranslations,
+  writeCells,
   countOutcomes,
   actorLabel,
 } from "../core.ts";
@@ -13,7 +13,7 @@ import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
-import { mtChars, refundMt, reserveMt } from "../limits.ts";
+import { chargeWork, mtChars, refundMt, reserveMt, workUnits } from "../limits.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -28,7 +28,6 @@ import {
   encodeKeyCursor,
   decodeKeyCursor,
   ApiError,
-  D1_BATCH_CHUNK,
   D1_LIST_CHUNK,
 } from "../util.ts";
 
@@ -539,7 +538,8 @@ const BATCH_MAX_ITEMS = 500;
 // each language and namespace in a batch is reported, and announced to webhooks, on its own
 const BATCH_MAX_GROUPS = 10;
 // Base-language edits in a batch are machine translated after the response, like single edits,
-// within the time a request keeps running in the background: at most this many model calls.
+// within the time a request keeps running in the background: at most this many model calls, one
+// per empty translation.
 export const BATCH_AUTO_MT_CALLS = 40;
 
 type BatchItem = { key: string; namespace: string; language: string; text: string };
@@ -576,15 +576,23 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
   if (raw.length > BATCH_MAX_ITEMS) {
     throw err(400, "validation", `Too many items in one request (max ${BATCH_MAX_ITEMS}); split them`, { field: "items" });
   }
+  const langRows = await c.env.DB
+    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ?")
+    .bind(project.id)
+    .all<import("../core.ts").Language>();
+  const languages = langRows.results ?? [];
+  // language tags match ignoring case, as everywhere else; items carry the project's spelling
+  const langByTag = new Map(languages.map((l) => [l.tag.toLowerCase(), l]));
   // the last item for a key, namespace and language wins, as in an import
   const items = new Map<string, BatchItem>();
   for (const [i, r] of raw.entries()) {
     const item = batchItem(r, i);
-    items.set(JSON.stringify([item.namespace, item.key, item.language]), item);
+    item.language = langByTag.get(item.language.toLowerCase())?.tag ?? item.language;
+    items.set(JSON.stringify([item.namespace, item.key, item.language.toLowerCase()]), item);
   }
   const groups = new Map<string, { language: string; namespace: string; items: BatchItem[] }>();
   for (const item of items.values()) {
-    const id = JSON.stringify([item.language, item.namespace]);
+    const id = JSON.stringify([item.language.toLowerCase(), item.namespace]);
     if (!groups.has(id)) groups.set(id, { language: item.language, namespace: item.namespace, items: [] });
     groups.get(id)!.items.push(item);
   }
@@ -593,59 +601,28 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
       field: "items",
     });
   }
-
-  const langRows = await c.env.DB
-    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ?")
-    .bind(project.id)
-    .all<import("../core.ts").Language>();
-  const languages = langRows.results ?? [];
-  const langByTag = new Map(languages.map((l) => [l.tag, l]));
   for (const g of groups.values()) {
-    if (!langByTag.has(g.language)) throw err(404, "not_found", `Language '${g.language}' not found`);
+    if (!langByTag.has(g.language.toLowerCase())) throw err(404, "not_found", `Language '${g.language}' not found`);
   }
 
-  // the keys that exist, then the ones to create
-  const pairs = [...new Map([...items.values()].map((it) => [JSON.stringify([it.namespace, it.key]), it])).values()];
-  const keyIds = new Map<string, string>();
-  for (let i = 0; i < pairs.length; i += D1_LIST_CHUNK) {
-    const chunk = pairs.slice(i, i + D1_LIST_CHUNK).map((it) => [it.namespace, it.key]);
-    const rows = await c.env.DB
-      .prepare(
-        `SELECT k.id, k.namespace, k.key FROM json_each(?) j
-         JOIN keys k ON k.project_id = ? AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`,
-      )
-      .bind(JSON.stringify(chunk), project.id)
-      .all<{ id: string; namespace: string; key: string }>();
-    for (const r of rows.results ?? []) keyIds.set(JSON.stringify([r.namespace, r.key]), r.id);
-  }
-  const created = new Set<string>();
-  const inserts: D1PreparedStatement[] = [];
-  for (const it of pairs) {
-    const id = JSON.stringify([it.namespace, it.key]);
-    if (keyIds.has(id)) continue;
-    const keyId = uuid();
-    keyIds.set(id, keyId);
-    created.add(id);
-    inserts.push(
-      c.env.DB
-        .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, '')")
-        .bind(keyId, project.id, it.namespace, it.key),
-    );
-  }
-  for (let i = 0; i < inserts.length; i += D1_BATCH_CHUNK) await c.env.DB.batch(inserts.slice(i, i + D1_BATCH_CHUNK));
-
-  // state left unspecified: unchanged texts keep their review state, changed ones become translated
+  // keys, translations and history in one transaction: the whole batch is written, or none of it.
+  // State left unspecified: unchanged texts keep their review state, changed ones become translated.
   const ordered = [...groups.values()].flatMap((g) => g.items);
-  const outcomes = await upsertTranslations(
+  const { outcomes, keyIds, created } = await writeCells(
     c.env.DB,
+    project.id,
     ordered.map((it) => ({
-      keyId: keyIds.get(JSON.stringify([it.namespace, it.key]))!,
-      languageId: langByTag.get(it.language)!.id,
+      namespace: it.namespace,
+      key: it.key,
+      languageId: langByTag.get(it.language.toLowerCase())!.id,
       text: it.text,
       mt: 0,
     })),
     actorLabel(a),
   );
+  const total = countOutcomes(outcomes);
+  // rows written count against the caller's rate limit allowance, as for an import
+  await chargeWork(c, workUnits.imported(created.size + total.inserted + total.updated));
 
   let offset = 0;
   const counted = new Set<string>();
@@ -676,16 +653,44 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
   const base = languages.find((l) => l.is_base);
   const targets = languages.length - 1;
   if (project.auto_mt && c.env.AI && hasScope(a, "translate") && base && targets > 0) {
+    const keyIdOf = (it: BatchItem) => keyIds.get(JSON.stringify([it.namespace, it.key]))!;
     const changed = ordered.filter((it, i) => it.language === base.tag && it.text !== "" && outcomes[i] !== "unchanged");
-    const queued = changed.slice(0, Math.floor(BATCH_AUTO_MT_CALLS / targets));
-    autoMt = { queued_keys: queued.length, skipped_keys: changed.length - queued.length };
+    // the model calls go to empty translations, read after this batch wrote its own: a key whose
+    // other languages are all filled needs none
+    const targetIds = JSON.stringify(languages.filter((l) => !l.is_base).map((l) => l.id));
+    const filled = new Map<string, number>();
+    for (let i = 0; i < changed.length; i += D1_LIST_CHUNK) {
+      const rows = await c.env.DB
+        .prepare(
+          `SELECT key_id, COUNT(*) AS n FROM translations
+           WHERE key_id IN (SELECT value FROM json_each(?)) AND language_id IN (SELECT value FROM json_each(?)) AND text <> ''
+           GROUP BY key_id`,
+        )
+        .bind(JSON.stringify(changed.slice(i, i + D1_LIST_CHUNK).map(keyIdOf)), targetIds)
+        .all<{ key_id: string; n: number }>();
+      for (const r of rows.results ?? []) filled.set(r.key_id, r.n);
+    }
+    const queued: BatchItem[] = [];
+    let calls = 0;
+    let skipped = 0;
+    for (const it of changed) {
+      const empty = targets - (filled.get(keyIdOf(it)) ?? 0);
+      if (empty <= 0) continue;
+      if (calls + empty > BATCH_AUTO_MT_CALLS) {
+        skipped++;
+        continue;
+      }
+      calls += empty;
+      queued.push(it);
+    }
+    autoMt = { queued_keys: queued.length, skipped_keys: skipped };
     if (queued.length) {
       const env = c.env;
       const ctx = c.executionCtx;
       ctx.waitUntil(
         (async () => {
           for (const it of queued) {
-            await autoTranslateKey(ctx, env, project, keyIds.get(JSON.stringify([it.namespace, it.key]))!, it.key, it.namespace, base);
+            await autoTranslateKey(ctx, env, project, keyIdOf(it), it.key, it.namespace, base);
           }
         })(),
       );
@@ -696,10 +701,16 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
 
 async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: import("../core.ts").Project, keyId: string, key: string, namespace: string, base: import("../core.ts").Language): Promise<void> {
   try {
-    const src = await env.DB
-      .prepare("SELECT text FROM translations WHERE key_id = ? AND language_id = ?")
-      .bind(keyId, base.id)
-      .first<{ text: string }>();
+    // one read for the base text and every translation of the key, so that a key costs two
+    // queries plus a few per translation it fills, whatever the number of languages: a request
+    // has a limited number of D1 queries, and the background work shares them. A translation saved
+    // after this read is safe: the write below fills only a translation that is still empty.
+    const rows = await env.DB
+      .prepare("SELECT id, language_id, text FROM translations WHERE key_id = ?")
+      .bind(keyId)
+      .all<{ id: string; language_id: string; text: string }>();
+    const byLanguage = new Map((rows.results ?? []).map((r) => [r.language_id, r]));
+    const src = byLanguage.get(base.id);
     if (!src || src.text === "") return;
     const targets = await env.DB
       .prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 0")
@@ -707,10 +718,7 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
       .all<{ id: string; tag: string }>();
     const srcLang = base.tag.split("-")[0].toLowerCase();
     for (const t of targets.results ?? []) {
-      const existing = await env.DB
-        .prepare("SELECT id, text FROM translations WHERE key_id = ? AND language_id = ?")
-        .bind(keyId, t.id)
-        .first<{ id: string; text: string }>();
+      const existing = byLanguage.get(t.id);
       if (existing && existing.text !== "") continue;
       // the instance-wide daily cap (worker/limits.ts): once today's allowance is used up, the
       // remaining languages stay missing like any other untranslated string
@@ -731,22 +739,23 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
         if (!mtText) continue;
         // atomic conditional upsert: never overwrite a translation that became
         // non-empty after the initial missing check (a translator saving during
-        // machine generation)
-        const tid = existing?.id ?? uuid();
+        // machine generation). It returns the row it wrote, which is another
+        // request's when that one inserted the empty translation meanwhile.
         const writeAt = nowIso();
-        const res = await env.DB
+        const written = await env.DB
           .prepare(
             `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at) VALUES (?, ?, ?, ?, 'translated', 1, ?)
-             ON CONFLICT(key_id, language_id) DO UPDATE SET text = excluded.text, state = 'translated', mt = 1, updated_at = excluded.updated_at WHERE translations.text = ''`,
+             ON CONFLICT(key_id, language_id) DO UPDATE SET text = excluded.text, state = 'translated', mt = 1, updated_at = excluded.updated_at WHERE translations.text = ''
+             RETURNING id`,
           )
-          .bind(tid, keyId, t.id, mtText, writeAt)
-          .run();
-        if ((res.meta?.changes ?? 0) === 0) continue;
+          .bind(existing?.id ?? uuid(), keyId, t.id, mtText, writeAt)
+          .first<{ id: string }>();
+        if (!written) continue;
         // stamp history with the upsert time so it cannot appear newer than a
         // human edit that landed between the upsert and this insert
         await env.DB
           .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, created_at) VALUES (?, ?, ?, ?, 'machine', NULL, ?)")
-          .bind(uuid(), tid, existing?.text ?? null, mtText, writeAt)
+          .bind(uuid(), written.id, existing?.text ?? null, mtText, writeAt)
           .run();
         fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
       } catch {

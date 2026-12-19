@@ -1,5 +1,5 @@
 import type { Actor } from "./auth.ts";
-import { err, uuid, nowIso, D1_BATCH_CHUNK, D1_LIST_CHUNK } from "./util.ts";
+import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 
 export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
@@ -51,88 +51,179 @@ export async function getKey(
     .first<KeyRow>();
 }
 
-async function batchRun(db: D1Database, stmts: D1PreparedStatement[]): Promise<void> {
-  for (let i = 0; i < stmts.length; i += D1_BATCH_CHUNK) {
-    await db.batch(stmts.slice(i, i + D1_BATCH_CHUNK));
-  }
-}
-
 export type TranslationWrite = { keyId: string; languageId: string; text: string; state?: string; mt: number };
 export type WriteOutcome = "inserted" | "updated" | "unchanged";
 
+// The state a written cell gets, worked out in SQL from the row as it is when the write runs. When
+// the caller gives no state, an unchanged text keeps its state (re-imports must not wipe review
+// approvals) and a changed one needs review again: translated. Empty text is always untranslated.
+// `text` and `state` are the row's columns; the other arguments are parameters.
+const nextState = (newText: string, givenState: string, text: string, state: string) =>
+  `CASE WHEN ${newText} = '' THEN 'untranslated' WHEN ${givenState} IS NOT NULL THEN ${givenState}
+   WHEN ${text} = ${newText} THEN ${state} ELSE 'translated' END`;
+
+// A cell that was missing when the write was planned. Another request may have saved it since.
+const INSERT_CELL = `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at)
+  VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 = '' THEN 'untranslated' ELSE COALESCE(?5, 'translated') END, ?6, ?7)
+  ON CONFLICT (key_id, language_id) DO NOTHING`;
+// The history of the cell, written before the update below so that it holds the text the update
+// replaces: the row this write inserted (?2, no old text), or a row it is about to change.
+const RECORD_CELL = `INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name)
+  SELECT ?1, t.id, CASE WHEN t.id = ?2 THEN NULL ELSE t.text END, ?3, ?4, ?5, ?6 FROM translations t
+  WHERE t.key_id = ?7 AND t.language_id = ?8
+    AND (t.id = ?2 OR t.text <> ?3 OR t.state <> ${nextState("?3", "?9", "t.text", "t.state")})`;
+// A row this write did not insert, when the write changes it.
+const UPDATE_CELL = `UPDATE translations SET text = ?1, state = ${nextState("?1", "?2", "text", "state")}, mt = ?3, updated_at = ?4
+  WHERE key_id = ?5 AND language_id = ?6 AND id <> ?7
+    AND (text <> ?1 OR state <> ${nextState("?1", "?2", "text", "state")})`;
+
+type TranslationPlan = {
+  statements: D1PreparedStatement[];
+  // what happened to each item, from the batch results of `statements`
+  outcomes(results: D1Result[]): WriteOutcome[];
+};
+
 /**
- * Idempotent bulk upsert of translations in any number of languages. Returns what happened to
- * each item, in order. Records history for inserts and updates. Items name each key and language
- * once; the reads take one query per 500 keys and the writes go out in batches.
+ * Plans an idempotent upsert of translations in any number of languages, with history for every
+ * insert and update. Items name each key and language once; the reads take one query per 500 keys.
+ * What the read finds only decides which statements to send: whether a cell is inserted or updated,
+ * its state and the old text its history keeps are decided in SQL when the statements run, so a
+ * cell another request saves in between is updated, not inserted twice. A cell the read finds
+ * unchanged gets no statement, as if this write had run before the other one.
  */
-export async function upsertTranslations(db: D1Database, items: TranslationWrite[], by: HistoryActor): Promise<WriteOutcome[]> {
+async function planTranslationWrites(db: D1Database, items: TranslationWrite[], by: HistoryActor): Promise<TranslationPlan> {
   const pair = (keyId: string, languageId: string) => `${keyId}\n${languageId}`;
   const languageIds = JSON.stringify([...new Set(items.map((it) => it.languageId))]);
   const keyIds = [...new Set(items.map((it) => it.keyId))];
-  const existingByPair = new Map<string, { id: string; text: string; state: string }>();
+  const existingByPair = new Map<string, { text: string; state: string }>();
   for (let i = 0; i < keyIds.length; i += D1_LIST_CHUNK) {
     const chunk = keyIds.slice(i, i + D1_LIST_CHUNK);
     const rows = await db
       .prepare(
-        `SELECT id, key_id, language_id, text, state FROM translations
+        `SELECT key_id, language_id, text, state FROM translations
          WHERE key_id IN (SELECT value FROM json_each(?)) AND language_id IN (SELECT value FROM json_each(?))`,
       )
       .bind(JSON.stringify(chunk), languageIds)
-      .all<{ id: string; key_id: string; language_id: string; text: string; state: string }>();
+      .all<{ key_id: string; language_id: string; text: string; state: string }>();
     for (const r of rows.results ?? []) existingByPair.set(pair(r.key_id, r.language_id), r);
   }
 
   const now = nowIso();
-  const stmts: D1PreparedStatement[] = [];
-  const outcomes: WriteOutcome[] = [];
+  const statements: D1PreparedStatement[] = [];
+  // per item: the index of its insert (-1 when the cell existed) and of its update, or null
+  const written: ({ insertAt: number; updateAt: number } | null)[] = [];
   for (const it of items) {
+    const given = it.state ?? null;
     const existing = existingByPair.get(pair(it.keyId, it.languageId));
-    if (!existing) {
-      const id = uuid();
-      // empty text can never be reviewed/translated: it is untranslated by definition
-      const state = it.text === "" ? "untranslated" : (it.state ?? "translated");
-      stmts.push(
-        db
-          .prepare(
-            "INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          )
-          .bind(id, it.keyId, it.languageId, it.text, state, it.mt, now),
-        db
-          .prepare(
-            "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name) VALUES (?, ?, NULL, ?, ?, ?, ?)",
-          )
-          .bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName),
-      );
-      outcomes.push("inserted");
-      continue;
+    if (existing) {
+      const state = it.text === "" ? "untranslated" : (given ?? (existing.text === it.text ? existing.state : "translated"));
+      if (existing.text === it.text && existing.state === state) {
+        written.push(null);
+        continue;
+      }
     }
-    // When the caller does not specify a state: preserve the existing one if the
-    // text is unchanged (re-imports must not wipe review approvals); when the
-    // text changed it needs re-review — 'translated', or 'untranslated' if the
-    // new text is empty.
-    const textChanged = existing.text !== it.text;
-    const state =
-      it.text === ""
-        ? "untranslated"
-        : (it.state ?? (textChanged ? "translated" : existing.state));
-    if (textChanged || existing.state !== state) {
-      stmts.push(
-        db
-          .prepare("UPDATE translations SET text = ?, state = ?, mt = ?, updated_at = ? WHERE id = ?")
-          .bind(it.text, state, it.mt, now, existing.id),
-        db
-          .prepare(
-            "INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          )
-          .bind(uuid(), existing.id, existing.text, it.text, by.actorType, by.actorId, by.actorName),
-      );
-      outcomes.push("updated");
-    } else {
-      outcomes.push("unchanged");
+    // the id this write gives a cell it inserts; for a cell that existed it matches no row
+    const id = existing ? "" : uuid();
+    let insertAt = -1;
+    if (!existing) {
+      insertAt = statements.length;
+      statements.push(db.prepare(INSERT_CELL).bind(id, it.keyId, it.languageId, it.text, given, it.mt, now));
+    }
+    statements.push(
+      db
+        .prepare(RECORD_CELL)
+        .bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, given),
+    );
+    written.push({ insertAt, updateAt: statements.length });
+    statements.push(db.prepare(UPDATE_CELL).bind(it.text, given, it.mt, now, it.keyId, it.languageId, id));
+  }
+
+  const changed = (res: D1Result | undefined) => (res?.meta?.changes ?? 0) > 0;
+  return {
+    statements,
+    outcomes: (results) =>
+      written.map((w) => {
+        if (!w) return "unchanged";
+        if (w.insertAt >= 0 && changed(results[w.insertAt])) return "inserted";
+        return changed(results[w.updateAt]) ? "updated" : "unchanged";
+      }),
+  };
+}
+
+/**
+ * Idempotent bulk upsert of translations in any number of languages, in one transaction. Returns
+ * what happened to each item, in order. Records history for inserts and updates.
+ */
+export async function upsertTranslations(db: D1Database, items: TranslationWrite[], by: HistoryActor): Promise<WriteOutcome[]> {
+  const plan = await planTranslationWrites(db, items, by);
+  return plan.outcomes(plan.statements.length ? await db.batch(plan.statements) : []);
+}
+
+export type CellWrite = { namespace: string; key: string; languageId: string; text: string; mt: number };
+export type CellWriteResult = {
+  // what happened to each cell, in order
+  outcomes: WriteOutcome[];
+  // key IDs by JSON.stringify([namespace, key])
+  keyIds: Map<string, string>;
+  // the keys this write created, by JSON.stringify([namespace, key])
+  created: Set<string>;
+};
+
+const keyName = (namespace: string, key: string) => JSON.stringify([namespace, key]);
+
+/**
+ * Upserts translations of keys named by namespace and key, and creates the keys that do not exist.
+ * The keys, the translations and their history go out in one batch, which D1 runs as one
+ * transaction: the write happens in full or not at all. When another request creates one of the
+ * keys first, the transaction fails on the key's unique name and the write is planned again from a
+ * fresh read; after three such failures in a row it gives up with 409.
+ */
+export async function writeCells(db: D1Database, projectId: string, cells: CellWrite[], by: HistoryActor): Promise<CellWriteResult> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await writeCellsOnce(db, projectId, cells, by);
+    } catch (e) {
+      if (!/UNIQUE constraint failed: keys\./.test(e instanceof Error ? e.message : String(e))) throw e;
+      if (attempt === 3) {
+        throw err(409, "conflict", "Other requests kept creating the same keys meanwhile; nothing was written. Send the request again.");
+      }
     }
   }
-  await batchRun(db, stmts);
-  return outcomes;
+}
+
+async function writeCellsOnce(db: D1Database, projectId: string, cells: CellWrite[], by: HistoryActor): Promise<CellWriteResult> {
+  const names = [...new Map(cells.map((c) => [keyName(c.namespace, c.key), [c.namespace, c.key]])).values()];
+  const keyIds = new Map<string, string>();
+  for (let i = 0; i < names.length; i += D1_LIST_CHUNK) {
+    const rows = await db
+      .prepare(
+        `SELECT k.id, k.namespace, k.key FROM json_each(?) j
+         JOIN keys k ON k.project_id = ? AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`,
+      )
+      .bind(JSON.stringify(names.slice(i, i + D1_LIST_CHUNK)), projectId)
+      .all<{ id: string; namespace: string; key: string }>();
+    for (const r of rows.results ?? []) keyIds.set(keyName(r.namespace, r.key), r.id);
+  }
+  const created = new Set<string>();
+  const keyInserts: D1PreparedStatement[] = [];
+  for (const [namespace, key] of names) {
+    const name = keyName(namespace, key);
+    if (keyIds.has(name)) continue;
+    const id = uuid();
+    keyIds.set(name, id);
+    created.add(name);
+    keyInserts.push(
+      db.prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, '')").bind(id, projectId, namespace, key),
+    );
+  }
+  const plan = await planTranslationWrites(
+    db,
+    cells.map((c) => ({ keyId: keyIds.get(keyName(c.namespace, c.key))!, languageId: c.languageId, text: c.text, mt: c.mt })),
+    by,
+  );
+  const statements = [...keyInserts, ...plan.statements];
+  const results = statements.length ? await db.batch(statements) : [];
+  return { outcomes: plan.outcomes(results.slice(keyInserts.length)), keyIds, created };
 }
 
 export function countOutcomes(outcomes: WriteOutcome[]): { inserted: number; updated: number; unchanged: number } {

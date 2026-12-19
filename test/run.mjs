@@ -52,8 +52,10 @@ console.log("dev server ready, running tests");
 
 // The limits suite fills the instance-wide daily counters (machine translation characters, rows
 // written), which would fail the calls of the other suites, so it runs after them instead of
-// alongside. The dashboard and turnstile suites need no server; they run with the first group.
-const runs = [["api", "cli", "dashboard", "mcp", "oauth", "openapi", "turnstile"], ["limits"]];
+// alongside. The writes suite adds triggers to the database; it runs last, alone, so no other
+// suite's writes meet them. The core, dashboard and turnstile suites need no server; they run with
+// the first group.
+const runs = [["api", "cli", "core", "dashboard", "mcp", "oauth", "openapi", "turnstile"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   const t = spawnSync("node", ["--test", ...names.map((name) => `test/${name}.test.mjs`)], {
