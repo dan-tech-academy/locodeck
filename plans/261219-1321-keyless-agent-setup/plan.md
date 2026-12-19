@@ -1,6 +1,6 @@
 # Keyless agent setup: sign in by approving in the browser
 
-Status: implemented on branch `claude/peaceful-gauss-waai4l` for a new pull request, waiting for the user's review. Not deployed: the user reviews screenshots and test results first, as for every change so far.
+Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`.
 
 ## Outcome
 
@@ -45,3 +45,11 @@ The "Set up with your AI agent" prompt holds no secret. It names only the instan
 ## Rollout (after the user's go-ahead)
 
 Back up the database (Time Travel bookmark and an export), apply migration 0008 to the remote database, then deploy the Worker with the new dashboard files. The old setup prompts keep working: `login --api-key` is unchanged.
+
+## Deployment (2026-12-19)
+
+- Restore point before any change: Time Travel bookmark `00000015-00000000-00005146-4118c05861654ebdded6bc2475aba65e` (`wrangler d1 time-travel restore locodeck --bookmark=<bookmark>`), and a SQL export kept outside the repository.
+- Remote D1: migration 0008 applied; `device_logins` and its two indexes exist.
+- Worker: version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494` from main 122cc1f. It replaced `1abba45c-3585-4361-ad89-11d37b41107e` (`wrangler rollback <version-id>`). The five dashboard files that changed (`public/css/views.css`, `public/js/app.js`, `public/js/snippets.js`, `public/js/views/agent-setup.js` and the new `public/js/views/device.js`) were uploaded through the Cloudflare API first, as for the earlier deployments, and the temporary staging object was deleted afterwards.
+- Checked on production without an account: `/v1/health`; `GET /device` sends the browser to the approval page, with and without a code; the five files are served byte for byte as in main; the OpenAPI document lists the five device routes; starting a request with a malformed slug answers 400, collecting with an unknown device code answers 410 (so the new table is queried), and looking a code up without a session answers 401; the served CLI defaults to the production origin and offers `login --project`; the approval page, opened signed out, asks to log in and logs no errors.
+- Not checked on production: a whole approval, which needs an account there and leaves a key in a project.
