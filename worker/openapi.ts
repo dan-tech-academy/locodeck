@@ -783,7 +783,10 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "object",
     required: ["languages", "data", "next_cursor"],
     properties: {
-      languages: { ...arrayOf({ type: "string" }), description: "The requested tags, deduplicated, in request order." },
+      languages: {
+        ...arrayOf({ type: "string" }),
+        description: "The requested languages in request order, without duplicates, spelled as the project stores them.",
+      },
       data: arrayOf(schemaRef("MatrixRow")),
       next_cursor: { type: ["string", "null"], description: "Cursor for the next page; null on the last page." },
     },
@@ -1788,7 +1791,7 @@ const paths: JsonObject = {
       summary: "List keys",
       description: text(
         "Lists keys with cursor pagination, optionally filtered by namespace and by part of the key name.",
-        "Rows are ordered by internal id, which is stable but not alphabetical. To read texts, use",
+        "Rows are ordered by namespace, then key name. To read texts, use",
         "GET /v1/projects/{slug}/translations. No side effects.",
       ),
       access: projectKey("read"),
@@ -2018,7 +2021,7 @@ const paths: JsonObject = {
       description: text(
         "Compares each non-empty base-language text with its translation in the requested language and returns",
         "the keys that have issues (see QAIssue for the checks). Returns at most limit keys, scanning up to",
-        "5 times limit keys that have base text, ordered by internal id; there is no cursor.",
+        "5 times limit keys that have base text, ordered by namespace and key name; there is no cursor.",
         "The language must not be the base language (400); a project without a base language returns 409.",
         "No side effects.",
       ),
@@ -2800,7 +2803,9 @@ function describeApi(origin: string): string {
       "`GET /v1/projects/{slug}/keys`, `GET /v1/projects/{slug}/translations` and",
       "`GET /v1/projects/{slug}/translations/matrix` are cursor paginated: send `limit` (1 to 200, default 50)",
       "and, for the next page, the previous response's `next_cursor` as `cursor`. `next_cursor` is null on the",
-      "last page. Rows are ordered by internal key id, which is stable but not alphabetical. Other lists return",
+      "last page. Rows are ordered by namespace, then key name (byte order, so uppercase sorts before",
+      "lowercase); the cursor marks the last row returned, so rows added or removed meanwhile do not shift",
+      "the pages. Other lists return",
       "all rows at once, except translation history and webhook deliveries, which return the latest 50.",
     ),
     "## Natural-key addressing",

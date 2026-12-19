@@ -16,8 +16,8 @@ import {
   checkLangTag,
   checkKey,
   limitParam,
-  encodeCursor,
-  decodeCursor,
+  encodeKeyCursor,
+  decodeKeyCursor,
 } from "../util.ts";
 
 export const catalogRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -133,12 +133,12 @@ catalogRoutes.get("/:slug/keys", async (c) => {
     params.push(`%${q}%`);
   }
   if (cursor) {
-    conds.push("id > ?");
-    params.push(decodeCursor(cursor));
+    conds.push("(namespace, key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
   }
   const rows = await c.env.DB
     .prepare(
-      `SELECT id, namespace, key, description, created_at FROM keys WHERE ${conds.join(" AND ")} ORDER BY id LIMIT ?`,
+      `SELECT id, namespace, key, description, created_at FROM keys WHERE ${conds.join(" AND ")} ORDER BY namespace, key LIMIT ?`,
     )
     .bind(...params, String(limit + 1))
     .all<{ id: string; namespace: string; key: string; description: string; created_at: string }>();
@@ -146,7 +146,8 @@ catalogRoutes.get("/:slug/keys", async (c) => {
   const list = rows.results ?? [];
   const hasMore = list.length > limit;
   const page = hasMore ? list.slice(0, limit) : list;
-  return json({ data: page, next_cursor: hasMore ? encodeCursor(page[page.length - 1].id) : null });
+  const last = page[page.length - 1];
+  return json({ data: page, next_cursor: hasMore ? encodeKeyCursor(last.namespace, last.key) : null });
 });
 
 catalogRoutes.post("/:slug/keys", async (c) => {
@@ -264,8 +265,8 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     params.push(`%${q}%`);
   }
   if (cursor) {
-    conds.push("k.id > ?");
-    params.push(decodeCursor(cursor));
+    conds.push("(k.namespace, k.key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
   }
   if (missingOnly) {
     conds.push("(t.text IS NULL OR t.text = '')");
@@ -290,19 +291,19 @@ catalogRoutes.get("/:slug/translations", async (c) => {
       `SELECT k.id AS key_id, k.namespace, k.key, k.description, t.text, t.state, t.mt, t.updated_at${baseLang ? ", bt.text AS base_text" : ""}
        FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ?
        ${baseJoin}
-       WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+       WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
     .bind(...(baseLang ? [lang.id, baseLang.id] : [lang.id]), ...params, String(limit + 1))
-    .all();
+    .all<Record<string, unknown> & { namespace: string; key: string }>();
 
   const list = rows.results ?? [];
   const hasMore = list.length > limit;
   const page = hasMore ? list.slice(0, limit) : list;
-  const lastId = (page[page.length - 1] as Record<string, string> | undefined)?.key_id;
+  const last = page[page.length - 1];
   return json({
     language: lang.tag,
     data: page,
-    next_cursor: hasMore && lastId ? encodeCursor(lastId) : null,
+    next_cursor: hasMore && last ? encodeKeyCursor(last.namespace, last.key) : null,
   });
 });
 
@@ -360,8 +361,8 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     params.push(`%${q}%`);
   }
   if (cursor) {
-    conds.push("k.id > ?");
-    params.push(decodeCursor(cursor));
+    conds.push("(k.namespace, k.key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
   }
   if (missingOnly) {
     conds.push(`(${tags.map(() => `(${expr()} IS NULL OR json_extract(${expr()}, '$.text') = '')`).join(" OR ")})`);
@@ -386,7 +387,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const rows = await c.env.DB
     .prepare(
       `SELECT k.id AS key_id, k.namespace, k.key, k.description, ${baseCol}${langCols}
-       FROM keys k WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+       FROM keys k WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
     .bind(...(baseLang ? [baseLang.id] : []), ...tags, ...params, String(limit + 1))
     .all<Record<string, string | number | null>>();
@@ -404,11 +405,11 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
       tags.map((t, i) => [t, r[`l${i}`] ? JSON.parse(r[`l${i}`] as string) : null]),
     ),
   }));
-  const lastId = (page[page.length - 1] as Record<string, string> | undefined)?.key_id;
+  const last = data[data.length - 1];
   return json({
     languages: tags,
     data,
-    next_cursor: hasMore && lastId ? encodeCursor(lastId) : null,
+    next_cursor: hasMore && last ? encodeKeyCursor(String(last.namespace), String(last.key)) : null,
   });
 });
 
@@ -442,7 +443,7 @@ catalogRoutes.get("/:slug/qa", async (c) => {
        FROM keys k
        JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
        LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
-       WHERE ${conds.join(" AND ")} ORDER BY k.id LIMIT ?`,
+       WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
     .bind(base.id, target.id, ...params, String(limit * 5))
     .all<{ key: string; namespace: string; source_text: string; target_text: string | null }>();

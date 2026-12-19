@@ -1201,3 +1201,60 @@ test("project slugs start and end with a letter or digit", async () => {
   assert.equal(long.body.slug, "q".repeat(63));
   assert.equal((await api(`/v1/projects/${long.body.slug}`, { method: "DELETE", token: state.token })).status, 200);
 });
+
+test("key lists are ordered by namespace and key, page after page", async () => {
+  const slug = "order-app";
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Order", slug } });
+  assert.equal(created.status, 201);
+  await api(`/v1/projects/${slug}/languages`, { method: "POST", token: state.token, body: { tag: "vi" } });
+  // created out of order, in two namespaces, with keys a query string would mangle if a cursor carried them raw
+  const keys = [
+    ["default", "nav.home"],
+    ["errors", "e.404"],
+    ["default", "home.title"],
+    ["default", "zürich.title"],
+    ["default", "a+b c&d=1"],
+    ["errors", "e.500"],
+    ["default", "cart.items"],
+  ];
+  for (const [namespace, key] of keys) {
+    const r = await api(`/v1/projects/${slug}/keys`, { method: "POST", token: state.token, body: { namespace, key } });
+    assert.equal(r.status, 201, key);
+  }
+  const expected = [
+    "default/a+b c&d=1",
+    "default/cart.items",
+    "default/home.title",
+    "default/nav.home",
+    "default/zürich.title",
+    "errors/e.404",
+    "errors/e.500",
+  ];
+
+  const walk = async (path) => {
+    const seen = [];
+    let cursor = null;
+    for (let i = 0; i < 10; i++) {
+      const sep = path.includes("?") ? "&" : "?";
+      const res = await api(`${path}${sep}limit=2${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, {
+        token: state.token,
+      });
+      assert.equal(res.status, 200, path);
+      seen.push(...res.body.data.map((r) => `${r.namespace}/${r.key}`));
+      cursor = res.body.next_cursor;
+      if (!cursor) return seen;
+    }
+    throw new Error(`${path}: pagination did not end`);
+  };
+  assert.deepEqual(await walk(`/v1/projects/${slug}/keys`), expected);
+  assert.deepEqual(await walk(`/v1/projects/${slug}/translations?language=vi`), expected);
+  assert.deepEqual(await walk(`/v1/projects/${slug}/translations/matrix?languages=en,vi`), expected);
+
+  for (const cursor of ["not-a-cursor", "%%%", "WyJvbmx5LW9uZSJd"]) {
+    const bad = await api(`/v1/projects/${slug}/keys?cursor=${encodeURIComponent(cursor)}`, { token: state.token });
+    assert.equal(bad.status, 400, cursor);
+    assert.equal(bad.body.error.code, "validation");
+  }
+
+  assert.equal((await api(`/v1/projects/${slug}`, { method: "DELETE", token: state.token })).status, 200);
+});
