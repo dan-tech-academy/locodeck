@@ -107,7 +107,8 @@ type TranslationPlan = {
  * cell another request saves in between is updated, not inserted twice. A cell the read finds
  * unchanged gets no statement, as if this write had run before the other one.
  *
- * With an account (billing on), every cell written stores the words of its text. A write that,
+ * With an account (billing on), every cell written stores the words of its text (for a text the read
+ * finds unchanged, its stored count). A write that,
  * estimated from the read, lengthens its texts and would take the account over its plan's limit is
  * refused before anything is sent (402 plan_limit), and the batch starts with the statement that
  * moves the account's total by the exact difference the cells make when they run, and aborts the
@@ -157,7 +158,10 @@ async function planTranslationWrites(
     }
     let words: number | null = null;
     if (account) {
-      words = countWords(it.text, it.tag);
+      // a text the read finds unchanged keeps its stored count, so a change of state alone neither
+      // grows the texts nor moves the total, even if a newer runtime would count the same text
+      // differently
+      words = existing && existing.text === it.text && existing.words !== null ? existing.words : countWords(it.text, it.tag);
       // the old text's words: its stored count, or for a row never counted, counted from its text
       const found = existing ? (existing.words ?? countWords(existing.text, it.tag)) : 0;
       cells.push([it.keyId, it.languageId, words, existing ? 0 : 1, found]);

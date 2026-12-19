@@ -305,6 +305,24 @@ test("at the limit, a translation never counted can be shortened or given a stat
   assert.equal(account(u).words_used, 14);
 });
 
+test("at the limit, a new state for the same text keeps its stored words, even where a new count would differ", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("recount");
+  const slug = await newProject(u, "recount");
+  assert.equal((await importFlat(u, slug, "en", { "r.a": "one two three" })).status, 200);
+  // as if counted by a runtime whose word boundaries gave this text one word
+  d1(
+    `UPDATE translations SET words = 1 WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)})`,
+  );
+  setAccount(u, { plan: "enterprise", words_limit: 1, words_used: 1 });
+
+  const reviewed = await put(`/v1/projects/${slug}/translations`, { key: "r.a", language: "en", text: "one two three", state: "reviewed" }, { token: u.token });
+  assert.deepEqual([reviewed.status, reviewed.body], [200, { ok: true, changed: true }]);
+  assert.equal(account(u).words_used, 1);
+  assert.equal(projectWords(slug), 1);
+  // a new text is counted afresh
+  assertPlanLimit(await putText(u.token, slug, "r.a", "en", "one two three four"), { limit: "words", plan: "enterprise", used: 1, allowed: 1, needed: 3 });
+});
+
 test("over the limit, shortening, clearing, reviewing and deleting still work, and deletes free their words", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("over");
   const slug = await newProject(u, "over", ["vi", "fr"]);
