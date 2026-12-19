@@ -18,6 +18,7 @@ import {
   LIVE_SUBSCRIPTION_STATUSES,
   PLANS,
   PLAN_IDS,
+  accountPlanInsert,
   applySubscription,
   billingEnabled,
   getAccountPlan,
@@ -408,8 +409,27 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
   });
 }
 
-// A paid credit pack adds its credits once, keyed by the order. Orders of subscriptions need
-// nothing: each period's renewal arrives as a subscription event.
+// Each refund of a credit pack order is a grant whose external ID starts with the order's prefix.
+const refundPrefix = (orderId: string) => `refund:${orderId}:`;
+
+// SQL for the credits the refunds of one order recorded so far add up to, as one row with one column
+// `credits`: 0 or less, since refund grants are negative. `user` and `prefix` name the parameters
+// that hold the user and the order's refundPrefix.
+const orderRefundsSql = (user: string, prefix: string) =>
+  `SELECT COALESCE(SUM(credits), 0) AS credits FROM credit_grants
+   WHERE user_id = ${user} AND kind = 'refund' AND substr(external_id, 1, length(${prefix})) = ${prefix}`;
+
+/**
+ * A paid credit pack adds its credits once, keyed by the order. Orders of subscriptions need
+ * nothing: each period's renewal arrives as a subscription event.
+ *
+ * Polar does not deliver events in order, so a refund of the order may have been recorded already
+ * (applyOrderRefunded records it without touching the balance while the purchase is missing). The
+ * purchase therefore adds its credits less what the order's recorded refunds take back. One batch
+ * records the purchase and moves the balance, and moves it only when that batch recorded the
+ * purchase, so a repeated report adds nothing. D1 runs batches one at a time, so a refund recorded
+ * at the same moment is counted either here or by the refund's own batch, never both.
+ */
 async function applyOrderPaid(env: Bindings, config: BillingConfig, data: Record<string, unknown>): Promise<void> {
   const productId = productIdOf(data);
   const credits = productId === null ? undefined : config.packs.get(productId);
@@ -417,21 +437,46 @@ async function applyOrderPaid(env: Bindings, config: BillingConfig, data: Record
   if (!credits || !orderId) return;
   const userId = await eventUser(env.DB, data);
   if (!userId) return;
-  await grantCredits(env.DB, userId, credits, "purchase", orderId, `Credit pack ${productId}`);
+  const db = env.DB;
+  const id = uuid();
+  const now = new Date();
+  await db.batch([
+    accountPlanInsert(db, userId, now),
+    db
+      .prepare(
+        `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
+         VALUES (?1, ?2, 'purchase', ?3, ?4, ?5, ?6) ON CONFLICT (external_id) DO NOTHING`,
+      )
+      .bind(id, userId, credits, orderId, `Credit pack ${productId}`, now.toISOString()),
+    db
+      .prepare(
+        `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + ?1 + (${orderRefundsSql("?3", "?5")})),
+           updated_at = ?2
+         WHERE user_id = ?3 AND EXISTS (SELECT 1 FROM credit_grants WHERE id = ?4)`,
+      )
+      .bind(credits, now.toISOString(), userId, id, refundPrefix(orderId)),
+  ]);
 }
 
 /**
  * A refunded credit pack takes its credits back, never below 0 purchased credits: those already
  * spent stay spent. A partial refund takes back the same share of the pack's credits as of its
  * price (refunded_amount of net_amount, both before tax); refunds of one order add up to its
- * credits at most. The credits come from the purchase as recorded, so an order this instance never
- * credited takes nothing back.
+ * credits at most. The pack's credits are those of the purchase as recorded or, while no purchase
+ * is recorded, those config.packs gives the order's product. A refund of an order that is no credit
+ * pack (a subscription's, a product the instance does not sell) records nothing.
  *
  * Each refund is one grant per refunded total, so a repeated report of the same refund takes nothing
  * more. What a refund takes is worked out in the statement that records it, from the refunds of the
  * order recorded by then, so refunds processed at the same time take the pack's credits once.
+ *
+ * Polar does not deliver events in order, so a refund may arrive before the purchase it refunds. It
+ * is recorded all the same, but the balance moves only when the order's purchase is recorded as the
+ * batch runs; otherwise applyOrderPaid takes the recorded refunds off the credits it adds. So the
+ * balance ends the same in either order and on replays, and a refund that arrives first never takes
+ * the account's other credits.
  */
-async function applyOrderRefunded(env: Bindings, data: Record<string, unknown>): Promise<void> {
+async function applyOrderRefunded(env: Bindings, config: BillingConfig, data: Record<string, unknown>): Promise<void> {
   const orderId = str(data.id);
   if (!orderId) return;
   const userId = await eventUser(env.DB, data);
@@ -441,8 +486,9 @@ async function applyOrderRefunded(env: Bindings, data: Record<string, unknown>):
     .prepare("SELECT credits FROM credit_grants WHERE external_id = ? AND user_id = ? AND kind = 'purchase'")
     .bind(orderId, userId)
     .first<{ credits: number }>();
-  const bought = purchase?.credits ?? 0;
-  if (bought <= 0) return;
+  const productId = productIdOf(data);
+  const bought = purchase ? purchase.credits : productId === null ? 0 : (config.packs.get(productId) ?? 0);
+  if (!(bought > 0)) return;
   const refunded = data.refunded_amount;
   const paid = data.net_amount;
   // without both amounts (or for an order that cost nothing) the whole pack goes back
@@ -452,17 +498,16 @@ async function applyOrderRefunded(env: Bindings, data: Record<string, unknown>):
   // what the order's refunds take back in all once this one applies
   const target = Math.round(bought * share);
   if (target <= 0) return;
-  const prefix = `refund:${orderId}:`;
+  const prefix = refundPrefix(orderId);
   const id = uuid();
   const now = new Date().toISOString();
   await db.batch([
     db
       .prepare(
         `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
-         SELECT ?1, ?2, 'refund', taken.credits - ?3, ?4, ?5, ?6
-         FROM (SELECT COALESCE(-SUM(credits), 0) AS credits FROM credit_grants
-               WHERE user_id = ?2 AND kind = 'refund' AND substr(external_id, 1, length(?7)) = ?7) AS taken
-         WHERE taken.credits < ?3
+         SELECT ?1, ?2, 'refund', -(?3 + recorded.credits), ?4, ?5, ?6
+         FROM (${orderRefundsSql("?2", "?7")}) AS recorded
+         WHERE ?3 + recorded.credits > 0
          ON CONFLICT (external_id) DO NOTHING`,
       )
       .bind(id, userId, target, `${prefix}${amounts ? refunded : "full"}`, `Refund of order ${orderId}`, now, prefix),
@@ -470,16 +515,17 @@ async function applyOrderRefunded(env: Bindings, data: Record<string, unknown>):
       .prepare(
         `UPDATE account_plans SET purchased_credits = max(0, purchased_credits + (SELECT credits FROM credit_grants WHERE id = ?1)),
            updated_at = ?2
-         WHERE user_id = ?3 AND EXISTS (SELECT 1 FROM credit_grants WHERE id = ?1)`,
+         WHERE user_id = ?3 AND EXISTS (SELECT 1 FROM credit_grants WHERE id = ?1)
+           AND EXISTS (SELECT 1 FROM credit_grants WHERE external_id = ?4 AND user_id = ?3 AND kind = 'purchase')`,
       )
-      .bind(id, now, userId),
+      .bind(id, now, userId, orderId),
   ]);
 }
 
 async function applyEvent(env: Bindings, config: BillingConfig, type: string, data: Record<string, unknown>): Promise<void> {
   if (type.startsWith("subscription.")) await applySubscriptionEvent(env, config, type, data);
   else if (type === "order.paid") await applyOrderPaid(env, config, data);
-  else if (type === "order.refunded") await applyOrderRefunded(env, data);
+  else if (type === "order.refunded") await applyOrderRefunded(env, config, data);
   // other events (checkouts, customers, benefits) change nothing here
 }
 

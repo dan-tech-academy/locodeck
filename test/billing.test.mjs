@@ -899,11 +899,68 @@ test("a refunded credit pack takes its credits back, never below 0", { skip: SKI
       ["refund", -12500, `refund:${large.id}:2000`],
     ],
   );
-  // a refund of an order this instance never credited takes nothing
-  await webhook("order.paid", order(u, { product_id: "prod_unknown" }));
+  // a refund of an order that is no credit pack records nothing and takes nothing: one of a product
+  // the instance does not sell, and one of a subscription's order
   setAccount(u, { purchased_credits: 40 });
+  const recorded = grantsOf(u).length;
+  for (const fields of [{ product_id: "prod_unknown" }, { product_id: "prod_plus", billing_reason: "subscription_cycle", net_amount: 900 }]) {
+    const other = order(u, fields);
+    await webhook("order.paid", other);
+    await webhook("order.refunded", { ...other, status: "refunded", refunded_amount: other.net_amount });
+  }
+  assert.equal((await billing(u)).credits.purchased, 40);
+  assert.equal(grantsOf(u).length, recorded);
+  // a pack's refund that arrives before its purchase takes nothing until the purchase arrives
   await webhook("order.refunded", order(u, { status: "refunded", refunded_amount: 500 }));
   assert.equal((await billing(u)).credits.purchased, 40);
+});
+
+test("a refund Polar delivers before its purchase is taken off the purchase, which ends the same on replays", { skip: SKIP }, async () => {
+  const u = await newUser("refund-early");
+  const purchased = async () => (await billing(u)).credits.purchased;
+  // another pack's 5,000 credits, which the refunds must leave alone
+  await webhook("order.paid", order(u));
+
+  // half of a 25,000 pack refunded before Polar reports its payment
+  const large = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
+  const half = { ...large, status: "partially_refunded", refunded_amount: 1000 };
+  const refund = await webhook("order.refunded", half);
+  assert.equal(await purchased(), 5000, "nothing is taken before the purchase");
+  const paid = await webhook("order.paid", large);
+  assert.equal(await purchased(), 17500);
+  // both again, as the same deliveries and as new ones
+  await webhook("order.refunded", half, { id: refund.id });
+  await webhook("order.paid", large, { id: paid.id });
+  await webhook("order.refunded", half);
+  await webhook("order.paid", large);
+  assert.equal(await purchased(), 17500);
+  // the rest refunded later takes the other half
+  await webhook("order.refunded", { ...large, status: "refunded", refunded_amount: 2000 });
+  assert.equal(await purchased(), 5000);
+
+  // a full refund first: its purchase then adds nothing, however often either is reported
+  const small = order(u);
+  const full = { ...small, status: "refunded", refunded_amount: 500 };
+  await webhook("order.refunded", full);
+  assert.equal(await purchased(), 5000);
+  await webhook("order.paid", small);
+  assert.equal(await purchased(), 5000);
+  await webhook("order.refunded", full);
+  await webhook("order.paid", small);
+  assert.equal(await purchased(), 5000);
+
+  assert.deepEqual(
+    grantsOf(u)
+      .filter((g) => g.external_id !== null && (g.external_id.includes(large.id) || g.external_id.includes(small.id)))
+      .map((g) => [g.kind, g.credits, g.external_id]),
+    [
+      ["refund", -12500, `refund:${large.id}:1000`],
+      ["purchase", 25000, large.id],
+      ["refund", -12500, `refund:${large.id}:2000`],
+      ["refund", -5000, `refund:${small.id}:500`],
+      ["purchase", 5000, small.id],
+    ],
+  );
 });
 
 test("two partial refunds of one order processed at once take back the pack's credits at most", { skip: SKIP }, async () => {
@@ -912,14 +969,23 @@ test("two partial refunds of one order processed at once take back the pack's cr
   const large = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
   await webhook("order.paid", large);
   assert.equal((await billing(u)).credits.purchased, 30000);
-  await Promise.all([
-    webhook("order.refunded", { ...large, status: "partially_refunded", refunded_amount: 1000 }),
-    webhook("order.refunded", { ...large, status: "refunded", refunded_amount: 2000 }),
-  ]);
+  const refundsOf = (o) => [
+    webhook("order.refunded", { ...o, status: "partially_refunded", refunded_amount: 1000 }),
+    webhook("order.refunded", { ...o, status: "refunded", refunded_amount: 2000 }),
+  ];
+  await Promise.all(refundsOf(large));
   // the other pack's 5,000 credits stay
   assert.equal((await billing(u)).credits.purchased, 5000);
   const refunds = grantsOf(u).filter((g) => g.kind === "refund");
   assert.equal(refunds.reduce((sum, g) => sum + g.credits, 0), -25000);
+
+  // the same before Polar reports the purchase, which then adds nothing
+  const early = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
+  await Promise.all(refundsOf(early));
+  assert.equal((await billing(u)).credits.purchased, 5000);
+  await webhook("order.paid", early);
+  assert.equal((await billing(u)).credits.purchased, 5000);
+  assert.equal(grantsOf(u).filter((g) => g.kind === "refund").reduce((sum, g) => sum + g.credits, 0), -50000);
 });
 
 // ---------- instance admins ----------
