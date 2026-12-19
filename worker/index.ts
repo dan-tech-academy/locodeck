@@ -9,12 +9,12 @@ import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
-import { oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
+import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { handleMcp } from "./mcp.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
 
-const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+export const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 // SDK on customer sites calls the API cross-origin with bearer tokens (no cookies)
 app.use(
@@ -84,4 +84,11 @@ app.all("*", async (c) => {
   return json({ error: { code: "not_found", message: "Not found" } }, 404);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
+  // grants with nothing left and clients nobody uses
+  async scheduled(_controller: ScheduledController, env: Bindings) {
+    await cleanupOAuth(env.DB);
+  },
+};

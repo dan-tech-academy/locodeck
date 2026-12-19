@@ -316,7 +316,11 @@ const TOOLS: Tool[] = [
     inputSchema: obj({
       project: PROJECT,
       name: { type: "string", minLength: 1, maxLength: 200, description: "New display name." },
-      auto_mt: { type: "boolean", description: "Fill other languages by machine translation when a base-language string changes." },
+      auto_mt: {
+        type: "boolean",
+        description:
+          "Fill other languages by machine translation when a base-language string changes. Turning it on needs the translate scope.",
+      },
     }),
     async run(ctx, a) {
       return api(ctx, "PATCH", await projectPath(ctx, a), { body: { name: a.name, auto_mt: a.auto_mt } });
@@ -737,7 +741,13 @@ function unauthorized(origin: string, tokenPresented: boolean): Response {
 export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Response> {
   const origin = new URL(c.req.url).origin;
   const authHeader = c.req.header("authorization") ?? null;
-  const actor = await resolveMcpActor(c.env.DB, authHeader, origin);
+  const actor = await resolveMcpActor(c.env.DB, authHeader, origin, (p) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      /* no execution context (in-process callers): the update still runs, unawaited */
+    }
+  });
   if (!actor) return unauthorized(origin, !!authHeader && /^bearer\s+\S/i.test(authHeader));
 
   if (c.req.method !== "POST") {

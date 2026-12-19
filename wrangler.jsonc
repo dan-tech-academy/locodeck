@@ -26,6 +26,19 @@
       "bucket_name": "locodeck-screenshots"
     }
   ],
+  // per client address, on the anonymous OAuth endpoints that store data or fetch URLs
+  // (client registration and authorization requests); a large registration counts more than one
+  "ratelimits": [
+    {
+      "name": "OAUTH_RATE_LIMITER",
+      "namespace_id": "7411",
+      "simple": { "limit": 30, "period": 60 }
+    }
+  ],
+  // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
+  "triggers": {
+    "crons": ["23 * * * *"]
+  },
   "observability": {
     "enabled": true,
     "traces": {

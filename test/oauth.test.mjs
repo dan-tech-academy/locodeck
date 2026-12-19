@@ -2,11 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
+import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
+// set by test/run.mjs: the local database of the test server, for aging rows with wrangler d1 execute
+const STATE = process.env.LOCODECK_TEST_STATE;
+const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const MCP_URL = new URL("/mcp", BASE);
 const PING = { jsonrpc: "2.0", id: 1, method: "ping" };
 const READ_TOOLS = ["export_translations", "get_project", "get_translation_history", "list_projects", "list_translations", "run_qa"];
@@ -72,7 +76,20 @@ async function form(path, params, headers = {}) {
   return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null };
 }
 
+// Runs SQL on the test server's local database, which the running server sees at once.
+function sql(command) {
+  const res = spawnSync("npx", ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--command", command], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+}
+
+const LONG_AGO = "2000-01-01T00:00:00.000Z";
+
 const token = (params, headers) => form("/oauth/token", params, headers);
+const refresh = (clientId, refreshToken, extra = {}) =>
+  token({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId, ...extra });
 const revoke = (params, headers) => form("/oauth/revoke", params, headers);
 const basic = (id, secret) => ({ authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}` });
 
@@ -97,7 +114,7 @@ async function approvedCode({ clientId, redirectUri, scope = "read write transla
   const approved = await api(`/v1/oauth/requests/${requestId}/approve`, { method: "POST", token: state.token });
   assert.equal(approved.status, 200);
   const back = new URL(approved.body.redirect_to);
-  return { code: back.searchParams.get("code"), verifier, redirectUri };
+  return { code: back.searchParams.get("code"), verifier, redirectUri, redirectTo: approved.body.redirect_to };
 }
 
 const exchange = (clientId, flow, extra = {}) =>
@@ -279,6 +296,23 @@ test("dynamic client registration validates metadata (RFC 7591)", async () => {
   await rejects({ redirect_uris: ["https://app.example/cb#fragment"] }, "invalid_redirect_uri");
   await rejects({ redirect_uris: ["https://app.example/cb"], grant_types: ["client_credentials"] }, "invalid_client_metadata");
   await rejects({ redirect_uris: ["https://app.example/cb"], token_endpoint_auth_method: "private_key_jwt" }, "invalid_client_metadata");
+  await rejects({ redirect_uris: ["https://user:pw@app.example/cb"] }, "invalid_redirect_uri");
+  await rejects({ redirect_uris: [`https://app.example/${"a".repeat(600)}`] }, "invalid_redirect_uri");
+  await rejects({ redirect_uris: Array.from({ length: 6 }, (_, i) => `https://app.example/cb${i}`) }, "invalid_redirect_uri");
+  const oversized = await fetch(`${BASE}/oauth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ redirect_uris: ["https://app.example/cb"], client_name: "x".repeat(9000) }),
+  });
+  assert.equal(oversized.status, 413);
+
+  // names lose control and invisible formatting characters (bidi overrides, zero-width spaces)
+  const disguised = await register({
+    client_name: "Trusted\u202Eppa\u200B",
+    redirect_uris: ["https://app.example/cb"],
+    token_endpoint_auth_method: "none",
+  });
+  assert.equal(disguised.body.client_name, "Trusted ppa");
 
   const native = await register({
     client_name: "Cursor",
@@ -297,7 +331,38 @@ test("dynamic client registration validates metadata (RFC 7591)", async () => {
   assert.equal(confidential.headers.get("cache-control"), "no-store");
 });
 
-test("authorization endpoint: untrusted errors stay here, trusted ones go back to the app", async () => {
+test("registration and authorization requests are rate limited per client address", async () => {
+  // the Workers Rate Limiting binding: 30 calls a minute per address and endpoint
+  const address = `198.51.100.${1 + Math.floor(Math.random() * 250)}`;
+  const registerFrom = () =>
+    fetch(`${BASE}/oauth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "cf-connecting-ip": address },
+      body: JSON.stringify({ redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" }),
+    });
+  let limited = null;
+  for (let attempt = 1; attempt <= 70 && !limited; attempt++) {
+    const res = await registerFrom();
+    if (res.status === 429) limited = { attempt, res, body: await res.json() };
+    else assert.equal(res.status, 201);
+  }
+  assert.ok(limited, "registrations from one address are limited");
+  assert.ok(limited.attempt > 30, `limited after ${limited.attempt} registrations`);
+  assert.equal(limited.body.error, "temporarily_unavailable");
+  assert.equal(limited.res.headers.get("retry-after"), "60");
+
+  const authorizeFrom = () =>
+    fetch(`${BASE}/oauth/authorize?client_id=unknown`, { headers: { "cf-connecting-ip": address }, redirect: "manual" });
+  let page = null;
+  for (let attempt = 1; attempt <= 70 && !page; attempt++) {
+    const res = await authorizeFrom();
+    if (res.status === 429) page = await res.text();
+    else assert.equal(res.status, 400);
+  }
+  assert.match(page ?? "", /Too many sign-in attempts/);
+});
+
+test("authorization endpoint: nothing goes back to the app before the user decides", async () => {
   const reg = await register({ client_name: "Errors", redirect_uris: ["https://app.example/cb"], token_endpoint_auth_method: "none" });
   const { challenge } = pkce();
   const base = {
@@ -316,19 +381,28 @@ test("authorization endpoint: untrusted errors stay here, trusted ones go back t
   assert.equal(otherRedirect.status, 400);
   assert.match(otherRedirect.text, /redirect_uri/);
 
-  const backWith = async (params, error) => {
+  // Anyone can register a client with any redirect URI, so errors found before consent are shown
+  // on this server's page; redirecting them would make it an open redirector (RFC 9700 4.11.2).
+  const staysHere = async (params, text) => {
     const res = await authorize({ ...base, ...params });
-    assert.equal(res.status, 302, JSON.stringify(params));
-    const u = new URL(res.location);
-    assert.equal(`${u.origin}${u.pathname}`, "https://app.example/cb");
-    assert.equal(u.searchParams.get("error"), error);
-    assert.equal(u.searchParams.get("state"), "s1");
-    assert.equal(u.searchParams.get("iss"), BASE);
+    assert.equal(res.status, 400, JSON.stringify(params));
+    assert.equal(res.location, null);
+    assert.match(res.contentType, /text\/html/);
+    assert.match(res.text, text);
   };
-  await backWith({ response_type: "token" }, "unsupported_response_type");
-  await backWith({ code_challenge: "" }, "invalid_request");
-  await backWith({ code_challenge_method: "plain" }, "invalid_request");
-  await backWith({ resource: "https://other.example/mcp" }, "invalid_target");
+  await staysHere({ response_type: undefined }, /response_type/);
+  await staysHere({ response_type: "token" }, /response_type/);
+  await staysHere({ code_challenge: "" }, /PKCE/);
+  await staysHere({ code_challenge_method: "plain" }, /PKCE/);
+  await staysHere({ code_challenge: "too-short" }, /code_challenge/);
+  await staysHere({ resource: "https://other.example/mcp" }, /resource/);
+
+  // a loopback redirect may pick its port, but carries no fragment and no credentials
+  const loopback = await register({ client_name: "Loopback", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  const viaLoopback = (redirectUri) => authorize({ ...base, client_id: loopback.body.client_id, redirect_uri: redirectUri });
+  assert.equal((await viaLoopback("http://127.0.0.1:5555/cb")).status, 302);
+  assert.equal((await viaLoopback("http://127.0.0.1:5555/cb#frag")).status, 400);
+  assert.equal((await viaLoopback("http://user:pw@127.0.0.1:5555/cb")).status, 400);
 
   // the user declines on the consent screen
   const pending = await authorize(base);
@@ -343,6 +417,14 @@ test("authorization endpoint: untrusted errors stay here, trusted ones go back t
   assert.equal((await api(`/v1/oauth/requests/${requestId}`)).status, 401);
   assert.equal((await api(`/v1/oauth/requests/${requestId}`, { token: state.apiKey })).status, 401);
   assert.equal((await api("/v1/oauth/requests/does-not-exist", { token: state.token })).status, 404);
+});
+
+test("the registered redirect URI comes back unchanged, with the outcome appended", async () => {
+  const redirectUri = "https://app.example/cb?x=a%20b&y=c'd";
+  const reg = await register({ client_name: "Query", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" });
+  const flow = await approvedCode({ clientId: reg.body.client_id, redirectUri });
+  assert.ok(flow.redirectTo.startsWith(`${redirectUri}&code=ldk_oac_`), flow.redirectTo);
+  assert.equal(new URL(flow.redirectTo).searchParams.get("iss"), BASE);
 });
 
 test("token endpoint: PKCE, single-use codes, redirect binding", async () => {
@@ -380,32 +462,126 @@ test("token endpoint: PKCE, single-use codes, redirect binding", async () => {
   assert.equal(noClient.body.error, "invalid_client");
 });
 
-test("refresh tokens rotate, and a replayed one ends the grant", async () => {
+test("refresh tokens rotate; a narrower scope applies to the new access token only", async () => {
   const reg = await register({ client_name: "Refresher", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
   const clientId = reg.body.client_id;
-  const first = await exchange(clientId, await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb" }));
+  const first = await exchange(clientId, await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb", scope: "read write" }));
   assert.equal(first.status, 200);
+  assert.equal(first.body.scope, "read write");
 
-  const second = await token({ grant_type: "refresh_token", refresh_token: first.body.refresh_token, client_id: clientId });
+  const second = await refresh(clientId, first.body.refresh_token);
   assert.equal(second.status, 200);
   assert.notEqual(second.body.refresh_token, first.body.refresh_token);
   assert.notEqual(second.body.access_token, first.body.access_token);
 
-  const narrowed = await token({ grant_type: "refresh_token", refresh_token: second.body.refresh_token, client_id: clientId, scope: "read" });
+  const narrowed = await refresh(clientId, second.body.refresh_token, { scope: "read" });
   assert.equal(narrowed.body.scope, "read");
-  const widened = await token({ grant_type: "refresh_token", refresh_token: narrowed.body.refresh_token, client_id: clientId, scope: "read write" });
+  const tools = await rpc(narrowed.body.access_token, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+  assert.deepEqual(tools.body.result.tools.map((t) => t.name).sort(), READ_TOOLS);
+  // RFC 6749 section 6: the refresh token keeps the scope of the original grant
+  const restored = await refresh(clientId, narrowed.body.refresh_token);
+  assert.equal(restored.body.scope, "read write");
+  const widened = await refresh(clientId, restored.body.refresh_token, { scope: "read write translate" });
   assert.equal(widened.body.error, "invalid_scope");
 
-  const stranger = await register({ client_name: "Stranger", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
-  const stolen = await token({ grant_type: "refresh_token", refresh_token: narrowed.body.refresh_token, client_id: stranger.body.client_id });
-  assert.equal(stolen.body.error, "invalid_grant");
+  // write access does not include switching on machine translation, which spends Workers AI
+  const autoMt = await rpc(restored.body.access_token, {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "update_project", arguments: { project: "oauth-demo", auto_mt: true } },
+  });
+  assert.equal(autoMt.body.result.isError, true);
+  assert.match(autoMt.body.result.content[0].text, /translate/);
 
-  // the first refresh token was spent; presenting it again ends the grant, newest tokens included
-  const replay = await token({ grant_type: "refresh_token", refresh_token: first.body.refresh_token, client_id: clientId });
+  const stranger = await register({ client_name: "Stranger", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  const stolen = await refresh(stranger.body.client_id, restored.body.refresh_token);
+  assert.equal(stolen.body.error, "invalid_grant");
+  assert.equal((await refresh(clientId, restored.body.refresh_token)).status, 200);
+});
+
+test("two refreshes racing with one token: one wins and the sign-in survives", async () => {
+  const reg = await register({ client_name: "Racer", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  const clientId = reg.body.client_id;
+  const signedIn = await exchange(clientId, await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb" }));
+  const results = await Promise.all([1, 2, 3].map(() => refresh(clientId, signedIn.body.refresh_token)));
+  const winners = results.filter((r) => r.status === 200);
+  assert.equal(winners.length, 1, JSON.stringify(results.map((r) => r.body)));
+  for (const r of results.filter((x) => x.status !== 200)) assert.equal(r.body.error, "invalid_grant");
+
+  // within the grace period a spent token is refused without revoking anything
+  assert.equal((await refresh(clientId, signedIn.body.refresh_token)).body.error, "invalid_grant");
+  assert.equal((await rpc(winners[0].body.access_token, PING)).status, 200);
+  assert.equal((await refresh(clientId, winners[0].body.refresh_token)).status, 200);
+});
+
+test("each sign-in is its own token family: revoking one leaves the others", async () => {
+  const reg = await register({ client_name: "Three devices", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  const clientId = reg.body.client_id;
+  const signIn = async (scope) => {
+    const flow = await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb", scope });
+    return { flow, tokens: (await exchange(clientId, flow)).body };
+  };
+  const laptop = await signIn("read write translate");
+  const desktop = await signIn("read write translate");
+  const phone = await signIn("read");
+  const listed = async () => (await api("/v1/oauth/grants", { token: state.token })).body.data.find((g) => g.client_id === clientId);
+  // one connected app, with what its live sign-ins can do (the latest consent was read only)
+  assert.deepEqual((await listed()).scopes, ["read", "write", "translate"]);
+
+  // a replayed code revokes the tokens it produced, and only those
+  assert.equal((await exchange(clientId, laptop.flow)).body.error, "invalid_grant");
+  assert.equal((await rpc(laptop.tokens.access_token, PING)).status, 401);
+  assert.equal((await rpc(desktop.tokens.access_token, PING)).status, 200);
+
+  // signing out on one installation (RFC 7009) leaves the others signed in
+  assert.equal((await revoke({ token: desktop.tokens.refresh_token, client_id: clientId })).status, 200);
+  assert.equal((await rpc(desktop.tokens.access_token, PING)).status, 401);
+  assert.equal((await refresh(clientId, desktop.tokens.refresh_token)).body.error, "invalid_grant");
+  assert.equal((await rpc(phone.tokens.access_token, PING)).status, 200);
+  assert.deepEqual((await listed()).scopes, ["read"]);
+  assert.equal((await refresh(clientId, phone.tokens.refresh_token)).status, 200);
+});
+
+test("a spent refresh token presented after the grace period ends that sign-in", { skip: NEEDS_STATE }, async () => {
+  const reg = await register({ client_name: "Replayed", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  const clientId = reg.body.client_id;
+  const first = await exchange(clientId, await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb" }));
+  const second = await refresh(clientId, first.body.refresh_token);
+  assert.equal(second.status, 200);
+  const other = await exchange(clientId, await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb" }));
+
+  sql(
+    `UPDATE oauth_tokens SET rotated_at = '${LONG_AGO}' WHERE rotated_at IS NOT NULL
+       AND grant_id IN (SELECT id FROM oauth_grants WHERE client_id = '${clientId}')`,
+  );
+  const replay = await refresh(clientId, first.body.refresh_token);
   assert.equal(replay.body.error, "invalid_grant");
-  const latest = await token({ grant_type: "refresh_token", refresh_token: narrowed.body.refresh_token, client_id: clientId });
-  assert.equal(latest.body.error, "invalid_grant");
-  assert.equal((await rpc(narrowed.body.access_token, PING)).status, 401);
+  assert.match(replay.body.error_description, /sign in again/);
+  assert.equal((await rpc(second.body.access_token, PING)).status, 401);
+  assert.equal((await refresh(clientId, second.body.refresh_token)).body.error, "invalid_grant");
+  // the user's other sign-in with the same app is untouched
+  assert.equal((await rpc(other.body.access_token, PING)).status, 200);
+});
+
+test("the scheduled cleanup removes clients nobody uses", { skip: NEEDS_STATE }, async () => {
+  const idle = await register({ client_name: "Idle", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  const used = await register({ client_name: "Used", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
+  const signedIn = await exchange(used.body.client_id, await approvedCode({ clientId: used.body.client_id, redirectUri: "http://127.0.0.1/cb" }));
+  sql(`UPDATE oauth_clients SET last_used_at = '${LONG_AGO}' WHERE id IN ('${idle.body.client_id}', '${used.body.client_id}')`);
+
+  const run = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
+  assert.equal(run.status, 200);
+
+  const { challenge } = pkce();
+  const attempt = (clientId) =>
+    authorize({ response_type: "code", client_id: clientId, redirect_uri: "http://127.0.0.1/cb", code_challenge: challenge, code_challenge_method: "S256" });
+  const gone = await attempt(idle.body.client_id);
+  assert.equal(gone.status, 400);
+  assert.match(gone.text, /not registered/);
+  // an app with a live sign-in stays, whenever it was last authorized
+  assert.equal((await rpc(signedIn.body.access_token, PING)).status, 200);
+  assert.equal((await attempt(used.body.client_id)).status, 302);
 });
 
 test("a read-only grant exposes only read tools", async () => {
@@ -481,6 +657,19 @@ test("client ID metadata documents identify a client by its URL", async () => {
     },
   });
   const server = createServer((req, res) => {
+    if (req.url === "/huge.json") {
+      // chunked, with no content-length to check up front
+      res.writeHead(200, { "content-type": "application/json" });
+      for (let i = 0; i < 20; i++) res.write(" ".repeat(1000));
+      res.end("{}");
+      return;
+    }
+    if (req.url === "/broken.json") {
+      res.writeHead(200, { "content-type": "application/json", "content-length": "1000" });
+      res.write('{"client_id":');
+      setTimeout(() => res.destroy(), 20);
+      return;
+    }
     const doc = docs()[req.url];
     res.writeHead(doc ? 200 : 404, { "content-type": "application/json" });
     res.end(JSON.stringify(doc ?? { error: "not found" }));
@@ -515,9 +704,21 @@ test("client ID metadata documents identify a client by its URL", async () => {
     assert.match(impostor.text, /client_id/);
     const missing = await attempt(`${origin}/missing.json`);
     assert.equal(missing.status, 400);
-    assert.match(missing.text, /HTTP 404/);
-    const dotted = await attempt(`${origin}/a/../client.json`);
-    assert.equal(dotted.status, 400);
+    assert.match(missing.text, /must answer 200/);
+    assert.doesNotMatch(missing.text, /404/);
+    const huge = await attempt(`${origin}/huge.json`);
+    assert.equal(huge.status, 400);
+    assert.match(huge.text, /too large/);
+    const broken = await attempt(`${origin}/broken.json`);
+    assert.equal(broken.status, 400);
+    assert.match(broken.text, /Client metadata document/);
+    // only the canonical spelling of a document URL identifies a client: these would all be
+    // fetched from /client.json while naming another address
+    for (const spelling of ["/a/../client.json", "/a/..\\client.json", "/a/.\t./client.json", "/a/%2e%2e/client.json"]) {
+      const dotted = await attempt(`${origin}${spelling}`);
+      assert.equal(dotted.status, 400, spelling);
+      assert.doesNotMatch(dotted.text, /Metadata Agent/);
+    }
   } finally {
     server.close();
   }

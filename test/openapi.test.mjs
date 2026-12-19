@@ -19,7 +19,7 @@ const ROUTES_MARKER = "__LOCODECK_ROUTES__";
 function registeredRoutes() {
   const entry = pathToFileURL(`${ROOT}worker/index.ts`).href;
   const code = [
-    `const { default: app } = await import(${JSON.stringify(entry)});`,
+    `const { app } = await import(${JSON.stringify(entry)});`,
     `const routes = app.routes.filter((r) => r.method !== "ALL").map((r) => ({ method: r.method, path: r.path }));`,
     `process.stdout.write(${JSON.stringify(ROUTES_MARKER)} + JSON.stringify(routes) + "\\n", () => process.exit(0));`,
   ].join("\n");

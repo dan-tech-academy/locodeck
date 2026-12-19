@@ -1154,7 +1154,10 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       name: { type: "string", description: "Client name to show on the consent screen." },
       uri: { type: ["string", "null"], description: "Client home page (HTTPS), if declared." },
-      logo_uri: { type: ["string", "null"], description: "Client logo URL (HTTPS), if declared." },
+      logo_uri: {
+        type: ["string", "null"],
+        description: "Client logo URL (HTTPS), if declared. Chosen by the client and not verified, so the dashboard does not load it.",
+      },
       kind: {
         type: "string",
         enum: ["dcr", "cimd"],
@@ -1206,9 +1209,15 @@ const schemas: Record<SchemaName, JsonObject> = {
       client_id: { type: "string", description: "Same as OAuthClient.client_id." },
       client_name: { type: "string" },
       client_uri: { type: ["string", "null"] },
-      scopes: { ...arrayOf(schemaRef("Scope")), description: "Granted scopes." },
+      scopes: {
+        ...arrayOf(schemaRef("Scope")),
+        description: "What the app can do now: the scopes of its live tokens and pending authorization codes.",
+      },
       created_at: TIMESTAMP,
-      last_used_at: { ...NULLABLE_TIMESTAMP, description: "Last time the app used or refreshed a token." },
+      last_used_at: {
+        ...NULLABLE_TIMESTAMP,
+        description: "Last time the app refreshed a token or called the MCP endpoint (updated at most every few minutes).",
+      },
     },
   },
 };
@@ -2595,8 +2604,8 @@ const paths: JsonObject = {
         "redirect URI with an authorization code (valid for 5 minutes), the app's state when it sent one, and iss",
         "(this instance's origin, RFC 9207). Navigate the browser there to finish the flow. A request can be decided",
         "once: approve and deny consume it, and later calls return 404. Approving an app the user already connected",
-        "replaces the scopes of the existing grant. No request body. Apps connected through OAuth cannot call this",
-        "operation.",
+        "records the new scopes on the existing grant; sign-ins made earlier keep the scopes they were given. No",
+        "request body. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       errors: [403, 404],
@@ -2637,8 +2646,8 @@ const paths: JsonObject = {
       tag: "OAuth",
       summary: "List connected apps",
       description: text(
-        "Lists the apps the user connected through OAuth, with their scopes, most recently used first. Only grants",
-        "that still hold a live token or authorization code are listed. Not paginated. No side effects.",
+        "Lists the apps the user connected through OAuth, most recently used first. Only grants that still hold a",
+        "live token or authorization code are listed, with the scopes those carry. Not paginated. No side effects.",
         "Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
@@ -2668,7 +2677,8 @@ const paths: JsonObject = {
       summary: "Disconnect an app",
       description: text(
         "Revokes the grant together with every authorization code, access token and refresh token issued under",
-        "it; the app must ask for consent again. Returns 404 when the grant does not belong to the user.",
+        "it, on every installation of the app; the app must ask for consent again. Returns 404 when the grant",
+        "does not belong to the user.",
         "Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,

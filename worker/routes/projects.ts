@@ -85,6 +85,9 @@ projectRoutes.patch("/:slug", async (c) => {
   const autoMt = body["auto_mt"];
   if (!name && autoMt === undefined) throw err(400, "validation", "Nothing to update (supported: name, auto_mt)");
   if (autoMt !== undefined && typeof autoMt !== "boolean") throw err(400, "validation", "auto_mt must be a boolean");
+  // automatic machine translation spends Workers AI on every later base-language edit, which is
+  // what the translate scope gates
+  if (autoMt === true) requireScope(actor, "translate");
   if (name) await c.env.DB.prepare("UPDATE projects SET name = ? WHERE id = ?").bind(name, project.id).run();
   if (autoMt !== undefined) {
     await c.env.DB.prepare("UPDATE projects SET auto_mt = ? WHERE id = ?").bind(autoMt ? 1 : 0, project.id).run();

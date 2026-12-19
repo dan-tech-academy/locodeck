@@ -17,7 +17,8 @@ if (mig.status !== 0) {
   process.exit(1);
 }
 
-const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(PORT), "--persist-to", STATE], {
+// --test-scheduled exposes /__scheduled, so tests can run the cron handler
+const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(PORT), "--persist-to", STATE, "--test-scheduled"], {
   stdio: ["ignore", "pipe", "pipe"],
   detached: true,
 });
@@ -52,7 +53,8 @@ console.log("dev server ready, running tests");
 const suites = ["api", "cli", "mcp", "oauth", "openapi"].map((name) => `test/${name}.test.mjs`);
 const t = spawnSync("node", ["--test", ...suites], {
   stdio: "inherit",
-  env: { ...process.env, LOCODECK_TEST_BASE: BASE },
+  // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row
+  env: { ...process.env, LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE },
 });
 
 killTree();
