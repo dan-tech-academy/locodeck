@@ -7,6 +7,7 @@ import { catalogRoutes } from "./routes/catalog.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
+import { adminRoutes, billingRoutes } from "./billing.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
@@ -64,7 +65,14 @@ app.use("/v1/*", async (c, next) => {
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
-  if (!signOut) {
+  // Polar's webhook deliveries are neither rate limited nor held to a write budget here. They come
+  // from a few Polar addresses that would share one client allowance, and a delivery refused with
+  // 429 counts as failed: Polar retries it only so many times, and stops sending to an endpoint
+  // that keeps failing. No account's budget may decide whether a payment is recorded either. The
+  // route checks the signature before it touches the database, and charges a request that fails
+  // the check against its client address (worker/billing.ts), so unsigned floods are still limited.
+  const polarWebhook = c.req.method === "POST" && c.req.path === "/v1/billing/webhook";
+  if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
     await chargeRequest(c, actor);
     if (actor && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
@@ -102,6 +110,8 @@ app.route("/v1/projects", catalogRoutes);
 app.route("/v1/projects", transferRoutes);
 app.route("/v1/projects", screenshotRoutes);
 app.route("/v1/projects", webhookRoutes);
+app.route("/v1/billing", billingRoutes);
+app.route("/v1/admin", adminRoutes);
 
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
 
