@@ -13,6 +13,7 @@ import {
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { chargeWork, mtChars, mtQuota, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
+import type { MtQuota } from "../limits.ts";
 import {
   billingEnabled,
   countWords,
@@ -293,60 +294,60 @@ transferRoutes.post("/:slug/translate", async (c) => {
     // another request spent the credits since the read
     throw creditsExceeded(await getAccountPlan(c.env.DB, c.env, account.user_id), batchCredits, origin);
   }
-  const reservation = await reserveMt(c.env, batchChars);
-  if (!reservation) {
-    if (held) await refundCredits(c.env.DB, held, batchCredits);
-    throw mtQuotaExceeded(await mtQuota(c.env));
-  }
 
   const srcLang = base.tag.split("-")[0].toLowerCase();
   const tgtLang = target.tag.split("-")[0].toLowerCase();
-  let translatedChars = 0;
   let translatedCredits = 0;
-  try {
-    for (const r of batch) {
-      try {
-        const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
-          text: r.source_text,
-          source_lang: srcLang,
-          target_lang: tgtLang,
-        })) as { translated_text?: string };
-        const text = result?.translated_text ?? "";
-        if (text) {
-          items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
-          translatedChars += mtChars(r.source_text);
-          translatedCredits += creditsOf(r);
-        } else {
-          failures.push(r.key);
-        }
-      } catch (e) {
-        failures.push(r.key);
-        if (items.length === 0 && failures.length === 1) {
-          throw err(
-            502,
-            "mt_unavailable",
-            `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
-          );
-        }
-      }
-    }
-  } finally {
-    // characters and credits of strings that failed or came back empty go back
-    await refundMt(c.env, reservation, batchChars - translatedChars);
-    if (held) await refundCredits(c.env.DB, held, batchCredits - translatedCredits);
-  }
-  await chargeWork(c, workUnits.machineTranslated(batch.length));
-  // read again: other calls may have used some of today's allowance meanwhile
-  const quotaAfter = await mtQuota(c.env);
-
+  // the credits of the strings stored, which are all the call spends: none until the write succeeds
+  let spentCredits = 0;
+  let quotaAfter: MtQuota;
   let counts: { inserted: number; updated: number; unchanged: number };
   try {
+    const reservation = await reserveMt(c.env, batchChars);
+    if (!reservation) throw mtQuotaExceeded(await mtQuota(c.env));
+    let translatedChars = 0;
+    try {
+      for (const r of batch) {
+        try {
+          const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
+            text: r.source_text,
+            source_lang: srcLang,
+            target_lang: tgtLang,
+          })) as { translated_text?: string };
+          const text = result?.translated_text ?? "";
+          if (text) {
+            items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
+            translatedChars += mtChars(r.source_text);
+            translatedCredits += creditsOf(r);
+          } else {
+            failures.push(r.key);
+          }
+        } catch (e) {
+          failures.push(r.key);
+          if (items.length === 0 && failures.length === 1) {
+            throw err(
+              502,
+              "mt_unavailable",
+              `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
+        }
+      }
+    } finally {
+      // characters of strings that failed or came back empty go back
+      await refundMt(c.env, reservation, batchChars - translatedChars);
+    }
+    await chargeWork(c, workUnits.machineTranslated(batch.length));
+    // read again: other calls may have used some of today's allowance meanwhile
+    quotaAfter = await mtQuota(c.env);
     // the output's words count for the project's owner: over the plan's limit nothing is written
     counts = await bulkUpsertTranslations(c.env.DB, target, items, MACHINE, wordsAccount(c.env, project, origin));
-  } catch (e) {
-    // nothing was stored, so the credits of the strings translated go back too
-    if (held) await refundCredits(c.env.DB, held, translatedCredits);
-    throw e;
+    spentCredits = translatedCredits;
+  } finally {
+    // Every credit held and not spent goes back: all of them when anything stopped the call before
+    // the translations were stored (today's characters, the model, the words limit, a database
+    // error), and those of strings that failed or came back empty once they were stored.
+    if (held) await refundCredits(c.env.DB, held, batchCredits - spentCredits);
   }
 
   const remaining = await c.env.DB

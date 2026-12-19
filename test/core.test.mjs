@@ -1,13 +1,15 @@
-// Translation writes (worker/core.ts) and account plans (worker/plans.ts) run in Node against
-// SQLite, the engine under D1, through a small stand-in for the D1 binding. It lets another request
-// act at a chosen moment: after a write read the database and before its batch runs. These need no
-// server; they are skipped where Node has no node:sqlite. The last test checks the test server
-// with billing off, which test/run.mjs starts, and is skipped without it.
+// Translation writes (worker/core.ts), account plans (worker/plans.ts) and the credits of machine
+// translation (worker/routes/transfer.ts) run in Node against SQLite, the engine under D1, through a
+// small stand-in for the D1 binding. It lets another request act at a chosen moment: after a write
+// read the database and before its batch runs. These need no server; they are skipped where Node
+// has no node:sqlite. The last test checks the test server with billing off, which test/run.mjs
+// starts, and is skipped without it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
+import * as nodeModule from "node:module";
 import { bulkUpsertTranslations, writeCells } from "../worker/core.ts";
 import {
   applySubscription,
@@ -748,6 +750,171 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
     plan_credits: 100,
   });
   assert.equal(stored(db).words_used, 50);
+});
+
+// ---------- machine translation's credits ----------
+
+// POST /v1/projects/:slug/translate runs in process, as worker/index.ts mounts it. Its modules
+// include worker/limits.ts, whose TypeScript (a constructor parameter property) Node's default type
+// stripping refuses, so they load through a hook that transforms TypeScript instead. Where Node has
+// no such hook, these tests are skipped.
+const TRANSFORMS = typeof nodeModule.registerHooks === "function" && typeof nodeModule.stripTypeScriptTypes === "function";
+const NO_ROUTE = NO_SQLITE || (!TRANSFORMS && "this Node cannot transform TypeScript in process (module.registerHooks)");
+let routeModules = null;
+if (!NO_ROUTE) {
+  nodeModule.registerHooks({
+    load(url, context, nextLoad) {
+      const loaded = nextLoad(url, context);
+      if (loaded.format !== "module-typescript") return loaded;
+      const source = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
+      return { ...loaded, format: "module", source: nodeModule.stripTypeScriptTypes(source, { mode: "transform", sourceUrl: url }) };
+    },
+  });
+  const [{ Hono }, { transferRoutes }] = await Promise.all([import("hono"), import("../worker/routes/transfer.ts")]);
+  routeModules = { Hono, transferRoutes };
+}
+
+// Workers AI as the route calls it: the answer for a source text, `vi: <text>` unless `answers`
+// gives another, or an Error to throw. `calls` lists the texts sent.
+function model(answers = {}) {
+  const calls = [];
+  return {
+    calls,
+    async run(_name, input) {
+      calls.push(input.text);
+      const answer = input.text in answers ? answers[input.text] : `vi: ${input.text}`;
+      if (answer instanceof Error) throw answer;
+      return { translated_text: answer };
+    },
+  };
+}
+
+// The database, where the statements `fails` picks fail as D1 fails on an error. `fails` gets each
+// statement's SQL and how many statements with the same SQL ran before it.
+function failing(db, fails) {
+  const ran = new Map();
+  const wrap = (statement) => {
+    const check = () => {
+      const n = ran.get(statement.sql) ?? 0;
+      ran.set(statement.sql, n + 1);
+      if (fails(statement.sql, n)) throw new Error("D1_ERROR: the database failed on demand");
+    };
+    return {
+      ...statement,
+      bind: (...values) => wrap(statement.bind(...values)),
+      first: async () => (check(), statement.first()),
+      all: async () => (check(), statement.all()),
+      run: async () => (check(), statement.run()),
+    };
+  };
+  return { ...db, prepare: (sql) => wrap(db.prepare(sql)) };
+}
+
+// Three keys whose English texts have 2, 3 and 1 words, in this order, and user-1's account with 4
+// plan credits and 10 purchased ones. The translation of all three costs 6 credits: the plan's 4
+// and 2 purchased.
+const SOURCES = { a: "one two", b: "three four five", c: "six" };
+function translatable(db, columns = {}) {
+  Object.entries(SOURCES).forEach(([key, text], i) => {
+    db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, 'project-1', 'default', ?)").run(`key-${i + 1}`, key);
+    db.sqlite
+      .prepare("INSERT INTO translations (id, key_id, language_id, text, words) VALUES (?, ?, 'lang-en', ?, ?)")
+      .run(`cell-${i + 1}`, `key-${i + 1}`, text, countWords(text, "en"));
+  });
+  planRow(db, { plan_credits: 4, purchased_credits: 10, words_used: 6, ...columns });
+}
+
+// Calls the route as user-1, with Workers AI played by `ai`. Errors answer as worker/index.ts
+// answers them.
+async function translate(db, ai, body = { language: "vi" }) {
+  const { Hono, transferRoutes } = routeModules;
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    c.set("actor", { type: "user", userId: "user-1", tokenId: "token-1" });
+    await next();
+  });
+  app.route("/v1/projects", transferRoutes);
+  app.onError((e, c) =>
+    typeof e.status === "number"
+      ? c.json({ error: { code: e.code, message: e.message, details: e.details } }, e.status)
+      : c.json({ error: { code: "internal", message: "Internal error" } }, 500),
+  );
+  const background = [];
+  const res = await app.request(
+    "/v1/projects/core/translate",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+    { ...BILLING, DB: db, AI: ai },
+    { waitUntil: (promise) => background.push(promise), passThroughOnException() {} },
+  );
+  await Promise.all(background);
+  return { status: res.status, body: await res.json() };
+}
+
+const machineCells = (db) =>
+  Object.fromEntries(
+    db.sqlite
+      .prepare("SELECT k.key, t.text FROM translations t JOIN keys k ON k.id = t.key_id WHERE t.language_id = 'lang-vi' ORDER BY k.key")
+      .all()
+      .map((r) => [r.key, r.text]),
+  );
+const charsUsed = (db) => db.sqlite.prepare("SELECT COALESCE(SUM(used), 0) AS n FROM usage_daily WHERE metric = 'mt_chars'").get().n;
+
+test("machine translation gives back the credits it holds when the day's characters cannot be reserved", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  translatable(db);
+  const ai = model();
+  const res = await translate(failing(db, (sql) => sql.includes("INSERT INTO usage_daily")), ai);
+  assert.equal(res.status, 500, JSON.stringify(res.body));
+  assert.deepEqual(ai.calls, []);
+  assert.deepEqual(balances(db), { plan_credits: 4, purchased_credits: 10 });
+  assert.deepEqual(machineCells(db), {});
+});
+
+test("machine translation gives back every credit when a database error after the model stops it before storing", { skip: NO_ROUTE }, async () => {
+  // the day's characters cannot be read again once the model translated every string: nothing is
+  // stored, so no credit is spent, while the characters sent to the model stay counted
+  const db = database();
+  translatable(db);
+  const ai = model();
+  const res = await translate(failing(db, (sql, n) => sql.startsWith("SELECT used FROM usage_daily") && n === 1), ai);
+  assert.equal(res.status, 500, JSON.stringify(res.body));
+  assert.deepEqual(ai.calls, Object.values(SOURCES));
+  assert.deepEqual(balances(db), { plan_credits: 4, purchased_credits: 10 });
+  assert.deepEqual(machineCells(db), {});
+  assert.equal(charsUsed(db), Object.values(SOURCES).join("").length);
+});
+
+test("machine translation keeps the credits of the strings it stored, gives back the rest, and reports the balance after that", { skip: NO_ROUTE }, async () => {
+  // b fails and c comes back empty; a is stored
+  const db = database();
+  translatable(db);
+  const ai = model({ [SOURCES.b]: new Error("model overloaded"), [SOURCES.c]: "" });
+  const res = await translate(db, ai);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual([res.body.translated, res.body.failed_keys], [1, ["b", "c"]]);
+  assert.deepEqual(machineCells(db), { a: `vi: ${SOURCES.a}` });
+  // 2 credits spent for a: the purchased ones go back first, then the plan's
+  assert.deepEqual(balances(db), { plan_credits: 2, purchased_credits: 10 });
+  assert.deepEqual(res.body.credits, { plan: 2, purchased: 10, period_end: stored(db).period_end });
+  assert.equal(res.body.mt_quota.used, SOURCES.a.length, "the characters of b and c went back too");
+
+  // the first string fails: 502, and every credit and character goes back
+  const down = database();
+  translatable(down);
+  let failed = await translate(down, model({ [SOURCES.a]: new Error("no backend") }));
+  assert.equal(failed.status, 502, JSON.stringify(failed.body));
+  assert.equal(failed.body.error.code, "mt_unavailable");
+  assert.deepEqual(balances(down), { plan_credits: 4, purchased_credits: 10 });
+  assert.equal(charsUsed(down), 0);
+
+  // the output would pass the words limit: 402, nothing stored, and every credit goes back
+  const full = database();
+  translatable(full, { plan: "enterprise", words_limit: 6 });
+  failed = await translate(full, model());
+  assert.equal(failed.status, 402, JSON.stringify(failed.body));
+  assert.equal(failed.body.error.code, "plan_limit");
+  assert.deepEqual(machineCells(full), {});
+  assert.deepEqual(balances(full), { plan_credits: 4, purchased_credits: 10 });
 });
 
 // ---------- the test server, with billing off ----------
