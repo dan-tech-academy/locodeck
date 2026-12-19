@@ -213,7 +213,11 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const langTag = reqString(body, "language", 20);
   const namespace = optString(body, "namespace", 200) || "default";
-  const keysFilter = Array.isArray(body["keys"]) ? (body["keys"] as string[]).slice(0, 100) : null;
+  const rawKeys = body["keys"];
+  if (rawKeys != null && (!Array.isArray(rawKeys) || rawKeys.some((k) => typeof k !== "string"))) {
+    throw err(400, "validation", "keys must be an array of key names (strings)", { field: "keys" });
+  }
+  const keysFilter = Array.isArray(rawKeys) ? (rawKeys as string[]).slice(0, 100) : null;
   let limit = 50;
   if (body["limit"] !== undefined) {
     const n = Number(body["limit"]);

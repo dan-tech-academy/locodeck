@@ -41,8 +41,8 @@ catalogRoutes.get("/:slug/languages", async (c) => {
   const rows = await c.env.DB
     .prepare("SELECT tag, name, is_base, created_at FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<{ tag: string; name: string; is_base: number; created_at: string }>();
+  return json({ data: (rows.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })) });
 });
 
 catalogRoutes.post("/:slug/languages", async (c) => {
@@ -70,7 +70,7 @@ catalogRoutes.post("/:slug/languages", async (c) => {
     .prepare("INSERT INTO languages (id, project_id, tag, name, is_base) VALUES (?, ?, ?, ?, ?)")
     .bind(id, project.id, tag, name, isBase)
     .run();
-  return json({ id, tag, name, is_base: isBase }, 201);
+  return json({ id, tag, name, is_base: isBase === 1 }, 201);
 });
 
 catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
@@ -315,16 +315,26 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const url = new URL(c.req.url);
   const langsRaw = url.searchParams.get("languages");
   if (!langsRaw) throw err(400, "validation", "Missing required query param: languages");
-  const tags = [...new Set(langsRaw.split(",").map((s) => s.trim()).filter(Boolean))];
-  if (tags.length < 1 || tags.length > 10) {
+  const requested = [...new Set(langsRaw.split(",").map((s) => s.trim()).filter(Boolean))];
+  if (requested.length < 1 || requested.length > 10) {
     throw err(400, "validation", "languages must be 1-10 comma-separated tags");
   }
   const langRows = await c.env.DB
-    .prepare(`SELECT tag FROM languages WHERE project_id = ? AND tag IN (${tags.map(() => "?").join(", ")})`)
-    .bind(project.id, ...tags)
+    .prepare(`SELECT tag FROM languages WHERE project_id = ? AND tag IN (${requested.map(() => "?").join(", ")})`)
+    .bind(project.id, ...requested)
     .all<{ tag: string }>();
-  const found = new Set((langRows.results ?? []).map((r) => r.tag));
-  for (const t of tags) throwNotFoundLang(found, t);
+  // Tags match case-insensitively, like every other language lookup (the column is COLLATE NOCASE,
+  // which folds ASCII only; tags are ASCII). The response uses each language's stored tag.
+  const stored = new Map((langRows.results ?? []).map((r) => [foldAscii(r.tag), r.tag]));
+  const tags = [
+    ...new Set(
+      requested.map((t) => {
+        const tag = stored.get(foldAscii(t));
+        if (!tag) throw err(404, "not_found", `Language '${t}' not found`);
+        return tag;
+      }),
+    ),
+  ];
 
   const limit = limitParam(url);
   const namespace = url.searchParams.get("namespace");
@@ -402,8 +412,8 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   });
 });
 
-function throwNotFoundLang(found: Set<string>, tag: string): void {
-  if (!found.has(tag)) throw err(404, "not_found", `Language '${tag}' not found`);
+function foldAscii(s: string): string {
+  return s.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
 }
 
 // QA: compare base text against target-language translations and report issues.

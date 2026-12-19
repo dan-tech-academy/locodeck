@@ -159,8 +159,11 @@ webhookRoutes.get("/:slug/webhooks", async (c) => {
   const rows = await c.env.DB
     .prepare("SELECT id, url, events, active, created_at FROM webhooks WHERE project_id = ? ORDER BY created_at ASC")
     .bind(project.id)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<{ id: string; url: string; events: string; active: number; created_at: string }>();
+  // events are stored comma-separated; responses always use an array and a boolean, as on creation
+  return json({
+    data: (rows.results ?? []).map((w) => ({ ...w, events: w.events.split(",").filter(Boolean), active: w.active === 1 })),
+  });
 });
 
 webhookRoutes.post("/:slug/webhooks", async (c) => {
@@ -193,6 +196,7 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
 
   const body = await c.req.json().catch(() => ({}));
   const url = typeof body["url"] === "string" && body["url"] ? body["url"] : row.url;
+  if (url.length > 1000) throw err(400, "validation", "Field too long: url (max 1000)", { field: "url" });
   checkUrl(url, allowPrivateWebhookTargets(c.req.url));
   const events = body["events"] === undefined ? row.events : parseEvents(body["events"]);
   const active = body["active"] === undefined ? row.active : body["active"] ? 1 : 0;

@@ -80,7 +80,8 @@ export function slugify(name: string): string {
     .replace(/[̀-ͯ]/g, "")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
+    .slice(0, 64)
+    .replace(/-+$/, ""); // cutting at 64 can leave a trailing hyphen
 }
 
 export function checkLangTag(tag: string): void {
