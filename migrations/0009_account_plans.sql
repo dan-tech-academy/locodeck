@@ -17,7 +17,9 @@ CREATE TABLE billing_state (
   value TEXT NOT NULL
 );
 
--- One row per account. Sign-up inserts it together with the user; code that finds none creates it.
+-- One row per account. While billing is on, sign-up inserts it together with the user, and the
+-- hourly cron adds the rows of accounts that signed up while billing was off; code that needs a row
+-- and finds none creates it.
 CREATE TABLE account_plans (
   user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   -- free, plus, pro or enterprise

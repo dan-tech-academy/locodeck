@@ -523,7 +523,11 @@ Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https:
 
 `GET /v1/auth/config` then reports `billing: true`, sign-in and sign-up link to the Pricing page, and the Billing page appears in the sidebar. Every account that existed before migration `0009_account_plans.sql` starts on Free; admins move accounts to other plans on the Admin page.
 
-Without billing, no words are counted and no account total moves, so writes cost the CPU time and D1 rows they cost before plans existed, and the hourly cron writes nothing for them. Translations written then store no count. Once billing is on, every write counts the words it stores, and the hourly cron counts the translations without a count in one pass over the table, reading 1,000 translations a run (about 8 days for 200,000 translations), and sets every account's total from the stored counts each run. Until the pass is through, an account's words read lower than they are, and its writes are checked against that lower figure. When the hourly cron runs while billing is off, it forgets where the pass got to, so the next time billing is on a new pass starts and counts the translations written in between too.
+Without billing, no words are counted and no account total moves, so writes cost the CPU time and D1 rows they cost before plans existed, and the hourly cron writes nothing for them. Translations written then store no count. Once billing is on, every write counts the words it stores, and the hourly cron counts the translations without a count in one pass over the table, reading 1,000 translations a run (about 8 days for 200,000 translations), and sets every account's total from the stored counts each run. Until the pass is through, an account's words read lower than they are, and its writes are checked against that lower figure. When the hourly cron runs while billing is off, it forgets where the pass got to, so the next time billing is on a new pass starts and counts the translations written in between too. If billing was off for less than an hour, so that no cron run saw it off, a pass that had completed does not start again, and the translations written meanwhile stay out of the accounts' words until they are next edited. To count them, delete the pass's place; the next cron runs then go over the table again:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state WHERE name = 'words_cursor'"
+```
 
 ## Development & testing
 

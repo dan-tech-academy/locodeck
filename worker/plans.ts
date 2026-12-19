@@ -201,8 +201,10 @@ function toAccountPlan(row: AccountPlanRow, enforced: boolean): AccountPlan {
   };
 }
 
-// A new account's row: Free, with this month's credits. Sign-up sends it in the same batch as the
-// user; it does nothing when the row exists.
+// A new account's row: Free, with this month's credits. While billing is on, sign-up sends it in the
+// same batch as the user, and code that needs the row and finds none sends it then; it does nothing
+// when the row exists. With billing off sign-up writes no row: the hourly recount adds the rows of
+// those accounts once billing is on (recountWords).
 export function accountPlanInsert(db: D1Database, userId: string, now = new Date()): D1PreparedStatement {
   const month = calendarMonth(now);
   return db
@@ -257,9 +259,10 @@ async function renewPeriod(db: D1Database, row: AccountPlanRow, now: Date): Prom
 }
 
 /**
- * The account's plan with the limits that apply, creating its row when it has none (an account from
- * before plans existed, should the migration have missed it). A calendar-month period that has
- * ended (renewsByCalendar) is renewed here, the first time the account is used after it ends.
+ * The account's plan with the limits that apply, creating its row when it has none (an account that
+ * signed up while billing was off, before the hourly recount added its row). A calendar-month period
+ * that has ended (renewsByCalendar) is renewed here, the first time the account is used after it
+ * ends.
  */
 export async function getAccountPlan(db: D1Database, env: Bindings, userId: string, now = new Date()): Promise<AccountPlan> {
   let row = await readRow(db, userId);
