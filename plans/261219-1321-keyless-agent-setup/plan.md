@@ -1,6 +1,6 @@
 # Keyless agent setup: sign in by approving in the browser
 
-Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`. The four points of the automated review of PR #8 are fixed in a follow-up (Follow-ups), merged into main with PR #9 (f991db8) and deployed to production on 2026-12-19 at the user's request as Worker version `61210e7c-6038-424e-90bd-0a617fc044f9`. The three points of the automated review of PR #9 are fixed on main, committed there directly at the user's request (Review of the follow-up), and not deployed yet.
+Status: merged into main with PR #8 (122cc1f) and deployed to production on 2026-12-19 at the user's request, after they reviewed the screenshots and test results, as Worker version `a700c4b3-f6b8-4f79-a9bc-5861eb4e8494`. The four points of the automated review of PR #8 are fixed in a follow-up (Follow-ups), merged into main with PR #9 (f991db8) and deployed to production on 2026-12-19 at the user's request as Worker version `61210e7c-6038-424e-90bd-0a617fc044f9`. The three points of the automated review of PR #9 are fixed on main, committed there directly at the user's request (Review of the follow-up, 61a4697), and deployed to production on 2026-12-19 at the user's request as Worker version `b5d21b83-2b26-49f1-a3a2-49da39dbd5c1`.
 
 ## Outcome
 
@@ -110,3 +110,10 @@ Verification:
 - With the old CLI and the new tests, the three new tests fail (exit code 0 instead of 2, exit code 1 after following the redirect instead of 2, and no `revoked` field), and they pass with the fix.
 - `npm test`: 154 tests pass (128, then 22 in the limits suite, then 4 in the writes suite).
 - The Worker bundles with esbuild. Only the CLI changes, which the Worker serves at `/cli/locodeck.mjs`, so deploying the fixes means deploying the Worker: no migration, no dashboard file.
+
+## Deployment of the review fixes (2026-12-19)
+
+- Restore point before the change: Time Travel bookmark `00000018-00000000-00005146-1e79766355deeb5bd37425f1cdc13e0b`, and a SQL export kept outside the repository. No migration was applied and the database was not written.
+- Worker: version `b5d21b83-2b26-49f1-a3a2-49da39dbd5c1` from main 61a4697. It replaced `61210e7c-6038-424e-90bd-0a617fc044f9` (`wrangler rollback <version-id>`). No dashboard file changed, so wrangler had no assets to upload.
+- Checked on production without an account: `/v1/health`; the served CLI is byte for byte main's (its default instance is production already); the dashboard, `install.sh`, `/device` and the OpenAPI document answer as before. The served CLI, run against production: a redirect from `/device` stops it with `redirected` (exit code 2), naming the target; `logout` with a token production does not know reports `revoked: true` (401) and empties the config; plain HTTP is still refused with `insecure_base_url`; `--replace` without `--project` exits with code 2.
+- Not checked on production: `replace_required`, which needs an account and a saved key that may translate, and the `logout` warning, which needs an instance that fails to confirm. Both are covered by the tests above.
