@@ -44,6 +44,13 @@ Decisions after the isolated review (orchestrator, 2026-12-19; report `plans/rep
 - An admin-set Plus or Pro plan renews by calendar month when the account has no live subscription.
 - Follow-ups filed instead of built: faster backfill of existing words (issue 11), calling off a scheduled downgrade (issue 12).
 
+Decisions after the second review (orchestrator, 2026-12-19; report `plans/reports/261219-1905-code-reviewer-review-fixes.md`):
+
+- At the words limit a write is refused only when it makes the texts it touches longer in words, so shortening, clearing and state-only changes always pass, also for rows counted later by the cron. The account total still moves by the accounting difference.
+- Subscription states are applied in Polar's order: `subscription_modified_at` keeps the `modified_at` last applied, and an older state of the same subscription changes nothing. `unpaid` is final, and a `subscription.revoked` event ends the stored subscription.
+- After billing is switched off and on within the hour, an operator recounts by deleting the counting cursor (README).
+- Sign-up writes the plan row only with billing on; the hourly recount adds missing rows.
+
 ## Contract
 
 ### Configuration (`Bindings` in `worker/types.ts`)
