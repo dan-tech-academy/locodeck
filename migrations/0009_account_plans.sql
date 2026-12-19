@@ -46,6 +46,10 @@ CREATE TABLE account_plans (
   -- period (a switch from Pro to Plus), else that of its product. It differs from plan while such a
   -- change waits, and for an Enterprise account, whose plan no subscription changes.
   subscription_plan TEXT,
+  -- Polar's modified_at of the subscription state last applied: a state of the same subscription
+  -- that Polar modified earlier is older than what the row holds and changes nothing. NULL when the
+  -- states applied carried none.
+  subscription_modified_at TEXT,
   cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );

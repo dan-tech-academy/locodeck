@@ -576,6 +576,95 @@ test("a subscription sets the plan, its credits and its period; one that ends go
   );
 });
 
+// A state of sub_1 on Plus, live in the current period; `fields` changes it.
+const subscriptionState = (fields = {}) => ({
+  plan: "plus",
+  subscriptionId: "sub_1",
+  status: "active",
+  cancelAtPeriodEnd: false,
+  periodStart: "2026-12-19T10:00:00Z",
+  periodEnd: "2027-01-19T10:00:00Z",
+  ended: false,
+  ...fields,
+});
+
+test("a subscription state older than the one the account holds changes nothing; a newer one applies", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  const modified = () => stored(db).subscription_modified_at;
+  // an upgrade to Pro that Polar made at 10:05
+  let account = await apply({ plan: "pro", modifiedAt: "2026-12-19T10:05:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["pro", 10_000, "2026-12-19T10:05:00.000Z"]);
+
+  // states read before the upgrade and applied after it: Plus, and a pause
+  account = await apply({ modifiedAt: "2026-12-19T10:01:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["pro", 10_000, "2026-12-19T10:05:00.000Z"]);
+  account = await apply({ status: "paused", ended: true, modifiedAt: "2026-12-19T10:02:00Z" });
+  assert.deepEqual([account.plan, account.subscription_status], ["pro", "active"]);
+
+  // the same state again applies, without its credits twice
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 5");
+  account = await apply({ plan: "pro", modifiedAt: "2026-12-19T10:05:00Z" });
+  assert.deepEqual([account.plan, account.plan_credits], ["pro", 5]);
+
+  // a newer state applies: a downgrade, with the time as Polar writes it
+  account = await apply({ modifiedAt: "2026-12-19T10:09:00.123456+00:00" });
+  assert.deepEqual([account.plan, account.plan_credits, modified()], ["plus", 5, "2026-12-19T10:09:00.123Z"]);
+
+  // a state without modified_at applies by the other rules alone, and the stored time stays
+  account = await apply({ plan: "pro" });
+  assert.deepEqual([account.plan, modified()], ["pro", "2026-12-19T10:09:00.123Z"]);
+
+  // another subscription's state is not compared with this one's time, and brings its own
+  account = await apply({ subscriptionId: "sub_2", modifiedAt: "2026-12-01T00:00:00Z" });
+  assert.deepEqual([account.plan, account.subscription_id, modified()], ["plus", "sub_2", "2026-12-01T00:00:00.000Z"]);
+});
+
+test("unpaid ends a live plan for good, so a past_due state applied after it changes nothing", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  let account = await apply({ status: "past_due" });
+  assert.equal(account.plan, "plus");
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 0");
+  // Polar revokes the subscription after its payment retries fail
+  account = await apply({ status: "unpaid", ended: true });
+  assert.deepEqual([account.plan, account.plan_credits, account.subscription_status], ["free", 100, "unpaid"]);
+  // a state read just before the revocation, applied after it
+  account = await apply({ status: "past_due" });
+  assert.deepEqual([account.plan, account.plan_credits, account.subscription_status], ["free", 100, "unpaid"]);
+});
+
+test("a revocation ends the account's subscription even when the state read is live, and only that one", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  await apply({ modifiedAt: "2026-12-19T10:05:00Z" });
+  db.sqlite.exec("UPDATE account_plans SET plan_credits = 0");
+
+  // the revocation of another subscription, read live, changes nothing
+  let account = await apply({ subscriptionId: "sub_other", revoked: true });
+  assert.deepEqual([account.plan, account.subscription_id, account.subscription_status], ["plus", "sub_1", "active"]);
+
+  // the revocation of the account's own, read from before it (live, and older than the stored state)
+  account = await apply({ revoked: true, modifiedAt: "2026-12-19T10:01:00Z" });
+  assert.deepEqual(
+    [account.plan, account.plan_credits, account.subscription_id, account.subscription_status],
+    ["free", 100, "sub_1", "canceled"],
+  );
+  assert.equal(stored(db).subscription_modified_at, "2026-12-19T10:05:00.000Z");
+  // it stays ended, whatever a later read says
+  account = await apply({ modifiedAt: "2026-12-19T10:30:00Z" });
+  assert.deepEqual([account.plan, account.subscription_status], ["free", "canceled"]);
+
+  // an account without a subscription: a revocation read live changes nothing
+  const fresh = database();
+  planRow(fresh);
+  account = await applySubscription(fresh, BILLING, "user-1", subscriptionState({ revoked: true }), NOW);
+  assert.deepEqual([account.plan, account.subscription_id], ["free", null]);
+});
+
 test("an admin sets Enterprise with its own limits, which no subscription changes", { skip: NO_SQLITE }, async () => {
   const db = database();
   planRow(db);
