@@ -939,7 +939,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: text(
           "File content. json and flat-json: a JSON object (or the same object serialized as a string) whose values",
           "are strings (json also allows nested objects). csv, po and xliff: the raw file text.",
-          "At most 2000 distinct keys; keys must not contain /.",
+          "At most 2000 distinct keys; a key has at most 500 characters and no /.",
         ),
       },
     },

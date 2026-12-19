@@ -1281,3 +1281,44 @@ test("nested JSON export keeps object-member names as plain keys", async () => {
   assert.equal((await api("/v1/projects/proto-check", { token: state.token })).body.auto_mt, false);
   assert.equal((await api("/v1/projects/proto-check", { method: "DELETE", token: state.token })).status, 200);
 });
+
+test("imports far beyond 100 entries, and lists of 100 keys, stay within D1's parameter limit", async () => {
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Bulk import", slug: "bulk-import" } });
+  assert.equal(created.status, 201);
+  assert.equal((await api("/v1/projects/bulk-import/languages", { method: "POST", token: state.token, body: { tag: "vi" } })).status, 201);
+  const data = Object.fromEntries(Array.from({ length: 1100 }, (_, i) => [`bulk.k${String(i).padStart(4, "0")}`, `Text ${i}`]));
+  const body = { language: "en", format: "flat-json", data };
+
+  const first = await api("/v1/projects/bulk-import/import", { method: "POST", token: state.token, body });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.created_keys, 1100);
+  assert.equal(first.body.inserted, 1100);
+  const again = await api("/v1/projects/bulk-import/import", { method: "POST", token: state.token, body });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.equal(again.body.created_keys, 0);
+  assert.equal(again.body.unchanged, 1100);
+
+  // the documented key length applies to imported keys too
+  const long = await api("/v1/projects/bulk-import/import", {
+    method: "POST",
+    token: state.token,
+    body: { language: "en", format: "flat-json", data: { ["k".repeat(501)]: "Too long" } },
+  });
+  assert.equal(long.status, 400);
+  assert.match(long.body.error.message, /Key too long: 501 characters \(max 500\)/);
+
+  // 100 keys plus the statement's other parameters: Workers AI may be unavailable locally
+  const keys = Object.keys(data).slice(0, 100);
+  const run = await api("/v1/projects/bulk-import/translate", {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", keys, limit: 100 },
+  });
+  if (run.status === 200) assert.equal(run.body.translated + run.body.failed_keys.length, 100);
+  else {
+    assert.equal(run.status, 502, JSON.stringify(run.body));
+    assert.equal(run.body.error.code, "mt_unavailable");
+  }
+
+  assert.equal((await api("/v1/projects/bulk-import", { method: "DELETE", token: state.token })).status, 200);
+});

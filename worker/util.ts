@@ -102,11 +102,25 @@ export function checkLangTag(tag: string): void {
   }
 }
 
+export const MAX_KEY_LENGTH = 500;
+
 export function checkKey(key: string): void {
+  if (key.length > MAX_KEY_LENGTH) {
+    throw err(400, "validation", `Key too long: ${key.length} characters (max ${MAX_KEY_LENGTH})`, {
+      key: `${key.slice(0, 60)}…`,
+    });
+  }
   if (key.includes("/")) {
     throw err(400, "validation", "Keys must not contain '/'", { key });
   }
 }
+
+// D1 limits (https://developers.cloudflare.com/d1/platform/limits/): a statement binds at most 100
+// parameters and a value holds at most 2 MB; on the Workers Free plan a request makes at most 50 D1
+// calls, a batch counting as one. So a list of keys is bound as one JSON array per statement
+// (`IN (SELECT value FROM json_each(?))`), and writes go out in large batches.
+export const D1_LIST_CHUNK = 500; // 500 keys of at most 500 characters stay far below 2 MB
+export const D1_BATCH_CHUNK = 500;
 
 export function limitParam(url: URL, def = 50, max = 200): number {
   const raw = url.searchParams.get("limit");

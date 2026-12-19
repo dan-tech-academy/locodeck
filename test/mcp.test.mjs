@@ -211,6 +211,15 @@ test("bad arguments come back as tool errors the model can fix", async () => {
   const stored = await api("/v1/projects/mcp-demo/keys?namespace=proto", { token: state.token });
   assert.deepEqual(stored.body.data.map((k) => k.key).sort(), ["__proto__", "constructor"]);
 
+  // more items in one group than a single D1 statement can bind as separate parameters
+  const bulk = await ok(client, "set_translations", {
+    project: "mcp-demo",
+    language: "en",
+    namespace: "bulk",
+    items: Array.from({ length: 150 }, (_, i) => ({ key: `bulk.k${i}`, text: `Bulk ${i}` })),
+  });
+  assert.equal(bulk.results[0].inserted, 150);
+
   await assert.rejects(
     () => client.callTool({ name: "drop_database", arguments: {} }),
     (e) => e instanceof McpError && e.code === ErrorCode.InvalidParams,

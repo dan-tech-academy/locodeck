@@ -12,11 +12,9 @@ import { fireWebhooks } from "../webhooks.ts";
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optString, uuid, checkKey } from "../util.ts";
+import { err, json, reqString, optString, uuid, checkKey, D1_BATCH_CHUNK, D1_LIST_CHUNK } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
-
-const IN_CHUNK = 100;
 
 function actor(c: { get: (k: string) => unknown }): Actor {
   const a = c.get("actor");
@@ -52,12 +50,11 @@ transferRoutes.post("/:slug/import", async (c) => {
 
   // ensure keys exist
   const keyIdByKey = new Map<string, string>();
-  for (let i = 0; i < entries.length; i += IN_CHUNK) {
-    const chunk = entries.slice(i, i + IN_CHUNK).map(([k]) => k);
-    const placeholders = chunk.map(() => "?").join(", ");
+  for (let i = 0; i < entries.length; i += D1_LIST_CHUNK) {
+    const chunk = entries.slice(i, i + D1_LIST_CHUNK).map(([k]) => k);
     const rows = await c.env.DB
-      .prepare(`SELECT id, key FROM keys WHERE project_id = ? AND namespace = ? AND key IN (${placeholders})`)
-      .bind(project.id, namespace, ...chunk)
+      .prepare("SELECT id, key FROM keys WHERE project_id = ? AND namespace = ? AND key IN (SELECT value FROM json_each(?))")
+      .bind(project.id, namespace, JSON.stringify(chunk))
       .all<{ id: string; key: string }>();
     for (const r of rows.results ?? []) keyIdByKey.set(r.key, r.id);
   }
@@ -76,8 +73,8 @@ transferRoutes.post("/:slug/import", async (c) => {
       createdKeys++;
     }
   }
-  for (let i = 0; i < insertStmts.length; i += IN_CHUNK) {
-    await c.env.DB.batch(insertStmts.slice(i, i + IN_CHUNK));
+  for (let i = 0; i < insertStmts.length; i += D1_BATCH_CHUNK) {
+    await c.env.DB.batch(insertStmts.slice(i, i + D1_BATCH_CHUNK));
   }
 
   const { actorType, actorId } = actorLabel(a);
@@ -233,8 +230,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const params: string[] = [project.id, namespace];
   if (keysFilter) {
     for (const k of keysFilter) checkKey(k);
-    conds.push(`k.key IN (${keysFilter.map(() => "?").join(", ")})`);
-    params.push(...keysFilter);
+    conds.push("k.key IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(keysFilter));
   } else {
     conds.push("(tt.text IS NULL OR tt.text = '')");
   }

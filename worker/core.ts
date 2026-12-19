@@ -1,11 +1,9 @@
 import type { Actor } from "./auth.ts";
-import { err, uuid, nowIso } from "./util.ts";
+import { err, uuid, nowIso, D1_BATCH_CHUNK, D1_LIST_CHUNK } from "./util.ts";
 
 export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
-
-const BATCH_CHUNK = 100;
 
 export async function getProjectForActor(db: D1Database, actor: Actor, slug: string): Promise<Project> {
   const project = await db
@@ -54,8 +52,8 @@ export async function getKey(
 }
 
 async function batchRun(db: D1Database, stmts: D1PreparedStatement[]): Promise<void> {
-  for (let i = 0; i < stmts.length; i += BATCH_CHUNK) {
-    await db.batch(stmts.slice(i, i + BATCH_CHUNK));
+  for (let i = 0; i < stmts.length; i += D1_BATCH_CHUNK) {
+    await db.batch(stmts.slice(i, i + D1_BATCH_CHUNK));
   }
 }
 
@@ -76,12 +74,13 @@ export async function bulkUpsertTranslations(
 
   const keyIds = items.map((it) => it.keyId);
   const existingByKeyId = new Map<string, { id: string; text: string; state: string }>();
-  for (let i = 0; i < keyIds.length; i += BATCH_CHUNK) {
-    const chunk = keyIds.slice(i, i + BATCH_CHUNK);
-    const placeholders = chunk.map(() => "?").join(", ");
+  for (let i = 0; i < keyIds.length; i += D1_LIST_CHUNK) {
+    const chunk = keyIds.slice(i, i + D1_LIST_CHUNK);
     const rows = await db
-      .prepare(`SELECT id, key_id, text, state FROM translations WHERE language_id = ? AND key_id IN (${placeholders})`)
-      .bind(languageId, ...chunk)
+      .prepare(
+        "SELECT id, key_id, text, state FROM translations WHERE language_id = ? AND key_id IN (SELECT value FROM json_each(?))",
+      )
+      .bind(languageId, JSON.stringify(chunk))
       .all<{ id: string; key_id: string; text: string; state: string }>();
     for (const r of rows.results ?? []) existingByKeyId.set(r.key_id, r);
   }
