@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
-import { accountPlanInsert } from "../plans.ts";
+import { accountPlanInsert, billingEnabled } from "../plans.ts";
 import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid } from "../util.ts";
@@ -10,8 +10,11 @@ export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
-// What a sign-up form needs to know: the Turnstile site key when sign-ups need a browser check.
-authRoutes.get("/config", (c) => json({ turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null }));
+// What a sign-up form needs to know: the Turnstile site key when sign-ups need a browser check, and
+// whether the instance sells plans, so the dashboard links its pricing and billing pages.
+authRoutes.get("/config", (c) =>
+  json({ turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null, billing: billingEnabled(c.env) }),
+);
 
 authRoutes.post("/signup", async (c) => {
   await limitAuthAttempt(c, "signup");
