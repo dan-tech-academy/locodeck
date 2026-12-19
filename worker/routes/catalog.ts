@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { requireScope } from "../auth.ts";
+import { requireScope, hasScope } from "../auth.ts";
 import { getProjectForActor, getLanguage, getKey, bulkUpsertTranslations, actorLabel } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { validateIcu } from "../icu.ts";
@@ -515,8 +515,9 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   // auto-MT: a base-language upsert fills missing translations in the other
   // project languages in the background (marked machine-translated). Machine
   // translation consumes the AI binding, so it requires the 'translate' scope
-  // just like the manual translate endpoint — user tokens are unrestricted.
-  const canTranslate = a.type !== "api_key" || a.scopes.includes("translate");
+  // just like the manual translate endpoint. Signed-in users are unrestricted;
+  // API keys and connected apps (OAuth) need the scope.
+  const canTranslate = hasScope(a, "translate");
   if (changed && text !== "" && project.auto_mt && c.env.AI && canTranslate) {
     const base = await getBaseLanguage(c.env.DB, project.id);
     if (base.id === lang.id) {

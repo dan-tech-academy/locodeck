@@ -51,9 +51,15 @@ export async function verifyPassword(password: string, stored: string): Promise<
   return timingSafeEqual(bits, expected);
 }
 
+// A user actor with `scopes` is delegated: it comes from an OAuth access token granted to a
+// connected app and may only do what those scopes allow. Without `scopes` it is a full session.
 export type Actor =
-  | { type: "user"; userId: string; tokenId: string }
+  | { type: "user"; userId: string; tokenId: string; scopes?: string[]; oauthClientId?: string }
   | { type: "api_key"; projectId: string; apiKeyId: string; scopes: string[] };
+
+// Requests built in-process by the MCP endpoint carry the caller's already-resolved actor here.
+// Only code holding the Request object can add an entry, so nothing from the network can set it.
+export const internalActors = new WeakMap<Request, Actor>();
 
 export async function resolveActor(db: D1Database, authHeader: string | null): Promise<Actor | null> {
   if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
@@ -97,10 +103,23 @@ export function requireUser(actor: Actor | null): Extract<Actor, { type: "user" 
   return actor;
 }
 
+// Full user session (PAT from login/signup or a personal token), never a delegated OAuth actor.
+// Used where a connected app must not act: approving consents and managing connected apps.
+export function requireSessionUser(actor: Actor | null): Extract<Actor, { type: "user" }> {
+  const user = requireUser(actor);
+  if (user.scopes) throw err(403, "forbidden", "This action needs a signed-in session, not a connected app");
+  return user;
+}
+
+export function hasScope(actor: Actor, scope: string): boolean {
+  return !actor.scopes || actor.scopes.includes(scope);
+}
+
 export function requireScope(actor: Actor | null, scope: "read" | "write" | "translate"): Actor {
   if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
-  if (actor.type === "api_key" && !actor.scopes.includes(scope)) {
-    throw err(403, "forbidden", `API key lacks the '${scope}' scope`);
+  if (!hasScope(actor, scope)) {
+    const who = actor.type === "api_key" ? "API key" : "Connected app";
+    throw err(403, "forbidden", `${who} lacks the '${scope}' scope`);
   }
   return actor;
 }

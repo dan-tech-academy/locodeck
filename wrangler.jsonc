@@ -3,6 +3,8 @@
   "name": "locodeck",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-04",
+  // the Worker serves the CLI source as text at /cli/locodeck.mjs (worker/cli-dist.ts)
+  "rules": [{ "type": "Text", "globs": ["**/locodeck.mjs"], "fallthrough": false }],
   "assets": {
     "directory": "./public/",
     "binding": "ASSETS"

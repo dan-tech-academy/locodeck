@@ -1,16 +1,18 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { resolveActor } from "./auth.ts";
+import { internalActors, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
 import { catalogRoutes } from "./routes/catalog.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
+import { openApiDocument } from "./openapi.ts";
+import { cliDistRoutes } from "./cli-dist.ts";
+import { oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
+import { handleMcp } from "./mcp.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { ApiError, json } from "./util.ts";
-
-const VERSION = "0.2.0";
+import { ApiError, VERSION, json } from "./util.ts";
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -25,8 +27,27 @@ app.use(
   }),
 );
 
+// MCP and OAuth endpoints are called by browser-based clients too (MCP Inspector, web agents).
+// Credentials are bearer tokens and client secrets, never cookies, so any origin may call them.
+app.use(
+  "/mcp",
+  cors({
+    origin: "*",
+    allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
+    allowHeaders: ["authorization", "content-type", "accept", "mcp-protocol-version", "mcp-session-id", "last-event-id"],
+    exposeHeaders: ["www-authenticate", "mcp-session-id", "mcp-protocol-version"],
+    maxAge: 86400,
+  }),
+);
+for (const path of ["/oauth/register", "/oauth/token", "/oauth/revoke", "/.well-known/*"]) {
+  app.use(
+    path,
+    cors({ origin: "*", allowMethods: ["GET", "POST", "OPTIONS"], allowHeaders: ["authorization", "content-type"], maxAge: 86400 }),
+  );
+}
+
 app.use("/v1/*", async (c, next) => {
-  const actor = await resolveActor(c.env.DB, c.req.header("authorization") ?? null);
+  const actor = internalActors.get(c.req.raw) ?? (await resolveActor(c.env.DB, c.req.header("authorization") ?? null));
   c.set("actor", actor);
   await next();
 });
@@ -40,9 +61,11 @@ app.onError((e, c) => {
 });
 
 app.get("/v1/health", (c) => json({ ok: true, version: VERSION }));
+app.get("/v1/openapi.json", (c) => json(openApiDocument(new URL(c.req.url).origin)));
 app.get("/v1/me", meHandler);
 
 app.route("/v1/auth", authRoutes);
+app.route("/v1/oauth", oauthApiRoutes);
 app.route("/v1/projects", projectRoutes);
 app.route("/v1/projects", catalogRoutes);
 app.route("/v1/projects", transferRoutes);
@@ -50,6 +73,10 @@ app.route("/v1/projects", screenshotRoutes);
 app.route("/v1/projects", webhookRoutes);
 
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
+
+app.route("/", oauthProtocolRoutes);
+app.all("/mcp", (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
+app.route("/", cliDistRoutes);
 
 // everything else -> static dashboard assets
 app.all("*", async (c) => {

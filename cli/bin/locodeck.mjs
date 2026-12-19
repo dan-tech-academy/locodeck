@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import { join, basename } from "node:path";
 
 const VERSION = "0.2.0";
+// The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
+const DEFAULT_BASE_URL = "https://locodeck.dan-tran.workers.dev";
 const CONFIG_DIR = join(homedir(), ".locodeck");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 const LINK_FILE = ".locodeck.json";
@@ -120,7 +122,7 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode 
 
 function resolveAuth(flags) {
   const jsonMode = !!flags.json;
-  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || loadConfig().base_url || "https://locodeck.dan-tran.workers.dev";
+  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || loadConfig().base_url || DEFAULT_BASE_URL;
   const apiKey = flags["api-key"] || process.env.LOCODECK_API_KEY;
   const token = apiKey || flags.token || loadConfig().token;
   if (!token) {
@@ -159,7 +161,7 @@ function langFromFilename(file) {
 const commands = {};
 
 commands.login = async ({ flags, jsonMode }) => {
-  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || "https://locodeck.dan-tran.workers.dev";
+  const baseUrl = flags["base-url"] || process.env.LOCODECK_BASE_URL || DEFAULT_BASE_URL;
   let token = flags.token;
   if (!token) {
     const email = flags.email;
@@ -523,6 +525,108 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
   die(`unknown webhooks subcommand '${sub}' (list, add, delete, test, deliveries)`, 2, jsonMode);
 };
 
+// ---------- mcp: stdio bridge to the instance's remote MCP endpoint ----------
+
+// For agents that launch MCP servers as local commands (Claude Desktop, Cursor, Windsurf, ...).
+// Reads newline-delimited JSON-RPC on stdin, posts each message to <base-url>/mcp with the
+// saved login or API key, and writes the replies to stdout. Logs go to stderr only.
+commands.mcp = async ({ flags }) => {
+  const { token, baseUrl } = resolveAuth({ ...flags, json: false });
+  const endpoint = `${baseUrl.replace(/\/+$/, "")}/mcp`;
+  const log = (msg) => process.stderr.write(`[locodeck mcp] ${msg}\n`);
+  const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
+  let protocolVersion = null;
+
+  const failAll = (requests, message) => {
+    for (const r of requests) write({ jsonrpc: "2.0", id: r.id, error: { code: -32603, message } });
+  };
+
+  async function forward(line) {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      write({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: not valid JSON" } });
+      return;
+    }
+    const requests = (Array.isArray(msg) ? msg : [msg]).filter(
+      (m) => m && typeof m.method === "string" && (typeof m.id === "string" || typeof m.id === "number"),
+    );
+    const headers = {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      "user-agent": `locodeck-cli/${VERSION}`,
+    };
+    if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
+    let res;
+    try {
+      res = await fetch(endpoint, { method: "POST", headers, body: line });
+    } catch (e) {
+      log(`cannot reach ${endpoint}: ${e.message}`);
+      failAll(requests, `Cannot reach ${endpoint}: ${e.message}`);
+      return;
+    }
+    if (res.status === 202) return;
+    const text = await res.text();
+    let replies = [];
+    if ((res.headers.get("content-type") || "").includes("text/event-stream")) {
+      for (const event of text.split(/\r?\n\r?\n/)) {
+        const data = event
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trimStart())
+          .join("\n");
+        if (!data) continue;
+        try {
+          replies.push(JSON.parse(data));
+        } catch {}
+      }
+    } else if (text) {
+      try {
+        const parsed = JSON.parse(text);
+        replies = Array.isArray(parsed) ? parsed : [parsed];
+      } catch {}
+    }
+    if (!res.ok) {
+      // answer every request, so the client is never left waiting on an HTTP-level failure
+      const first = replies[0] || {};
+      let message = first.error?.message || `HTTP ${res.status}`;
+      if (res.status === 401) message = `Unauthorized (${message}). Run 'locodeck login' or set LOCODECK_API_KEY.`;
+      log(message);
+      failAll(requests, message);
+      return;
+    }
+    for (const r of replies) {
+      const init = requests.find((q) => q.method === "initialize" && q.id === r?.id);
+      if (init && r.result?.protocolVersion) protocolVersion = r.result.protocolVersion;
+      write(r);
+    }
+  }
+
+  let buffer = "";
+  let queue = Promise.resolve();
+  const enqueue = (line) => {
+    queue = queue.then(() => forward(line)).catch((e) => log(`unexpected error: ${e.message}`));
+  };
+  process.stdout.on("error", () => process.exit(0));
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line) enqueue(line);
+    }
+  });
+  process.stdin.on("end", () => {
+    if (buffer.trim()) enqueue(buffer.trim());
+    queue.then(() => process.exit(0));
+  });
+  log(`forwarding MCP messages to ${endpoint}`);
+};
+
 // ---------- main ----------
 
 const USAGE = `locodeck ${VERSION} — translation management CLI
@@ -547,6 +651,7 @@ commands:
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
   webhooks list|add|delete|test|deliveries           manage project webhooks
+  mcp                                                MCP server on stdio for AI agents (Claude Desktop, Cursor, ...)
 
 global flags:
   --json                 machine-readable output on stdout

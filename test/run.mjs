@@ -2,12 +2,14 @@ import { spawn, spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
-const PORT = 8788;
+const PORT = Number(process.env.LOCODECK_TEST_PORT || 8788);
 const BASE = `http://127.0.0.1:${PORT}`;
+// tests get their own local state so a run never wipes the dev server's database
+const STATE = process.env.LOCODECK_TEST_STATE || ".wrangler/test-state";
 
 // fresh local D1 state, then apply migrations
-rmSync(".wrangler/state", { recursive: true, force: true });
-const mig = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "locodeck", "--local"], {
+rmSync(STATE, { recursive: true, force: true });
+const mig = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "locodeck", "--local", "--persist-to", STATE], {
   stdio: "inherit",
 });
 if (mig.status !== 0) {
@@ -15,7 +17,7 @@ if (mig.status !== 0) {
   process.exit(1);
 }
 
-const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(PORT)], {
+const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(PORT), "--persist-to", STATE], {
   stdio: ["ignore", "pipe", "pipe"],
   detached: true,
 });
@@ -47,7 +49,8 @@ function killTree() {
 await waitReady();
 console.log("dev server ready, running tests");
 
-const t = spawnSync("node", ["--test", "test/api.test.mjs", "test/cli.test.mjs"], {
+const suites = ["api", "cli", "mcp", "oauth", "openapi"].map((name) => `test/${name}.test.mjs`);
+const t = spawnSync("node", ["--test", ...suites], {
   stdio: "inherit",
   env: { ...process.env, LOCODECK_TEST_BASE: BASE },
 });

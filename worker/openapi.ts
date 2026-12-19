@@ -1,0 +1,2875 @@
+// OpenAPI 3.1 description of the /v1 REST API, served at GET /v1/openapi.json.
+// Every /v1 route registered on the Hono app must be documented here, and nothing else may be
+// (test/openapi.test.mjs checks both directions). Field limits, enums and status codes mirror the
+// handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
+
+import { VERSION } from "./util.ts";
+
+type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
+type JsonObject = { [key: string]: Json };
+
+type Tag =
+  | "Health"
+  | "Auth"
+  | "Tokens"
+  | "Projects"
+  | "API keys"
+  | "Languages"
+  | "Keys"
+  | "Translations"
+  | "Import and export"
+  | "Machine translation"
+  | "Screenshots"
+  | "Webhooks"
+  | "OAuth";
+
+type Scope = "read" | "write" | "translate";
+
+type SchemaName =
+  | "Error"
+  | "Ok"
+  | "Health"
+  | "OpenApiDocument"
+  | "User"
+  | "UserProfile"
+  | "SignupRequest"
+  | "LoginRequest"
+  | "AuthSession"
+  | "Token"
+  | "TokenCreateRequest"
+  | "TokenCreated"
+  | "ProjectSummary"
+  | "ProjectCreateRequest"
+  | "ProjectCreated"
+  | "Project"
+  | "ProjectUpdateRequest"
+  | "Stats"
+  | "LanguageStats"
+  | "Scope"
+  | "ApiKey"
+  | "ApiKeyCreateRequest"
+  | "ApiKeyCreated"
+  | "LanguageTag"
+  | "LanguageSummary"
+  | "Language"
+  | "LanguageCreateRequest"
+  | "LanguageCreated"
+  | "LanguageUpdateRequest"
+  | "KeyName"
+  | "Namespace"
+  | "Key"
+  | "KeyPage"
+  | "KeyCreateRequest"
+  | "KeyCreated"
+  | "KeyUpdateRequest"
+  | "TranslationState"
+  | "Translation"
+  | "TranslationPage"
+  | "MatrixCell"
+  | "MatrixRow"
+  | "TranslationMatrix"
+  | "TranslationUpsertRequest"
+  | "TranslationUpsertResult"
+  | "ReviewRequest"
+  | "ReviewResult"
+  | "HistoryEntry"
+  | "QAIssue"
+  | "QAKeyReport"
+  | "QAReport"
+  | "FileFormat"
+  | "ImportRequest"
+  | "ImportResult"
+  | "TranslateRequest"
+  | "TranslateResult"
+  | "Screenshot"
+  | "ScreenshotCreated"
+  | "WebhookEvent"
+  | "Webhook"
+  | "WebhookCreateRequest"
+  | "WebhookCreated"
+  | "WebhookUpdateRequest"
+  | "WebhookDelivery"
+  | "WebhookTestResult"
+  | "WebhookPayload"
+  | "OAuthClient"
+  | "OAuthRequest"
+  | "OAuthRedirect"
+  | "OAuthGrant";
+
+type ParameterName =
+  | "ProjectSlug"
+  | "KeyPath"
+  | "LanguageTagPath"
+  | "TokenId"
+  | "ApiKeyId"
+  | "ScreenshotId"
+  | "WebhookId"
+  | "OAuthRequestId"
+  | "OAuthGrantId"
+  | "LanguageQuery"
+  | "NamespaceFilter"
+  | "NamespaceSelector"
+  | "KeySearch"
+  | "Limit"
+  | "Cursor"
+  | "MissingOnly"
+  | "StateFilter";
+
+type ResponseName =
+  | "Ok"
+  | "BadRequest"
+  | "Unauthorized"
+  | "Forbidden"
+  | "NotFound"
+  | "Conflict"
+  | "StorageUnavailable"
+  | "MachineTranslationFailed"
+  | "MachineTranslationUnavailable";
+
+type ErrorStatus = 400 | 401 | 403 | 404 | 409;
+
+const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
+  400: "BadRequest",
+  401: "Unauthorized",
+  403: "Forbidden",
+  404: "NotFound",
+  409: "Conflict",
+};
+
+// ---------- helpers ----------
+
+const text = (...sentences: string[]): string => sentences.join(" ");
+const schemaRef = (name: SchemaName): JsonObject => ({ $ref: `#/components/schemas/${name}` });
+const parameterRef = (name: ParameterName): JsonObject => ({ $ref: `#/components/parameters/${name}` });
+const responseRef = (name: ResponseName): JsonObject => ({ $ref: `#/components/responses/${name}` });
+const nullable = (schema: JsonObject): JsonObject => ({ anyOf: [schema, { type: "null" }] });
+const arrayOf = (items: JsonObject): JsonObject => ({ type: "array", items });
+const listOf = (name: SchemaName): JsonObject => ({
+  type: "object",
+  required: ["data"],
+  properties: { data: arrayOf(schemaRef(name)) },
+});
+
+type Example = { summary: string; value: Json };
+
+function jsonBody(name: SchemaName, example: Json, required = true): JsonObject {
+  return { required, content: { "application/json": { schema: schemaRef(name), example } } };
+}
+
+function jsonBodyExamples(name: SchemaName, examples: { [id: string]: Example }): JsonObject {
+  return { required: true, content: { "application/json": { schema: schemaRef(name), examples } } };
+}
+
+function jsonResponse(description: string, schema: JsonObject, example: Json): JsonObject {
+  return { description, content: { "application/json": { schema, example } } };
+}
+
+// Who may call an operation. "project" operations accept the owner's user PAT or a project API key
+// of the same project holding every listed scope (an empty list means any key of the project).
+type Access = { kind: "public" } | { kind: "user" } | { kind: "project"; scopes: Scope[] };
+
+const PUBLIC: Access = { kind: "public" };
+const USER_ONLY: Access = { kind: "user" };
+const projectKey = (...scopes: Scope[]): Access => ({ kind: "project", scopes });
+
+function accessNote(access: Access): string {
+  if (access.kind === "public") return "Credentials: none, this operation is public.";
+  if (access.kind === "user") return "Credentials: user PAT only; a project API key gets 401.";
+  if (access.scopes.length === 0) {
+    return "Credentials: user PAT of the project owner, or any project API key of this project (no scope needed).";
+  }
+  const names = access.scopes.map((s) => `\`${s}\``).join(" and ");
+  const plural = access.scopes.length > 1 ? "scopes" : "scope";
+  return `Credentials: user PAT of the project owner, or a project API key of this project with the ${names} ${plural}.`;
+}
+
+type OperationSpec = {
+  operationId: string;
+  tag: Tag;
+  summary: string;
+  description: string;
+  access: Access;
+  parameters?: JsonObject[];
+  requestBody?: JsonObject;
+  // success responses keyed by status code
+  responses: JsonObject;
+  // shared error responses; 401 (any credentialed operation) and 403 (project API key operations) are added automatically
+  errors?: ErrorStatus[];
+  // operation-specific failures such as 502 and 503
+  extraResponses?: JsonObject;
+};
+
+function operation(spec: OperationSpec): JsonObject {
+  const out: JsonObject = {
+    operationId: spec.operationId,
+    tags: [spec.tag],
+    summary: spec.summary,
+    description: `${spec.description}\n\n${accessNote(spec.access)}`,
+  };
+  if (spec.access.kind === "public") out.security = [];
+  out["x-credentials"] =
+    spec.access.kind === "public" ? [] : spec.access.kind === "user" ? ["user_pat"] : ["user_pat", "project_api_key"];
+  if (spec.access.kind === "project") out["x-required-scope"] = spec.access.scopes;
+  if (spec.parameters) out.parameters = spec.parameters;
+  if (spec.requestBody) out.requestBody = spec.requestBody;
+
+  const statuses = new Set<ErrorStatus>(spec.errors ?? []);
+  if (spec.access.kind !== "public") statuses.add(401);
+  if (spec.access.kind === "project") statuses.add(403);
+  const responses: JsonObject = { ...spec.responses };
+  for (const status of [...statuses].sort((a, b) => a - b)) {
+    responses[String(status)] = responseRef(ERROR_RESPONSES[status]);
+  }
+  out.responses = { ...responses, ...(spec.extraResponses ?? {}) };
+  return out;
+}
+
+// ---------- shared values ----------
+
+const SLUG_PATTERN = "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$";
+const LANGUAGE_TAG_PATTERN = "^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$";
+const PAT_PATTERN = "^ldk_pat_[0-9a-f]{48}$";
+const PROJECT_KEY_PATTERN = "^ldk_prj_[0-9a-f]{48}$";
+const SCREENSHOT_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024;
+
+const UUID: JsonObject = { type: "string", format: "uuid" };
+const TIMESTAMP: JsonObject = { type: "string", format: "date-time" };
+const NULLABLE_TIMESTAMP: JsonObject = { type: ["string", "null"], format: "date-time" };
+const FLAG: JsonObject = { type: "integer", enum: [0, 1] };
+const COUNT: JsonObject = { type: "integer", minimum: 0 };
+const BINARY: JsonObject = { type: "string", format: "binary" };
+const OK_TRUE: JsonObject = { type: "boolean", const: true };
+
+// example values (all fictional)
+const T1 = "2026-12-19T06:15:00.000Z";
+const T2 = "2026-12-19T06:20:00.000Z";
+const T3 = "2026-12-19T06:25:00.000Z";
+const USER_ID = "3b1f6f2e-5c1a-4f7e-9d2b-8a6c4e0f1a23";
+const TOKEN_ID = "9c2d7e41-0b6a-4c3e-8f15-2d4a6b8c0e17";
+const PROJECT_ID = "5e8a1c3d-7f2b-4d6e-a0c9-1b3d5f7e9a20";
+const LANGUAGE_ID = "7d3e5f1a-9b2c-4e6d-8f0a-3c5e7a9b1d42";
+const KEY_ID = "0a4c6e8f-2b1d-4f3a-9c5e-7d9b1f3a5c71";
+const KEY_ID_2 = "1b5d7f9a-3c2e-4a4b-8d6f-8e0a2c4b6d82";
+const KEY_ID_2_CURSOR = "MWI1ZDdmOWEtM2MyZS00YTRiLThkNmYtOGUwYTJjNGI2ZDgy";
+const API_KEY_ID = "2c6e8a0b-4d3f-4b5c-9e7a-9f1b3d5c7e93";
+const SCREENSHOT_ID = "4e8a0c2d-6f5b-4d7e-8b9c-1a3d5f7e9b04";
+const WEBHOOK_ID = "6a0c2e4f-8b7d-4f9a-9d1e-3c5f7b9d1f15";
+const DELIVERY_ID = "8c2e4a6b-0d9f-4b1c-8f3a-5e7b9d1f3b26";
+const OAUTH_REQUEST_ID = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a3928";
+const GRANT_ID = "a1c3e5f7-2b4d-4f6a-8c0e-6d8f0b2d4f37";
+const EXAMPLE_PAT = "ldk_pat_0123456789abcdef0123456789abcdef0123456789abcdef";
+const EXAMPLE_PROJECT_KEY = "ldk_prj_0123456789abcdef0123456789abcdef0123456789abcdef";
+const EXAMPLE_CLIENT_ID = "https://agent.example.com/oauth/client.json";
+
+const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
+const EXAMPLE_IMPORT_RESULT: JsonObject = {
+  language: "vi",
+  namespace: "default",
+  total_entries: 3,
+  created_keys: 1,
+  inserted: 1,
+  updated: 1,
+  unchanged: 1,
+};
+const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
+  language: "vi",
+  namespace: "default",
+  translated: 2,
+  failed_keys: [],
+  remaining_missing: 0,
+};
+
+// ---------- tags ----------
+
+const tags: Json[] = [
+  { name: "Health", description: "Service status and this machine-readable API description." },
+  { name: "Auth", description: "Accounts: sign up, log in, log out and read the current user." },
+  { name: "Tokens", description: "User personal access tokens (PATs) for scripts, CI and agents that act as the user." },
+  { name: "Projects", description: "Projects, their settings and translation progress." },
+  { name: "API keys", description: "Project API keys: credentials bound to one project and limited by scopes." },
+  { name: "Languages", description: "Languages of a project. One of them is the base (source) language." },
+  { name: "Keys", description: "Translation keys, addressed by name and namespace." },
+  {
+    name: "Translations",
+    description: "Read and write translations, review them, inspect their history and run QA checks.",
+  },
+  {
+    name: "Import and export",
+    description: "Bulk upsert and download of translation files: json, flat-json, csv, po and xliff.",
+  },
+  { name: "Machine translation", description: "Fill missing translations with Workers AI." },
+  { name: "Screenshots", description: "Images attached to keys as context for translators." },
+  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, import and machine translation events." },
+  {
+    name: "OAuth",
+    description: text(
+      "Consent and connected-app management behind the OAuth authorization server that protects the MCP endpoint.",
+      "Used by the dashboard consent screen and Developers page.",
+    ),
+  },
+];
+
+// ---------- schemas ----------
+
+const schemas: Record<SchemaName, JsonObject> = {
+  Error: {
+    type: "object",
+    description: "Envelope of every error response.",
+    required: ["error"],
+    properties: {
+      error: {
+        type: "object",
+        required: ["code", "message"],
+        properties: {
+          code: {
+            type: "string",
+            description: text(
+              "Stable machine-readable code: validation, unauthorized, forbidden, not_found, conflict,",
+              "mt_unavailable, storage_unavailable or internal.",
+            ),
+            examples: ["validation"],
+          },
+          message: { type: "string", description: "Human-readable explanation." },
+          details: {
+            type: "object",
+            description: "Optional structured context, for example the offending field.",
+            examples: [{ field: "key" }],
+          },
+        },
+      },
+    },
+  },
+  Ok: { type: "object", required: ["ok"], properties: { ok: OK_TRUE } },
+  Health: {
+    type: "object",
+    required: ["ok", "version"],
+    properties: {
+      ok: OK_TRUE,
+      version: { type: "string", description: "locodeck version of this instance.", examples: [VERSION] },
+    },
+  },
+  OpenApiDocument: {
+    type: "object",
+    description: "An OpenAPI 3.1 document (this one).",
+    required: ["openapi", "info", "servers", "paths", "components"],
+    properties: {
+      openapi: { type: "string", const: "3.1.0" },
+      info: { type: "object" },
+      servers: arrayOf({ type: "object" }),
+      paths: { type: "object" },
+      webhooks: { type: "object" },
+      components: { type: "object" },
+    },
+  },
+
+  // ----- accounts and tokens -----
+  User: {
+    type: "object",
+    required: ["id", "email", "name"],
+    properties: {
+      id: UUID,
+      email: { type: "string", format: "email", description: "Login email, stored lowercased." },
+      name: { type: "string", description: "Display name." },
+    },
+  },
+  UserProfile: {
+    allOf: [schemaRef("User"), { type: "object", required: ["created_at"], properties: { created_at: TIMESTAMP } }],
+  },
+  SignupRequest: {
+    type: "object",
+    required: ["email", "password"],
+    properties: {
+      email: {
+        type: "string",
+        format: "email",
+        maxLength: 254,
+        description: "Login email. Stored lowercased; must be unique on this instance.",
+      },
+      password: { type: "string", minLength: 8, maxLength: 1024, writeOnly: true },
+      name: {
+        type: "string",
+        maxLength: 100,
+        description: "Display name. Defaults to the part of the email before the @.",
+      },
+    },
+  },
+  LoginRequest: {
+    type: "object",
+    required: ["email", "password"],
+    properties: {
+      email: { type: "string", maxLength: 254, description: "Account email, matched case-insensitively." },
+      password: { type: "string", minLength: 1, maxLength: 1024, writeOnly: true },
+    },
+  },
+  AuthSession: {
+    type: "object",
+    required: ["user", "token"],
+    properties: {
+      user: schemaRef("User"),
+      token: {
+        type: "string",
+        pattern: PAT_PATTERN,
+        description: "A new user PAT. It is shown only in this response; send it as `Authorization: Bearer <token>`.",
+      },
+    },
+  },
+  Token: {
+    type: "object",
+    required: ["id", "name", "created_at", "last_used_at"],
+    properties: {
+      id: UUID,
+      name: { type: "string", description: "Label. Tokens issued by signup and login are named signup and login." },
+      created_at: TIMESTAMP,
+      last_used_at: { ...NULLABLE_TIMESTAMP, description: "Time of the last request made with the token; null if unused." },
+    },
+  },
+  TokenCreateRequest: {
+    type: "object",
+    properties: { name: { type: "string", maxLength: 100, default: "token", description: "Label for the token." } },
+  },
+  TokenCreated: {
+    type: "object",
+    required: ["id", "token"],
+    properties: {
+      id: UUID,
+      token: { type: "string", pattern: PAT_PATTERN, description: "The new PAT. It is shown only in this response." },
+    },
+  },
+
+  // ----- projects -----
+  ProjectSummary: {
+    type: "object",
+    required: ["id", "slug", "name", "created_at"],
+    properties: { id: UUID, slug: { type: "string" }, name: { type: "string" }, created_at: TIMESTAMP },
+  },
+  ProjectCreateRequest: {
+    type: "object",
+    required: ["name"],
+    properties: {
+      name: { type: "string", minLength: 1, maxLength: 200 },
+      slug: {
+        type: "string",
+        maxLength: 64,
+        pattern: SLUG_PATTERN,
+        description: text(
+          "URL identifier, unique on this instance: lowercase letters, digits and hyphens, starting and ending with",
+          "a letter or digit. Derived from name when omitted (falls back to project).",
+        ),
+      },
+      base_language: {
+        $ref: "#/components/schemas/LanguageTag",
+        default: "en",
+        description: "Tag of the base (source) language, created together with the project.",
+      },
+    },
+  },
+  ProjectCreated: {
+    type: "object",
+    required: ["id", "slug", "name", "base_language", "created_at"],
+    properties: {
+      id: UUID,
+      slug: { type: "string" },
+      name: { type: "string" },
+      base_language: { type: "string", description: "Tag of the base language." },
+      created_at: TIMESTAMP,
+    },
+  },
+  Project: {
+    type: "object",
+    required: ["id", "slug", "name", "auto_mt", "languages", "key_count"],
+    properties: {
+      id: UUID,
+      slug: { type: "string" },
+      name: { type: "string" },
+      auto_mt: {
+        type: "boolean",
+        description: "When true, base-language edits are machine translated into empty target languages.",
+      },
+      languages: { ...arrayOf(schemaRef("LanguageSummary")), description: "Base language first, then by tag." },
+      key_count: COUNT,
+    },
+  },
+  ProjectUpdateRequest: {
+    type: "object",
+    minProperties: 1,
+    properties: {
+      name: { type: "string", minLength: 1, maxLength: 200, description: "New project name." },
+      auto_mt: {
+        type: "boolean",
+        description: text(
+          "Turn automatic machine translation on or off. When on, every changed base-language text written with",
+          "PUT /v1/projects/{slug}/translations is machine translated in the background into the project languages",
+          "whose translation is still empty.",
+        ),
+      },
+    },
+  },
+  Stats: {
+    type: "object",
+    required: ["project", "total_keys", "languages"],
+    properties: {
+      project: { type: "string", description: "Project slug." },
+      total_keys: COUNT,
+      languages: { ...arrayOf(schemaRef("LanguageStats")), description: "Base language first, then by tag." },
+    },
+  },
+  LanguageStats: {
+    type: "object",
+    required: ["tag", "name", "is_base", "total_keys", "translated", "reviewed", "machine", "percent"],
+    properties: {
+      tag: { type: "string" },
+      name: { type: "string" },
+      is_base: { type: "boolean" },
+      total_keys: COUNT,
+      translated: { ...COUNT, description: "Keys with non-empty text in this language." },
+      reviewed: { ...COUNT, description: "Non-empty translations in the reviewed state." },
+      machine: { ...COUNT, description: "Non-empty translations produced by machine translation (mt = 1)." },
+      percent: {
+        type: "integer",
+        minimum: 0,
+        maximum: 100,
+        description: "Rounded share of keys with text; 100 when the project has no keys.",
+      },
+    },
+  },
+
+  // ----- project API keys -----
+  Scope: {
+    type: "string",
+    enum: ["read", "write", "translate"],
+    description: text(
+      "read: read languages, keys, translations, history, QA results, stats, screenshots, webhooks and their",
+      "deliveries, and export files.",
+      "write: create, change and delete languages, keys, translations (including review and import), screenshots",
+      "and webhooks.",
+      "translate: machine translation, including auto-MT after base-language writes.",
+    ),
+  },
+  ApiKey: {
+    type: "object",
+    required: ["id", "name", "scopes", "created_at", "last_used_at"],
+    properties: {
+      id: UUID,
+      name: { type: "string" },
+      scopes: arrayOf(schemaRef("Scope")),
+      created_at: TIMESTAMP,
+      last_used_at: NULLABLE_TIMESTAMP,
+    },
+  },
+  ApiKeyCreateRequest: {
+    type: "object",
+    properties: {
+      name: { type: "string", maxLength: 100, default: "key", description: "Label for the key." },
+      scopes: {
+        type: "string",
+        maxLength: 100,
+        default: "read,write",
+        description: text(
+          "Comma-separated scopes out of read, write and translate. A JSON array is rejected;",
+          "unknown scope names return 400.",
+        ),
+        examples: ["read", "read,write,translate"],
+      },
+    },
+  },
+  ApiKeyCreated: {
+    type: "object",
+    required: ["id", "name", "scopes", "key"],
+    properties: {
+      id: UUID,
+      name: { type: "string" },
+      scopes: arrayOf(schemaRef("Scope")),
+      key: {
+        type: "string",
+        pattern: PROJECT_KEY_PATTERN,
+        description: "The API key. It is shown only in this response; send it as `Authorization: Bearer <key>`.",
+      },
+    },
+  },
+
+  // ----- languages -----
+  LanguageTag: {
+    type: "string",
+    maxLength: 20,
+    pattern: LANGUAGE_TAG_PATTERN,
+    description: "Language tag: a 2 or 3 letter language code with optional subtags, for example en, vi, pt-BR.",
+    examples: ["vi"],
+  },
+  LanguageSummary: {
+    type: "object",
+    required: ["tag", "name", "is_base"],
+    properties: {
+      tag: { type: "string" },
+      name: { type: "string" },
+      is_base: { type: "boolean", description: "true for the base language." },
+    },
+  },
+  Language: {
+    type: "object",
+    required: ["tag", "name", "is_base", "created_at"],
+    properties: {
+      tag: { type: "string" },
+      name: { type: "string" },
+      is_base: { type: "boolean", description: "true for the base language." },
+      created_at: TIMESTAMP,
+    },
+  },
+  LanguageCreateRequest: {
+    type: "object",
+    required: ["tag"],
+    properties: {
+      tag: schemaRef("LanguageTag"),
+      name: { type: "string", maxLength: 100, description: "Display name. Defaults to the tag." },
+    },
+  },
+  LanguageCreated: {
+    type: "object",
+    required: ["id", "tag", "name", "is_base"],
+    properties: {
+      id: UUID,
+      tag: { type: "string" },
+      name: { type: "string" },
+      is_base: { type: "boolean", description: "true when this became the base language (first language of the project)." },
+    },
+  },
+  LanguageUpdateRequest: {
+    type: "object",
+    minProperties: 1,
+    properties: {
+      name: { type: "string", minLength: 1, maxLength: 100, description: "New display name." },
+      is_base: {
+        type: "boolean",
+        description: "true makes this language the base language (the previous base becomes a target); false is ignored.",
+      },
+    },
+  },
+
+  // ----- keys -----
+  KeyName: {
+    type: "string",
+    minLength: 1,
+    maxLength: 500,
+    pattern: "^[^/]+$",
+    description: "Key name, unique within its namespace. Dots are the usual separator; / is not allowed.",
+    examples: ["home.title"],
+  },
+  Namespace: {
+    type: "string",
+    maxLength: 200,
+    default: "default",
+    description: "Namespace that groups keys. Omitted or empty means default.",
+    examples: ["default"],
+  },
+  Key: {
+    type: "object",
+    required: ["id", "namespace", "key", "description", "created_at"],
+    properties: {
+      id: UUID,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      description: { type: "string", description: "Context for translators; empty string when unset." },
+      created_at: TIMESTAMP,
+    },
+  },
+  KeyPage: {
+    type: "object",
+    required: ["data", "next_cursor"],
+    properties: {
+      data: arrayOf(schemaRef("Key")),
+      next_cursor: { type: ["string", "null"], description: "Cursor for the next page; null on the last page." },
+    },
+  },
+  KeyCreateRequest: {
+    type: "object",
+    required: ["key"],
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      description: { type: "string", maxLength: 1000, description: "Context for translators." },
+    },
+  },
+  KeyCreated: {
+    type: "object",
+    required: ["id", "namespace", "key", "description"],
+    properties: { id: UUID, namespace: { type: "string" }, key: { type: "string" }, description: { type: "string" } },
+  },
+  KeyUpdateRequest: {
+    type: "object",
+    minProperties: 1,
+    properties: {
+      key: { $ref: "#/components/schemas/KeyName", description: "New key name." },
+      namespace: {
+        type: "string",
+        minLength: 1,
+        maxLength: 200,
+        description: "Namespace to move the key to.",
+      },
+      description: { type: "string", maxLength: 1000, description: "New description; an empty string clears it." },
+    },
+  },
+
+  // ----- translations -----
+  TranslationState: {
+    type: "string",
+    enum: ["untranslated", "translated", "reviewed"],
+    description: text(
+      "untranslated: the text is empty.",
+      "translated: has text that is not reviewed yet (machine output starts here).",
+      "reviewed: approved with POST /v1/projects/{slug}/translations/review.",
+    ),
+  },
+  Translation: {
+    type: "object",
+    description: text(
+      "One key in one language. text, state, mt and updated_at are null when the key has no translation",
+      "in this language yet.",
+    ),
+    required: ["key_id", "namespace", "key", "description", "text", "state", "mt", "updated_at"],
+    properties: {
+      key_id: UUID,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      description: { type: "string" },
+      text: { type: ["string", "null"] },
+      state: nullable(schemaRef("TranslationState")),
+      mt: { type: ["integer", "null"], enum: [0, 1, null], description: "1 when the text came from machine translation." },
+      updated_at: NULLABLE_TIMESTAMP,
+      base_text: {
+        type: ["string", "null"],
+        description: text(
+          "Text of the key in the base language, as context for translators. Present when the project has a base",
+          "language; null when the base text does not exist.",
+        ),
+      },
+    },
+  },
+  TranslationPage: {
+    type: "object",
+    required: ["language", "data", "next_cursor"],
+    properties: {
+      language: { type: "string", description: "Tag of the requested language." },
+      data: arrayOf(schemaRef("Translation")),
+      next_cursor: { type: ["string", "null"], description: "Cursor for the next page; null on the last page." },
+    },
+  },
+  MatrixCell: {
+    type: "object",
+    required: ["text", "state", "mt", "updated_at"],
+    properties: {
+      text: { type: "string" },
+      state: schemaRef("TranslationState"),
+      mt: { ...FLAG, description: "1 when the text came from machine translation." },
+      updated_at: TIMESTAMP,
+    },
+  },
+  MatrixRow: {
+    type: "object",
+    required: ["key_id", "namespace", "key", "description", "base_text", "translations"],
+    properties: {
+      key_id: UUID,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      description: { type: "string" },
+      base_text: { type: ["string", "null"], description: "Text in the base language; null when missing." },
+      translations: {
+        type: "object",
+        description: "One entry per requested language tag; null when the key has no translation in that language.",
+        additionalProperties: nullable(schemaRef("MatrixCell")),
+      },
+    },
+  },
+  TranslationMatrix: {
+    type: "object",
+    required: ["languages", "data", "next_cursor"],
+    properties: {
+      languages: { ...arrayOf({ type: "string" }), description: "The requested tags, deduplicated, in request order." },
+      data: arrayOf(schemaRef("MatrixRow")),
+      next_cursor: { type: ["string", "null"], description: "Cursor for the next page; null on the last page." },
+    },
+  },
+  TranslationUpsertRequest: {
+    type: "object",
+    required: ["key", "language", "text"],
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      language: schemaRef("LanguageTag"),
+      text: {
+        type: "string",
+        maxLength: 100000,
+        description: text(
+          "ICU message text. Supports {name} placeholders and one-level plural blocks such as",
+          "{count, plural, one{# stop} other{# stops}}. Braces must balance and every plural block needs an other case.",
+          "An empty string clears the translation.",
+        ),
+      },
+      state: {
+        $ref: "#/components/schemas/TranslationState",
+        description: text(
+          "Explicit state to store. When omitted, unchanged text keeps its state and changed text becomes translated.",
+          "Empty text is always stored as untranslated.",
+        ),
+      },
+    },
+  },
+  TranslationUpsertResult: {
+    type: "object",
+    required: ["ok", "changed"],
+    properties: {
+      ok: OK_TRUE,
+      changed: {
+        type: "boolean",
+        description: "false when the stored text and state already matched: nothing was written and no webhook fired.",
+      },
+    },
+  },
+  ReviewRequest: {
+    type: "object",
+    required: ["key", "language", "action"],
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      language: schemaRef("LanguageTag"),
+      action: {
+        type: "string",
+        enum: ["approve", "reject"],
+        description: "approve sets the state to reviewed; reject sets it back to translated.",
+      },
+    },
+  },
+  ReviewResult: {
+    type: "object",
+    required: ["ok", "key", "language", "state"],
+    properties: {
+      ok: OK_TRUE,
+      key: { type: "string" },
+      language: { type: "string" },
+      state: { type: "string", enum: ["reviewed", "translated"], description: "State after the review." },
+    },
+  },
+  HistoryEntry: {
+    type: "object",
+    required: ["old_text", "new_text", "actor_type", "created_at"],
+    properties: {
+      old_text: { type: ["string", "null"], description: "Text before the change; null for the first write." },
+      new_text: { type: "string", description: "Text after the change. Equals old_text for review decisions." },
+      actor_type: {
+        type: "string",
+        enum: ["user", "api_key", "machine"],
+        description: "Who made the change: a user PAT, a project API key or machine translation.",
+      },
+      created_at: TIMESTAMP,
+    },
+  },
+
+  // ----- QA -----
+  QAIssue: {
+    type: "object",
+    required: ["code", "detail"],
+    properties: {
+      code: {
+        type: "string",
+        enum: [
+          "empty_target",
+          "missing_placeholder",
+          "extra_placeholder",
+          "brace_mismatch",
+          "trailing_space_mismatch",
+          "length_outlier",
+        ],
+        description: text(
+          "empty_target: the base text exists but the translation is empty or absent.",
+          "missing_placeholder and extra_placeholder: a {placeholder} or plural variable differs from the base text",
+          "(detail names it).",
+          "brace_mismatch: brace structure differs.",
+          "trailing_space_mismatch: only one of the texts ends with whitespace.",
+          "length_outlier: the translation is longer than 5 times the base text plus 40 characters.",
+        ),
+      },
+      detail: { type: "string" },
+    },
+  },
+  QAKeyReport: {
+    type: "object",
+    required: ["key", "namespace", "language", "issues"],
+    properties: {
+      key: { type: "string" },
+      namespace: { type: "string" },
+      language: { type: "string" },
+      issues: { ...arrayOf(schemaRef("QAIssue")), minItems: 1 },
+    },
+  },
+  QAReport: {
+    type: "object",
+    required: ["language", "data"],
+    properties: {
+      language: { type: "string", description: "Tag of the checked language." },
+      data: { ...arrayOf(schemaRef("QAKeyReport")), description: "Only keys with at least one issue." },
+    },
+  },
+
+  // ----- import, export, machine translation -----
+  FileFormat: {
+    type: "string",
+    enum: ["json", "flat-json", "csv", "po", "xliff"],
+    description: text(
+      "json: nested objects, keys joined with dots.",
+      "flat-json: one object mapping key to text.",
+      "csv: header row key,text, RFC 4180 quoting.",
+      "po: gettext catalog where msgid is the key and msgstr the text.",
+      "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source.",
+    ),
+  },
+  ImportRequest: {
+    type: "object",
+    required: ["language", "format", "data"],
+    properties: {
+      language: {
+        $ref: "#/components/schemas/LanguageTag",
+        description: "Language the texts are written in; it must exist in the project.",
+      },
+      format: schemaRef("FileFormat"),
+      namespace: schemaRef("Namespace"),
+      data: {
+        type: ["object", "string"],
+        description: text(
+          "File content. json and flat-json: a JSON object (or the same object serialized as a string) whose values",
+          "are strings (json also allows nested objects). csv, po and xliff: the raw file text.",
+          "At most 2000 distinct keys; keys must not contain /.",
+        ),
+      },
+    },
+  },
+  ImportResult: {
+    type: "object",
+    required: ["language", "namespace", "total_entries", "created_keys", "inserted", "updated", "unchanged"],
+    properties: {
+      language: { type: "string" },
+      namespace: { type: "string" },
+      total_entries: { ...COUNT, description: "Distinct keys found in the file." },
+      created_keys: { ...COUNT, description: "Keys that did not exist and were created." },
+      inserted: { ...COUNT, description: "Translations that did not exist in this language." },
+      updated: { ...COUNT, description: "Existing translations whose text or state changed." },
+      unchanged: { ...COUNT, description: "Existing translations left as they were." },
+    },
+  },
+  TranslateRequest: {
+    type: "object",
+    required: ["language"],
+    properties: {
+      language: {
+        $ref: "#/components/schemas/LanguageTag",
+        description: "Target language; it must not be the base language.",
+      },
+      namespace: schemaRef("Namespace"),
+      keys: {
+        ...arrayOf(schemaRef("KeyName")),
+        maxItems: 100,
+        description: text(
+          "Translate only these keys of the namespace, even when they already have text (it is overwritten).",
+          "Keys without base text are skipped, limit still applies and only the first 100 entries are used.",
+          "Any entry that is not a string returns 400. Omit (or send null) to translate keys whose target text",
+          "is missing.",
+        ),
+      },
+      limit: {
+        type: "integer",
+        minimum: 1,
+        maximum: 100,
+        default: 50,
+        description: "Maximum number of keys translated by this call.",
+      },
+    },
+  },
+  TranslateResult: {
+    type: "object",
+    required: ["language", "namespace", "translated", "failed_keys", "remaining_missing"],
+    properties: {
+      language: { type: "string" },
+      namespace: { type: "string" },
+      translated: { ...COUNT, description: "Translations written by this call." },
+      failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model returned no text for." },
+      remaining_missing: {
+        ...COUNT,
+        description: "Keys of the namespace that have base text but still no target text. Call again until it is 0.",
+      },
+    },
+  },
+
+  // ----- screenshots -----
+  Screenshot: {
+    type: "object",
+    required: ["id", "filename", "content_type", "size", "created_at"],
+    properties: {
+      id: UUID,
+      filename: { type: "string" },
+      content_type: { type: "string", enum: SCREENSHOT_TYPES },
+      size: { ...COUNT, description: "Size in bytes." },
+      created_at: TIMESTAMP,
+    },
+  },
+  ScreenshotCreated: {
+    type: "object",
+    required: ["id", "key", "namespace", "filename", "content_type", "size"],
+    properties: {
+      id: UUID,
+      key: { type: "string" },
+      namespace: { type: "string" },
+      filename: { type: "string" },
+      content_type: { type: "string", enum: SCREENSHOT_TYPES },
+      size: { ...COUNT, description: "Size in bytes." },
+    },
+  },
+
+  // ----- webhooks -----
+  WebhookEvent: {
+    type: "string",
+    enum: ["key.created", "key.updated", "key.deleted", "translation.updated", "import.completed", "translate.completed"],
+    description: text(
+      "key.created, key.updated and key.deleted: key changes.",
+      "translation.updated: a translation text or state changed (also for review decisions and auto-MT).",
+      "import.completed: an import finished (sent even when nothing changed).",
+      "translate.completed: a machine translation call wrote at least one text.",
+    ),
+  },
+  Webhook: {
+    type: "object",
+    required: ["id", "url", "events", "active", "created_at"],
+    properties: {
+      id: UUID,
+      url: { type: "string", format: "uri" },
+      events: arrayOf(schemaRef("WebhookEvent")),
+      active: { type: "boolean", description: "true when deliveries are enabled." },
+      created_at: TIMESTAMP,
+    },
+  },
+  WebhookCreateRequest: {
+    type: "object",
+    required: ["url", "events"],
+    properties: {
+      url: {
+        type: "string",
+        format: "uri",
+        maxLength: 1000,
+        description: text(
+          "http or https URL that receives POST requests. Link-local addresses (169.254.x.x) are rejected; loopback",
+          "and private IP literals are accepted only when this instance itself runs on localhost.",
+        ),
+      },
+      events: {
+        description: "Events to deliver, as an array or as a comma-separated string.",
+        oneOf: [
+          { ...arrayOf(schemaRef("WebhookEvent")), minItems: 1 },
+          { type: "string", minLength: 1, examples: ["key.created,translation.updated"] },
+        ],
+      },
+      secret: {
+        type: "string",
+        minLength: 1,
+        description: "HMAC signing secret. Generated (whsec_ followed by 32 hex characters) when omitted.",
+      },
+    },
+  },
+  WebhookCreated: {
+    type: "object",
+    required: ["id", "url", "events", "active", "secret"],
+    properties: {
+      id: UUID,
+      url: { type: "string", format: "uri" },
+      events: arrayOf(schemaRef("WebhookEvent")),
+      active: OK_TRUE,
+      secret: { type: "string", description: "Signing secret. It is shown only in this response." },
+    },
+  },
+  WebhookUpdateRequest: {
+    type: "object",
+    properties: {
+      url: {
+        type: "string",
+        format: "uri",
+        maxLength: 1000,
+        description: "New target URL, same rules as on creation. Omitted or empty keeps the current URL.",
+      },
+      events: {
+        description: "New event list, as an array or as a comma-separated string.",
+        oneOf: [{ ...arrayOf(schemaRef("WebhookEvent")), minItems: 1 }, { type: "string", minLength: 1 }],
+      },
+      active: { type: "boolean", description: "false pauses deliveries; true resumes them." },
+    },
+  },
+  WebhookDelivery: {
+    type: "object",
+    required: ["id", "event", "status", "error", "created_at"],
+    properties: {
+      id: UUID,
+      event: { anyOf: [schemaRef("WebhookEvent"), { type: "string", const: "test" }] },
+      status: { type: ["integer", "null"], description: "HTTP status returned by the receiver; null on network error." },
+      error: { type: ["string", "null"], description: "Network error message; null when a response arrived." },
+      created_at: TIMESTAMP,
+    },
+  },
+  WebhookTestResult: {
+    type: "object",
+    required: ["ok", "status", "error"],
+    properties: {
+      ok: { type: "boolean", description: "true when the receiver answered, whatever its HTTP status." },
+      status: { type: ["integer", "null"] },
+      error: { type: ["string", "null"] },
+    },
+  },
+  WebhookPayload: {
+    type: "object",
+    required: ["event", "project", "data", "at"],
+    properties: {
+      event: { anyOf: [schemaRef("WebhookEvent"), { type: "string", const: "test" }] },
+      project: { type: "string", description: "Project slug." },
+      data: {
+        type: "object",
+        description: text(
+          "Event fields. key.created: key, namespace, description. key.updated: key, namespace, previous_key,",
+          "previous_namespace. key.deleted: key, namespace. translation.updated: key, namespace, language, text, state",
+          "and, for review decisions, review (approve or reject). import.completed: the ImportResult.",
+          "translate.completed: the TranslateResult. test: message.",
+        ),
+      },
+      at: TIMESTAMP,
+    },
+  },
+
+  // ----- OAuth -----
+  OAuthClient: {
+    type: "object",
+    required: ["client_id", "name", "uri", "logo_uri", "kind"],
+    properties: {
+      client_id: {
+        type: "string",
+        description: text(
+          "A UUID for clients registered with dynamic client registration, or the HTTPS URL of the client's",
+          "metadata document.",
+        ),
+      },
+      name: { type: "string", description: "Client name to show on the consent screen." },
+      uri: { type: ["string", "null"], description: "Client home page (HTTPS), if declared." },
+      logo_uri: { type: ["string", "null"], description: "Client logo URL (HTTPS), if declared." },
+      kind: {
+        type: "string",
+        enum: ["dcr", "cimd"],
+        description: text(
+          "How the client identified itself. dcr: dynamic client registration (RFC 7591) at /oauth/register.",
+          "cimd: client ID metadata document, the client_id is an HTTPS URL this instance fetched.",
+        ),
+      },
+    },
+  },
+  OAuthRequest: {
+    type: "object",
+    required: ["id", "client", "redirect_uri", "redirect_host", "scopes", "expires_at"],
+    properties: {
+      id: { type: "string", pattern: "^[0-9a-f]{48}$" },
+      client: schemaRef("OAuthClient"),
+      redirect_uri: {
+        type: "string",
+        format: "uri",
+        description: "Where the browser goes after the decision: an http(s) URL or an app's custom scheme.",
+      },
+      redirect_host: {
+        type: "string",
+        description: text(
+          "What to show the user as the destination: host and port for http(s) redirect URIs, otherwise the",
+          "scheme (with the host when there is one).",
+        ),
+      },
+      scopes: { ...arrayOf(schemaRef("Scope")), description: "Requested scopes." },
+      expires_at: { ...TIMESTAMP, description: "The request expires 10 minutes after the app started the flow." },
+    },
+  },
+  OAuthRedirect: {
+    type: "object",
+    required: ["redirect_to"],
+    properties: {
+      redirect_to: {
+        type: "string",
+        format: "uri",
+        description: "URL to navigate the browser to: the client's redirect_uri with the outcome in the query string.",
+      },
+    },
+  },
+  OAuthGrant: {
+    type: "object",
+    required: ["id", "client_id", "client_name", "client_uri", "scopes", "created_at", "last_used_at"],
+    properties: {
+      id: UUID,
+      client_id: { type: "string", description: "Same as OAuthClient.client_id." },
+      client_name: { type: "string" },
+      client_uri: { type: ["string", "null"] },
+      scopes: { ...arrayOf(schemaRef("Scope")), description: "Granted scopes." },
+      created_at: TIMESTAMP,
+      last_used_at: { ...NULLABLE_TIMESTAMP, description: "Last time the app used or refreshed a token." },
+    },
+  },
+};
+
+// ---------- parameters ----------
+
+const idParameter = (description: string, example: string): JsonObject => ({
+  name: "id",
+  in: "path",
+  required: true,
+  description,
+  schema: { type: "string" },
+  example,
+});
+
+const parameters: Record<ParameterName, JsonObject> = {
+  ProjectSlug: {
+    name: "slug",
+    in: "path",
+    required: true,
+    description: "Project slug.",
+    schema: { type: "string", maxLength: 64, pattern: SLUG_PATTERN },
+    example: "demo-app",
+  },
+  KeyPath: {
+    name: "key",
+    in: "path",
+    required: true,
+    description: "Key name, percent-encoded. The namespace query parameter selects the namespace (default: default).",
+    schema: schemaRef("KeyName"),
+    example: "home.title",
+  },
+  LanguageTagPath: {
+    name: "tag",
+    in: "path",
+    required: true,
+    description: "Language tag.",
+    schema: schemaRef("LanguageTag"),
+    example: "vi",
+  },
+  TokenId: idParameter("PAT id, from GET /v1/auth/tokens.", TOKEN_ID),
+  ApiKeyId: idParameter("API key id, from GET /v1/projects/{slug}/api-keys.", API_KEY_ID),
+  ScreenshotId: idParameter("Screenshot id, from GET /v1/projects/{slug}/keys/{key}/screenshots.", SCREENSHOT_ID),
+  WebhookId: idParameter("Webhook id, from GET /v1/projects/{slug}/webhooks.", WEBHOOK_ID),
+  OAuthRequestId: idParameter("Authorization request id, from the consent screen URL (/#/authorize/<id>).", OAUTH_REQUEST_ID),
+  OAuthGrantId: idParameter("Grant id, from GET /v1/oauth/grants.", GRANT_ID),
+  LanguageQuery: {
+    name: "language",
+    in: "query",
+    required: true,
+    description: "Language tag; the language must exist in the project.",
+    schema: schemaRef("LanguageTag"),
+    example: "vi",
+  },
+  NamespaceFilter: {
+    name: "namespace",
+    in: "query",
+    required: false,
+    description: "Only include keys of this namespace. Omit to include every namespace.",
+    schema: { type: "string", maxLength: 200 },
+  },
+  NamespaceSelector: {
+    name: "namespace",
+    in: "query",
+    required: false,
+    description: "Namespace of the key.",
+    schema: schemaRef("Namespace"),
+  },
+  KeySearch: {
+    name: "q",
+    in: "query",
+    required: false,
+    description: "Only keys whose name contains this text (SQL LIKE, so % and _ act as wildcards).",
+    schema: { type: "string" },
+    example: "home.",
+  },
+  Limit: {
+    name: "limit",
+    in: "query",
+    required: false,
+    description: "Maximum number of rows to return.",
+    schema: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+  },
+  Cursor: {
+    name: "cursor",
+    in: "query",
+    required: false,
+    description: "next_cursor of the previous page, passed back unchanged. Omit for the first page.",
+    schema: { type: "string" },
+  },
+  MissingOnly: {
+    name: "missing",
+    in: "query",
+    required: false,
+    description: "Set to 1 to keep only keys whose translation is empty or absent. Other values are ignored.",
+    schema: { type: "string", enum: ["1"] },
+  },
+  StateFilter: {
+    name: "state",
+    in: "query",
+    required: false,
+    description: "Keep only translations in this state. untranslated also matches keys that have no translation yet.",
+    schema: schemaRef("TranslationState"),
+  },
+};
+
+// ---------- responses ----------
+
+const errorContent = (examples: { [id: string]: Example }): JsonObject => ({
+  "application/json": { schema: schemaRef("Error"), examples },
+});
+
+const errorExample = (summary: string, code: string, message: string, details?: JsonObject): Example => ({
+  summary,
+  value: { error: details ? { code, message, details } : { code, message } },
+});
+
+const responses: Record<ResponseName, JsonObject> = {
+  Ok: {
+    description: "Done.",
+    content: { "application/json": { schema: schemaRef("Ok"), example: { ok: true } } },
+  },
+  BadRequest: {
+    description: text(
+      "Validation failed (code validation). The message names the problem; details.field names the offending",
+      "field when there is one. Fix the request before retrying.",
+    ),
+    content: errorContent({
+      missingField: errorExample("Missing field", "validation", "Missing or invalid field: key", { field: "key" }),
+      invalidValue: errorExample(
+        "Invalid value",
+        "validation",
+        "state must be one of: untranslated, translated, reviewed",
+      ),
+    }),
+  },
+  Unauthorized: {
+    description: text(
+      "No usable credentials (code unauthorized): the token is missing, unknown or revoked, the operation needs a",
+      "user PAT but got a project API key, or the login email and password do not match.",
+    ),
+    content: errorContent({
+      missingCredentials: errorExample("Missing or invalid token", "unauthorized", "Missing or invalid credentials"),
+      userTokenRequired: errorExample(
+        "Project API key on a user-only operation",
+        "unauthorized",
+        "A user token is required (login or PAT)",
+      ),
+      invalidLogin: errorExample("Wrong email or password", "unauthorized", "Invalid email or password"),
+    }),
+  },
+  Forbidden: {
+    description: text(
+      "The credentials are valid but not allowed here (code forbidden): a project API key lacks a scope listed",
+      "in x-required-scope or belongs to another project, or an app connected through OAuth (via MCP) called a",
+      "consent or connected-app operation that needs a signed-in user. Use a key with the listed scopes, or a",
+      "user PAT.",
+    ),
+    content: errorContent({
+      missingScope: errorExample("Missing scope", "forbidden", "API key lacks the 'write' scope"),
+      otherProject: errorExample("Key of another project", "forbidden", "API key does not belong to this project"),
+      connectedApp: errorExample(
+        "Connected app on a session-only operation",
+        "forbidden",
+        "This action needs a signed-in session, not a connected app",
+      ),
+    }),
+  },
+  NotFound: {
+    description: text(
+      "The project, language, key or other resource does not exist (code not_found). Projects owned by another",
+      "user are reported as not found too.",
+    ),
+    content: errorContent({
+      project: errorExample("Unknown project", "not_found", "Project not found"),
+      key: errorExample("Unknown key", "not_found", "Key 'home.title' not found in namespace 'default'"),
+      language: errorExample("Unknown language", "not_found", "Language 'xx' not found"),
+    }),
+  },
+  Conflict: {
+    description: text(
+      "The request conflicts with the current state (code conflict), for example a duplicate email, slug,",
+      "language or key, deleting the base language, reviewing an empty translation, or a project without a base",
+      "language.",
+    ),
+    content: errorContent({
+      duplicateKey: errorExample(
+        "Duplicate key",
+        "conflict",
+        "Key 'home.title' already exists in namespace 'default'",
+      ),
+      baseLanguage: errorExample("Base language", "conflict", "Cannot delete the base language"),
+    }),
+  },
+  StorageUnavailable: {
+    description: "This instance has no R2 bucket bound for screenshots (code storage_unavailable).",
+    content: errorContent({
+      noBucket: errorExample("No R2 binding", "storage_unavailable", "R2 binding is not configured"),
+    }),
+  },
+  MachineTranslationFailed: {
+    description: "The first call to the translation model failed (code mt_unavailable). Retry later.",
+    content: errorContent({
+      modelError: errorExample(
+        "Model call failed",
+        "mt_unavailable",
+        "Machine translation backend failed: upstream timeout",
+      ),
+    }),
+  },
+  MachineTranslationUnavailable: {
+    description: "This instance has no Workers AI binding (code mt_unavailable).",
+    content: errorContent({
+      noBinding: errorExample("No AI binding", "mt_unavailable", "Workers AI binding is not configured"),
+    }),
+  },
+};
+
+// ---------- paths ----------
+
+const OK_RESPONSE: JsonObject = { "200": responseRef("Ok") };
+const slugParameter = parameterRef("ProjectSlug");
+
+const paths: JsonObject = {
+  "/v1/health": {
+    get: operation({
+      operationId: "getHealth",
+      tag: "Health",
+      summary: "Check service health",
+      description: "Returns ok and the version of this locodeck instance. Use it as a liveness probe. No side effects.",
+      access: PUBLIC,
+      responses: { "200": jsonResponse("The service is up.", schemaRef("Health"), { ok: true, version: VERSION }) },
+    }),
+  },
+  "/v1/openapi.json": {
+    get: operation({
+      operationId: "getOpenApiDocument",
+      tag: "Health",
+      summary: "Get the OpenAPI document",
+      description: text(
+        "Returns this OpenAPI 3.1 description of the /v1 API. servers[0].url is the origin the request was sent to,",
+        "so clients and agents generated from it talk to the instance that served it. No side effects.",
+      ),
+      access: PUBLIC,
+      responses: {
+        "200": jsonResponse("This document.", schemaRef("OpenApiDocument"), {
+          openapi: "3.1.0",
+          info: { title: "locodeck API", version: VERSION },
+          servers: [{ url: "https://locodeck.example.com" }],
+          paths: {},
+          components: {},
+        }),
+      },
+    }),
+  },
+  "/v1/me": {
+    get: operation({
+      operationId: "getMe",
+      tag: "Auth",
+      summary: "Get the current user",
+      description: "Returns the account that owns the PAT. Handy to check that a token works. No side effects.",
+      access: USER_ONLY,
+      errors: [404],
+      responses: {
+        "200": jsonResponse(
+          "The current user.",
+          { type: "object", required: ["user"], properties: { user: schemaRef("UserProfile") } },
+          { user: { ...EXAMPLE_USER, created_at: T1 } },
+        ),
+      },
+    }),
+  },
+  "/v1/auth/signup": {
+    post: operation({
+      operationId: "signup",
+      tag: "Auth",
+      summary: "Create an account",
+      description: text(
+        "Creates a user account and returns a new user PAT (named signup) for it.",
+        "Not idempotent: signing up again with the same email returns 409.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("SignupRequest", { email: "ana@example.com", password: "correct-horse-42", name: "Ana" }),
+      errors: [400, 409],
+      responses: {
+        "201": jsonResponse("Account created.", schemaRef("AuthSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT }),
+      },
+    }),
+  },
+  "/v1/auth/login": {
+    post: operation({
+      operationId: "login",
+      tag: "Auth",
+      summary: "Log in with email and password",
+      description: text(
+        "Checks the password and issues a new user PAT (named login). Every call creates another token, so keep",
+        "and reuse the token instead of logging in repeatedly, and revoke tokens you no longer need.",
+        "Wrong email or password returns 401.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("LoginRequest", { email: "ana@example.com", password: "correct-horse-42" }),
+      errors: [400, 401],
+      responses: {
+        "200": jsonResponse("Logged in.", schemaRef("AuthSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT }),
+      },
+    }),
+  },
+  "/v1/auth/logout": {
+    post: operation({
+      operationId: "logout",
+      tag: "Auth",
+      summary: "Revoke the current token",
+      description: text(
+        "Deletes the PAT sent in the Authorization header; it gets 401 from now on. The user's other PATs stay valid.",
+        "No request body.",
+      ),
+      access: USER_ONLY,
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/auth/tokens": {
+    get: operation({
+      operationId: "listTokens",
+      tag: "Tokens",
+      summary: "List personal access tokens",
+      description: text(
+        "Lists the user's PATs, newest first, including the one used for this request.",
+        "Only metadata is returned, never token values. Not paginated.",
+      ),
+      access: USER_ONLY,
+      responses: {
+        "200": jsonResponse("The user's PATs.", listOf("Token"), {
+          data: [
+            { id: TOKEN_ID, name: "ci", created_at: T2, last_used_at: T3 },
+            { id: "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4e6a59", name: "signup", created_at: T1, last_used_at: null },
+          ],
+        }),
+      },
+    }),
+    post: operation({
+      operationId: "createToken",
+      tag: "Tokens",
+      summary: "Create a personal access token",
+      description: text(
+        "Creates another PAT for a script, CI job or agent. The token acts as the user, with full access to every",
+        "project the user owns; prefer a project API key when one project and limited scopes are enough.",
+        "The value is returned only in this response. Not idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("TokenCreateRequest", { name: "ci" }, false),
+      errors: [400],
+      responses: {
+        "201": jsonResponse("Token created.", schemaRef("TokenCreated"), { id: TOKEN_ID, token: EXAMPLE_PAT }),
+      },
+    }),
+  },
+  "/v1/auth/tokens/{id}": {
+    parameters: [parameterRef("TokenId")],
+    delete: operation({
+      operationId: "deleteToken",
+      tag: "Tokens",
+      summary: "Revoke a personal access token",
+      description: text(
+        "Deletes one of the user's PATs. Requests with it get 401 from now on; deleting the token used for this",
+        "request logs this client out. Returns 404 for ids that do not belong to the user.",
+      ),
+      access: USER_ONLY,
+      errors: [404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects": {
+    get: operation({
+      operationId: "listProjects",
+      tag: "Projects",
+      summary: "List projects",
+      description: "Lists the projects the user owns, newest first. Not paginated. No side effects.",
+      access: USER_ONLY,
+      responses: {
+        "200": jsonResponse("The user's projects.", listOf("ProjectSummary"), {
+          data: [{ id: PROJECT_ID, slug: "demo-app", name: "Demo App", created_at: T1 }],
+        }),
+      },
+    }),
+    post: operation({
+      operationId: "createProject",
+      tag: "Projects",
+      summary: "Create a project",
+      description: text(
+        "Creates a project owned by the user together with its base language (default en).",
+        "When slug is omitted it is derived from the name. Returns 409 when the slug is taken by any project on",
+        "this instance. Not idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("ProjectCreateRequest", { name: "Demo App", slug: "demo-app", base_language: "en" }),
+      errors: [400, 409],
+      responses: {
+        "201": jsonResponse("Project created.", schemaRef("ProjectCreated"), {
+          id: PROJECT_ID,
+          slug: "demo-app",
+          name: "Demo App",
+          base_language: "en",
+          created_at: T1,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "getProject",
+      tag: "Projects",
+      summary: "Get a project",
+      description: "Returns the project settings, its languages (base language first) and its number of keys.",
+      access: projectKey(),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("The project.", schemaRef("Project"), {
+          id: PROJECT_ID,
+          slug: "demo-app",
+          name: "Demo App",
+          auto_mt: false,
+          languages: [
+            { tag: "en", name: "English", is_base: true },
+            { tag: "vi", name: "Tiếng Việt", is_base: false },
+          ],
+          key_count: 2,
+        }),
+      },
+    }),
+    patch: operation({
+      operationId: "updateProject",
+      tag: "Projects",
+      summary: "Update project settings",
+      description: text(
+        "Renames the project and/or turns auto_mt on or off. Send at least one of the two fields; an empty name",
+        "counts as absent. The slug cannot be changed. Idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("ProjectUpdateRequest", { auto_mt: true }),
+      errors: [400, 404],
+      responses: OK_RESPONSE,
+    }),
+    delete: operation({
+      operationId: "deleteProject",
+      tag: "Projects",
+      summary: "Delete a project",
+      description: text(
+        "Permanently deletes the project and everything in it: languages, keys, translations and their history,",
+        "screenshots including the stored images, API keys, webhooks and their delivery logs. Cannot be undone.",
+      ),
+      access: USER_ONLY,
+      errors: [404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/api-keys": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listApiKeys",
+      tag: "API keys",
+      summary: "List project API keys",
+      description: text(
+        "Lists the project's API keys, newest first. Key values are never returned again. Not paginated.",
+      ),
+      access: USER_ONLY,
+      errors: [404],
+      responses: {
+        "200": jsonResponse("The project's API keys.", listOf("ApiKey"), {
+          data: [{ id: API_KEY_ID, name: "ci", scopes: ["read", "write"], created_at: T1, last_used_at: T2 }],
+        }),
+      },
+    }),
+    post: operation({
+      operationId: "createApiKey",
+      tag: "API keys",
+      summary: "Create a project API key",
+      description: text(
+        "Creates a key bound to this project for CI, SDKs and agents. scopes is a comma-separated string",
+        "(default read,write); add translate to allow machine translation. Keys embedded in public web pages should",
+        "only have read. The key value is returned only in this response. Not idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("ApiKeyCreateRequest", { name: "ci", scopes: "read,write,translate" }, false),
+      errors: [400, 404],
+      responses: {
+        "201": jsonResponse("API key created.", schemaRef("ApiKeyCreated"), {
+          id: API_KEY_ID,
+          name: "ci",
+          scopes: ["read", "write", "translate"],
+          key: EXAMPLE_PROJECT_KEY,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/api-keys/{id}": {
+    parameters: [slugParameter, parameterRef("ApiKeyId")],
+    delete: operation({
+      operationId: "deleteApiKey",
+      tag: "API keys",
+      summary: "Revoke a project API key",
+      description: "Deletes the key. Requests made with it get 401 from now on.",
+      access: USER_ONLY,
+      errors: [404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/languages": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listLanguages",
+      tag: "Languages",
+      summary: "List languages",
+      description: "Lists the project's languages, base language first, then by tag. No side effects.",
+      access: projectKey("read"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("The project's languages.", listOf("Language"), {
+          data: [
+            { tag: "en", name: "English", is_base: true, created_at: T1 },
+            { tag: "vi", name: "Tiếng Việt", is_base: false, created_at: T2 },
+          ],
+        }),
+      },
+    }),
+    post: operation({
+      operationId: "createLanguage",
+      tag: "Languages",
+      summary: "Add a language",
+      description: text(
+        "Adds a language to the project. The first language of a project becomes its base language.",
+        "Returns 409 when the tag already exists. Not idempotent.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("LanguageCreateRequest", { tag: "vi", name: "Tiếng Việt" }),
+      errors: [400, 404, 409],
+      responses: {
+        "201": jsonResponse("Language added.", schemaRef("LanguageCreated"), {
+          id: LANGUAGE_ID,
+          tag: "vi",
+          name: "Tiếng Việt",
+          is_base: false,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/languages/{tag}": {
+    parameters: [slugParameter, parameterRef("LanguageTagPath")],
+    patch: operation({
+      operationId: "updateLanguage",
+      tag: "Languages",
+      summary: "Rename a language or make it the base",
+      description: text(
+        "Renames the language and/or makes it the base language (is_base: true; the previous base language",
+        "becomes a target). Send at least one field. Translations are kept. Idempotent.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("LanguageUpdateRequest", { name: "Vietnamese" }),
+      errors: [400, 404],
+      responses: OK_RESPONSE,
+    }),
+    delete: operation({
+      operationId: "deleteLanguage",
+      tag: "Languages",
+      summary: "Delete a language",
+      description: text(
+        "Deletes the language with all its translations and their history. Cannot be undone.",
+        "The base language cannot be deleted (409); make another language the base first.",
+      ),
+      access: projectKey("write"),
+      errors: [404, 409],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/keys": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listKeys",
+      tag: "Keys",
+      summary: "List keys",
+      description: text(
+        "Lists keys with cursor pagination, optionally filtered by namespace and by part of the key name.",
+        "Rows are ordered by internal id, which is stable but not alphabetical. To read texts, use",
+        "GET /v1/projects/{slug}/translations. No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [parameterRef("NamespaceFilter"), parameterRef("KeySearch"), parameterRef("Limit"), parameterRef("Cursor")],
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("One page of keys.", schemaRef("KeyPage"), {
+          data: [
+            {
+              id: KEY_ID,
+              namespace: "default",
+              key: "home.title",
+              description: "Main heading on the home screen",
+              created_at: T1,
+            },
+            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", created_at: T1 },
+          ],
+          next_cursor: KEY_ID_2_CURSOR,
+        }),
+      },
+    }),
+    post: operation({
+      operationId: "createKey",
+      tag: "Keys",
+      summary: "Create a key",
+      description: text(
+        "Creates a key in a namespace (default: default) and fires the key.created webhook. Returns 409 when the",
+        "key already exists in that namespace. Not idempotent. To create keys together with texts, use",
+        "POST /v1/projects/{slug}/import.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("KeyCreateRequest", { key: "home.title", description: "Main heading on the home screen" }),
+      errors: [400, 404, 409],
+      responses: {
+        "201": jsonResponse("Key created.", schemaRef("KeyCreated"), {
+          id: KEY_ID,
+          namespace: "default",
+          key: "home.title",
+          description: "Main heading on the home screen",
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/keys/{key}": {
+    parameters: [slugParameter, parameterRef("KeyPath")],
+    patch: operation({
+      operationId: "updateKey",
+      tag: "Keys",
+      summary: "Rename, move or describe a key",
+      description: text(
+        "Renames the key, moves it to another namespace and/or replaces its description. The namespace query",
+        "parameter selects the key to change. Translations, history and screenshots stay attached.",
+        "Fires the key.updated webhook. Returns 409 when the target name already exists in the target namespace.",
+      ),
+      access: projectKey("write"),
+      parameters: [parameterRef("NamespaceSelector")],
+      requestBody: jsonBody("KeyUpdateRequest", { key: "home.heading", description: "Main heading on the home screen" }),
+      errors: [400, 404, 409],
+      responses: OK_RESPONSE,
+    }),
+    delete: operation({
+      operationId: "deleteKey",
+      tag: "Keys",
+      summary: "Delete a key",
+      description: text(
+        "Deletes the key with its translations in every language, their history and its screenshots, then fires",
+        "the key.deleted webhook. Cannot be undone.",
+      ),
+      access: projectKey("write"),
+      parameters: [parameterRef("NamespaceSelector")],
+      errors: [404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/translations": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listTranslations",
+      tag: "Translations",
+      summary: "List translations of one language",
+      description: text(
+        "Returns one row per key with its translation in the requested language and the base-language text as",
+        "context (base_text). Keys without a translation in that language have null text, state, mt and",
+        "updated_at. Filters combine: namespace, q, missing=1 and state. Cursor paginated. No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [
+        parameterRef("LanguageQuery"),
+        parameterRef("NamespaceFilter"),
+        parameterRef("KeySearch"),
+        parameterRef("MissingOnly"),
+        parameterRef("StateFilter"),
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("One page of translations.", schemaRef("TranslationPage"), {
+          language: "vi",
+          data: [
+            {
+              key_id: KEY_ID,
+              namespace: "default",
+              key: "home.title",
+              description: "Main heading on the home screen",
+              text: "Tìm xe buýt",
+              state: "translated",
+              mt: 1,
+              updated_at: T2,
+              base_text: "Find your bus",
+            },
+            {
+              key_id: KEY_ID_2,
+              namespace: "default",
+              key: "home.start",
+              description: "",
+              text: null,
+              state: null,
+              mt: null,
+              updated_at: null,
+              base_text: "Start",
+            },
+          ],
+          next_cursor: null,
+        }),
+      },
+    }),
+    put: operation({
+      operationId: "upsertTranslation",
+      tag: "Translations",
+      summary: "Create or update a translation",
+      description: text(
+        "Sets the text of one key in one language. The key must already exist (create it first, or use import).",
+        "The text is validated as an ICU message. An empty text clears the translation (state untranslated).",
+        "Without state, unchanged text keeps its state, so review approvals survive, and changed text becomes",
+        "translated. Idempotent: changed is false when nothing changed. A change is recorded in the history and",
+        "fires translation.updated. When the project has auto_mt on and this is the base language, empty",
+        "translations in the other languages are machine translated in the background (only for user PATs and",
+        "API keys that also have the translate scope).",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("TranslationUpsertRequest", {
+        key: "home.title",
+        namespace: "default",
+        language: "vi",
+        text: "Tìm xe buýt",
+      }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Saved, or already up to date.", schemaRef("TranslationUpsertResult"), {
+          ok: true,
+          changed: true,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/translations/matrix": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "getTranslationMatrix",
+      tag: "Translations",
+      summary: "List translations of several languages",
+      description: text(
+        "Returns one row per key with an entry per requested language (null when the key has no translation in",
+        "that language) and the base-language text. Filters apply across the selected languages: missing=1 keeps",
+        "keys missing in at least one of them, state keeps keys where at least one of them is in that state.",
+        "Cursor paginated. No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [
+        {
+          name: "languages",
+          in: "query",
+          required: true,
+          description: text(
+            "Comma-separated language tags, 1 to 10 after removing duplicates. Each must match a project",
+            "language tag, ignoring case; the response uses the project's spelling of each tag.",
+          ),
+          style: "form",
+          explode: false,
+          schema: { ...arrayOf(schemaRef("LanguageTag")), minItems: 1, maxItems: 10 },
+          example: ["en", "vi"],
+        },
+        parameterRef("NamespaceFilter"),
+        parameterRef("KeySearch"),
+        parameterRef("MissingOnly"),
+        parameterRef("StateFilter"),
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("One page of matrix rows.", schemaRef("TranslationMatrix"), {
+          languages: ["en", "vi"],
+          data: [
+            {
+              key_id: KEY_ID,
+              namespace: "default",
+              key: "home.title",
+              description: "Main heading on the home screen",
+              base_text: "Find your bus",
+              translations: {
+                en: { text: "Find your bus", state: "reviewed", mt: 0, updated_at: T1 },
+                vi: { text: "Tìm xe buýt", state: "translated", mt: 1, updated_at: T2 },
+              },
+            },
+            {
+              key_id: KEY_ID_2,
+              namespace: "default",
+              key: "home.start",
+              description: "",
+              base_text: "Start",
+              translations: { en: { text: "Start", state: "translated", mt: 0, updated_at: T1 }, vi: null },
+            },
+          ],
+          next_cursor: null,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/qa": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listQaIssues",
+      tag: "Translations",
+      summary: "Run QA checks on a language",
+      description: text(
+        "Compares each non-empty base-language text with its translation in the requested language and returns",
+        "the keys that have issues (see QAIssue for the checks). Returns at most limit keys, scanning up to",
+        "5 times limit keys that have base text, ordered by internal id; there is no cursor.",
+        "The language must not be the base language (400); a project without a base language returns 409.",
+        "No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [parameterRef("LanguageQuery"), parameterRef("NamespaceFilter"), parameterRef("Limit")],
+      errors: [400, 404, 409],
+      responses: {
+        "200": jsonResponse("Keys with QA issues.", schemaRef("QAReport"), {
+          language: "vi",
+          data: [
+            {
+              key: "trip.eta",
+              namespace: "default",
+              language: "vi",
+              issues: [{ code: "missing_placeholder", detail: "{minutes}" }],
+            },
+            {
+              key: "home.start",
+              namespace: "default",
+              language: "vi",
+              issues: [{ code: "empty_target", detail: "Source has text but target is empty" }],
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/translations/review": {
+    parameters: [slugParameter],
+    post: operation({
+      operationId: "reviewTranslation",
+      tag: "Translations",
+      summary: "Approve or reject a translation",
+      description: text(
+        "approve sets the state to reviewed, reject sets it back to translated. Only the state changes, never the",
+        "text. Idempotent: repeating the same action writes nothing and fires no webhook; otherwise the change is",
+        "recorded in the history and fires translation.updated with a review field.",
+        "Returns 409 when the translation is empty or absent.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("ReviewRequest", { key: "home.title", language: "vi", action: "approve" }),
+      errors: [400, 404, 409],
+      responses: {
+        "200": jsonResponse("State after the review.", schemaRef("ReviewResult"), {
+          ok: true,
+          key: "home.title",
+          language: "vi",
+          state: "reviewed",
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/translations/history": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "getTranslationHistory",
+      tag: "Translations",
+      summary: "Get the history of a translation",
+      description: text(
+        "Returns the latest 50 changes of one key in one language, newest first, with the old and new text and",
+        "the kind of actor. Review decisions appear as entries whose old and new text are equal. No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [
+        parameterRef("LanguageQuery"),
+        {
+          name: "key",
+          in: "query",
+          required: true,
+          description: "Key name.",
+          schema: schemaRef("KeyName"),
+          example: "home.title",
+        },
+        parameterRef("NamespaceSelector"),
+      ],
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Changes, newest first.", listOf("HistoryEntry"), {
+          data: [
+            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "user", created_at: T3 },
+            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", created_at: T2 },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/import": {
+    parameters: [slugParameter],
+    post: operation({
+      operationId: "importTranslations",
+      tag: "Import and export",
+      summary: "Import a translation file",
+      description: text(
+        "Upserts the entries of a file into one language and namespace, creating missing keys. Every text is",
+        "validated as an ICU message and every key checked before anything is written, so one bad entry rejects",
+        "the whole request. At most 2000 distinct keys per request; split larger files into chunks. When a key",
+        "appears twice, the last entry wins. Idempotent: the counters report what changed, unchanged texts keep",
+        "their review state and changed texts become translated. Fires import.completed. Does not trigger auto-MT.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBodyExamples("ImportRequest", {
+        json: {
+          summary: "Nested JSON",
+          value: { language: "en", format: "json", data: { home: { title: "Find your bus", start: "Start" } } },
+        },
+        flatJson: {
+          summary: "Flat JSON into a namespace",
+          value: { language: "vi", format: "flat-json", namespace: "errors", data: { "e.404": "Không tìm thấy" } },
+        },
+        csv: {
+          summary: "CSV",
+          value: {
+            language: "en",
+            format: "csv",
+            data: 'key,text\nhome.title,Find your bus\ntrip.eta,"Arrives in {minutes} min, maybe"\n',
+          },
+        },
+        po: {
+          summary: "PO",
+          value: { language: "vi", format: "po", data: 'msgid "home.title"\nmsgstr "Tìm xe buýt"\n' },
+        },
+        xliff: {
+          summary: "XLIFF 1.2",
+          value: {
+            language: "vi",
+            format: "xliff",
+            data: [
+              '<?xml version="1.0" encoding="UTF-8"?>',
+              '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">',
+              '  <file source-language="en" target-language="vi" datatype="plaintext" original="locodeck">',
+              "    <body>",
+              '      <trans-unit id="home.title"><source>Find your bus</source><target>Tìm xe buýt</target></trans-unit>',
+              "    </body>",
+              "  </file>",
+              "</xliff>",
+              "",
+            ].join("\n"),
+          },
+        },
+      }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Import counters.", schemaRef("ImportResult"), EXAMPLE_IMPORT_RESULT),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/export": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "exportTranslations",
+      tag: "Import and export",
+      summary: "Export translations as a file",
+      description: text(
+        "Serializes the non-empty translations of one language, sorted by key. The content type depends on",
+        "format: application/json for json and flat-json, text/csv for csv, text/plain for po and",
+        "application/xliff+xml for xliff (all UTF-8). Without namespace, all namespaces are merged and keys with",
+        "the same name in different namespaces collide (xliff prefixes their unit ids with the namespace instead),",
+        "so export one namespace at a time when names repeat. download=1 adds a Content-Disposition attachment",
+        "header. No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [
+        parameterRef("LanguageQuery"),
+        {
+          name: "format",
+          in: "query",
+          required: false,
+          description: "File format.",
+          schema: { $ref: "#/components/schemas/FileFormat", default: "json" },
+        },
+        parameterRef("NamespaceFilter"),
+        {
+          name: "download",
+          in: "query",
+          required: false,
+          description: text(
+            "Set to 1 to get a Content-Disposition attachment header with the file name",
+            "<slug>-<language>[-<namespace>].<json|csv|po|xlf>. Other values are ignored.",
+          ),
+          schema: { type: "string", enum: ["1"] },
+        },
+      ],
+      errors: [400, 404],
+      responses: {
+        "200": {
+          description: "The exported file.",
+          headers: {
+            "Content-Disposition": {
+              description: 'Only with download=1, for example attachment; filename="demo-app-vi.json".',
+              schema: { type: "string" },
+            },
+          },
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                description: "json: nested object split on dots. flat-json: flat object of key to text.",
+              },
+              examples: {
+                json: { summary: "format=json", value: { home: { start: "Bắt đầu", title: "Tìm xe buýt" } } },
+                flatJson: { summary: "format=flat-json", value: { "home.start": "Bắt đầu", "home.title": "Tìm xe buýt" } },
+              },
+            },
+            "text/csv": {
+              schema: { type: "string" },
+              example: "key,text\nhome.start,Bắt đầu\nhome.title,Tìm xe buýt\n",
+            },
+            "text/plain": {
+              schema: { type: "string", description: "PO catalog (format=po)." },
+              example: [
+                'msgid ""',
+                'msgstr ""',
+                '"Content-Type: text/plain; charset=UTF-8\\n"',
+                '"Language: vi\\n"',
+                "",
+                'msgid "home.start"',
+                'msgstr "Bắt đầu"',
+                "",
+              ].join("\n"),
+            },
+            "application/xliff+xml": {
+              schema: { type: "string" },
+              example: [
+                '<?xml version="1.0" encoding="UTF-8"?>',
+                '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">',
+                '  <file source-language="en" target-language="vi" datatype="plaintext" original="locodeck">',
+                "    <body>",
+                '    <trans-unit id="home.start">',
+                "      <source>Start</source>",
+                "      <target>Bắt đầu</target>",
+                "    </trans-unit>",
+                "    </body>",
+                "  </file>",
+                "</xliff>",
+                "",
+              ].join("\n"),
+            },
+          },
+        },
+      },
+    }),
+  },
+  "/v1/projects/{slug}/stats": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "getProjectStats",
+      tag: "Projects",
+      summary: "Get translation progress",
+      description: text(
+        "Returns, per language, how many keys have non-empty text, how many of those are reviewed or machine",
+        "translated, and the completion percent. No side effects.",
+      ),
+      access: projectKey("read"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("Progress per language.", schemaRef("Stats"), {
+          project: "demo-app",
+          total_keys: 2,
+          languages: [
+            {
+              tag: "en",
+              name: "English",
+              is_base: true,
+              total_keys: 2,
+              translated: 2,
+              reviewed: 1,
+              machine: 0,
+              percent: 100,
+            },
+            {
+              tag: "vi",
+              name: "Tiếng Việt",
+              is_base: false,
+              total_keys: 2,
+              translated: 1,
+              reviewed: 0,
+              machine: 1,
+              percent: 50,
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/translate": {
+    parameters: [slugParameter],
+    post: operation({
+      operationId: "machineTranslate",
+      tag: "Machine translation",
+      summary: "Machine translate missing translations",
+      description: text(
+        "Fills translations of the target language from the base language with Workers AI",
+        "(@cf/meta/m2m100-1.2b). Without keys it takes up to limit keys of the namespace whose target text is",
+        "missing and whose base text is not; call it again until remaining_missing is 0. With keys it translates",
+        "those keys (when they have base text) and overwrites their existing text. Results are stored with state",
+        "translated and mt = 1, recorded in the history and announced with translate.completed when at least one",
+        "text was written.",
+        "Keys the model returned nothing for are listed in failed_keys. Returns 400 when the target is the base",
+        "language and 409 when the project has no base language.",
+      ),
+      access: projectKey("translate"),
+      requestBody: jsonBody("TranslateRequest", { language: "vi", namespace: "default", limit: 50 }),
+      errors: [400, 404, 409],
+      extraResponses: {
+        "502": responseRef("MachineTranslationFailed"),
+        "503": responseRef("MachineTranslationUnavailable"),
+      },
+      responses: {
+        "200": jsonResponse("Translation counters.", schemaRef("TranslateResult"), EXAMPLE_TRANSLATE_RESULT),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/keys/{key}/screenshots": {
+    parameters: [slugParameter, parameterRef("KeyPath")],
+    post: operation({
+      operationId: "uploadScreenshot",
+      tag: "Screenshots",
+      summary: "Upload a screenshot for a key",
+      description: text(
+        "Stores an image as context for translators of this key. Send the raw bytes as the request body with the",
+        "matching Content-Type (PNG, JPEG, WebP or GIF, at most 5 MB); multipart is not supported.",
+        "Not idempotent: every call stores another screenshot.",
+      ),
+      access: projectKey("write"),
+      parameters: [
+        parameterRef("NamespaceSelector"),
+        {
+          name: "filename",
+          in: "query",
+          required: false,
+          description: "File name stored with the image. Defaults to screenshot.<png|jpg|webp|gif>.",
+          schema: { type: "string" },
+          example: "home.png",
+        },
+      ],
+      requestBody: {
+        required: true,
+        description: `Raw image bytes, at most 5 MB (${MAX_SCREENSHOT_BYTES} bytes). The Content-Type header selects the type.`,
+        content: Object.fromEntries(SCREENSHOT_TYPES.map((type) => [type, { schema: BINARY }])),
+      },
+      errors: [400, 404],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: {
+        "201": jsonResponse("Screenshot stored.", schemaRef("ScreenshotCreated"), {
+          id: SCREENSHOT_ID,
+          key: "home.title",
+          namespace: "default",
+          filename: "home.png",
+          content_type: "image/png",
+          size: 48213,
+        }),
+      },
+    }),
+    get: operation({
+      operationId: "listScreenshots",
+      tag: "Screenshots",
+      summary: "List the screenshots of a key",
+      description: text(
+        "Lists screenshot metadata for the key, oldest first. Download an image with",
+        "GET /v1/projects/{slug}/screenshots/{id}. No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [parameterRef("NamespaceSelector")],
+      errors: [404],
+      responses: {
+        "200": jsonResponse("Screenshot metadata.", listOf("Screenshot"), {
+          data: [{ id: SCREENSHOT_ID, filename: "home.png", content_type: "image/png", size: 48213, created_at: T1 }],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/screenshots/{id}": {
+    parameters: [slugParameter, parameterRef("ScreenshotId")],
+    get: operation({
+      operationId: "downloadScreenshot",
+      tag: "Screenshots",
+      summary: "Download a screenshot",
+      description: "Returns the stored image bytes with their original content type. No side effects.",
+      access: projectKey("read"),
+      errors: [404],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: {
+        "200": {
+          description: "The image.",
+          headers: {
+            "Content-Disposition": {
+              description: 'inline; filename="<filename>"',
+              schema: { type: "string" },
+            },
+            "Cache-Control": { description: "private, no-cache", schema: { type: "string" } },
+          },
+          content: Object.fromEntries(SCREENSHOT_TYPES.map((type) => [type, { schema: BINARY }])),
+        },
+      },
+    }),
+    delete: operation({
+      operationId: "deleteScreenshot",
+      tag: "Screenshots",
+      summary: "Delete a screenshot",
+      description: "Deletes the image and its metadata. Cannot be undone.",
+      access: projectKey("write"),
+      errors: [404],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/webhooks": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listWebhooks",
+      tag: "Webhooks",
+      summary: "List webhooks",
+      description: text(
+        "Lists the project's webhooks, oldest first. Secrets are never returned. No side effects.",
+      ),
+      access: projectKey("read"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("The project's webhooks.", listOf("Webhook"), {
+          data: [
+            {
+              id: WEBHOOK_ID,
+              url: "https://example.com/hooks/locodeck",
+              events: ["translation.updated", "import.completed"],
+              active: true,
+              created_at: T1,
+            },
+          ],
+        }),
+      },
+    }),
+    post: operation({
+      operationId: "createWebhook",
+      tag: "Webhooks",
+      summary: "Create a webhook",
+      description: text(
+        "Subscribes a URL to project events. Each matching event is POSTed asynchronously as JSON",
+        "(see the projectEvent webhook) with an x-locodeck-signature header: sha256= followed by the hex",
+        "HMAC-SHA256 of the raw body keyed with the secret. Deliveries are not retried; the latest 50 per webhook",
+        "are kept in the delivery log. The secret is returned only in this response.",
+        "Needs both read and write because payloads carry translation text. Not idempotent.",
+      ),
+      access: projectKey("read", "write"),
+      requestBody: jsonBody("WebhookCreateRequest", {
+        url: "https://example.com/hooks/locodeck",
+        events: ["translation.updated", "import.completed"],
+      }),
+      errors: [400, 404],
+      responses: {
+        "201": jsonResponse("Webhook created.", schemaRef("WebhookCreated"), {
+          id: WEBHOOK_ID,
+          url: "https://example.com/hooks/locodeck",
+          events: ["translation.updated", "import.completed"],
+          active: true,
+          secret: "whsec_4f1d2c3b4a5968778695a4b3c2d1e0f9",
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/webhooks/{id}": {
+    parameters: [slugParameter, parameterRef("WebhookId")],
+    patch: operation({
+      operationId: "updateWebhook",
+      tag: "Webhooks",
+      summary: "Update a webhook",
+      description: text(
+        "Changes the URL, the subscribed events and/or the active flag; omitted fields keep their value.",
+        "The secret cannot be changed (delete and recreate the webhook instead). Inactive webhooks receive no",
+        "events. Idempotent.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("WebhookUpdateRequest", { active: false }),
+      errors: [400, 404],
+      responses: OK_RESPONSE,
+    }),
+    delete: operation({
+      operationId: "deleteWebhook",
+      tag: "Webhooks",
+      summary: "Delete a webhook",
+      description: "Deletes the webhook and its delivery log. Cannot be undone.",
+      access: projectKey("write"),
+      errors: [404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/webhooks/{id}/deliveries": {
+    parameters: [slugParameter, parameterRef("WebhookId")],
+    get: operation({
+      operationId: "listWebhookDeliveries",
+      tag: "Webhooks",
+      summary: "List webhook deliveries",
+      description: text(
+        "Returns the latest 50 delivery attempts, newest first, with the receiver's HTTP status or the network",
+        "error. An unknown webhook id returns an empty list rather than 404. No side effects.",
+      ),
+      access: projectKey("read"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("Recent deliveries.", listOf("WebhookDelivery"), {
+          data: [
+            { id: DELIVERY_ID, event: "translation.updated", status: 200, error: null, created_at: T2 },
+            {
+              id: "9d3f5b7c-1e0a-4c2d-9a4b-6f8c0e2a4c37",
+              event: "test",
+              status: null,
+              error: "Network connection lost.",
+              created_at: T1,
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/webhooks/{id}/test": {
+    parameters: [slugParameter, parameterRef("WebhookId")],
+    post: operation({
+      operationId: "testWebhook",
+      tag: "Webhooks",
+      summary: "Send a test event",
+      description: text(
+        "Synchronously POSTs a signed test event to the webhook URL, whatever its active flag and subscribed events,",
+        "records it in the delivery log and returns the outcome. No request body.",
+      ),
+      access: projectKey("write"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("Delivery outcome.", schemaRef("WebhookTestResult"), { ok: true, status: 200, error: null }),
+      },
+    }),
+  },
+  "/v1/oauth/requests/{id}": {
+    parameters: [parameterRef("OAuthRequestId")],
+    get: operation({
+      operationId: "getOAuthRequest",
+      tag: "OAuth",
+      summary: "Get a pending authorization request",
+      description: text(
+        "Returns what a connecting app (usually an MCP client) asks for, so the consent screen can show the client,",
+        "where the browser will be sent and the requested scopes. GET /oauth/authorize creates the request and",
+        "sends the browser to /#/authorize/<id>. Returns 404 once the request expired or was decided, or when its",
+        "client is no longer registered. No side effects. Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: {
+        "200": jsonResponse("The pending request.", schemaRef("OAuthRequest"), {
+          id: OAUTH_REQUEST_ID,
+          client: {
+            client_id: EXAMPLE_CLIENT_ID,
+            name: "Example Agent",
+            uri: "https://agent.example.com",
+            logo_uri: null,
+            kind: "cimd",
+          },
+          redirect_uri: "https://agent.example.com/oauth/callback",
+          redirect_host: "agent.example.com",
+          scopes: ["read", "write"],
+          expires_at: T2,
+        }),
+      },
+    }),
+  },
+  "/v1/oauth/requests/{id}/approve": {
+    parameters: [parameterRef("OAuthRequestId")],
+    post: operation({
+      operationId: "approveOAuthRequest",
+      tag: "OAuth",
+      summary: "Approve an authorization request",
+      description: text(
+        "Grants the client the requested scopes for the signed-in user and returns redirect_to: the client's",
+        "redirect URI with an authorization code (valid for 5 minutes), the app's state when it sent one, and iss",
+        "(this instance's origin, RFC 9207). Navigate the browser there to finish the flow. A request can be decided",
+        "once: approve and deny consume it, and later calls return 404. Approving an app the user already connected",
+        "replaces the scopes of the existing grant. No request body. Apps connected through OAuth cannot call this",
+        "operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: {
+        "200": jsonResponse("Where to send the browser.", schemaRef("OAuthRedirect"), {
+          redirect_to:
+            "https://agent.example.com/oauth/callback?code=ldk_oac_0123456789abcdef0123456789abcdef0123456789abcdef" +
+            "&state=af0ifjsldkj&iss=https%3A%2F%2Flocodeck.example.com",
+        }),
+      },
+    }),
+  },
+  "/v1/oauth/requests/{id}/deny": {
+    parameters: [parameterRef("OAuthRequestId")],
+    post: operation({
+      operationId: "denyOAuthRequest",
+      tag: "OAuth",
+      summary: "Deny an authorization request",
+      description: text(
+        "Rejects the request and returns redirect_to: the client's redirect URI with error=access_denied,",
+        "error_description, the app's state when it sent one, and iss. Nothing is granted. The request is consumed;",
+        "later calls return 404. No request body. Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: {
+        "200": jsonResponse("Where to send the browser.", schemaRef("OAuthRedirect"), {
+          redirect_to:
+            "https://agent.example.com/oauth/callback?error=access_denied" +
+            "&error_description=The+user+declined+access&state=af0ifjsldkj&iss=https%3A%2F%2Flocodeck.example.com",
+        }),
+      },
+    }),
+  },
+  "/v1/oauth/grants": {
+    get: operation({
+      operationId: "listOAuthGrants",
+      tag: "OAuth",
+      summary: "List connected apps",
+      description: text(
+        "Lists the apps the user connected through OAuth, with their scopes, most recently used first. Only grants",
+        "that still hold a live token or authorization code are listed. Not paginated. No side effects.",
+        "Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403],
+      responses: {
+        "200": jsonResponse("The user's grants.", listOf("OAuthGrant"), {
+          data: [
+            {
+              id: GRANT_ID,
+              client_id: EXAMPLE_CLIENT_ID,
+              client_name: "Example Agent",
+              client_uri: "https://agent.example.com",
+              scopes: ["read", "write"],
+              created_at: T1,
+              last_used_at: T3,
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/oauth/grants/{id}": {
+    parameters: [parameterRef("OAuthGrantId")],
+    delete: operation({
+      operationId: "revokeOAuthGrant",
+      tag: "OAuth",
+      summary: "Disconnect an app",
+      description: text(
+        "Revokes the grant together with every authorization code, access token and refresh token issued under",
+        "it; the app must ask for consent again. Returns 404 when the grant does not belong to the user.",
+        "Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: OK_RESPONSE,
+    }),
+  },
+};
+
+// ---------- outgoing webhook requests ----------
+
+const webhooks: JsonObject = {
+  projectEvent: {
+    post: {
+      operationId: "receiveProjectEvent",
+      tags: ["Webhooks"],
+      summary: "Project event sent to a webhook URL",
+      description: text(
+        "locodeck POSTs this request to every active webhook subscribed to the event, after the triggering API",
+        "call has answered. Verify x-locodeck-signature by computing the hex HMAC-SHA256 of the raw request body",
+        "with the webhook secret and comparing it, in constant time, with the value after sha256=.",
+        "Deliveries are not retried.",
+      ),
+      security: [],
+      parameters: [
+        {
+          name: "x-locodeck-event",
+          in: "header",
+          required: true,
+          description: "Event name, same as the event field of the body.",
+          schema: { type: "string" },
+          example: "translation.updated",
+        },
+        {
+          name: "x-locodeck-signature",
+          in: "header",
+          required: true,
+          description: "sha256= followed by the hex HMAC-SHA256 of the raw body, keyed with the webhook secret.",
+          schema: { type: "string", pattern: "^sha256=[0-9a-f]{64}$" },
+          example: "sha256=5d41402abc4b2a76b9719d911017c5925d41402abc4b2a76b9719d911017c592",
+        },
+      ],
+      requestBody: {
+        required: true,
+        content: {
+          "application/json": {
+            schema: schemaRef("WebhookPayload"),
+            examples: {
+              translationUpdated: {
+                summary: "translation.updated",
+                value: {
+                  event: "translation.updated",
+                  project: "demo-app",
+                  data: { key: "home.title", namespace: "default", language: "vi", text: "Tìm xe buýt", state: "translated" },
+                  at: T1,
+                },
+              },
+              keyUpdated: {
+                summary: "key.updated",
+                value: {
+                  event: "key.updated",
+                  project: "demo-app",
+                  data: { key: "home.heading", namespace: "default", previous_key: "home.title", previous_namespace: "default" },
+                  at: T1,
+                },
+              },
+              importCompleted: {
+                summary: "import.completed",
+                value: { event: "import.completed", project: "demo-app", data: EXAMPLE_IMPORT_RESULT, at: T1 },
+              },
+              translateCompleted: {
+                summary: "translate.completed",
+                value: { event: "translate.completed", project: "demo-app", data: EXAMPLE_TRANSLATE_RESULT, at: T1 },
+              },
+              test: {
+                summary: "test (POST /v1/projects/{slug}/webhooks/{id}/test)",
+                value: { event: "test", project: "demo-app", data: { message: "locodeck webhook test" }, at: T1 },
+              },
+            },
+          },
+        },
+      },
+      responses: {
+        "200": {
+          description: "Any HTTP status is accepted. locodeck records it in the delivery log and does not retry.",
+        },
+      },
+    },
+  },
+};
+
+// ---------- document ----------
+
+function describeApi(origin: string): string {
+  return [
+    text(
+      "locodeck is a self-hosted translation management system. This API manages projects, languages, keys and",
+      "translations, imports and exports translation files, runs machine translation and QA checks, stores",
+      "screenshots for translators and delivers webhooks. The dashboard and the CLI use it too.",
+    ),
+    "## Authentication",
+    "Send `Authorization: Bearer <token>`. Two kinds of tokens work on /v1:",
+    [
+      text(
+        "- User personal access token (PAT), `ldk_pat_...`: returned by `POST /v1/auth/signup` and",
+        "`POST /v1/auth/login`, or created with `POST /v1/auth/tokens`. It acts as the user, with every scope,",
+        "on every project the user owns.",
+      ),
+      text(
+        "- Project API key, `ldk_prj_...`: created by the project owner with `POST /v1/projects/{slug}/api-keys`.",
+        "It is bound to one project and limited to its scopes: `read`, `write` and `translate`.",
+      ),
+    ].join("\n"),
+    text(
+      "Each operation lists the credentials it accepts in `x-credentials` (`user_pat`, `project_api_key`; empty",
+      "for public operations). When a project API key may call it, `x-required-scope` lists every scope the key",
+      "needs (an empty list means any key of the project). Accounts, tokens, project settings, API keys and",
+      "OAuth consent need a user PAT. A missing or invalid token, or a project API key on a user-only operation,",
+      "gets 401 `unauthorized`; a project API key without the needed scope, or used on another project, gets",
+      "403 `forbidden`. OAuth access tokens (`ldk_oat_...`) only work on the MCP endpoint, not on /v1.",
+    ),
+    "## Errors",
+    "Every error response uses the same JSON envelope; `details` is optional:",
+    '```json\n{"error": {"code": "validation", "message": "Missing or invalid field: key", "details": {"field": "key"}}}\n```',
+    text(
+      "Codes: `validation` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404, also for unknown",
+      "/v1 endpoints and for projects of other users), `conflict` (409), `mt_unavailable` (502 or 503),",
+      "`storage_unavailable` (503) and `internal` (500).",
+    ),
+    "## Pagination",
+    text(
+      "`GET /v1/projects/{slug}/keys`, `GET /v1/projects/{slug}/translations` and",
+      "`GET /v1/projects/{slug}/translations/matrix` are cursor paginated: send `limit` (1 to 200, default 50)",
+      "and, for the next page, the previous response's `next_cursor` as `cursor`. `next_cursor` is null on the",
+      "last page. Rows are ordered by internal key id, which is stable but not alphabetical. Other lists return",
+      "all rows at once, except translation history and webhook deliveries, which return the latest 50.",
+    ),
+    "## Natural-key addressing",
+    text(
+      "Projects are addressed by slug, languages by tag (`vi`, `pt-BR`) and keys by name plus namespace, which",
+      "defaults to `default` everywhere. Day-to-day reads and writes need no internal ids, for example",
+      '`PUT /v1/projects/demo-app/translations` with `{"key": "home.title", "language": "vi", "text": "Tìm xe buýt"}`.',
+      "Key names never contain `/`; percent-encode them when they appear in a path.",
+    ),
+    "## Idempotent writes",
+    text(
+      "Repeating `PUT /v1/projects/{slug}/translations`, `POST /v1/projects/{slug}/translations/review` or",
+      "`POST /v1/projects/{slug}/import` changes nothing: the upsert reports `changed: false`, the import counts",
+      "entries as `unchanged`, and unchanged texts keep their review state. Real changes are recorded in the",
+      "translation history and announced to webhooks.",
+    ),
+    "## Agents and tools",
+    [
+      text(
+        `- MCP server: \`${origin}/mcp\` (Streamable HTTP). Connect with OAuth (authorization server metadata at`,
+        `\`${origin}/.well-known/oauth-authorization-server\`) or send a PAT or project API key as bearer token.`,
+        "MCP tools run the operations described here. An app connected through OAuth acts as the user, limited to",
+        "the scopes the user granted (`read`, `write`, `translate`).",
+        "`locodeck mcp` offers the same tools to local MCP clients over stdio, bridged to this endpoint.",
+      ),
+      text(
+        `- CLI: \`curl -fsSL ${origin}/install.sh | sh\` installs \`locodeck\` preconfigured for this instance`,
+        `(PowerShell: \`irm ${origin}/install.ps1 | iex\`). Run \`locodeck help\` for the commands; every command`,
+        "supports `--json`.",
+      ),
+      `- This document: \`${origin}/v1/openapi.json\`.`,
+    ].join("\n"),
+    "Every /v1 endpoint answers CORS requests from any origin. Authentication uses bearer tokens only, never cookies.",
+  ].join("\n\n");
+}
+
+export function openApiDocument(origin: string): Record<string, unknown> {
+  return {
+    openapi: "3.1.0",
+    info: {
+      title: "locodeck API",
+      version: VERSION,
+      summary: "Self-hosted translation management: projects, keys, translations, import and export, machine translation.",
+      description: describeApi(origin),
+      license: { name: "MIT", identifier: "MIT" },
+    },
+    servers: [{ url: origin, description: "The locodeck instance that served this document." }],
+    security: [{ bearer: [] }],
+    tags,
+    paths,
+    webhooks,
+    components: {
+      securitySchemes: {
+        bearer: {
+          type: "http",
+          scheme: "bearer",
+          bearerFormat: "ldk_pat_... (user PAT) or ldk_prj_... (project API key)",
+          description: text(
+            "User personal access tokens (`ldk_pat_` followed by 48 hex characters) come from signup, login or",
+            "`POST /v1/auth/tokens` and act as the user on every project the user owns. Project API keys",
+            "(`ldk_prj_` followed by 48 hex characters) come from `POST /v1/projects/{slug}/api-keys`, are bound to",
+            "one project and carry the scopes `read`, `write` and/or `translate`. See `x-credentials` and",
+            "`x-required-scope` on each operation.",
+          ),
+        },
+      },
+      schemas,
+      parameters,
+      responses,
+    },
+  };
+}

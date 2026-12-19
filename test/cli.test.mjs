@@ -222,3 +222,77 @@ test("cli errors: usage exit 2, unauth exit 1", async () => {
   const parsed = JSON.parse(unauth.stdout);
   assert.equal(parsed.error.code, "unauthorized");
 });
+
+test("the instance serves an installable CLI that defaults to itself", async () => {
+  const served = await fetch(`${BASE}/cli/locodeck.mjs`);
+  assert.equal(served.status, 200);
+  assert.match(served.headers.get("content-type"), /javascript/);
+  assert.ok((await served.text()).includes(`const DEFAULT_BASE_URL = "${BASE}";`));
+
+  const ps1 = await fetch(`${BASE}/install.ps1`);
+  assert.equal(ps1.status, 200);
+  assert.ok((await ps1.text()).includes(`$Origin = "${BASE}"`));
+
+  const sh = await fetch(`${BASE}/install.sh`);
+  assert.equal(sh.status, 200);
+  const home = mkdtempSync(join(tmpdir(), "locodeck-install-"));
+  writeFileSync(join(home, "install.sh"), await sh.text());
+  const binDir = join(home, "bin");
+  const install = spawnSync("sh", [join(home, "install.sh")], {
+    cwd: home,
+    env: { ...process.env, HOME: home, LOCODECK_INSTALL_DIR: binDir },
+    encoding: "utf8",
+  });
+  assert.equal(install.status, 0, install.stderr + install.stdout);
+  assert.ok(existsSync(join(binDir, "locodeck")));
+
+  // no --base-url, no LOCODECK_BASE_URL: the downloaded copy talks to the instance it came from
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "installed", scopes: "read" },
+  });
+  const env = { ...process.env, HOME: home, LOCODECK_API_KEY: keyRes.body.key };
+  delete env.LOCODECK_BASE_URL;
+  const run = spawnSync(join(binDir, "locodeck"), ["keys", "--project", "cli-demo", "--json"], { cwd: home, env, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(JSON.parse(run.stdout).data.some((k) => k.key === "home.start"));
+});
+
+test("locodeck mcp bridges a local MCP client to the instance", async () => {
+  const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+  const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
+  const keyRes = await api("/v1/projects/cli-demo/api-keys", {
+    method: "POST",
+    token: state.token,
+    body: { name: "stdio agent", scopes: "read,write" },
+  });
+  const home = mkdtempSync(join(tmpdir(), "locodeck-mcp-"));
+  const bridge = (apiKey) =>
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [CLI, "mcp"],
+      env: { HOME: home, LOCODECK_BASE_URL: BASE, LOCODECK_API_KEY: apiKey },
+      stderr: "pipe",
+    });
+
+  const client = new Client({ name: "stdio-test", version: "1.0.0" });
+  await client.connect(bridge(keyRes.body.key));
+  assert.equal(client.getServerVersion().name, "locodeck");
+  const names = (await client.listTools()).tools.map((t) => t.name);
+  assert.ok(names.includes("set_translations"));
+  assert.ok(!names.includes("create_project"), "project keys cannot create projects");
+  const project = await client.callTool({ name: "get_project", arguments: {} });
+  assert.ok(!project.isError, project.content[0].text);
+  assert.equal(project.structuredContent.slug, "cli-demo");
+  const written = await client.callTool({
+    name: "set_translations",
+    arguments: { language: "vi", items: [{ key: "home.start", text: "Bắt đầu nào" }] },
+  });
+  assert.ok(!written.isError, written.content[0].text);
+  await client.close();
+
+  const rejected = new Client({ name: "stdio-test", version: "1.0.0" });
+  await assert.rejects(() => rejected.connect(bridge("ldk_prj_not_a_real_key")), /Unauthorized/);
+  await rejected.close().catch(() => {});
+});

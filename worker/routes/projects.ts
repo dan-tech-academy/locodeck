@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { requireUser } from "../auth.ts";
+import { requireUser, requireSessionUser, requireScope } from "../auth.ts";
 import { getProjectForActor, actorLabel } from "../core.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
@@ -8,6 +8,7 @@ export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables
 
 projectRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
+  requireScope(actor, "read");
   const rows = await c.env.DB
     .prepare("SELECT id, slug, name, created_at FROM projects WHERE owner_id = ? ORDER BY created_at DESC")
     .bind(actor.userId)
@@ -17,6 +18,7 @@ projectRoutes.get("/", async (c) => {
 
 projectRoutes.post("/", async (c) => {
   const actor = requireUser(c.get("actor"));
+  requireScope(actor, "write");
   const body = await c.req.json().catch(() => ({}));
   const name = reqString(body, "name", 200);
   let slug = optString(body, "slug", 64);
@@ -76,6 +78,7 @@ projectRoutes.get("/:slug", async (c) => {
 
 projectRoutes.patch("/:slug", async (c) => {
   const actor = requireUser(c.get("actor"));
+  requireScope(actor, "write");
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 200);
@@ -90,7 +93,7 @@ projectRoutes.patch("/:slug", async (c) => {
 });
 
 projectRoutes.delete("/:slug", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   if (c.env.SCREENSHOTS) {
     const shots = await c.env.DB
@@ -127,7 +130,7 @@ projectRoutes.delete("/:slug", async (c) => {
 // ---------- project API keys ----------
 
 projectRoutes.get("/:slug/api-keys", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare("SELECT id, name, scopes, created_at, last_used_at FROM api_keys WHERE project_id = ? ORDER BY created_at DESC")
@@ -138,7 +141,7 @@ projectRoutes.get("/:slug/api-keys", async (c) => {
 });
 
 projectRoutes.post("/:slug/api-keys", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100) || "key";
@@ -159,7 +162,7 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
 });
 
 projectRoutes.delete("/:slug/api-keys/:id", async (c) => {
-  const actor = requireUser(c.get("actor"));
+  const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
   const res = await c.env.DB
     .prepare("DELETE FROM api_keys WHERE id = ? AND project_id = ?")

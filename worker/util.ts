@@ -1,3 +1,5 @@
+export const VERSION = "0.2.0";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
