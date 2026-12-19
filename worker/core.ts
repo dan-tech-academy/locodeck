@@ -7,6 +7,7 @@ import {
   wordsLimitRefusal,
   type WordsAccount,
   type WordsCell,
+  type WordsChange,
 } from "./plans.ts";
 import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 
@@ -106,11 +107,13 @@ type TranslationPlan = {
  * cell another request saves in between is updated, not inserted twice. A cell the read finds
  * unchanged gets no statement, as if this write had run before the other one.
  *
- * With an account (billing on), every cell written stores the words of its text. A write whose
- * words, estimated from the read, would take the account over its plan's limit is refused before
- * anything is sent (402 plan_limit), and the batch starts with the statement that moves the
- * account's total by the exact difference the cells make when they run, and aborts the batch when
- * that would pass the limit. Without one (billing off), no words are counted: the cells store NULL.
+ * With an account (billing on), every cell written stores the words of its text. A write that,
+ * estimated from the read, lengthens its texts and would take the account over its plan's limit is
+ * refused before anything is sent (402 plan_limit), and the batch starts with the statement that
+ * moves the account's total by the exact difference the cells make when they run, and aborts the
+ * batch when a write that lengthens its texts would pass the limit. A write that shortens, clears or
+ * keeps its texts' words always passes. Without one (billing off), no words are counted: the cells
+ * store NULL.
  */
 async function planTranslationWrites(
   db: D1Database,
@@ -139,9 +142,9 @@ async function planTranslationWrites(
   // per item: the index of its insert (-1 when the cell existed) and of its update in
   // cellStatements, or null
   const written: ({ insertAt: number; updateAt: number } | null)[] = [];
-  // the words of the cells this write changes, and the change to the account's words it expects
+  // the words of the cells this write changes, and the change to the words it expects
   const cells: WordsCell[] = [];
-  let addedWords = 0;
+  const change: WordsChange = { delta: 0, growth: 0 };
   for (const it of items) {
     const given = it.state ?? null;
     const existing = existingByPair.get(pair(it.keyId, it.languageId));
@@ -155,9 +158,12 @@ async function planTranslationWrites(
     let words: number | null = null;
     if (account) {
       words = countWords(it.text, it.tag);
-      cells.push([it.keyId, it.languageId, words, existing ? 0 : 1]);
+      // the old text's words: its stored count, or for a row never counted, counted from its text
+      const found = existing ? (existing.words ?? countWords(existing.text, it.tag)) : 0;
+      cells.push([it.keyId, it.languageId, words, existing ? 0 : 1, found]);
       // a row whose words were never counted is not part of the total: the new words count in full
-      addedWords += words - (existing?.words ?? 0);
+      change.delta += words - (existing?.words ?? 0);
+      change.growth += words - found;
     }
     // the id this write gives a cell it inserts; for a cell that existed it matches no row
     const id = existing ? "" : uuid();
@@ -177,7 +183,7 @@ async function planTranslationWrites(
 
   const counter: D1PreparedStatement[] = [];
   if (account && cells.length) {
-    const allowed = await checkWords(db, account, addedWords);
+    const allowed = await checkWords(db, account, change);
     counter.push(wordsDeltaStatement(db, account.ownerId, cells, allowed));
   }
   const offset = counter.length;

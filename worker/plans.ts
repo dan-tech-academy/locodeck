@@ -11,10 +11,12 @@
 // (translations.words) is then NULL, as for rows from before counting, and the hourly cron counts
 // those once billing is on. With billing on, the account's total (account_plans.words_used) moves by
 // the exact difference in the same transaction as the write, worked out in SQL from the stored
-// counts when the batch runs. The limit holds exactly, also for requests that run at the same time:
-// the statement that moves the total aborts the write's whole batch when the new total would pass
-// it. A check before the write, from the planning read, refuses most writes over the limit without
-// sending the batch.
+// counts when the batch runs. Only a write that makes the texts it changes longer in words is ever
+// refused: shortening, clearing, rewriting with as many words and changing a state always pass. The
+// limit holds exactly, also for requests that run at the same time: the statement that moves the
+// total aborts the write's whole batch when the write lengthens its texts and the new total would
+// pass the limit. A check before the write, from the planning read, refuses most writes over the
+// limit without sending the batch.
 //
 // One AI credit is one source word machine translated into one language. The plan's credits renew
 // each period and do not roll over; purchased credits never expire and are spent after the plan's.
@@ -369,59 +371,72 @@ export function wordsAccount(env: Bindings, project: { owner_id: string }, origi
   return billingEnabled(env) ? { env, ownerId: project.owner_id, origin } : null;
 }
 
+// What a write does to the words, as two figures that differ only for rows never counted:
+// - delta, what it does to the account's total. A row whose words were never counted (NULL) was
+//   never part of the total, so changing it adds its new words in full and takes nothing off.
+// - growth, how much longer in words it makes the texts it changes, together: the new words less
+//   the old text's, which for a row never counted are counted from its text. Only a write that
+//   grows its texts can be refused, so shortening, clearing, rewriting with as many words and
+//   changing only a state always pass, whatever the account's total.
+export type WordsChange = { delta: number; growth: number };
+
 /**
- * The check before a write: refuses it (402 plan_limit) when `delta`, the write's estimate from its
- * planning read, would raise the account's words above its plan's limit. A write that keeps or
- * lowers the total always passes, so deleting and shortening work over the limit too. Returns the
- * limit (null when unlimited) for the guard in the write's batch (wordsDeltaStatement), which holds
- * it exactly when other writes change the total between this check and the batch.
+ * The check before a write: refuses it (402 plan_limit) when the write, estimated from its planning
+ * read, grows its texts and its delta would raise the account's words above its plan's limit.
+ * Returns the limit (null when unlimited) for the guard in the write's batch (wordsDeltaStatement),
+ * which holds it exactly when other writes change the total between this check and the batch.
  */
-export async function checkWords(db: D1Database, account: WordsAccount, delta: number, now = new Date()): Promise<number | null> {
+export async function checkWords(db: D1Database, account: WordsAccount, change: WordsChange, now = new Date()): Promise<number | null> {
   const plan = await getAccountPlan(db, account.env, account.ownerId, now);
   const allowed = plan.limits.words;
-  if (allowed !== null && delta > 0 && plan.words_used + delta > allowed) {
-    throw planLimitError("words", { plan: plan.plan, used: plan.words_used, allowed, needed: delta }, account.origin);
+  if (allowed !== null && change.growth > 0 && plan.words_used + change.delta > allowed) {
+    throw planLimitError("words", { plan: plan.plan, used: plan.words_used, allowed, needed: change.delta }, account.origin);
   }
   return allowed;
 }
 
-// A cell a write plans to change: its key and language, the words of its new text, and 1 when the
-// plan inserts it (0 when it updates a row the read found).
-export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1];
+// A cell a write plans to change: its key and language, the words of its new text, 1 when the plan
+// inserts it (0 when it updates a row the read found), and the words of the text the read found: its
+// stored count, or for a row never counted the count of its text then (0 for a cell not found).
+export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number];
 
-// The difference a write's cells (?1, a JSON array of WordsCell) make to the account's words, from
+// The change a write's cells (?1, a JSON array of WordsCell) make to the words (WordsChange), from
 // the rows as they are when it runs: a cell another request saved since the read counts with its
 // words, a cell planned as an update that is gone by then counts nothing, and one planned as an
-// insert that exists by then is updated by the write, so it counts as an update. A row whose words
-// were never counted (NULL) was never part of the total, so the write adds its new words in full
-// and takes nothing off.
-const CELLS_DELTA = `SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
+// insert that exists by then is updated by the write, so it counts as an update. A row still not
+// counted when the write runs holds the text the read counted, since every write while billing is
+// on stores a count.
+const CELLS_CHANGE = `SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
                                        WHEN t.words IS NULL THEN c.words
-                                       ELSE c.words - t.words END), 0) AS delta
+                                       ELSE c.words - t.words END), 0) AS delta,
+                             COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
+                                       WHEN t.words IS NULL THEN c.words - c.found
+                                       ELSE c.words - t.words END), 0) AS growth
   FROM (SELECT json_extract(value, '$[0]') AS key_id, json_extract(value, '$[1]') AS language_id,
-               json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts
+               json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts,
+               json_extract(value, '$[4]') AS found
         FROM json_each(?1)) c
   LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id`;
 
-// The account's total after a write adds `delta` words, or NULL when the write adds words and the
-// new total would pass `allowed` (NULL: unlimited). words_used is NOT NULL, so the NULL aborts the
-// statement and with it the write's whole batch, which D1 runs as one transaction: nothing of the
-// write is stored. The guard sees the total as the batch runs, so requests that run at the same
-// time cannot pass the limit together.
-const guardedTotal = (delta: string, allowed: string) =>
-  `CASE WHEN ${allowed} IS NOT NULL AND ${delta} > 0 AND account_plans.words_used + ${delta} > ${allowed} THEN NULL
+// The account's total after a write moves it by `delta` words, or NULL when the write grows its
+// texts (`growth` above 0) and the new total would pass `allowed` (NULL: unlimited). words_used is
+// NOT NULL, so the NULL aborts the statement and with it the write's whole batch, which D1 runs as
+// one transaction: nothing of the write is stored. The guard sees the total as the batch runs, so
+// requests that run at the same time cannot pass the limit together.
+const guardedTotal = (delta: string, growth: string, allowed: string) =>
+  `CASE WHEN ${allowed} IS NOT NULL AND ${growth} > 0 AND account_plans.words_used + ${delta} > ${allowed} THEN NULL
         ELSE max(0, account_plans.words_used + ${delta}) END`;
 
 /**
- * The statement that moves the account's total by the difference a write makes (CELLS_DELTA), for
- * the start of the write's batch, before its cells change. It aborts the batch when the write would
- * take the total past `allowed`, the plan's limit from checkWords (null: unlimited).
+ * The statement that moves the account's total by the delta a write makes (CELLS_CHANGE), for the
+ * start of the write's batch, before its cells change. It aborts the batch when the write grows its
+ * texts and would take the total past `allowed`, the plan's limit from checkWords (null: unlimited).
  */
 export function wordsDeltaStatement(db: D1Database, ownerId: string, cells: WordsCell[], allowed: number | null): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE account_plans SET words_used = ${guardedTotal("d.delta", "?3")}
-       FROM (${CELLS_DELTA}) AS d
+      `UPDATE account_plans SET words_used = ${guardedTotal("d.delta", "d.growth", "?3")}
+       FROM (${CELLS_CHANGE}) AS d
        WHERE account_plans.user_id = ?2`,
     )
     .bind(JSON.stringify(cells), ownerId, allowed);
@@ -430,8 +445,9 @@ export function wordsDeltaStatement(db: D1Database, ownerId: string, cells: Word
 /**
  * For machine translation that fills an empty translation: adds `words` to the account's total
  * when the cell is still missing or empty as the batch runs, which is exactly when the fill that
- * follows it in the batch writes. Like wordsDeltaStatement, it aborts the batch when the total
- * would pass `allowed` (null: unlimited).
+ * follows it in the batch writes. An empty text has no words, so the fill grows the text by all of
+ * them. Like wordsDeltaStatement, it aborts the batch when the total would pass `allowed` (null:
+ * unlimited).
  */
 export function fillWordsStatement(
   db: D1Database,
@@ -443,7 +459,7 @@ export function fillWordsStatement(
 ): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE account_plans SET words_used = ${guardedTotal("?1", "?5")}
+      `UPDATE account_plans SET words_used = ${guardedTotal("?1", "?1", "?5")}
        WHERE user_id = ?2 AND NOT EXISTS (SELECT 1 FROM translations WHERE key_id = ?3 AND language_id = ?4 AND text <> '')`,
     )
     .bind(words, ownerId, keyId, languageId, allowed);
@@ -461,7 +477,7 @@ export function wordsLimitAborted(e: unknown): boolean {
  */
 export async function wordsLimitRefusal(db: D1Database, account: WordsAccount, cells: WordsCell[]): Promise<ApiError> {
   const plan = await getAccountPlan(db, account.env, account.ownerId);
-  const row = await db.prepare(CELLS_DELTA).bind(JSON.stringify(cells)).first<{ delta: number }>();
+  const row = await db.prepare(CELLS_CHANGE).bind(JSON.stringify(cells)).first<{ delta: number }>();
   return planLimitError(
     "words",
     { plan: plan.plan, used: plan.words_used, allowed: plan.limits.words, needed: Math.max(1, row?.delta ?? 1) },
