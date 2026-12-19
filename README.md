@@ -346,7 +346,7 @@ These routes serve [plans and billing](#plans-and-billing). On an instance witho
 |---|---|---|
 | GET | `/v1/billing/plans` | plans with their prices and limits, and the credit packs (no auth): `{enabled, plans, credit_packs, contact_url}`, amounts in cents |
 | GET | `/v1/billing` | the signed-in account's plan, limits, words used, AI credits and subscription, and whether it is an instance admin |
-| POST | `/v1/billing/checkout` | `{product: "plus" \| "pro" \| <credit pack product ID>}` → `{url}` of a Polar checkout; with an active subscription, Plus and Pro switch it instead → `{changed: true, effective: "now" \| "next_period"}`; 409 for an Enterprise account |
+| POST | `/v1/billing/checkout` | `{product: "plus" \| "pro" \| <credit pack product ID>}` → `{url}` of a Polar checkout; with an active subscription, Plus and Pro switch it instead → `{changed: true, effective: "now" \| "next_period"}`; 409 when an Enterprise account asks for Plus or Pro (credit packs are allowed) |
 | POST | `/v1/billing/portal` | → `{url}` of the Polar customer portal |
 | POST | `/v1/billing/webhook` | Polar's webhook deliveries, signed with `POLAR_WEBHOOK_SECRET`; a bad or stale signature gets 401, and a delivery received again changes nothing |
 | GET | `/v1/admin/accounts?q=` | find accounts by email |
