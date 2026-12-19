@@ -221,6 +221,30 @@ test("an import adds the rows it changed to the allowance once it is done", asyn
   assert.equal(next.status, 429, "the requests after it wait");
 });
 
+test("a translations batch adds the rows it changed to the allowance once it is done", async () => {
+  const u = await newUser("batch");
+  const slug = await newProject(u.token, "batch");
+  const items = (prefix) =>
+    Array.from({ length: 500 }, (_, i) => ({ key: `${prefix}.k${String(i).padStart(3, "0")}`, language: "en", text: `Text ${i}` }));
+  const batch = (prefix, ip) => call("PUT", `/v1/projects/${slug}/translations/batch`, { token: u.token, body: { items: items(prefix) }, ip });
+  assert.equal((await batch("a")).status, 200);
+
+  await freshWindow(10, 8);
+  const ip = address();
+  // nothing changed: the batch costs only its request
+  const unchanged = await batch("a", ip);
+  assert.equal(unchanged.status, 200);
+  assert.equal(unchanged.body.results[0].unchanged, 500);
+  // 500 new keys and their 500 texts: a unit per 20 rows, half of the window's allowance each time
+  for (const prefix of ["b", "c"]) {
+    const res = await batch(prefix, ip);
+    assert.equal(res.status, 200, "the batch itself finishes");
+    assert.equal(res.body.results[0].created_keys, 500);
+  }
+  const next = await get("/v1/me", { token: u.token, ip });
+  assert.equal(next.status, 429, "the requests after it wait");
+});
+
 // ---------- MCP ----------
 
 test("MCP requests and the API calls their tools make share the caller's allowance", async () => {
@@ -686,6 +710,36 @@ test("machine translation takes the strings that fit what is left today first", 
       assert.equal(res.status, 502, JSON.stringify(res.body));
       assert.equal(res.body.error.code, "mt_unavailable");
     }
+  } finally {
+    d1("DELETE FROM usage_daily WHERE metric = 'mt_chars'");
+  }
+});
+
+test("auto-MT after a batch spends its model calls on empty translations only", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("batch-mt");
+  const slug = await newProject(u.token, "batch-mt");
+  for (const tag of ["vi", "fr"]) assert.equal((await post(`/v1/projects/${slug}/languages`, { tag }, { token: u.token })).status, 201);
+  const batch = (items) => call("PUT", `/v1/projects/${slug}/translations/batch`, { token: u.token, body: { items } });
+  const names = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}.k${String(i).padStart(2, "0")}`);
+  // keys translated into both other languages, keys with French only, and keys with neither
+  const full = names("full", 30);
+  const half = names("half", 15);
+  const none = names("none", 20);
+  const seeded = await batch([
+    ...full.flatMap((key) => ["en", "vi", "fr"].map((language) => ({ key, language, text: `${language} ${key}` }))),
+    ...half.flatMap((key) => ["en", "fr"].map((language) => ({ key, language, text: `${language} ${key}` }))),
+    ...none.map((key) => ({ key, language: "en", text: `en ${key}` })),
+  ]);
+  assert.equal(seeded.status, 200, JSON.stringify(seeded.body));
+  assert.equal((await call("PATCH", `/v1/projects/${slug}`, { token: u.token, body: { auto_mt: true } })).status, 200);
+  try {
+    // today's allowance is used up, so the background work stops before calling the model
+    setMtUsed(MT_DAILY_CHARS);
+    const res = await batch([...full, ...half, ...none].map((key) => ({ key, language: "en", text: `Changed ${key}` })));
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    // 40 calls, one per empty translation: none for the full keys, 15 for the half ones and 24 for
+    // twelve of the empty ones; the other eight wait
+    assert.deepEqual(res.body.auto_mt, { queued_keys: 27, skipped_keys: 8 });
   } finally {
     d1("DELETE FROM usage_daily WHERE metric = 'mt_chars'");
   }

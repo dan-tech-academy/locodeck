@@ -1462,6 +1462,29 @@ test("translations batch: one bad item, an unknown language or too much work rej
   }
 });
 
+test("translations batch: language tags match ignoring case, and one spelling names one cell", async () => {
+  assert.equal((await api("/v1/projects/batch-demo/languages", { method: "POST", token: state.token, body: { tag: "pt-BR" } })).status, 201);
+  const batch = (items) => api("/v1/projects/batch-demo/translations/batch", { method: "PUT", token: state.token, body: { items } });
+  const res = await batch([
+    { key: "case.title", language: "EN", text: "Title" },
+    { key: "case.title", language: "pt-br", text: "Título" },
+    // the same cell spelled differently: the last item wins
+    { key: "case.title", language: "PT-BR", text: "Título novo" },
+  ]);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  // results carry the project's spelling of each tag
+  assert.deepEqual(res.body.results, [
+    { language: "en", namespace: "default", total_entries: 1, created_keys: 1, inserted: 1, updated: 0, unchanged: 0 },
+    { language: "pt-BR", namespace: "default", total_entries: 1, created_keys: 0, inserted: 1, updated: 0, unchanged: 0 },
+  ]);
+  const pt = await api("/v1/projects/batch-demo/export?language=pt-BR&format=flat-json", { token: state.token, raw: true });
+  assert.equal(JSON.parse(pt.text)["case.title"], "Título novo");
+  // an unknown language is still reported as the request spelled it
+  const unknown = await batch([{ key: "case.title", language: "pt-PT", text: "Título" }]);
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.error.message, "Language 'pt-PT' not found");
+});
+
 test("translations batch reports auto-MT only when it applies", async () => {
   const batch = (items, token = state.token) => api("/v1/projects/batch-demo/translations/batch", { method: "PUT", token, body: { items } });
   assert.equal((await api("/v1/projects/batch-demo", { method: "PATCH", token: state.token, body: { auto_mt: true } })).status, 200);

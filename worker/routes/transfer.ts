@@ -6,6 +6,8 @@ import {
   getLanguage,
   getBaseLanguage,
   bulkUpsertTranslations,
+  writeCells,
+  countOutcomes,
   actorLabel,
   MACHINE,
 } from "../core.ts";
@@ -14,7 +16,7 @@ import { chargeWork, mtChars, mtQuota, mtQuotaExceeded, refundMt, reserveMt, wor
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optString, uuid, checkKey, D1_BATCH_CHUNK, D1_LIST_CHUNK } from "../util.ts";
+import { err, json, reqString, optString, checkKey } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -50,43 +52,17 @@ transferRoutes.post("/:slug/import", async (c) => {
     throw err(400, "validation", "Too many entries in one request (max 2000); split the file and import in chunks");
   }
 
-  // ensure keys exist
-  const keyIdByKey = new Map<string, string>();
-  for (let i = 0; i < entries.length; i += D1_LIST_CHUNK) {
-    const chunk = entries.slice(i, i + D1_LIST_CHUNK).map(([k]) => k);
-    const rows = await c.env.DB
-      .prepare("SELECT id, key FROM keys WHERE project_id = ? AND namespace = ? AND key IN (SELECT value FROM json_each(?))")
-      .bind(project.id, namespace, JSON.stringify(chunk))
-      .all<{ id: string; key: string }>();
-    for (const r of rows.results ?? []) keyIdByKey.set(r.key, r.id);
-  }
-
-  let createdKeys = 0;
-  const insertStmts: D1PreparedStatement[] = [];
-  for (const [key] of entries) {
-    if (!keyIdByKey.has(key)) {
-      const id = uuid();
-      keyIdByKey.set(key, id);
-      insertStmts.push(
-        c.env.DB
-          .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, '')")
-          .bind(id, project.id, namespace, key),
-      );
-      createdKeys++;
-    }
-  }
-  for (let i = 0; i < insertStmts.length; i += D1_BATCH_CHUNK) {
-    await c.env.DB.batch(insertStmts.slice(i, i + D1_BATCH_CHUNK));
-  }
-
-  // state left unspecified: bulkUpsertTranslations preserves review approvals
-  // when the text is unchanged and resets to 'translated' when it changed.
-  const items = entries.map(([key, text]) => ({
-    keyId: keyIdByKey.get(key)!,
-    text,
-    mt: 0,
-  }));
-  const counts = await bulkUpsertTranslations(c.env.DB, lang.id, items, actorLabel(a));
+  // the keys that do not exist yet, the translations and their history, in one transaction. State
+  // left unspecified: review approvals survive when the text is unchanged, and a changed text
+  // becomes translated.
+  const written = await writeCells(
+    c.env.DB,
+    project.id,
+    entries.map(([key, text]) => ({ namespace, key, languageId: lang.id, text, mt: 0 })),
+    actorLabel(a),
+  );
+  const createdKeys = written.created.size;
+  const counts = countOutcomes(written.outcomes);
   // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
   await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
 
