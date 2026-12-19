@@ -38,6 +38,9 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
 
 export const isPlanId = (value: unknown): value is PlanId => typeof value === "string" && (PLAN_IDS as readonly string[]).includes(value);
 
+// The plans Polar subscriptions sell.
+export type SubscriptionPlanId = "plus" | "pro";
+
 // The plans Polar subscriptions sell, in order: moving right is an upgrade.
 const PLAN_RANK: Record<PlanId, number> = { free: 0, plus: 1, pro: 2, enterprise: 3 };
 
@@ -107,6 +110,9 @@ export type AccountPlan = {
   purchased_credits: number;
   subscription_id: string | null;
   subscription_status: string | null;
+  // the plan the subscription renews on: that of a change Polar scheduled for the next period, else
+  // that of its product; null without a subscription
+  subscription_plan: SubscriptionPlanId | null;
   cancel_at_period_end: boolean;
   updated_at: string;
   // whether plan limits apply on this instance (billingEnabled)
@@ -126,12 +132,13 @@ type AccountPlanRow = {
   purchased_credits: number;
   subscription_id: string | null;
   subscription_status: string | null;
+  subscription_plan: string | null;
   cancel_at_period_end: number;
   updated_at: string;
 };
 
 const COLUMNS = `user_id, plan, words_limit, monthly_credits, keys_per_project, words_used, period_start, period_end,
-  plan_credits, purchased_credits, subscription_id, subscription_status, cancel_at_period_end, updated_at`;
+  plan_credits, purchased_credits, subscription_id, subscription_status, subscription_plan, cancel_at_period_end, updated_at`;
 
 // The UTC calendar month around `now`, the credit period of Free and Enterprise.
 export function calendarMonth(now: Date): { start: string; end: string } {
@@ -180,6 +187,7 @@ function toAccountPlan(row: AccountPlanRow, enforced: boolean): AccountPlan {
     purchased_credits: row.purchased_credits,
     subscription_id: row.subscription_id,
     subscription_status: row.subscription_status,
+    subscription_plan: row.subscription_plan === "plus" || row.subscription_plan === "pro" ? row.subscription_plan : null,
     cancel_at_period_end: row.cancel_at_period_end === 1,
     updated_at: row.updated_at,
     enforced,
@@ -237,6 +245,53 @@ export async function getAccountPlan(db: D1Database, env: Bindings, userId: stri
   }
   if (renewsByCalendar(row) && Date.parse(row.period_end) <= now.getTime()) row = await renewPeriod(db, row, now);
   return toAccountPlan(row, billingEnabled(env));
+}
+
+/**
+ * The plans of several accounts for a list, such as an instance admin's account search: one query,
+ * which a page of accounts needs because a request may make only so many D1 calls, and no writes.
+ * Each reads as getAccountPlan would report it: an account without a row as a new Free account,
+ * and a Free or Enterprise period that has ended as renewed, which its next use stores.
+ */
+export async function listAccountPlans(
+  db: D1Database,
+  env: Bindings,
+  userIds: string[],
+  now = new Date(),
+): Promise<Map<string, AccountPlan>> {
+  const plans = new Map<string, AccountPlan>();
+  if (userIds.length === 0) return plans;
+  const { results } = await db
+    .prepare(`SELECT ${COLUMNS} FROM account_plans WHERE user_id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(userIds))
+    .all<AccountPlanRow>();
+  const rows = new Map((results ?? []).map((row) => [row.user_id, row]));
+  const month = calendarMonth(now);
+  const enforced = billingEnabled(env);
+  for (const userId of userIds) {
+    let row: AccountPlanRow = rows.get(userId) ?? {
+      user_id: userId,
+      plan: "free",
+      words_limit: null,
+      monthly_credits: null,
+      keys_per_project: null,
+      words_used: 0,
+      period_start: month.start,
+      period_end: month.end,
+      plan_credits: PLANS.free.monthly_credits ?? 0,
+      purchased_credits: 0,
+      subscription_id: null,
+      subscription_status: null,
+      subscription_plan: null,
+      cancel_at_period_end: 0,
+      updated_at: now.toISOString(),
+    };
+    if (renewsByCalendar(row) && Date.parse(row.period_end) <= now.getTime()) {
+      row = { ...row, period_start: month.start, period_end: month.end, plan_credits: limitsOf(planOf(row), row).monthly_credits ?? 0 };
+    }
+    plans.set(userId, toAccountPlan(row, enforced));
+  }
+  return plans;
 }
 
 // ---------- the 402 plan_limit error ----------
@@ -570,7 +625,10 @@ export async function setPlan(
 // A Polar subscription as billing reads it from a webhook.
 export type SubscriptionUpdate = {
   // the plan of the subscription's product
-  plan: "plus" | "pro";
+  plan: SubscriptionPlanId;
+  // the plan of a change Polar scheduled for the start of the next period (a switch to a smaller
+  // plan), when there is one: the account keeps `plan` until then
+  nextPlan?: SubscriptionPlanId | null;
   subscriptionId: string;
   // Polar's status: active, trialing, past_due, canceled, unpaid, ...
   status: string;
@@ -602,7 +660,8 @@ const storedOverrides = (account: AccountPlan) => ({
  * within the same period may move its end. A subscription that ended puts the account on Free with
  * a calendar-month period, unless the account has moved to another subscription since or is on Free
  * already. An Enterprise account keeps its plan, period and credits whatever the subscription says:
- * only the subscription's own fields are stored for it.
+ * only the subscription's own fields are stored for it. Those include the plan it renews on, so the
+ * account shows a switch Polar scheduled for the next period while the plan stays until then.
  */
 export async function applySubscription(
   db: D1Database,
@@ -614,6 +673,10 @@ export async function applySubscription(
   if (update.plan !== "plus" && update.plan !== "pro") {
     throw err(400, "validation", "A subscription's plan is plus or pro", { field: "plan" });
   }
+  const nextPlan = update.nextPlan ?? update.plan;
+  if (nextPlan !== "plus" && nextPlan !== "pro") {
+    throw err(400, "validation", "A subscription's next plan is plus or pro", { field: "nextPlan" });
+  }
   const periodStart = isoTime(update.periodStart, "periodStart");
   const periodEnd = isoTime(update.periodEnd, "periodEnd");
   const current = await getAccountPlan(db, env, userId, now);
@@ -621,10 +684,11 @@ export async function applySubscription(
   const recordOnly = () =>
     db
       .prepare(
-        `UPDATE account_plans SET subscription_id = ?, subscription_status = ?, cancel_at_period_end = ?, updated_at = ?
+        `UPDATE account_plans SET subscription_id = ?, subscription_status = ?, subscription_plan = ?, cancel_at_period_end = ?,
+           updated_at = ?
          WHERE user_id = ?`,
       )
-      .bind(update.subscriptionId, update.status, update.cancelAtPeriodEnd && !update.ended ? 1 : 0, stamp, userId)
+      .bind(update.subscriptionId, update.status, nextPlan, update.cancelAtPeriodEnd && !update.ended ? 1 : 0, stamp, userId)
       .run();
 
   if (current.plan === "enterprise") {
@@ -642,7 +706,7 @@ export async function applySubscription(
       await db
         .prepare(
           `UPDATE account_plans SET plan = 'free', period_start = ?, period_end = ?, plan_credits = ?,
-             subscription_id = ?, subscription_status = ?, cancel_at_period_end = 0, updated_at = ?
+             subscription_id = ?, subscription_status = ?, subscription_plan = ?, cancel_at_period_end = 0, updated_at = ?
            WHERE user_id = ?`,
         )
         .bind(
@@ -651,6 +715,7 @@ export async function applySubscription(
           limitsOf("free", storedOverrides(current)).monthly_credits ?? 0,
           update.subscriptionId,
           update.status,
+          nextPlan,
           stamp,
           userId,
         )
@@ -673,7 +738,8 @@ export async function applySubscription(
          plan_credits = CASE WHEN ?2 THEN ?3 ELSE min(plan_credits, ?3) END,
          period_start = CASE WHEN ?4 THEN ?5 ELSE period_start END,
          period_end = CASE WHEN ?6 THEN ?7 ELSE period_end END,
-         subscription_id = ?8, subscription_status = ?9, cancel_at_period_end = ?10, updated_at = ?11
+         subscription_id = ?8, subscription_status = ?9, cancel_at_period_end = ?10, updated_at = ?11,
+         subscription_plan = ?13
        WHERE user_id = ?12`,
     )
     .bind(
@@ -689,6 +755,7 @@ export async function applySubscription(
       update.cancelAtPeriodEnd ? 1 : 0,
       stamp,
       userId,
+      nextPlan,
     )
     .run();
   return getAccountPlan(db, env, userId, now);

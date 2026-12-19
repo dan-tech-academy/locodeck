@@ -33,6 +33,10 @@ CREATE TABLE account_plans (
   -- the Polar subscription behind a Plus or Pro plan
   subscription_id TEXT,
   subscription_status TEXT,
+  -- the plan the subscription renews on: that of a change Polar scheduled for the next billing
+  -- period (a switch from Pro to Plus), else that of its product. It differs from plan while such a
+  -- change waits, and for an Enterprise account, whose plan no subscription changes.
+  subscription_plan TEXT,
   cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
