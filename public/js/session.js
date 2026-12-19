@@ -1,4 +1,5 @@
-// Session-level caches: the signed-in user, the project list and project details.
+// Session-level caches: the signed-in user, the project list, project details, the account's
+// billing state, and the instance settings the dashboard reads once per page load.
 import { api, setToken, projectPath, ApiError } from "./api.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
@@ -6,6 +7,8 @@ const PROJECT_TTL = 30_000;
 
 let mePromise = null;
 let projectsPromise = null;
+let billingPromise = null;
+let configPromise = null;
 const projectCache = new Map();
 const listeners = new Set();
 
@@ -28,6 +31,33 @@ export function getMe() {
       });
   }
   return mePromise;
+}
+
+// Instance settings for the dashboard: the Turnstile site key for sign-up (or null) and whether
+// billing is on. Asked once per page load; a failed request reads as neither and is asked again
+// next time, so a passing network error never hides billing for the rest of the visit.
+export function getAuthConfig() {
+  configPromise ??= api("/v1/auth/config")
+    .then((c) => ({ turnstile_site_key: c?.turnstile_site_key || null, billing: c?.billing === true }))
+    .catch(() => {
+      configPromise = null;
+      return { turnstile_site_key: null, billing: false };
+    });
+  return configPromise;
+}
+
+// The signed-in account's plan, usage and credits, and whether it is an instance admin. Kept for
+// the session so the sidebar and the pricing page share one request; views that show the figures
+// pass force to read them fresh.
+export function getBilling({ force = false, signal } = {}) {
+  if (!billingPromise || force) {
+    const request = api("/v1/billing", { signal }).catch((e) => {
+      if (billingPromise === request) billingPromise = null;
+      throw e;
+    });
+    billingPromise = request;
+  }
+  return billingPromise;
 }
 
 export function listProjects({ force = false } = {}) {
@@ -97,6 +127,7 @@ export function setLastProject(slug) {
 export function clearSession() {
   mePromise = null;
   projectsPromise = null;
+  billingPromise = null;
   projectCache.clear();
   emit();
 }

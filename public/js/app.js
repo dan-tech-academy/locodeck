@@ -18,6 +18,7 @@ defineRoute("/login", view("auth"), { layout: "focus", public: true, authMode: "
 defineRoute("/signup", view("auth"), { layout: "focus", public: true, authMode: "signup" });
 defineRoute("/authorize/:id", view("authorize"), { layout: "focus", public: true });
 defineRoute("/device", view("device"), { layout: "focus", public: true });
+defineRoute("/pricing", view("pricing"), { layout: "focus", public: true });
 defineRoute("/projects", view("projects"), { section: "projects" });
 defineRoute("/p/:slug", view("overview"), { section: "overview" });
 defineRoute("/p/:slug/translations", view("translations"), { section: "translations" });
@@ -28,6 +29,8 @@ defineRoute("/developers", view("developers"), { section: "developers" });
 defineRoute("/developers/:tab", view("developers"), { section: "developers" });
 defineRoute("/api", view("api-reference"), { section: "api" });
 defineRoute("/api/:operationId", view("api-reference"), { section: "api" });
+defineRoute("/billing", view("billing"), { section: "billing" });
+defineRoute("/admin", view("admin"), { section: "admin" });
 
 async function doLogout() {
   await logout();
@@ -150,8 +153,8 @@ onUnauthorized(() => {
   setToken("");
   clearSession();
   const h = currentHash();
-  // these pages sign in inline and stay where they are
-  if (h.startsWith("#/authorize/") || h.startsWith("#/device") || h.startsWith("#/login") || h.startsWith("#/signup")) return;
+  // these pages sign in inline, or are public, and stay where they are
+  if (["#/authorize/", "#/device", "#/login", "#/signup", "#/pricing"].some((p) => h.startsWith(p))) return;
   if (!expiredNotice) {
     expiredNotice = true;
     toast("Your session ended", { type: "info", detail: "Log in again to continue." });
