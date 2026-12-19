@@ -29,6 +29,7 @@ const INSTRUCTIONS = [
   "Read strings with list_translations (missing: true lists keys still untranslated in the languages you pass; base_text is the source).",
   "Write with set_translations, which creates missing keys. Texts use ICU MessageFormat: keep placeholders such as {name} and plural blocks such as {count, plural, one {# item} other {# items}} intact.",
   "Check work with run_qa, and mark translations reviewed with review_translation.",
+  "A tool error with code quota_exceeded means a daily limit is used up until 00:00 UTC: stop the writes it names and tell the user instead of retrying.",
 ].join(" ");
 
 // ---------- JSON-RPC plumbing ----------

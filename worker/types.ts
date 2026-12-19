@@ -15,6 +15,9 @@ export type Bindings = {
   API_RATE_LIMITER?: RateLimiter;
   // most characters of source text machine translation may send to Workers AI per UTC day
   MT_DAILY_CHAR_LIMIT?: string | number;
+  // most D1 rows the REST API and MCP may write per UTC day, for each account and for the instance
+  ACCOUNT_DAILY_WRITE_LIMIT?: string | number;
+  DAILY_WRITE_LIMIT?: string | number;
 };
 
 export type Variables = {

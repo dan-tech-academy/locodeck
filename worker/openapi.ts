@@ -1520,9 +1520,9 @@ const responses: Record<ResponseName, JsonObject> = {
   TooManyRequests: {
     description: text(
       "Rate limited (code rate_limited): the caller used up its allowance for a few seconds. Wait the number of",
-      "seconds in Retry-After (also details.retry_after), then send the request again. Machine translation can also",
-      "answer quota_exceeded: the instance's daily character limit is used up, and Retry-After counts down to",
-      "00:00 UTC. See Rate limits in the API description.",
+      "seconds in Retry-After (also details.retry_after), then send the request again. quota_exceeded is a daily",
+      "limit instead: the instance's machine translation characters, or the database rows that the account or the",
+      "whole instance may write. Retry-After then counts down to 00:00 UTC. See Rate limits in the API description.",
     ),
     headers: {
       "Retry-After": { description: "Seconds to wait before sending the request again.", schema: { type: "integer", minimum: 1 } },
@@ -1545,6 +1545,12 @@ const responses: Record<ResponseName, JsonObject> = {
         "quota_exceeded",
         "Machine translation is paused until 00:00 UTC: this instance's daily limit of 300,000 characters is used up.",
         { retry_after: 20512, limit: 300000, used: 300000, resets_at: "2026-12-20T00:00:00.000Z" },
+      ),
+      dailyWrites: errorExample(
+        "Daily write budget",
+        "quota_exceeded",
+        "Your account has used its daily budget of 200,000 database rows written. Changes are paused until 00:00 UTC; reading still works.",
+        { retry_after: 20512, scope: "account", limit: 200000, used: 200143, resets_at: "2026-12-20T00:00:00.000Z" },
       ),
     }),
   },
@@ -1633,7 +1639,8 @@ const paths: JsonObject = {
       summary: "Create an account",
       description: text(
         "Creates a user account and returns a new user PAT (named signup) for it.",
-        "Not idempotent: signing up again with the same email returns 409.",
+        "Not idempotent: signing up again with the same email returns 409. Sign-ups pause with 429 quota_exceeded",
+        "once the instance has used up its daily write budget (see Rate limits).",
       ),
       access: PUBLIC,
       requestBody: jsonBody("SignupRequest", { email: "ana@example.com", password: "correct-horse-42", name: "Ana" }),
@@ -2984,7 +2991,8 @@ function describeApi(origin: string): string {
     text(
       "Codes: `validation` (400), `unauthorized` (401), `forbidden` (403), `not_found` (404, also for unknown",
       "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
-      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503) and `internal` (500).",
+      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits)",
+      "and `internal` (500).",
     ),
     "## Rate limits",
     text(
@@ -3000,6 +3008,16 @@ function describeApi(origin: string): string {
       "wait that long and send it again. The CLI does this by itself. Machine translation also has a daily limit",
       "for the whole instance, counted in characters of source text: when it is used up, calls get 429",
       "`quota_exceeded` until 00:00 UTC.",
+    ),
+    text(
+      "Writes have a daily budget too, counted in the database rows they write (table rows and index entries,",
+      "as Cloudflare D1 counts them): one for each account, which a project API key shares with the project's",
+      "owner, and one for the whole instance. By default an account may write 200,000 rows a UTC day and the",
+      "instance 1,000,000. A new key with its first text writes about 12 rows, a new translation 8, a changed one",
+      "4 and an unchanged one none. Once a budget is used up, POST, PUT and PATCH calls get 429 `quota_exceeded`",
+      "(`details.scope` is `account` or `instance`) until 00:00 UTC; reads, deletes, sign-in and sign-out still",
+      "work. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
+      "read-only and answers 503 `read_only` instead.",
     ),
     "## Pagination",
     text(

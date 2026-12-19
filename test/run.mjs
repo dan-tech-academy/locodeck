@@ -50,9 +50,9 @@ function killTree() {
 await waitReady();
 console.log("dev server ready, running tests");
 
-// The limits suite fills the instance-wide daily machine translation counter, which would fail
-// the translate calls of the other suites, so it runs after them instead of alongside. The
-// dashboard suite needs no server; it runs with the first group.
+// The limits suite fills the instance-wide daily counters (machine translation characters, rows
+// written), which would fail the calls of the other suites, so it runs after them instead of
+// alongside. The dashboard suite needs no server; it runs with the first group.
 const runs = [["api", "cli", "dashboard", "mcp", "oauth", "openapi"], ["limits"]];
 let status = 0;
 for (const names of runs) {

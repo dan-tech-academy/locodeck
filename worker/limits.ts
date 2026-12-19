@@ -208,6 +208,211 @@ export function mtQuotaExceeded(quota: MtQuota, now = new Date()): ApiError {
   );
 }
 
+// ---------- daily write budget: D1 table usage_daily ----------
+
+// D1 rows written per UTC day by REST API and MCP requests, background work they start included.
+// D1 counts every table row and index entry an insert, update or delete touches (meta.rows_written),
+// and that is what it bills. Each account has a budget, and the whole instance one more, which
+// bounds what any number of accounts can cost. A request that finds a budget used up is refused
+// before it does any work. One that starts with budget left runs to the end, so a large import can
+// go over by its own size.
+export const DEFAULT_ACCOUNT_DAILY_WRITES = 200_000;
+export const DEFAULT_DAILY_WRITES = 1_000_000;
+
+export type WriteLimits = { account: number; instance: number };
+
+export function writeLimits(env: Bindings): WriteLimits {
+  return {
+    account: dailyLimit(env.ACCOUNT_DAILY_WRITE_LIMIT, DEFAULT_ACCOUNT_DAILY_WRITES),
+    instance: dailyLimit(env.DAILY_WRITE_LIMIT, DEFAULT_DAILY_WRITES),
+  };
+}
+
+// The usage_daily metrics a request's writes add to: the instance total and, with credentials, the
+// total of the account they act for. A project API key acts for the project's owner.
+export function writeMetrics(actor: Actor | null): string[] {
+  if (!actor) return ["rows"];
+  return ["rows", `rows:user:${actor.type === "user" ? actor.userId : actor.ownerId}`];
+}
+
+// Requests the budget can refuse: those that create or change something. Reading is never
+// refused, and neither is deleting, which only takes away what earlier writes were counted for.
+export const isBudgetedWrite = (method: string) => method === "POST" || method === "PUT" || method === "PATCH";
+
+// Refuses the request when the budget of the actor's account or of the instance is used up today.
+export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Actor, now = new Date()): Promise<void> {
+  const limits = writeLimits(env);
+  const [instanceMetric, accountMetric] = writeMetrics(actor);
+  const { results } = await db
+    .prepare("SELECT metric, used FROM usage_daily WHERE day = ? AND metric IN (?, ?)")
+    .bind(utcDay(now), instanceMetric, accountMetric)
+    .all<{ metric: string; used: number }>();
+  const used = (metric: string) => results.find((r) => r.metric === metric)?.used ?? 0;
+  if (used(accountMetric) >= limits.account) {
+    const whose = actor.type === "user" ? "Your account" : "The account that owns this project";
+    throw writeBudgetExceeded("account", whose, limits.account, used(accountMetric), now);
+  }
+  if (used(instanceMetric) >= limits.instance) {
+    throw writeBudgetExceeded("instance", "This instance", limits.instance, used(instanceMetric), now);
+  }
+}
+
+// Refuses a sign-up when the instance's budget is used up today: the new account could not write
+// anything, and sign-ups, which no account's budget covers, would keep writing past it. Signing in
+// stays open, so people can still read.
+export async function checkSignupBudget(db: D1Database, env: Bindings, now = new Date()): Promise<void> {
+  const limit = writeLimits(env).instance;
+  const row = await db
+    .prepare("SELECT used FROM usage_daily WHERE day = ? AND metric = ?")
+    .bind(utcDay(now), writeMetrics(null)[0])
+    .first<{ used: number }>();
+  const used = row?.used ?? 0;
+  if (used >= limit) {
+    throw writeBudgetExceeded("instance", "This instance", limit, used, now, "Sign-ups are paused until 00:00 UTC.");
+  }
+}
+
+function writeBudgetExceeded(
+  scope: "account" | "instance",
+  whose: string,
+  limit: number,
+  used: number,
+  now: Date,
+  paused = "Changes are paused until 00:00 UTC; reading still works.",
+): ApiError {
+  if (limit === 0) {
+    const name = scope === "account" ? "ACCOUNT_DAILY_WRITE_LIMIT" : "DAILY_WRITE_LIMIT";
+    return new ApiError(503, "read_only", `Changes are turned off on this instance (${name} is 0). Reading still works.`);
+  }
+  const resets = nextUtcMidnight(now);
+  const seconds = Math.max(1, Math.ceil((resets.getTime() - now.getTime()) / 1000));
+  return tooManyRequests(
+    seconds,
+    `${whose} has used its daily budget of ${limit.toLocaleString("en-US")} database rows written. ${paused}`,
+    "quota_exceeded",
+    { scope, limit, used, resets_at: resets.toISOString() },
+  );
+}
+
+// Adds rows to today's totals of the given metrics, in one statement.
+export async function recordWrites(db: D1Database, metrics: string[], rows: number, now = new Date()): Promise<void> {
+  if (rows < 1 || metrics.length === 0) return;
+  const day = utcDay(now);
+  await db
+    .prepare(
+      `INSERT INTO usage_daily (day, metric, used) VALUES ${metrics.map(() => "(?, ?, ?)").join(", ")}
+       ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
+    )
+    .bind(...metrics.flatMap((metric) => [day, metric, rows]))
+    .run();
+}
+
+// Counts the rows one request writes and adds them to its metrics: once the response is ready, and
+// for background work that writes later (machine translation, webhook deliveries) at most once a
+// second while it runs. The totals are written with the database the meter does not wrap.
+export class WriteMeter {
+  private rows = 0;
+  private finished = false;
+  private pending = false;
+
+  constructor(
+    private readonly db: D1Database,
+    private readonly metrics: string[],
+    private readonly waitUntil: (p: Promise<unknown>) => void,
+  ) {}
+
+  add(rows: unknown): void {
+    if (typeof rows !== "number" || !(rows > 0)) return;
+    this.rows += rows;
+    if (!this.finished || this.pending) return;
+    this.pending = true;
+    this.waitUntil(
+      new Promise((resolve) => setTimeout(resolve, 1000)).then(() => {
+        this.pending = false;
+        return this.flush();
+      }),
+    );
+  }
+
+  finish(): void {
+    if (this.finished) return;
+    this.finished = true;
+    if (this.rows > 0) this.waitUntil(this.flush());
+  }
+
+  private async flush(): Promise<void> {
+    const rows = this.rows;
+    this.rows = 0;
+    try {
+      await recordWrites(this.db, this.metrics, rows);
+    } catch {
+      // the totals stay a little low; the budget is a guard, not a bill
+    }
+  }
+}
+
+// The original statement behind each metered one, for batch().
+const unmetered = new WeakMap<object, D1PreparedStatement>();
+
+// Statements that start with SELECT only read. Any other statement read with first() runs through
+// all(), which reports the rows it wrote. raw() and exec() pass through uncounted: nothing here
+// writes with them.
+const SELECT_ONLY = /^\s*select\b/i;
+
+class MeteredStatement {
+  constructor(
+    private readonly sql: string,
+    private readonly inner: D1PreparedStatement,
+    private readonly meter: WriteMeter,
+  ) {
+    unmetered.set(this, inner);
+  }
+
+  bind(...values: unknown[]): MeteredStatement {
+    return new MeteredStatement(this.sql, this.inner.bind(...values), this.meter);
+  }
+
+  async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+    const res = await this.inner.run<T>();
+    this.meter.add(res.meta?.rows_written);
+    return res;
+  }
+
+  async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+    const res = await this.inner.all<T>();
+    this.meter.add(res.meta?.rows_written);
+    return res;
+  }
+
+  async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
+    if (SELECT_ONLY.test(this.sql)) return column === undefined ? this.inner.first<T>() : this.inner.first<T>(column);
+    const res = await this.all<Record<string, unknown>>();
+    const row = res.results[0] ?? null;
+    return (column === undefined ? row : row === null ? null : (row[column] ?? null)) as T | null;
+  }
+
+  raw<T = unknown[]>(options?: { columnNames?: boolean }): Promise<T[] | [string[], ...T[]]> {
+    return options?.columnNames ? this.inner.raw<T>({ columnNames: true }) : this.inner.raw<T>();
+  }
+}
+
+// The database as a request sees it: the same D1 database, with the rows every statement writes
+// added to `meter`.
+export function meteredDb(db: D1Database, meter: WriteMeter): D1Database {
+  const metered = {
+    prepare: (sql: string) => new MeteredStatement(sql, db.prepare(sql), meter),
+    batch: async <T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> => {
+      const results = await db.batch<T>(statements.map((s) => unmetered.get(s) ?? s));
+      for (const res of results) meter.add(res.meta?.rows_written);
+      return results;
+    },
+    exec: (sql: string) => db.exec(sql),
+    withSession: (...args: Parameters<D1Database["withSession"]>) => db.withSession(...args),
+    dump: () => (db as unknown as { dump(): Promise<ArrayBuffer> }).dump(),
+  };
+  return metered as unknown as D1Database;
+}
+
 // The hourly cron keeps 30 days of daily totals.
 export async function pruneUsage(db: D1Database, now = new Date()): Promise<void> {
   await db.prepare("DELETE FROM usage_daily WHERE day < ?").bind(utcDay(new Date(now.getTime() - 30 * 86_400_000))).run();

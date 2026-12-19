@@ -11,7 +11,7 @@ import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { handleMcp } from "./mcp.ts";
-import { chargeRequest, pruneUsage } from "./limits.ts";
+import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
 
@@ -49,22 +49,32 @@ for (const path of ["/oauth/register", "/oauth/token", "/oauth/revoke", "/.well-
 }
 
 app.use("/v1/*", async (c, next) => {
-  const actor =
-    internalActors.get(c.req.raw) ??
-    (await resolveActor(c.env.DB, c.req.header("authorization") ?? null, (p) => {
-      try {
-        c.executionCtx.waitUntil(p);
-      } catch {
-        /* no execution context (in-process callers): the update still runs, unawaited */
-      }
-    }));
+  const waitUntil = (p: Promise<unknown>) => {
+    try {
+      c.executionCtx.waitUntil(p);
+    } catch {
+      /* no execution context (in-process callers): the work still runs, unawaited */
+    }
+  };
+  const db = c.env.DB;
+  const actor = internalActors.get(c.req.raw) ?? (await resolveActor(db, c.req.header("authorization") ?? null, waitUntil));
   c.set("actor", actor);
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
-  // per credential, or per client address without valid credentials (worker/limits.ts)
-  if (!signOut) await chargeRequest(c, actor);
-  await next();
+  if (!signOut) {
+    // per credential, or per client address without valid credentials (worker/limits.ts)
+    await chargeRequest(c, actor);
+    if (actor && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
+  }
+  // the D1 rows this request and its background work write count against today's write budgets
+  const meter = new WriteMeter(db, writeMetrics(actor), waitUntil);
+  c.env = { ...c.env, DB: meteredDb(db, meter) };
+  try {
+    await next();
+  } finally {
+    meter.finish();
+  }
 });
 
 app.onError((e, c) => {

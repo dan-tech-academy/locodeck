@@ -100,7 +100,8 @@ function loadLink() {
 
 // A 429 with code rate_limited means a credential or address used up its allowance for a window of
 // a few seconds (Retry-After): wait that long and send the request again, a few times. Any other
-// 429 is final, such as quota_exceeded, the daily machine translation cap that lasts until 00:00 UTC.
+// 429 is final, such as quota_exceeded: a daily limit (machine translation characters or database
+// rows written) that lasts until 00:00 UTC.
 const RATE_LIMIT_RETRIES = 5;
 const MAX_RETRY_WAIT_SECONDS = 60;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
