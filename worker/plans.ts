@@ -622,10 +622,11 @@ export async function setPlan(
   return getAccountPlan(db, env, userId, now);
 }
 
-// A Polar subscription as billing reads it from a webhook.
+// A Polar subscription as billing reads it from Polar when a webhook reports a change.
 export type SubscriptionUpdate = {
-  // the plan of the subscription's product
-  plan: SubscriptionPlanId;
+  // the plan of the subscription's product; null only for a subscription that ended, whose product
+  // the instance may no longer sell
+  plan: SubscriptionPlanId | null;
   // the plan of a change Polar scheduled for the start of the next period (a switch to a smaller
   // plan), when there is one: the account keeps `plan` until then
   nextPlan?: SubscriptionPlanId | null;
@@ -654,14 +655,29 @@ const storedOverrides = (account: AccountPlan) => ({
   keys_per_project: encodeOverride(account.overrides.api_keys_per_project),
 });
 
+// Statuses in which a subscription gives its plan, and statuses after which it never does again.
+const LIVE_SQL = "('active', 'trialing', 'past_due')";
+const FINAL_SQL = "('canceled', 'incomplete_expired')";
+// A stored plan's rank, in SQL, to tell an upgrade when the statement runs.
+const RANK_SQL = `CASE plan ${Object.entries(PLAN_RANK)
+  .map(([id, rank]) => `WHEN '${id}' THEN ${rank}`)
+  .join(" ")} ELSE 0 END`;
+
 /**
- * Applies a Polar subscription to the account. A new period (one that starts after the stored one)
- * or an upgrade gives the plan's full monthly credits, and a downgrade caps what is left; a change
- * within the same period may move its end. A subscription that ended puts the account on Free with
- * a calendar-month period, unless the account has moved to another subscription since or is on Free
- * already. An Enterprise account keeps its plan, period and credits whatever the subscription says:
- * only the subscription's own fields are stored for it. Those include the plan it renews on, so the
- * account shows a switch Polar scheduled for the next period while the plan stays until then.
+ * Applies a Polar subscription, in the state Polar reports for it now, to the account. A new period
+ * (one that starts after the stored one) or an upgrade gives the plan's full monthly credits, and a
+ * downgrade caps what is left; a change within the same period may move its end. A subscription
+ * that ended puts the account on Free with a calendar-month period when it is the subscription that
+ * gave the account its plan; the end of one the account has left since changes nothing, and the end
+ * of one that never gave the plan (an admin set it) only records the subscription. A subscription
+ * that ended for good (canceled) is never live again, so a state read before it ended and applied
+ * after changes nothing. An Enterprise account keeps its plan, period and credits whatever the
+ * subscription says: only the subscription's own fields are stored for it. Those include the plan it
+ * renews on, so the account shows a switch Polar scheduled for the next period while the plan stays
+ * until then.
+ *
+ * Each decision is taken in SQL against the row as the statement finds it, so applying the same
+ * state twice, one after the other or at the same time, gives its credits once.
  */
 export async function applySubscription(
   db: D1Database,
@@ -670,92 +686,75 @@ export async function applySubscription(
   update: SubscriptionUpdate,
   now = new Date(),
 ): Promise<AccountPlan> {
-  if (update.plan !== "plus" && update.plan !== "pro") {
-    throw err(400, "validation", "A subscription's plan is plus or pro", { field: "plan" });
+  const plan = update.plan;
+  if (plan === null ? !update.ended : plan !== "plus" && plan !== "pro") {
+    throw err(400, "validation", "A subscription's plan is plus or pro; only one that ended may have none", { field: "plan" });
   }
-  const nextPlan = update.nextPlan ?? update.plan;
-  if (nextPlan !== "plus" && nextPlan !== "pro") {
+  const nextPlan = update.nextPlan ?? plan;
+  if (nextPlan !== null && nextPlan !== "plus" && nextPlan !== "pro") {
     throw err(400, "validation", "A subscription's next plan is plus or pro", { field: "nextPlan" });
   }
   const periodStart = isoTime(update.periodStart, "periodStart");
   const periodEnd = isoTime(update.periodEnd, "periodEnd");
+  // creates the row when the account has none, and renews a calendar period that has ended
   const current = await getAccountPlan(db, env, userId, now);
   const stamp = now.toISOString();
-  const recordOnly = () =>
-    db
-      .prepare(
-        `UPDATE account_plans SET subscription_id = ?, subscription_status = ?, subscription_plan = ?, cancel_at_period_end = ?,
-           updated_at = ?
-         WHERE user_id = ?`,
-      )
-      .bind(update.subscriptionId, update.status, nextPlan, update.cancelAtPeriodEnd && !update.ended ? 1 : 0, stamp, userId)
-      .run();
-
-  if (current.plan === "enterprise") {
-    await recordOnly();
-    return getAccountPlan(db, env, userId, now);
-  }
 
   if (update.ended) {
-    // the end of a subscription the account has already left changes nothing
-    if (current.subscription_id !== null && current.subscription_id !== update.subscriptionId) return current;
-    if (current.plan === "free") {
-      await recordOnly();
-    } else {
-      const month = calendarMonth(now);
-      await db
-        .prepare(
-          `UPDATE account_plans SET plan = 'free', period_start = ?, period_end = ?, plan_credits = ?,
-             subscription_id = ?, subscription_status = ?, subscription_plan = ?, cancel_at_period_end = 0, updated_at = ?
-           WHERE user_id = ?`,
-        )
-        .bind(
-          month.start,
-          month.end,
-          limitsOf("free", storedOverrides(current)).monthly_credits ?? 0,
-          update.subscriptionId,
-          update.status,
-          nextPlan,
-          stamp,
-          userId,
-        )
-        .run();
-    }
+    // back to Free only from the plan this subscription gave while it was live
+    const ends = `plan IN ('plus', 'pro') AND subscription_id = ?1 AND subscription_status IN ${LIVE_SQL}`;
+    const month = calendarMonth(now);
+    await db
+      .prepare(
+        `UPDATE account_plans SET plan = CASE WHEN ${ends} THEN 'free' ELSE plan END,
+           period_start = CASE WHEN ${ends} THEN ?2 ELSE period_start END,
+           period_end = CASE WHEN ${ends} THEN ?3 ELSE period_end END,
+           plan_credits = CASE WHEN ${ends} THEN ?4 ELSE plan_credits END,
+           subscription_id = ?1, subscription_status = ?5, subscription_plan = ?6, cancel_at_period_end = 0, updated_at = ?7
+         WHERE user_id = ?8 AND (subscription_id IS NULL OR subscription_id = ?1)`,
+      )
+      .bind(
+        update.subscriptionId,
+        month.start,
+        month.end,
+        limitsOf("free", storedOverrides(current)).monthly_credits ?? 0,
+        update.status,
+        nextPlan,
+        stamp,
+        userId,
+      )
+      .run();
     return getAccountPlan(db, env, userId, now);
   }
 
+  if (plan === null) throw err(400, "validation", "A live subscription's plan is plus or pro", { field: "plan" });
   // A period that starts later than the stored one is new. One that starts at the same time is
-  // the same period, whose end Polar may have moved; an earlier one comes from an older event.
-  const start = periodStart === null ? null : Date.parse(periodStart);
-  const storedStart = Date.parse(current.period_start);
-  const newPeriod = start !== null && start > storedStart;
-  const takesEnd = periodEnd !== null && start !== null && start >= storedStart;
-  const upgrade = PLAN_RANK[update.plan] > PLAN_RANK[current.plan];
-  const allowance = limitsOf(update.plan, storedOverrides(current)).monthly_credits;
+  // the same period, whose end Polar may have moved; an earlier one comes from an older state.
+  const newPeriod = "julianday(?2) > julianday(period_start)";
+  const upgrade = `?3 > ${RANK_SQL}`;
   await db
     .prepare(
-      `UPDATE account_plans SET plan = ?1,
-         plan_credits = CASE WHEN ?2 THEN ?3 ELSE min(plan_credits, ?3) END,
-         period_start = CASE WHEN ?4 THEN ?5 ELSE period_start END,
-         period_end = CASE WHEN ?6 THEN ?7 ELSE period_end END,
-         subscription_id = ?8, subscription_status = ?9, cancel_at_period_end = ?10, updated_at = ?11,
-         subscription_plan = ?13
-       WHERE user_id = ?12`,
+      `UPDATE account_plans SET plan = CASE WHEN plan = 'enterprise' THEN plan ELSE ?1 END,
+         plan_credits = CASE WHEN plan = 'enterprise' THEN plan_credits
+           WHEN ${newPeriod} OR ${upgrade} THEN ?4 ELSE min(plan_credits, ?4) END,
+         period_start = CASE WHEN plan <> 'enterprise' AND ${newPeriod} THEN ?2 ELSE period_start END,
+         period_end = CASE WHEN plan <> 'enterprise' AND ?5 IS NOT NULL AND julianday(?2) >= julianday(period_start) THEN ?5
+           ELSE period_end END,
+         subscription_id = ?6, subscription_status = ?7, subscription_plan = ?8, cancel_at_period_end = ?9, updated_at = ?10
+       WHERE user_id = ?11 AND (subscription_id IS NOT ?6 OR COALESCE(subscription_status, '') NOT IN ${FINAL_SQL})`,
     )
     .bind(
-      update.plan,
-      newPeriod || upgrade ? 1 : 0,
-      allowance ?? 0,
-      newPeriod ? 1 : 0,
+      plan,
       periodStart,
-      takesEnd ? 1 : 0,
+      PLAN_RANK[plan],
+      limitsOf(plan, storedOverrides(current)).monthly_credits ?? 0,
       periodEnd,
       update.subscriptionId,
       update.status,
+      nextPlan,
       update.cancelAtPeriodEnd ? 1 : 0,
       stamp,
       userId,
-      nextPlan,
     )
     .run();
   return getAccountPlan(db, env, userId, now);
