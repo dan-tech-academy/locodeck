@@ -1,6 +1,6 @@
 # Agent surfaces (CLI, API, MCP + OAuth) and dashboard redesign
 
-Status: deployed to production on 2026-12-19 from commit caf12b9, after the user's review. The follow-up below (setup prompt for empty projects) is pushed to the same branch and not deployed yet.
+Status: deployed to production on 2026-12-19 from commit caf12b9, after the user's review. The two follow-ups below (setup prompt for empty projects, rate limits) were merged into main with PR #5 (9039365) and are not deployed yet. The review fixes, write budgets and Turnstile that came after are in [261219-1051-write-budget-turnstile-review-fixes](../261219-1051-write-budget-turnstile-review-fixes/plan.md).
 Branch: claude/peaceful-gauss-waai4l
 
 ## Outcome
