@@ -359,7 +359,7 @@ const productIdOf = (data: Record<string, unknown>) => str(data.product_id) ?? (
  * either side of a change and apply them in the other order, so the state's modified_at goes along:
  * a state older than the one the account holds changes nothing (applySubscription).
  *
- * A subscription Polar does not have changes nothing. The state names the plan its
+ * A subscription Polar does not have changes nothing, and is logged. The state names the plan its
  * product sells, the plan a scheduled switch moves it to, its status and period. A subscription
  * that gives no access any more (canceled, unpaid, paused, a trial that ended, or past its ended_at)
  * ends the plan, whatever its product: one the instance no longer sells still ends it. So does a
@@ -372,7 +372,18 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
   const subscriptionId = str(data.id);
   if (!subscriptionId || subscriptionId.length > 100) return;
   const subscription = await getSubscription(env, subscriptionId);
-  if (!subscription) return;
+  if (!subscription) {
+    // Most likely POLAR_ACCESS_TOKEN belongs to another organization than the webhook endpoint.
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: "Polar has no subscription that a webhook names (HTTP 404); the event changed nothing. Check that POLAR_ACCESS_TOKEN belongs to the organization that sends the webhooks.",
+        type: type.slice(0, 100),
+        subscription_id: subscriptionId,
+      }),
+    );
+    return;
+  }
   const status = str(subscription.status) ?? "";
   if (status === "incomplete") return;
   const revoked = type === "subscription.revoked";

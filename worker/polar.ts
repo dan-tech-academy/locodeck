@@ -17,6 +17,10 @@ const PRODUCTION_URL = "https://api.polar.sh";
 const SANDBOX_URL = "https://sandbox-api.polar.sh";
 // A request that takes longer fails rather than hold the dashboard's page.
 const TIMEOUT_MS = 10_000;
+// Reading a subscription for a webhook delivery gives up sooner: Polar waits 10 seconds for the
+// delivery's answer, so a slow API then fails the delivery with a 502 Polar receives and retries,
+// rather than Polar timing out first.
+const SUBSCRIPTION_TIMEOUT_MS = 5_000;
 // Prices change rarely and the pricing page is public, so they are asked at most every 10 minutes
 // per product and isolate; a price change shows within that time.
 const PRICE_TTL_MS = 10 * 60 * 1000;
@@ -74,13 +78,13 @@ async function polarErrorName(res: Response): Promise<string | null> {
 
 // One request to Polar's API. Its logs hold the method, the path and Polar's status and error name,
 // never the token or a body. With `missing: "null"`, an answer of 404 (Polar has no such resource)
-// is null instead of an error.
+// is null instead of an error. `timeoutMs` replaces the usual 10 seconds.
 async function polarRequest(
   env: Bindings,
   method: string,
   path: string,
   body?: unknown,
-  options: { missing?: "error" | "null" } = {},
+  options: { missing?: "error" | "null"; timeoutMs?: number } = {},
 ): Promise<unknown> {
   const token = env.POLAR_ACCESS_TOKEN?.trim();
   if (!token) throw unavailable("Billing is not configured on this instance");
@@ -95,7 +99,7 @@ async function polarRequest(
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(options.timeoutMs ?? TIMEOUT_MS),
     });
   } catch (e) {
     logFailure("Polar request failed", { method, path, error: e instanceof Error ? e.name : "unknown" });
@@ -227,11 +231,12 @@ export async function createCheckout(env: Bindings, request: CheckoutRequest): P
  * A subscription as Polar has it now (GET /v1/subscriptions/{id}), or null when Polar has no such
  * subscription. Billing applies this state rather than a webhook's payload, which may be older than
  * what Polar sent since: Polar does not deliver webhooks in order, and retries failed ones for hours.
- * Any other failure throws 502 billing_unavailable, so the delivery fails and Polar retries it.
+ * Any other failure, an answer that takes over 5 seconds included, throws 502 billing_unavailable,
+ * so the delivery fails and Polar retries it.
  */
 export async function getSubscription(env: Bindings, subscriptionId: string): Promise<Record<string, unknown> | null> {
   const path = `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`;
-  const answer = await polarRequest(env, "GET", path, undefined, { missing: "null" });
+  const answer = await polarRequest(env, "GET", path, undefined, { missing: "null", timeoutMs: SUBSCRIPTION_TIMEOUT_MS });
   if (answer === null) return null;
   if (!isObject(answer)) {
     logFailure("Polar's answer is not a subscription", { path });
