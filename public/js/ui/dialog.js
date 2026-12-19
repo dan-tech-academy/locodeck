@@ -2,7 +2,7 @@
 // the platform; this adds busy/error states, focus restore and a promise result.
 import { html, el, nextId } from "./dom.js";
 import { icon } from "./icons.js";
-import { setBusy } from "./widgets.js";
+import { setBusy, errorDetail } from "./widgets.js";
 
 export function openDialog({
   title,
@@ -65,12 +65,13 @@ export function openDialog({
       if (value !== undefined) ctl.value = value;
       if (dlg.open) dlg.close();
     },
-    setError(message) {
-      if (!message) {
+    // A message, or the error itself so a plan_limit refusal shows its Upgrade action.
+    setError(error) {
+      if (!error) {
         errorBox.hidden = true;
         return;
       }
-      errorBox.querySelector(".callout__body").textContent = message;
+      errorBox.querySelector(".callout__body").innerHTML = String(errorDetail(error));
       errorBox.hidden = false;
     },
     setBusy(on) {
@@ -115,7 +116,7 @@ export function openDialog({
       const value = await onSubmit(new FormData(form), ctl);
       if (value !== false) ctl.close(value === undefined ? true : value);
     } catch (err) {
-      ctl.setError(err?.message || String(err));
+      ctl.setError(err?.message ? err : String(err));
       const field = err?.details?.field ? form.querySelector(`[name="${err.details.field}"]`) : null;
       if (field) {
         field.setAttribute("aria-invalid", "true");
