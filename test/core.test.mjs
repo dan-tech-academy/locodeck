@@ -9,7 +9,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import * as nodeModule from "node:module";
 import { bulkUpsertTranslations, writeCells } from "../worker/core.ts";
 import {
   applySubscription,
@@ -515,21 +514,24 @@ test("a Plus plan without a live subscription renews each calendar month, also a
   }
 });
 
-test("credit grants count once per order, and a refund never takes the balance below 0", { skip: NO_SQLITE }, async () => {
+test("an admin's credit grants each count, and the balance never goes below 0", { skip: NO_SQLITE }, async () => {
   const db = database();
   planRow(db);
-  assert.equal(await grantCredits(db, "user-1", 5000, "purchase", "order_1"), true);
-  assert.equal(await grantCredits(db, "user-1", 5000, "purchase", "order_1"), false, "the same order again");
-  assert.equal(stored(db).purchased_credits, 5000);
-  // grants without an order each count
-  assert.equal(await grantCredits(db, "user-1", 200, "admin", null, "goodwill"), true);
-  assert.equal(await grantCredits(db, "user-1", 200, "admin", null, "goodwill"), true);
-  assert.equal(stored(db).purchased_credits, 5400);
-  assert.equal(await grantCredits(db, "user-1", -9000, "refund", "refund_1"), true);
+  assert.equal(await grantCredits(db, "user-1", 200, "goodwill"), true);
+  assert.equal(await grantCredits(db, "user-1", 200, "goodwill"), true);
+  assert.equal(stored(db).purchased_credits, 400);
+  assert.equal(await grantCredits(db, "user-1", -9000), true);
   assert.equal(stored(db).purchased_credits, 0);
-  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM credit_grants").get().n, 4);
+  assert.deepEqual(
+    db.sqlite.prepare("SELECT kind, credits, external_id, note FROM credit_grants ORDER BY created_at, rowid").all().map((r) => ({ ...r })),
+    [
+      { kind: "admin", credits: 200, external_id: null, note: "goodwill" },
+      { kind: "admin", credits: 200, external_id: null, note: "goodwill" },
+      { kind: "admin", credits: -9000, external_id: null, note: null },
+    ],
+  );
   for (const credits of [0, 1.5]) {
-    await assert.rejects(grantCredits(db, "user-1", credits, "admin"), (e) => e.status === 400);
+    await assert.rejects(grantCredits(db, "user-1", credits), (e) => e.status === 400);
   }
 });
 
@@ -754,22 +756,11 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
 
 // ---------- machine translation's credits ----------
 
-// POST /v1/projects/:slug/translate runs in process, as worker/index.ts mounts it. Its modules
-// include worker/limits.ts, whose TypeScript (a constructor parameter property) Node's default type
-// stripping refuses, so they load through a hook that transforms TypeScript instead. Where Node has
-// no such hook, these tests are skipped.
-const TRANSFORMS = typeof nodeModule.registerHooks === "function" && typeof nodeModule.stripTypeScriptTypes === "function";
-const NO_ROUTE = NO_SQLITE || (!TRANSFORMS && "this Node cannot transform TypeScript in process (module.registerHooks)");
+// POST /v1/projects/:slug/translate runs in process, as worker/index.ts mounts it, loaded with Node's
+// own type stripping like worker/core.ts above.
+const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  nodeModule.registerHooks({
-    load(url, context, nextLoad) {
-      const loaded = nextLoad(url, context);
-      if (loaded.format !== "module-typescript") return loaded;
-      const source = typeof loaded.source === "string" ? loaded.source : new TextDecoder().decode(loaded.source);
-      return { ...loaded, format: "module", source: nodeModule.stripTypeScriptTypes(source, { mode: "transform", sourceUrl: url }) };
-    },
-  });
   const [{ Hono }, { transferRoutes }] = await Promise.all([import("hono"), import("../worker/routes/transfer.ts")]);
   routeModules = { Hono, transferRoutes };
 }
