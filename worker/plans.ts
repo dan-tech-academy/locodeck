@@ -938,10 +938,19 @@ export async function forgetWordsCursor(db: D1Database): Promise<void> {
 
 // Sets every account's words to the sum over its projects, where it drifted: rows the cron counted
 // after their account's total was set, totals from while billing was off, and anything a failed
-// statement left. Rows not counted yet add nothing. One statement, so it reads one state.
-export async function recountWords(db: D1Database): Promise<void> {
-  await db
-    .prepare(
+// statement left. Rows not counted yet add nothing. One statement, so it reads one state. Accounts
+// that signed up while billing was off get their Free row first, in the same batch.
+export async function recountWords(db: D1Database, now = new Date()): Promise<void> {
+  const month = calendarMonth(now);
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO account_plans (user_id, plan, period_start, period_end, plan_credits, updated_at)
+         SELECT u.id, 'free', ?, ?, ?, ? FROM users u
+         WHERE NOT EXISTS (SELECT 1 FROM account_plans a WHERE a.user_id = u.id)`,
+      )
+      .bind(month.start, month.end, PLANS.free.monthly_credits ?? 0, now.toISOString()),
+    db.prepare(
       `UPDATE account_plans SET words_used = totals.words
        FROM (SELECT a.user_id, COALESCE(SUM(t.words), 0) AS words FROM account_plans a
              LEFT JOIN projects p ON p.owner_id = a.user_id
@@ -949,8 +958,8 @@ export async function recountWords(db: D1Database): Promise<void> {
              LEFT JOIN translations t ON t.key_id = k.id
              GROUP BY a.user_id) AS totals
        WHERE account_plans.user_id = totals.user_id AND account_plans.words_used <> totals.words`,
-    )
-    .run();
+    ),
+  ]);
 }
 
 // Webhook deliveries are remembered for 30 days, far longer than Polar retries one.

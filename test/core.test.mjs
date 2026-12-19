@@ -581,6 +581,21 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
   db.sqlite.exec("UPDATE billing_state SET value = 'junk'; UPDATE translations SET words = NULL WHERE text = ''");
   assert.deepEqual({ ...(await countUncountedWords(db, 10)) }, { read: 5, counted: 1, complete: true });
   assert.equal(cellWords(db)["d:lang-en"], 0);
+
+  // an account that signed up while billing was off has no plan row: the recount adds a Free one,
+  // with this month's credits, and leaves the rows that exist as they are
+  db.sqlite.exec("INSERT INTO users (id, email, name, password_hash) VALUES ('user-2', 'late@example.com', 'Late', 'x')");
+  const now = new Date("2027-03-14T10:00:00.000Z");
+  await recountWords(db, now);
+  const late = db.sqlite.prepare("SELECT plan, words_used, period_start, period_end, plan_credits FROM account_plans WHERE user_id = 'user-2'").get();
+  assert.deepEqual({ ...late }, {
+    plan: "free",
+    words_used: 0,
+    period_start: "2027-03-01T00:00:00.000Z",
+    period_end: "2027-04-01T00:00:00.000Z",
+    plan_credits: 100,
+  });
+  assert.equal(stored(db).words_used, 50);
 });
 
 // ---------- the test server, with billing off ----------
@@ -615,6 +630,8 @@ test("with billing off, writes count no words and the hourly cron writes nothing
   assert.equal(signup.status, 201, JSON.stringify(signup.body));
   const { token } = signup.body;
   const userId = signup.body.user.id;
+  // a sign-up writes what it wrote before plans existed: no plan row
+  assert.deepEqual(d1(`SELECT user_id FROM account_plans WHERE user_id = '${userId}'`), []);
   const slug = `core-off-${RUN}`;
   assert.equal((await call("POST", "/v1/projects", { token, body: { name: slug, slug, base_language: "en" } })).status, 201);
   const imported = await call("POST", `/v1/projects/${slug}/import`, { token, body: { language: "en", format: "flat-json", data: { "w.a": "one two three", "w.b": "four" } } });
@@ -637,7 +654,7 @@ test("with billing off, writes count no words and the hourly cron writes nothing
   // the cron neither counts words nor recounts totals; it only forgets the counting pass's place
   d1(
     `UPDATE translations SET words = NULL WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = '${slug}');
-     UPDATE account_plans SET words_used = 999 WHERE user_id = '${userId}';
+     INSERT INTO account_plans (user_id, words_used) VALUES ('${userId}', 999);
      INSERT INTO billing_state (name, value) VALUES ('words_cursor', '7') ON CONFLICT (name) DO UPDATE SET value = excluded.value`,
   );
   const account = () => d1(`SELECT * FROM account_plans WHERE user_id = '${userId}'`)[0];
