@@ -210,15 +210,27 @@ billingRoutes.get("/plans", async (c) => {
   });
 });
 
+// Whether Polar's customer portal has something for the account: a subscription, or a credit pack
+// it bought. Credits an admin granted alone do not count, since Polar knows nothing of them. The
+// portal route opens the portal only for such an account, and GET /v1/billing reports the same.
+async function portalAvailable(db: D1Database, account: AccountPlan): Promise<boolean> {
+  if (account.subscription_id !== null) return true;
+  const purchase = await db
+    .prepare("SELECT 1 AS found FROM credit_grants WHERE user_id = ? AND kind = 'purchase' LIMIT 1")
+    .bind(account.user_id)
+    .first<{ found: number }>();
+  return purchase !== null;
+}
+
 // The signed-in account's plan, usage and balances. `admin` tells the dashboard whether to show the
-// admin page, which works with billing off too.
+// admin page, which works with billing off too; `portal` whether POST /portal opens the portal.
 billingRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
   const user = await sessionUser(c, actor);
   const admin = isAdminEmail(c.env, user.email);
   if (!billingEnabled(c.env)) return json({ enabled: false, admin });
   const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
-  return json({ enabled: true, admin, ...accountView(account) });
+  return json({ enabled: true, admin, ...accountView(account), portal: await portalAvailable(c.env.DB, account) });
 });
 
 // ---------- checkout, plan switches and the portal ----------
@@ -291,13 +303,8 @@ billingRoutes.post("/portal", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   requireBilling(c.env);
   const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
-  if (account.subscription_id === null) {
-    const purchase = await c.env.DB.prepare("SELECT 1 AS found FROM credit_grants WHERE user_id = ? AND kind = 'purchase' LIMIT 1")
-      .bind(actor.userId)
-      .first<{ found: number }>();
-    if (!purchase) {
-      throw err(409, "conflict", "There is nothing to manage yet: this account has no subscription and has bought no credits.");
-    }
+  if (!(await portalAvailable(c.env.DB, account))) {
+    throw err(409, "conflict", "There is nothing to manage yet: this account has no subscription and has bought no credits.");
   }
   const url = await createPortalSession(c.env, actor.userId, `${originOf(c)}/#/billing`);
   return json({ url });

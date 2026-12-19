@@ -388,6 +388,7 @@ test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new ac
     usage: { words: 0 },
     credits: { plan_left: 100, plan_allowance: 100, purchased: 0, period_start: view.credits.period_start, period_end: view.credits.period_end },
     subscription: null,
+    portal: false,
   });
   assert.equal(view.credits.period_start, monthStart());
   assert.equal((await get("/v1/billing")).status, 401);
@@ -493,14 +494,16 @@ test("a live subscription switches plans: an upgrade now with an invoice, a down
   assert.ok(fresh.body.url);
 });
 
-test("the customer portal opens for an account Polar knows", { skip: SKIP }, async () => {
+test("the customer portal opens for an account Polar knows, and GET /v1/billing says which accounts those are", { skip: SKIP }, async () => {
   await startPolar();
   const stranger = await newUser("portal-none");
+  assert.equal((await billing(stranger)).portal, false);
   const none = await post("/v1/billing/portal", undefined, { token: stranger.token });
   assert.equal(none.status, 409, JSON.stringify(none.body));
 
   const u = await newUser("portal");
   await webhook("subscription.active", subscription(u));
+  assert.equal((await billing(u)).portal, true);
   const mark = polar.requests.length;
   const res = await post("/v1/billing/portal", undefined, { token: u.token });
   assert.equal(res.status, 200, JSON.stringify(res.body));
@@ -512,7 +515,18 @@ test("the customer portal opens for an account Polar knows", { skip: SKIP }, asy
   // a buyer of credits only has a portal too
   const buyer = await newUser("portal-pack");
   await webhook("order.paid", order(buyer));
+  const bought = await billing(buyer);
+  assert.deepEqual([bought.subscription, bought.portal], [null, true]);
   assert.equal((await post("/v1/billing/portal", undefined, { token: buyer.token })).status, 200);
+
+  // credits an admin granted are no purchase Polar knows of
+  const granted = await newUser("portal-granted");
+  const admin = await adminUser();
+  const grant = await post(`/v1/admin/accounts/${granted.id}/credits`, { credits: 500 }, { token: admin.token });
+  assert.equal(grant.status, 200, JSON.stringify(grant.body));
+  const view = await billing(granted);
+  assert.deepEqual([view.credits.purchased, view.portal], [500, false]);
+  assert.equal((await post("/v1/billing/portal", undefined, { token: granted.token })).status, 409);
 });
 
 // ---------- webhook signatures ----------

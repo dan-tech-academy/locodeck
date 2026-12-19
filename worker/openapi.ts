@@ -1739,6 +1739,13 @@ const schemas: Record<SchemaName, JsonObject> = {
         },
       },
       subscription: { ...nullable(schemaRef("BillingSubscription")), description: "The Polar subscription; null when there is none." },
+      portal: {
+        type: "boolean",
+        description: text(
+          "Whether POST /v1/billing/portal opens Polar's customer portal for this account: true once it has a",
+          "subscription or has bought a credit pack. Credits an admin granted alone do not count.",
+        ),
+      },
     },
   },
   CheckoutRequest: {
@@ -3747,9 +3754,9 @@ const paths: JsonObject = {
       summary: "Get the account's plan and usage",
       description: text(
         "Returns the signed-in account's plan, the limits that apply, the words it stores, its AI credits this",
-        "period and its Polar subscription, and whether the user is an instance admin. With billing off it returns",
-        "only enabled (false) and admin. No side effects, except that a Free or Enterprise period that has ended",
-        "renews.",
+        "period, its Polar subscription, whether the customer portal opens for it, and whether the user is an",
+        "instance admin. With billing off it returns only enabled (false) and admin. No side effects, except that",
+        "a Free or Enterprise period that has ended renews.",
       ),
       access: USER_ONLY,
       responses: {
@@ -3761,6 +3768,7 @@ const paths: JsonObject = {
           usage: { words: 18342 },
           credits: { plan_left: 740, plan_allowance: 1000, purchased: 5000, period_start: T1, period_end: "2027-01-19T06:15:00.000Z" },
           subscription: { status: "active", plan: "plus", cancel_at_period_end: false, current_period_end: "2027-01-19T06:15:00.000Z" },
+          portal: true,
         }),
       },
     }),
@@ -3811,7 +3819,8 @@ const paths: JsonObject = {
       description: text(
         "Returns the address of Polar's customer portal for this account, where the user changes payment",
         "methods, downloads invoices and cancels or resumes the subscription. Returns 409 for an account with",
-        "no subscription and no purchase. Apps connected through OAuth cannot call this operation.",
+        "no subscription and no purchase, which GET /v1/billing reports as portal false. Apps connected",
+        "through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       errors: [403, 409],

@@ -94,6 +94,15 @@ function statusOf(account) {
   return { text: renews ? `AI credits renew on ${renews}.` : "" };
 }
 
+// The button that opens Polar's customer portal, for an account the API says has one (`portal`):
+// a subscription, or credit packs bought without one, whose invoices the portal keeps.
+export function portalButton(account) {
+  if (account?.portal !== true) return "";
+  const sub = account.subscription;
+  const label = sub && LIVE_SUBSCRIPTION.includes(sub.status) ? "Manage subscription" : "Invoices and payments";
+  return html`<button type="button" class="btn" data-action="portal">${icon("external-link")}<span>${label}</span></button>`;
+}
+
 function usageRow({ label, value, bar = "", note = "" }) {
   return html`<div class="usage__row">
     <div class="usage__head"><span class="usage__label">${label}</span><span class="usage__value">${value}</span></div>
@@ -192,7 +201,6 @@ export async function render(ctx) {
   function paint() {
     const status = statusOf(account);
     const enterprise = account.plan?.id === "enterprise";
-    const hasPortal = Boolean(account.subscription);
     ctx.root.innerHTML = String(html`<div class="page page--narrow">
       ${pageHeader({ title: "Billing", description: "Your plan, what it uses this period, and your AI credits." })}
       <div data-notice role="status" aria-live="polite">${notice(note)}</div>
@@ -206,7 +214,7 @@ export async function render(ctx) {
             ${status.text ? html`<p class="muted">${status.text}</p>` : ""}
           </div>
           <div class="billing-plan__actions">
-            ${hasPortal ? html`<button type="button" class="btn" data-action="portal">${icon("external-link")}<span>Manage subscription</span></button>` : ""}
+            ${portalButton(account)}
             ${enterprise && contact ? html`<a class="btn" href="${contact}">${icon("send")}<span>Contact us</span></a>` : ""}
           </div>
         </div>`,
@@ -353,7 +361,7 @@ export async function render(ctx) {
       return;
     } catch (err) {
       if (ctx.signal.aborted) return;
-      toastError(err, "Could not open the subscription portal");
+      toastError(err, "Could not open the customer portal");
     }
     if (btn.isConnected) setBusy(btn, false);
   }

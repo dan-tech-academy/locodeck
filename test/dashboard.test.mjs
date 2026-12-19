@@ -10,6 +10,7 @@ const { sdkSnippet, agentSetupPrompt } = await import("../public/js/snippets.js"
 const { detectLanguage } = await import("../public/js/views/io.js");
 const plans = await import("../public/js/plans.js");
 const { errorDetail, errorState } = await import("../public/js/ui/widgets.js");
+const { portalButton } = await import("../public/js/views/billing.js");
 
 // the API error envelope as api.js turns it into an error: { status, code, details }
 function apiError(message, code, status, details) {
@@ -236,6 +237,21 @@ test("a payment counts as confirmed when the plan, the subscription or purchased
   assert.equal(billingChanged(subscribed, copy({ subscription: { ...sub, plan: "pro" } })), true, "a switch");
   assert.equal(billingChanged(subscribed, copy({ subscription: { ...sub, cancel_at_period_end: true } })), true, "a cancellation");
   assert.equal(billingChanged(null, base), false);
+});
+
+test("the billing page offers the customer portal whenever the API says the account has one, subscribed or not", () => {
+  const live = { status: "active", plan: "plus", cancel_at_period_end: false, current_period_end: "2027-01-19T00:00:00Z" };
+  assert.equal(String(portalButton({ portal: false, subscription: null })), "");
+  assert.equal(String(portalButton({ subscription: null })), "", "no button without the API's word for it");
+  const subscribed = String(portalButton({ portal: true, subscription: live }));
+  assert.match(subscribed, /<button type="button" class="btn" data-action="portal">/);
+  assert.match(subscribed, /<span>Manage subscription<\/span>/);
+  // credit packs bought without a subscription, or after it ended: the portal keeps their invoices
+  for (const subscription of [null, { ...live, status: "canceled" }]) {
+    const packs = String(portalButton({ portal: true, subscription }));
+    assert.match(packs, /data-action="portal"/, JSON.stringify(subscription));
+    assert.match(packs, /<span>Invoices and payments<\/span>/);
+  }
 });
 
 test("a plan card shows the live price, Unlimited and Custom limits, and escapes what the API names", () => {
