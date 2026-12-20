@@ -462,7 +462,7 @@ Polar delivers webhooks in no particular order and retries failed ones for hours
 
 ### No account manages another
 
-An account's plan, credits and seats change only through Polar: its checkout and customer portal, and the signed webhook that reports what they did. No route or page lets one account change another's. The instance's operator can still change the database directly, and the instance trusts what it holds. Migration `0013_drop_admin_and_enterprise.sql` removed the former Enterprise plan and instance admins: an Enterprise account moved to the plan its live Polar subscription gives, or to Free, with its plan credits capped at that plan's allowance, and the per-account limit columns were dropped. Credits granted by an admin before then stay, as purchased credits.
+An account's plan, credits and seats change only through Polar: its checkout and customer portal, and the signed webhook that reports what they did. No route or page lets one account change another's. The instance's operator can still change the database directly, and the instance trusts what it holds. Migration `0013_drop_admin_and_enterprise.sql` removed the former Enterprise plan and instance admins, and dropped the per-account limit columns. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, the largest plan that subscription can be on, since the account stores the plan the subscription renews on, which may be a switch to Plus scheduled for the next period; Polar's next event about the subscription, at the latest its renewal, then sets the plan it is on. Either way its plan credits were capped at the new plan's allowance. Credits granted by an admin before then stay, as purchased credits. Deploy the Worker before applying this migration: the Worker before it fails on every request that reads the columns it drops, while the Worker after it reads none of them and reads an account still on Enterprise as Free until the migration runs.
 
 ## Teams and seats
 
@@ -503,7 +503,7 @@ npx wrangler d1 migrations apply locodeck --remote
 npx wrangler deploy
 ```
 
-When you upgrade an existing instance, run step 3 again before `npx wrangler deploy`, so new tables and columns (such as the OAuth tables behind the MCP endpoint) exist before the new code needs them.
+When you upgrade an existing instance, run step 3 again before `npx wrangler deploy`, so new tables and columns (such as the OAuth tables behind the MCP endpoint) exist before the new code needs them. Migration `0013_drop_admin_and_enterprise.sql` goes the other way: it drops columns that the code before it reads, so deploy first and apply it after, as [No account manages another](#no-account-manages-another) describes.
 
 `wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses and daily usage totals older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them. Its `vars` hold the daily limits (`MT_DAILY_CHAR_LIMIT`, `ACCOUNT_DAILY_WRITE_LIMIT`, `DAILY_WRITE_LIMIT`); on the Workers Free plan, lower the write budgets as [Rate limits and costs](#rate-limits-and-costs) describes.
 

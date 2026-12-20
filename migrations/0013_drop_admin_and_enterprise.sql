@@ -4,19 +4,29 @@
 -- admin set for one account in account_plans (words_limit, monthly_credits, keys_per_project and
 -- seats_limit). Credit grants an admin made (credit_grants.kind = 'admin') stay as history, and their
 -- credits stay in purchased_credits.
+--
+-- Deploy the Worker before applying this migration: the Worker before it reads the columns it drops,
+-- and fails on every request that reads them once they are gone. The Worker after it reads none of
+-- them and reads an account still on Enterprise as Free until this migration moves it.
 
--- An account on Enterprise moves to the plan of its live Polar subscription when it has one, else to
--- Free, and keeps no more plan credits than that plan's monthly allowance (Free 100, Plus 1,000 and
--- Pro 10,000, as worker/plans.ts sets them). Its period stays as it is: a Free account renews it each
--- calendar month, and Polar's next renewal of a subscription starts the subscription's own period.
+-- An account on Enterprise without a live Polar subscription moves to Free, and keeps no more plan
+-- credits than Free's monthly allowance (100, as worker/plans.ts sets it). Its calendar-month period
+-- stays as it is.
+--
+-- One with a live subscription moves to Pro, the largest plan the subscription can be on: the
+-- account stores the plan the subscription renews on (subscription_plan), which may be a switch to
+-- Plus scheduled for the next period, and not the plan it is on now. It keeps no more plan credits
+-- than Pro's monthly allowance (10,000). Its period starts now, so a later state of the
+-- subscription's current Polar period is not taken for a new period that refills the credits, while
+-- Polar's next renewal is. Polar's next event about the subscription, at the latest that renewal,
+-- and any change made through the Worker, which reads the subscription from Polar first, then set
+-- the plan it is on and its period.
 UPDATE account_plans
-SET plan = CASE
-      WHEN subscription_status IN ('active', 'trialing', 'past_due') AND subscription_plan IN ('plus', 'pro') THEN subscription_plan
-      ELSE 'free' END,
-    plan_credits = min(plan_credits, CASE
-      WHEN subscription_status IN ('active', 'trialing', 'past_due') AND subscription_plan = 'plus' THEN 1000
-      WHEN subscription_status IN ('active', 'trialing', 'past_due') AND subscription_plan = 'pro' THEN 10000
-      ELSE 100 END),
+SET plan = CASE WHEN subscription_status IN ('active', 'trialing', 'past_due') THEN 'pro' ELSE 'free' END,
+    plan_credits = min(plan_credits, CASE WHEN subscription_status IN ('active', 'trialing', 'past_due') THEN 10000 ELSE 100 END),
+    period_start = CASE
+      WHEN subscription_status IN ('active', 'trialing', 'past_due') THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      ELSE period_start END,
     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
 WHERE plan = 'enterprise';
 

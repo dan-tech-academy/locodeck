@@ -30,10 +30,12 @@ const ACTOR = { actorType: "user", actorId: "user-1", actorName: null };
 
 // The D1 binding over an in-memory SQLite database: a batch is one transaction, as in D1.
 // `beforeBatch` runs before each batch, outside it, like a request that commits in between.
-function database(beforeBatch = () => {}) {
+// `before` stops at the migration whose file name starts with it, so a test can apply it later.
+function database(beforeBatch = () => {}, { before = null } = {}) {
   const db = new sqlite.DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON");
   for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
+    if (before !== null && file >= before) break;
     db.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
   }
   db.exec(`
@@ -655,6 +657,50 @@ test("a revocation ends the account's subscription even when the state read is l
   planRow(fresh);
   account = await applySubscription(fresh, BILLING, "user-1", subscriptionState({ revoked: true }), NOW);
   assert.deepEqual([account.plan, account.subscription_id], ["free", null]);
+});
+
+test("migration 0013 moves Enterprise accounts to Free, or to Pro while a subscription is live, without an early refill", { skip: NO_SQLITE }, async () => {
+  // the database before the migration, with three accounts an admin put on Enterprise
+  const db = database(undefined, { before: "0013" });
+  db.sqlite.exec(`
+    INSERT INTO users (id, email, name, password_hash) VALUES ('user-2', 'two@example.com', 'Two', 'x'), ('user-3', 'three@example.com', 'Three', 'x');
+    UPDATE users SET is_admin = 1 WHERE id = 'user-3';
+  `);
+  const calendar = { period_start: "2026-12-01T00:00:00.000Z", period_end: "2027-01-01T00:00:00.000Z" };
+  const enterprise = (userId, columns) => {
+    const row = { user_id: userId, plan: "enterprise", words_limit: 500_000, monthly_credits: 50_000, keys_per_project: null, seats_limit: 25, ...calendar, ...columns };
+    const names = Object.keys(row);
+    db.sqlite.prepare(`INSERT INTO account_plans (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")})`).run(...Object.values(row));
+  };
+  // without a subscription
+  enterprise("user-1", { plan_credits: 40_000 });
+  // on Pro in Polar, with a switch to Plus scheduled for the next period: the account stores Plus
+  enterprise("user-2", { plan_credits: 400, subscription_id: "sub_2", subscription_status: "active", subscription_plan: "plus", seats_purchased: 2 });
+  // a subscription that ended
+  enterprise("user-3", { plan_credits: 40_000, subscription_id: "sub_3", subscription_status: "canceled", subscription_plan: "pro" });
+
+  const migrated = new Date().toISOString();
+  db.sqlite.exec(readFileSync(new URL("0013_drop_admin_and_enterprise.sql", MIGRATIONS), "utf8"));
+  const row = (userId) => ({ ...db.sqlite.prepare("SELECT plan, plan_credits, period_start, period_end, seats_purchased FROM account_plans WHERE user_id = ?").get(userId) });
+  assert.deepEqual(row("user-1"), { plan: "free", plan_credits: 100, ...calendar, seats_purchased: 0 });
+  assert.deepEqual(row("user-3"), { plan: "free", plan_credits: 100, ...calendar, seats_purchased: 0 });
+  const live = row("user-2");
+  assert.deepEqual([live.plan, live.plan_credits, live.period_end, live.seats_purchased], ["pro", 400, calendar.period_end, 2]);
+  assert.ok(live.period_start >= migrated, `the period starts at the migration: ${live.period_start}`);
+  const columns = (table) => db.sqlite.prepare(`SELECT name FROM pragma_table_info('${table}')`).all().map((c) => c.name);
+  assert.ok(!columns("users").includes("is_admin"));
+  for (const gone of ["words_limit", "monthly_credits", "keys_per_project", "seats_limit"]) assert.ok(!columns("account_plans").includes(gone), gone);
+
+  // Polar's state of the current period: the plan it is on, and no refill
+  const day = 24 * 60 * 60 * 1000;
+  const at = (days) => new Date(Date.now() + days * day).toISOString();
+  const state = { subscriptionId: "sub_2", status: "active", cancelAtPeriodEnd: false, ended: false, seats: 3 };
+  const renewal = at(25);
+  let account = await applySubscription(db, BILLING, "user-2", { ...state, plan: "pro", nextPlan: "plus", periodStart: at(-5), periodEnd: renewal }, new Date());
+  assert.deepEqual([account.plan, account.plan_credits, account.period_start, account.subscription_plan], ["pro", 400, live.period_start, "plus"]);
+  // its next renewal starts a new period, on Plus, with Plus's credits
+  account = await applySubscription(db, BILLING, "user-2", { ...state, plan: "plus", periodStart: renewal, periodEnd: at(56) }, new Date());
+  assert.deepEqual([account.plan, account.plan_credits, account.period_start], ["plus", 1000, renewal]);
 });
 
 test("the hourly cron counts uncounted words in one pass, a chunk a run, and recounts each account's total", { skip: NO_SQLITE }, async () => {
