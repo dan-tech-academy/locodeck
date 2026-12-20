@@ -37,13 +37,14 @@ type ProjectListRow = {
 projectRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
   requireScope(actor, "read");
+  // the ORDER BY of a compound SELECT names result columns, so each is given its name
   const rows = await c.env.DB
     .prepare(
-      `SELECT p.id, p.slug, p.name, p.created_at, 'owner' AS role, p.owner_id, u.name AS owner_name,
+      `SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'owner' AS role, p.owner_id, u.name AS owner_name,
          NULL AS position, NULL AS plan, NULL AS seats_purchased, NULL AS seats_limit
        FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.owner_id = ?1
        UNION ALL
-       SELECT p.id, p.slug, p.name, p.created_at, 'member' AS role, p.owner_id, u.name AS owner_name,
+       SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'member' AS role, p.owner_id, u.name AS owner_name,
          ${seatPositionSql("tm")} AS position, a.plan, a.seats_purchased, a.seats_limit
        FROM project_members pm
        JOIN projects p ON p.id = pm.project_id
@@ -51,7 +52,7 @@ projectRoutes.get("/", async (c) => {
        JOIN users u ON u.id = p.owner_id
        LEFT JOIN account_plans a ON a.user_id = p.owner_id
        WHERE pm.user_id = ?1 AND p.owner_id <> ?1
-       ORDER BY created_at DESC`,
+       ORDER BY created_at DESC, id`,
     )
     .bind(actor.userId)
     .all<ProjectListRow>();
