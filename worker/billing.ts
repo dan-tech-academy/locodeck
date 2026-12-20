@@ -1,6 +1,6 @@
 // Billing and instance administration for an instance that sells locodeck with Polar (worker/polar.ts):
 // the plans with their prices, an account's plan, balances and seats, checkout, plan switches and
-// seat changes, the customer portal, Polar's webhook, and the tools instance admins (ADMIN_EMAILS)
+// seat changes, the customer portal, Polar's webhook, and the tools instance admins (users.is_admin)
 // use to set an account's plan and grant credits. Plans, balances and seats live in worker/plans.ts.
 //
 // Payments never change an account directly: Polar reports them with signed webhooks, and the
@@ -98,15 +98,6 @@ function contactUrl(env: Bindings): string | null {
   }
 }
 
-// ADMIN_EMAILS: comma-separated emails, compared trimmed and ignoring case. Sign-up refuses a listed
-// address (worker/routes/auth.ts), so only an account that existed before its address was listed
-// can hold it.
-export function isAdminEmail(env: Bindings, email: string): boolean {
-  const wanted = email.trim().toLowerCase();
-  if (!wanted) return false;
-  return (env.ADMIN_EMAILS ?? "").split(",").some((entry) => entry.trim().toLowerCase() === wanted);
-}
-
 const planOfProduct = (config: BillingConfig, productId: string | null): SubscriptionPlanId | null =>
   productId === null ? null : productId === config.plus ? "plus" : productId === config.pro ? "pro" : null;
 
@@ -135,8 +126,14 @@ type UserRow = { id: string; email: string; name: string };
 const findUser = (db: D1Database, id: string) =>
   db.prepare("SELECT id, email, name FROM users WHERE id = ?").bind(id).first<UserRow>();
 
-async function sessionUser(c: Ctx, actor: { userId: string }): Promise<UserRow> {
-  const user = await findUser(c.env.DB, actor.userId);
+// The signed-in user, with users.is_admin: 1 for an instance admin. No route sets it; the
+// instance's operator does, in the database (migrations/0012_user_admin.sql).
+type SessionUser = UserRow & { is_admin: number };
+
+async function sessionUser(c: Ctx, actor: { userId: string }): Promise<SessionUser> {
+  const user = await c.env.DB.prepare("SELECT id, email, name, is_admin FROM users WHERE id = ?")
+    .bind(actor.userId)
+    .first<SessionUser>();
   if (!user) throw err(401, "unauthorized", "Missing or invalid credentials");
   return user;
 }
@@ -281,7 +278,7 @@ async function portalAvailable(db: D1Database, account: AccountPlan): Promise<bo
 billingRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
   const user = await sessionUser(c, actor);
-  const admin = isAdminEmail(c.env, user.email);
+  const admin = user.is_admin === 1;
   if (!billingEnabled(c.env)) return json({ enabled: false, admin });
   const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
   const seatsUsed = await countSeatsUsed(c.env.DB, actor.userId);
@@ -916,7 +913,7 @@ billingRoutes.post("/webhook", async (c) => {
 async function requireAdmin(c: Ctx): Promise<UserRow> {
   const actor = requireSessionUser(c.get("actor"));
   const user = await sessionUser(c, actor);
-  if (!isAdminEmail(c.env, user.email)) throw err(403, "forbidden", "Only the instance's admins (ADMIN_EMAILS) can manage accounts");
+  if (user.is_admin !== 1) throw err(403, "forbidden", "Only the instance's admins can manage accounts");
   return user;
 }
 

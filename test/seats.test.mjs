@@ -2,7 +2,7 @@
 // server, with Polar played by the stand-in in test/polar-stand-in.mjs: Plus is sold per seat, Pro at
 // a fixed price plus seats, and the first seat of a subscription is the owner's. Each person on an
 // owner's team and each pending invite holds a seat; people beyond the seats are suspended. Admin
-// calls use admin@example.test, the server's ADMIN_EMAILS, as test/billing.test.mjs does.
+// calls use admin@example.test, made an instance admin in the database, as test/billing.test.mjs does.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -62,20 +62,19 @@ async function signUp(email, name) {
 }
 const newUser = (name) => signUp(`seats-${name}-${RUN}@example.com`, name);
 
-// The instance admin: the billing suite made the account; on a fresh server it is made here, under
-// another address and then given that one, since sign-up refuses ADMIN_EMAILS' address.
+// The instance admin: the billing suite made the account; on a fresh server it signs up here. Either
+// way it is made an admin as the operator does, by setting users.is_admin in the database.
 let adminAccount;
 function adminUser() {
   adminAccount ??= (async () => {
-    const logIn = () => post("/v1/auth/login", { email: ADMIN_EMAIL, password: "password123" });
-    let login = await logIn();
-    if (login.status === 401) {
-      const placeholder = await newUser("admin-to-be");
-      d1(`UPDATE users SET email = ${literal(ADMIN_EMAIL)} WHERE id = ${literal(placeholder.id)}`);
-      login = await logIn();
-    }
-    expectStatus(login, 200, "admin login");
-    return { id: login.body.user.id, token: login.body.token };
+    const credentials = { email: ADMIN_EMAIL, password: "password123" };
+    const login = await post("/v1/auth/login", credentials);
+    const body =
+      login.status === 401
+        ? expectStatus(await post("/v1/auth/signup", { ...credentials, name: "Admin" }), 201, "admin sign-up")
+        : expectStatus(login, 200, "admin login");
+    d1(`UPDATE users SET is_admin = 1 WHERE id = ${literal(body.user.id)}`);
+    return { id: body.user.id, token: body.token };
   })();
   return adminAccount;
 }
