@@ -1,7 +1,8 @@
 // The Polar API (https://polar.sh/docs/api-reference), as billing (worker/billing.ts) uses it:
 // product prices (fixed and per seat), checkouts, a subscription's current state, plan switches and
-// seat counts, customer portal sessions, and the signature on the webhooks Polar sends. Polar is the merchant of record:
-// payments, invoices and taxes happen on its side, and this instance learns of them from webhooks.
+// seat counts, customer portal sessions, and the signature on the webhooks Polar sends. Polar is the
+// merchant of record: payments, invoices and taxes happen on its side, and this instance learns of
+// them from webhooks.
 //
 // Every failure to reach Polar, or an answer it refuses with, becomes 502 billing_unavailable with a
 // short message; only a subscription Polar does not have reads as none. Neither the access token
@@ -175,9 +176,10 @@ export function priceOf(product: unknown): Price | null {
  */
 export function seatPriceOf(product: unknown): Price | null {
   if (!isObject(product) || !Array.isArray(product.prices)) return null;
-  const interval = typeof product.recurring_interval === "string" ? product.recurring_interval : null;
+  const productInterval = typeof product.recurring_interval === "string" ? product.recurring_interval : null;
   for (const price of product.prices) {
     if (!isObject(price) || price.amount_type !== "seat_based" || price.is_archived === true) continue;
+    const interval = productInterval ?? (typeof price.recurring_interval === "string" ? price.recurring_interval : null);
     const currency = price.price_currency;
     if (typeof currency !== "string" || !/^[A-Za-z]{3}$/.test(currency)) continue;
     const tiers = isObject(price.seat_tiers) && Array.isArray(price.seat_tiers.tiers) ? price.seat_tiers.tiers : [];
