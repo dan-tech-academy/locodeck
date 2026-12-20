@@ -553,7 +553,8 @@ export async function render(ctx) {
         seatError = err;
         paint();
         ctx.root.querySelector(`#${seatInputId}`)?.focus();
-        // the server stored Polar's count too; the cached account other pages read catches up
+        // the server stored Polar's count too, unless a seat decrease whose answer was lost holds it
+        // lower for a moment; the cached account other pages read catches up
         getBilling({ force: true }).catch(() => {});
         return;
       }

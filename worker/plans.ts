@@ -911,10 +911,13 @@ const notOlder = (id: string, modified: string) =>
   `(subscription_id IS NOT ${id} OR ${modified} IS NULL OR subscription_modified_at IS NULL
     OR julianday(${modified}) >= julianday(subscription_modified_at))`;
 // How long a seat decrease in flight holds (seats_pending, set by POST /v1/billing/seats): longer
-// than any read of Polar that started before the decrease takes to apply, as Polar's requests time
-// out after seconds. A state no newer than the one the decrease started from arriving after that
-// is Polar's word that the decrease never applied.
-const SEAT_DECREASE_HOLD_MINUTES = 10;
+// than any read of Polar that started before Polar applied the decrease takes to arrive, as the
+// change times out after 10 seconds and a read after 5. A state no newer than the one the decrease
+// started from arriving after that is Polar's word that the decrease never applied. A hold that
+// ends without any such state is settled by the hourly task, which reads the subscription from
+// Polar (settleSeatHolds in worker/billing.ts). Kept short because while it holds, the account may
+// hold fewer seats than Polar bills when the decrease's answer was lost.
+export const SEAT_DECREASE_HOLD_MINUTES = 2;
 // Whether a state of subscription `id` modified at `modified`, applied at `now`, is held to the
 // seat decrease in flight: the decrease is for this subscription, started less than
 // SEAT_DECREASE_HOLD_MINUTES ago, and the state is no newer than the stored one, which is the one

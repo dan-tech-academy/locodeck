@@ -19,6 +19,7 @@ import {
   LIVE_SUBSCRIPTION_STATUSES,
   PLANS,
   PLAN_IDS,
+  SEAT_DECREASE_HOLD_MINUTES,
   accountPlanInsert,
   applySubscription,
   billingEnabled,
@@ -429,7 +430,7 @@ const seatsLabel = (seats: number) => (seats === 1 ? "1 seat" : `${seats} seats`
  * subscription Polar reports after the change applies at once, as the webhook that follows it would
  * apply it, so the answer shows the new count. `expected`, when sent, is the member seats the caller
  * saw when it confirmed the change: when Polar has another count now (seats changed in Polar's
- * portal since), the change is refused with that count and nothing is sent to Polar, so what is
+ * portal since, or a decrease whose answer was lost and that Polar did not apply), the change is refused with that count and nothing is sent to Polar, so what is
  * billed or credited is always the difference that was confirmed. Seats cannot go below the people
  * holding them (team members and pending invites): lowering them stores the new count first, in a
  * statement that counts those people, so an invite sent meanwhile cannot take a seat that is going
@@ -485,7 +486,7 @@ billingRoutes.post("/seats", async (c) => {
     throw err(
       409,
       "conflict",
-      `The subscription now has ${seatsLabel(purchased)} for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.`,
+      `The subscription has ${seatsLabel(purchased)} in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.`,
       { purchased },
     );
   }
@@ -674,6 +675,55 @@ async function applySubscriptionState(
     revoked,
     seats: subscriptionSeats(subscription),
   });
+}
+
+// The holds the hourly task settles in one run; more wait for the next.
+const SEAT_HOLDS_PER_RUN = 5;
+
+/**
+ * Settles the seat decreases whose hold has ended without a newer state from Polar: Polar's answer
+ * to the change was lost and nothing Polar reported since says whether it applied it, so the
+ * account may hold fewer seats than it pays for. Run hourly (worker/index.ts). Each such
+ * subscription is read from Polar and applied, which ends the hold: the lower count stays when Polar
+ * applied the decrease, and the count Polar has comes back when it did not. When Polar answers but
+ * its state does not apply (a subscription that ended for good, or one Polar no longer has), the
+ * hold ends with the count as stored. One Polar cannot be asked about now waits for the next run.
+ * Does nothing while billing is off.
+ */
+export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<void> {
+  const config = billingConfig(env);
+  if (!config) return;
+  const rows = await env.DB.prepare(
+    `SELECT user_id, subscription_id, seats_pending_at FROM account_plans
+     WHERE seats_pending IS NOT NULL AND subscription_id IS NOT NULL
+       AND julianday(?1) >= julianday(seats_pending_at) + ${SEAT_DECREASE_HOLD_MINUTES} / 1440.0
+     ORDER BY seats_pending_at LIMIT ${SEAT_HOLDS_PER_RUN}`,
+  )
+    .bind(now.toISOString())
+    .all<{ user_id: string; subscription_id: string; seats_pending_at: string }>();
+  for (const row of rows.results ?? []) {
+    let live: Record<string, unknown> | null;
+    try {
+      live = await getSubscription(env, row.subscription_id);
+    } catch (e) {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          message: "a seat decrease's hold has ended, but Polar could not be asked about its subscription; trying again next hour",
+          subscription_id: row.subscription_id,
+          error: e instanceof Error ? e.message : String(e),
+        }),
+      );
+      continue;
+    }
+    if (live) await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id });
+    // the same hold, when the state did not end it
+    await env.DB.prepare(
+      "UPDATE account_plans SET seats_pending = NULL, seats_pending_at = NULL WHERE user_id = ?1 AND seats_pending_at = ?2",
+    )
+      .bind(row.user_id, row.seats_pending_at)
+      .run();
+  }
 }
 
 // Each refund of a credit pack order is a grant whose external ID starts with the order's prefix.
