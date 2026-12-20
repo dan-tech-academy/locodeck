@@ -457,7 +457,7 @@ async function deviceLogin(flags, jsonMode) {
       updatePending(baseUrl, project, null);
       // the server says why; the command to ask again is this machine's, with its base URL and flags
       const reason = noKeyReason(res, `someone with access to project '${project}' denied this sign-in request`);
-      die(`${reason.replace(/\.$/, "")}; run \`${again}\` to ask again`, 1, jsonMode, { code: "access_denied" });
+      die(withAskAgain(reason, again), 1, jsonMode, { code: "access_denied" });
     }
     if (res.status === 202) {
       if (typeof res.body?.expires_at === "string") pending = { ...pending, expires_at: res.body.expires_at };
@@ -527,7 +527,7 @@ async function deviceLogin(flags, jsonMode) {
     updatePending(baseUrl, project, null);
     if (res.status === 403) {
       const reason = noKeyReason(res, `someone with access to project '${project}' denied this sign-in request`);
-      die(`${reason.replace(/\.$/, "")}; run \`${again}\` to ask again`, 1, jsonMode, { code: "access_denied" });
+      die(withAskAgain(reason, again), 1, jsonMode, { code: "access_denied" });
     }
     die(`the sign-in request expired before it was approved; run \`${again}\` to start a new one`, 1, jsonMode, {
       code: "expired",
@@ -550,6 +550,14 @@ async function collectDeviceKey(baseUrl, pending, jsonMode) {
 function noKeyReason(res, fallback) {
   const message = res.body?.error?.message;
   return typeof message === "string" && message ? message : fallback;
+}
+
+// The reason with the command that asks again on this machine (its project, base URL and flags):
+// it takes the place of the generic command a server's message names, or else follows the reason.
+function withAskAgain(reason, again) {
+  const generic = "`locodeck login --project <slug>`";
+  if (reason.includes(generic)) return reason.replace(generic, `\`${again}\``);
+  return `${reason.replace(/\.$/, "")}; run \`${again}\` to ask again`;
 }
 
 function finishDeviceLogin(baseUrl, project, got, jsonMode) {

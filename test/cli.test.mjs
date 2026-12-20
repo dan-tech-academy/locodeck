@@ -868,15 +868,16 @@ test("login --project says so when the member who approved the request has lost 
   assert.equal((await api(`/v1/auth/device/${started.user_code}/approve`, { method: "POST", token: member.token })).status, 200);
   assert.equal((await api(`/v1/team/members/${member.id}`, { method: "DELETE", token: state.token })).status, 200);
 
-  // the request this machine saved is collected, gives no key, and is dropped; the message ends with
-  // the command that asks again on this instance
+  // the request this machine saved is collected, gives no key, and is dropped; the message names
+  // the command that asks again on this instance in place of the server's generic one
   const rerun = await run("login", "--project", "gone-approver", "--json");
   assert.equal(rerun.status, 1, rerun.stderr);
   const { error } = JSON.parse(rerun.stdout);
   assert.equal(error.code, "access_denied");
   assert.match(error.message, /^The person who approved this sign-in request no longer has access to the project, so it gives no key\./);
   assert.ok(
-    error.message.endsWith(`; run \`locodeck login --project gone-approver --base-url ${BASE}\` to ask again`),
+    error.message.includes(`Start a new one with \`locodeck login --project gone-approver --base-url ${BASE}\` and ask`) &&
+      !error.message.includes("<slug>"),
     error.message,
   );
   assert.equal(config().pending_logins, undefined);
