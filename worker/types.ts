@@ -41,8 +41,6 @@ export type Bindings = {
   POLAR_CREDIT_PACKS?: string;
   // where Enterprise's "Contact us" leads (mailto: or https:)
   BILLING_CONTACT_URL?: string;
-  // comma-separated emails of instance admins, matched ignoring case (a secret or a var)
-  ADMIN_EMAILS?: string;
 };
 
 export type Variables = {

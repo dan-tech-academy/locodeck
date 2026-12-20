@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
-import { isAdminEmail } from "../billing.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
 import { accountPlanInsert, billingEnabled } from "../plans.ts";
 import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
@@ -43,11 +42,8 @@ authRoutes.post("/signup", async (c) => {
     }
   }
 
-  // An address listed in ADMIN_EMAILS gets the very answer a taken one gets, after the same lookup:
-  // admin rights go to an account that existed before its address was listed, never to whoever
-  // registers a listed address first, and the answer does not tell which addresses are listed.
   const existing = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
-  if (existing || isAdminEmail(c.env, email)) throw err(409, "conflict", "Email already registered");
+  if (existing) throw err(409, "conflict", "Email already registered");
 
   const id = uuid();
   const pwHash = await hashPassword(password);

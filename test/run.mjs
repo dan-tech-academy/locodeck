@@ -24,7 +24,6 @@ const BILLING_VARS = {
   POLAR_PRODUCT_PLUS: "prod_plus",
   POLAR_PRODUCT_PRO: "prod_pro",
   POLAR_CREDIT_PACKS: "prod_pack_5k:5000,prod_pack_25k:25000,prod_pack_100k:100000",
-  ADMIN_EMAILS: "admin@example.test",
   BILLING_CONTACT_URL: "mailto:sales@example.test",
 };
 

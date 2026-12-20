@@ -1,4 +1,4 @@
-// Admin: the instance admins named in ADMIN_EMAILS find accounts by email, set an account's plan
+// Admin: the instance admins (users.is_admin, set by the operator in the database) find accounts by email, set an account's plan
 // (with custom limits for Enterprise, whose payment happens outside the dashboard), set its seats
 // and grant AI credits. The API answers 403 to everyone else, and the page says so instead of a
 // broken list.

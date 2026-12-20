@@ -3,8 +3,8 @@
 // file plays Polar on that port with the stand-in in test/polar-stand-in.mjs, which answers product,
 // checkout, subscription and customer session requests and records what it received. Webhooks are
 // signed with the secret the server was given, as Polar signs them. Admin calls use
-// admin@example.test, the server's ADMIN_EMAILS: an account made under another address and then
-// given that one, as an operator lists an admin who has signed up (sign-up refuses a listed address).
+// admin@example.test, an account that signs up like any other and is then made an instance admin
+// as the operator does, by setting users.is_admin in the database.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -66,21 +66,16 @@ async function signUp(email, name) {
 }
 const newUser = (name) => signUp(`billing-${name}-${RUN}@example.com`, name);
 
-const logIn = (email) => post("/v1/auth/login", { email, password: "password123" });
+// Makes the account an instance admin, or takes the rights away, as the operator does in the database.
+const setAdmin = (user, admin) => d1(`UPDATE users SET is_admin = ${admin ? 1 : 0} WHERE id = ${literal(user.id)}`);
 
-// The instance admin. Sign-up refuses ADMIN_EMAILS' address, so the account is made under another
-// address and then given that one, as an operator lists an admin who has already signed up.
+// The instance admin: signs up like any other account, then is made an admin in the database.
 let adminAccount;
 function adminUser() {
   adminAccount ??= (async () => {
-    let login = await logIn(ADMIN_EMAIL);
-    if (login.status === 401) {
-      const placeholder = await newUser("admin-to-be");
-      d1(`UPDATE users SET email = ${literal(ADMIN_EMAIL)} WHERE id = ${literal(placeholder.id)}`);
-      login = await logIn(ADMIN_EMAIL);
-    }
-    assert.equal(login.status, 200, JSON.stringify(login.body));
-    return { id: login.body.user.id, email: ADMIN_EMAIL, token: login.body.token };
+    const admin = await signUp(ADMIN_EMAIL, "Admin");
+    setAdmin(admin, true);
+    return admin;
   })();
   return adminAccount;
 }
@@ -254,20 +249,6 @@ test("plans show no prices while Polar cannot be reached, and ask Polar again on
   );
   assert.deepEqual(soon.body.credit_packs.map((p) => p.price), [null, null, null]);
   assert.equal(polar.requests.length, mark);
-});
-
-// Before any test signs the admin in (adminUser), so no account holds the admin address yet.
-test("sign-up refuses an address listed in ADMIN_EMAILS exactly as it refuses a taken one", { skip: SKIP }, async () => {
-  const holders = () => d1(`SELECT COUNT(*) AS n FROM users WHERE email = ${literal(ADMIN_EMAIL)}`)[0].n;
-  assert.equal(holders(), 0, "the list alone refuses the address");
-  const taken = await newUser("taken");
-  const again = await post("/v1/auth/signup", { email: taken.email, password: "password123", name: "Again" });
-  assert.equal(again.status, 409, JSON.stringify(again.body));
-  for (const email of [ADMIN_EMAIL, "Admin@Example.TEST"]) {
-    const listed = await post("/v1/auth/signup", { email, password: "password123", name: "Admin" });
-    assert.deepEqual(listed, again, email);
-  }
-  assert.equal(holders(), 0);
 });
 
 test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new account on Free", { skip: SKIP }, async () => {
@@ -947,6 +928,25 @@ test("only instance admins manage accounts", { skip: SKIP }, async () => {
   }
   assert.equal((await get("/v1/admin/accounts")).status, 401);
   assert.equal((await billing(u)).plan.id, "free");
+});
+
+test("admin rights come from users.is_admin alone, and apply to sessions already signed in", { skip: SKIP }, async () => {
+  const u = await newUser("made-admin");
+  assert.equal(d1(`SELECT is_admin FROM users WHERE id = ${literal(u.id)}`)[0].is_admin, 0, "a new account is not an admin");
+  assert.equal((await billing(u)).admin, false);
+  assert.equal((await get("/v1/admin/accounts", { token: u.token })).status, 403);
+
+  setAdmin(u, true);
+  assert.equal((await billing(u)).admin, true);
+  const list = await get(`/v1/admin/accounts?q=${encodeURIComponent(u.email)}`, { token: u.token });
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.deepEqual(list.body.data.map((a) => a.id), [u.id]);
+
+  setAdmin(u, false);
+  assert.equal((await billing(u)).admin, false);
+  const revoked = await get("/v1/admin/accounts", { token: u.token });
+  assert.equal(revoked.status, 403, JSON.stringify(revoked.body));
+  assert.equal(revoked.body.error.code, "forbidden");
 });
 
 test("an admin finds accounts by email and lists the newest without a search", { skip: SKIP }, async () => {

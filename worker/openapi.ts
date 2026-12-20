@@ -433,7 +433,10 @@ const tags: Json[] = [
   },
   {
     name: "Admin",
-    description: "Instance admins (ADMIN_EMAILS) find accounts, set their plan and custom limits, and grant AI credits.",
+    description: text(
+      "Instance admins (users.is_admin, which the instance's operator sets in the database) find accounts,",
+      "set their plan and custom limits, and grant AI credits.",
+    ),
   },
 ];
 
@@ -2002,7 +2005,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     required: ["enabled", "admin"],
     properties: {
       enabled: { type: "boolean" },
-      admin: { type: "boolean", description: "Whether the user is an admin of this instance (ADMIN_EMAILS)." },
+      admin: { type: "boolean", description: "Whether the user is an admin of this instance (users.is_admin)." },
       plan: {
         type: "object",
         required: ["id", "name"],
@@ -2767,9 +2770,8 @@ const paths: JsonObject = {
       summary: "Create an account",
       description: text(
         "Creates a user account and returns a new user PAT (named signup) for it.",
-        "Not idempotent: signing up again with the same email returns 409, and so does an address listed as an",
-        "instance admin (ADMIN_EMAILS), which must have its account before it is listed. When",
-        "GET /v1/auth/config returns a turnstile_site_key, the request needs turnstile_token from the Turnstile",
+        "Not idempotent: signing up again with the same email returns 409. A new account is never an instance",
+        "admin; the instance's operator makes one in the database. When GET /v1/auth/config returns a turnstile_site_key, the request needs turnstile_token from the Turnstile",
         "widget: without one it gets 400, with one that does not pass 403. Sign-ups therefore happen in a browser",
         "on such instances. Sign-ups pause with 429 quota_exceeded once the instance has used up its daily write",
         "budget (see Rate limits).",
@@ -4782,7 +4784,7 @@ const paths: JsonObject = {
       summary: "Find accounts",
       description: text(
         "Lists accounts whose email contains q, newest first, at most 50; without q, the 50 newest accounts.",
-        "Each has its plan, limits, words stored, AI credits and seats. Instance admins (ADMIN_EMAILS) only; others get",
+        "Each has its plan, limits, words stored, AI credits and seats. Instance admins only; others get",
         "403. Works with billing off too. No side effects.",
       ),
       access: USER_ONLY,
@@ -5056,7 +5058,7 @@ function describeApi(origin: string): string {
       "usage, credits and seats, `POST /v1/billing/checkout` opens a checkout (or switches a live subscription),",
       "`POST /v1/billing/seats` sets the seats of a Plus or Pro subscription and `POST /v1/billing/portal` opens",
       "Polar's customer portal. Plans, seats and credits change when Polar's signed webhook reaches",
-      "`POST /v1/billing/webhook`. Instance admins (`ADMIN_EMAILS`) set an account's plan, with custom limits",
+      "`POST /v1/billing/webhook`. Instance admins (`users.is_admin`) set an account's plan, with custom limits",
       "and seats for Enterprise, and grant credits under `/v1/admin/accounts`.",
     ),
     "## Teams",
