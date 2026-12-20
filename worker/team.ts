@@ -1,9 +1,10 @@
 // Teams: a project owner invites people into the projects they own (migrations/0010_team_seats.sql).
 //
 // An invite goes to an email address; no email is sent. A person signed in with that address sees it
-// (GET /v1/invites), or opens the link the owner copies (<origin>/#/invites/<id>), and accepts or
-// declines it. The ID is no credential: only an account with the invited address can answer it.
-// Accepting puts the person on the owner's team and into every project of the invite that the owner
+// (GET /v1/invites) and can decline it. Accepting also needs the secret in the link the owner copies
+// and sends (<origin>/#/invites/<id>?t=<secret>), since sign-up does not prove that an account owns
+// its address: whoever registered the address first sees the invite, but cannot join without the
+// link. Only the owner's views of an invite carry the link. Accepting puts the person on the owner's team and into every project of the invite that the owner
 // still owns. Each person on a team holds one seat of the owner's plan however many of the owner's
 // projects they work in, and so does each pending invite; while billing is on, an invite needs a
 // free seat (402 plan_limit, limit seats) and seats beyond the plan's suspend the people who joined
@@ -33,7 +34,7 @@ import {
 } from "./plans.ts";
 import type { PlanId } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { EMAIL_RE, err, json, nowIso, uuid } from "./util.ts";
+import { EMAIL_RE, err, json, nowIso, randomSecret, sameSecret, uuid } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 type Ctx = Context<Env>;
@@ -49,7 +50,8 @@ type OwnedProject = ProjectRef & { id: string };
 const rowsOf = <T>(result: D1Result | undefined): T[] => (result?.results ?? []) as T[];
 
 const originOf = (c: Ctx) => new URL(c.req.url).origin;
-const inviteUrl = (origin: string, id: string) => `${origin}/#/invites/${id}`;
+// The link the owner sends: the dashboard's invite page with the invite's secret, which accepting needs.
+const inviteUrl = (origin: string, id: string, token: string) => `${origin}/#/invites/${id}?t=${token}`;
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -145,7 +147,7 @@ async function readTeam(env: Bindings, ownerId: string, origin: string): Promise
          WHERE p.owner_id = ?1 ORDER BY p.slug`,
       )
       .bind(ownerId),
-    db.prepare("SELECT id, email, created_at FROM team_invites WHERE owner_id = ?1 ORDER BY created_at, id").bind(ownerId),
+    db.prepare("SELECT id, email, token, created_at FROM team_invites WHERE owner_id = ?1 ORDER BY created_at, id").bind(ownerId),
     db
       .prepare(
         `SELECT tip.invite_id AS owner, p.slug, p.name FROM team_invites i
@@ -159,7 +161,7 @@ async function readTeam(env: Bindings, ownerId: string, origin: string): Promise
   const projectsOf = groupProjects(rowsOf<ProjectRef & { owner: string }>(memberProjects));
   const invitedTo = groupProjects(rowsOf<ProjectRef & { owner: string }>(inviteProjects));
   const people = rowsOf<{ user_id: string; name: string; email: string; joined_at: string }>(members);
-  const pending = rowsOf<{ id: string; email: string; created_at: string }>(invites);
+  const pending = rowsOf<{ id: string; email: string; token: string; created_at: string }>(invites);
   return {
     seats: { allowed, used: people.length + pending.length, enforced: billingEnabled(env) },
     members: people.map((m, position) => ({
@@ -174,7 +176,7 @@ async function readTeam(env: Bindings, ownerId: string, origin: string): Promise
       id: i.id,
       email: i.email,
       created_at: i.created_at,
-      url: inviteUrl(origin, i.id),
+      url: inviteUrl(origin, i.id, i.token),
       projects: invitedTo.get(i.id) ?? [],
     })),
   };
@@ -226,16 +228,17 @@ teamRoutes.post("/invites", async (c) => {
     }
   }
   const id = uuid();
+  const token = randomSecret();
   const createdAt = nowIso();
   let results: D1Result[];
   try {
     results = await db.batch([
       db
         .prepare(
-          `INSERT INTO team_invites (id, owner_id, email, created_at) SELECT ?1, ?2, ?3, ?4
+          `INSERT INTO team_invites (id, owner_id, email, token, created_at) SELECT ?1, ?2, ?3, ?6, ?4
            WHERE ?5 IS NULL OR ${seatsUsedSql("?2")} < ?5`,
         )
-        .bind(id, actor.userId, email, createdAt, allowed),
+        .bind(id, actor.userId, email, createdAt, allowed, token),
       db
         .prepare(
           `INSERT INTO team_invite_projects (invite_id, project_id) SELECT ?1, value FROM json_each(?2)
@@ -254,7 +257,7 @@ teamRoutes.post("/invites", async (c) => {
     id,
     email,
     created_at: createdAt,
-    url: inviteUrl(origin, id),
+    url: inviteUrl(origin, id, token),
     projects: projects.map(({ slug, name }) => ({ slug, name })),
   };
   return json(view, 201);
@@ -387,9 +390,11 @@ teamRoutes.delete("/members/:userId", async (c) => {
 
 type ReceivedInvite = { id: string; owner: { name: string; email: string }; projects: ProjectRef[]; created_at: string };
 
-// The pending invites to the caller's email address, ignoring case.
+// The pending invites to the caller's email address, ignoring case. They carry no link: accepting
+// needs the one the owner sent.
 inviteRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
+  requireScope(actor, "read");
   const db = c.env.DB;
   const email = await userEmail(db, actor.userId);
   const [invites, projects] = await db.batch([
@@ -423,22 +428,30 @@ inviteRoutes.get("/", async (c) => {
 const inviteNotFound = () =>
   err(404, "not_found", "Invite not found: it was canceled or answered already, or it is for another email address");
 
+const INVITE_LINK_NEEDED = "Open the invite link the project owner sent you to accept this invite.";
+
 /**
- * Accepts an invite to the caller's address: the caller joins the owner's team, last in the seat
- * order, and every project of the invite the owner still owns. Accepting always works, since the
- * invite held a seat; if the owner's seats shrank since, the new member is the one suspended until
- * seats return. One transaction joins and removes the invite, so an invite is accepted once.
+ * Accepts an invite to the caller's address with the secret of its link (`token`): the caller joins
+ * the owner's team, last in the seat order, and every project of the invite the owner still owns.
+ * An invite to another address is not found (404), and without the link's secret the invite is
+ * refused (403): sign-up does not prove an address, so the link the owner sent is what shows the
+ * caller was invited. Accepting always works otherwise, since the invite held a seat; if the
+ * owner's seats shrank since, the new member is the one suspended until seats return. One
+ * transaction joins and removes the invite, so an invite is accepted once.
  */
 inviteRoutes.post("/:id/accept", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
+  const body = await jsonObject(c);
   const db = c.env.DB;
   const id = c.req.param("id");
   const email = await userEmail(db, actor.userId);
   const invite = await db
-    .prepare("SELECT owner_id FROM team_invites WHERE id = ? AND email = ? AND owner_id <> ?")
+    .prepare("SELECT owner_id, token FROM team_invites WHERE id = ? AND email = ? AND owner_id <> ?")
     .bind(id, email, actor.userId)
-    .first<{ owner_id: string }>();
+    .first<{ owner_id: string; token: string }>();
   if (!invite) throw inviteNotFound();
+  const token = typeof body.token === "string" && body.token.length <= 200 ? body.token : "";
+  if (!(await sameSecret(token, invite.token))) throw err(403, "forbidden", INVITE_LINK_NEEDED);
   const projects = await db
     .prepare(
       `SELECT p.slug, p.name FROM team_invite_projects tip JOIN projects p ON p.id = tip.project_id AND p.owner_id = ?2
@@ -473,7 +486,8 @@ inviteRoutes.post("/:id/accept", async (c) => {
   return json({ projects: projects.results ?? [] });
 });
 
-// Declines an invite to the caller's address, which frees the seat it held.
+// Declines an invite to the caller's address, which frees the seat it held. It needs no link: the
+// invite goes away, which gives nobody access.
 inviteRoutes.post("/:id/decline", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const db = c.env.DB;

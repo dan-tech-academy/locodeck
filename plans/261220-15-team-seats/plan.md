@@ -13,7 +13,7 @@ Preview of the agreed end state: `plans/reports/261220-0133-advise-team-seats-pr
 - One person is one seat, however many of the owner's projects they join.
 - Seats sell on Plus and Pro only, at $9 per seat per month, with no seats included. Free cannot invite. An instance admin sets Enterprise seats (billed outside the system). With billing off, teams are unlimited.
 - The owner buys seats ahead on the Billing page. Pending invites hold a seat. The owner cannot lower seats below the people holding them.
-- Invites go by email address; no email is sent. A person who signs in (or signs up) with that address sees the invite and accepts or declines it. The owner can copy a link to it.
+- Invites go by email address; no email is sent. A person who signs in (or signs up) with that address sees the invite and can decline it. Accepting also needs the link the owner copies and sends, which carries a secret. (Changed by the user on 2026-12-20, after the isolated review found that sign-up does not verify addresses, so whoever registered an address first could accept invites to it.)
 - One member role: everything inside a project except renaming or deleting it, managing members, and billing.
 - Writes by members count against the owner's words, AI credits and API key limits.
 - When fewer seats are paid than people hold them, the people added last are suspended until seats return. The owner can choose whom to keep. No data is deleted.
@@ -23,7 +23,7 @@ Preview of the agreed end state: `plans/reports/261220-0133-advise-team-seats-pr
 
 Defaults chosen by the orchestrator (reversible):
 
-- Invites do not expire; the owner cancels them. The invite link is `#/invites/<id>`. The ID is no credential: only an account signed in with the invited address can accept it.
+- Invites do not expire; the owner cancels them. The invite link is `#/invites/<id>?t=<secret>`; the ID alone is not enough. Accepting needs the secret and an account signed in with the invited address (approved by the user on 2026-12-20, see the decision above). The secret is 32 random bytes in base64url, stored as it is, like a webhook secret, because the owner must be able to copy the link again from the Team page; without an account with the invited address it accepts nothing.
 - Accepting adds the person to every project in the invite that the inviter still owns.
 - Seat order is the join order; "keep" moves a person to the front. Adding a team member to another project takes no new seat. Removing someone from the Team removes them from all the owner's projects. A member who leaves their last project of an owner leaves that owner's team.
 - Members may toggle `auto_mt`; only the owner renames or deletes.
@@ -60,6 +60,8 @@ CREATE TABLE team_invites (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   email TEXT NOT NULL COLLATE NOCASE,
+  -- the secret of the invite link, which accepting needs
+  token TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (owner_id, email)
 );
@@ -112,8 +114,9 @@ Team (the caller as owner):
 
 Invitee:
 
-- `GET /v1/invites` (`requireUser`): `{ data: [{ id, owner: { name, email }, projects: [{ slug, name }], created_at }] }` for the caller's email (case-insensitive).
-- `POST /v1/invites/:id/accept` (`requireSessionUser`) -> `{ projects: [{ slug, name }] }`; 404 when no invite with that ID is addressed to the caller's email. `POST /v1/invites/:id/decline` -> `{ ok: true }`.
+- `GET /v1/invites` (`requireUser`, read scope): `{ data: [{ id, owner: { name, email }, projects: [{ slug, name }], created_at }] }` for the caller's email (case-insensitive). It never carries the invite's link or secret.
+- `POST /v1/invites/:id/accept` (`requireSessionUser`) `{ token }` -> `{ projects: [{ slug, name }] }`; 404 when no invite with that ID is addressed to the caller's email; 403 `forbidden` ("Open the invite link the project owner sent you to accept this invite.") when `token` is missing or is not the link's secret (compared in constant time). `POST /v1/invites/:id/decline` -> `{ ok: true }`, no token needed.
+- The owner's views of an invite (`GET /v1/team`, `POST` and `PATCH /v1/team/invites`) carry the link with the secret in `url`: `<origin>/#/invites/<id>?t=<secret>`.
 
 Project members:
 

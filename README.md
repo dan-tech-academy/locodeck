@@ -302,11 +302,11 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 | Method | Path | Description |
 |---|---|---|
 | GET | `/v1/team` | the caller's team: `{seats: {allowed, used, enforced}, members, invites}`, members in seat order with `suspended` and their projects |
-| POST | `/v1/team/invites` | `{email, projects: [slug]}` → 201 invite with its `url`; 402 `plan_limit` (`limit: "seats"`) without a free seat, 409 for your own address, someone already on the team or a pending invite to the address |
+| POST | `/v1/team/invites` | `{email, projects: [slug]}` → 201 invite with its `url`, the link to send, whose secret accepting needs; 402 `plan_limit` (`limit: "seats"`) without a free seat, 409 for your own address, someone already on the team or a pending invite to the address |
 | PATCH/DELETE | `/v1/team/invites/:id` | replace the invite's `projects` / cancel it |
 | PATCH/DELETE | `/v1/team/members/:userId` | `{projects?, keep?: true}`: replace their projects (an empty list keeps their seat), keep them active ahead of others / remove them from the team and all your projects |
-| GET | `/v1/invites` | the pending invites to the caller's email address |
-| POST | `/v1/invites/:id/accept`, `/decline` | answer an invite → `{projects}` / `{ok: true}` |
+| GET | `/v1/invites` | the pending invites to the caller's email address, without their links |
+| POST | `/v1/invites/:id/accept`, `/decline` | answer an invite: accept with `{token}`, the `t` parameter of the invite link (403 without it) → `{projects}` / decline → `{ok: true}` |
 | GET | `/v1/projects/:slug/members` | the project's people, owner first, with `role` and `suspended`; emails only for the owner |
 | PUT/DELETE | `/v1/projects/:slug/members/:userId` | add someone on your team to the project (owner only, no new seat) / remove a member, or leave when it is yourself |
 
@@ -469,7 +469,7 @@ Enterprise is sold by contact: its Contact us button leads to `BILLING_CONTACT_U
 
 ## Teams and seats
 
-A project's owner invites people into the projects they own from the Team page, or from Members in a project's settings: an email address and the projects to share. No email is sent: the owner copies the invite's link and sends it, and the invited person also sees the invite on their dashboard once signed in with that address (an account with the address is needed; the link alone gives nothing). Accepting puts them on the owner's team and into the invite's projects; they can decline instead, and the owner can change an invite's projects or cancel it while it waits. Later, the owner adds someone already on the team to more projects, changes their projects or removes them from the team, which takes their access to every project of the owner at once. A member leaves a project with Leave in its settings, and leaving the last of an owner's projects leaves that owner's team.
+A project's owner invites people into the projects they own from the Team page, or from Members in a project's settings: an email address and the projects to share. No email is sent: the owner copies the invite's link and sends it to the person themselves. The link is what lets them accept: it carries a secret, and accepting needs it as well as an account signed in with the invited address, since sign-up does not verify addresses. The invited person also sees the invite on their dashboard once signed in with that address and can decline it there, but accepting needs the link. Accepting puts them on the owner's team and into the invite's projects; they can decline instead, and the owner can change an invite's projects or cancel it while it waits. Later, the owner adds someone already on the team to more projects, changes their projects or removes them from the team, which takes their access to every project of the owner at once. A member leaves a project with Leave in its settings, and leaving the last of an owner's projects leaves that owner's team.
 
 There is one member role. Members do everything in the owner's projects that the owner does, keys, languages, translations, import and export, machine translation, screenshots, webhooks, project API keys and approving `locodeck login --project` in the browser, except renaming or deleting the project, managing its members and its billing, which get 403 `forbidden`. What members write counts against the owner's plan: the owner's words, AI credits and API keys per project. Project API keys belong to the project, not to whoever created them, so they keep working after that person leaves. Members see the owner's projects they work in on their project list with the owner's name; the CLI and the MCP server work on them with the member's token as on their own.
 

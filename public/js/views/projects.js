@@ -89,7 +89,7 @@ function invitesBanner(invites) {
   const one = invites.length === 1 ? invites[0] : null;
   return html`<div class="callout callout--accent invites-banner">${icon("mail")}<div class="callout__body">
     <span class="callout__title">${one ? inviteTitle(one) : `You have ${fmtNumber(invites.length)} pending invites`}</span>
-    <span>${one ? projectNames(one.projects) : "Accept an invite to work in other people's projects."}</span>
+    <span>${one ? projectNames(one.projects) : "To accept one, open the invite link its owner sent you."}</span>
     <span class="callout__actions"><a class="btn btn--primary btn--sm" href="#/invites${one ? `/${enc(one.id)}` : ""}">Review ${one ? "invite" : "invites"}</a></span>
   </div></div>`;
 }

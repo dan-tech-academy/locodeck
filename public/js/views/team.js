@@ -1,12 +1,13 @@
 // Team: the people the signed-in user invited into the projects they own, in seat order, and the
 // invites still waiting for an answer. Each person holds one seat however many of the projects they
 // join, and so does each pending invite. No email is sent: the owner copies an invite's link and
-// sends it, and the invited person accepts after signing in with that address.
+// sends it, and the invited person accepts from that link after signing in with that address. The
+// link holds the invite's secret, which accepting needs.
 import { api, enc } from "../api.js";
 import { listProjects } from "../session.js";
 import { html, raw, nextId, plural, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { pageHeader, emptyState, skeletonLines, setBusy, badge, copyButton, copyText, showErrorBox } from "../ui/widgets.js";
+import { pageHeader, emptyState, skeletonLines, setBusy, badge, copyButton, copyText, inlineCopy, showErrorBox } from "../ui/widgets.js";
 import { openDialog, confirmDialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
@@ -80,7 +81,7 @@ export async function render(ctx) {
     ${section(
       "invite-title",
       "Invite someone",
-      "No email is sent: copy the invite link and send it yourself. The person accepts it after logging in or signing up with this address.",
+      "No email is sent: copy the invite link and send it yourself. The link is what lets the person accept, after logging in or signing up with this address.",
       inviteBody,
     )}
     ${section(
@@ -263,6 +264,21 @@ export async function render(ctx) {
     load();
   };
 
+  // The link of a new invite, to copy and send: it is what lets the person accept.
+  const inviteCreated = (invite, email) => {
+    const link = inviteLink(invite);
+    return openDialog({
+      title: "Invite created",
+      description: `Send this link to ${email}. No email is sent.`,
+      hideCancel: true,
+      submitLabel: "Done",
+      body: html`<div class="stack">
+        ${link ? inlineCopy(link, { label: "Copy invite link" }) : html`<p class="muted">Copy the link from the invite's row below.</p>`}
+        <p class="muted">They accept it after logging in or signing up with ${email}. Anyone signed in with that address can see the invite, but only the link lets them accept it, so send it to them alone. You can copy it again from the invite's row.</p>
+      </div>`,
+    }).result;
+  };
+
   const copyInvite = async (invite) => {
     const link = inviteLink(invite);
     const ok = link ? await copyText(link) : false;
@@ -336,11 +352,8 @@ export async function render(ctx) {
           const invite = await api("/v1/team/invites", { method: "POST", body: { email, projects: slugs } });
           if (ctx.signal.aborted) return;
           emailInput.value = "";
-          toast("Invite created", {
-            detail: `Send ${email} the invite link. They accept it after logging in with that address.`,
-            action: { label: "Copy link", onClick: () => copyInvite({ ...invite, email: invite?.email || email }) },
-          });
           await load();
+          if (!ctx.signal.aborted) inviteCreated(invite, invite?.email || email);
         } catch (err) {
           if (ctx.signal.aborted || err?.name === "AbortError") return;
           const field = err?.details?.field;

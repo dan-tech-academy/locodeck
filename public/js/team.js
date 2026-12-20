@@ -32,12 +32,22 @@ export function projectNames(projects) {
   return names.length ? names.join(", ") : "No projects";
 }
 
-// The link the owner sends an invited person: the API's `url`, or the same address made from the
-// invite's ID when an older server leaves it out.
-export function inviteLink(invite, origin = globalThis.location?.origin || "") {
-  const url = String(invite?.url ?? "").trim();
-  if (url) return url;
-  return invite?.id ? `${origin}/#/invites/${encodeURIComponent(invite.id)}` : "";
+// The link the owner sends an invited person: the API's `url`, which holds the invite's secret.
+// Accepting needs that secret, so no link can be made from the invite's ID alone.
+export function inviteLink(invite) {
+  return String(invite?.url ?? "").trim();
+}
+
+// The secret of an invite link, from the query of the invite page (#/invites/<id>?t=<secret>);
+// empty when the page was opened without it, from the banner or the invites list.
+export function inviteToken(query) {
+  return String(query?.get?.("t") ?? "").trim();
+}
+
+// The invite page of an invite, with the link's secret when there is one, so signing in again comes
+// back to a page that can still accept it.
+export function invitePage(id, token = "") {
+  return `#/invites/${encodeURIComponent(id)}${token ? `?t=${encodeURIComponent(token)}` : ""}`;
 }
 
 // "Dan invited you to 2 projects", for an invite of GET /v1/invites.

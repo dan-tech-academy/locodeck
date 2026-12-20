@@ -120,6 +120,7 @@ type SchemaName =
   | "TeamInviteUpdateRequest"
   | "TeamMemberUpdateRequest"
   | "ReceivedInvite"
+  | "InviteAcceptRequest"
   | "InviteAccepted"
   | "ProjectMember"
   | "PlanId"
@@ -338,6 +339,7 @@ const EXAMPLE_DEVICE_CODE = "ldk_dev_89abcdef0123456789abcdef0123456789abcdef012
 const EXAMPLE_CLIENT_ID = "https://agent.example.com/oauth/client.json";
 const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
+const INVITE_TOKEN = "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
 
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
@@ -1732,8 +1734,9 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "string",
         format: "uri",
         description: text(
-          "The dashboard page where the invited person answers the invite. No email is sent: share this link.",
-          "It is no credential, as only an account with the invited address can answer.",
+          "The link to share with the invited person (no email is sent): the dashboard page where they answer the",
+          "invite, with the invite's secret in its t parameter. Accepting needs that secret and an account with the",
+          "invited address, so keep the link between you and them. Only the owner's views of an invite carry it.",
         ),
       },
       projects: { ...arrayOf(schemaRef("ProjectRef")), description: "The projects accepting adds them to, by slug." },
@@ -1811,6 +1814,17 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       projects: arrayOf(schemaRef("ProjectRef")),
       created_at: TIMESTAMP,
+    },
+  },
+  InviteAcceptRequest: {
+    type: "object",
+    required: ["token"],
+    properties: {
+      token: {
+        type: "string",
+        maxLength: 200,
+        description: "The secret in the t parameter of the invite link the owner sent (TeamInvite url).",
+      },
     },
   },
   InviteAccepted: {
@@ -2318,7 +2332,8 @@ const responses: Record<ResponseName, JsonObject> = {
       "The credentials are valid but not allowed here (code forbidden): a project API key lacks a scope listed",
       "in x-required-scope or belongs to another project, an app connected through OAuth (via MCP) called a",
       "consent, connected-app or team operation that needs a signed-in user, or a member of the project's team",
-      "called an operation only its owner may (renaming or deleting the project, managing its members). Use a",
+      "called an operation only its owner may (renaming or deleting the project, managing its members), or an",
+      "invite was accepted without the secret of the link its owner sent. Use a",
       "key with the listed scopes, or a user PAT. Code seat_suspended instead: the caller is a member whose",
       "access is paused because the owner's plan has fewer seats than people on the team; it returns when the",
       "owner adds a seat, removes someone or keeps this member.",
@@ -2332,6 +2347,11 @@ const responses: Record<ResponseName, JsonObject> = {
         "This action needs a signed-in session, not a connected app",
       ),
       ownerOnly: errorExample("Owner-only operation", "forbidden", "Only the project's owner can delete it"),
+      inviteLink: errorExample(
+        "Invite accepted without its link",
+        "forbidden",
+        "Open the invite link the project owner sent you to accept this invite.",
+      ),
       seatSuspended: errorExample(
         "Member suspended for want of seats",
         "seat_suspended",
@@ -4181,7 +4201,7 @@ const paths: JsonObject = {
               id: INVITE_ID,
               email: "chi@example.com",
               created_at: T3,
-              url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+              url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
               projects: [{ slug: "demo-app", name: "Demo App" }],
             },
           ],
@@ -4196,7 +4216,8 @@ const paths: JsonObject = {
       summary: "Invite a person by email",
       description: text(
         "Invites the person with this email address into some of the caller's projects. No email is sent: share",
-        "the returned url, or the person sees the invite after signing in with that address. The invite holds a",
+        "the returned url, which accepting needs; the person also sees the invite after signing in with that",
+        "address, but can only decline it from there. The invite holds a",
         "seat until it is answered or canceled, so on an instance with plans it needs a free one: Free has none",
         "and gets 402 plan_limit (limit seats), as does Plus or Pro with every seat taken. 400 for a bad email, an",
         "empty projects list or a slug the caller does not own (details.field projects); 409 for the caller's own",
@@ -4211,7 +4232,7 @@ const paths: JsonObject = {
           id: INVITE_ID,
           email: "chi@example.com",
           created_at: T3,
-          url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+          url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
           projects: [{ slug: "demo-app", name: "Demo App" }],
         }),
       },
@@ -4236,7 +4257,7 @@ const paths: JsonObject = {
           id: INVITE_ID,
           email: "chi@example.com",
           created_at: T3,
-          url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+          url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
           projects: [
             { slug: "demo-app", name: "Demo App" },
             { slug: "shop", name: "Shop" },
@@ -4312,9 +4333,11 @@ const paths: JsonObject = {
       summary: "List invites to the caller",
       description: text(
         "Lists the pending invites to the caller's email address (ignoring case), oldest first, with who sent",
-        "each and the projects it adds the caller to. Not paginated. No side effects.",
+        "each and the projects it adds the caller to. The invites carry no link: accepting one needs the link its",
+        "owner sent. An app connected through OAuth needs the read scope. Not paginated. No side effects.",
       ),
       access: USER_ONLY,
+      errors: [403],
       responses: {
         "200": jsonResponse("Invites to the caller.", listOf("ReceivedInvite"), {
           data: [
@@ -4336,13 +4359,16 @@ const paths: JsonObject = {
       tag: "Team",
       summary: "Accept an invite",
       description: text(
-        "Accepts an invite to the caller's email address: the caller joins the owner's team, last in its seat",
-        "order, and every project of the invite the owner still owns. It always works, since the invite held a",
-        "seat; if the owner's seats shrank since, the caller's access stays paused until seats return. 404 when no",
-        "pending invite with this id is addressed to the caller. No request body. Apps connected through OAuth",
-        "cannot call this operation.",
+        "Accepts an invite to the caller's email address with the secret of the invite link the owner sent",
+        "(token, the t parameter of the link): the caller joins the owner's team, last in its seat order, and",
+        "every project of the invite the owner still owns. 404 when no pending invite with this id is addressed",
+        "to the caller; 403 forbidden when token is missing or wrong, since sign-up does not prove an address and",
+        "the link is what shows the caller was invited. Otherwise it always works, since the invite held a seat;",
+        "if the owner's seats shrank since, the caller's access stays paused until seats return. Apps connected",
+        "through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
+      requestBody: jsonBody("InviteAcceptRequest", { token: INVITE_TOKEN }),
       errors: [403, 404],
       responses: {
         "200": jsonResponse("Joined.", schemaRef("InviteAccepted"), { projects: [{ slug: "demo-app", name: "Demo App" }] }),
@@ -4356,9 +4382,9 @@ const paths: JsonObject = {
       tag: "Team",
       summary: "Decline an invite",
       description: text(
-        "Declines an invite to the caller's email address, which frees the seat it held. 404 when no pending",
-        "invite with this id is addressed to the caller. No request body. Apps connected through OAuth cannot",
-        "call this operation.",
+        "Declines an invite to the caller's email address, which frees the seat it held. It needs no link. 404",
+        "when no pending invite with this id is addressed to the caller. No request body. Apps connected through",
+        "OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       errors: [403, 404],
@@ -4878,8 +4904,10 @@ function describeApi(origin: string): string {
     "## Teams",
     text(
       "A project owner invites people by email into the projects they own (`POST /v1/team/invites`); no email is",
-      "sent, so the owner shares the invite's url, and the invited person sees it under `GET /v1/invites` once",
-      "signed in with that address. Accepting puts them on the owner's team and into the invite's projects.",
+      "sent, so the owner shares the invite's url, which carries the secret accepting needs. The invited person",
+      "also sees the invite under `GET /v1/invites` once signed in with that address, and accepts it with the",
+      "link's secret (`POST /v1/invites/{id}/accept`), which puts them on the owner's team and into the invite's",
+      "projects.",
       "`GET /v1/team` lists the owner's team and pending invites, `/v1/team/members/{userId}` changes a person's",
       "projects or removes them, and `/v1/projects/{slug}/members` lists, adds and removes the people of one",
       "project; a member leaves a project by removing themselves.",

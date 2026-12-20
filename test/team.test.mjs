@@ -71,11 +71,14 @@ const ref = (project) => ({ slug: project.slug, name: project.name });
 
 const invite = (owner, email, projects) => post("/v1/team/invites", { email, projects: projects.map((p) => p.slug) }, owner.token);
 const team = async (owner) => expectStatus(await get("/v1/team", owner.token), 200, "team");
+// The secret in an invite's link, <origin>/#/invites/<id>?t=<secret>, which accepting needs.
+const tokenOf = (sent) => new URLSearchParams(sent.url.split("?")[1]).get("t");
+const accept = (sent, user, token = tokenOf(sent)) => post(`/v1/invites/${sent.id}/accept`, token === undefined ? undefined : { token }, user.token);
 
-// Invites `user` into `projects` and accepts the invite as them.
+// Invites `user` into `projects` and accepts the invite as them, with its link.
 async function join(owner, user, projects) {
   const sent = expectStatus(await invite(owner, user.email, projects), 201, "invite");
-  expectStatus(await post(`/v1/invites/${sent.id}/accept`, undefined, user.token), 200, "accept");
+  expectStatus(await accept(sent, user), 200, "accept");
 }
 
 const state = {};
@@ -113,13 +116,15 @@ test("an invite names an address and projects the owner owns, once per address",
   expectError(await invite(owner, owner.email.toUpperCase(), [app]), 409, "conflict", "own address");
   expectError(await invite({ token: undefined }, member.email, [app]), 401, "unauthorized");
 
-  // the address is kept in lower case, and the projects come back by slug
+  // the address is kept in lower case, and the projects come back by slug; the link carries a
+  // secret of 32 random bytes in base64url
   const created = expectStatus(await invite(owner, `  ${member.email.toUpperCase()} `, [site, app, app]), 201);
+  assert.match(tokenOf(created), /^[A-Za-z0-9_-]{43}$/);
   assert.deepEqual(created, {
     id: created.id,
     email: member.email,
     created_at: created.created_at,
-    url: `${ORIGIN}/#/invites/${created.id}`,
+    url: `${ORIGIN}/#/invites/${created.id}?t=${tokenOf(created)}`,
     projects: [ref(app), ref(site)],
   });
   expectError(await invite(owner, member.email, [app]), 409, "conflict", "pending invite");
@@ -135,14 +140,15 @@ test("only the invited address sees an invite and can answer it", async () => {
   });
   assert.deepEqual(expectStatus(await get("/v1/invites", stranger.token), 200), { data: [] });
   assert.deepEqual(expectStatus(await get("/v1/invites", owner.token), 200), { data: [] });
-  expectError(await post(`/v1/invites/${sent.id}/accept`, undefined, stranger.token), 404, "not_found");
+  // the invite's link does not open it to another account
+  expectError(await accept(sent, stranger), 404, "not_found");
   expectError(await post(`/v1/invites/${sent.id}/decline`, undefined, stranger.token), 404, "not_found");
   // nor does anyone but its owner change or cancel it
   expectError(await patch(`/v1/team/invites/${sent.id}`, { projects: [app.slug] }, stranger.token), 404, "not_found");
   expectError(await del(`/v1/team/invites/${sent.id}`, member.token), 404, "not_found");
   assert.equal((await team(owner)).invites.length, 1);
 
-  // the owner narrows it to one project
+  // the owner narrows it to one project; the link stays the same
   const narrowed = expectStatus(await patch(`/v1/team/invites/${sent.id}`, { projects: [app.slug] }, owner.token), 200);
   assert.deepEqual(narrowed, { ...sent, projects: [ref(app)] });
   expectError(await patch(`/v1/team/invites/${sent.id}`, { projects: [] }, owner.token), 400, "validation");
@@ -150,9 +156,9 @@ test("only the invited address sees an invite and can answer it", async () => {
 
 test("accepting joins the owner's team and the invite's projects, once", async () => {
   const { owner, member, app, site, invite: sent } = state;
-  const accepted = expectStatus(await post(`/v1/invites/${sent.id}/accept`, undefined, member.token), 200);
+  const accepted = expectStatus(await accept(sent, member), 200);
   assert.deepEqual(accepted, { projects: [ref(app)] });
-  expectError(await post(`/v1/invites/${sent.id}/accept`, undefined, member.token), 404, "not_found", "accepted twice");
+  expectError(await accept(sent, member), 404, "not_found", "accepted twice");
   assert.deepEqual(expectStatus(await get("/v1/invites", member.token), 200), { data: [] });
 
   const now = await team(owner);
@@ -191,12 +197,55 @@ test("accepting joins the owner's team and the invite's projects, once", async (
   expectError(await get(`/v1/projects/${site.slug}`, member.token), 404, "not_found");
 });
 
+test("accepting needs the secret of the invite's link as well as the invited address; declining needs no link", async () => {
+  const owner = await newUser("linker");
+  const project = await newProject(owner, "linked");
+  // whoever registered the invited address sees the invite: sign-up does not prove an address
+  const holder = await newUser("holder");
+  const other = await newUser("other-account");
+  const sent = expectStatus(await invite(owner, holder.email, [project]), 201);
+  const token = tokenOf(sent);
+  assert.equal((await team(owner)).invites[0].url, sent.url, "the owner can copy the link again");
+
+  // the invitee's list shows the invite without its link or secret
+  const seen = expectStatus(await get("/v1/invites", holder.token), 200).data;
+  assert.deepEqual(seen.map((i) => Object.keys(i).sort()), [["created_at", "id", "owner", "projects"]]);
+  assert.ok(!JSON.stringify(seen).includes(token));
+
+  const wrong = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
+  for (const [body, what] of [
+    [undefined, "no body"],
+    [{}, "no token"],
+    [{ token: "" }, "an empty token"],
+    [{ token: 42 }, "a token that is not a string"],
+    [{ token: wrong }, "a wrong token"],
+    [{ token: sent.id }, "the invite's ID"],
+  ]) {
+    const error = expectError(await post(`/v1/invites/${sent.id}/accept`, body, holder.token), 403, "forbidden", what);
+    assert.equal(error.message, "Open the invite link the project owner sent you to accept this invite.", what);
+  }
+  expectError(await get(`/v1/projects/${project.slug}`, holder.token), 404, "not_found");
+  assert.equal((await team(owner)).invites.length, 1, "a refused accept leaves the invite pending");
+
+  // the right secret from another account is refused as before
+  expectError(await accept(sent, other, token), 404, "not_found");
+
+  // the right secret and the invited address join
+  assert.deepEqual(expectStatus(await accept(sent, holder, token), 200), { projects: [ref(project)] });
+  expectStatus(await get(`/v1/projects/${project.slug}`, holder.token), 200);
+
+  // declining needs no link
+  const declined = expectStatus(await invite(owner, other.email, [project]), 201);
+  expectStatus(await post(`/v1/invites/${declined.id}/decline`, undefined, other.token), 200);
+  expectError(await accept(declined, other), 404, "not_found");
+});
+
 test("declining or canceling an invite ends it", async () => {
   const { owner, app } = state;
   const decliner = await newUser("decliner");
   const declined = expectStatus(await invite(owner, decliner.email, [app]), 201);
   assert.deepEqual(expectStatus(await post(`/v1/invites/${declined.id}/decline`, undefined, decliner.token), 200), { ok: true });
-  expectError(await post(`/v1/invites/${declined.id}/accept`, undefined, decliner.token), 404, "not_found");
+  expectError(await accept(declined, decliner), 404, "not_found");
   expectError(await get(`/v1/projects/${app.slug}`, decliner.token), 404, "not_found");
 
   // an invite to an address without an account yet, canceled

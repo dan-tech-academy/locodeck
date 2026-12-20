@@ -404,7 +404,7 @@ test("an admin's seat limit is empty for the plan's own, -1 for unlimited, or a 
 });
 
 test("projects say whether the user owns them or works in them for their owner", () => {
-  const { roleLabel, isMemberProject, ownedProjects, personLabel, projectNames, inviteTitle, inviteLink } = team;
+  const { roleLabel, isMemberProject, ownedProjects, personLabel, projectNames, inviteTitle } = team;
   assert.equal(roleLabel({ role: "owner", owner: { id: "u1", name: "Me" } }), "Owner");
   assert.equal(roleLabel({ slug: "old" }), "Owner", "a project listed without a role is the user's own");
   assert.equal(roleLabel({ role: "member", owner: { id: "u2", name: "Dan" } }), "Member, owned by Dan");
@@ -421,11 +421,53 @@ test("projects say whether the user owns them or works in them for their owner",
   assert.equal(inviteTitle({ owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "a" }, { slug: "b" }] }), "Dan invited you to 2 projects");
   assert.equal(inviteTitle({ owner: { name: "", email: "dan@example.test" }, projects: [{ slug: "a" }] }), "dan@example.test invited you to 1 project");
   assert.equal(inviteTitle({ owner: { name: "Dan" }, projects: [] }), "Dan invited you to their team");
+});
 
-  assert.equal(inviteLink({ id: "inv1", url: "https://locodeck.test/#/invites/inv1" }), "https://locodeck.test/#/invites/inv1");
-  assert.equal(inviteLink({ id: "a b" }, "https://other.test"), "https://other.test/#/invites/a%20b", "made from the ID when the API sends no url");
-  assert.equal(inviteLink({ id: "inv2" }), "https://locodeck.test/#/invites/inv2");
+test("an invite link carries its secret, which the invite page reads and keeps through signing in", async () => {
+  const { inviteLink, inviteToken, invitePage } = team;
+  const { parseHash, safeNext } = await import("../public/js/router.js");
+  const url = "https://locodeck.test/#/invites/inv1?t=Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
+  assert.equal(inviteLink({ id: "inv1", url }), url);
+  assert.equal(inviteLink({ id: "inv2" }), "", "no link without the API's url: the ID alone accepts nothing");
   assert.equal(inviteLink({}), "");
+
+  // the hash router keeps the secret in the query of the invite page
+  const { path, query } = parseHash(new URL(url).hash);
+  assert.equal(path, "/invites/inv1");
+  assert.equal(inviteToken(query), "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz");
+  assert.equal(inviteToken(new URLSearchParams("")), "", "opened from the banner or the list");
+  assert.equal(inviteToken(undefined), "");
+
+  // signing in and coming back leads to the same page, secret included
+  const back = invitePage("inv1", "a-b_c");
+  assert.equal(back, "#/invites/inv1?t=a-b_c");
+  assert.equal(safeNext(decodeURIComponent(encodeURIComponent(back))), back);
+  assert.equal(invitePage("a b"), "#/invites/a%20b");
+});
+
+test("an invite opened from its link can be accepted; opened without it, only declined, with how to accept", async () => {
+  const { inviteRow } = await import("../public/js/views/invites.js");
+  const invite = { id: "inv1", owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "app", name: "App" }], created_at: "2026-12-20T00:00:00Z" };
+  const linked = String(inviteRow(invite, { wanted: "inv1", token: "secret" }));
+  assert.match(linked, /data-action="accept" data-id="inv1"/);
+  assert.match(linked, /data-action="decline" data-id="inv1"/);
+  assert.match(linked, /aria-current="true"/);
+  assert.ok(!linked.includes("data-needs-link"));
+
+  for (const [options, what] of [
+    [{}, "from the banner or the list"],
+    [{ wanted: "inv1" }, "a link without its secret"],
+    [{ wanted: "inv2", token: "secret" }, "the link of another invite"],
+  ]) {
+    const row = String(inviteRow(invite, options));
+    assert.ok(!row.includes('data-action="accept"'), what);
+    assert.match(row, /data-action="decline" data-id="inv1"/, what);
+    assert.match(row, /To accept, open the invite link Dan sent you\./, what);
+    assert.match(row, /Dan invited you to 1 project/, what);
+    assert.match(row, /App/, what);
+  }
+  // names from the API are escaped
+  assert.match(String(inviteRow({ ...invite, owner: { name: "<b>Eve</b>" } })), /&lt;b&gt;Eve&lt;\/b&gt; sent you/);
 });
 
 test("the billing page's seats card fits each plan", () => {

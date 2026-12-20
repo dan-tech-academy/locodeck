@@ -95,10 +95,13 @@ const buySeats = (owner, seats) => post("/v1/billing/seats", { seats }, owner.to
 const importTexts = (user, slug, data) => post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data }, user.token);
 const adminSet = async (user, body) => patch(`/v1/admin/accounts/${user.id}`, body, (await adminUser()).token);
 
+// Accepts an invite as `user`, with the secret of its link (<origin>/#/invites/<id>?t=<secret>).
+const accept = (sent, user) => post(`/v1/invites/${sent.id}/accept`, { token: new URLSearchParams(sent.url.split("?")[1]).get("t") }, user.token);
+
 // Invites `user` into `slugs` and accepts the invite as them.
 async function join(owner, user, slugs) {
   const sent = expectStatus(await invite(owner, user.email, slugs), 201, "invite");
-  expectStatus(await post(`/v1/invites/${sent.id}/accept`, undefined, user.token), 200, "accept");
+  expectStatus(await accept(sent, user), 200, "accept");
 }
 
 // An owner on Plus whose subscription has `seats` seats, the owner's own included.
@@ -288,7 +291,7 @@ test("with fewer seats than people, those who joined last are suspended until se
   const third = await newUser("third");
   const held = expectStatus(await invite(owner, third.email, [slug]), 201);
   await onPlus(owner, 2);
-  expectStatus(await post(`/v1/invites/${held.id}/accept`, undefined, third.token), 200, "accept");
+  expectStatus(await accept(held, third), 200, "accept");
   expectSuspended(await get(project, third.token), "newcomer");
   expectStatus(await get(project, second.token), 200, "second");
 });
