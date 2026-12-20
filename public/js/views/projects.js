@@ -89,7 +89,7 @@ function invitesBanner(invites) {
   const one = invites.length === 1 ? invites[0] : null;
   return html`<div class="callout callout--accent invites-banner">${icon("mail")}<div class="callout__body">
     <span class="callout__title">${one ? inviteTitle(one) : `You have ${fmtNumber(invites.length)} pending invites`}</span>
-    <span>${one ? projectNames(one.projects) : "Accept an invite to work in other people's projects."}</span>
+    <span>${one ? projectNames(one.projects) : "To accept one, open the invite link its owner sent you."}</span>
     <span class="callout__actions"><a class="btn btn--primary btn--sm" href="#/invites${one ? `/${enc(one.id)}` : ""}">Review ${one ? "invite" : "invites"}</a></span>
   </div></div>`;
 }
@@ -109,10 +109,10 @@ export async function render(ctx) {
 
   let projects = [];
   const leave = async (p) => {
-    const owner = String(p.owner?.name ?? "").trim() || "The owner";
+    const owner = String(p.owner?.name ?? "").trim() || "the owner";
     const ok = await confirmDialog({
       title: `Leave ${p.name}?`,
-      message: `You lose access to ${p.name} at once; what you wrote stays. ${owner} can add you again. If it was your last project of theirs, you also leave their team.`,
+      message: `You lose access to ${p.name} at once; what you wrote stays. The API keys and webhooks you created there stop working until ${owner} adds you again. If it was your last project of theirs, you also leave their team.`,
       confirmLabel: "Leave project",
       busyLabel: "Leaving",
       danger: true,

@@ -29,6 +29,8 @@ import {
   isPlanId,
   listAccountPlans,
   seatsAllowed,
+  seatsBought,
+  seatsUsedSql,
   setPlan,
 } from "./plans.ts";
 import type { AccountPlan, Plan, PlanOverrides, SubscriptionPlanId } from "./plans.ts";
@@ -327,8 +329,10 @@ billingRoutes.post("/checkout", async (c) => {
         );
       }
       const upgrade = current === null || RANK[plan] > RANK[current];
+      // the seats to keep are those Polar has just before the switch, not those of the last webhook
+      const before = upgrade ? await liveSubscriptionState(c.env, config, subscriptionId) : null;
       const switched = await switchSubscription(c.env, subscriptionId, config[plan], upgrade ? "invoice" : "next_period");
-      if (upgrade) await keepSeats(c.env, subscriptionId, account.seats_purchased, switched);
+      if (before) await keepSeats(c.env, subscriptionId, seatsBought(subscriptionSeats(before)), switched);
       return json({ changed: true, effective: upgrade ? "now" : "next_period" });
     }
   }
@@ -345,9 +349,24 @@ billingRoutes.post("/checkout", async (c) => {
 });
 
 /**
+ * The subscription as Polar has it now, applied to the account as a webhook reporting it would be
+ * (an older state than the one stored changes nothing). Seat decisions are made from it rather than
+ * from the stored seats, which may wait on a late webhook. 502 billing_unavailable when Polar cannot
+ * be asked or has no such subscription.
+ */
+async function liveSubscriptionState(env: Bindings, config: BillingConfig, subscriptionId: string): Promise<Record<string, unknown>> {
+  const live = await getSubscription(env, subscriptionId);
+  if (!live) {
+    throw err(502, "billing_unavailable", "Polar, the payment provider, did not find this account's subscription. Try again in a minute.");
+  }
+  await applySubscriptionState(env, config, "subscription.updated", { ...live, id: subscriptionId });
+  return live;
+}
+
+/**
  * After a switch that applies now: Polar may not carry a subscription's seat count over to another
  * product, so when the subscription it reports has fewer seats than the owner's plus the member
- * seats bought, the seats are set again, billed now. A subscription without seats (a product not
+ * seats it had just before the switch (`bought`), the seats are set again, billed now. A subscription without seats (a product not
  * sold per seat) cannot take them, which is logged. When setting them fails, the switch has still
  * happened: the answer says so, and the seats can be set again on the Billing page.
  */
@@ -381,9 +400,12 @@ const MAX_SEATS = 1000;
 /**
  * Sets the member seats of the account's subscription: `seats` people besides the owner, whose own
  * seat is the subscription's first. Polar bills seats added now and credits seats removed on the
- * next invoice. The subscription Polar reports after the change applies at once, as the webhook
- * that follows it would apply it, so the answer shows the new count. Seats cannot go below the
- * people holding them (team members and pending invites).
+ * next invoice. The change is decided from the subscription as Polar has it now, and the
+ * subscription Polar reports after the change applies at once, as the webhook that follows it would
+ * apply it, so the answer shows the new count. Seats cannot go below the people holding them (team
+ * members and pending invites): lowering them stores the new count first, in a statement that counts
+ * those people, so an invite sent meanwhile cannot take a seat that is going away. When Polar then
+ * refuses the change, the count stored before comes back, unless something has changed it since.
  */
 billingRoutes.post("/seats", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
@@ -396,25 +418,50 @@ billingRoutes.post("/seats", async (c) => {
     });
   }
   const db = c.env.DB;
-  const account = await getAccountPlan(db, c.env, actor.userId);
-  const notForSale = seatsNotForSale(account);
-  if (notForSale) throw err(409, "conflict", notForSale);
-  const used = await countSeatsUsed(db, actor.userId);
-  if (seats < used) {
-    throw err(
+  const holding = (used: number) =>
+    err(
       409,
       "conflict",
       `${used === 1 ? "1 person holds a seat" : `${used} people hold seats`} (team members and pending invites). Remove someone or cancel an invite before lowering seats to ${seats}.`,
       { used },
     );
-  }
-  const purchased = account.seats_purchased;
+  // what the stored state already refuses is refused without asking Polar
+  const stored = await getAccountPlan(db, c.env, actor.userId);
+  const storedNotForSale = seatsNotForSale(stored);
+  if (storedNotForSale) throw err(409, "conflict", storedNotForSale);
+  const used = await countSeatsUsed(db, actor.userId);
+  if (seats < used) throw holding(used);
+
+  const subscriptionId = stored.subscription_id ?? "";
+  const live = await liveSubscriptionState(c.env, config, subscriptionId);
+  const account = await getAccountPlan(db, c.env, actor.userId);
+  const notForSale = seatsNotForSale(account);
+  if (notForSale) throw err(409, "conflict", notForSale);
+  const purchased = seatsBought(subscriptionSeats(live));
   if (seats === purchased) throw err(409, "conflict", `The subscription already has ${seats === 1 ? "1 seat" : `${seats} seats`} for the people you invite.`);
-  const subscriptionId = account.subscription_id ?? "";
-  const updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, seats > purchased ? "invoice" : "prorate");
+
+  let updated: Record<string, unknown>;
+  if (seats > purchased) {
+    updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "invoice");
+  } else {
+    const lowered = await db
+      .prepare(`UPDATE account_plans SET seats_purchased = ?2 WHERE user_id = ?1 AND ${seatsUsedSql("?1")} <= ?2`)
+      .bind(actor.userId, seats)
+      .run();
+    if (!lowered.meta.changes) throw holding(await countSeatsUsed(db, actor.userId));
+    try {
+      updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "prorate");
+    } catch (e) {
+      await db
+        .prepare("UPDATE account_plans SET seats_purchased = ?3 WHERE user_id = ?1 AND seats_purchased = ?2")
+        .bind(actor.userId, seats, account.seats_purchased)
+        .run();
+      throw e;
+    }
+  }
   await applySubscriptionState(c.env, config, "subscription.updated", { ...updated, id: subscriptionId });
   const after = await getAccountPlan(db, c.env, actor.userId);
-  return json({ seats: { allowed: seatsAllowed(after), used, purchased: after.seats_purchased } });
+  return json({ seats: { allowed: seatsAllowed(after), used: await countSeatsUsed(db, actor.userId), purchased: after.seats_purchased } });
 });
 
 // An address Cloudflare reports, passed on only when it looks like one.

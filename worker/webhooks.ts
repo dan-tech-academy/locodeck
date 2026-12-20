@@ -1,7 +1,9 @@
 import { Hono } from "hono";
 import { requireScope } from "./auth.ts";
 import type { Actor } from "./auth.ts";
-import { getProjectForActor } from "./core.ts";
+import { CREATOR_COLUMNS_SQL, creatorAccess, creatorJoinsSql, creatorView, getProjectForActor } from "./core.ts";
+import type { CreatorAccess, CreatorRow } from "./core.ts";
+import { billingEnabled } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { err, json, reqString, uuid, nowIso } from "./util.ts";
 
@@ -64,31 +66,51 @@ async function deliverOne(
   return { status, error };
 }
 
+// A webhook with what tells whether its creator has access to the project now (creatorAccess).
+const WEBHOOK_WITH_CREATOR = `SELECT w.id, w.url, w.secret, w.events, w.active, w.created_at, w.created_by, p.owner_id,
+    u.name AS creator_name, ${CREATOR_COLUMNS_SQL}
+  FROM webhooks w JOIN projects p ON p.id = w.project_id
+  LEFT JOIN users u ON u.id = w.created_by AND w.created_by <> p.owner_id
+  ${creatorJoinsSql("w", "p")}`;
+type WebhookWithCreator = WebhookRow & CreatorRow & { active: number; created_at: string; creator_name: string | null };
+
+// Why a webhook is paused, by its creator's access; nothing for one that is delivered to.
+const WEBHOOK_PAUSED: Record<CreatorAccess, string | null> = {
+  active: null,
+  removed:
+    "This webhook is paused: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
+  suspended:
+    "This webhook is paused: the seat of the person who created it is suspended. It is delivered to again once the project's owner has a seat for them.",
+};
+
 /** Fire matching project webhooks without blocking the response. */
 export function fireWebhooks(
   ctx: ExecutionCtxLike,
-  db: D1Database,
+  env: Bindings,
   project: { id: string; slug: string },
   event: string,
   data: unknown,
 ): void {
-  fireWebhookEvents(ctx, db, project, [{ event, data }]);
+  fireWebhookEvents(ctx, env, project, [{ event, data }]);
 }
 
-// Several events from one request: the project's webhooks are read once.
+// Several events from one request: the project's webhooks are read once. A webhook whose creator
+// has no access to the project now is paused: nothing is delivered to it, and it is kept.
 export function fireWebhookEvents(
   ctx: ExecutionCtxLike,
-  db: D1Database,
+  env: Bindings,
   project: { id: string; slug: string },
   events: { event: string; data: unknown }[],
 ): void {
   if (events.length === 0) return;
+  const db = env.DB;
   const task = (async () => {
     const rows = await db
-      .prepare("SELECT id, url, secret, events FROM webhooks WHERE project_id = ? AND active = 1")
+      .prepare(`${WEBHOOK_WITH_CREATOR} WHERE w.project_id = ? AND w.active = 1`)
       .bind(project.id)
-      .all<WebhookRow>();
-    const hooks = rows.results ?? [];
+      .all<WebhookWithCreator>();
+    const enforced = billingEnabled(env);
+    const hooks = (rows.results ?? []).filter((w) => creatorAccess(w, enforced) === "active");
     for (const { event, data } of events) {
       const targets = hooks.filter((w) => w.events.split(",").map((s) => s.trim()).includes(event));
       if (targets.length === 0) continue;
@@ -167,16 +189,27 @@ function actor(c: { get: (k: string) => unknown }): Actor {
   return a as Actor;
 }
 
+// Each webhook with who created it (null for the owner, or one from before creators were recorded)
+// and whether it is paused because that person has no access to the project now.
 webhookRoutes.get("/:slug/webhooks", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
-    .prepare("SELECT id, url, events, active, created_at FROM webhooks WHERE project_id = ? ORDER BY created_at ASC")
+    .prepare(`${WEBHOOK_WITH_CREATOR} WHERE w.project_id = ? ORDER BY w.created_at ASC`)
     .bind(project.id)
-    .all<{ id: string; url: string; events: string; active: number; created_at: string }>();
+    .all<WebhookWithCreator>();
+  const enforced = billingEnabled(c.env);
   // events are stored comma-separated; responses always use an array and a boolean, as on creation
   return json({
-    data: (rows.results ?? []).map((w) => ({ ...w, events: w.events.split(",").filter(Boolean), active: w.active === 1 })),
+    data: (rows.results ?? []).map((w) => ({
+      id: w.id,
+      url: w.url,
+      events: w.events.split(",").filter(Boolean),
+      active: w.active === 1,
+      created_at: w.created_at,
+      created_by: creatorView(w),
+      paused: creatorAccess(w, enforced) !== "active",
+    })),
   });
 });
 
@@ -191,10 +224,13 @@ webhookRoutes.post("/:slug/webhooks", async (c) => {
   const events = parseEvents(body["events"]);
   const secret = typeof body["secret"] === "string" && body["secret"] ? body["secret"] : `whsec_${crypto.randomUUID().replace(/-/g, "")}`;
 
+  // The webhook records who created it: one a member creates is delivered to only while they have
+  // access to the project. Created with a project API key, it takes the key's creator.
+  const createdBy = a.type === "user" ? a.userId : a.createdBy;
   const id = uuid();
   await c.env.DB
-    .prepare("INSERT INTO webhooks (id, project_id, url, secret, events) VALUES (?, ?, ?, ?, ?)")
-    .bind(id, project.id, url, secret, events)
+    .prepare("INSERT INTO webhooks (id, project_id, url, secret, events, created_by) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(id, project.id, url, secret, events, createdBy)
     .run();
   return json({ id, url, events: events.split(","), active: true, secret }, 201);
 });
@@ -258,10 +294,12 @@ webhookRoutes.post("/:slug/webhooks/:id/test", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const row = await c.env.DB
-    .prepare("SELECT id, url, secret, events FROM webhooks WHERE id = ? AND project_id = ?")
+    .prepare(`${WEBHOOK_WITH_CREATOR} WHERE w.id = ? AND w.project_id = ?`)
     .bind(c.req.param("id"), project.id)
-    .first<WebhookRow>();
+    .first<WebhookWithCreator>();
   if (!row) throw err(404, "not_found", "Webhook not found");
+  const pausedBecause = WEBHOOK_PAUSED[creatorAccess(row, billingEnabled(c.env))];
+  if (pausedBecause) throw err(409, "conflict", pausedBecause);
   const body = JSON.stringify({ event: "test", project: project.slug, data: { message: "locodeck webhook test" }, at: nowIso() });
   const result = await deliverOne(c.env.DB, row, "test", body);
   return json({ ok: result.error === null, status: result.status, error: result.error });

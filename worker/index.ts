@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { internalActors, resolveActor } from "./auth.ts";
+import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
 import { catalogRoutes } from "./routes/catalog.ts";
@@ -72,7 +72,7 @@ app.use("/v1/*", async (c, next) => {
   const polarWebhook = c.req.method === "POST" && c.req.path === "/v1/billing/webhook" && billingEnabled(c.env);
   const actor = polarWebhook
     ? null
-    : (internalActors.get(c.req.raw) ?? (await resolveActor(db, c.req.header("authorization") ?? null, waitUntil)));
+    : (internalActors.get(c.req.raw) ?? (await resolveActor(c.env, c.req.header("authorization") ?? null, waitUntil)));
   c.set("actor", actor);
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
@@ -80,6 +80,9 @@ app.use("/v1/*", async (c, next) => {
   if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
     await chargeRequest(c, actor);
+    // a project API key whose creator has no access to the project now is refused, once counted
+    const paused = pausedKeyError(actor);
+    if (paused) throw paused;
     if (actor && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
   }
   // the D1 rows this request and its background work write count against today's write budgets

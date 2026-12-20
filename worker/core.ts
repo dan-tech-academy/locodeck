@@ -3,13 +3,12 @@ import {
   billingEnabled,
   checkWords,
   countWords,
-  isSuspended,
-  seatAllowance,
-  seatPositionSql,
+  memberSeatSql,
+  memberSuspended,
   wordsDeltaStatement,
   wordsLimitAborted,
   wordsLimitRefusal,
-  type SeatColumns,
+  type MemberSeat,
   type WordsAccount,
   type WordsCell,
   type WordsChange,
@@ -55,20 +54,57 @@ export async function getProjectForActor(
   if (found.owner_id === actor.userId) return { ...found, role: "owner" };
   const member = await db
     .prepare(
-      `SELECT ${seatPositionSql("tm")} AS position, a.plan, a.seats_purchased, a.seats_limit
+      `SELECT ${memberSeatSql("tm", "a")}
        FROM project_members pm
        JOIN team_members tm ON tm.owner_id = ?1 AND tm.user_id = pm.user_id
        LEFT JOIN account_plans a ON a.user_id = tm.owner_id
        WHERE pm.project_id = ?2 AND pm.user_id = ?3`,
     )
     .bind(found.owner_id, found.id, actor.userId)
-    .first<{ position: number; plan: string | null } & Omit<SeatColumns, "plan">>();
+    .first<MemberSeat>();
   if (!member) throw err(404, "not_found", "Project not found");
-  const seats = member.plan === null ? null : { ...member, plan: member.plan };
-  if (!options.allowSuspended && isSuspended(member.position, seatAllowance(seats, billingEnabled(env)))) {
+  if (!options.allowSuspended && memberSuspended(member, billingEnabled(env))) {
     throw err(403, "seat_suspended", SEAT_SUSPENDED_MESSAGE);
   }
   return { ...found, role: "member" };
+}
+
+// ---------- what members create: project API keys and webhooks ----------
+
+// A project API key or a webhook records who created it (created_by). One the owner created, or one
+// from before creators were recorded (NULL), always works. One a member of the owner's team created
+// works only while that member could make the same request themselves (getProjectForActor): while
+// they work in the project and their seat is not suspended. Removing them from the project or the
+// team, their leaving and a suspension pause it; nothing is deleted, so it works again once they
+// have access again, and the owner or a member can delete it meanwhile.
+export type CreatorAccess = "active" | "removed" | "suspended";
+
+// SQL: the joins that find the creator's place in the project, for a query naming the row that has
+// created_by `row` and its project `project` (with id and owner_id). With CREATOR_COLUMNS_SQL they
+// read a CreatorRow; nothing joins for a row the owner created.
+export const creatorJoinsSql = (row: string, project: string): string =>
+  `LEFT JOIN project_members cpm ON cpm.project_id = ${project}.id AND cpm.user_id = ${row}.created_by
+     AND ${row}.created_by <> ${project}.owner_id
+   LEFT JOIN team_members ctm ON ctm.owner_id = ${project}.owner_id AND ctm.user_id = cpm.user_id
+   LEFT JOIN account_plans cap ON cap.user_id = ctm.owner_id`;
+export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, ${memberSeatSql("ctm", "cap")}`;
+export type CreatorRow = MemberSeat & { created_by: string | null; owner_id: string; creator_member: string | null };
+
+// Who created a key or webhook, as a list shows it: the member, or null for the owner and for one
+// from before creators were recorded. `creator_name` is the users row's name, joined by created_by.
+export function creatorView(row: { created_by: string | null; owner_id: string; creator_name: string | null }): {
+  id: string;
+  name: string;
+} | null {
+  if (row.created_by === null || row.created_by === row.owner_id || row.creator_name === null) return null;
+  return { id: row.created_by, name: row.creator_name };
+}
+
+// Whether a key or webhook works now, from a CreatorRow; `enforced` is whether billing is on.
+export function creatorAccess(row: CreatorRow, enforced: boolean): CreatorAccess {
+  if (row.created_by === null || row.created_by === row.owner_id) return "active";
+  if (row.creator_member === null) return "removed";
+  return memberSuspended(row, enforced) ? "suspended" : "active";
 }
 
 // Renaming or deleting a project and managing its members are the owner's: a member gets 403.

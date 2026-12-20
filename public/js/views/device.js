@@ -160,13 +160,13 @@ export async function render(ctx) {
           }),
     );
 
-  const showNotOwner = (req, me) => {
+  const showNoAccess = (req, me) => {
     paint(
       outcome(
         "This account cannot approve this request",
-        html`The request is for the project <span class="mono">${req.requested_project}</span>, and ${me?.email ? html`<span class="mono">${me.email}</span>` : "this account"} does not own a project with that slug.`,
+        html`The request is for the project <span class="mono">${req.requested_project}</span>, and ${me?.email ? html`<span class="mono">${me.email}</span>` : "this account"} cannot work in a project with that slug.`,
         {
-          hint: "Only a project's owner can approve access to it. Log in with the owner's account, or check the project slug in the command your agent ran.",
+          hint: "The project's owner can approve access to it, and so can a member of the owner's team who works in it, unless their access is paused. Log in with such an account, or check the project slug in the command your agent ran.",
           actions: html`<button type="button" class="btn btn--primary" data-action="switch">${icon("user")}<span>Use another account</span></button>${projectsLink}`,
         },
       ),
@@ -263,7 +263,7 @@ export async function render(ctx) {
       if (ctx.signal.aborted) return;
       const user = me?.user || me;
       if (req.status !== "pending") showDecided(req);
-      else if (!req.project) showNotOwner(req, user);
+      else if (!req.project) showNoAccess(req, user);
       else showRequest(req, user);
     } catch (err) {
       if (ctx.signal.aborted || err?.name === "AbortError") return;

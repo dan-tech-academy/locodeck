@@ -120,6 +120,7 @@ type SchemaName =
   | "TeamInviteUpdateRequest"
   | "TeamMemberUpdateRequest"
   | "ReceivedInvite"
+  | "InviteAcceptRequest"
   | "InviteAccepted"
   | "ProjectMember"
   | "PlanId"
@@ -306,6 +307,23 @@ const NULLABLE_TIMESTAMP: JsonObject = { type: ["string", "null"], format: "date
 const FLAG: JsonObject = { type: "integer", enum: [0, 1] };
 const COUNT: JsonObject = { type: "integer", minimum: 0 };
 const NULLABLE_COUNT: JsonObject = { type: ["integer", "null"], minimum: 0 };
+// Who created a project API key or a webhook, and whether it is paused because that person has no
+// access to the project now (worker/core.ts, creatorAccess).
+const CREATED_BY: JsonObject = {
+  ...nullable({ type: "object", required: ["id", "name"], properties: { id: UUID, name: { type: "string" } } }),
+  description: text(
+    "The member of the owner's team who created it; null when the owner did, or when it is older than",
+    "creators being recorded.",
+  ),
+};
+const pausedProperty = (what: string, effect: string): JsonObject => ({
+  type: "boolean",
+  description: text(
+    `true while the member who created the ${what} has no access to the project: they were removed from it or`,
+    `from the team, they left, or their seat is suspended. ${effect} Nothing is deleted; it works again once`,
+    "they have access again. Always false for one the owner created.",
+  ),
+});
 const BINARY: JsonObject = { type: "string", format: "binary" };
 const OK_TRUE: JsonObject = { type: "boolean", const: true };
 const PROJECT_NAME: JsonObject = {
@@ -338,6 +356,7 @@ const EXAMPLE_DEVICE_CODE = "ldk_dev_89abcdef0123456789abcdef0123456789abcdef012
 const EXAMPLE_CLIENT_ID = "https://agent.example.com/oauth/client.json";
 const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
+const INVITE_TOKEN = "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
 
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
@@ -880,13 +899,18 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   ApiKey: {
     type: "object",
-    required: ["id", "name", "scopes", "created_at", "last_used_at"],
+    required: ["id", "name", "scopes", "created_at", "last_used_at", "created_by", "paused"],
     properties: {
       id: UUID,
       name: { type: "string" },
       scopes: arrayOf(schemaRef("Scope")),
       created_at: TIMESTAMP,
       last_used_at: NULLABLE_TIMESTAMP,
+      created_by: CREATED_BY,
+      paused: pausedProperty(
+        "key",
+        "Meanwhile requests with it get 401 unauthorized, or 403 seat_suspended while that seat is suspended.",
+      ),
     },
   },
   ApiKeyCreateRequest: {
@@ -1502,13 +1526,18 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Webhook: {
     type: "object",
-    required: ["id", "url", "events", "active", "created_at"],
+    required: ["id", "url", "events", "active", "created_at", "created_by", "paused"],
     properties: {
       id: UUID,
       url: { type: "string", format: "uri" },
       events: arrayOf(schemaRef("WebhookEvent")),
       active: { type: "boolean", description: "true when deliveries are enabled." },
       created_at: TIMESTAMP,
+      created_by: CREATED_BY,
+      paused: pausedProperty(
+        "webhook",
+        "Meanwhile nothing is delivered to it, even when active, and a test delivery gets 409 conflict.",
+      ),
     },
   },
   WebhookCreateRequest: {
@@ -1732,8 +1761,9 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "string",
         format: "uri",
         description: text(
-          "The dashboard page where the invited person answers the invite. No email is sent: share this link.",
-          "It is no credential, as only an account with the invited address can answer.",
+          "The link to share with the invited person (no email is sent): the dashboard page where they answer the",
+          "invite, with the invite's secret in its t parameter. Accepting needs that secret and an account with the",
+          "invited address, so keep the link between you and them. Only the owner's views of an invite carry it.",
         ),
       },
       projects: { ...arrayOf(schemaRef("ProjectRef")), description: "The projects accepting adds them to, by slug." },
@@ -1811,6 +1841,17 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       projects: arrayOf(schemaRef("ProjectRef")),
       created_at: TIMESTAMP,
+    },
+  },
+  InviteAcceptRequest: {
+    type: "object",
+    required: ["token"],
+    properties: {
+      token: {
+        type: "string",
+        maxLength: 200,
+        description: "The secret in the t parameter of the invite link the owner sent (TeamInvite url).",
+      },
     },
   },
   InviteAccepted: {
@@ -2301,7 +2342,8 @@ const responses: Record<ResponseName, JsonObject> = {
   Unauthorized: {
     description: text(
       "No usable credentials (code unauthorized): the token is missing, unknown or revoked, the operation needs a",
-      "user PAT but got a project API key, or the login email and password do not match.",
+      "user PAT but got a project API key, the login email and password do not match, or a project API key was",
+      "created by a member who no longer has access to the project (it works again if they get access back).",
     ),
     content: errorContent({
       missingCredentials: errorExample("Missing or invalid token", "unauthorized", "Missing or invalid credentials"),
@@ -2311,6 +2353,11 @@ const responses: Record<ResponseName, JsonObject> = {
         "A user token is required (login or PAT)",
       ),
       invalidLogin: errorExample("Wrong email or password", "unauthorized", "Invalid email or password"),
+      keyCreatorRemoved: errorExample(
+        "Project API key whose creator no longer has access",
+        "unauthorized",
+        "This API key does not work: the person who created it no longer has access to the project. It works again if they get access back; ask the project's owner for another key.",
+      ),
     }),
   },
   Forbidden: {
@@ -2318,10 +2365,11 @@ const responses: Record<ResponseName, JsonObject> = {
       "The credentials are valid but not allowed here (code forbidden): a project API key lacks a scope listed",
       "in x-required-scope or belongs to another project, an app connected through OAuth (via MCP) called a",
       "consent, connected-app or team operation that needs a signed-in user, or a member of the project's team",
-      "called an operation only its owner may (renaming or deleting the project, managing its members). Use a",
+      "called an operation only its owner may (renaming or deleting the project, managing its members), or an",
+      "invite was accepted without the secret of the link its owner sent. Use a",
       "key with the listed scopes, or a user PAT. Code seat_suspended instead: the caller is a member whose",
-      "access is paused because the owner's plan has fewer seats than people on the team; it returns when the",
-      "owner adds a seat, removes someone or keeps this member.",
+      "access is paused because the owner's plan has fewer seats than people on the team, or uses a project API",
+      "key such a member created; it returns when the owner adds a seat, removes someone or keeps this member.",
     ),
     content: errorContent({
       missingScope: errorExample("Missing scope", "forbidden", "API key lacks the 'write' scope"),
@@ -2332,6 +2380,11 @@ const responses: Record<ResponseName, JsonObject> = {
         "This action needs a signed-in session, not a connected app",
       ),
       ownerOnly: errorExample("Owner-only operation", "forbidden", "Only the project's owner can delete it"),
+      inviteLink: errorExample(
+        "Invite accepted without its link",
+        "forbidden",
+        "Open the invite link the project owner sent you to accept this invite.",
+      ),
       seatSuspended: errorExample(
         "Member suspended for want of seats",
         "seat_suspended",
@@ -2363,6 +2416,11 @@ const responses: Record<ResponseName, JsonObject> = {
         "Key 'home.title' already exists in namespace 'default'",
       ),
       baseLanguage: errorExample("Base language", "conflict", "Cannot delete the base language"),
+      pausedWebhook: errorExample(
+        "Test delivery to a paused webhook",
+        "conflict",
+        "This webhook is paused: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
+      ),
     }),
   },
   TooManyRequests: {
@@ -2527,6 +2585,12 @@ const responses: Record<ResponseName, JsonObject> = {
         "plan_limit",
         "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. Upgrade on the Billing page, then add a seat for each person.",
         { limit: "seats", plan: "free", used: 0, allowed: 0, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
+      ),
+      noSeatsYet: errorExample(
+        "Inviting on Plus or Pro before buying a seat",
+        "plan_limit",
+        "The Plus plan has no seats yet: each person on a team and each pending invite holds one. Add a seat on the Billing page to invite someone.",
+        { limit: "seats", plan: "plus", used: 0, allowed: 0, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
     }),
   },
@@ -2796,8 +2860,9 @@ const paths: JsonObject = {
       description: text(
         "Lets the client collect a project API key for the project it named, with the read and write scopes.",
         "The project's owner and the active members of its team can approve: anyone else gets 404, as for the",
-        "project itself, and a member whose access is paused gets 403 seat_suspended. The key belongs to the",
-        "project, not to whoever approved it. Approve only a request you started yourself, when the client shows",
+        "project itself, and a member whose access is paused gets 403 seat_suspended. The key is recorded as",
+        "created by whoever approved it: one a member approved works only while that member has access to the",
+        "project (see createApiKey). Approve only a request you started yourself, when the client shows",
         "the same code. The client has at least 5 more minutes to collect the key. A request is decided once:",
         "deciding again gets 409. No request body. Apps connected through OAuth cannot call this operation. On an",
         "instance with plans, approving is refused with 402 plan_limit while the project has as many API keys as",
@@ -3017,14 +3082,25 @@ const paths: JsonObject = {
       tag: "API keys",
       summary: "List project API keys",
       description: text(
-        "Lists the project's API keys, newest first. Key values are never returned again. Not paginated. The",
-        "owner and the members of the owner's team manage the same keys: a key belongs to the project.",
+        "Lists the project's API keys, newest first, with who created each and whether it is paused. Key values",
+        "are never returned again. Not paginated. The owner and the members of the owner's team manage the same",
+        "keys.",
       ),
       access: USER_ONLY,
       errors: [403, 404],
       responses: {
         "200": jsonResponse("The project's API keys.", listOf("ApiKey"), {
-          data: [{ id: API_KEY_ID, name: "ci", scopes: ["read", "write"], created_at: T1, last_used_at: T2 }],
+          data: [
+            {
+              id: API_KEY_ID,
+              name: "ci",
+              scopes: ["read", "write"],
+              created_at: T1,
+              last_used_at: T2,
+              created_by: null,
+              paused: false,
+            },
+          ],
         }),
       },
     }),
@@ -3037,7 +3113,11 @@ const paths: JsonObject = {
         "(default read,write); add translate to allow machine translation. Keys embedded in public web pages should",
         "only have read. The key value is returned only in this response. Not idempotent. On an instance with",
         "plans, a project holds at most the API keys the owner's plan allows, whoever creates it: another one gets",
-        "402 plan_limit. Keys that exist keep working after a downgrade, and after the member who made them leaves.",
+        "402 plan_limit. Keys that exist keep working after a downgrade. The key is recorded as created by the",
+        "caller: one a member of the owner's team creates works only while that member has access to the project.",
+        "While they do not (removed from the project or the team, left, or their seat suspended), requests with it",
+        "get 401 unauthorized, or 403 seat_suspended while the seat is suspended; it is kept and works again once",
+        "they have access again. Keys the owner creates always work.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("ApiKeyCreateRequest", { name: "ci", scopes: "read,write,translate" }, false),
@@ -3119,7 +3199,8 @@ const paths: JsonObject = {
       description: text(
         "The owner removes a member from the project; a member removes themselves (leaves), also while their",
         "access is paused. A member left with none of the owner's projects leaves the owner's team, which frees",
-        "their seat. Their work stays in the project. The owner cannot remove themselves (400); a member removing",
+        "their seat. Their work stays in the project; the project API keys and webhooks they created there stop",
+        "working until they have access again. The owner cannot remove themselves (400); a member removing",
         "someone else gets 403 forbidden; someone not in the project gets 404. Apps connected through OAuth cannot",
         "call this operation.",
       ),
@@ -3908,7 +3989,8 @@ const paths: JsonObject = {
       tag: "Webhooks",
       summary: "List webhooks",
       description: text(
-        "Lists the project's webhooks, oldest first. Secrets are never returned. No side effects.",
+        "Lists the project's webhooks, oldest first, with who created each and whether it is paused. Secrets",
+        "are never returned. No side effects.",
       ),
       access: projectKey("read"),
       errors: [404],
@@ -3921,6 +4003,8 @@ const paths: JsonObject = {
               events: ["translation.updated", "import.completed"],
               active: true,
               created_at: T1,
+              created_by: null,
+              paused: false,
             },
           ],
         }),
@@ -3935,7 +4019,10 @@ const paths: JsonObject = {
         "(see the projectEvent webhook) with an x-locodeck-signature header: sha256= followed by the hex",
         "HMAC-SHA256 of the raw body keyed with the secret. Deliveries are not retried; the latest 50 per webhook",
         "are kept in the delivery log. The secret is returned only in this response.",
-        "Needs both read and write because payloads carry translation text. Not idempotent.",
+        "Needs both read and write because payloads carry translation text. Not idempotent. The webhook is",
+        "recorded as created by the caller (with a project API key, by whoever created the key): one a member of",
+        "the owner's team created is paused while that member has no access to the project, and nothing is",
+        "delivered to it meanwhile. Webhooks the owner creates are never paused.",
       ),
       access: projectKey("read", "write"),
       requestBody: jsonBody("WebhookCreateRequest", {
@@ -4016,10 +4103,11 @@ const paths: JsonObject = {
       summary: "Send a test event",
       description: text(
         "Synchronously POSTs a signed test event to the webhook URL, whatever its active flag and subscribed events,",
-        "records it in the delivery log and returns the outcome. No request body.",
+        "records it in the delivery log and returns the outcome. No request body. 409 conflict while the webhook is",
+        "paused because the member who created it has no access to the project; nothing is sent.",
       ),
       access: projectKey("write"),
-      errors: [404],
+      errors: [404, 409],
       responses: {
         "200": jsonResponse("Delivery outcome.", schemaRef("WebhookTestResult"), { ok: true, status: 200, error: null }),
       },
@@ -4181,7 +4269,7 @@ const paths: JsonObject = {
               id: INVITE_ID,
               email: "chi@example.com",
               created_at: T3,
-              url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+              url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
               projects: [{ slug: "demo-app", name: "Demo App" }],
             },
           ],
@@ -4196,7 +4284,8 @@ const paths: JsonObject = {
       summary: "Invite a person by email",
       description: text(
         "Invites the person with this email address into some of the caller's projects. No email is sent: share",
-        "the returned url, or the person sees the invite after signing in with that address. The invite holds a",
+        "the returned url, which accepting needs; the person also sees the invite after signing in with that",
+        "address, but can only decline it from there. The invite holds a",
         "seat until it is answered or canceled, so on an instance with plans it needs a free one: Free has none",
         "and gets 402 plan_limit (limit seats), as does Plus or Pro with every seat taken. 400 for a bad email, an",
         "empty projects list or a slug the caller does not own (details.field projects); 409 for the caller's own",
@@ -4211,7 +4300,7 @@ const paths: JsonObject = {
           id: INVITE_ID,
           email: "chi@example.com",
           created_at: T3,
-          url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+          url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
           projects: [{ slug: "demo-app", name: "Demo App" }],
         }),
       },
@@ -4236,7 +4325,7 @@ const paths: JsonObject = {
           id: INVITE_ID,
           email: "chi@example.com",
           created_at: T3,
-          url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+          url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
           projects: [
             { slug: "demo-app", name: "Demo App" },
             { slug: "shop", name: "Shop" },
@@ -4297,7 +4386,8 @@ const paths: JsonObject = {
       summary: "Remove a person from the team",
       description: text(
         "Takes the person off the caller's team and out of all the caller's projects at once, which frees their",
-        "seat. Their work stays in the projects, and project API keys they made keep working. 404 for someone not",
+        "seat. Their work stays in the projects; the project API keys and webhooks they created stop working, and",
+        "work again if they get access back. 404 for someone not",
         "on the team. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
@@ -4312,9 +4402,11 @@ const paths: JsonObject = {
       summary: "List invites to the caller",
       description: text(
         "Lists the pending invites to the caller's email address (ignoring case), oldest first, with who sent",
-        "each and the projects it adds the caller to. Not paginated. No side effects.",
+        "each and the projects it adds the caller to. The invites carry no link: accepting one needs the link its",
+        "owner sent. An app connected through OAuth needs the read scope. Not paginated. No side effects.",
       ),
       access: USER_ONLY,
+      errors: [403],
       responses: {
         "200": jsonResponse("Invites to the caller.", listOf("ReceivedInvite"), {
           data: [
@@ -4336,13 +4428,16 @@ const paths: JsonObject = {
       tag: "Team",
       summary: "Accept an invite",
       description: text(
-        "Accepts an invite to the caller's email address: the caller joins the owner's team, last in its seat",
-        "order, and every project of the invite the owner still owns. It always works, since the invite held a",
-        "seat; if the owner's seats shrank since, the caller's access stays paused until seats return. 404 when no",
-        "pending invite with this id is addressed to the caller. No request body. Apps connected through OAuth",
-        "cannot call this operation.",
+        "Accepts an invite to the caller's email address with the secret of the invite link the owner sent",
+        "(token, the t parameter of the link): the caller joins the owner's team, last in its seat order, and",
+        "every project of the invite the owner still owns. 404 when no pending invite with this id is addressed",
+        "to the caller; 403 forbidden when token is missing or wrong, since sign-up does not prove an address and",
+        "the link is what shows the caller was invited. Otherwise it always works, since the invite held a seat;",
+        "if the owner's seats shrank since, the caller's access stays paused until seats return. Apps connected",
+        "through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
+      requestBody: jsonBody("InviteAcceptRequest", { token: INVITE_TOKEN }),
       errors: [403, 404],
       responses: {
         "200": jsonResponse("Joined.", schemaRef("InviteAccepted"), { projects: [{ slug: "demo-app", name: "Demo App" }] }),
@@ -4356,9 +4451,9 @@ const paths: JsonObject = {
       tag: "Team",
       summary: "Decline an invite",
       description: text(
-        "Declines an invite to the caller's email address, which frees the seat it held. 404 when no pending",
-        "invite with this id is addressed to the caller. No request body. Apps connected through OAuth cannot",
-        "call this operation.",
+        "Declines an invite to the caller's email address, which frees the seat it held. It needs no link. 404",
+        "when no pending invite with this id is addressed to the caller. No request body. Apps connected through",
+        "OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       errors: [403, 404],
@@ -4447,8 +4542,13 @@ const paths: JsonObject = {
         "Added seats are billed now (prorated); removed seats are credited on the next invoice. 409 when seats are",
         "not for sale (Free, Enterprise, no live subscription, or one set to end; the message says which), when",
         "seats is below the seats in use (details.used: people on the team and pending invites), or when it",
-        "equals the seats bought. The subscription Polar returns applies at once. Apps connected through OAuth",
-        "cannot call this operation.",
+        "equals the seats bought. The change starts from the subscription as Polar has it now, which is read and",
+        "applied first, so seats changed in Polar's portal count before their webhook arrives. Lowering seats",
+        "stores the new count before asking Polar, in a statement that counts the people holding seats, so an",
+        "invite sent meanwhile is refused (402) rather than left without a seat; if Polar then refuses the",
+        "change, the count stored before comes back. The subscription Polar returns applies at once. 502 when",
+        "Polar cannot be reached or refuses, with nothing changed. Apps connected through OAuth cannot call this",
+        "operation.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("SeatsUpdateRequest", { seats: 3 }),
@@ -4469,9 +4569,10 @@ const paths: JsonObject = {
         "user back to <origin>/#/billing?checkout=<id>. The plan or credits change once Polar's webhook confirms",
         "the payment, usually within seconds. With a live subscription (active, trialing or past_due), plus and pro",
         "switch it instead: an upgrade applies now and Polar bills the prorated difference, a downgrade applies at",
-        "the next renewal; the answer is changed with effective. An upgrade keeps the member seats bought: when",
-        "Polar's switched subscription has fewer, they are set again and billed now (502 if that fails, though the",
-        "plan has changed). The plan the account is already on (or already",
+        "the next renewal; the answer is changed with effective. An upgrade keeps the member seats the",
+        "subscription has in Polar just before the switch (read and applied first): when Polar's switched",
+        "subscription has fewer, they are set again and billed now (502 if that fails, though the plan has",
+        "changed). The plan the account is already on (or already",
         "switching to), a subscription set to end, and plans for an Enterprise account get 409. Not idempotent.",
         "Apps connected through OAuth cannot call this operation.",
       ),
@@ -4807,7 +4908,9 @@ function describeApi(origin: string): string {
       "OAuth consent need a user PAT. A missing or invalid token, or a project API key on a user-only operation,",
       "gets 401 `unauthorized`; a project API key without the needed scope, or used on another project, gets",
       "403 `forbidden`. OAuth access tokens (`ldk_oat_...`) only work on the MCP endpoint, not on /v1. A member",
-      "whose access to a project is paused for want of seats gets 403 `seat_suspended` there (see Teams).",
+      "whose access to a project is paused for want of seats gets 403 `seat_suspended` there (see Teams). A",
+      "project API key a member created works only while that member has access to the project: otherwise it",
+      "gets 401 `unauthorized`, or 403 `seat_suspended` while their seat is suspended.",
     ),
     "## Errors",
     "Every error response uses the same JSON envelope; `details` is optional:",
@@ -4878,8 +4981,10 @@ function describeApi(origin: string): string {
     "## Teams",
     text(
       "A project owner invites people by email into the projects they own (`POST /v1/team/invites`); no email is",
-      "sent, so the owner shares the invite's url, and the invited person sees it under `GET /v1/invites` once",
-      "signed in with that address. Accepting puts them on the owner's team and into the invite's projects.",
+      "sent, so the owner shares the invite's url, which carries the secret accepting needs. The invited person",
+      "also sees the invite under `GET /v1/invites` once signed in with that address, and accepts it with the",
+      "link's secret (`POST /v1/invites/{id}/accept`), which puts them on the owner's team and into the invite's",
+      "projects.",
       "`GET /v1/team` lists the owner's team and pending invites, `/v1/team/members/{userId}` changes a person's",
       "projects or removes them, and `/v1/projects/{slug}/members` lists, adds and removes the people of one",
       "project; a member leaves a project by removing themselves.",
@@ -4889,6 +4994,10 @@ function describeApi(origin: string): string {
       "export, machine translation, screenshots, webhooks, project API keys) except renaming or deleting a",
       "project and managing its members, which get 403 `forbidden`. `GET /v1/projects` lists both owned and",
       "member projects with the caller's `role`. Removing someone, or their leaving, takes effect at once.",
+      "Project API keys and webhooks record who created them (`created_by`): one a member created works only",
+      "while that member has access to the project, and is `paused` otherwise (its requests get 401, or 403",
+      "`seat_suspended` while the seat is suspended; nothing is delivered to a paused webhook). Nothing is",
+      "deleted, and it works again once they have access again. Those the owner created always work.",
     ),
     text(
       "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",

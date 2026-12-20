@@ -4,7 +4,8 @@
 // owner's team who works in the project, opens it while signed in, checks that the code matches the
 // one the CLI shows, and approves or denies. The CLI then collects a new project API key with the
 // device code it kept to itself. Nobody copies a key, so none ends up in a prompt, a chat or a log.
-// The key belongs to the project, whoever approved it, and counts against the owner's plan.
+// The key counts against the owner's plan and records who approved it as its creator: one a member
+// approved works only while that member has access to the project (creatorAccess in worker/core.ts).
 //
 // Mounted at /v1/auth/device. Starting and collecting need no credentials: the device code is the
 // credential. Looking a code up and deciding need a signed-in session, and only the project's
@@ -183,7 +184,7 @@ deviceRoutes.post("/token", async (c) => {
   // Approved: the key is made now and handed out this once. One transaction creates it and removes
   // the request, so two checks that race cannot both get a key. The request carries no credentials,
   // but it acts for the project's owner, whoever on the team approved it: its writes count for them
-  // too, as they do when a key is created in the dashboard.
+  // too, as they do when a key is created in the dashboard. The key's creator is the approver.
   if (row.owner_id) c.get("writeMeter")?.addAccount(row.owner_id);
   // With plans on, the project may hold only as many API keys as its owner's plan allows. The
   // approval checked it, but keys made since then count too: the insert repeats the count in its
@@ -195,8 +196,8 @@ deviceRoutes.post("/token", async (c) => {
   const results = await db.batch([
     db
       .prepare(
-        `INSERT INTO api_keys (id, project_id, name, key_hash, scopes)
-         SELECT ?1, project_id, client_name, ?2, scopes FROM device_logins
+        `INSERT INTO api_keys (id, project_id, name, key_hash, scopes, created_by)
+         SELECT ?1, project_id, client_name, ?2, scopes, user_id FROM device_logins
          WHERE id = ?3 AND status = 'approved' AND expires_at > ?4
            AND EXISTS (SELECT 1 FROM projects p WHERE p.id = device_logins.project_id)
            ${limit ? "AND (SELECT COUNT(*) FROM api_keys k WHERE k.project_id = device_logins.project_id) < ?5" : ""}`,

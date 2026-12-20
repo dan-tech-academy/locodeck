@@ -194,7 +194,7 @@ catalogRoutes.post("/:slug/keys", async (c) => {
     .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, ?)")
     .bind(id, project.id, namespace, key, description)
     .run();
-  fireWebhooks(c.executionCtx, c.env.DB, project, "key.created", { key, namespace, description });
+  fireWebhooks(c.executionCtx, c.env, project, "key.created", { key, namespace, description });
   return json({ id, namespace, key, description }, 201);
 });
 
@@ -225,7 +225,7 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
     .prepare("UPDATE keys SET key = ?, namespace = ?, description = ? WHERE id = ?")
     .bind(targetKey, targetNs, body["description"] === undefined ? row.description : description, row.id)
     .run();
-  fireWebhooks(c.executionCtx, c.env.DB, project, "key.updated", {
+  fireWebhooks(c.executionCtx, c.env, project, "key.updated", {
     key: targetKey,
     namespace: targetNs,
     previous_key: row.key,
@@ -262,7 +262,7 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
     c.env.DB.prepare("DELETE FROM screenshots WHERE key_id = ?").bind(row.id),
     c.env.DB.prepare("DELETE FROM keys WHERE id = ?").bind(row.id),
   ]);
-  fireWebhooks(c.executionCtx, c.env.DB, project, "key.deleted", { key: row.key, namespace });
+  fireWebhooks(c.executionCtx, c.env, project, "key.deleted", { key: row.key, namespace });
   return json({ ok: true });
 });
 
@@ -533,7 +533,7 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   );
   const changed = result.inserted + result.updated > 0;
   if (changed) {
-    fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
+    fireWebhooks(c.executionCtx, c.env, project, "translation.updated", {
       key,
       namespace,
       language: lang.tag,
@@ -667,7 +667,7 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
   // a batch is announced like an import: one import.completed per language and namespace
   fireWebhookEvents(
     c.executionCtx,
-    c.env.DB,
+    c.env,
     project,
     results.map((r) => ({ event: "import.completed", data: r })),
   );
@@ -812,7 +812,7 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
             .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, created_at) VALUES (?, ?, ?, ?, 'machine', NULL, ?)")
             .bind(uuid(), written.id, existing?.text ?? null, mtText, writeAt)
             .run();
-          fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
+          fireWebhooks(ctx, env, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
         } catch {
           // best effort per language
         }
@@ -868,7 +868,7 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
         )
         .bind(uuid(), existing.id, existing.text, existing.text, by.actorType, by.actorId, by.actorName),
     ]);
-    fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
+    fireWebhooks(c.executionCtx, c.env, project, "translation.updated", {
       key,
       namespace,
       language: lang.tag,

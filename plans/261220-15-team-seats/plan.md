@@ -13,7 +13,7 @@ Preview of the agreed end state: `plans/reports/261220-0133-advise-team-seats-pr
 - One person is one seat, however many of the owner's projects they join.
 - Seats sell on Plus and Pro only, at $9 per seat per month, with no seats included. Free cannot invite. An instance admin sets Enterprise seats (billed outside the system). With billing off, teams are unlimited.
 - The owner buys seats ahead on the Billing page. Pending invites hold a seat. The owner cannot lower seats below the people holding them.
-- Invites go by email address; no email is sent. A person who signs in (or signs up) with that address sees the invite and accepts or declines it. The owner can copy a link to it.
+- Invites go by email address; no email is sent. A person who signs in (or signs up) with that address sees the invite and can decline it. Accepting also needs the link the owner copies and sends, which carries a secret. (Changed by the user on 2026-12-20, after the isolated review found that sign-up does not verify addresses, so whoever registered an address first could accept invites to it.)
 - One member role: everything inside a project except renaming or deleting it, managing members, and billing.
 - Writes by members count against the owner's words, AI credits and API key limits.
 - When fewer seats are paid than people hold them, the people added last are suspended until seats return. The owner can choose whom to keep. No data is deleted.
@@ -23,11 +23,11 @@ Preview of the agreed end state: `plans/reports/261220-0133-advise-team-seats-pr
 
 Defaults chosen by the orchestrator (reversible):
 
-- Invites do not expire; the owner cancels them. The invite link is `#/invites/<id>`. The ID is no credential: only an account signed in with the invited address can accept it.
+- Invites do not expire; the owner cancels them. The invite link is `#/invites/<id>?t=<secret>`; the ID alone is not enough. Accepting needs the secret and an account signed in with the invited address (approved by the user on 2026-12-20, see the decision above). The secret is 32 random bytes in base64url, stored as it is, like a webhook secret, because the owner must be able to copy the link again from the Team page; without an account with the invited address it accepts nothing.
 - Accepting adds the person to every project in the invite that the inviter still owns.
 - Seat order is the join order; "keep" moves a person to the front. Adding a team member to another project takes no new seat. Removing someone from the Team removes them from all the owner's projects. A member who leaves their last project of an owner leaves that owner's team.
 - Members may toggle `auto_mt`; only the owner renames or deletes.
-- Members use their personal tokens, OAuth connections and device logins on shared projects. Project API keys stay with the project when a member leaves.
+- Members use their personal tokens, OAuth connections and device logins on shared projects. A project API key or a webhook records who created it (`created_by`; for a device sign-in, the person who approved it), and one a member created works only while that member has access to the project: removed or gone, its requests get 401 and nothing is delivered to it; suspended, 403 `seat_suspended`. Nothing is deleted, and it works again once they have access again; NULL (rows from before) and the owner always work. (Changed on 2026-12-20: this replaces "Project API keys stay with the project when a member leaves", because the isolated review found that a removed member could keep reading and writing the owner's projects through a key they had made, which made removal ineffective.)
 - Team management needs a signed-in session or a personal token (`requireSessionUser`), not a connected OAuth app.
 - Polar: the first seat of a plan's subscription is the owner. Plus = seat-based price $9 per seat, minimum 1. Pro = fixed $20 + seat-based $9 per seat, minimum 1. Member seats = subscription `seats` - 1. Polar requires a minimum of at least 1 seat (`minimum_units` has `minimum: 1` in the 2027-01 schema), which is why the owner fills the first seat. Added seats are billed now (`invoice`), removed seats are credited (`prorate`).
 
@@ -60,6 +60,8 @@ CREATE TABLE team_invites (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   email TEXT NOT NULL COLLATE NOCASE,
+  -- the secret of the invite link, which accepting needs
+  token TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (owner_id, email)
 );
@@ -75,6 +77,10 @@ CREATE TABLE team_invite_projects (
 -- seat limit: NULL means the plan's, -1 unlimited
 ALTER TABLE account_plans ADD COLUMN seats_purchased INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE account_plans ADD COLUMN seats_limit INTEGER;
+
+-- who created a project API key or a webhook; NULL (rows from before) and the owner always work
+ALTER TABLE api_keys ADD COLUMN created_by TEXT;
+ALTER TABLE webhooks ADD COLUMN created_by TEXT;
 ```
 
 D1 does not enforce foreign key actions: deleting a project must also delete its `project_members` and `team_invite_projects` rows explicitly (the project delete batch in `worker/routes/projects.ts`).
@@ -83,7 +89,7 @@ D1 does not enforce foreign key actions: deleting a project must also delete its
 
 - `allowed`: billing off: `null` (unlimited). Billing on: the admin's `seats_limit` when set (`-1` is unlimited), else by plan: Free 0, Plus and Pro `seats_purchased`, Enterprise unlimited.
 - `used` = team members + pending invites of the owner.
-- A new invite needs `allowed === null || used < allowed`; else 402 `plan_limit` with `details.limit = "seats"`, `plan`, `used`, `allowed`, `needed: 1`, `upgrade_url: <origin>/#/billing`. Message on Free: inviting needs Plus or Pro. Otherwise: all N seats are in use; add a seat on the Billing page or cancel a pending invite.
+- A new invite needs `allowed === null || used < allowed`; else 402 `plan_limit` with `details.limit = "seats"`, `plan`, `used`, `allowed`, `needed: 1`, `upgrade_url: <origin>/#/billing`. Message on Free: inviting needs Plus or Pro. On Plus or Pro with no seats bought: the plan has no seats yet; add one on the Billing page. Otherwise: all N seats are in use; add a seat on the Billing page or cancel a pending invite.
 - Suspended: a team member whose 0-based position in `seat_order` (ties by `user_id`) is at least `allowed`. Computed at each access check, never stored, so reordered Polar webhooks cannot leave a stale state.
 - Joining sets `seat_order` to the owner's max + 1; "keep" sets it to the owner's min - 1.
 - Accepting an invite is always allowed (its seat was held); if seats shrank since, the new member is last and so suspended until seats return.
@@ -112,8 +118,9 @@ Team (the caller as owner):
 
 Invitee:
 
-- `GET /v1/invites` (`requireUser`): `{ data: [{ id, owner: { name, email }, projects: [{ slug, name }], created_at }] }` for the caller's email (case-insensitive).
-- `POST /v1/invites/:id/accept` (`requireSessionUser`) -> `{ projects: [{ slug, name }] }`; 404 when no invite with that ID is addressed to the caller's email. `POST /v1/invites/:id/decline` -> `{ ok: true }`.
+- `GET /v1/invites` (`requireUser`, read scope): `{ data: [{ id, owner: { name, email }, projects: [{ slug, name }], created_at }] }` for the caller's email (case-insensitive). It never carries the invite's link or secret.
+- `POST /v1/invites/:id/accept` (`requireSessionUser`) `{ token }` -> `{ projects: [{ slug, name }] }`; 404 when no invite with that ID is addressed to the caller's email; 403 `forbidden` ("Open the invite link the project owner sent you to accept this invite.") when `token` is missing or is not the link's secret (compared in constant time). `POST /v1/invites/:id/decline` -> `{ ok: true }`, no token needed.
+- The owner's views of an invite (`GET /v1/team`, `POST` and `PATCH /v1/team/invites`) carry the link with the secret in `url`: `<origin>/#/invites/<id>?t=<secret>`.
 
 Project members:
 
@@ -125,9 +132,9 @@ Billing (`worker/billing.ts`, `worker/polar.ts`):
 
 - `GET /v1/billing/plans`: plan entries gain `seat_price` (a `Price` or null): the per-seat price of Plus and Pro products that carry a seat-based price. A plan's `price` becomes its fixed price plus one seat (the owner's), so Plus shows $9 and Pro $29 either way.
 - `GET /v1/billing`: adds `seats: { allowed, used, purchased, for_sale }`; `for_sale` is true on Plus or Pro with a live subscription that is not set to end.
-- `POST /v1/billing/seats` (`requireSessionUser`) `{ seats: n }`, member seats, integer 0 to 1000. 409 `conflict` when not for sale (with the reason), when `n` < `used` (details `{ used }`), or when `n` equals `purchased`. Sends `PATCH /v1/subscriptions/{id}` `{ seats: n + 1, proration_behavior: n > purchased ? "invoice" : "prorate" }`, applies the subscription Polar returns the same way a webhook's fetched state applies (so the page shows it at once; the webhook applies it otherwise), and returns `{ seats: { allowed, used, purchased } }`.
+- `POST /v1/billing/seats` (`requireSessionUser`) `{ seats: n }`, member seats, integer 0 to 1000. 409 `conflict` when not for sale (with the reason), when `n` < `used` (details `{ used }`), or when `n` equals `purchased`, where `purchased` comes from the subscription as Polar has it now: the route reads it (`GET /v1/subscriptions/{id}`) and applies it like a webhook's state before deciding. Lowering stores `n` first with `UPDATE account_plans SET seats_purchased = n WHERE user_id = ? AND <seats used> <= n` (409 `{ used }` when it changes nothing) and, when Polar then fails, stores the previous count back only if the row still holds `n`; an invite's insert checks that `seats_purchased` is still at least what it read. Sends `PATCH /v1/subscriptions/{id}` `{ seats: n + 1, proration_behavior: n > purchased ? "invoice" : "prorate" }`, applies the subscription Polar returns the same way a webhook's fetched state applies (so the page shows it at once; the webhook applies it otherwise), and returns `{ seats: { allowed, used, purchased } }`.
 - Subscription states: `seats_purchased = max(0, seats - 1)` when the subscription's `seats` is an integer, 0 when it is null or the subscription ended.
-- Plan switch (`POST /v1/billing/checkout` on a live subscription): after an immediate upgrade, if the subscription Polar returns has fewer seats than `purchased + 1`, send a seats update restoring them (`invoice`).
+- Plan switch (`POST /v1/billing/checkout` on a live subscription): before an immediate upgrade, read and apply the subscription as Polar has it; after it, if the subscription Polar returns has fewer seats than the one read before, send a seats update restoring them (`invoice`).
 - Admin: `PATCH /v1/admin/accounts/:id` accepts `seats` (null, -1, or an integer >= 0) like the other overrides. `GET /v1/admin/accounts` items add `seats: { allowed, used, purchased, override }`.
 - `worker/openapi.ts` documents every new path and field, the 402 seats variant and the 403 `seat_suspended` response.
 

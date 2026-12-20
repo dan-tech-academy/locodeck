@@ -350,9 +350,13 @@ test("a live subscription switches plans: an upgrade now with an invoice, a down
   const up = await checkout(u, "pro");
   assert.equal(up.status, 200, JSON.stringify(up.body));
   assert.deepEqual(up.body, { changed: true, effective: "now" });
-  let [sent] = polar.since(mark);
-  assert.equal(`${sent.method} ${sent.path}`, `PATCH /v1/subscriptions/sub_${u.id}`);
-  assert.deepEqual(sent.body, { product_id: "prod_pro", proration_behavior: "invoice" });
+  // Polar's subscription is read first, for the seats it has just before the switch
+  const asked = polar.since(mark);
+  assert.deepEqual(
+    asked.map((r) => `${r.method} ${r.path}`),
+    [`GET /v1/subscriptions/sub_${u.id}`, `PATCH /v1/subscriptions/sub_${u.id}`],
+  );
+  assert.deepEqual(asked[1].body, { product_id: "prod_pro", proration_behavior: "invoice" });
   // the account changes when Polar confirms it
   assert.equal((await billing(u)).plan.id, "plus");
   await webhook("subscription.updated", sub({ product_id: "prod_pro" }));
@@ -364,7 +368,7 @@ test("a live subscription switches plans: an upgrade now with an invoice, a down
   mark = polar.requests.length;
   const down = await checkout(u, "plus");
   assert.deepEqual(down.body, { changed: true, effective: "next_period" });
-  [sent] = polar.since(mark);
+  const [sent] = polar.since(mark);
   assert.deepEqual(sent.body, { product_id: "prod_plus", proration_behavior: "next_period" });
   await webhook(
     "subscription.updated",

@@ -46,6 +46,29 @@ export function randomToken(prefix: string): string {
   return `ldk_${prefix}_${hex}`;
 }
 
+function base64url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+// A secret for a link: 32 random bytes in base64url without padding (43 characters), safe in a URL
+// as it is.
+export function randomSecret(): string {
+  return base64url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+// Whether a secret someone sent is the stored one, compared in constant time: the SHA-256 digests of
+// both have the same length whatever was sent, and every byte of them is compared.
+export async function sameSecret(sent: string, stored: string): Promise<boolean> {
+  const [a, b] = await Promise.all(
+    [sent, stored].map(async (s) => new Uint8Array(await crypto.subtle.digest("SHA-256", te.encode(s)))),
+  );
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -53,9 +76,7 @@ export function nowIso(): string {
 // Cursor for lists of keys ordered by (namespace, key), a pair that is unique within a project.
 // base64url of the JSON pair, so any key text survives a query string unescaped.
 export function encodeKeyCursor(namespace: string, key: string): string {
-  let bin = "";
-  for (const b of te.encode(JSON.stringify([namespace, key]))) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return base64url(te.encode(JSON.stringify([namespace, key])));
 }
 
 export function decodeKeyCursor(cursor: string): [string, string] {

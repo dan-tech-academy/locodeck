@@ -71,11 +71,14 @@ const ref = (project) => ({ slug: project.slug, name: project.name });
 
 const invite = (owner, email, projects) => post("/v1/team/invites", { email, projects: projects.map((p) => p.slug) }, owner.token);
 const team = async (owner) => expectStatus(await get("/v1/team", owner.token), 200, "team");
+// The secret in an invite's link, <origin>/#/invites/<id>?t=<secret>, which accepting needs.
+const tokenOf = (sent) => new URLSearchParams(sent.url.split("?")[1]).get("t");
+const accept = (sent, user, token = tokenOf(sent)) => post(`/v1/invites/${sent.id}/accept`, token === undefined ? undefined : { token }, user.token);
 
-// Invites `user` into `projects` and accepts the invite as them.
+// Invites `user` into `projects` and accepts the invite as them, with its link.
 async function join(owner, user, projects) {
   const sent = expectStatus(await invite(owner, user.email, projects), 201, "invite");
-  expectStatus(await post(`/v1/invites/${sent.id}/accept`, undefined, user.token), 200, "accept");
+  expectStatus(await accept(sent, user), 200, "accept");
 }
 
 const state = {};
@@ -113,13 +116,15 @@ test("an invite names an address and projects the owner owns, once per address",
   expectError(await invite(owner, owner.email.toUpperCase(), [app]), 409, "conflict", "own address");
   expectError(await invite({ token: undefined }, member.email, [app]), 401, "unauthorized");
 
-  // the address is kept in lower case, and the projects come back by slug
+  // the address is kept in lower case, and the projects come back by slug; the link carries a
+  // secret of 32 random bytes in base64url
   const created = expectStatus(await invite(owner, `  ${member.email.toUpperCase()} `, [site, app, app]), 201);
+  assert.match(tokenOf(created), /^[A-Za-z0-9_-]{43}$/);
   assert.deepEqual(created, {
     id: created.id,
     email: member.email,
     created_at: created.created_at,
-    url: `${ORIGIN}/#/invites/${created.id}`,
+    url: `${ORIGIN}/#/invites/${created.id}?t=${tokenOf(created)}`,
     projects: [ref(app), ref(site)],
   });
   expectError(await invite(owner, member.email, [app]), 409, "conflict", "pending invite");
@@ -135,14 +140,15 @@ test("only the invited address sees an invite and can answer it", async () => {
   });
   assert.deepEqual(expectStatus(await get("/v1/invites", stranger.token), 200), { data: [] });
   assert.deepEqual(expectStatus(await get("/v1/invites", owner.token), 200), { data: [] });
-  expectError(await post(`/v1/invites/${sent.id}/accept`, undefined, stranger.token), 404, "not_found");
+  // the invite's link does not open it to another account
+  expectError(await accept(sent, stranger), 404, "not_found");
   expectError(await post(`/v1/invites/${sent.id}/decline`, undefined, stranger.token), 404, "not_found");
   // nor does anyone but its owner change or cancel it
   expectError(await patch(`/v1/team/invites/${sent.id}`, { projects: [app.slug] }, stranger.token), 404, "not_found");
   expectError(await del(`/v1/team/invites/${sent.id}`, member.token), 404, "not_found");
   assert.equal((await team(owner)).invites.length, 1);
 
-  // the owner narrows it to one project
+  // the owner narrows it to one project; the link stays the same
   const narrowed = expectStatus(await patch(`/v1/team/invites/${sent.id}`, { projects: [app.slug] }, owner.token), 200);
   assert.deepEqual(narrowed, { ...sent, projects: [ref(app)] });
   expectError(await patch(`/v1/team/invites/${sent.id}`, { projects: [] }, owner.token), 400, "validation");
@@ -150,9 +156,9 @@ test("only the invited address sees an invite and can answer it", async () => {
 
 test("accepting joins the owner's team and the invite's projects, once", async () => {
   const { owner, member, app, site, invite: sent } = state;
-  const accepted = expectStatus(await post(`/v1/invites/${sent.id}/accept`, undefined, member.token), 200);
+  const accepted = expectStatus(await accept(sent, member), 200);
   assert.deepEqual(accepted, { projects: [ref(app)] });
-  expectError(await post(`/v1/invites/${sent.id}/accept`, undefined, member.token), 404, "not_found", "accepted twice");
+  expectError(await accept(sent, member), 404, "not_found", "accepted twice");
   assert.deepEqual(expectStatus(await get("/v1/invites", member.token), 200), { data: [] });
 
   const now = await team(owner);
@@ -191,12 +197,55 @@ test("accepting joins the owner's team and the invite's projects, once", async (
   expectError(await get(`/v1/projects/${site.slug}`, member.token), 404, "not_found");
 });
 
+test("accepting needs the secret of the invite's link as well as the invited address; declining needs no link", async () => {
+  const owner = await newUser("linker");
+  const project = await newProject(owner, "linked");
+  // whoever registered the invited address sees the invite: sign-up does not prove an address
+  const holder = await newUser("holder");
+  const other = await newUser("other-account");
+  const sent = expectStatus(await invite(owner, holder.email, [project]), 201);
+  const token = tokenOf(sent);
+  assert.equal((await team(owner)).invites[0].url, sent.url, "the owner can copy the link again");
+
+  // the invitee's list shows the invite without its link or secret
+  const seen = expectStatus(await get("/v1/invites", holder.token), 200).data;
+  assert.deepEqual(seen.map((i) => Object.keys(i).sort()), [["created_at", "id", "owner", "projects"]]);
+  assert.ok(!JSON.stringify(seen).includes(token));
+
+  const wrong = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
+  for (const [body, what] of [
+    [undefined, "no body"],
+    [{}, "no token"],
+    [{ token: "" }, "an empty token"],
+    [{ token: 42 }, "a token that is not a string"],
+    [{ token: wrong }, "a wrong token"],
+    [{ token: sent.id }, "the invite's ID"],
+  ]) {
+    const error = expectError(await post(`/v1/invites/${sent.id}/accept`, body, holder.token), 403, "forbidden", what);
+    assert.equal(error.message, "Open the invite link the project owner sent you to accept this invite.", what);
+  }
+  expectError(await get(`/v1/projects/${project.slug}`, holder.token), 404, "not_found");
+  assert.equal((await team(owner)).invites.length, 1, "a refused accept leaves the invite pending");
+
+  // the right secret from another account is refused as before
+  expectError(await accept(sent, other, token), 404, "not_found");
+
+  // the right secret and the invited address join
+  assert.deepEqual(expectStatus(await accept(sent, holder, token), 200), { projects: [ref(project)] });
+  expectStatus(await get(`/v1/projects/${project.slug}`, holder.token), 200);
+
+  // declining needs no link
+  const declined = expectStatus(await invite(owner, other.email, [project]), 201);
+  expectStatus(await post(`/v1/invites/${declined.id}/decline`, undefined, other.token), 200);
+  expectError(await accept(declined, other), 404, "not_found");
+});
+
 test("declining or canceling an invite ends it", async () => {
   const { owner, app } = state;
   const decliner = await newUser("decliner");
   const declined = expectStatus(await invite(owner, decliner.email, [app]), 201);
   assert.deepEqual(expectStatus(await post(`/v1/invites/${declined.id}/decline`, undefined, decliner.token), 200), { ok: true });
-  expectError(await post(`/v1/invites/${declined.id}/accept`, undefined, decliner.token), 404, "not_found");
+  expectError(await accept(declined, decliner), 404, "not_found");
   expectError(await get(`/v1/projects/${app.slug}`, decliner.token), 404, "not_found");
 
   // an invite to an address without an account yet, canceled
@@ -245,16 +294,28 @@ test("a member works in the owner's project like the owner: keys, languages, tra
   assert.equal(expectStatus(await get(at("/keys/home.title/screenshots"), owner.token), 200).data.length, 1);
   expectStatus(await del(at(`/screenshots/${shot.id}`), member.token), 200, "screenshot delete");
 
-  // webhooks
+  // webhooks: the owner sees one a member creates, and who created it
   const hook = expectStatus(await post(at("/webhooks"), { url: "http://127.0.0.1:9/team-hook", events: ["key.created"] }, member.token), 201, "webhook");
-  assert.deepEqual(expectStatus(await get(at("/webhooks"), owner.token), 200).data.map((w) => w.id), [hook.id]);
+  assert.deepEqual(
+    expectStatus(await get(at("/webhooks"), owner.token), 200).data.map((w) => [w.id, w.created_by, w.paused]),
+    [[hook.id, { id: member.id, name: member.name }, false]],
+  );
   expectStatus(await patch(at(`/webhooks/${hook.id}`), { active: false }, member.token), 200, "webhook update");
   expectStatus(await del(at(`/webhooks/${hook.id}`), member.token), 200, "webhook delete");
 
-  // API keys belong to the project: one a member makes works, and the owner sees it
+  // an API key a member makes works, and the owner sees it with who created it; the owner's own
+  // keys show no creator
   const key = expectStatus(await post(at("/api-keys"), { name: "member-ci", scopes: "read" }, member.token), 201, "API key");
   assert.equal(expectStatus(await get(at(""), key.key), 200).slug, app.slug);
-  assert.ok(expectStatus(await get(at("/api-keys"), owner.token), 200).data.some((k) => k.id === key.id));
+  state.ownerKey = expectStatus(await post(at("/api-keys"), { name: "owner-ci", scopes: "read" }, owner.token), 201, "API key");
+  const keys = expectStatus(await get(at("/api-keys"), member.token), 200).data;
+  assert.deepEqual(
+    [key.id, state.ownerKey.id].map((id) => keys.find((k) => k.id === id)).map(({ name, scopes, created_by, paused }) => ({ name, scopes, created_by, paused })),
+    [
+      { name: "member-ci", scopes: ["read"], created_by: { id: member.id, name: member.name }, paused: false },
+      { name: "owner-ci", scopes: ["read"], created_by: null, paused: false },
+    ],
+  );
   state.memberKey = key;
 
   // the MCP server works on the shared project with the member's token
@@ -313,7 +374,7 @@ test("people outside the team get 404 on the owner's projects and their members"
   assert.ok(!expectStatus(await get("/v1/projects", stranger.token), 200).data.some((p) => p.slug === app.slug));
 });
 
-test("a member can approve a CLI's sign-in to the project; the key belongs to the project", async () => {
+test("a member can approve a CLI's sign-in to the project; the key is recorded as theirs", async () => {
   const { owner, member, stranger, app } = state;
   // an address of its own, so starting a sign-in does not use the allowance of the other suites
   const started = expectStatus(await post("/v1/auth/device", { project: app.slug }, undefined, { "cf-connecting-ip": "203.0.113.91" }), 201);
@@ -324,7 +385,10 @@ test("a member can approve a CLI's sign-in to the project; the key belongs to th
   expectStatus(await post(`/v1/auth/device/${code}/approve`, undefined, member.token), 200, "approve");
   const collected = expectStatus(await post("/v1/auth/device/token", { device_code: started.device_code }), 200, "collect");
   assert.equal(expectStatus(await get(`/v1/projects/${app.slug}`, collected.key), 200).slug, app.slug);
-  assert.ok(expectStatus(await get(`/v1/projects/${app.slug}/api-keys`, owner.token), 200).data.length >= 2);
+  const keys = expectStatus(await get(`/v1/projects/${app.slug}/api-keys`, owner.token), 200).data;
+  const approved = keys.filter((k) => ![state.memberKey.id, state.ownerKey.id].includes(k.id));
+  assert.deepEqual(approved.map((k) => [k.created_by, k.paused]), [[{ id: member.id, name: member.name }, false]]);
+  state.deviceKey = collected.key;
 });
 
 test("adding a team member to another project takes no seat; the owner changes their projects", async () => {
@@ -362,15 +426,28 @@ test("removing someone from the team, or their leaving, takes their access at on
   assert.deepEqual(expectStatus(await del(`/v1/team/members/${member.id}`, owner.token), 200), { ok: true });
   for (const project of [app, site]) expectError(await get(`/v1/projects/${project.slug}`, member.token), 404, "not_found");
   expectError(await get(`/v1/projects/${app.slug}/members`, member.token), 404, "not_found");
-  // their API key stays with the project
-  expectStatus(await get(`/v1/projects/${app.slug}`, state.memberKey.key), 200);
+  // the API keys they created stop working, the one from the CLI sign-in they approved too; the
+  // owner's keep working, and the list shows theirs as paused
+  for (const key of [state.memberKey.key, state.deviceKey]) {
+    const refused = expectError(await get(`/v1/projects/${app.slug}`, key), 401, "unauthorized");
+    assert.match(refused.message, /the person who created it no longer has access to the project/);
+  }
+  expectStatus(await get(`/v1/projects/${app.slug}`, state.ownerKey.key), 200);
+  const keys = expectStatus(await get(`/v1/projects/${app.slug}/api-keys`, owner.token), 200).data;
+  assert.deepEqual(
+    keys.map((k) => [k.created_by?.id ?? null, k.paused]).sort(),
+    [[member.id, true], [member.id, true], [null, false]].sort(),
+  );
   assert.deepEqual((await team(owner)).members, []);
   expectError(await del(`/v1/team/members/${member.id}`, owner.token), 404, "not_found");
 
-  // back on the team in both projects; leaving one keeps the other, leaving the last leaves the team
+  // back on the team in both projects their keys work again; leaving one keeps the other, leaving
+  // the last leaves the team
   await join(owner, member, [app, site]);
+  for (const key of [state.memberKey.key, state.deviceKey]) expectStatus(await get(`/v1/projects/${app.slug}`, key), 200, "back");
   assert.deepEqual(expectStatus(await del(`/v1/projects/${app.slug}/members/${member.id}`, member.token), 200), { ok: true });
   expectError(await get(`/v1/projects/${app.slug}`, member.token), 404, "not_found");
+  expectError(await get(`/v1/projects/${app.slug}`, state.memberKey.key), 401, "unauthorized", "the key of a project they left");
   assert.deepEqual((await team(owner)).members.map((m) => m.projects), [[ref(site)]]);
   expectError(await del(`/v1/projects/${app.slug}/members/${member.id}`, member.token), 404, "not_found", "left already");
   expectStatus(await del(`/v1/projects/${site.slug}/members/${member.id}`, member.token), 200);
@@ -381,6 +458,8 @@ test("removing someone from the team, or their leaving, takes their access at on
   expectStatus(await del(`/v1/projects/${app.slug}/members/${member.id}`, owner.token), 200);
   expectError(await get(`/v1/projects/${app.slug}`, member.token), 404, "not_found");
   expectStatus(await get(`/v1/projects/${site.slug}`, member.token), 200);
+  expectError(await get(`/v1/projects/${app.slug}`, state.memberKey.key), 401, "unauthorized", "the key of a project they were removed from");
+  expectStatus(await get(`/v1/projects/${app.slug}`, state.ownerKey.key), 200);
 });
 
 test("deleting a project removes its members and invites to it; the people stay on the team", { skip: NEEDS_STATE }, async () => {
@@ -408,4 +487,123 @@ test("with billing off, an owner invites as many people as they like", async () 
   assert.deepEqual([...new Set(sent.map((r) => r.status))], [201]);
   const now = await team(owner);
   assert.deepEqual([now.seats, now.invites.length], [{ allowed: null, used: count, enforced: false }, count]);
+});
+
+test("webhooks a member created are not delivered while they have no access, and work again when they are back", async () => {
+  const { createServer } = await import("node:http");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      received.push({ path: req.url, key: JSON.parse(body).data?.key });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const owner = await newUser("hooks");
+    const member = await newUser("hooker");
+    const project = await newProject(owner, "hooks");
+    await join(owner, member, [project]);
+    const at = (path) => `/v1/projects/${project.slug}${path}`;
+    const url = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
+    const memberKey = expectStatus(await post(at("/api-keys"), { name: "member-hooks", scopes: "read,write" }, member.token), 201, "key");
+    const hook = async (name, token) =>
+      expectStatus(await post(at("/webhooks"), { url: url(name), events: ["key.created"] }, token), 201, name).id;
+    // one created with the member's project API key is recorded as theirs too
+    const hooks = { member: await hook("member", member.token), memberKey: await hook("member-key", memberKey.key), owner: await hook("owner", owner.token) };
+    const listed = async () =>
+      Object.fromEntries(expectStatus(await get(at("/webhooks"), owner.token), 200).data.map((w) => [w.id, [w.created_by, w.paused]]));
+    const byMember = { id: member.id, name: member.name };
+    assert.deepEqual(await listed(), { [hooks.member]: [byMember, false], [hooks.memberKey]: [byMember, false], [hooks.owner]: [null, false] });
+
+    // Creates a key and returns the webhooks that got its key.created: once the expected ones have
+    // it, a moment more for any other delivery of the same event.
+    const deliveredTo = async (key, expected) => {
+      expectStatus(await post(at("/keys"), { key }, owner.token), 201, "key");
+      const paths = () => received.filter((r) => r.key === key).map((r) => r.path.slice(1)).sort();
+      for (let i = 0; i < 40 && paths().length < expected.length; i++) await sleep(250);
+      await sleep(500);
+      return paths();
+    };
+    const all = ["member", "member-key", "owner"];
+    assert.deepEqual(await deliveredTo("hooks.one", all), all);
+
+    // removed from the project, and so from the team: their webhooks are paused, not deleted
+    expectStatus(await del(at(`/members/${member.id}`), owner.token), 200, "remove");
+    assert.deepEqual(await listed(), { [hooks.member]: [byMember, true], [hooks.memberKey]: [byMember, true], [hooks.owner]: [null, false] });
+    assert.deepEqual(await deliveredTo("hooks.two", ["owner"]), ["owner"]);
+    const paused = expectError(await post(at(`/webhooks/${hooks.member}/test`), undefined, owner.token), 409, "conflict");
+    assert.match(paused.message, /the person who created it no longer has access to the project/);
+    assert.equal(expectStatus(await post(at(`/webhooks/${hooks.owner}/test`), undefined, owner.token), 200).ok, true);
+    assert.ok(!received.some((r) => r.path === "/member" && r.key === undefined), "no test delivery reached the paused webhook");
+    // their project API key is refused on the MCP endpoint as on /v1
+    const mcp = await call("POST", "/mcp", {
+      token: memberKey.key,
+      body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      headers: { accept: "application/json, text/event-stream" },
+    });
+    expectError(mcp, 401, "unauthorized", "MCP");
+
+    // back on the team, everything is delivered again; after they leave, theirs are paused again
+    await join(owner, member, [project]);
+    assert.deepEqual(await deliveredTo("hooks.three", all), all);
+    expectStatus(await post(at(`/webhooks/${hooks.member}/test`), undefined, owner.token), 200, "test delivery");
+    expectStatus(await del(at(`/members/${member.id}`), member.token), 200, "leave");
+    assert.deepEqual(await deliveredTo("hooks.four", ["owner"]), ["owner"]);
+    expectError(await post(at(`/webhooks/${hooks.memberKey}/test`), undefined, owner.token), 409, "conflict");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+// Apps connected through OAuth only reach /v1 through the MCP server's tools, and none of those
+// touch teams, so the refusals are checked in process, with the routes mounted as worker/index.ts
+// mounts them and a database that fails if anything reaches it.
+test("an app connected through OAuth cannot manage a team, answer an invite or leave a project; listing invites needs read", async () => {
+  const [{ Hono }, { inviteRoutes, projectMemberRoutes, teamRoutes }] = await Promise.all([import("hono"), import("../worker/team.ts")]);
+  const connected = (scopes) => {
+    const app = new Hono();
+    app.use("*", async (c, next) => {
+      c.set("actor", { type: "user", userId: "user-1", tokenId: "token-1", scopes, oauthClientId: "client-1", oauthClientName: "Agent" });
+      await next();
+    });
+    app.route("/v1/team", teamRoutes);
+    app.route("/v1/invites", inviteRoutes);
+    app.route("/v1/projects", projectMemberRoutes);
+    app.onError((e, c) =>
+      typeof e.status === "number"
+        ? c.json({ error: { code: e.code, message: e.message } }, e.status)
+        : c.json({ error: { code: "internal", message: e.message } }, 500),
+    );
+    return app;
+  };
+  const env = {
+    DB: new Proxy({}, { get: () => { throw new Error("the database was reached"); } }),
+  };
+  const send = async (app, method, path, body) => {
+    const res = await app.request(path, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) }, env);
+    return { status: res.status, body: await res.json() };
+  };
+  const full = connected(["read", "write", "translate"]);
+  for (const [method, path, body] of [
+    ["POST", "/v1/team/invites", { email: "someone@example.com", projects: ["app"] }],
+    ["PATCH", "/v1/team/invites/invite-1", { projects: ["app"] }],
+    ["DELETE", "/v1/team/invites/invite-1"],
+    ["PATCH", "/v1/team/members/user-2", { keep: true }],
+    ["DELETE", "/v1/team/members/user-2"],
+    ["POST", "/v1/invites/invite-1/accept", { token: "secret" }],
+    ["POST", "/v1/invites/invite-1/decline"],
+    ["PUT", "/v1/projects/app/members/user-2"],
+    ["DELETE", "/v1/projects/app/members/user-1"],
+  ]) {
+    const refused = expectError(await send(full, method, path, body), 403, "forbidden", `${method} ${path}`);
+    assert.equal(refused.message, "This action needs a signed-in session, not a connected app");
+  }
+  const unread = expectError(await send(connected(["write"]), "GET", "/v1/invites"), 403, "forbidden");
+  assert.equal(unread.message, "Connected app lacks the 'read' scope");
+  // with read, the listing goes on to the database
+  assert.equal((await send(connected(["read"]), "GET", "/v1/invites")).status, 500);
 });

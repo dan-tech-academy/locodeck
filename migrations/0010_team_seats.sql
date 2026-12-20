@@ -29,6 +29,10 @@ CREATE TABLE team_invites (
   id TEXT PRIMARY KEY,
   owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   email TEXT NOT NULL COLLATE NOCASE,
+  -- the secret in the link the owner copies (base64url of 32 random bytes): accepting needs it and
+  -- an account with the invited address, since sign-up does not prove an address. Kept as it is,
+  -- like a webhook's secret, so the owner can copy the link again; alone it accepts nothing.
+  token TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   UNIQUE (owner_id, email)
 );
@@ -45,3 +49,9 @@ CREATE TABLE team_invite_projects (
 -- seat limit: NULL means the plan's, -1 unlimited
 ALTER TABLE account_plans ADD COLUMN seats_purchased INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE account_plans ADD COLUMN seats_limit INTEGER;
+
+-- who created a project API key or a webhook. One a member of the owner's team created works only
+-- while that member has access to the project (worker/core.ts, creatorAccess); NULL, as for the rows
+-- from before, and the owner's own ID always work.
+ALTER TABLE api_keys ADD COLUMN created_by TEXT;
+ALTER TABLE webhooks ADD COLUMN created_by TEXT;
