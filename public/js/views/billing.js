@@ -1,21 +1,25 @@
-// Billing: the account's plan, what it uses this period, plan changes, AI credit packs and the
-// Polar customer portal. Payments happen on Polar's pages; the account changes here once Polar's
-// webhook reaches the API, so a return from checkout waits a bounded while for that to happen.
+// Billing: the account's plan, what it uses this period, the seats of its team, plan changes, AI
+// credit packs and the Polar customer portal. Payments happen on Polar's pages; the account changes
+// here once Polar's webhook reaches the API, so a return from checkout waits a bounded while for
+// that to happen. Seat changes answer with the new count at once.
 import { api } from "../api.js";
 import { getBilling } from "../session.js";
 import { setQuery } from "../router.js";
-import { html, fmtNumber, fmtDate } from "../ui/dom.js";
+import { html, fmtNumber, fmtDate, nextId, plural } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { pageHeader, emptyState, skeletonLines, setBusy, badge } from "../ui/widgets.js";
+import { pageHeader, emptyState, skeletonLines, setBusy, badge, errorDetail } from "../ui/widgets.js";
 import { confirmDialog } from "../ui/dialog.js";
-import { toastError } from "../ui/toast.js";
+import { toast, toastError } from "../ui/toast.js";
 import {
   CREDIT_NOTE,
   WORDS_NOTE,
+  MAX_SEATS,
+  SEAT_PLANS,
   planCard,
   planName,
   planRank,
   priceLabel,
+  priceParts,
   limitLabel,
   isUnlimited,
   usagePercent,
@@ -23,6 +27,9 @@ import {
   safeUrl,
   contactUrl,
   billingChanged,
+  seatSummary,
+  readSeatCount,
+  seatChargeLabel,
 } from "../plans.js";
 
 // After a checkout or an immediate plan switch: ask again every 3 seconds for 30 seconds at most.
@@ -146,6 +153,74 @@ function usagePanel(account) {
   </div>`;
 }
 
+// What the seat stepper's value means: the member seats it asks for, why it cannot be sent, the
+// monthly price it leads to, and whether it is the count the account already has.
+export function seatFormState(account, plans, raw) {
+  const seats = account?.seats || {};
+  const purchased = Math.max(Number(seats.purchased) || 0, 0);
+  const plan = (Array.isArray(plans) ? plans : []).find((p) => p.id === account?.plan?.id);
+  const read = readSeatCount(raw, { used: seats.used });
+  const price = seatChargeLabel(plan?.name || planName(account?.plan?.id), plan?.price, plan?.seat_price, read.seats ?? purchased);
+  return { seats: read.seats, error: read.error, price, charge: price ? `Next charge: ${price}.` : "", unchanged: read.seats === purchased };
+}
+
+// The Seats panel. Each person the account invites holds a seat, and so does a pending invite.
+// Plus and Pro buy seats here while the subscription is live and not set to end (`for_sale`); Free
+// cannot invite; an admin sets Enterprise seats. `value` is the stepper's value to keep across a
+// repaint, `error` an API refusal to show under it.
+export function seatsPanel(account, plans = [], { inputId = "seat-count", value = null, error = null } = {}) {
+  const seats = account?.seats;
+  if (!seats || typeof seats !== "object") return "";
+  const planId = account.plan?.id;
+  const list = Array.isArray(plans) ? plans : [];
+  const used = Math.max(Number(seats.used) || 0, 0);
+  const summary = seatSummary(seats);
+  const allowed = Number(seats.allowed);
+  const bar = isUnlimited(seats.allowed) || !(allowed > 0) ? "" : usageBar(usagePercent(used, allowed), summary);
+  const head = html`<div class="usage__head"><span class="usage__label">Seats</span><span class="usage__value">${summary}</span></div>`;
+  const row = (inner) => html`<div class="panel usage"><div class="usage__row">${inner}</div></div>`;
+
+  if (planId === "enterprise") return row(html`${head}${bar}<p class="usage__note">The instance admin sets the seats for the people you invite.</p>`);
+
+  if (!SEAT_PLANS.includes(planId)) {
+    const offered = list.find((p) => SEAT_PLANS.includes(p.id) && priceLabel(p.seat_price))?.seat_price;
+    return row(html`${head}
+      <p class="usage__note">Inviting people into your projects needs the Plus or Pro plan. Each person you invite then holds a seat${offered ? `, at ${priceLabel(offered)}` : ""}.${used ? " The people on your team stay suspended until then; nothing is deleted." : ""}</p>
+      <div class="seats__actions"><button type="button" class="btn btn--primary btn--sm" data-action="show-plans">Compare plans</button></div>`);
+  }
+
+  const plan = list.find((p) => p.id === planId);
+  const price = priceParts(plan?.seat_price);
+  const each = price ? `${price.amount} per seat${price.period ? ` ${price.period}` : ""}. ` : "";
+  const note = html`<p class="usage__note">${each}Each person you invite holds a seat, and so does a pending invite. <a href="#/team">Manage your team</a>.</p>`;
+  if (seats.for_sale !== true) {
+    const why = account.subscription?.cancel_at_period_end
+      ? "Seats cannot change while the subscription is set to end."
+      : "Seats can change while the subscription is active.";
+    return row(html`${head}${bar}${note}<p class="usage__note">${why}</p>`);
+  }
+  const purchased = Math.max(Number(seats.purchased) || 0, 0);
+  const current = value ?? String(purchased);
+  const state = seatFormState(account, list, current);
+  return row(html`${head}${bar}${note}
+    <form class="seats-form" data-seats-form novalidate>
+      <div class="field">
+        <label class="field__label" for="${inputId}">Seats for people you invite</label>
+        <div class="seats-form__row">
+          <div class="stepper">
+            <button type="button" class="btn btn--icon" data-action="seat-step" data-step="-1" aria-label="One seat fewer" aria-controls="${inputId}">${icon("minus")}</button>
+            <input class="input stepper__input" id="${inputId}" name="seats" value="${current}" inputmode="numeric" autocomplete="off" aria-describedby="${inputId}-charge ${inputId}-err" />
+            <button type="button" class="btn btn--icon" data-action="seat-step" data-step="1" aria-label="One seat more" aria-controls="${inputId}">${icon("plus")}</button>
+          </div>
+          <button type="submit" class="btn btn--primary" data-update-seats ${state.error || state.unchanged ? "disabled" : ""}>Update seats</button>
+        </div>
+        <p class="field__help" id="${inputId}-charge" data-seat-charge>${state.charge}</p>
+        <p class="field__error" id="${inputId}-err" data-seat-error ${state.error ? "" : "hidden"}>${state.error}</p>
+      </div>
+      <div class="callout callout--danger" role="alert" data-seats-error ${error ? "" : "hidden"}>${icon("alert-circle")}<div class="callout__body">${error ? errorDetail(error) : ""}</div></div>
+    </form>`);
+}
+
 export async function render(ctx) {
   ctx.setTitle("Billing");
   ctx.setCrumbs([{ label: "Billing" }]);
@@ -183,6 +258,10 @@ export async function render(ctx) {
   const packs = Array.isArray(catalog?.credit_packs) ? catalog.credit_packs : [];
   const contact = contactUrl(catalog?.contact_url);
   let note = null;
+  // the seat stepper's value and the last refusal of a seat change survive a repaint
+  const seatInputId = nextId("seats");
+  let seatValue = null;
+  let seatError = null;
 
   const nameOf = (id) => plans.find((p) => p.id === id)?.name || planName(id);
   const liveSubscription = () => Boolean(account.subscription && LIVE_SUBSCRIPTION.includes(account.subscription.status));
@@ -220,6 +299,14 @@ export async function render(ctx) {
         </div>`,
       )}
       ${section("usage-title", "Usage", "What the account holds and spends against its plan.", usagePanel(account))}
+      ${account.seats
+        ? section(
+            "seats-title",
+            "Seats",
+            "People you invite into your projects each hold one seat, however many of your projects they join.",
+            seatsPanel(account, plans, { inputId: seatInputId, value: seatValue, error: seatError }),
+          )
+        : ""}
       ${enterprise || !plans.length
         ? ""
         : section(
@@ -366,6 +453,84 @@ export async function render(ctx) {
     if (btn.isConnected) setBusy(btn, false);
   }
 
+  // ---------- seats ----------
+
+  // Brings the stepper's help, error and button up to date with what is typed.
+  function syncSeatForm() {
+    const form = ctx.root.querySelector("[data-seats-form]");
+    if (!form) return;
+    const input = form.querySelector(`#${seatInputId}`);
+    const state = seatFormState(account, plans, input.value);
+    seatValue = input.value;
+    form.querySelector("[data-seat-charge]").textContent = state.charge;
+    const err = form.querySelector("[data-seat-error]");
+    err.textContent = state.error;
+    err.hidden = !state.error;
+    if (state.error) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+    const submit = form.querySelector("[data-update-seats]");
+    if (submit.dataset.busy !== "1") submit.disabled = Boolean(state.error) || state.unchanged;
+  }
+
+  function stepSeats(by) {
+    const input = ctx.root.querySelector(`#${seatInputId}`);
+    if (!input) return;
+    const now = readSeatCount(input.value).seats;
+    const base = now ?? Math.max(Number(account.seats?.purchased) || 0, 0);
+    input.value = String(Math.min(Math.max(base + by, 0), MAX_SEATS));
+    syncSeatForm();
+  }
+
+  function showSeatError(err) {
+    seatError = err;
+    const box = ctx.root.querySelector("[data-seats-error]");
+    if (!box) return;
+    box.querySelector(".callout__body").innerHTML = err ? String(errorDetail(err)) : "";
+    box.hidden = !err;
+  }
+
+  // Adding seats charges the saved payment method now for the rest of the period, so it is
+  // confirmed first; a refusal (409) stays in the card under the stepper.
+  async function updateSeats(form) {
+    const submit = form.querySelector("[data-update-seats]");
+    const input = form.querySelector(`#${seatInputId}`);
+    const state = seatFormState(account, plans, input.value);
+    if (state.error || state.unchanged || state.seats === null) {
+      syncSeatForm();
+      input.focus();
+      return;
+    }
+    const purchased = Math.max(Number(account.seats?.purchased) || 0, 0);
+    const more = state.seats > purchased;
+    const diff = Math.abs(state.seats - purchased);
+    const after = state.price ? ` From the next renewal: ${state.price}.` : "";
+    const ok = await confirmDialog({
+      title: more ? `Add ${plural(diff, "seat")}?` : `Remove ${plural(diff, "seat")}?`,
+      message: more
+        ? `Polar charges the added seats for the rest of this period now, to your saved payment method.${after}`
+        : `Polar credits the removed seats for the rest of this period.${after}`,
+      confirmLabel: more ? `Add ${plural(diff, "seat")}` : `Remove ${plural(diff, "seat")}`,
+    });
+    if (!ok || ctx.signal.aborted) return;
+    showSeatError(null);
+    setBusy(submit, true, "Updating");
+    try {
+      const res = await api("/v1/billing/seats", { method: "POST", body: { seats: state.seats } });
+      if (ctx.signal.aborted) return;
+      account = { ...account, seats: { ...account.seats, ...(res?.seats && typeof res.seats === "object" ? res.seats : { purchased: state.seats }) } };
+      seatValue = null;
+      paint();
+      toast("Seats updated", { detail: `You have ${plural(Math.max(Number(account.seats.purchased) || 0, 0), "seat")} for people you invite.` });
+      // the sidebar and other pages read the cached account; it is fetched again in the background
+      getBilling({ force: true }).catch(() => {});
+    } catch (err) {
+      if (ctx.signal.aborted || err?.name === "AbortError") return;
+      showSeatError(err);
+      if (submit.isConnected) setBusy(submit, false);
+      syncSeatForm();
+    }
+  }
+
   ctx.root.addEventListener(
     "click",
     (e) => {
@@ -375,6 +540,29 @@ export async function render(ctx) {
       if (action === "plan") choosePlan(btn, btn.dataset.product);
       else if (action === "pack") openCheckout(btn, btn.dataset.product, "Could not open the checkout for the credit pack");
       else if (action === "portal") openPortal(btn);
+      else if (action === "seat-step") stepSeats(Number(btn.dataset.step) || 0);
+      else if (action === "show-plans") {
+        const target = ctx.root.querySelector('[data-action="plan"]') || ctx.root.querySelector("#plans-title");
+        target?.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (target?.matches?.("button")) target.focus({ preventScroll: true });
+      }
+    },
+    { signal: ctx.signal },
+  );
+  ctx.root.addEventListener(
+    "input",
+    (e) => {
+      if (e.target.id === seatInputId) syncSeatForm();
+    },
+    { signal: ctx.signal },
+  );
+  ctx.root.addEventListener(
+    "submit",
+    (e) => {
+      const form = e.target.closest?.("[data-seats-form]");
+      if (!form) return;
+      e.preventDefault();
+      updateSeats(form);
     },
     { signal: ctx.signal },
   );

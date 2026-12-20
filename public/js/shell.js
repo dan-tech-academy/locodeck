@@ -18,6 +18,7 @@ const PROJECT_NAV = [
 // hidden and appear once the instance settings and the account's billing state are known.
 const GLOBAL_NAV = [
   { id: "projects", label: "Projects", icon: "folder", href: "#/projects" },
+  { id: "team", label: "Team", icon: "users", href: "#/team" },
   { id: "developers", label: "Developers", icon: "terminal", href: "#/developers" },
   { id: "api", label: "API reference", icon: "book-open", href: "#/api" },
   { id: "billing", label: "Billing", icon: "credit-card", href: "#/billing", hidden: true },

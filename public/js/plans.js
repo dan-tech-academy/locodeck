@@ -1,6 +1,7 @@
-// Plans and billing helpers shared by the pricing, billing and admin views and by every place
-// that shows an API error. They only build strings and markup, so they also run in Node for tests.
-import { html, raw, fmtNumber } from "./ui/dom.js";
+// Plans, seats and billing helpers shared by the pricing, billing, admin and team views and by
+// every place that shows an API error. They only build strings and markup, so they also run in
+// Node for tests.
+import { html, raw, fmtNumber, plural } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
 
 // Where an "Upgrade" action leads. The API's details.upgrade_url names the same page on this
@@ -34,10 +35,83 @@ const LIMIT_TITLES = {
   words: "Word limit reached",
   credits: "Not enough AI credits",
   api_keys: "API key limit reached",
+  seats: "No seat available",
 };
 
 export function planLimitTitle(err) {
   return LIMIT_TITLES[err?.details?.limit] || "Plan limit reached";
+}
+
+// The label of the way to the billing page. On Plus and Pro a full team needs another seat, not
+// another plan; every other refusal is solved by a larger plan or more credits.
+export function planLimitActionLabel(err) {
+  const d = err?.details;
+  return d?.limit === "seats" && SEAT_PLANS.includes(d?.plan) ? "Add seats" : "Upgrade";
+}
+
+// ---------- seats ----------
+
+// The plans that sell seats for the people an owner invites. Enterprise seats are set by an admin.
+export const SEAT_PLANS = ["plus", "pro"];
+
+// The most member seats one account can buy, as POST /v1/billing/seats accepts them.
+export const MAX_SEATS = 1000;
+
+// "2 of 3 seats in use", or "Unlimited seats" when the account has no seat limit (billing off,
+// Enterprise, or an admin's unlimited override). An account without seats (Free) has "No seats".
+export function seatSummary(seats) {
+  const used = Math.max(Number(seats?.used) || 0, 0);
+  const allowed = seats?.allowed;
+  if (isUnlimited(allowed)) return "Unlimited seats";
+  const max = Number(allowed);
+  if (!Number.isFinite(max)) return `${plural(used, "seat")} in use`;
+  if (max === 0) return used ? `No seats, ${fmtNumber(used)} in use` : "No seats";
+  return `${fmtNumber(used)} of ${plural(max, "seat")} in use`;
+}
+
+// The seat count typed into the billing page's stepper: a whole number from 0 to MAX_SEATS, and
+// not below the seats people and pending invites hold, which the API refuses too.
+export function readSeatCount(raw, { used = 0 } = {}) {
+  const n = parseWholeNumber(raw);
+  if (Number.isNaN(n) || n > MAX_SEATS) return { seats: null, error: `Enter a whole number of seats from 0 to ${fmtNumber(MAX_SEATS)}.` };
+  const held = Math.max(Number(used) || 0, 0);
+  if (n < held) {
+    return {
+      seats: n,
+      error: `${plural(held, "seat")} ${held === 1 ? "is" : "are"} in use. Remove someone or cancel a pending invite on the Team page before lowering seats to ${fmtNumber(n)}.`,
+    };
+  }
+  return { seats: n, error: "" };
+}
+
+// A plan's monthly cost with n member seats, in the currency's smallest unit. The plan's price
+// already holds the owner's own seat. Null when the two prices cannot be added up: one is missing,
+// or they differ in currency or interval.
+export function seatTotal(planPrice, seatPrice, seats) {
+  if (!planPrice || typeof planPrice !== "object" || !seatPrice || typeof seatPrice !== "object") return null;
+  const n = Number(seats);
+  const base = Number(planPrice.amount);
+  const each = Number(seatPrice.amount);
+  if (!Number.isInteger(n) || n < 0 || !Number.isFinite(base) || !Number.isFinite(each)) return null;
+  if (String(planPrice.currency || "").toLowerCase() !== String(seatPrice.currency || "").toLowerCase()) return null;
+  if (String(planPrice.interval || "") !== String(seatPrice.interval || "")) return null;
+  return { plan: base, seats: each * n, total: base + each * n, currency: planPrice.currency, interval: planPrice.interval || null };
+}
+
+// "Plus $9 + 3 seats $27 = $36 a month", or "" when the prices cannot be added up.
+export function seatChargeLabel(planLabel, planPrice, seatPrice, seats) {
+  const t = seatTotal(planPrice, seatPrice, seats);
+  if (!t) return "";
+  const money = (amount) => formatMoney(amount, t.currency);
+  const period = priceParts({ amount: t.total, currency: t.currency, interval: t.interval })?.period || "";
+  return `${planLabel} ${money(t.plan)} + ${plural(seats, "seat")} ${money(t.seats)} = ${money(t.total)}${period ? ` ${period}` : ""}`;
+}
+
+// The line a plan card adds for its seat price: "+ $9 per seat a month for each person you invite".
+export function seatPriceLabel(price) {
+  const parts = priceParts(price);
+  if (!parts) return "";
+  return `+ ${parts.amount} per seat${parts.period ? ` ${parts.period}` : ""} for each person you invite`;
 }
 
 // ---------- prices ----------
@@ -141,6 +215,25 @@ export function parseLimitInput(raw) {
   return n;
 }
 
+// An admin's seat limit for an account, as PATCH /v1/admin/accounts/:id takes it: empty clears it
+// (null, the plan's own seats), -1 is unlimited, anything else a whole number.
+export function parseSeatsOverride(raw) {
+  const s = String(raw ?? "").trim();
+  if (s === "") return null;
+  if (s === "-1") return -1;
+  const n = parseWholeNumber(s);
+  if (Number.isNaN(n)) throw new RangeError("Enter a whole number, -1 for unlimited, or leave the field empty for the plan's seats.");
+  return n;
+}
+
+// The seats override as the admin's field shows it: empty for none, -1 for unlimited.
+export function seatsOverrideValue(override) {
+  if (override === null || override === undefined) return "";
+  const n = Number(override);
+  if (!Number.isFinite(n)) return "";
+  return n < 0 ? "-1" : String(n);
+}
+
 // ---------- links from the API ----------
 
 // Addresses the dashboard follows or links to come from the API; only these schemes are used, so
@@ -182,10 +275,11 @@ export function billingChanged(before, after) {
 
 // One plan with its price and limits. Enterprise limits are set per account by an admin, so they
 // read "Custom" rather than the plan defaults. `badge` marks the current plan when no call to
-// action already says so.
+// action already says so. A plan that sells seats says what each invited person costs.
 export function planCard(plan, { current = false, badge = current, cta = "", level = 2 } = {}) {
   const enterprise = plan.id === "enterprise";
   const parts = enterprise ? null : priceParts(plan.price);
+  const seats = enterprise ? "" : seatPriceLabel(plan.seat_price);
   const limit = (v) => (enterprise ? "Custom" : limitLabel(v));
   const id = `plan-${String(plan.id || "x").replace(/[^a-z0-9-]/gi, "")}-title`;
   const tag = level === 3 ? "h3" : "h2";
@@ -196,6 +290,7 @@ export function planCard(plan, { current = false, badge = current, cta = "", lev
   return html`<article class="plan${current ? " plan--current" : ""}" aria-labelledby="${id}">
     <div class="plan__head">${raw(`<${tag} class="plan__name" id="${id}">`)}${plan.name || planName(plan.id)}${raw(`</${tag}>`)}${current && badge ? html`<span class="badge badge--accent">Current plan</span>` : ""}</div>
     <p class="plan__price">${price}</p>
+    ${seats ? html`<p class="plan__seats">${seats}</p>` : ""}
     <dl class="plan__limits">
       <div><dt>Words stored</dt><dd>${limit(plan.words)}</dd></div>
       <div><dt>AI credits a month</dt><dd>${limit(plan.monthly_credits)}</dd></div>

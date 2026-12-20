@@ -1,6 +1,7 @@
 // Admin: the instance admins named in ADMIN_EMAILS find accounts by email, set an account's plan
-// (with custom limits for Enterprise, whose payment happens outside the dashboard) and grant AI
-// credits. The API answers 403 to everyone else, and the page says so instead of a broken list.
+// (with custom limits for Enterprise, whose payment happens outside the dashboard), set its seats
+// and grant AI credits. The API answers 403 to everyone else, and the page says so instead of a
+// broken list.
 import { api, enc } from "../api.js";
 import { setQuery } from "../router.js";
 import { html, raw, nextId, fmtNumber, plural, debounce } from "../ui/dom.js";
@@ -9,7 +10,7 @@ import { pageHeader, emptyState, errorState, skeletonLines, badge } from "../ui/
 import { openDialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
 import { toast } from "../ui/toast.js";
-import { PLAN_IDS, planName, limitLabel, isUnlimited, parseLimitInput, parseWholeNumber } from "../plans.js";
+import { PLAN_IDS, planName, limitLabel, isUnlimited, parseLimitInput, parseWholeNumber, parseSeatsOverride, seatsOverrideValue } from "../plans.js";
 
 // The custom limits of an Enterprise account, as the PATCH body names them, with where the
 // account list carries the current value.
@@ -41,6 +42,16 @@ function wordsCell(a) {
   return html`${fmtNumber(used)} <span class="muted">of ${limitLabel(a.limits?.words)}</span>`;
 }
 
+// Seats in use of allowed, and where the allowance comes from when it is not the plan's own.
+export function seatsCell(a) {
+  const s = a?.seats;
+  if (!s || typeof s !== "object") return html`<span class="subtle">Unknown</span>`;
+  const override = s.override !== null && s.override !== undefined;
+  const bought = Number(s.purchased) || 0;
+  const source = override ? "Set by an admin" : bought > 0 ? `${fmtNumber(bought)} bought` : "";
+  return html`<span class="cell-stack"><span>${fmtNumber(s.used)} <span class="muted">of ${limitLabel(s.allowed)}</span></span>${source ? html`<span class="cell-stack__sub">${source}</span>` : ""}</span>`;
+}
+
 function creditsCell(a) {
   const c = a.credits || {};
   if (c.plan_left === undefined && c.purchased === undefined) return html`<span class="subtle">Unknown</span>`;
@@ -57,7 +68,7 @@ export async function render(ctx) {
   let searchCtl = null;
 
   ctx.root.innerHTML = String(html`<div class="page">
-    ${pageHeader({ title: "Admin", description: "Find an account by email, set its plan and limits, or grant AI credits." })}
+    ${pageHeader({ title: "Admin", description: "Find an account by email, set its plan, limits and seats, or grant AI credits." })}
     <form class="admin-search" role="search" novalidate>
       <label class="field__label" for="${searchId}">Find an account</label>
       <div class="inline-form">
@@ -87,13 +98,14 @@ export async function render(ctx) {
     }
     results.innerHTML = String(html`<div class="table-wrap"><table class="table table--stack">
       <caption class="sr-only">${query ? `Accounts matching ${query}` : "Accounts"}</caption>
-      <thead><tr><th scope="col">Account</th><th scope="col">Plan</th><th scope="col" class="num">Words</th><th scope="col">AI credits</th><th scope="col" class="cell-actions"><span class="sr-only">Actions</span></th></tr></thead>
+      <thead><tr><th scope="col">Account</th><th scope="col">Plan</th><th scope="col" class="num">Words</th><th scope="col">AI credits</th><th scope="col">Seats</th><th scope="col" class="cell-actions"><span class="sr-only">Actions</span></th></tr></thead>
       <tbody>${accounts.map(
         (a) => html`<tr>
           <td><span class="cell-stack"><span class="strong truncate">${a.email || a.id}</span>${a.name ? html`<span class="cell-stack__sub truncate">${a.name}</span>` : ""}</span></td>
           <td data-label="Plan">${badge(planName(a.plan), PLAN_BADGE[a.plan] || "")}</td>
           <td data-label="Words" class="num">${wordsCell(a)}</td>
           <td data-label="AI credits">${creditsCell(a)}</td>
+          <td data-label="Seats">${seatsCell(a)}</td>
           <td class="cell-actions"><button type="button" class="btn btn--ghost btn--icon btn--sm" data-action="account-menu" data-id="${a.id}" aria-haspopup="menu" aria-expanded="false" aria-label="Actions for ${a.email || a.id}" data-tip="Actions">${icon("more-horizontal")}</button></td>
         </tr>`,
       )}</tbody></table></div>`);
@@ -157,6 +169,8 @@ export async function render(ctx) {
       const v = f.read(account);
       return v === undefined || isUnlimited(v) || !Number.isFinite(Number(v)) ? "" : fmtNumber(v);
     };
+    const seatsId = nextId("seats");
+    const seatsOverride = account.seats?.override ?? null;
     const d = openDialog({
       title: "Set plan",
       description: account.email || account.id,
@@ -178,7 +192,12 @@ export async function render(ctx) {
               <input class="input" id="${ids[f.name]}" name="${f.name}" value="${value(f)}" inputmode="numeric" placeholder="Unlimited" autocomplete="off" />
             </div>`,
           )}</div>
-        </fieldset>`,
+        </fieldset>
+        <div class="field">
+          <label class="field__label" for="${seatsId}">Seats for invited people</label>
+          <input class="input" id="${seatsId}" name="seats" value="${seatsOverrideValue(seatsOverride)}" placeholder="The plan's seats" autocomplete="off" aria-describedby="${seatsId}-help" />
+          <p class="field__help" id="${seatsId}-help">Leave empty for the plan's own seats: none on Free, those bought on Plus and Pro, unlimited on Enterprise. Enter -1 for unlimited.${account.seats ? ` In use now: ${fmtNumber(account.seats.used)}.` : ""}</p>
+        </div>`,
       onSubmit: async (fd) => {
         const plan = String(fd.get("plan") || "");
         if (!PLAN_IDS.includes(plan)) throw new Error("Choose a plan.");
@@ -193,6 +212,14 @@ export async function render(ctx) {
             }
           }
         }
+        let seats;
+        try {
+          seats = parseSeatsOverride(fd.get("seats"));
+        } catch (e) {
+          throw fieldError(`Seats: ${e.message}`, "seats");
+        }
+        // sent when it says something: a limit, clearing one that is set, or Enterprise's seats
+        if (seats !== null || seatsOverride !== null || plan === "enterprise") body.seats = seats;
         await api(`/v1/admin/accounts/${enc(account.id)}`, { method: "PATCH", body });
         return plan;
       },
@@ -274,7 +301,7 @@ export async function render(ctx) {
         align: "end",
         label: `Actions for ${account.email || account.id}`,
         items: [
-          { label: "Set plan and limits", icon: "pencil", onSelect: () => planDialog(account) },
+          { label: "Set plan, limits and seats", icon: "pencil", onSelect: () => planDialog(account) },
           { label: "Grant AI credits", icon: "plus", onSelect: () => creditsDialog(account) },
         ],
       });
