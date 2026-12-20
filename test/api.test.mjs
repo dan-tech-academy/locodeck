@@ -760,7 +760,22 @@ test("webhooks: crud, real delivery with valid HMAC signature", async () => {
     assert.equal(tooLong.status, 400);
     assert.equal(tooLong.body.error.code, "validation");
     assert.equal(tooLong.body.error.details.field, "url");
+
+    // a URL within the limit that grows past it once percent-encoded (each é becomes %C3%A9) is
+    // refused too, on creation and on update, with a message that says the limit is on the encoded form
+    const growsLong = `http://127.0.0.1:8979/${"é".repeat(200)}`;
+    assert.ok(growsLong.length <= 1000 && new URL(growsLong).href.length > 1000);
+    for (const [method, path] of [["POST", "/v1/projects/demo-app/webhooks"], ["PATCH", `/v1/projects/demo-app/webhooks/${whId}`]]) {
+      const encodedTooLong = await api(path, { method, token: state.token, body: { url: growsLong, events: ["key.created"] } });
+      assert.equal(encodedTooLong.status, 400, method);
+      assert.deepEqual(encodedTooLong.body.error, {
+        code: "validation",
+        message: "Field too long: url (max 1000 characters once encoded)",
+        details: { field: "url" },
+      });
+    }
     const unchanged = await api("/v1/projects/demo-app/webhooks", { token: state.token });
+    assert.equal(unchanged.body.data.length, 1);
     assert.equal(unchanged.body.data[0].url, "http://127.0.0.1:8979/hook");
 
     const del = await api(`/v1/projects/demo-app/webhooks/${whId}`, {

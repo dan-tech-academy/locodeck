@@ -175,8 +175,11 @@ function checkUrl(url: string, allowPrivate: boolean): string {
   if (!allowPrivate && isPrivateHost(host)) {
     throw err(400, "validation", "webhook url must be a public host", { field: "url" });
   }
-  // the parser percent-encodes what needs it, so the stored form can be longer than the one sent
-  if (u.href.length > 1000) throw err(400, "validation", "Field too long: url (max 1000)", { field: "url" });
+  // the parser percent-encodes what needs it, so the stored form can be longer than the one sent: the
+  // message says so, since the URL sent may be within the limit
+  if (u.href.length > 1000) {
+    throw err(400, "validation", "Field too long: url (max 1000 characters once encoded)", { field: "url" });
+  }
   return u.href;
 }
 

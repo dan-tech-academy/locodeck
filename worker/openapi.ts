@@ -1560,7 +1560,10 @@ const schemas: Record<SchemaName, JsonObject> = {
           "http or https URL that receives POST requests. Link-local addresses (169.254.x.x) are rejected; loopback",
           "and private IP literals are accepted only when this instance itself runs on localhost. Stored and",
           "returned normalized, as the URL standard serializes it: spaces around it removed, the scheme and host in",
-          "lower case, and a path of / when it has none (https://Example.com becomes https://example.com/).",
+          "lower case, and a path of / when it has none (https://Example.com becomes https://example.com/). The",
+          "1000-character limit applies to the normalized form too, in which characters such as spaces within it and",
+          "non-ASCII letters are percent-encoded: a shorter URL that grows past it once encoded is refused with 400",
+          "validation.",
         ),
       },
       events: {
