@@ -1,13 +1,14 @@
 // Sign-in by approval in the browser, for the CLI and the AI agents that run it (`locodeck login
 // --project <slug>`), shaped like the OAuth device authorization grant (RFC 8628). The CLI starts a
-// request and shows a link with a short code. The project's owner opens it while signed in, checks
-// that the code matches the one the CLI shows, and approves or denies. The CLI then collects a new
-// project API key with the device code it kept to itself. Nobody copies a key, so none ends up in a
-// prompt, a chat or a log.
+// request and shows a link with a short code. The project's owner, or an active member of the
+// owner's team who works in the project, opens it while signed in, checks that the code matches the
+// one the CLI shows, and approves or denies. The CLI then collects a new project API key with the
+// device code it kept to itself. Nobody copies a key, so none ends up in a prompt, a chat or a log.
+// The key belongs to the project, whoever approved it, and counts against the owner's plan.
 //
 // Mounted at /v1/auth/device. Starting and collecting need no credentials: the device code is the
 // credential. Looking a code up and deciding need a signed-in session, and only the project's
-// owner may decide.
+// owner and its active members may decide.
 
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -174,15 +175,15 @@ deviceRoutes.post("/token", async (c) => {
       owner_id: string | null;
     }>();
   if (!row || row.expires_at <= nowIso()) throw gone();
-  if (row.status === "denied") throw err(403, "access_denied", "The project's owner denied this sign-in request");
+  if (row.status === "denied") throw err(403, "access_denied", "The project's owner or one of its members denied this sign-in request");
   if (row.status === "pending") {
     return json({ status: "pending", interval: DEVICE_POLL_INTERVAL, expires_at: row.expires_at }, 202);
   }
 
   // Approved: the key is made now and handed out this once. One transaction creates it and removes
   // the request, so two checks that race cannot both get a key. The request carries no credentials,
-  // but it acts for the project's owner, who approved it: its writes count for them too, as they do
-  // when the owner creates a key in the dashboard.
+  // but it acts for the project's owner, whoever on the team approved it: its writes count for them
+  // too, as they do when a key is created in the dashboard.
   if (row.owner_id) c.get("writeMeter")?.addAccount(row.owner_id);
   // With plans on, the project may hold only as many API keys as its owner's plan allows. The
   // approval checked it, but keys made since then count too: the insert repeats the count in its
@@ -238,18 +239,19 @@ deviceRoutes.get("/:code", async (c) => {
   const user = requireSessionUser(c.get("actor"));
   await limitCodeCheck(c, user.userId);
   const row = await requestByCode(c, c.req.param("code"));
-  // the project shows only to its owner; for anyone else it is as if it did not exist
-  const project = await c.env.DB
-    .prepare("SELECT slug, name, owner_id FROM projects WHERE slug = ?")
-    .bind(row.project_slug)
-    .first<{ slug: string; name: string; owner_id: string }>();
+  // the project shows only to those who may decide: its owner and its active members; for anyone
+  // else it is as if it did not exist
+  const project = await getProjectForActor(c.env, user, row.project_slug).catch((e: unknown) => {
+    if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return null;
+    throw e;
+  });
   return json({
     user_code: displayCode(row.user_code),
     status: row.status,
     client_name: row.client_name,
     scopes: row.scopes.split(","),
     requested_project: row.project_slug,
-    project: project && project.owner_id === user.userId ? { slug: project.slug, name: project.name } : null,
+    project: project ? { slug: project.slug, name: project.name } : null,
     created_at: row.created_at,
     expires_at: row.expires_at,
   });
@@ -261,8 +263,9 @@ async function decide(c: Ctx, status: "approved" | "denied"): Promise<Response> 
   const db = c.env.DB;
   const row = await requestByCode(c, c.req.param("code") ?? "");
   if (row.status !== "pending") throw decided(row.status);
-  // only the project's owner decides: anyone else gets 404, as for the project itself
-  const project = await getProjectForActor(db, user, row.project_slug);
+  // the project's owner and its active members decide: anyone else gets 404, as for the project
+  // itself, and a member whose seat is suspended 403 seat_suspended
+  const project = await getProjectForActor(c.env, user, row.project_slug);
   // With plans on, approving a key the project has no room for is refused, so the owner learns it
   // here rather than the client when it collects. Denying is always possible.
   if (status === "approved") await checkApiKeys(db, c.env, project, new URL(c.req.url).origin);

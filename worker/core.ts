@@ -1,32 +1,80 @@
 import type { Actor } from "./auth.ts";
 import {
+  billingEnabled,
   checkWords,
   countWords,
+  isSuspended,
+  seatAllowance,
+  seatPositionSql,
   wordsDeltaStatement,
   wordsLimitAborted,
   wordsLimitRefusal,
+  type SeatColumns,
   type WordsAccount,
   type WordsCell,
   type WordsChange,
 } from "./plans.ts";
+import type { Bindings } from "./types.ts";
 import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 
-export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number };
+// What the caller is in a project: its owner, a member of the owner's team working in it, or null
+// for a project API key, which belongs to the project.
+export type ProjectRole = "owner" | "member" | null;
+export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; role: ProjectRole };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
 
-export async function getProjectForActor(db: D1Database, actor: Actor, slug: string): Promise<Project> {
-  const project = await db
+export const SEAT_SUSPENDED_MESSAGE =
+  "Your access to this project is paused: its owner's plan has fewer seats than people on the team. Ask the owner to add a seat.";
+
+/**
+ * The project a request names, for the credential that makes it. A user reaches the projects they
+ * own and those of an owner whose team they are on and who added them to it (worker/team.ts); for
+ * anyone else the project does not exist (404). A member whose seat is suspended, because the
+ * owner's plan has fewer seats than people on the team, gets 403 seat_suspended, unless
+ * `allowSuspended` (leaving the project). The membership query runs only for a caller who is not the
+ * owner, so an owner's requests cost what they did before teams. Whatever a member writes counts
+ * against the owner's plan, as every write path charges project.owner_id.
+ */
+export async function getProjectForActor(
+  env: Bindings,
+  actor: Actor,
+  slug: string,
+  options: { allowSuspended?: boolean } = {},
+): Promise<Project> {
+  const db = env.DB;
+  const found = await db
     .prepare("SELECT id, slug, name, owner_id, auto_mt FROM projects WHERE slug = ?")
     .bind(slug)
-    .first<Project>();
-  if (!project) throw err(404, "not_found", "Project not found");
-  if (actor.type === "user") {
-    if (project.owner_id !== actor.userId) throw err(404, "not_found", "Project not found");
-  } else if (actor.projectId !== project.id) {
-    throw err(403, "forbidden", "API key does not belong to this project");
+    .first<Omit<Project, "role">>();
+  if (!found) throw err(404, "not_found", "Project not found");
+  if (actor.type !== "user") {
+    if (actor.projectId !== found.id) throw err(403, "forbidden", "API key does not belong to this project");
+    return { ...found, role: null };
   }
-  return project;
+  if (found.owner_id === actor.userId) return { ...found, role: "owner" };
+  const member = await db
+    .prepare(
+      `SELECT ${seatPositionSql("tm")} AS position, a.plan, a.seats_purchased, a.seats_limit
+       FROM project_members pm
+       JOIN team_members tm ON tm.owner_id = ?1 AND tm.user_id = pm.user_id
+       LEFT JOIN account_plans a ON a.user_id = tm.owner_id
+       WHERE pm.project_id = ?2 AND pm.user_id = ?3`,
+    )
+    .bind(found.owner_id, found.id, actor.userId)
+    .first<{ position: number; plan: string | null } & Omit<SeatColumns, "plan">>();
+  if (!member) throw err(404, "not_found", "Project not found");
+  const seats = member.plan === null ? null : { ...member, plan: member.plan };
+  if (!options.allowSuspended && isSuspended(member.position, seatAllowance(seats, billingEnabled(env)))) {
+    throw err(403, "seat_suspended", SEAT_SUSPENDED_MESSAGE);
+  }
+  return { ...found, role: "member" };
+}
+
+// Renaming or deleting a project and managing its members are the owner's: a member gets 403.
+// `action` completes "Only the project's owner can ...".
+export function requireOwner(project: Project, action: string): void {
+  if (project.role !== "owner") throw err(403, "forbidden", `Only the project's owner can ${action}`);
 }
 
 export async function getLanguage(db: D1Database, projectId: string, tag: string): Promise<Language> {
