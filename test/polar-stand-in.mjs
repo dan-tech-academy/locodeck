@@ -54,11 +54,26 @@ export const polar = {
   subscriptions: new Map(),
   // while above 0, GET /v1/subscriptions/:id answers 500, one fewer each time
   failures: 0,
+  // while above 0, a PATCH /v1/subscriptions/:id that sets seats answers 500, one fewer each time
+  failSeats: 0,
+  // requests to a subscription held until a test releases them (see hold)
+  holds: [],
   // what a switch to another product does to a subscription's seats: "keep" them, or "reset" them to
   // the product's minimum of one, as Polar might when the new product prices seats on its own
   seatsOnSwitch: "keep",
   since(mark) {
     return this.requests.slice(mark);
+  },
+  // Holds the next request with `method` to a subscription until `release()` is called: `arrived`
+  // resolves once it has come in, so a test can act while the instance waits on Polar. Release it
+  // within a few seconds, before the instance gives up waiting.
+  hold(method) {
+    let release;
+    let arrive;
+    const released = new Promise((resolve) => (release = resolve));
+    const arrived = new Promise((resolve) => (arrive = resolve));
+    this.holds.push({ method, arrive, released });
+    return { arrived, release };
   },
 };
 
@@ -109,20 +124,13 @@ const standIn = createServer((req, res) => {
       return answer(res, 201, { id: `chk_${polar.checkouts}`, url: `https://polar.test/checkout/chk_${polar.checkouts}` });
     }
     const subscription = /^\/v1\/subscriptions\/([^/]+)$/.exec(path);
-    if (subscription) {
+    if (subscription && (req.method === "GET" || req.method === "PATCH")) {
       const id = decodeURIComponent(subscription[1]);
-      if (req.method === "GET" && polar.failures > 0) {
-        polar.failures--;
-        return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
-      }
-      const found = polar.subscriptions.get(id);
-      if (!found) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
-      if (req.method === "GET") return answer(res, 200, found);
-      if (req.method === "PATCH") {
-        const updated = updateSubscription(found, body);
-        polar.subscriptions.set(id, updated);
-        return answer(res, 200, updated);
-      }
+      const held = polar.holds.findIndex((h) => h.method === req.method);
+      if (held < 0) return answerSubscription(res, req.method, id, body);
+      const [hold] = polar.holds.splice(held, 1);
+      hold.arrive();
+      return void hold.released.then(() => answerSubscription(res, req.method, id, body));
     }
     if (req.method === "POST" && path === "/v1/customer-sessions/") {
       return answer(res, 201, { token: "polar_cst_test", customer_portal_url: `https://polar.test/portal?customer=${body?.external_customer_id}` });
@@ -130,6 +138,22 @@ const standIn = createServer((req, res) => {
     answer(res, 404, { error: "ResourceNotFound", detail: "No such endpoint in the stand-in" });
   });
 });
+
+// GET or PATCH /v1/subscriptions/{id}, failing as `failures` and `failSeats` ask.
+function answerSubscription(res, method, id, body) {
+  const fails = method === "GET" ? polar.failures > 0 : typeof body?.seats === "number" && polar.failSeats > 0;
+  if (fails) {
+    if (method === "GET") polar.failures--;
+    else polar.failSeats--;
+    return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+  }
+  const found = polar.subscriptions.get(id);
+  if (!found) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
+  if (method === "GET") return answer(res, 200, found);
+  const updated = updateSubscription(found, body);
+  polar.subscriptions.set(id, updated);
+  return answer(res, 200, updated);
+}
 
 let listening = false;
 

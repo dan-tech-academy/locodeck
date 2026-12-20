@@ -196,7 +196,10 @@ const pendingInvite = (email: string) =>
 /**
  * Invites a person by email into some of the caller's projects. The invite holds a seat until it is
  * answered or canceled, so while billing is on it needs a free one: the insert counts the seats in
- * its own condition, so invites sent at the same time cannot pass the limit together.
+ * its own condition, so invites sent at the same time cannot pass the limit together. It also checks
+ * that the account still has at least the member seats read: lowering seats (POST /v1/billing/seats)
+ * stores the new count in a statement that counts the people holding seats, so an invite and a
+ * decrease that race cannot both pass. Seats lowered meanwhile are read again, up to three times.
  */
 teamRoutes.post("/invites", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
@@ -216,42 +219,46 @@ teamRoutes.post("/invites", async (c) => {
   if (pending) throw pendingInvite(email);
 
   const origin = originOf(c);
-  let allowed: number | null = null;
-  let plan: PlanId = "free";
-  if (billingEnabled(c.env)) {
-    const account = await getAccountPlan(db, c.env, actor.userId);
-    plan = account.plan;
-    allowed = seatsAllowed(account);
-    if (allowed !== null) {
-      const used = await countSeatsUsed(db, actor.userId);
-      if (used >= allowed) throw seatsExceeded(plan, used, allowed, origin);
-    }
-  }
   const id = uuid();
   const token = randomSecret();
   const createdAt = nowIso();
-  let results: D1Result[];
-  try {
-    results = await db.batch([
-      db
-        .prepare(
-          `INSERT INTO team_invites (id, owner_id, email, token, created_at) SELECT ?1, ?2, ?3, ?6, ?4
-           WHERE ?5 IS NULL OR ${seatsUsedSql("?2")} < ?5`,
-        )
-        .bind(id, actor.userId, email, createdAt, allowed, token),
-      db
-        .prepare(
-          `INSERT INTO team_invite_projects (invite_id, project_id) SELECT ?1, value FROM json_each(?2)
-           WHERE EXISTS (SELECT 1 FROM team_invites WHERE id = ?1)`,
-        )
-        .bind(id, JSON.stringify(projects.map((p) => p.id))),
-    ]);
-  } catch (e) {
-    if (UNIQUE_INVITE.test(e instanceof Error ? e.message : String(e))) throw pendingInvite(email);
-    throw e;
-  }
-  if (!results[0]?.meta?.changes && allowed !== null) {
-    throw seatsExceeded(plan, await countSeatsUsed(db, actor.userId), allowed, origin);
+  for (let attempt = 1; ; attempt++) {
+    let allowed: number | null = null;
+    let purchased: number | null = null;
+    let plan: PlanId = "free";
+    if (billingEnabled(c.env)) {
+      const account = await getAccountPlan(db, c.env, actor.userId);
+      plan = account.plan;
+      allowed = seatsAllowed(account);
+      if (allowed !== null) {
+        purchased = account.seats_purchased;
+        const used = await countSeatsUsed(db, actor.userId);
+        if (used >= allowed) throw seatsExceeded(plan, used, allowed, origin);
+      }
+    }
+    let results: D1Result[];
+    try {
+      results = await db.batch([
+        db
+          .prepare(
+            `INSERT INTO team_invites (id, owner_id, email, token, created_at) SELECT ?1, ?2, ?3, ?6, ?4
+             WHERE (?5 IS NULL OR ${seatsUsedSql("?2")} < ?5)
+               AND (?7 IS NULL OR (SELECT seats_purchased FROM account_plans WHERE user_id = ?2) >= ?7)`,
+          )
+          .bind(id, actor.userId, email, createdAt, allowed, token, purchased),
+        db
+          .prepare(
+            `INSERT INTO team_invite_projects (invite_id, project_id) SELECT ?1, value FROM json_each(?2)
+             WHERE EXISTS (SELECT 1 FROM team_invites WHERE id = ?1)`,
+          )
+          .bind(id, JSON.stringify(projects.map((p) => p.id))),
+      ]);
+    } catch (e) {
+      if (UNIQUE_INVITE.test(e instanceof Error ? e.message : String(e))) throw pendingInvite(email);
+      throw e;
+    }
+    if (results[0]?.meta?.changes || allowed === null) break;
+    if (attempt === 3) throw seatsExceeded(plan, await countSeatsUsed(db, actor.userId), allowed, origin);
   }
   const view: InviteView = {
     id,
