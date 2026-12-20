@@ -3,7 +3,7 @@
 // Every tool runs the matching /v1 route in-process with the caller's actor, so permissions,
 // validation, webhooks and history behave exactly as they do for the REST API and the dashboard.
 import type { Context } from "hono";
-import { hasScope, internalActors, type Actor } from "./auth.ts";
+import { hasScope, internalActors, pausedKeyError, type Actor } from "./auth.ts";
 import { OAUTH_SCOPES, resolveMcpActor } from "./oauth.ts";
 import { chargeRequest } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
@@ -730,7 +730,7 @@ function unauthorized(origin: string, tokenPresented: boolean): Response {
 export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Response> {
   const origin = new URL(c.req.url).origin;
   const authHeader = c.req.header("authorization") ?? null;
-  const actor = await resolveMcpActor(c.env.DB, authHeader, origin, (p) => {
+  const actor = await resolveMcpActor(c.env, authHeader, origin, (p) => {
     try {
       c.executionCtx.waitUntil(p);
     } catch {
@@ -741,6 +741,9 @@ export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Re
   // calls a tool makes count on their own, at the cost of the same REST calls.
   await chargeRequest(c, actor, 1);
   if (!actor) return unauthorized(origin, !!authHeader && /^bearer\s+\S/i.test(authHeader));
+  // a project API key whose creator has no access to the project now, refused as on /v1
+  const paused = pausedKeyError(actor);
+  if (paused) throw paused;
 
   if (c.req.method !== "POST") {
     // stateless server: no server-to-client stream (GET) and no sessions to end (DELETE)

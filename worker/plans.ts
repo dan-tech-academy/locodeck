@@ -638,6 +638,21 @@ export const seatsUsedSql = (owner: string): string =>
 
 export const isSuspended = (position: number, allowed: number | null): boolean => allowed !== null && position >= allowed;
 
+// A member's seat as a query reads it (memberSeatSql): their 0-based position on the owner's team
+// and the owner's seat columns, which are null for an owner without an account_plans row.
+export type MemberSeat = { position: number; plan: string | null; seats_purchased: number | null; seats_limit: number | null };
+
+// SQL for the MemberSeat columns of the team_members row named `member`, with `account` the owner's
+// account_plans row, LEFT JOINed.
+export const memberSeatSql = (member: string, account: string): string =>
+  `${seatPositionSql(member)} AS position, ${account}.plan, ${account}.seats_purchased, ${account}.seats_limit`;
+
+// Whether the member whose seat a query read is suspended; `enforced` is whether billing is on.
+export function memberSuspended(seat: MemberSeat, enforced: boolean): boolean {
+  const row = seat.plan === null ? null : { plan: seat.plan, seats_purchased: seat.seats_purchased ?? 0, seats_limit: seat.seats_limit };
+  return isSuspended(seat.position, seatAllowance(row, enforced));
+}
+
 export async function countSeatsUsed(db: D1Database, ownerId: string): Promise<number> {
   const row = await db.prepare(`SELECT ${seatsUsedSql("?1")} AS n`).bind(ownerId).first<{ n: number }>();
   return row?.n ?? 0;

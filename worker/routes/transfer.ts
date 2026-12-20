@@ -92,7 +92,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     updated: counts.updated,
     unchanged: counts.unchanged,
   };
-  fireWebhooks(c.executionCtx, c.env.DB, project, "import.completed", summary);
+  fireWebhooks(c.executionCtx, c.env, project, "import.completed", summary);
   return json(summary);
 });
 
@@ -372,7 +372,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
     credits: account ? creditsSummary(await getAccountPlan(c.env.DB, c.env, account.user_id)) : null,
   };
   if (result.translated > 0) {
-    fireWebhooks(c.executionCtx, c.env.DB, project, "translate.completed", result);
+    fireWebhooks(c.executionCtx, c.env, project, "translate.completed", result);
   }
   return json(result);
 });

@@ -463,3 +463,80 @@ test("an upgrade keeps the seats bought, setting them again when Polar's switch 
     polar.seatsOnSwitch = "keep";
   }
 });
+
+test("the API keys and webhooks a suspended member created pause until seats return; the owner's keep working", { skip: SKIP }, async () => {
+  const { createServer } = await import("node:http");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      received.push({ path: req.url, key: JSON.parse(body).data?.key });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const owner = await newUser("paused");
+    const member = await newUser("paused-member");
+    const slug = await newProject(owner, "paused");
+    const project = `/v1/projects/${slug}`;
+    await onPlus(owner, 2);
+    await join(owner, member, [slug]);
+    const url = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
+    const memberKey = expectStatus(await post(`${project}/api-keys`, { name: "member-ci", scopes: "read,write" }, member.token), 201, "member key");
+    const ownerKey = expectStatus(await post(`${project}/api-keys`, { name: "owner-ci", scopes: "read" }, owner.token), 201, "owner key");
+    const hook = async (name, token) =>
+      expectStatus(await post(`${project}/webhooks`, { url: url(name), events: ["key.created"] }, token), 201, name).id;
+    const memberHook = await hook("member", member.token);
+    await hook("owner", owner.token);
+    const paused = async (path) =>
+      Object.fromEntries(expectStatus(await get(`${project}${path}`, owner.token), 200).data.map((item) => [item.id, item.paused]));
+    // Creates a key and returns the webhooks that got its key.created: once the expected ones have
+    // it, a moment more for any other delivery of the same event.
+    const deliveredTo = async (key, expected) => {
+      expectStatus(await post(`${project}/keys`, { key }, owner.token), 201, "key");
+      const paths = () => received.filter((r) => r.key === key).map((r) => r.path.slice(1)).sort();
+      for (let i = 0; i < 40 && paths().length < expected.length; i++) await sleep(250);
+      await sleep(500);
+      return paths();
+    };
+    assert.deepEqual(await deliveredTo("paused.one", ["member", "owner"]), ["member", "owner"]);
+
+    // Polar reports no member seat: the member's key gets what the member gets, their webhook rests
+    await onPlus(owner, 1);
+    expectSuspended(await get(project, memberKey.key), "the member's key");
+    expectSuspended(await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, memberKey.key, { accept: "application/json, text/event-stream" }), "MCP");
+    expectStatus(await get(project, ownerKey.key), 200, "the owner's key");
+    assert.deepEqual(await paused("/api-keys"), { [memberKey.id]: true, [ownerKey.id]: false });
+    assert.deepEqual(Object.values(await paused("/webhooks")).sort(), [false, true]);
+    assert.equal((await paused("/webhooks"))[memberHook], true);
+    assert.deepEqual(await deliveredTo("paused.two", ["owner"]), ["owner"]);
+    const refused = expectError(await post(`${project}/webhooks/${memberHook}/test`, undefined, owner.token), 409, "conflict");
+    assert.match(refused.message, /the seat of the person who created it is suspended/);
+
+    // seats return: both work again, and nothing was deleted
+    await onPlus(owner, 2);
+    expectStatus(await get(project, memberKey.key), 200, "back");
+    assert.deepEqual(await paused("/api-keys"), { [memberKey.id]: false, [ownerKey.id]: false });
+    assert.deepEqual(await deliveredTo("paused.three", ["member", "owner"]), ["member", "owner"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("the API keys members create count against the project's keys on the owner's plan", { skip: SKIP }, async () => {
+  const owner = await newUser("key-limit");
+  const member = await newUser("key-limit-member");
+  const slug = await newProject(owner, "key-limit");
+  expectStatus(await adminSet(owner, { plan: "enterprise", api_keys_per_project: 2 }), 200, "enterprise");
+  await join(owner, member, [slug]);
+  const createKey = (user) => post(`/v1/projects/${slug}/api-keys`, { name: user.name }, user.token);
+  expectStatus(await createKey(member), 201, "the member's first");
+  expectStatus(await createKey(owner), 201, "the owner's");
+  for (const user of [member, owner]) {
+    const refused = expectError(await createKey(user), 402, "plan_limit", user.name);
+    assert.deepEqual(refused.details, { limit: "api_keys", plan: "enterprise", used: 2, allowed: 2, needed: 1, upgrade_url: UPGRADE_URL });
+  }
+});

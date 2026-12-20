@@ -109,10 +109,10 @@ export async function render(ctx) {
 
   let projects = [];
   const leave = async (p) => {
-    const owner = String(p.owner?.name ?? "").trim() || "The owner";
+    const owner = String(p.owner?.name ?? "").trim() || "the owner";
     const ok = await confirmDialog({
       title: `Leave ${p.name}?`,
-      message: `You lose access to ${p.name} at once; what you wrote stays. ${owner} can add you again. If it was your last project of theirs, you also leave their team.`,
+      message: `You lose access to ${p.name} at once; what you wrote stays. The API keys and webhooks you created there stop working until ${owner} adds you again. If it was your last project of theirs, you also leave their team.`,
       confirmLabel: "Leave project",
       busyLabel: "Leaving",
       danger: true,

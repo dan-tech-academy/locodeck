@@ -1,23 +1,34 @@
 import { Hono } from "hono";
 import { grantedScopes, requireUser, requireSessionUser, requireScope } from "../auth.ts";
-import { getProjectForActor, actorLabel, requireOwner } from "../core.ts";
+import {
+  CREATOR_COLUMNS_SQL,
+  actorLabel,
+  creatorAccess,
+  creatorJoinsSql,
+  creatorView,
+  getProjectForActor,
+  requireOwner,
+  type CreatorRow,
+} from "../core.ts";
 import {
   apiKeyLimit,
   apiKeysExceeded,
   billingEnabled,
   countApiKeys,
-  isSuspended,
+  memberSeatSql,
+  memberSuspended,
   releaseWords,
-  seatAllowance,
-  seatPositionSql,
   wordsAccount,
+  type MemberSeat,
 } from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
 
 export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
-type ProjectListRow = {
+// For member projects, the seat columns are the caller's seat on the owner's team; for owned
+// projects they are NULL.
+type ProjectListRow = Omit<MemberSeat, "position"> & {
   id: string;
   slug: string;
   name: string;
@@ -25,11 +36,7 @@ type ProjectListRow = {
   role: "owner" | "member";
   owner_id: string;
   owner_name: string;
-  // member projects only: the caller's seat position on the owner's team and the owner's seat columns
   position: number | null;
-  plan: string | null;
-  seats_purchased: number | null;
-  seats_limit: number | null;
 };
 
 // The projects the user owns and those of the owners whose team they work in, newest first. A
@@ -45,7 +52,7 @@ projectRoutes.get("/", async (c) => {
        FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.owner_id = ?1
        UNION ALL
        SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'member' AS role, p.owner_id, u.name AS owner_name,
-         ${seatPositionSql("tm")} AS position, a.plan, a.seats_purchased, a.seats_limit
+         ${memberSeatSql("tm", "a")}
        FROM project_members pm
        JOIN projects p ON p.id = pm.project_id
        JOIN team_members tm ON tm.owner_id = p.owner_id AND tm.user_id = pm.user_id
@@ -57,18 +64,15 @@ projectRoutes.get("/", async (c) => {
     .bind(actor.userId)
     .all<ProjectListRow>();
   const enforced = billingEnabled(c.env);
-  const data = (rows.results ?? []).map((r) => {
-    const seats = r.plan === null ? null : { plan: r.plan, seats_purchased: r.seats_purchased ?? 0, seats_limit: r.seats_limit };
-    return {
-      id: r.id,
-      slug: r.slug,
-      name: r.name,
-      created_at: r.created_at,
-      role: r.role,
-      owner: { id: r.owner_id, name: r.owner_name },
-      suspended: r.role === "member" && isSuspended(r.position ?? 0, seatAllowance(seats, enforced)),
-    };
-  });
+  const data = (rows.results ?? []).map((r) => ({
+    id: r.id,
+    slug: r.slug,
+    name: r.name,
+    created_at: r.created_at,
+    role: r.role,
+    owner: { id: r.owner_id, name: r.owner_name },
+    suspended: r.role === "member" && memberSuspended({ ...r, position: r.position ?? 0 }, enforced),
+  }));
   return json({ data });
 });
 
@@ -203,15 +207,35 @@ projectRoutes.delete("/:slug", async (c) => {
 
 // ---------- project API keys ----------
 
+// Each key with who created it (null for the owner, or a key from before creators were recorded)
+// and whether it is paused because that person has no access to the project now.
 projectRoutes.get("/:slug/api-keys", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const rows = await c.env.DB
-    .prepare("SELECT id, name, scopes, created_at, last_used_at FROM api_keys WHERE project_id = ? ORDER BY created_at DESC")
+    .prepare(
+      `SELECT k.id, k.name, k.scopes, k.created_at, k.last_used_at, k.created_by, p.owner_id, u.name AS creator_name,
+         ${CREATOR_COLUMNS_SQL}
+       FROM api_keys k JOIN projects p ON p.id = k.project_id
+       LEFT JOIN users u ON u.id = k.created_by AND k.created_by <> p.owner_id
+       ${creatorJoinsSql("k", "p")}
+       WHERE k.project_id = ? ORDER BY k.created_at DESC`,
+    )
     .bind(project.id)
-    .all<{ id: string; name: string; scopes: string; created_at: string; last_used_at: string | null }>();
+    .all<{ id: string; name: string; scopes: string; created_at: string; last_used_at: string | null; creator_name: string | null } & CreatorRow>();
+  const enforced = billingEnabled(c.env);
   // scopes are stored comma-separated; responses always use an array, as on creation
-  return json({ data: (rows.results ?? []).map((k) => ({ ...k, scopes: k.scopes.split(",").filter(Boolean) })) });
+  return json({
+    data: (rows.results ?? []).map((k) => ({
+      id: k.id,
+      name: k.name,
+      scopes: k.scopes.split(",").filter(Boolean),
+      created_at: k.created_at,
+      last_used_at: k.last_used_at,
+      created_by: creatorView(k),
+      paused: creatorAccess(k, enforced) !== "active",
+    })),
+  });
 });
 
 projectRoutes.post("/:slug/api-keys", async (c) => {
@@ -231,15 +255,17 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
   // With plans on, a project has at most the API keys its owner's plan allows. The insert counts
   // the keys in its own condition, so two requests that race cannot both pass the limit. Keys that
   // exist keep working after a downgrade; only adding one is refused.
+  // The key records who created it: one a member creates works only while they have access to the
+  // project (creatorAccess in worker/core.ts).
   const limit = await apiKeyLimit(c.env.DB, c.env, project.owner_id);
   const res = await c.env.DB
     .prepare(
       limit
-        ? `INSERT INTO api_keys (id, project_id, name, key_hash, scopes)
-           SELECT ?1, ?2, ?3, ?4, ?5 WHERE (SELECT COUNT(*) FROM api_keys WHERE project_id = ?2) < ?6`
-        : "INSERT INTO api_keys (id, project_id, name, key_hash, scopes) VALUES (?1, ?2, ?3, ?4, ?5)",
+        ? `INSERT INTO api_keys (id, project_id, name, key_hash, scopes, created_by)
+           SELECT ?1, ?2, ?3, ?4, ?5, ?7 WHERE (SELECT COUNT(*) FROM api_keys WHERE project_id = ?2) < ?6`
+        : "INSERT INTO api_keys (id, project_id, name, key_hash, scopes, created_by) VALUES (?1, ?2, ?3, ?4, ?5, ?7)",
     )
-    .bind(id, project.id, name, hash, scopes.join(","), ...(limit ? [limit.allowed] : []))
+    .bind(id, project.id, name, hash, scopes.join(","), limit ? limit.allowed : null, actor.userId)
     .run();
   if (limit && !res.meta.changes) {
     throw apiKeysExceeded(limit, await countApiKeys(c.env.DB, project.id), new URL(c.req.url).origin);

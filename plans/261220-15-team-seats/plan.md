@@ -27,7 +27,7 @@ Defaults chosen by the orchestrator (reversible):
 - Accepting adds the person to every project in the invite that the inviter still owns.
 - Seat order is the join order; "keep" moves a person to the front. Adding a team member to another project takes no new seat. Removing someone from the Team removes them from all the owner's projects. A member who leaves their last project of an owner leaves that owner's team.
 - Members may toggle `auto_mt`; only the owner renames or deletes.
-- Members use their personal tokens, OAuth connections and device logins on shared projects. Project API keys stay with the project when a member leaves.
+- Members use their personal tokens, OAuth connections and device logins on shared projects. A project API key or a webhook records who created it (`created_by`; for a device sign-in, the person who approved it), and one a member created works only while that member has access to the project: removed or gone, its requests get 401 and nothing is delivered to it; suspended, 403 `seat_suspended`. Nothing is deleted, and it works again once they have access again; NULL (rows from before) and the owner always work. (Changed on 2026-12-20: this replaces "Project API keys stay with the project when a member leaves", because the isolated review found that a removed member could keep reading and writing the owner's projects through a key they had made, which made removal ineffective.)
 - Team management needs a signed-in session or a personal token (`requireSessionUser`), not a connected OAuth app.
 - Polar: the first seat of a plan's subscription is the owner. Plus = seat-based price $9 per seat, minimum 1. Pro = fixed $20 + seat-based $9 per seat, minimum 1. Member seats = subscription `seats` - 1. Polar requires a minimum of at least 1 seat (`minimum_units` has `minimum: 1` in the 2027-01 schema), which is why the owner fills the first seat. Added seats are billed now (`invoice`), removed seats are credited (`prorate`).
 
@@ -77,6 +77,10 @@ CREATE TABLE team_invite_projects (
 -- seat limit: NULL means the plan's, -1 unlimited
 ALTER TABLE account_plans ADD COLUMN seats_purchased INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE account_plans ADD COLUMN seats_limit INTEGER;
+
+-- who created a project API key or a webhook; NULL (rows from before) and the owner always work
+ALTER TABLE api_keys ADD COLUMN created_by TEXT;
+ALTER TABLE webhooks ADD COLUMN created_by TEXT;
 ```
 
 D1 does not enforce foreign key actions: deleting a project must also delete its `project_members` and `team_invite_projects` rows explicitly (the project delete batch in `worker/routes/projects.ts`).

@@ -49,3 +49,9 @@ CREATE TABLE team_invite_projects (
 -- seat limit: NULL means the plan's, -1 unlimited
 ALTER TABLE account_plans ADD COLUMN seats_purchased INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE account_plans ADD COLUMN seats_limit INTEGER;
+
+-- who created a project API key or a webhook. One a member of the owner's team created works only
+-- while that member has access to the project (worker/core.ts, creatorAccess); NULL, as for the rows
+-- from before, and the owner's own ID always work.
+ALTER TABLE api_keys ADD COLUMN created_by TEXT;
+ALTER TABLE webhooks ADD COLUMN created_by TEXT;

@@ -292,7 +292,7 @@ OAuth protocol endpoints live outside `/v1`: `/.well-known/oauth-protected-resou
 | GET | `/v1/projects` | list owned projects and the projects the user works in as a member: each with `role` (`owner` or `member`), `owner: {id, name}` and `suspended` |
 | POST | `/v1/projects` | `{name, slug?, base_language?}` |
 | GET/PATCH/DELETE | `/v1/projects/:slug` | read (with `access.scopes`: what the credential that asks may do in the project, the caller's `role` and `owner: {name}`) / rename (owner only), `auto_mt` toggle / delete (owner only, cascade) |
-| GET/POST | `/v1/projects/:slug/api-keys` | list / create `{name, scopes}` (key shown once); the owner and members manage the same keys |
+| GET/POST | `/v1/projects/:slug/api-keys` | list / create `{name, scopes}` (key shown once); the owner and members manage the same keys; each lists `created_by` and `paused` |
 | DELETE | `/v1/projects/:slug/api-keys/:id` | revoke |
 
 ### Teams
@@ -339,9 +339,9 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 
 | Method | Path | Description |
 |---|---|---|
-| GET/POST | `/v1/projects/:slug/webhooks` | list / create `{url, events[]}` (secret shown once) |
+| GET/POST | `/v1/projects/:slug/webhooks` | list / create `{url, events[]}` (secret shown once); each lists `created_by` and `paused` |
 | PATCH/DELETE | `/v1/projects/:slug/webhooks/:id` | update url/events/active / remove |
-| POST | `/v1/projects/:slug/webhooks/:id/test` | send a test ping |
+| POST | `/v1/projects/:slug/webhooks/:id/test` | send a test ping (409 while the webhook is paused) |
 | GET | `/v1/projects/:slug/webhooks/:id/deliveries` | recent delivery outcomes |
 
 ### Import / export / stats / machine translation
@@ -471,7 +471,7 @@ Enterprise is sold by contact: its Contact us button leads to `BILLING_CONTACT_U
 
 A project's owner invites people into the projects they own from the Team page, or from Members in a project's settings: an email address and the projects to share. No email is sent: the owner copies the invite's link and sends it to the person themselves. The link is what lets them accept: it carries a secret, and accepting needs it as well as an account signed in with the invited address, since sign-up does not verify addresses. The invited person also sees the invite on their dashboard once signed in with that address and can decline it there, but accepting needs the link. Accepting puts them on the owner's team and into the invite's projects; they can decline instead, and the owner can change an invite's projects or cancel it while it waits. Later, the owner adds someone already on the team to more projects, changes their projects or removes them from the team, which takes their access to every project of the owner at once. A member leaves a project with Leave in its settings, and leaving the last of an owner's projects leaves that owner's team.
 
-There is one member role. Members do everything in the owner's projects that the owner does, keys, languages, translations, import and export, machine translation, screenshots, webhooks, project API keys and approving `locodeck login --project` in the browser, except renaming or deleting the project, managing its members and its billing, which get 403 `forbidden`. What members write counts against the owner's plan: the owner's words, AI credits and API keys per project. Project API keys belong to the project, not to whoever created them, so they keep working after that person leaves. Members see the owner's projects they work in on their project list with the owner's name; the CLI and the MCP server work on them with the member's token as on their own.
+There is one member role. Members do everything in the owner's projects that the owner does, keys, languages, translations, import and export, machine translation, screenshots, webhooks, project API keys and approving `locodeck login --project` in the browser, except renaming or deleting the project, managing its members and its billing, which get 403 `forbidden`. What members write counts against the owner's plan: the owner's words, AI credits and API keys per project. A project API key or a webhook records who created it, and one a member created works only while that member has access to the project: once they are removed or leave, requests with their keys get 401 `unauthorized` and nothing is delivered to their webhooks, and while their seat is suspended the keys get 403 `seat_suspended`. Nothing is deleted: the keys and webhooks work again once the member has access again, and the project's settings show who created each one and which are paused. Keys and webhooks the owner created always work. Members see the owner's projects they work in on their project list with the owner's name; the CLI and the MCP server work on them with the member's token as on their own.
 
 On an instance that sells plans, each person on an owner's team holds one seat, however many of the owner's projects they work in, and so does each pending invite. Plus and Pro sell seats at $9 a person a month, with none included; Free cannot invite (402 `plan_limit` with `limit: "seats"`), and an instance admin sets Enterprise seats, unlimited until set. The owner buys seats ahead on the Billing page: seats added are billed at once, prorated, and seats removed are credited on the next invoice. Seats cannot go below the people holding them: remove someone or cancel an invite first. An invite without a free seat is refused with 402 `plan_limit`.
 

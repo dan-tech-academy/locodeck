@@ -307,6 +307,23 @@ const NULLABLE_TIMESTAMP: JsonObject = { type: ["string", "null"], format: "date
 const FLAG: JsonObject = { type: "integer", enum: [0, 1] };
 const COUNT: JsonObject = { type: "integer", minimum: 0 };
 const NULLABLE_COUNT: JsonObject = { type: ["integer", "null"], minimum: 0 };
+// Who created a project API key or a webhook, and whether it is paused because that person has no
+// access to the project now (worker/core.ts, creatorAccess).
+const CREATED_BY: JsonObject = {
+  ...nullable({ type: "object", required: ["id", "name"], properties: { id: UUID, name: { type: "string" } } }),
+  description: text(
+    "The member of the owner's team who created it; null when the owner did, or when it is older than",
+    "creators being recorded.",
+  ),
+};
+const pausedProperty = (what: string, effect: string): JsonObject => ({
+  type: "boolean",
+  description: text(
+    `true while the member who created the ${what} has no access to the project: they were removed from it or`,
+    `from the team, they left, or their seat is suspended. ${effect} Nothing is deleted; it works again once`,
+    "they have access again. Always false for one the owner created.",
+  ),
+});
 const BINARY: JsonObject = { type: "string", format: "binary" };
 const OK_TRUE: JsonObject = { type: "boolean", const: true };
 const PROJECT_NAME: JsonObject = {
@@ -882,13 +899,18 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   ApiKey: {
     type: "object",
-    required: ["id", "name", "scopes", "created_at", "last_used_at"],
+    required: ["id", "name", "scopes", "created_at", "last_used_at", "created_by", "paused"],
     properties: {
       id: UUID,
       name: { type: "string" },
       scopes: arrayOf(schemaRef("Scope")),
       created_at: TIMESTAMP,
       last_used_at: NULLABLE_TIMESTAMP,
+      created_by: CREATED_BY,
+      paused: pausedProperty(
+        "key",
+        "Meanwhile requests with it get 401 unauthorized, or 403 seat_suspended while that seat is suspended.",
+      ),
     },
   },
   ApiKeyCreateRequest: {
@@ -1504,13 +1526,18 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Webhook: {
     type: "object",
-    required: ["id", "url", "events", "active", "created_at"],
+    required: ["id", "url", "events", "active", "created_at", "created_by", "paused"],
     properties: {
       id: UUID,
       url: { type: "string", format: "uri" },
       events: arrayOf(schemaRef("WebhookEvent")),
       active: { type: "boolean", description: "true when deliveries are enabled." },
       created_at: TIMESTAMP,
+      created_by: CREATED_BY,
+      paused: pausedProperty(
+        "webhook",
+        "Meanwhile nothing is delivered to it, even when active, and a test delivery gets 409 conflict.",
+      ),
     },
   },
   WebhookCreateRequest: {
@@ -2315,7 +2342,8 @@ const responses: Record<ResponseName, JsonObject> = {
   Unauthorized: {
     description: text(
       "No usable credentials (code unauthorized): the token is missing, unknown or revoked, the operation needs a",
-      "user PAT but got a project API key, or the login email and password do not match.",
+      "user PAT but got a project API key, the login email and password do not match, or a project API key was",
+      "created by a member who no longer has access to the project (it works again if they get access back).",
     ),
     content: errorContent({
       missingCredentials: errorExample("Missing or invalid token", "unauthorized", "Missing or invalid credentials"),
@@ -2325,6 +2353,11 @@ const responses: Record<ResponseName, JsonObject> = {
         "A user token is required (login or PAT)",
       ),
       invalidLogin: errorExample("Wrong email or password", "unauthorized", "Invalid email or password"),
+      keyCreatorRemoved: errorExample(
+        "Project API key whose creator no longer has access",
+        "unauthorized",
+        "This API key does not work: the person who created it no longer has access to the project. It works again if they get access back; ask the project's owner for another key.",
+      ),
     }),
   },
   Forbidden: {
@@ -2335,8 +2368,8 @@ const responses: Record<ResponseName, JsonObject> = {
       "called an operation only its owner may (renaming or deleting the project, managing its members), or an",
       "invite was accepted without the secret of the link its owner sent. Use a",
       "key with the listed scopes, or a user PAT. Code seat_suspended instead: the caller is a member whose",
-      "access is paused because the owner's plan has fewer seats than people on the team; it returns when the",
-      "owner adds a seat, removes someone or keeps this member.",
+      "access is paused because the owner's plan has fewer seats than people on the team, or uses a project API",
+      "key such a member created; it returns when the owner adds a seat, removes someone or keeps this member.",
     ),
     content: errorContent({
       missingScope: errorExample("Missing scope", "forbidden", "API key lacks the 'write' scope"),
@@ -2383,6 +2416,11 @@ const responses: Record<ResponseName, JsonObject> = {
         "Key 'home.title' already exists in namespace 'default'",
       ),
       baseLanguage: errorExample("Base language", "conflict", "Cannot delete the base language"),
+      pausedWebhook: errorExample(
+        "Test delivery to a paused webhook",
+        "conflict",
+        "This webhook is paused: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
+      ),
     }),
   },
   TooManyRequests: {
@@ -2816,8 +2854,9 @@ const paths: JsonObject = {
       description: text(
         "Lets the client collect a project API key for the project it named, with the read and write scopes.",
         "The project's owner and the active members of its team can approve: anyone else gets 404, as for the",
-        "project itself, and a member whose access is paused gets 403 seat_suspended. The key belongs to the",
-        "project, not to whoever approved it. Approve only a request you started yourself, when the client shows",
+        "project itself, and a member whose access is paused gets 403 seat_suspended. The key is recorded as",
+        "created by whoever approved it: one a member approved works only while that member has access to the",
+        "project (see createApiKey). Approve only a request you started yourself, when the client shows",
         "the same code. The client has at least 5 more minutes to collect the key. A request is decided once:",
         "deciding again gets 409. No request body. Apps connected through OAuth cannot call this operation. On an",
         "instance with plans, approving is refused with 402 plan_limit while the project has as many API keys as",
@@ -3037,14 +3076,25 @@ const paths: JsonObject = {
       tag: "API keys",
       summary: "List project API keys",
       description: text(
-        "Lists the project's API keys, newest first. Key values are never returned again. Not paginated. The",
-        "owner and the members of the owner's team manage the same keys: a key belongs to the project.",
+        "Lists the project's API keys, newest first, with who created each and whether it is paused. Key values",
+        "are never returned again. Not paginated. The owner and the members of the owner's team manage the same",
+        "keys.",
       ),
       access: USER_ONLY,
       errors: [403, 404],
       responses: {
         "200": jsonResponse("The project's API keys.", listOf("ApiKey"), {
-          data: [{ id: API_KEY_ID, name: "ci", scopes: ["read", "write"], created_at: T1, last_used_at: T2 }],
+          data: [
+            {
+              id: API_KEY_ID,
+              name: "ci",
+              scopes: ["read", "write"],
+              created_at: T1,
+              last_used_at: T2,
+              created_by: null,
+              paused: false,
+            },
+          ],
         }),
       },
     }),
@@ -3057,7 +3107,11 @@ const paths: JsonObject = {
         "(default read,write); add translate to allow machine translation. Keys embedded in public web pages should",
         "only have read. The key value is returned only in this response. Not idempotent. On an instance with",
         "plans, a project holds at most the API keys the owner's plan allows, whoever creates it: another one gets",
-        "402 plan_limit. Keys that exist keep working after a downgrade, and after the member who made them leaves.",
+        "402 plan_limit. Keys that exist keep working after a downgrade. The key is recorded as created by the",
+        "caller: one a member of the owner's team creates works only while that member has access to the project.",
+        "While they do not (removed from the project or the team, left, or their seat suspended), requests with it",
+        "get 401 unauthorized, or 403 seat_suspended while the seat is suspended; it is kept and works again once",
+        "they have access again. Keys the owner creates always work.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("ApiKeyCreateRequest", { name: "ci", scopes: "read,write,translate" }, false),
@@ -3139,7 +3193,8 @@ const paths: JsonObject = {
       description: text(
         "The owner removes a member from the project; a member removes themselves (leaves), also while their",
         "access is paused. A member left with none of the owner's projects leaves the owner's team, which frees",
-        "their seat. Their work stays in the project. The owner cannot remove themselves (400); a member removing",
+        "their seat. Their work stays in the project; the project API keys and webhooks they created there stop",
+        "working until they have access again. The owner cannot remove themselves (400); a member removing",
         "someone else gets 403 forbidden; someone not in the project gets 404. Apps connected through OAuth cannot",
         "call this operation.",
       ),
@@ -3928,7 +3983,8 @@ const paths: JsonObject = {
       tag: "Webhooks",
       summary: "List webhooks",
       description: text(
-        "Lists the project's webhooks, oldest first. Secrets are never returned. No side effects.",
+        "Lists the project's webhooks, oldest first, with who created each and whether it is paused. Secrets",
+        "are never returned. No side effects.",
       ),
       access: projectKey("read"),
       errors: [404],
@@ -3941,6 +3997,8 @@ const paths: JsonObject = {
               events: ["translation.updated", "import.completed"],
               active: true,
               created_at: T1,
+              created_by: null,
+              paused: false,
             },
           ],
         }),
@@ -3955,7 +4013,10 @@ const paths: JsonObject = {
         "(see the projectEvent webhook) with an x-locodeck-signature header: sha256= followed by the hex",
         "HMAC-SHA256 of the raw body keyed with the secret. Deliveries are not retried; the latest 50 per webhook",
         "are kept in the delivery log. The secret is returned only in this response.",
-        "Needs both read and write because payloads carry translation text. Not idempotent.",
+        "Needs both read and write because payloads carry translation text. Not idempotent. The webhook is",
+        "recorded as created by the caller (with a project API key, by whoever created the key): one a member of",
+        "the owner's team created is paused while that member has no access to the project, and nothing is",
+        "delivered to it meanwhile. Webhooks the owner creates are never paused.",
       ),
       access: projectKey("read", "write"),
       requestBody: jsonBody("WebhookCreateRequest", {
@@ -4036,10 +4097,11 @@ const paths: JsonObject = {
       summary: "Send a test event",
       description: text(
         "Synchronously POSTs a signed test event to the webhook URL, whatever its active flag and subscribed events,",
-        "records it in the delivery log and returns the outcome. No request body.",
+        "records it in the delivery log and returns the outcome. No request body. 409 conflict while the webhook is",
+        "paused because the member who created it has no access to the project; nothing is sent.",
       ),
       access: projectKey("write"),
-      errors: [404],
+      errors: [404, 409],
       responses: {
         "200": jsonResponse("Delivery outcome.", schemaRef("WebhookTestResult"), { ok: true, status: 200, error: null }),
       },
@@ -4318,7 +4380,8 @@ const paths: JsonObject = {
       summary: "Remove a person from the team",
       description: text(
         "Takes the person off the caller's team and out of all the caller's projects at once, which frees their",
-        "seat. Their work stays in the projects, and project API keys they made keep working. 404 for someone not",
+        "seat. Their work stays in the projects; the project API keys and webhooks they created stop working, and",
+        "work again if they get access back. 404 for someone not",
         "on the team. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
@@ -4833,7 +4896,9 @@ function describeApi(origin: string): string {
       "OAuth consent need a user PAT. A missing or invalid token, or a project API key on a user-only operation,",
       "gets 401 `unauthorized`; a project API key without the needed scope, or used on another project, gets",
       "403 `forbidden`. OAuth access tokens (`ldk_oat_...`) only work on the MCP endpoint, not on /v1. A member",
-      "whose access to a project is paused for want of seats gets 403 `seat_suspended` there (see Teams).",
+      "whose access to a project is paused for want of seats gets 403 `seat_suspended` there (see Teams). A",
+      "project API key a member created works only while that member has access to the project: otherwise it",
+      "gets 401 `unauthorized`, or 403 `seat_suspended` while their seat is suspended.",
     ),
     "## Errors",
     "Every error response uses the same JSON envelope; `details` is optional:",
@@ -4917,6 +4982,10 @@ function describeApi(origin: string): string {
       "export, machine translation, screenshots, webhooks, project API keys) except renaming or deleting a",
       "project and managing its members, which get 403 `forbidden`. `GET /v1/projects` lists both owned and",
       "member projects with the caller's `role`. Removing someone, or their leaving, takes effect at once.",
+      "Project API keys and webhooks record who created them (`created_by`): one a member created works only",
+      "while that member has access to the project, and is `paused` otherwise (its requests get 401, or 403",
+      "`seat_suspended` while the seat is suspended; nothing is delivered to a paused webhook). Nothing is",
+      "deleted, and it works again once they have access again. Those the owner created always work.",
     ),
     text(
       "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",

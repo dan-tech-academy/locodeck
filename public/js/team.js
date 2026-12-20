@@ -55,3 +55,18 @@ export function inviteTitle(invite) {
   const count = Array.isArray(invite?.projects) ? invite.projects.length : 0;
   return `${personLabel(invite?.owner)} invited you to ${count ? plural(count, "project") : "their team"}`;
 }
+
+// "Created by Ana" for a project API key or webhook a member of the owner's team created; empty for
+// one the owner created, or one from before creators were recorded.
+export function creatorLabel(item) {
+  const name = String(item?.created_by?.name ?? "").trim();
+  return name ? `Created by ${name}` : "";
+}
+
+// Why a paused key or webhook does nothing: the member who created it has no access to the project
+// now. `what` is "key" or "webhook".
+export function pausedReason(item, what) {
+  const who = String(item?.created_by?.name ?? "").trim() || "the person who created it";
+  const effect = what === "key" ? "Requests with it are refused" : "Nothing is delivered to it";
+  return `${effect} while ${who} has no access to this project.`;
+}

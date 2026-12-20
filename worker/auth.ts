@@ -1,4 +1,8 @@
-import { err, randomToken, sha256hex } from "./util.ts";
+import { CREATOR_COLUMNS_SQL, SEAT_SUSPENDED_MESSAGE, creatorAccess, creatorJoinsSql } from "./core.ts";
+import type { CreatorAccess, CreatorRow } from "./core.ts";
+import { billingEnabled } from "./plans.ts";
+import type { Bindings } from "./types.ts";
+import { ApiError, err, randomToken, sha256hex } from "./util.ts";
 
 // workerd caps PBKDF2 at 100k iterations
 const PBKDF2_ITERATIONS = 100_000;
@@ -55,8 +59,19 @@ export async function verifyPassword(password: string, stored: string): Promise<
 // connected app and may only do what those scopes allow. Without `scopes` it is a full session.
 export type Actor =
   | { type: "user"; userId: string; tokenId: string; scopes?: string[]; oauthClientId?: string; oauthClientName?: string }
-  // ownerId: the project owner, whose account the key's requests count against (worker/limits.ts)
-  | { type: "api_key"; projectId: string; apiKeyId: string; ownerId: string; scopes: string[] };
+  // ownerId: the project owner, whose account the key's requests count against (worker/limits.ts).
+  // createdBy: who created the key (null: the owner, from before creators were recorded), and
+  // creator whether that person has access to the project now: a key whose creator has none is
+  // refused before any route runs (pausedKeyError).
+  | {
+      type: "api_key";
+      projectId: string;
+      apiKeyId: string;
+      ownerId: string;
+      scopes: string[];
+      createdBy: string | null;
+      creator: CreatorAccess;
+    };
 
 // Requests built in-process by the MCP endpoint carry the caller's already-resolved actor here.
 // Only code holding the Request object can add an entry, so nothing from the network can set it.
@@ -70,12 +85,14 @@ export function activityIsStale(lastUsedAt: string | null): boolean {
   return !lastUsedAt || Date.parse(lastUsedAt) < Date.now() - ACTIVITY_UPDATE_INTERVAL;
 }
 
-// `waitUntil` keeps the activity update alive after the response is sent.
+// `waitUntil` keeps the activity update alive after the response is sent. A project API key's lookup
+// also reads whether the person who created it has access to its project now, in the same query.
 export async function resolveActor(
-  db: D1Database,
+  env: Bindings,
   authHeader: string | null,
   waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<Actor | null> {
+  const db = env.DB;
   if (!authHeader || !authHeader.startsWith("Bearer ")) return null;
   const token = authHeader.slice(7).trim();
   if (!token.startsWith("ldk_")) return null;
@@ -103,23 +120,43 @@ export async function resolveActor(
   if (token.startsWith("ldk_prj_")) {
     const row = await db
       .prepare(
-        `SELECT a.id, a.project_id, a.scopes, a.last_used_at, p.owner_id
-         FROM api_keys a JOIN projects p ON p.id = a.project_id WHERE a.key_hash = ?`,
+        `SELECT a.id, a.project_id, a.scopes, a.last_used_at, a.created_by, p.owner_id, ${CREATOR_COLUMNS_SQL}
+         FROM api_keys a JOIN projects p ON p.id = a.project_id
+         ${creatorJoinsSql("a", "p")}
+         WHERE a.key_hash = ?`,
       )
       .bind(hash)
-      .first<{ id: string; project_id: string; scopes: string; last_used_at: string | null; owner_id: string }>();
+      .first<{ id: string; project_id: string; scopes: string; last_used_at: string | null } & CreatorRow>();
     if (!row) return null;
-    touch("api_keys", row.id, row.last_used_at);
+    const creator = creatorAccess(row, billingEnabled(env));
+    // a refused key was not used
+    if (creator === "active") touch("api_keys", row.id, row.last_used_at);
     return {
       type: "api_key",
       projectId: row.project_id,
       apiKeyId: row.id,
       ownerId: row.owner_id,
       scopes: row.scopes.split(","),
+      createdBy: row.created_by,
+      creator,
     };
   }
 
   return null;
+}
+
+export const KEY_CREATOR_REMOVED_MESSAGE =
+  "This API key does not work: the person who created it no longer has access to the project. It works again if they get access back; ask the project's owner for another key.";
+
+/**
+ * The refusal for a project API key whose creator has no access to its project now, or null for
+ * any other credential: 401 when the creator was removed or left, 403 seat_suspended while their
+ * seat is suspended, as their own requests get.
+ */
+export function pausedKeyError(actor: Actor | null): ApiError | null {
+  if (actor?.type !== "api_key" || actor.creator === "active") return null;
+  if (actor.creator === "suspended") return err(403, "seat_suspended", SEAT_SUSPENDED_MESSAGE);
+  return err(401, "unauthorized", KEY_CREATOR_REMOVED_MESSAGE);
 }
 
 export function requireUser(actor: Actor | null): Extract<Actor, { type: "user" }> {
