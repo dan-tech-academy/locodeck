@@ -2524,11 +2524,17 @@ const responses: Record<ResponseName, JsonObject> = {
   },
   DeviceLoginDenied: {
     description: text(
-      "The project's owner or one of its members denied the request (code access_denied). Asking again only makes",
-      "sense when they say so.",
+      "The project's owner or one of its members denied the request, or the member who approved it has no",
+      "access to the project now (removed, left, or suspended), so no key is made (code access_denied). Asking",
+      "again only makes sense when they say so, or after someone with access approves a new request.",
     ),
     content: errorContent({
       denied: errorExample("Denied", "access_denied", "The project's owner or one of its members denied this sign-in request"),
+      approverGone: errorExample(
+        "Approved by someone without access now",
+        "access_denied",
+        "The person who approved this sign-in request no longer has access to the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner or one of its members to approve it.",
+      ),
     }),
   },
   StorageUnavailable: {
@@ -2803,7 +2809,9 @@ const paths: JsonObject = {
       description: text(
         "Asks whether the request from POST /v1/auth/device was decided. 202: still pending, ask again after",
         "interval seconds. 200: approved; the response holds the new project API key, created now and handed out",
-        "this once, and the request is used up. 403 access_denied: the owner denied it. 410 expired: it expired,",
+        "this once, and the request is used up. 403 access_denied: the owner or a member denied it, or the",
+        "member who approved it has no access to the project now, in which case no key is made and none of the",
+        "project's keys is taken. 410 expired: it expired,",
         "was already collected, or the device code is unknown. While pending, a call only reads, so asking costs",
         "the instance no writes; it still counts against the client address's allowance. 402 plan_limit: on an",
         "instance with plans, the project got as many API keys as its owner's plan allows after the approval;",
@@ -5011,7 +5019,8 @@ function describeApi(origin: string): string {
       "pointed it at a new URL): one a member created works only while that member has access to the project,",
       "and is `paused` otherwise (its requests get 401, or 403 `seat_suspended` while the seat is suspended;",
       "nothing is delivered to a paused webhook). Nothing is deleted, and it works again once they have",
-      "access again. Those the owner created always work.",
+      "access again. Those the owner created always work. A CLI sign-in a member approved gives no key once",
+      "they have lost access (403 `access_denied`).",
     ),
     text(
       "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",

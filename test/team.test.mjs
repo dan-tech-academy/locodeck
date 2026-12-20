@@ -645,6 +645,36 @@ test("whoever points a webhook at a new URL is its creator from then on; project
   }
 });
 
+test("a CLI sign-in a member approved gives no key once they have lost access to the project", async () => {
+  const owner = await newUser("signin");
+  const member = await newUser("signin-member");
+  const project = await newProject(owner, "signin");
+  await join(owner, member, [project]);
+  const keyCount = async () => expectStatus(await get(`/v1/projects/${project.slug}/api-keys`, owner.token), 200).data.length;
+  // an address of its own, so starting a sign-in does not use the allowance of the other tests
+  const started = expectStatus(await post("/v1/auth/device", { project: project.slug }, undefined, { "cf-connecting-ip": "203.0.113.92" }), 201);
+  expectStatus(await post(`/v1/auth/device/${encodeURIComponent(started.user_code)}/approve`, undefined, member.token), 200, "approve");
+  const collect = () => post("/v1/auth/device/token", { device_code: started.device_code });
+
+  // removed before the CLI collects: answered as a denied request, and no key takes a slot
+  expectStatus(await del(`/v1/team/members/${member.id}`, owner.token), 200, "remove");
+  for (let i = 0; i < 2; i++) {
+    const refused = expectError(await collect(), 403, "access_denied");
+    assert.equal(
+      refused.message,
+      "The person who approved this sign-in request no longer has access to the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner or one of its members to approve it.",
+    );
+  }
+  assert.equal(await keyCount(), 0);
+
+  // back before the request expires, the approval holds again: the key is made once
+  await join(owner, member, [project]);
+  const collected = expectStatus(await collect(), 200, "collect");
+  expectStatus(await get(`/v1/projects/${project.slug}`, collected.key), 200, "the key works");
+  assert.equal(await keyCount(), 1);
+  expectError(await collect(), 410, "expired");
+});
+
 // Apps connected through OAuth only reach /v1 through the MCP server's tools, and none of those
 // touch teams, so the refusals are checked in process, with the routes mounted as worker/index.ts
 // mounts them and a database that fails if anything reaches it.

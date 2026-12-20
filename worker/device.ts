@@ -5,7 +5,8 @@
 // one the CLI shows, and approves or denies. The CLI then collects a new project API key with the
 // device code it kept to itself. Nobody copies a key, so none ends up in a prompt, a chat or a log.
 // The key counts against the owner's plan and records who approved it as its creator: one a member
-// approved works only while that member has access to the project (creatorAccess in worker/core.ts).
+// approved works only while that member has access to the project (creatorAccess in worker/core.ts),
+// and is not made at all when they have lost it before the CLI collects it.
 //
 // Mounted at /v1/auth/device. Starting and collecting need no credentials: the device code is the
 // credential. Looking a code up and deciding need a signed-in session, and only the project's
@@ -14,9 +15,10 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { requireSessionUser } from "./auth.ts";
-import { getProjectForActor } from "./core.ts";
+import { CREATOR_COLUMNS_SQL, creatorAccess, creatorJoinsSql, getProjectForActor } from "./core.ts";
+import type { CreatorRow } from "./core.ts";
 import { checkSignupBudget, limitAuthAttempt, limitCodeCheck } from "./limits.ts";
-import { apiKeyLimit, apiKeysExceeded, checkApiKeys } from "./plans.ts";
+import { apiKeyLimit, apiKeysExceeded, billingEnabled, checkApiKeys } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, cleanName, err, json, nowIso, optString, randomToken, reqString, sha256hex, uuid } from "./util.ts";
 
@@ -154,31 +156,50 @@ deviceRoutes.post("/", async (c) => {
   );
 });
 
-// Only reads until the request is approved, so checking often costs the instance no writes.
+const APPROVER_GONE_MESSAGE =
+  "The person who approved this sign-in request no longer has access to the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner or one of its members to approve it.";
+
+// Only reads until the request is approved, so checking often costs the instance no writes. The read
+// also tells whether whoever approved the request has access to the project now, as a key's lookup
+// tells it for the key's creator (the approver is the device_logins row's user_id).
 deviceRoutes.post("/token", async (c) => {
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({}));
   const deviceCode = reqString(body, "device_code", 200);
   const row = await db
     .prepare(
-      `SELECT d.id, d.status, d.client_name, d.scopes, d.expires_at, p.slug, p.name, p.owner_id
-       FROM device_logins d LEFT JOIN projects p ON p.id = d.project_id WHERE d.device_code_hash = ?`,
+      `SELECT d.id, d.status, d.client_name, d.scopes, d.expires_at, p.slug, p.name, p.owner_id,
+         d.user_id AS created_by, ${CREATOR_COLUMNS_SQL}
+       FROM device_logins d LEFT JOIN projects p ON p.id = d.project_id
+       ${creatorJoinsSql("d", "p", "user_id")}
+       WHERE d.device_code_hash = ?`,
     )
     .bind(await sha256hex(deviceCode))
-    .first<{
-      id: string;
-      status: DeviceRow["status"];
-      client_name: string;
-      scopes: string;
-      expires_at: string;
-      slug: string | null;
-      name: string | null;
-      owner_id: string | null;
-    }>();
+    .first<
+      {
+        id: string;
+        status: DeviceRow["status"];
+        client_name: string;
+        scopes: string;
+        expires_at: string;
+        slug: string | null;
+        name: string | null;
+        owner_id: string | null;
+      } & Omit<CreatorRow, "owner_id">
+    >();
   if (!row || row.expires_at <= nowIso()) throw gone();
   if (row.status === "denied") throw err(403, "access_denied", "The project's owner or one of its members denied this sign-in request");
   if (row.status === "pending") {
     return json({ status: "pending", interval: DEVICE_POLL_INTERVAL, expires_at: row.expires_at }, 202);
+  }
+  // A key whose creator has no access to the project would be refused at once, so none is made for
+  // an approver who was removed, left or is suspended since: it takes none of the project's keys, and
+  // the request is answered as a denied one. It stays approved, so it still gives a key if they get
+  // access back before it expires. A project deleted since is left to the insert below (410). Were
+  // the approver removed between this read and the insert, the key would be made but refused like
+  // any other key of theirs.
+  if (row.owner_id && creatorAccess({ ...row, owner_id: row.owner_id }, billingEnabled(c.env)) !== "active") {
+    throw err(403, "access_denied", APPROVER_GONE_MESSAGE);
   }
 
   // Approved: the key is made now and handed out this once. One transaction creates it and removes
