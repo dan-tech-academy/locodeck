@@ -88,6 +88,8 @@ async function newProject(user, name, languages = []) {
 }
 
 const billing = async (user) => expectStatus(await get("/v1/billing", user.token), 200, "billing");
+// the member seats a decrease in flight holds the account to, null when none is
+const seatsPending = (user) => d1(`SELECT seats_pending FROM account_plans WHERE user_id = ${literal(user.id)}`)[0].seats_pending;
 const team = async (owner) => expectStatus(await get("/v1/team", owner.token), 200, "team");
 const invite = (owner, email, slugs) => post("/v1/team/invites", { email, projects: slugs }, owner.token);
 const buySeats = (owner, seats) => post("/v1/billing/seats", { seats }, owner.token);
@@ -600,9 +602,10 @@ test("seats follow the subscription as Polar has it now; lowering them is undone
     expectError(await buySeats(owner, 1), 502, "billing_unavailable");
     assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
     assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
+    assert.equal(seatsPending(owner), null, "the refused decrease holds nothing");
 
     // Polar's answer leaves unknown whether it lowered them (HTTP 5xx): the lower count stays, the
-    // stricter one for invites, until Polar's state is read again
+    // stricter one for invites, until Polar reports a newer state or the hold ends
     polar.failSeats = 1;
     polar.failSeatsStatus = 500;
     mark = polar.requests.length;
@@ -633,7 +636,7 @@ test("a seat change confirmed from a count Polar no longer has is refused with P
     assert.deepEqual(error.details, { purchased });
     assert.equal(
       error.message,
-      `The subscription now has ${purchased} seats for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.`,
+      `The subscription has ${purchased} seats in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.`,
     );
     assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`], "nothing is sent to Polar");
     assert.deepEqual((await billing(owner)).seats, { allowed: purchased, used: 0, purchased, for_sale: true });
@@ -718,6 +721,172 @@ test("lowering seats counts the people holding them in the same statement as it 
   held.release();
   assert.deepEqual(expectStatus(await lowered, 200).seats, { allowed: 1, used: 1, purchased: 1 });
   assert.equal(polar.subscriptions.get(id).seats, 2);
+});
+
+test("a state Polar reported before a seat decrease does not put the previous count back while Polar applies it", { skip: SKIP }, async () => {
+  const owner = await newUser("hold");
+  const slug = await newProject(owner, "hold");
+  const id = `sub_${owner.id}`;
+  await onPlus(owner, 4);
+
+  // while Polar is asked for fewer seats, a webhook delivered meanwhile reads the subscription as it
+  // was: the previous count does not come back, so an invite finds only the seat that stays
+  const held = polar.hold("PATCH");
+  const lowering = buySeats(owner, 1);
+  await held.arrived;
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.deepEqual([(await billing(owner)).seats.purchased, seatsPending(owner)], [1, 1], "held to the decrease");
+  expectStatus(await invite(owner, `seats-hold-a-${RUN}@example.com`, [slug]), 201, "the seat that stays");
+  expectSeatsLimit(await invite(owner, `seats-hold-b-${RUN}@example.com`, [slug]), { plan: "plus", used: 1, allowed: 1 }, /^All 1 seat is in use/);
+  held.release();
+  assert.deepEqual(expectStatus(await lowering, 200).seats, { allowed: 1, used: 1, purchased: 1 });
+  // Polar's answer is newer than the state the decrease started from, so the hold ends with it
+  assert.equal(seatsPending(owner), null);
+  // and seats changed in the portal afterwards apply as they are
+  polar.subscriptions.set(id, { ...polar.subscriptions.get(id), seats: 5, modified_at: new Date().toISOString() });
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.equal((await billing(owner)).seats.purchased, 4);
+});
+
+test("a seat decrease Polar did not answer holds the lower count until Polar reports a newer state; after 2 minutes Polar's state settles it", { skip: SKIP }, async () => {
+  const owner = await newUser("unanswered");
+  const slug = await newProject(owner, "unanswered");
+  const id = `sub_${owner.id}`;
+  await onPlus(owner, 4);
+  const state = async () => [(await billing(owner)).seats.purchased, seatsPending(owner)];
+  const expire = () => setAccount(owner, { seats_pending_at: new Date(Date.now() - 3 * 60_000).toISOString() });
+  // the hourly task, and whether it read this subscription from Polar
+  async function hourly() {
+    const mark = polar.requests.length;
+    assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
+    return polar.since(mark).some((r) => r.method === "GET" && r.path === `/v1/subscriptions/${id}`);
+  }
+  // a decrease whose answer is lost (HTTP 5xx), which Polar did not apply
+  async function unanswered(seats) {
+    polar.failSeats = 1;
+    polar.failSeatsStatus = 500;
+    try {
+      expectError(await buySeats(owner, seats), 502, "billing_unavailable");
+    } finally {
+      polar.failSeats = 0;
+    }
+  }
+
+  await unanswered(1);
+  assert.deepEqual(await state(), [1, 1]);
+  assert.equal(polar.subscriptions.get(id).seats, 4, "Polar kept its seats");
+  // a webhook reads the subscription as Polar has it, no newer than the state the decrease started from
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.deepEqual(await state(), [1, 1], "held");
+  expectStatus(await invite(owner, `seats-unanswered-a-${RUN}@example.com`, [slug]), 201, "the seat that stays");
+  const second = `seats-unanswered-b-${RUN}@example.com`;
+  expectSeatsLimit(await invite(owner, second, [slug]), { plan: "plus", used: 1, allowed: 1 }, /^All 1 seat is in use/);
+  // the hourly task leaves a hold that has not ended
+  assert.equal(await hourly(), false, "Polar is not asked");
+  assert.deepEqual(await state(), [1, 1]);
+  // Once the hold has lasted 2 minutes with no other word from Polar, the hourly task reads the
+  // subscription, which says the decrease never applied: the seats Polar still bills come back.
+  expire();
+  assert.equal(await hourly(), true, "Polar is asked");
+  assert.deepEqual(await state(), [3, null], "settled by the hourly task");
+  expectStatus(await invite(owner, second, [slug]), 201, "a seat Polar bills for");
+
+  // a state Polar reports after the hold has ended settles it as well
+  await unanswered(2);
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.deepEqual(await state(), [2, 2], "held");
+  expire();
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.deepEqual(await state(), [3, null], "settled by a webhook");
+
+  // a newer state ends the hold at once: here seats changed in the portal
+  await unanswered(2);
+  assert.deepEqual(await state(), [2, 2]);
+  polar.subscriptions.set(id, { ...polar.subscriptions.get(id), seats: 6, modified_at: new Date().toISOString() });
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.deepEqual(await state(), [5, null], "a newer state");
+
+  // so does the end of the subscription
+  await unanswered(2);
+  assert.deepEqual(await state(), [2, 2]);
+  await webhook("subscription.revoked", subscription(owner, { seats: 6, status: "canceled", ended_at: new Date().toISOString() }));
+  assert.deepEqual(await state(), [0, null], "ended");
+});
+
+test("a seat decrease holds against a state with the same modified_at; a refusal after it, or another subscription, ends the hold", { skip: SKIP }, async () => {
+  const owner = await newUser("hold-version");
+  const id = `sub_${owner.id}`;
+  // a subscription Polar has changed before, so its states carry modified_at
+  await onPlus(owner, 4, { modified_at: new Date(Date.now() - 60_000).toISOString() });
+  const state = async () => [(await billing(owner)).seats.purchased, seatsPending(owner)];
+
+  // a webhook delivered while Polar is asked reads the subscription at the same modified_at: held
+  const held = polar.hold("PATCH");
+  const lowering = buySeats(owner, 1);
+  await held.arrived;
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.deepEqual(await state(), [1, 1], "held to the decrease");
+  // Polar then refuses the change (HTTP 4xx): the count stored before comes back
+  polar.failSeats = 1;
+  polar.failSeatsStatus = 422;
+  try {
+    held.release();
+    expectError(await lowering, 502, "billing_unavailable");
+  } finally {
+    polar.failSeats = 0;
+    polar.failSeatsStatus = 500;
+  }
+  assert.deepEqual(await state(), [3, null], "refused");
+  assert.equal(polar.subscriptions.get(id).seats, 4);
+
+  // a decrease whose answer is lost holds until Polar reports a newer state of this subscription;
+  // a state of another subscription is not one the decrease started from, and applies as it is
+  polar.failSeats = 1;
+  try {
+    expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+  } finally {
+    polar.failSeats = 0;
+  }
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  assert.deepEqual(await state(), [1, 1], "held");
+  await webhook("subscription.active", subscription(owner, { id: `sub_next_${owner.id}`, seats: 3 }));
+  assert.deepEqual(await state(), [2, null], "another subscription");
+});
+
+test("the hourly task's read of Polar does not apply once a newer state has settled the hold it was for", { skip: SKIP }, async () => {
+  const owner = await newUser("hold-overtaken");
+  const id = `sub_${owner.id}`;
+  // a subscription that has never changed: its states carry no modified_at
+  await onPlus(owner, 4);
+  const state = async () => [(await billing(owner)).seats.purchased, seatsPending(owner)];
+  polar.failSeats = 1;
+  try {
+    expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+  } finally {
+    polar.failSeats = 0;
+  }
+  assert.deepEqual(await state(), [1, 1]);
+  setAccount(owner, { seats_pending_at: new Date(Date.now() - 3 * 60_000).toISOString() });
+  const before = polar.subscriptions.get(id);
+
+  // the hourly task reads the subscription as it was, and its answer is slow to come
+  const held = polar.hold("GET");
+  const hourly = fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
+  await held.arrived;
+  // meanwhile Polar lowers the seats and the webhook for that settles the hold
+  const lowered = { ...before, seats: 2, modified_at: new Date().toISOString() };
+  polar.subscriptions.set(id, lowered);
+  await webhook("subscription.updated", lowered);
+  assert.deepEqual(await state(), [1, null], "settled by the newer state");
+  // the hourly task's answer is the state from before it, which must not put 3 seats back
+  polar.subscriptions.set(id, before);
+  try {
+    held.release();
+    assert.equal((await hourly).status, 200);
+  } finally {
+    polar.subscriptions.set(id, lowered);
+  }
+  assert.deepEqual(await state(), [1, null], "the overtaken read changes nothing");
 });
 
 test("an upgrade keeps the seats Polar has just before the switch, and says so when it cannot", { skip: SKIP }, async () => {

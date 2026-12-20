@@ -7,7 +7,7 @@ import { catalogRoutes } from "./routes/catalog.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
-import { adminRoutes, billingRoutes } from "./billing.ts";
+import { adminRoutes, billingRoutes, settleSeatHolds } from "./billing.ts";
 import { inviteRoutes, projectMemberRoutes, teamRoutes } from "./team.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
@@ -147,8 +147,9 @@ export default {
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
   // grants with nothing left and clients nobody uses, expired sign-in requests, and daily usage
   // totals older than 30 days; while billing is on, counts the words of translations stored without
-  // them, a chunk at a time, and recounts every account's words (worker/plans.ts); and forgets
-  // billing webhook deliveries older than 30 days. With billing off, the words tasks write nothing
+  // them, a chunk at a time, recounts every account's words (worker/plans.ts), and settles seat
+  // decreases whose answer from Polar was lost (worker/billing.ts); and forgets billing webhook
+  // deliveries older than 30 days. With billing off, the words tasks write nothing
   // but forget the counting pass's place once. Each task runs on its own: one that fails is logged
   // and the others still run.
   async scheduled(_controller: ScheduledController, env: Bindings) {
@@ -159,6 +160,7 @@ export default {
       ["usage pruning", () => pruneUsage(env.DB)],
       ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
       ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
+      ["seat hold settling", () => settleSeatHolds(env)],
       ["billing event pruning", () => pruneBillingEvents(env.DB)],
     ];
     for (const [name, run] of tasks) {

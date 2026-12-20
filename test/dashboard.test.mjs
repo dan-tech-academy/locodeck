@@ -571,7 +571,7 @@ test("a seat change sends the count it was confirmed from, and a refusal with Po
   assert.deepEqual(seatChange(account, 7), { more: true, diff: 2, body: { seats: 7, expected: 5 } });
   assert.deepEqual(seatChange({ plan: { id: "plus" } }, 2), { more: true, diff: 2, body: { seats: 2, expected: 0 } });
 
-  const message = "The subscription now has 2 seats for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.";
+  const message = "The subscription has 2 seats in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.";
   const moved = apiError(message, "conflict", 409, { purchased: 2 });
   const next = seatsAfterConflict(account, moved);
   assert.deepEqual(next.seats, { allowed: 2, used: 1, purchased: 2, for_sale: true });

@@ -19,6 +19,7 @@ import {
   LIVE_SUBSCRIPTION_STATUSES,
   PLANS,
   PLAN_IDS,
+  SEAT_DECREASE_HOLD_MINUTES,
   accountPlanInsert,
   applySubscription,
   billingEnabled,
@@ -429,13 +430,15 @@ const seatsLabel = (seats: number) => (seats === 1 ? "1 seat" : `${seats} seats`
  * subscription Polar reports after the change applies at once, as the webhook that follows it would
  * apply it, so the answer shows the new count. `expected`, when sent, is the member seats the caller
  * saw when it confirmed the change: when Polar has another count now (seats changed in Polar's
- * portal since), the change is refused with that count and nothing is sent to Polar, so what is
+ * portal since, or a decrease whose answer was lost and that Polar did not apply), the change is refused with that count and nothing is sent to Polar, so what is
  * billed or credited is always the difference that was confirmed. Seats cannot go below the people
  * holding them (team members and pending invites): lowering them stores the new count first, in a
  * statement that counts those people, so an invite sent meanwhile cannot take a seat that is going
- * away. When Polar then refuses the change (HTTP 4xx), the count stored before comes back, unless
- * something has changed it since; when its answer leaves the outcome unknown, the lower count stays
- * until Polar's state settles it.
+ * away. Until Polar reports the change, a state of the subscription no newer than the one read
+ * first (a webhook or a read from before Polar applied it) cannot put the previous count back. When
+ * Polar then refuses the change (HTTP 4xx), the count stored before comes back, unless something has
+ * changed it since; when its answer leaves the outcome unknown, the lower count stays until Polar
+ * reports a newer state or the hold ends (SEAT_DECREASE_HOLD_MINUTES in worker/plans.ts).
  */
 billingRoutes.post("/seats", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
@@ -483,7 +486,7 @@ billingRoutes.post("/seats", async (c) => {
     throw err(
       409,
       "conflict",
-      `The subscription now has ${seatsLabel(purchased)} for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.`,
+      `The subscription has ${seatsLabel(purchased)} in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.`,
       { purchased },
     );
   }
@@ -493,22 +496,35 @@ billingRoutes.post("/seats", async (c) => {
   if (seats > purchased) {
     updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "invoice");
   } else {
+    // The lower count is stored with a hold (seats_pending): until Polar reports a state newer than
+    // the one just read, which its answer to the change is, a state no newer cannot put the previous
+    // count back (applySubscription). A webhook delivered meanwhile reads Polar before it applies the
+    // change, so without the hold it would.
+    const since = new Date().toISOString();
     const lowered = await db
-      .prepare(`UPDATE account_plans SET seats_purchased = ?2 WHERE user_id = ?1 AND ${seatsUsedSql("?1")} <= ?2`)
-      .bind(actor.userId, seats)
+      .prepare(
+        `UPDATE account_plans SET seats_purchased = ?2, seats_pending = ?2, seats_pending_at = ?3
+         WHERE user_id = ?1 AND ${seatsUsedSql("?1")} <= ?2`,
+      )
+      .bind(actor.userId, seats, since)
       .run();
     if (!lowered.meta.changes) throw holding(await countSeatsUsed(db, actor.userId));
     try {
       updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "prorate");
     } catch (e) {
-      // Polar refused the change, so the subscription keeps its seats: the count stored before comes
-      // back, unless something has changed it since. Without an answer that says so (a timeout, a
-      // network error, a 5xx) Polar may have applied it: the lower count stays, the stricter one for
-      // invites, until the webhook of the change or the next read of the subscription settles it.
+      // Polar refused the change, so the subscription keeps its seats: this decrease's hold ends and
+      // the count stored before comes back, unless a newer state from Polar has settled them since.
+      // Without an answer that says so (a timeout, a network error, a 5xx) Polar may have applied
+      // it: the lower count and its hold stay, the stricter count for invites, until Polar reports a
+      // newer state or the hold ends (SEAT_DECREASE_HOLD_MINUTES in worker/plans.ts).
       if (polarRefused(e)) {
         await db
-          .prepare("UPDATE account_plans SET seats_purchased = ?3 WHERE user_id = ?1 AND seats_purchased = ?2")
-          .bind(actor.userId, seats, account.seats_purchased)
+          .prepare(
+            `UPDATE account_plans SET seats_purchased = CASE WHEN seats_purchased = ?2 THEN ?3 ELSE seats_purchased END,
+               seats_pending = NULL, seats_pending_at = NULL
+             WHERE user_id = ?1 AND seats_pending = ?2 AND seats_pending_at = ?4`,
+          )
+          .bind(actor.userId, seats, account.seats_purchased, since)
           .run();
       }
       throw e;
@@ -627,12 +643,15 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
  * change the instance asked for (seats), which then shows at once instead of when the webhook that
  * follows arrives. `type` is the event that reported it; only subscription.revoked changes how it
  * applies. The state carries the subscription's seats, whose member seats the account then has.
+ * `holdStartedAt` makes it apply only while that seat decrease's hold is still stored
+ * (SubscriptionUpdate in worker/plans.ts).
  */
 async function applySubscriptionState(
   env: Bindings,
   config: BillingConfig,
   type: string,
   subscription: Record<string, unknown>,
+  holdStartedAt: string | null = null,
 ): Promise<void> {
   const subscriptionId = str(subscription.id);
   if (!subscriptionId || subscriptionId.length > 100) return;
@@ -658,7 +677,61 @@ async function applySubscriptionState(
     modifiedAt: dateOrNull(subscription.modified_at),
     revoked,
     seats: subscriptionSeats(subscription),
+    holdStartedAt,
   });
+}
+
+// The holds the hourly task settles in one run; more wait for the next.
+const SEAT_HOLDS_PER_RUN = 5;
+
+/**
+ * Settles the seat decreases whose hold has ended without a newer state from Polar: Polar's answer
+ * to the change was lost and nothing Polar reported since says whether it applied it, so the
+ * account may hold fewer seats than it pays for. Run hourly (worker/index.ts). Each such
+ * subscription is read from Polar and applied, which ends the hold: the lower count stays when Polar
+ * applied the decrease, and the count Polar has comes back when it did not. When Polar answers but
+ * its state does not apply (a subscription that ended for good, or one Polar no longer has), the
+ * hold ends with the count as stored. One Polar cannot be asked about now waits for the next run.
+ * The state read applies only while the same hold is still stored: a newer state that came while
+ * Polar was read has settled it, and the read may come from before that state. Does nothing while
+ * billing is off.
+ */
+export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<void> {
+  const config = billingConfig(env);
+  if (!config) return;
+  const rows = await env.DB.prepare(
+    `SELECT user_id, subscription_id, seats_pending_at FROM account_plans
+     WHERE seats_pending IS NOT NULL AND subscription_id IS NOT NULL
+       AND julianday(?1) >= julianday(seats_pending_at) + ${SEAT_DECREASE_HOLD_MINUTES} / 1440.0
+     ORDER BY seats_pending_at LIMIT ${SEAT_HOLDS_PER_RUN}`,
+  )
+    .bind(now.toISOString())
+    .all<{ user_id: string; subscription_id: string; seats_pending_at: string }>();
+  for (const row of rows.results ?? []) {
+    let live: Record<string, unknown> | null;
+    try {
+      live = await getSubscription(env, row.subscription_id);
+    } catch (e) {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          message: "a seat decrease's hold has ended, but Polar could not be asked about its subscription; trying again next hour",
+          subscription_id: row.subscription_id,
+          error: e instanceof Error ? e.message : String(e),
+        }),
+      );
+      continue;
+    }
+    if (live) {
+      await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id }, row.seats_pending_at);
+    }
+    // the same hold, when the state did not end it
+    await env.DB.prepare(
+      "UPDATE account_plans SET seats_pending = NULL, seats_pending_at = NULL WHERE user_id = ?1 AND seats_pending_at = ?2",
+    )
+      .bind(row.user_id, row.seats_pending_at)
+      .run();
+  }
 }
 
 // Each refund of a credit pack order is a grant whose external ID starts with the order's prefix.
