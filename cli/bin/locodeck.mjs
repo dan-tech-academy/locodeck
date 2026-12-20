@@ -388,7 +388,7 @@ async function saveProjectKey(flags, cfg, jsonMode) {
   out({ project: { slug: p.slug, name: p.name }, base_url: baseUrl }, jsonMode);
 }
 
-// `login --project <slug>` with no credential: a sign-in that the project's owner approves in the
+// `login --project <slug>` with no credential: a sign-in that the project's owner or a member approves in the
 // browser (worker/device.ts), so nobody copies a key. The first run prints a link and a code and
 // keeps the pending request in the config file. Running it again, or with --wait, collects a new
 // project API key once the request is approved and saves it like `login --api-key`; --wait also
@@ -455,7 +455,7 @@ async function deviceLogin(flags, jsonMode) {
     if (res.status === 200) return finishDeviceLogin(baseUrl, project, res.body, jsonMode);
     if (res.status === 403) {
       updatePending(baseUrl, project, null);
-      die(`the owner of project '${project}' denied this sign-in request; run \`${again}\` to ask again`, 1, jsonMode, {
+      die(`someone with access to project '${project}' denied this sign-in request; run \`${again}\` to ask again`, 1, jsonMode, {
         code: "access_denied",
       });
     }
@@ -526,7 +526,7 @@ async function deviceLogin(flags, jsonMode) {
     if (res.status === 202) continue;
     updatePending(baseUrl, project, null);
     if (res.status === 403) {
-      die(`the owner of project '${project}' denied this sign-in request`, 1, jsonMode, { code: "access_denied" });
+      die(`someone with access to project '${project}' denied this sign-in request`, 1, jsonMode, { code: "access_denied" });
     }
     die(`the sign-in request expired before it was approved; run \`${again}\` to start a new one`, 1, jsonMode, {
       code: "expired",
@@ -933,7 +933,7 @@ commands.qa = async ({ flags, jsonMode }) => {
 };
 
 commands.settings = async ({ flags, jsonMode }) => {
-  // project settings belong to the signed-in owner; a project API key cannot change them
+  // project settings belong to a signed-in user, the owner or a member; a project API key cannot change them
   const { token, baseUrl } = resolveAuth(flags, { user: true });
   const project = resolveProject(flags, jsonMode);
   const autoMt = flags["auto-mt"];
