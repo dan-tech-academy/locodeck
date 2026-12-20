@@ -910,6 +910,22 @@ const RANK_SQL = `CASE plan ${Object.entries(PLAN_RANK)
 const notOlder = (id: string, modified: string) =>
   `(subscription_id IS NOT ${id} OR ${modified} IS NULL OR subscription_modified_at IS NULL
     OR julianday(${modified}) >= julianday(subscription_modified_at))`;
+// How long a seat decrease in flight holds (seats_pending, set by POST /v1/billing/seats): longer
+// than any read of Polar that started before the decrease takes to apply, as Polar's requests time
+// out after seconds. A state no newer than the one the decrease started from arriving after that
+// is Polar's word that the decrease never applied.
+const SEAT_DECREASE_HOLD_MINUTES = 10;
+// Whether a state of subscription `id` modified at `modified`, applied at `now`, is held to the
+// seat decrease in flight: the decrease is for this subscription, started less than
+// SEAT_DECREASE_HOLD_MINUTES ago, and the state is no newer than the stored one, which is the one
+// the decrease started from (a newer state settles the decrease and clears it). Polar's modified_at
+// is null until a subscription first changes, so a state without one is no newer than any, and a
+// state with one is newer than a row without one: Polar's answer to the decrease itself has one.
+const holdsDecrease = (id: string, modified: string, now: string) =>
+  `(seats_pending IS NOT NULL AND subscription_id = ${id}
+    AND julianday(${now}) < julianday(seats_pending_at) + ${SEAT_DECREASE_HOLD_MINUTES} / 1440.0
+    AND (${modified} IS NULL OR (subscription_modified_at IS NOT NULL
+      AND julianday(${modified}) <= julianday(subscription_modified_at))))`;
 // The modified_at to store with a state: the later of the stored and the new one for the same
 // subscription, the new one for another.
 const latestModified = (id: string, modified: string) =>
@@ -944,7 +960,11 @@ const latestModified = (id: string, modified: string) =>
  *
  * The member seats the account has bought (seats_purchased) are the state's seats less the owner's
  * own (seatsBought) and go with the state's other subscription fields: a state that applies sets
- * them, one that changes nothing leaves them, and a subscription that ended pays for none.
+ * them, one that changes nothing leaves them, and a subscription that ended pays for none. While a
+ * seat decrease is in flight (holdsDecrease), a state no newer than the one it started from sets no
+ * more seats than the decrease lowers to: Polar has not reported the change yet, and the previous
+ * count would let an invite take a seat that is going away. A newer state, a subscription that
+ * ended and another subscription clear the decrease.
  */
 export async function applySubscription(
   db: D1Database,
@@ -986,7 +1006,7 @@ export async function applySubscription(
            plan_credits = CASE WHEN ${ends} THEN ?4 ELSE plan_credits END,
            subscription_id = ?1, subscription_status = ?5, subscription_plan = ?6,
            subscription_modified_at = ${latestModified("?1", "?9")}, cancel_at_period_end = 0, updated_at = ?7,
-           seats_purchased = 0
+           seats_purchased = 0, seats_pending = NULL, seats_pending_at = NULL
          WHERE user_id = ?8 AND (subscription_id = ?1 OR (subscription_id IS NULL AND ?10 = 1))
            AND (?11 = 1 OR ${notOlder("?1", "?9")})`,
       )
@@ -1012,6 +1032,8 @@ export async function applySubscription(
   // the same period, whose end Polar may have moved; an earlier one comes from an older state.
   const newPeriod = "julianday(?2) > julianday(period_start)";
   const upgrade = `?3 > ${RANK_SQL}`;
+  // every SET reads the row as it was, so the hold is decided once for all three seat columns
+  const held = holdsDecrease("?6", "?12", "?10");
   await db
     .prepare(
       `UPDATE account_plans SET plan = CASE WHEN plan = 'enterprise' THEN plan ELSE ?1 END,
@@ -1022,7 +1044,9 @@ export async function applySubscription(
            ELSE period_end END,
          subscription_id = ?6, subscription_status = ?7, subscription_plan = ?8,
          subscription_modified_at = ${latestModified("?6", "?12")}, cancel_at_period_end = ?9, updated_at = ?10,
-         seats_purchased = ?13
+         seats_purchased = CASE WHEN ${held} THEN min(?13, seats_pending) ELSE ?13 END,
+         seats_pending = CASE WHEN ${held} THEN seats_pending END,
+         seats_pending_at = CASE WHEN ${held} THEN seats_pending_at END
        WHERE user_id = ?11 AND (subscription_id IS NOT ?6 OR COALESCE(subscription_status, '') NOT IN ${FINAL_SQL})
          AND ${notOlder("?6", "?12")}`,
     )

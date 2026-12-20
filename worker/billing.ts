@@ -433,9 +433,11 @@ const seatsLabel = (seats: number) => (seats === 1 ? "1 seat" : `${seats} seats`
  * billed or credited is always the difference that was confirmed. Seats cannot go below the people
  * holding them (team members and pending invites): lowering them stores the new count first, in a
  * statement that counts those people, so an invite sent meanwhile cannot take a seat that is going
- * away. When Polar then refuses the change (HTTP 4xx), the count stored before comes back, unless
- * something has changed it since; when its answer leaves the outcome unknown, the lower count stays
- * until Polar's state settles it.
+ * away. Until Polar reports the change, a state of the subscription no newer than the one read
+ * first (a webhook or a read from before Polar applied it) cannot put the previous count back. When
+ * Polar then refuses the change (HTTP 4xx), the count stored before comes back, unless something has
+ * changed it since; when its answer leaves the outcome unknown, the lower count stays until Polar
+ * reports a newer state or the hold ends (SEAT_DECREASE_HOLD_MINUTES in worker/plans.ts).
  */
 billingRoutes.post("/seats", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
@@ -493,22 +495,35 @@ billingRoutes.post("/seats", async (c) => {
   if (seats > purchased) {
     updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "invoice");
   } else {
+    // The lower count is stored with a hold (seats_pending): until Polar reports a state newer than
+    // the one just read, which its answer to the change is, a state no newer cannot put the previous
+    // count back (applySubscription). A webhook delivered meanwhile reads Polar before it applies the
+    // change, so without the hold it would.
+    const since = new Date().toISOString();
     const lowered = await db
-      .prepare(`UPDATE account_plans SET seats_purchased = ?2 WHERE user_id = ?1 AND ${seatsUsedSql("?1")} <= ?2`)
-      .bind(actor.userId, seats)
+      .prepare(
+        `UPDATE account_plans SET seats_purchased = ?2, seats_pending = ?2, seats_pending_at = ?3
+         WHERE user_id = ?1 AND ${seatsUsedSql("?1")} <= ?2`,
+      )
+      .bind(actor.userId, seats, since)
       .run();
     if (!lowered.meta.changes) throw holding(await countSeatsUsed(db, actor.userId));
     try {
       updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "prorate");
     } catch (e) {
-      // Polar refused the change, so the subscription keeps its seats: the count stored before comes
-      // back, unless something has changed it since. Without an answer that says so (a timeout, a
-      // network error, a 5xx) Polar may have applied it: the lower count stays, the stricter one for
-      // invites, until the webhook of the change or the next read of the subscription settles it.
+      // Polar refused the change, so the subscription keeps its seats: this decrease's hold ends and
+      // the count stored before comes back, unless a newer state from Polar has settled them since.
+      // Without an answer that says so (a timeout, a network error, a 5xx) Polar may have applied
+      // it: the lower count and its hold stay, the stricter count for invites, until Polar reports a
+      // newer state or the hold ends (SEAT_DECREASE_HOLD_MINUTES in worker/plans.ts).
       if (polarRefused(e)) {
         await db
-          .prepare("UPDATE account_plans SET seats_purchased = ?3 WHERE user_id = ?1 AND seats_purchased = ?2")
-          .bind(actor.userId, seats, account.seats_purchased)
+          .prepare(
+            `UPDATE account_plans SET seats_purchased = CASE WHEN seats_purchased = ?2 THEN ?3 ELSE seats_purchased END,
+               seats_pending = NULL, seats_pending_at = NULL
+             WHERE user_id = ?1 AND seats_pending = ?2 AND seats_pending_at = ?4`,
+          )
+          .bind(actor.userId, seats, account.seats_purchased, since)
           .run();
       }
       throw e;
