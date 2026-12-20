@@ -186,6 +186,7 @@ type ResponseName =
   | "PlanLimit"
   | "BillingDisabled"
   | "BillingUnavailable"
+  | "SeatsConflict"
   | "WebhookSignatureInvalid";
 
 type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 429;
@@ -2071,6 +2072,17 @@ const schemas: Record<SchemaName, JsonObject> = {
         maximum: 1000,
         description: "Member seats wanted, not counting the owner's own seat; at least the seats in use.",
       },
+      expected: {
+        type: "integer",
+        minimum: 0,
+        maximum: 1000,
+        description: text(
+          "Optional: the member seats the caller saw when it confirmed the change (seats.purchased of",
+          "GET /v1/billing). When the subscription has another count in Polar now, the change gets 409 with",
+          "details.purchased and nothing is billed or credited, so a change confirmed as adding or removing",
+          "some seats never bills another difference. Left out, the change starts from whatever count Polar has.",
+        ),
+      },
     },
   },
   SeatsUpdated: {
@@ -2634,6 +2646,34 @@ const responses: Record<ResponseName, JsonObject> = {
         "billing_unavailable",
         "Polar, the payment provider, could not be reached. Try again in a minute.",
       ),
+    }),
+  },
+  SeatsConflict: {
+    description: text(
+      "The seats cannot change as asked (code conflict), and nothing was billed or credited: seats are not for",
+      "sale on this account (the message says why), seats is below the seats in use (details.used), the member",
+      "seats in Polar now differ from expected (details.purchased: the count Polar has, which the account now",
+      "shows; confirm the change again from it), or seats equals the seats bought.",
+    ),
+    content: errorContent({
+      notForSale: errorExample(
+        "Seats not for sale",
+        "conflict",
+        "Seats are bought with a Plus or Pro subscription, which this account does not have. Upgrade first.",
+      ),
+      inUse: errorExample(
+        "Below the seats in use",
+        "conflict",
+        "2 people hold seats (team members and pending invites). Remove someone or cancel an invite before lowering seats to 1.",
+        { used: 2 },
+      ),
+      changedInPolar: errorExample(
+        "Changed in Polar since it was confirmed",
+        "conflict",
+        "The subscription now has 2 seats for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.",
+        { purchased: 2 },
+      ),
+      unchanged: errorExample("The seats bought already", "conflict", "The subscription already has 3 seats for the people you invite."),
     }),
   },
   WebhookSignatureInvalid: {
@@ -4573,9 +4613,12 @@ const paths: JsonObject = {
         "at the plan's seat_price. The Polar subscription's seat count becomes this plus one, the owner's own seat.",
         "Added seats are billed now (prorated); removed seats are credited on the next invoice. 409 when seats are",
         "not for sale (Free, Enterprise, no live subscription, or one set to end; the message says which), when",
-        "seats is below the seats in use (details.used: people on the team and pending invites), or when it",
-        "equals the seats bought. The change starts from the subscription as Polar has it now, which is read and",
-        "applied first, so seats changed in Polar's portal count before their webhook arrives. Lowering seats",
+        "seats is below the seats in use (details.used: people on the team and pending invites), when expected",
+        "is sent and differs from the member seats the subscription has in Polar now (details.purchased: that",
+        "count; nothing is sent to Polar), or when seats equals the seats bought. The change starts from the",
+        "subscription as Polar has it now, which is read and applied first, so seats changed in Polar's portal",
+        "count before their webhook arrives; a client that asked its user to confirm the change sends expected,",
+        "so such a change is confirmed again rather than billed for another difference. Lowering seats",
         "stores the new count before asking Polar, in a statement that counts the people holding seats, so an",
         "invite sent meanwhile is refused (402) rather than left without a seat; if Polar then refuses the",
         "change (HTTP 4xx), the count stored before comes back, and if its answer leaves unknown whether it",
@@ -4584,12 +4627,12 @@ const paths: JsonObject = {
         "502 when Polar cannot be reached or refuses. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
-      requestBody: jsonBody("SeatsUpdateRequest", { seats: 3 }),
-      errors: [400, 403, 409],
+      requestBody: jsonBody("SeatsUpdateRequest", { seats: 3, expected: 2 }),
+      errors: [400, 403],
       responses: {
         "200": jsonResponse("The seats as they are now.", schemaRef("SeatsUpdated"), { seats: { allowed: 3, used: 2, purchased: 3 } }),
       },
-      extraResponses: { "404": responseRef("BillingDisabled"), "502": responseRef("BillingUnavailable") },
+      extraResponses: { "404": responseRef("BillingDisabled"), "409": responseRef("SeatsConflict"), "502": responseRef("BillingUnavailable") },
     }),
   },
   "/v1/billing/checkout": {

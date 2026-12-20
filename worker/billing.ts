@@ -417,27 +417,44 @@ async function keepSeats(env: Bindings, subscriptionId: string, bought: number, 
 
 const MAX_SEATS = 1000;
 
+const isSeatCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SEATS;
+
+const seatsLabel = (seats: number) => (seats === 1 ? "1 seat" : `${seats} seats`);
+
 /**
  * Sets the member seats of the account's subscription: `seats` people besides the owner, whose own
  * seat is the subscription's first. Polar bills seats added now and credits seats removed on the
  * next invoice. The change is decided from the subscription as Polar has it now, and the
  * subscription Polar reports after the change applies at once, as the webhook that follows it would
- * apply it, so the answer shows the new count. Seats cannot go below the people holding them (team
- * members and pending invites): lowering them stores the new count first, in a statement that counts
- * those people, so an invite sent meanwhile cannot take a seat that is going away. When Polar then
- * refuses the change (HTTP 4xx), the count stored before comes back, unless something has changed it
- * since; when its answer leaves the outcome unknown, the lower count stays until Polar's state
- * settles it.
+ * apply it, so the answer shows the new count. `expected`, when sent, is the member seats the caller
+ * saw when it confirmed the change: when Polar has another count now (seats changed in Polar's
+ * portal since), the change is refused with that count and nothing is sent to Polar, so what is
+ * billed or credited is always the difference that was confirmed. Seats cannot go below the people
+ * holding them (team members and pending invites): lowering them stores the new count first, in a
+ * statement that counts those people, so an invite sent meanwhile cannot take a seat that is going
+ * away. When Polar then refuses the change (HTTP 4xx), the count stored before comes back, unless
+ * something has changed it since; when its answer leaves the outcome unknown, the lower count stays
+ * until Polar's state settles it.
  */
 billingRoutes.post("/seats", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const config = requireBilling(c.env);
   const body = await jsonObject(c);
   const seats = body.seats;
-  if (typeof seats !== "number" || !Number.isSafeInteger(seats) || seats < 0 || seats > MAX_SEATS) {
+  if (!isSeatCount(seats)) {
     throw err(400, "validation", `seats must be a whole number from 0 to ${MAX_SEATS}: the people you invite, not counting you`, {
       field: "seats",
     });
+  }
+  const expected = body.expected;
+  if (expected !== undefined && !isSeatCount(expected)) {
+    throw err(
+      400,
+      "validation",
+      `expected must be a whole number from 0 to ${MAX_SEATS}: the seats for the people you invite that the change was confirmed from`,
+      { field: "expected" },
+    );
   }
   const db = c.env.DB;
   const holding = (used: number) =>
@@ -460,7 +477,15 @@ billingRoutes.post("/seats", async (c) => {
   const notForSale = seatsNotForSale(account);
   if (notForSale) throw err(409, "conflict", notForSale);
   const purchased = seatsBought(subscriptionSeats(live));
-  if (seats === purchased) throw err(409, "conflict", `The subscription already has ${seats === 1 ? "1 seat" : `${seats} seats`} for the people you invite.`);
+  if (expected !== undefined && expected !== purchased) {
+    throw err(
+      409,
+      "conflict",
+      `The subscription now has ${seatsLabel(purchased)} for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.`,
+      { purchased },
+    );
+  }
+  if (seats === purchased) throw err(409, "conflict", `The subscription already has ${seatsLabel(seats)} for the people you invite.`);
 
   let updated: Record<string, unknown>;
   if (seats > purchased) {

@@ -11,7 +11,7 @@ const { detectLanguage } = await import("../public/js/views/io.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
-const { portalButton, seatsPanel, seatFormState } = await import("../public/js/views/billing.js");
+const { portalButton, seatsPanel, seatFormState, seatChange, seatsAfterConflict } = await import("../public/js/views/billing.js");
 const { seatsCell } = await import("../public/js/views/admin.js");
 
 // the API error envelope as api.js turns it into an error: { status, code, details }
@@ -563,6 +563,39 @@ test("the seat stepper's value leads to a price, a reason it cannot be sent, or 
   assert.match(typo.error, /whole number/);
   assert.equal(typo.charge, "Next charge: Pro $29 + 3 seats $27 = $56 a month.", "the price stays on the count the account has");
   assert.equal(seatFormState({ ...account, plan: { id: "pro" } }, [], "3").charge, "", "no prices, no line");
+});
+
+test("a seat change sends the count it was confirmed from, and a refusal with Polar's count brings the card to it", () => {
+  const account = { plan: { id: "plus" }, subscription: { status: "active" }, seats: { allowed: 5, used: 1, purchased: 5, for_sale: true } };
+  assert.deepEqual(seatChange(account, 4), { more: false, diff: 1, body: { seats: 4, expected: 5 } });
+  assert.deepEqual(seatChange(account, 7), { more: true, diff: 2, body: { seats: 7, expected: 5 } });
+  assert.deepEqual(seatChange({ plan: { id: "plus" } }, 2), { more: true, diff: 2, body: { seats: 2, expected: 0 } });
+
+  const message = "The subscription now has 2 seats for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.";
+  const moved = apiError(message, "conflict", 409, { purchased: 2 });
+  const next = seatsAfterConflict(account, moved);
+  assert.deepEqual(next.seats, { allowed: 2, used: 1, purchased: 2, for_sale: true });
+  assert.equal(account.seats.purchased, 5, "the account it started from stays as it was");
+  // the stepper, the price line and the summary show Polar's count, with the server's message
+  const card = String(seatsPanel(next, seatPlans, { inputId: "seat-x", error: moved }));
+  assert.match(card, /<input class="input stepper__input" id="seat-x" name="seats" value="2"/);
+  assert.match(card, /Next charge: Plus \$9 \+ 2 seats \$18 = \$27 a month\./);
+  assert.match(card, /1 of 2 seats in use/);
+  assert.match(card, /data-update-seats disabled>Update seats</, "the owner picks a count again before confirming");
+  assert.match(card, /data-seats-error >/);
+  assert.ok(card.includes(message), card);
+
+  // other refusals keep today's handling
+  for (const [err, why] of [
+    [apiError("1 person holds a seat (team members and pending invites).", "conflict", 409, { used: 1 }), "seats in use"],
+    [apiError("The subscription already has 2 seats for the people you invite.", "conflict", 409), "no details"],
+    [apiError("Polar did not answer", "billing_unavailable", 502, { purchased: 2 }), "another status"],
+    [apiError("Odd", "conflict", 409, { purchased: "2" }), "not a number"],
+    [apiError("Odd", "conflict", 409, { purchased: -1 }), "below 0"],
+    [null, "no error"],
+  ]) {
+    assert.equal(seatsAfterConflict(account, err), null, why);
+  }
 });
 
 test("the admin list shows seats in use of allowed, and where the allowance comes from", () => {
