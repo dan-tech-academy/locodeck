@@ -83,6 +83,9 @@ export function reqString(obj: Record<string, unknown>, field: string, max = 100
   return v;
 }
 
+// An email address as sign-up and team invites accept it: something@something.tld, no spaces.
+export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
 export function optString(obj: Record<string, unknown>, field: string, max = 1000): string {
   const v = obj[field];
   if (v === undefined || v === null) return "";

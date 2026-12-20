@@ -39,7 +39,7 @@ function r2Key(row: Pick<ShotRow, "project_id" | "key_id" | "id">): string {
 screenshotRoutes.post("/:slug/keys/:key/screenshots", async (c) => {
   const a = requireScope(actor(c), "write");
   const bucket = requireR2(c);
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const namespace = url.searchParams.get("namespace") || "default";
   const keyRow = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
@@ -81,7 +81,7 @@ screenshotRoutes.post("/:slug/keys/:key/screenshots", async (c) => {
 
 screenshotRoutes.get("/:slug/keys/:key/screenshots", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const namespace = url.searchParams.get("namespace") || "default";
   const keyRow = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
@@ -98,7 +98,7 @@ screenshotRoutes.get("/:slug/keys/:key/screenshots", async (c) => {
 screenshotRoutes.get("/:slug/screenshots/:id", async (c) => {
   const a = requireScope(actor(c), "read");
   const bucket = requireR2(c);
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const row = await c.env.DB
     .prepare("SELECT * FROM screenshots WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)
@@ -118,7 +118,7 @@ screenshotRoutes.get("/:slug/screenshots/:id", async (c) => {
 screenshotRoutes.delete("/:slug/screenshots/:id", async (c) => {
   const a = requireScope(actor(c), "write");
   const bucket = requireR2(c);
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const row = await c.env.DB
     .prepare("SELECT * FROM screenshots WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)

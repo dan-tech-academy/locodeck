@@ -169,7 +169,7 @@ function actor(c: { get: (k: string) => unknown }): Actor {
 
 webhookRoutes.get("/:slug/webhooks", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare("SELECT id, url, events, active, created_at FROM webhooks WHERE project_id = ? ORDER BY created_at ASC")
     .bind(project.id)
@@ -184,7 +184,7 @@ webhookRoutes.post("/:slug/webhooks", async (c) => {
   // webhook payloads carry translation text, so creating one requires read
   // scope too — a write-only key must not be able to exfiltrate content
   const a = requireScope(requireScope(actor(c), "write"), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const url = reqString(body, "url", 1000);
   checkUrl(url, allowPrivateWebhookTargets(c.req.url));
@@ -201,7 +201,7 @@ webhookRoutes.post("/:slug/webhooks", async (c) => {
 
 webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const row = await c.env.DB
     .prepare("SELECT id, url, events, active FROM webhooks WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)
@@ -223,7 +223,7 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
 
 webhookRoutes.delete("/:slug/webhooks/:id", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   // verify ownership before touching anything: delivery rows are keyed by
   // webhook id alone, so deleting without the project check would erase
   // another project's delivery history
@@ -241,7 +241,7 @@ webhookRoutes.delete("/:slug/webhooks/:id", async (c) => {
 
 webhookRoutes.get("/:slug/webhooks/:id/deliveries", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare(
       `SELECT d.id, d.event, d.status, d.error, d.created_at FROM webhook_deliveries d
@@ -256,7 +256,7 @@ webhookRoutes.get("/:slug/webhooks/:id/deliveries", async (c) => {
 
 webhookRoutes.post("/:slug/webhooks/:id/test", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const row = await c.env.DB
     .prepare("SELECT id, url, secret, events FROM webhooks WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)

@@ -22,6 +22,7 @@ type Tag =
   | "Screenshots"
   | "Webhooks"
   | "OAuth"
+  | "Team"
   | "Billing"
   | "Admin";
 
@@ -49,6 +50,8 @@ type SchemaName =
   | "TokenCreateRequest"
   | "TokenCreated"
   | "ProjectSummary"
+  | "ProjectRole"
+  | "ProjectRef"
   | "ProjectCreateRequest"
   | "ProjectCreated"
   | "Project"
@@ -109,6 +112,16 @@ type SchemaName =
   | "OAuthRequest"
   | "OAuthRedirect"
   | "OAuthGrant"
+  | "TeamSeats"
+  | "TeamMember"
+  | "TeamInvite"
+  | "Team"
+  | "TeamInviteRequest"
+  | "TeamInviteUpdateRequest"
+  | "TeamMemberUpdateRequest"
+  | "ReceivedInvite"
+  | "InviteAccepted"
+  | "ProjectMember"
   | "PlanId"
   | "PlanLimits"
   | "Price"
@@ -117,11 +130,15 @@ type SchemaName =
   | "BillingCatalog"
   | "BillingSubscription"
   | "BillingAccount"
+  | "BillingSeats"
+  | "SeatsUpdateRequest"
+  | "SeatsUpdated"
   | "CheckoutRequest"
   | "CheckoutResult"
   | "BillingPortal"
   | "PolarWebhookEvent"
   | "AdminAccount"
+  | "AdminSeats"
   | "AdminAccountUpdateRequest"
   | "AdminCreditGrantRequest";
 
@@ -136,6 +153,8 @@ type ParameterName =
   | "OAuthRequestId"
   | "OAuthGrantId"
   | "DeviceUserCode"
+  | "InviteId"
+  | "MemberUserId"
   | "AccountId"
   | "AccountSearch"
   | "LanguageQuery"
@@ -208,8 +227,9 @@ function jsonResponse(description: string, schema: JsonObject, example: Json): J
   return { description, content: { "application/json": { schema, example } } };
 }
 
-// Who may call an operation. "project" operations accept the owner's user PAT or a project API key
-// of the same project holding every listed scope (an empty list means any key of the project).
+// Who may call an operation. "project" operations accept the user PAT of the owner or of an active
+// member of the owner's team, or a project API key of the same project holding every listed scope
+// (an empty list means any key of the project).
 type Access = { kind: "public" } | { kind: "user" } | { kind: "project"; scopes: Scope[] };
 
 const PUBLIC: Access = { kind: "public" };
@@ -219,12 +239,13 @@ const projectKey = (...scopes: Scope[]): Access => ({ kind: "project", scopes })
 function accessNote(access: Access): string {
   if (access.kind === "public") return "Credentials: none, this operation is public.";
   if (access.kind === "user") return "Credentials: user PAT only; a project API key gets 401.";
+  const user = "user PAT of the project's owner or of an active member of its team";
   if (access.scopes.length === 0) {
-    return "Credentials: user PAT of the project owner, or any project API key of this project (no scope needed).";
+    return `Credentials: ${user}, or any project API key of this project (no scope needed).`;
   }
   const names = access.scopes.map((s) => `\`${s}\``).join(" and ");
   const plural = access.scopes.length > 1 ? "scopes" : "scope";
-  return `Credentials: user PAT of the project owner, or a project API key of this project with the ${names} ${plural}.`;
+  return `Credentials: ${user}, or a project API key of this project with the ${names} ${plural}.`;
 }
 
 type OperationSpec = {
@@ -316,6 +337,8 @@ const EXAMPLE_PROJECT_KEY = "ldk_prj_0123456789abcdef0123456789abcdef0123456789a
 const EXAMPLE_DEVICE_CODE = "ldk_dev_89abcdef0123456789abcdef0123456789abcdef01234567";
 const EXAMPLE_CLIENT_ID = "https://agent.example.com/oauth/client.json";
 const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
+const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
+const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
 
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
 const EXAMPLE_IMPORT_RESULT: JsonObject = {
@@ -373,6 +396,14 @@ const tags: Json[] = [
     ),
   },
   {
+    name: "Team",
+    description: text(
+      "Teams: a project's owner invites people by email into the projects they own, and they work there as",
+      "members. Each person on an owner's team holds one seat of the owner's plan, and so does each pending",
+      "invite. See Teams in the API description.",
+    ),
+  },
+  {
     name: "Billing",
     description: text(
       "Plans, prices and the signed-in account's plan, usage and AI credits; checkout, plan switches and the",
@@ -401,8 +432,9 @@ const schemas: Record<SchemaName, JsonObject> = {
           code: {
             type: "string",
             description: text(
-              "Stable machine-readable code: validation, unauthorized, forbidden, not_found, conflict,",
-              "plan_limit, billing_disabled, billing_unavailable, mt_unavailable, storage_unavailable or internal.",
+              "Stable machine-readable code: validation, unauthorized, forbidden, seat_suspended, not_found,",
+              "conflict, plan_limit, billing_disabled, billing_unavailable, mt_unavailable, storage_unavailable or",
+              "internal.",
             ),
             examples: ["validation"],
           },
@@ -688,9 +720,39 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- projects -----
   ProjectSummary: {
     type: "object",
-    required: ["id", "slug", "name", "created_at"],
-    properties: { id: UUID, slug: { type: "string" }, name: { type: "string" }, created_at: TIMESTAMP },
+    required: ["id", "slug", "name", "created_at", "role", "owner", "suspended"],
+    properties: {
+      id: UUID,
+      slug: { type: "string" },
+      name: { type: "string" },
+      created_at: TIMESTAMP,
+      role: { type: "string", enum: ["owner", "member"], description: "Whether the user owns the project or works in it as a member." },
+      owner: {
+        type: "object",
+        required: ["id", "name"],
+        description: "The project's owner, whose plan the project uses.",
+        properties: { id: UUID, name: { type: "string" } },
+      },
+      suspended: {
+        type: "boolean",
+        description: text(
+          "true for a member project whose access is paused because the owner's plan has fewer seats than people",
+          "on the team; its operations answer 403 seat_suspended until the owner adds a seat. Always false for the",
+          "user's own projects.",
+        ),
+      },
+    },
   },
+  ProjectRole: {
+    type: ["string", "null"],
+    enum: ["owner", "member", null],
+    description: text(
+      "What the caller is in the project: owner, member (a person on the owner's team working in it), or null",
+      "for a project API key. Members do everything in the project except rename or delete it and manage its",
+      "members.",
+    ),
+  },
+  ProjectRef: PROJECT_NAME,
   ProjectCreateRequest: {
     type: "object",
     required: ["name"],
@@ -725,7 +787,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Project: {
     type: "object",
-    required: ["id", "slug", "name", "auto_mt", "languages", "key_count", "access"],
+    required: ["id", "slug", "name", "auto_mt", "languages", "key_count", "access", "role", "owner"],
     properties: {
       id: UUID,
       slug: { type: "string" },
@@ -737,6 +799,13 @@ const schemas: Record<SchemaName, JsonObject> = {
       languages: { ...arrayOf(schemaRef("LanguageSummary")), description: "Base language first, then by tag." },
       key_count: COUNT,
       access: schemaRef("ProjectAccess"),
+      role: schemaRef("ProjectRole"),
+      owner: {
+        type: "object",
+        required: ["name"],
+        description: "The project's owner, whose plan the project uses.",
+        properties: { name: { type: "string" } },
+      },
     },
   },
   ProjectAccess: {
@@ -757,7 +826,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "object",
     minProperties: 1,
     properties: {
-      name: { type: "string", minLength: 1, maxLength: 200, description: "New project name." },
+      name: { type: "string", minLength: 1, maxLength: 200, description: "New project name. Only the owner can rename." },
       auto_mt: {
         type: "boolean",
         description: text(
@@ -1616,6 +1685,157 @@ const schemas: Record<SchemaName, JsonObject> = {
     },
   },
 
+  // ----- teams -----
+  TeamSeats: {
+    type: "object",
+    required: ["allowed", "used", "enforced"],
+    properties: {
+      allowed: {
+        ...NULLABLE_COUNT,
+        description: text(
+          "Seats the owner's plan gives: the member seats bought on Plus and Pro, 0 on Free, unlimited (null) on",
+          "Enterprise, or what an instance admin set. null when unlimited, which includes an instance without",
+          "billing.",
+        ),
+      },
+      used: { ...COUNT, description: "People on the team plus pending invites: each holds one seat." },
+      enforced: { type: "boolean", description: "Whether this instance sells plans and so limits seats." },
+    },
+  },
+  TeamMember: {
+    type: "object",
+    required: ["user_id", "name", "email", "joined_at", "suspended", "projects"],
+    properties: {
+      user_id: UUID,
+      name: { type: "string" },
+      email: { type: "string", format: "email" },
+      joined_at: TIMESTAMP,
+      suspended: {
+        type: "boolean",
+        description: text(
+          "true when the plan has fewer seats than people and this person is past the seats in the seat order",
+          "(the people who joined last). They keep their projects and return when seats do; PATCH with keep",
+          "moves them to the front.",
+        ),
+      },
+      projects: { ...arrayOf(schemaRef("ProjectRef")), description: "The owner's projects they work in, by slug." },
+    },
+  },
+  TeamInvite: {
+    type: "object",
+    required: ["id", "email", "created_at", "url", "projects"],
+    properties: {
+      id: { type: "string", format: "uuid" },
+      email: { type: "string", format: "email", description: "The invited address, lowercase." },
+      created_at: TIMESTAMP,
+      url: {
+        type: "string",
+        format: "uri",
+        description: text(
+          "The dashboard page where the invited person answers the invite. No email is sent: share this link.",
+          "It is no credential, as only an account with the invited address can answer.",
+        ),
+      },
+      projects: { ...arrayOf(schemaRef("ProjectRef")), description: "The projects accepting adds them to, by slug." },
+    },
+  },
+  Team: {
+    type: "object",
+    required: ["seats", "members", "invites"],
+    properties: {
+      seats: schemaRef("TeamSeats"),
+      members: { ...arrayOf(schemaRef("TeamMember")), description: "In seat order: the first seats.allowed people are active." },
+      invites: { ...arrayOf(schemaRef("TeamInvite")), description: "Pending invites, oldest first." },
+    },
+  },
+  TeamInviteRequest: {
+    type: "object",
+    required: ["email", "projects"],
+    properties: {
+      email: { type: "string", format: "email", maxLength: 254, description: "The address of the person to invite." },
+      projects: {
+        type: "array",
+        minItems: 1,
+        maxItems: 500,
+        items: { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
+        description: "Slugs of projects the caller owns, which accepting adds the person to.",
+      },
+    },
+  },
+  TeamInviteUpdateRequest: {
+    type: "object",
+    required: ["projects"],
+    properties: {
+      projects: {
+        type: "array",
+        minItems: 1,
+        maxItems: 500,
+        items: { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
+        description: "The new list of the caller's projects the invite adds the person to; it replaces the old one.",
+      },
+    },
+  },
+  TeamMemberUpdateRequest: {
+    type: "object",
+    description: "At least one field.",
+    properties: {
+      projects: {
+        type: "array",
+        maxItems: 500,
+        items: { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
+        description: text(
+          "The new list of the caller's projects the person works in; it replaces the old one. An empty list",
+          "keeps them on the team, holding their seat, with no projects.",
+        ),
+      },
+      keep: {
+        type: "boolean",
+        const: true,
+        description: text(
+          "Moves the person to the front of the seat order, so when the plan has fewer seats than people they",
+          "stay active and the person last in the order is suspended instead.",
+        ),
+      },
+    },
+  },
+  ReceivedInvite: {
+    type: "object",
+    required: ["id", "owner", "projects", "created_at"],
+    properties: {
+      id: { type: "string", format: "uuid" },
+      owner: {
+        type: "object",
+        required: ["name", "email"],
+        description: "Who invited the caller.",
+        properties: { name: { type: "string" }, email: { type: "string", format: "email" } },
+      },
+      projects: arrayOf(schemaRef("ProjectRef")),
+      created_at: TIMESTAMP,
+    },
+  },
+  InviteAccepted: {
+    type: "object",
+    required: ["projects"],
+    properties: {
+      projects: { ...arrayOf(schemaRef("ProjectRef")), description: "The projects the caller now works in." },
+    },
+  },
+  ProjectMember: {
+    type: "object",
+    required: ["user_id", "name", "role", "suspended", "added_at"],
+    properties: {
+      user_id: UUID,
+      name: { type: "string" },
+      email: { type: "string", format: "email", description: "Only when the project's owner asks." },
+      role: { type: "string", enum: ["owner", "member"] },
+      suspended: {
+        type: "boolean",
+        description: "Whether the owner's seats leave this member's access paused; always false for the owner.",
+      },
+      added_at: { ...TIMESTAMP, description: "When the member was added; the project's creation for its owner." },
+    },
+  },
+
   // ----- plans, billing and admin -----
   PlanId: { type: "string", enum: ["free", "plus", "pro", "enterprise"], description: "A plan, from the smallest to the largest." },
   PlanLimits: {
@@ -1646,15 +1866,23 @@ const schemas: Record<SchemaName, JsonObject> = {
       schemaRef("PlanLimits"),
       {
         type: "object",
-        required: ["id", "name", "price"],
+        required: ["id", "name", "price", "seat_price"],
         properties: {
           id: schemaRef("PlanId"),
           name: { type: "string", examples: ["Plus"] },
           price: {
             ...nullable(schemaRef("Price")),
             description: text(
-              "The Polar product's price. null for Enterprise (sold by contact, see contact_url), on an instance",
-              "without billing, and when Polar cannot be reached.",
+              "The plan's price for its owner alone: the Polar product's fixed price plus one seat, the owner's,",
+              "when the product also has a per-seat price. null for Enterprise (sold by contact, see contact_url),",
+              "on an instance without billing, and when Polar cannot be reached.",
+            ),
+          },
+          seat_price: {
+            ...nullable(schemaRef("Price")),
+            description: text(
+              "What each person the owner invites adds: the Polar product's price per seat. null for plans that",
+              "sell no seats (Free, Enterprise), on an instance without billing, and when Polar cannot be reached.",
             ),
           },
         },
@@ -1739,12 +1967,62 @@ const schemas: Record<SchemaName, JsonObject> = {
         },
       },
       subscription: { ...nullable(schemaRef("BillingSubscription")), description: "The Polar subscription; null when there is none." },
+      seats: schemaRef("BillingSeats"),
       portal: {
         type: "boolean",
         description: text(
           "Whether POST /v1/billing/portal opens Polar's customer portal for this account: true once it has a",
           "subscription or has bought a credit pack. Credits an admin granted alone do not count.",
         ),
+      },
+    },
+  },
+  BillingSeats: {
+    type: "object",
+    description: "Seats for the people on the account's team; each person and each pending invite holds one.",
+    required: ["allowed", "used", "purchased", "for_sale"],
+    properties: {
+      allowed: {
+        ...NULLABLE_COUNT,
+        description: text(
+          "Seats the account may fill: the seats bought on Plus and Pro, 0 on Free, unlimited (null) on",
+          "Enterprise, or what an instance admin set.",
+        ),
+      },
+      used: { ...COUNT, description: "People on the team plus pending invites." },
+      purchased: {
+        ...COUNT,
+        description: "Member seats on the Polar subscription: its seat count less the owner's own seat.",
+      },
+      for_sale: {
+        type: "boolean",
+        description: text(
+          "Whether POST /v1/billing/seats can change them: on Plus or Pro with a live subscription that is not",
+          "set to end.",
+        ),
+      },
+    },
+  },
+  SeatsUpdateRequest: {
+    type: "object",
+    required: ["seats"],
+    properties: {
+      seats: {
+        type: "integer",
+        minimum: 0,
+        maximum: 1000,
+        description: "Member seats wanted, not counting the owner's own seat; at least the seats in use.",
+      },
+    },
+  },
+  SeatsUpdated: {
+    type: "object",
+    required: ["seats"],
+    properties: {
+      seats: {
+        type: "object",
+        required: ["allowed", "used", "purchased"],
+        properties: { allowed: NULLABLE_COUNT, used: COUNT, purchased: COUNT },
       },
     },
   },
@@ -1799,7 +2077,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AdminAccount: {
     type: "object",
-    required: ["id", "email", "name", "plan", "limits", "usage", "credits"],
+    required: ["id", "email", "name", "plan", "limits", "usage", "credits", "seats"],
     properties: {
       id: UUID,
       email: { type: "string", format: "email" },
@@ -1815,6 +2093,21 @@ const schemas: Record<SchemaName, JsonObject> = {
           purchased: COUNT,
         },
       },
+      seats: schemaRef("AdminSeats"),
+    },
+  },
+  AdminSeats: {
+    type: "object",
+    required: ["allowed", "used", "purchased", "override"],
+    properties: {
+      allowed: { ...NULLABLE_COUNT, description: "Seats the account may fill; null is unlimited." },
+      used: { ...COUNT, description: "People on the account's team plus pending invites." },
+      purchased: { ...COUNT, description: "Member seats bought through Polar." },
+      override: {
+        type: ["integer", "null"],
+        minimum: -1,
+        description: "The admin's seat limit: null when the plan's applies, -1 for unlimited, else the limit.",
+      },
     },
   },
   AdminAccountUpdateRequest: {
@@ -1825,6 +2118,14 @@ const schemas: Record<SchemaName, JsonObject> = {
       words_limit: { ...NULLABLE_COUNT, description: "Enterprise only: words stored; null is unlimited, absent the plan's default." },
       monthly_credits: { ...NULLABLE_COUNT, description: "Enterprise only: AI credits each month; null is unlimited." },
       api_keys_per_project: { ...NULLABLE_COUNT, description: "Enterprise only: API keys per project; null is unlimited." },
+      seats: {
+        type: ["integer", "null"],
+        minimum: -1,
+        description: text(
+          "Seats for people the account invites. null or absent: the plan's (Enterprise unlimited). Enterprise",
+          "only: -1 is unlimited, 0 or more is the limit.",
+        ),
+      },
     },
   },
   AdminCreditGrantRequest: {
@@ -1888,6 +2189,15 @@ const parameters: Record<ParameterName, JsonObject> = {
     ),
     schema: { type: "string", maxLength: 20 },
     example: "BCDF-GHJK",
+  },
+  InviteId: idParameter("Invite id, from GET /v1/team (the owner's) or GET /v1/invites (the invited person's).", INVITE_ID),
+  MemberUserId: {
+    name: "userId",
+    in: "path",
+    required: true,
+    description: "The person's user id, from GET /v1/team or GET /v1/projects/{slug}/members.",
+    schema: { type: "string" },
+    example: MEMBER_ID,
   },
   AccountId: idParameter("Account (user) id, from GET /v1/admin/accounts.", USER_ID),
   AccountSearch: {
@@ -2006,9 +2316,12 @@ const responses: Record<ResponseName, JsonObject> = {
   Forbidden: {
     description: text(
       "The credentials are valid but not allowed here (code forbidden): a project API key lacks a scope listed",
-      "in x-required-scope or belongs to another project, or an app connected through OAuth (via MCP) called a",
-      "consent or connected-app operation that needs a signed-in user. Use a key with the listed scopes, or a",
-      "user PAT.",
+      "in x-required-scope or belongs to another project, an app connected through OAuth (via MCP) called a",
+      "consent, connected-app or team operation that needs a signed-in user, or a member of the project's team",
+      "called an operation only its owner may (renaming or deleting the project, managing its members). Use a",
+      "key with the listed scopes, or a user PAT. Code seat_suspended instead: the caller is a member whose",
+      "access is paused because the owner's plan has fewer seats than people on the team; it returns when the",
+      "owner adds a seat, removes someone or keeps this member.",
     ),
     content: errorContent({
       missingScope: errorExample("Missing scope", "forbidden", "API key lacks the 'write' scope"),
@@ -2018,12 +2331,18 @@ const responses: Record<ResponseName, JsonObject> = {
         "forbidden",
         "This action needs a signed-in session, not a connected app",
       ),
+      ownerOnly: errorExample("Owner-only operation", "forbidden", "Only the project's owner can delete it"),
+      seatSuspended: errorExample(
+        "Member suspended for want of seats",
+        "seat_suspended",
+        "Your access to this project is paused: its owner's plan has fewer seats than people on the team. Ask the owner to add a seat.",
+      ),
     }),
   },
   NotFound: {
     description: text(
-      "The project, language, key or other resource does not exist (code not_found). Projects owned by another",
-      "user are reported as not found too.",
+      "The project, language, key or other resource does not exist (code not_found). Projects of another user",
+      "that the caller does not work in as a member are reported as not found too.",
     ),
     content: errorContent({
       project: errorExample("Unknown project", "not_found", "Project not found"),
@@ -2139,10 +2458,11 @@ const responses: Record<ResponseName, JsonObject> = {
   },
   DeviceLoginDenied: {
     description: text(
-      "The project's owner denied the request (code access_denied). Asking again only makes sense when they say so.",
+      "The project's owner or one of its members denied the request (code access_denied). Asking again only makes",
+      "sense when they say so.",
     ),
     content: errorContent({
-      denied: errorExample("Denied", "access_denied", "The project's owner denied this sign-in request"),
+      denied: errorExample("Denied", "access_denied", "The project's owner or one of its members denied this sign-in request"),
     }),
   },
   StorageUnavailable: {
@@ -2171,10 +2491,11 @@ const responses: Record<ResponseName, JsonObject> = {
     description: text(
       "The request needs more than the project owner's plan allows (code plan_limit), on an instance with plans:",
       "details.limit is words (the words stored in all of the account's projects), credits (AI credits for",
-      "machine translation) or api_keys (API keys in one project). details also holds the plan, what is used,",
-      "what the plan allows (null is unlimited), what the request needed and upgrade_url, the dashboard's",
-      "billing page. Nothing was written. Make room (delete or shorten translations, revoke a key), buy",
-      "credits or upgrade the plan, then send the request again. See Plans in the API description.",
+      "machine translation), api_keys (API keys in one project) or seats (people on the account's team and",
+      "pending invites, one seat each). details also holds the plan, what is used, what the plan allows (null is",
+      "unlimited), what the request needed and upgrade_url, the dashboard's billing page. Nothing was written.",
+      "Make room (delete or shorten translations, revoke a key, cancel an invite), buy credits or seats, or",
+      "upgrade the plan, then send the request again. See Plans in the API description.",
     ),
     content: errorContent({
       words: errorExample(
@@ -2194,6 +2515,18 @@ const responses: Record<ResponseName, JsonObject> = {
         "plan_limit",
         "This project already has 1 API key, the most the Free plan allows per project. Revoke a key or upgrade the plan to add another.",
         { limit: "api_keys", plan: "free", used: 1, allowed: 1, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
+      ),
+      seats: errorExample(
+        "No free seat",
+        "plan_limit",
+        "All 2 seats are in use: each person on the team and each pending invite holds one. Add a seat on the Billing page or cancel a pending invite.",
+        { limit: "seats", plan: "plus", used: 2, allowed: 2, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
+      ),
+      seatsOnFree: errorExample(
+        "Inviting on Free",
+        "plan_limit",
+        "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. Upgrade on the Billing page, then add a seat for each person.",
+        { limit: "seats", plan: "free", used: 0, allowed: 0, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
     }),
   },
@@ -2433,9 +2766,10 @@ const paths: JsonObject = {
       summary: "Look up a sign-in request by its code",
       description: text(
         "Returns the request a code names, for the approval page: what the client calls itself, the scopes and the",
-        "project it asked for. project is null unless the signed-in user owns that project, since only the owner",
-        "can decide. 404 once the request expired or was collected. A signed-in account can check 10 codes a",
-        "minute. No side effects. Apps connected through OAuth cannot call this operation.",
+        "project it asked for. project is null unless the signed-in user owns that project or works in it as an",
+        "active member of the owner's team, since only they can decide. 404 once the request expired or was",
+        "collected. A signed-in account can check 10 codes a minute. No side effects. Apps connected through OAuth",
+        "cannot call this operation.",
       ),
       access: USER_ONLY,
       errors: [400, 403, 404],
@@ -2461,11 +2795,13 @@ const paths: JsonObject = {
       summary: "Approve a sign-in request",
       description: text(
         "Lets the client collect a project API key for the project it named, with the read and write scopes.",
-        "Only the project's owner can approve: anyone else gets 404, as for the project itself. Approve only a",
-        "request you started yourself, when the client shows the same code. The client has at least 5 more",
-        "minutes to collect the key. A request is decided once: deciding again gets 409. No request body. Apps",
-        "connected through OAuth cannot call this operation. On an instance with plans, approving is refused",
-        "with 402 plan_limit while the project has as many API keys as the owner's plan allows; denying works.",
+        "The project's owner and the active members of its team can approve: anyone else gets 404, as for the",
+        "project itself, and a member whose access is paused gets 403 seat_suspended. The key belongs to the",
+        "project, not to whoever approved it. Approve only a request you started yourself, when the client shows",
+        "the same code. The client has at least 5 more minutes to collect the key. A request is decided once:",
+        "deciding again gets 409. No request body. Apps connected through OAuth cannot call this operation. On an",
+        "instance with plans, approving is refused with 402 plan_limit while the project has as many API keys as",
+        "the owner's plan allows; denying works.",
       ),
       access: USER_ONLY,
       errors: [400, 402, 403, 404, 409],
@@ -2487,9 +2823,9 @@ const paths: JsonObject = {
       tag: "Auth",
       summary: "Deny a sign-in request",
       description: text(
-        "Refuses the request: the client gets 403 access_denied and no key is made. Only the project's owner can",
-        "deny; anyone else gets 404. A request is decided once: deciding again gets 409. No request body. Apps",
-        "connected through OAuth cannot call this operation.",
+        "Refuses the request: the client gets 403 access_denied and no key is made. The project's owner and the",
+        "active members of its team can deny; anyone else gets 404. A request is decided once: deciding again gets",
+        "409. No request body. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       errors: [400, 403, 404, 409],
@@ -2560,11 +2896,35 @@ const paths: JsonObject = {
       operationId: "listProjects",
       tag: "Projects",
       summary: "List projects",
-      description: "Lists the projects the user owns, newest first. Not paginated. No side effects.",
+      description: text(
+        "Lists the projects the user owns and the projects of other owners the user works in as a member of their",
+        "team, newest first. role tells which; owner names whose plan the project uses. A member project whose",
+        "access is paused for want of seats is listed with suspended true, so a client can explain it. Not",
+        "paginated. No side effects.",
+      ),
       access: USER_ONLY,
       responses: {
         "200": jsonResponse("The user's projects.", listOf("ProjectSummary"), {
-          data: [{ id: PROJECT_ID, slug: "demo-app", name: "Demo App", created_at: T1 }],
+          data: [
+            {
+              id: PROJECT_ID,
+              slug: "demo-app",
+              name: "Demo App",
+              created_at: T2,
+              role: "owner",
+              owner: { id: USER_ID, name: "Ana" },
+              suspended: false,
+            },
+            {
+              id: "d4f6b8c0-5e7a-4c9d-9f3b-9a1c3e5f7d60",
+              slug: "shop",
+              name: "Shop",
+              created_at: T1,
+              role: "member",
+              owner: { id: MEMBER_ID, name: "Binh" },
+              suspended: false,
+            },
+          ],
         }),
       },
     }),
@@ -2598,8 +2958,8 @@ const paths: JsonObject = {
       tag: "Projects",
       summary: "Get a project",
       description: text(
-        "Returns the project settings, its languages (base language first), its number of keys and what the",
-        "credential that asks may do in it.",
+        "Returns the project settings, its languages (base language first), its number of keys, what the",
+        "credential that asks may do in it, the caller's role in it and its owner.",
       ),
       access: projectKey(),
       errors: [404],
@@ -2615,6 +2975,8 @@ const paths: JsonObject = {
           ],
           key_count: 2,
           access: { scopes: ["read", "write"] },
+          role: "owner",
+          owner: { name: "Ana" },
         }),
       },
     }),
@@ -2624,11 +2986,12 @@ const paths: JsonObject = {
       summary: "Update project settings",
       description: text(
         "Renames the project and/or turns auto_mt on or off. Send at least one of the two fields; an empty name",
-        "counts as absent. The slug cannot be changed. Idempotent.",
+        "counts as absent. The slug cannot be changed. Members of the owner's team may turn auto_mt on or off;",
+        "renaming takes the owner (403 forbidden otherwise). Idempotent.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("ProjectUpdateRequest", { auto_mt: true }),
-      errors: [400, 404],
+      errors: [400, 403, 404],
       responses: OK_RESPONSE,
     }),
     delete: operation({
@@ -2637,11 +3000,13 @@ const paths: JsonObject = {
       summary: "Delete a project",
       description: text(
         "Permanently deletes the project and everything in it: languages, keys, translations and their history,",
-        "screenshots including the stored images, API keys, webhooks and their delivery logs. Cannot be undone.",
-        "On an instance with plans, the words of its translations no longer count for the owner.",
+        "screenshots including the stored images, API keys, webhooks and their delivery logs, and its members and",
+        "pending invites to it (the people stay on the owner's team). Cannot be undone. Only the owner can delete",
+        "it: members get 403 forbidden. On an instance with plans, the words of its translations no longer count",
+        "for the owner.",
       ),
       access: USER_ONLY,
-      errors: [404],
+      errors: [403, 404],
       responses: OK_RESPONSE,
     }),
   },
@@ -2652,10 +3017,11 @@ const paths: JsonObject = {
       tag: "API keys",
       summary: "List project API keys",
       description: text(
-        "Lists the project's API keys, newest first. Key values are never returned again. Not paginated.",
+        "Lists the project's API keys, newest first. Key values are never returned again. Not paginated. The",
+        "owner and the members of the owner's team manage the same keys: a key belongs to the project.",
       ),
       access: USER_ONLY,
-      errors: [404],
+      errors: [403, 404],
       responses: {
         "200": jsonResponse("The project's API keys.", listOf("ApiKey"), {
           data: [{ id: API_KEY_ID, name: "ci", scopes: ["read", "write"], created_at: T1, last_used_at: T2 }],
@@ -2670,12 +3036,12 @@ const paths: JsonObject = {
         "Creates a key bound to this project for CI, SDKs and agents. scopes is a comma-separated string",
         "(default read,write); add translate to allow machine translation. Keys embedded in public web pages should",
         "only have read. The key value is returned only in this response. Not idempotent. On an instance with",
-        "plans, a project holds at most the API keys the owner's plan allows: another one gets 402 plan_limit.",
-        "Keys that exist keep working after a downgrade.",
+        "plans, a project holds at most the API keys the owner's plan allows, whoever creates it: another one gets",
+        "402 plan_limit. Keys that exist keep working after a downgrade, and after the member who made them leaves.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("ApiKeyCreateRequest", { name: "ci", scopes: "read,write,translate" }, false),
-      errors: [400, 402, 404],
+      errors: [400, 402, 403, 404],
       responses: {
         "201": jsonResponse("API key created.", schemaRef("ApiKeyCreated"), {
           id: API_KEY_ID,
@@ -2694,7 +3060,71 @@ const paths: JsonObject = {
       summary: "Revoke a project API key",
       description: "Deletes the key. Requests made with it get 401 from now on.",
       access: USER_ONLY,
-      errors: [404],
+      errors: [403, 404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/members": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listProjectMembers",
+      tag: "Team",
+      summary: "List a project's people",
+      description: text(
+        "Lists the project's owner first, then the members of the owner's team who work in it, in the order they",
+        "were added, each with whether their access is paused for want of seats. Email addresses are included",
+        "only when the owner asks. The owner and active members can list them. Not paginated. No side effects.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: {
+        "200": jsonResponse("The project's people.", listOf("ProjectMember"), {
+          data: [
+            { user_id: USER_ID, name: "Ana", email: "ana@example.com", role: "owner", suspended: false, added_at: T1 },
+            { user_id: MEMBER_ID, name: "Binh", email: "binh@example.com", role: "member", suspended: false, added_at: T2 },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/members/{userId}": {
+    parameters: [slugParameter, parameterRef("MemberUserId")],
+    put: operation({
+      operationId: "addProjectMember",
+      tag: "Team",
+      summary: "Add a team member to a project",
+      description: text(
+        "Adds a person already on the owner's team to this project; it takes no new seat. Someone not on the team",
+        "gets 404: invite them with POST /v1/team/invites instead. Owner only: members get 403 forbidden.",
+        "Idempotent: adding someone already in the project changes nothing. No request body. Apps connected",
+        "through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: {
+        "200": jsonResponse("The person in the project.", schemaRef("ProjectMember"), {
+          user_id: MEMBER_ID,
+          name: "Binh",
+          email: "binh@example.com",
+          role: "member",
+          suspended: false,
+          added_at: T2,
+        }),
+      },
+    }),
+    delete: operation({
+      operationId: "removeProjectMember",
+      tag: "Team",
+      summary: "Remove a member from a project, or leave it",
+      description: text(
+        "The owner removes a member from the project; a member removes themselves (leaves), also while their",
+        "access is paused. A member left with none of the owner's projects leaves the owner's team, which frees",
+        "their seat. Their work stays in the project. The owner cannot remove themselves (400); a member removing",
+        "someone else gets 403 forbidden; someone not in the project gets 404. Apps connected through OAuth cannot",
+        "call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [400, 403, 404],
       responses: OK_RESPONSE,
     }),
   },
@@ -3720,6 +4150,221 @@ const paths: JsonObject = {
       responses: OK_RESPONSE,
     }),
   },
+  "/v1/team": {
+    get: operation({
+      operationId: "getTeam",
+      tag: "Team",
+      summary: "Get the caller's team",
+      description: text(
+        "Returns the team of the projects the caller owns: the seats, the people on it in seat order (whether each",
+        "is suspended and which of the caller's projects they work in) and the pending invites. Each person and",
+        "each pending invite holds one seat, however many projects they cover. With billing off, seats.allowed is",
+        "null and teams are unlimited. No side effects.",
+      ),
+      access: USER_ONLY,
+      errors: [403],
+      responses: {
+        "200": jsonResponse("The team.", schemaRef("Team"), {
+          seats: { allowed: 3, used: 2, enforced: true },
+          members: [
+            {
+              user_id: MEMBER_ID,
+              name: "Binh",
+              email: "binh@example.com",
+              joined_at: T2,
+              suspended: false,
+              projects: [{ slug: "demo-app", name: "Demo App" }],
+            },
+          ],
+          invites: [
+            {
+              id: INVITE_ID,
+              email: "chi@example.com",
+              created_at: T3,
+              url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+              projects: [{ slug: "demo-app", name: "Demo App" }],
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/team/invites": {
+    post: operation({
+      operationId: "createTeamInvite",
+      tag: "Team",
+      summary: "Invite a person by email",
+      description: text(
+        "Invites the person with this email address into some of the caller's projects. No email is sent: share",
+        "the returned url, or the person sees the invite after signing in with that address. The invite holds a",
+        "seat until it is answered or canceled, so on an instance with plans it needs a free one: Free has none",
+        "and gets 402 plan_limit (limit seats), as does Plus or Pro with every seat taken. 400 for a bad email, an",
+        "empty projects list or a slug the caller does not own (details.field projects); 409 for the caller's own",
+        "address, someone already on the team, or a pending invite to the address. Not idempotent. Apps",
+        "connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("TeamInviteRequest", { email: "chi@example.com", projects: ["demo-app"] }),
+      errors: [400, 402, 403, 409],
+      responses: {
+        "201": jsonResponse("Invite created.", schemaRef("TeamInvite"), {
+          id: INVITE_ID,
+          email: "chi@example.com",
+          created_at: T3,
+          url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+          projects: [{ slug: "demo-app", name: "Demo App" }],
+        }),
+      },
+    }),
+  },
+  "/v1/team/invites/{id}": {
+    parameters: [parameterRef("InviteId")],
+    patch: operation({
+      operationId: "updateTeamInvite",
+      tag: "Team",
+      summary: "Change a pending invite's projects",
+      description: text(
+        "Replaces the projects a pending invite of the caller adds its person to. 404 for an invite of someone",
+        "else, or one already answered or canceled. Idempotent. Apps connected through OAuth cannot call this",
+        "operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("TeamInviteUpdateRequest", { projects: ["demo-app", "shop"] }),
+      errors: [400, 403, 404],
+      responses: {
+        "200": jsonResponse("The invite as it is now.", schemaRef("TeamInvite"), {
+          id: INVITE_ID,
+          email: "chi@example.com",
+          created_at: T3,
+          url: `https://locodeck.example.com/#/invites/${INVITE_ID}`,
+          projects: [
+            { slug: "demo-app", name: "Demo App" },
+            { slug: "shop", name: "Shop" },
+          ],
+        }),
+      },
+    }),
+    delete: operation({
+      operationId: "cancelTeamInvite",
+      tag: "Team",
+      summary: "Cancel a pending invite",
+      description: text(
+        "Cancels a pending invite of the caller, which frees its seat; its link stops working. 404 for an invite",
+        "of someone else, or one already answered or canceled. Apps connected through OAuth cannot call this",
+        "operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/team/members/{userId}": {
+    parameters: [parameterRef("MemberUserId")],
+    patch: operation({
+      operationId: "updateTeamMember",
+      tag: "Team",
+      summary: "Change a person's projects, or keep them",
+      description: text(
+        "Changes a person on the caller's team. projects replaces the caller's projects they work in; an empty",
+        "list keeps them on the team, holding their seat. keep (true) moves them to the front of the seat order:",
+        "when the plan has fewer seats than people, the people last in that order are suspended, so this person",
+        "stays active and someone else is suspended instead. Send at least one field. 404 for someone not on the",
+        "team. Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBodyExamples("TeamMemberUpdateRequest", {
+        projects: { summary: "Change projects", value: { projects: ["demo-app", "shop"] } },
+        keep: { summary: "Keep this person active", value: { keep: true } },
+      }),
+      errors: [400, 403, 404],
+      responses: {
+        "200": jsonResponse("The person as they are now.", schemaRef("TeamMember"), {
+          user_id: MEMBER_ID,
+          name: "Binh",
+          email: "binh@example.com",
+          joined_at: T2,
+          suspended: false,
+          projects: [
+            { slug: "demo-app", name: "Demo App" },
+            { slug: "shop", name: "Shop" },
+          ],
+        }),
+      },
+    }),
+    delete: operation({
+      operationId: "removeTeamMember",
+      tag: "Team",
+      summary: "Remove a person from the team",
+      description: text(
+        "Takes the person off the caller's team and out of all the caller's projects at once, which frees their",
+        "seat. Their work stays in the projects, and project API keys they made keep working. 404 for someone not",
+        "on the team. Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/invites": {
+    get: operation({
+      operationId: "listInvites",
+      tag: "Team",
+      summary: "List invites to the caller",
+      description: text(
+        "Lists the pending invites to the caller's email address (ignoring case), oldest first, with who sent",
+        "each and the projects it adds the caller to. Not paginated. No side effects.",
+      ),
+      access: USER_ONLY,
+      responses: {
+        "200": jsonResponse("Invites to the caller.", listOf("ReceivedInvite"), {
+          data: [
+            {
+              id: INVITE_ID,
+              owner: { name: "Ana", email: "ana@example.com" },
+              projects: [{ slug: "demo-app", name: "Demo App" }],
+              created_at: T3,
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/invites/{id}/accept": {
+    parameters: [parameterRef("InviteId")],
+    post: operation({
+      operationId: "acceptInvite",
+      tag: "Team",
+      summary: "Accept an invite",
+      description: text(
+        "Accepts an invite to the caller's email address: the caller joins the owner's team, last in its seat",
+        "order, and every project of the invite the owner still owns. It always works, since the invite held a",
+        "seat; if the owner's seats shrank since, the caller's access stays paused until seats return. 404 when no",
+        "pending invite with this id is addressed to the caller. No request body. Apps connected through OAuth",
+        "cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: {
+        "200": jsonResponse("Joined.", schemaRef("InviteAccepted"), { projects: [{ slug: "demo-app", name: "Demo App" }] }),
+      },
+    }),
+  },
+  "/v1/invites/{id}/decline": {
+    parameters: [parameterRef("InviteId")],
+    post: operation({
+      operationId: "declineInvite",
+      tag: "Team",
+      summary: "Decline an invite",
+      description: text(
+        "Declines an invite to the caller's email address, which frees the seat it held. 404 when no pending",
+        "invite with this id is addressed to the caller. No request body. Apps connected through OAuth cannot",
+        "call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [403, 404],
+      responses: OK_RESPONSE,
+    }),
+  },
   "/v1/billing/plans": {
     get: operation({
       operationId: "getBillingPlans",
@@ -3728,7 +4373,8 @@ const paths: JsonObject = {
       description: text(
         "Lists the plans with their limits and prices, the AI credit packs and where to ask for Enterprise.",
         "Prices come from the Polar products and are cached for up to 10 minutes; an entry whose price Polar",
-        "could not give has price null. With billing off, enabled is false, no plan has a price and there are no",
+        "could not give has price null. A plan's price is for its owner alone; seat_price is what each invited",
+        "person adds on Plus and Pro. With billing off, enabled is false, no plan has a price and there are no",
         "packs. No side effects.",
       ),
       access: PUBLIC,
@@ -3736,10 +4382,26 @@ const paths: JsonObject = {
         "200": jsonResponse("Plans and credit packs.", schemaRef("BillingCatalog"), {
           enabled: true,
           plans: [
-            { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
-            { id: "plus", name: "Plus", price: { amount: 900, currency: "usd", interval: "month" }, words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
-            { id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null },
-            { id: "enterprise", name: "Enterprise", price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
+            { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, seat_price: null, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
+            {
+              id: "plus",
+              name: "Plus",
+              price: { amount: 900, currency: "usd", interval: "month" },
+              seat_price: { amount: 900, currency: "usd", interval: "month" },
+              words: 100000,
+              monthly_credits: 1000,
+              api_keys_per_project: 5,
+            },
+            {
+              id: "pro",
+              name: "Pro",
+              price: { amount: 2900, currency: "usd", interval: "month" },
+              seat_price: { amount: 900, currency: "usd", interval: "month" },
+              words: null,
+              monthly_credits: 10000,
+              api_keys_per_project: null,
+            },
+            { id: "enterprise", name: "Enterprise", price: null, seat_price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
           ],
           credit_packs: [{ id: POLAR_PRODUCT_ID, credits: 5000, price: { amount: 500, currency: "usd", interval: null } }],
           contact_url: "mailto:sales@locodeck.example.com",
@@ -3754,8 +4416,8 @@ const paths: JsonObject = {
       summary: "Get the account's plan and usage",
       description: text(
         "Returns the signed-in account's plan, the limits that apply, the words it stores, its AI credits this",
-        "period, its Polar subscription, whether the customer portal opens for it, and whether the user is an",
-        "instance admin. With billing off it returns only enabled (false) and admin. No side effects, except that",
+        "period, its Polar subscription, its seats for the people on its team, whether the customer portal opens",
+        "for it, and whether the user is an instance admin. With billing off it returns only enabled (false) and admin. No side effects, except that",
         "a Free or Enterprise period that has ended renews.",
       ),
       access: USER_ONLY,
@@ -3768,9 +4430,33 @@ const paths: JsonObject = {
           usage: { words: 18342 },
           credits: { plan_left: 740, plan_allowance: 1000, purchased: 5000, period_start: T1, period_end: "2027-01-19T06:15:00.000Z" },
           subscription: { status: "active", plan: "plus", cancel_at_period_end: false, current_period_end: "2027-01-19T06:15:00.000Z" },
+          seats: { allowed: 3, used: 2, purchased: 3, for_sale: true },
           portal: true,
         }),
       },
+    }),
+  },
+  "/v1/billing/seats": {
+    post: operation({
+      operationId: "updateBillingSeats",
+      tag: "Billing",
+      summary: "Set the member seats",
+      description: text(
+        "Sets how many people besides the owner the account's Plus or Pro subscription pays for (0 to 1,000), each",
+        "at the plan's seat_price. The Polar subscription's seat count becomes this plus one, the owner's own seat.",
+        "Added seats are billed now (prorated); removed seats are credited on the next invoice. 409 when seats are",
+        "not for sale (Free, Enterprise, no live subscription, or one set to end; the message says which), when",
+        "seats is below the seats in use (details.used: people on the team and pending invites), or when it",
+        "equals the seats bought. The subscription Polar returns applies at once. Apps connected through OAuth",
+        "cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("SeatsUpdateRequest", { seats: 3 }),
+      errors: [400, 403, 409],
+      responses: {
+        "200": jsonResponse("The seats as they are now.", schemaRef("SeatsUpdated"), { seats: { allowed: 3, used: 2, purchased: 3 } }),
+      },
+      extraResponses: { "404": responseRef("BillingDisabled"), "502": responseRef("BillingUnavailable") },
     }),
   },
   "/v1/billing/checkout": {
@@ -3783,7 +4469,9 @@ const paths: JsonObject = {
         "user back to <origin>/#/billing?checkout=<id>. The plan or credits change once Polar's webhook confirms",
         "the payment, usually within seconds. With a live subscription (active, trialing or past_due), plus and pro",
         "switch it instead: an upgrade applies now and Polar bills the prorated difference, a downgrade applies at",
-        "the next renewal; the answer is changed with effective. The plan the account is already on (or already",
+        "the next renewal; the answer is changed with effective. An upgrade keeps the member seats bought: when",
+        "Polar's switched subscription has fewer, they are set again and billed now (502 if that fails, though the",
+        "plan has changed). The plan the account is already on (or already",
         "switching to), a subscription set to end, and plans for an Enterprise account get 409. Not idempotent.",
         "Apps connected through OAuth cannot call this operation.",
       ),
@@ -3912,7 +4600,7 @@ const paths: JsonObject = {
       summary: "Find accounts",
       description: text(
         "Lists accounts whose email contains q, newest first, at most 50; without q, the 50 newest accounts.",
-        "Each has its plan, limits, words stored and AI credits. Instance admins (ADMIN_EMAILS) only; others get",
+        "Each has its plan, limits, words stored, AI credits and seats. Instance admins (ADMIN_EMAILS) only; others get",
         "403. Works with billing off too. No side effects.",
       ),
       access: USER_ONLY,
@@ -3929,6 +4617,7 @@ const paths: JsonObject = {
               limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
               usage: { words: 1840 },
               credits: { plan_left: 62, purchased: 0 },
+              seats: { allowed: 0, used: 0, purchased: 0, override: null },
             },
           ],
         }),
@@ -3943,7 +4632,8 @@ const paths: JsonObject = {
       summary: "Set an account's plan",
       description: text(
         "Puts the account on a plan. Enterprise takes custom limits (words_limit, monthly_credits,",
-        "api_keys_per_project: a whole number, or null for unlimited; one left out takes the plan's default);",
+        "api_keys_per_project: a whole number, or null for unlimited; one left out takes the plan's default) and",
+        "seats (a whole number, -1 for unlimited, or null or left out for the plan's, which is unlimited);",
         "other plans take none. A higher monthly credit allowance gives its full credits at once, a lower one caps",
         "what is left. A Polar subscription is not changed: cancel it in Polar when the account stops paying",
         "through it. Instance admins only. Idempotent.",
@@ -3952,7 +4642,7 @@ const paths: JsonObject = {
       requestBody: jsonBodyExamples("AdminAccountUpdateRequest", {
         enterprise: {
           summary: "Enterprise with custom limits",
-          value: { plan: "enterprise", words_limit: 2000000, monthly_credits: 50000, api_keys_per_project: null },
+          value: { plan: "enterprise", words_limit: 2000000, monthly_credits: 50000, api_keys_per_project: null, seats: 25 },
         },
         free: { summary: "Back to Free", value: { plan: "free" } },
       }),
@@ -3966,6 +4656,7 @@ const paths: JsonObject = {
           limits: { words: 2000000, monthly_credits: 50000, api_keys_per_project: null },
           usage: { words: 1840 },
           credits: { plan_left: 50000, purchased: 0 },
+          seats: { allowed: 25, used: 4, purchased: 0, override: 25 },
         }),
       },
     }),
@@ -3992,6 +4683,7 @@ const paths: JsonObject = {
           limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
           usage: { words: 1840 },
           credits: { plan_left: 62, purchased: 20000 },
+          seats: { allowed: 0, used: 0, purchased: 0, override: null },
         }),
       },
     }),
@@ -4095,16 +4787,17 @@ function describeApi(origin: string): string {
       text(
         "- User personal access token (PAT), `ldk_pat_...`: returned by `POST /v1/auth/signup` and",
         "`POST /v1/auth/login`, or created with `POST /v1/auth/tokens`. It acts as the user, with every scope,",
-        "on every project the user owns.",
+        "on every project the user owns or works in as a member of its owner's team.",
       ),
       text(
-        "- Project API key, `ldk_prj_...`: created by the project owner with `POST /v1/projects/{slug}/api-keys`.",
+        "- Project API key, `ldk_prj_...`: created by the project owner or a member with",
+        "`POST /v1/projects/{slug}/api-keys`.",
         "It is bound to one project and limited to its scopes: `read`, `write` and `translate`.",
       ),
     ].join("\n"),
     text(
       "A CLI or an AI agent can get a project API key without anyone copying it: `POST /v1/auth/device` starts a",
-      "sign-in that the project's owner approves in the browser, and `POST /v1/auth/device/token` collects the",
+      "sign-in that the project's owner or a member approves in the browser, and `POST /v1/auth/device/token` collects the",
       "key once approved. `locodeck login --project <slug>` does both.",
     ),
     text(
@@ -4113,15 +4806,17 @@ function describeApi(origin: string): string {
       "needs (an empty list means any key of the project). Accounts, tokens, project settings, API keys and",
       "OAuth consent need a user PAT. A missing or invalid token, or a project API key on a user-only operation,",
       "gets 401 `unauthorized`; a project API key without the needed scope, or used on another project, gets",
-      "403 `forbidden`. OAuth access tokens (`ldk_oat_...`) only work on the MCP endpoint, not on /v1.",
+      "403 `forbidden`. OAuth access tokens (`ldk_oat_...`) only work on the MCP endpoint, not on /v1. A member",
+      "whose access to a project is paused for want of seats gets 403 `seat_suspended` there (see Teams).",
     ),
     "## Errors",
     "Every error response uses the same JSON envelope; `details` is optional:",
     '```json\n{"error": {"code": "validation", "message": "Missing or invalid field: key", "details": {"field": "key"}}}\n```',
     text(
-      "Codes: `validation` (400), `unauthorized` (401), `plan_limit` (402, see Plans), `forbidden` (403),",
+      "Codes: `validation` (400), `unauthorized` (401), `plan_limit` (402, see Plans), `forbidden` and",
+      "`seat_suspended` (403, see Teams),",
       "`not_found` (404, also for unknown",
-      "/v1 endpoints and for projects of other users), `conflict` (409), `rate_limited` and `quota_exceeded`",
+      "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
       "(410) when collecting a sign-in approved in the browser, `billing_disabled` (404) and",
@@ -4159,12 +4854,13 @@ function describeApi(origin: string): string {
       "without billing has no plan limits. A plan sets the words stored in all of the account's projects (the",
       "words of every translation, in every language, machine output included), the AI credits it gets each",
       "period (one credit is one source word machine translated into one language; purchased credits never",
-      "expire and are spent after the plan's) and the API keys it may have per project. Whoever writes to a",
-      "project (its owner, a project API key or a connected app) uses the owner's plan.",
+      "expire and are spent after the plan's), the API keys it may have per project, and the seats for the",
+      "people on its team (see Teams). Whoever writes to a project (its owner, a member of the owner's team, a",
+      "project API key or a connected app) uses the owner's plan.",
     ),
     text(
       "A request that needs more than the plan allows gets 402 `plan_limit` and changes nothing.",
-      "`details.limit` says which limit (`words`, `credits` or `api_keys`); `details` also holds `plan`, `used`,",
+      "`details.limit` says which limit (`words`, `credits`, `api_keys` or `seats`); `details` also holds `plan`, `used`,",
       "`allowed`, `needed` and `upgrade_url`. Writes that keep or lower the words (shorter or empty texts) and",
       "deletes always work, and so does reading and exporting. Machine translation translates the strings the",
       "credits left pay for and defers the rest; background machine translation (auto_mt) stops quietly when",
@@ -4173,10 +4869,36 @@ function describeApi(origin: string): string {
     text(
       "`GET /v1/auth/config` says whether the instance sells plans (`billing`). Polar takes the payments:",
       "`GET /v1/billing/plans` lists the plans, prices and AI credit packs, `GET /v1/billing` the account's plan,",
-      "usage and credits, `POST /v1/billing/checkout` opens a checkout (or switches a live subscription) and",
-      "`POST /v1/billing/portal` opens Polar's customer portal. Plans and credits change when Polar's signed",
-      "webhook reaches `POST /v1/billing/webhook`. Instance admins (`ADMIN_EMAILS`) set an account's plan, with",
-      "custom limits for Enterprise, and grant credits under `/v1/admin/accounts`.",
+      "usage, credits and seats, `POST /v1/billing/checkout` opens a checkout (or switches a live subscription),",
+      "`POST /v1/billing/seats` sets the seats of a Plus or Pro subscription and `POST /v1/billing/portal` opens",
+      "Polar's customer portal. Plans, seats and credits change when Polar's signed webhook reaches",
+      "`POST /v1/billing/webhook`. Instance admins (`ADMIN_EMAILS`) set an account's plan, with custom limits",
+      "and seats for Enterprise, and grant credits under `/v1/admin/accounts`.",
+    ),
+    "## Teams",
+    text(
+      "A project owner invites people by email into the projects they own (`POST /v1/team/invites`); no email is",
+      "sent, so the owner shares the invite's url, and the invited person sees it under `GET /v1/invites` once",
+      "signed in with that address. Accepting puts them on the owner's team and into the invite's projects.",
+      "`GET /v1/team` lists the owner's team and pending invites, `/v1/team/members/{userId}` changes a person's",
+      "projects or removes them, and `/v1/projects/{slug}/members` lists, adds and removes the people of one",
+      "project; a member leaves a project by removing themselves.",
+    ),
+    text(
+      "Members have one role: everything in the owner's projects (keys, languages, translations, import and",
+      "export, machine translation, screenshots, webhooks, project API keys) except renaming or deleting a",
+      "project and managing its members, which get 403 `forbidden`. `GET /v1/projects` lists both owned and",
+      "member projects with the caller's `role`. Removing someone, or their leaving, takes effect at once.",
+    ),
+    text(
+      "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",
+      "plan, however many projects they work in. Plus and Pro sell seats (`seat_price` in",
+      "`GET /v1/billing/plans`, bought with `POST /v1/billing/seats`); Free has none, and an instance admin sets",
+      "Enterprise seats. An invite without a free seat gets 402 `plan_limit` (`details.limit` `seats`). When the",
+      "plan has fewer seats than people (seats lowered in Polar, a failed payment, a subscription that ended),",
+      "the people who joined last get 403 `seat_suspended` in the owner's projects until seats return; no data",
+      "is deleted, and the owner can keep someone else instead (`PATCH /v1/team/members/{userId}` with",
+      "`keep`). With billing off, teams are unlimited.",
     ),
     "## Pagination",
     text(
@@ -4245,7 +4967,7 @@ export function openApiDocument(origin: string): Record<string, unknown> {
           bearerFormat: "ldk_pat_... (user PAT) or ldk_prj_... (project API key)",
           description: text(
             "User personal access tokens (`ldk_pat_` followed by 48 hex characters) come from signup, login or",
-            "`POST /v1/auth/tokens` and act as the user on every project the user owns. Project API keys",
+            "`POST /v1/auth/tokens` and act as the user on every project the user owns or works in. Project API keys",
             "(`ldk_prj_` followed by 48 hex characters) come from `POST /v1/projects/{slug}/api-keys`, are bound to",
             "one project and carry the scopes `read`, `write` and/or `translate`. See `x-credentials` and",
             "`x-required-scope` on each operation.",

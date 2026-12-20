@@ -1,7 +1,8 @@
 // The Polar API (https://polar.sh/docs/api-reference), as billing (worker/billing.ts) uses it:
-// product prices, checkouts, a subscription's current state and plan switches, customer portal
-// sessions, and the signature on the webhooks Polar sends. Polar is the merchant of record:
-// payments, invoices and taxes happen on its side, and this instance learns of them from webhooks.
+// product prices (fixed and per seat), checkouts, a subscription's current state, plan switches and
+// seat counts, customer portal sessions, and the signature on the webhooks Polar sends. Polar is the
+// merchant of record: payments, invoices and taxes happen on its side, and this instance learns of
+// them from webhooks.
 //
 // Every failure to reach Polar, or an answer it refuses with, becomes 502 billing_unavailable with a
 // short message; only a subscription Polar does not have reads as none. Neither the access token
@@ -169,32 +170,82 @@ export function priceOf(product: unknown): Price | null {
   return null;
 }
 
-type CachedPrice = { expires: number; price: Price | null } | { expires: number; failure: ApiError };
+/**
+ * The price of one seat of a product sold per seat: the first tier of its first seat-based price
+ * that is not archived, the tier the first seats are billed at. Null for a product without one.
+ */
+export function seatPriceOf(product: unknown): Price | null {
+  if (!isObject(product) || !Array.isArray(product.prices)) return null;
+  const productInterval = typeof product.recurring_interval === "string" ? product.recurring_interval : null;
+  for (const price of product.prices) {
+    if (!isObject(price) || price.amount_type !== "seat_based" || price.is_archived === true) continue;
+    const interval = productInterval ?? (typeof price.recurring_interval === "string" ? price.recurring_interval : null);
+    const currency = price.price_currency;
+    if (typeof currency !== "string" || !/^[A-Za-z]{3}$/.test(currency)) continue;
+    const tiers = isObject(price.seat_tiers) && Array.isArray(price.seat_tiers.tiers) ? price.seat_tiers.tiers : [];
+    let first: { min: number; amount: number } | null = null;
+    for (const tier of tiers) {
+      if (!isObject(tier)) continue;
+      const amount = tier.price_per_seat;
+      const min = typeof tier.min_seats === "number" ? tier.min_seats : 1;
+      if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0) continue;
+      if (first === null || min < first.min) first = { min, amount };
+    }
+    if (first) return { amount: first.amount, currency: currency.toLowerCase(), interval };
+  }
+  return null;
+}
 
-const priceCache = new Map<string, CachedPrice>();
+// What a product sells at: its fixed price (priceOf) and the price of one seat (seatPriceOf).
+export type ProductPrices = { fixed: Price | null; seat: Price | null };
+
+type CachedPrices = { expires: number; prices: ProductPrices } | { expires: number; failure: ApiError };
+
+const priceCache = new Map<string, CachedPrices>();
 
 /**
- * The product's price, from this isolate's cache: a price for 10 minutes, a failure to get one for
+ * The product's prices, from this isolate's cache: prices for 10 minutes, a failure to get them for
  * a minute. A failure throws 502 billing_unavailable, the cached one too.
  */
-export async function productPrice(env: Bindings, productId: string, now = Date.now()): Promise<Price | null> {
+export async function productPrices(env: Bindings, productId: string, now = Date.now()): Promise<ProductPrices> {
   const key = `${polarBaseUrl(env)} ${productId}`;
   const cached = priceCache.get(key);
   if (cached && cached.expires > now) {
     if ("failure" in cached) throw cached.failure;
-    return cached.price;
+    return cached.prices;
   }
   // a handful of products per instance; the cache starts over rather than grow without bound
   if (priceCache.size >= 64) priceCache.clear();
   try {
-    const price = priceOf(await polarRequest(env, "GET", `/v1/products/${encodeURIComponent(productId)}`));
-    priceCache.set(key, { expires: now + PRICE_TTL_MS, price });
-    return price;
+    const product = await polarRequest(env, "GET", `/v1/products/${encodeURIComponent(productId)}`);
+    const prices = { fixed: priceOf(product), seat: seatPriceOf(product) };
+    priceCache.set(key, { expires: now + PRICE_TTL_MS, prices });
+    return prices;
   } catch (e) {
     const failure = e instanceof ApiError ? e : unavailable("Polar, the payment provider, could not be reached. Try again in a minute.");
     priceCache.set(key, { expires: now + PRICE_FAILURE_TTL_MS, failure });
     throw failure;
   }
+}
+
+// The product's fixed price (productPrices), such as a credit pack's.
+export async function productPrice(env: Bindings, productId: string, now = Date.now()): Promise<Price | null> {
+  return (await productPrices(env, productId, now)).fixed;
+}
+
+/**
+ * What a subscription plan costs with the owner's own seat: its fixed price plus one seat. Plus sold
+ * at $9 a seat and Pro at $20 plus $9 a seat cost $9 and $29, as fixed prices of $9 and $29 do. Null
+ * when the product has neither price, or two in different currencies or intervals.
+ */
+export function planPrice(prices: ProductPrices): Price | null {
+  const { fixed, seat } = prices;
+  if (!fixed || !seat) return fixed ?? seat;
+  if (fixed.currency !== seat.currency || (fixed.interval !== null && seat.interval !== null && fixed.interval !== seat.interval)) {
+    logFailure("A plan's fixed and seat prices differ in currency or interval; its price is not shown", {});
+    return null;
+  }
+  return { amount: fixed.amount + seat.amount, currency: fixed.currency, interval: fixed.interval ?? seat.interval };
 }
 
 // ---------- checkouts, subscriptions and the customer portal ----------
@@ -245,17 +296,50 @@ export async function getSubscription(env: Bindings, subscriptionId: string): Pr
   return answer;
 }
 
-// invoice: the switch applies now and Polar bills the prorated difference at once (an upgrade).
-// next_period: Polar schedules the switch for the start of the next period, with no proration (a
-// downgrade, so the customer keeps what they paid for until then).
-export type Proration = "invoice" | "next_period";
+// invoice: the change applies now and Polar bills the prorated difference at once (an upgrade, or
+// seats added). next_period: Polar schedules the switch for the start of the next period, with no
+// proration (a downgrade, so the customer keeps what they paid for until then). prorate: the change
+// applies now and its prorated difference goes on the next invoice, as a credit for seats removed.
+export type Proration = "invoice" | "next_period" | "prorate";
 
-// Moves a subscription to another product. The account changes when Polar's webhook confirms it.
-export async function switchSubscription(env: Bindings, subscriptionId: string, productId: string, proration: Proration): Promise<void> {
-  await polarRequest(env, "PATCH", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-    product_id: productId,
-    proration_behavior: proration,
-  });
+// PATCH /v1/subscriptions/{id}: the subscription as Polar has it after the change.
+async function updateSubscription(env: Bindings, subscriptionId: string, change: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const path = `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`;
+  const answer = await polarRequest(env, "PATCH", path, change);
+  if (!isObject(answer)) {
+    logFailure("Polar's answer is not a subscription", { path });
+    throw unavailable("Polar, the payment provider, sent an answer that could not be read. Try again in a minute.");
+  }
+  return answer;
+}
+
+// Moves a subscription to another product and returns the subscription Polar reports after it. The
+// account changes when Polar's webhook confirms it.
+export async function switchSubscription(
+  env: Bindings,
+  subscriptionId: string,
+  productId: string,
+  proration: "invoice" | "next_period",
+): Promise<Record<string, unknown>> {
+  return updateSubscription(env, subscriptionId, { product_id: productId, proration_behavior: proration });
+}
+
+// Sets a subscription's seats, the owner's own included, and returns the subscription Polar reports
+// after the change.
+export async function setSubscriptionSeats(
+  env: Bindings,
+  subscriptionId: string,
+  seats: number,
+  proration: "invoice" | "prorate",
+): Promise<Record<string, unknown>> {
+  return updateSubscription(env, subscriptionId, { seats, proration_behavior: proration });
+}
+
+// The seats of a subscription as Polar reports it, the owner's own included; null for a product
+// without a seat-based price.
+export function subscriptionSeats(subscription: Record<string, unknown>): number | null {
+  const seats = subscription.seats;
+  return typeof seats === "number" && Number.isSafeInteger(seats) && seats >= 0 ? seats : null;
 }
 
 // A customer portal session for the user's Polar customer: the address of the portal, where they

@@ -1,0 +1,605 @@
+// Teams: a project owner invites people into the projects they own (migrations/0010_team_seats.sql).
+//
+// An invite goes to an email address; no email is sent. A person signed in with that address sees it
+// (GET /v1/invites), or opens the link the owner copies (<origin>/#/invites/<id>), and accepts or
+// declines it. The ID is no credential: only an account with the invited address can answer it.
+// Accepting puts the person on the owner's team and into every project of the invite that the owner
+// still owns. Each person on a team holds one seat of the owner's plan however many of the owner's
+// projects they work in, and so does each pending invite; while billing is on, an invite needs a
+// free seat (402 plan_limit, limit seats) and seats beyond the plan's suspend the people who joined
+// last (worker/plans.ts). With billing off, teams are unlimited.
+//
+// Members have one role: everything inside the owner's projects except renaming or deleting them,
+// managing members and billing (worker/core.ts, requireOwner). What they write counts against the
+// owner's plan. Managing a team needs a signed-in session or a personal token, not a connected app.
+//
+// Mounted at /v1/team (the caller's own team), /v1/invites (invites to the caller) and /v1/projects
+// (the members of one project).
+
+import { Hono } from "hono";
+import type { Context } from "hono";
+import { requireScope, requireSessionUser, requireUser } from "./auth.ts";
+import { getProjectForActor, requireOwner } from "./core.ts";
+import {
+  billingEnabled,
+  countSeatsUsed,
+  getAccountPlan,
+  isSuspended,
+  ownerSeatAllowance,
+  seatPositionSql,
+  seatsAllowed,
+  seatsExceeded,
+  seatsUsedSql,
+} from "./plans.ts";
+import type { PlanId } from "./plans.ts";
+import type { Bindings, Variables } from "./types.ts";
+import { EMAIL_RE, err, json, nowIso, uuid } from "./util.ts";
+
+type Env = { Bindings: Bindings; Variables: Variables };
+type Ctx = Context<Env>;
+
+export const teamRoutes = new Hono<Env>();
+export const inviteRoutes = new Hono<Env>();
+export const projectMemberRoutes = new Hono<Env>();
+
+type ProjectRef = { slug: string; name: string };
+type OwnedProject = ProjectRef & { id: string };
+
+// The rows of one statement of a batch; its SELECT gives them this shape.
+const rowsOf = <T>(result: D1Result | undefined): T[] => (result?.results ?? []) as T[];
+
+const originOf = (c: Ctx) => new URL(c.req.url).origin;
+const inviteUrl = (origin: string, id: string) => `${origin}/#/invites/${id}`;
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+// A JSON object body; anything else reads as an empty object, so the field checks name what is missing.
+async function jsonObject(c: Ctx): Promise<Record<string, unknown>> {
+  const body: unknown = await c.req.json().catch(() => null);
+  return isObject(body) ? body : {};
+}
+
+async function userEmail(db: D1Database, userId: string): Promise<string> {
+  const user = await db.prepare("SELECT email FROM users WHERE id = ?").bind(userId).first<{ email: string }>();
+  if (!user) throw err(401, "unauthorized", "Missing or invalid credentials");
+  return user.email.toLowerCase();
+}
+
+function inviteEmail(value: unknown): string {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!email || email.length > 254 || !EMAIL_RE.test(email)) {
+    throw err(400, "validation", "email must be the email address of the person to invite", { field: "email" });
+  }
+  return email;
+}
+
+const SLUG_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+// more than any owner is expected to share at once; keeps the statement's JSON parameter small
+const MAX_PROJECTS = 500;
+
+/**
+ * The caller's projects a body's `projects` names: a list of their slugs, with at least one unless
+ * `allowEmpty`. A slug of a project the caller does not own is refused like one that does not exist.
+ */
+async function ownedProjects(db: D1Database, ownerId: string, value: unknown, allowEmpty: boolean): Promise<OwnedProject[]> {
+  const shape = allowEmpty ? "a list of the slugs of projects you own" : "a list of the slugs of projects you own, at least one";
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0) || value.length > MAX_PROJECTS) {
+    throw err(400, "validation", `projects must be ${shape}`, { field: "projects" });
+  }
+  for (const slug of value) {
+    if (typeof slug !== "string" || slug.length > 64 || !SLUG_RE.test(slug)) {
+      throw err(400, "validation", `projects must be ${shape}`, { field: "projects" });
+    }
+  }
+  const slugs = [...new Set(value as string[])];
+  if (slugs.length === 0) return [];
+  const { results } = await db
+    .prepare("SELECT id, slug, name FROM projects WHERE owner_id = ?1 AND slug IN (SELECT value FROM json_each(?2)) ORDER BY slug")
+    .bind(ownerId, JSON.stringify(slugs))
+    .all<OwnedProject>();
+  const found = results ?? [];
+  const owned = new Set(found.map((p) => p.slug));
+  const missing = slugs.find((slug) => !owned.has(slug));
+  if (missing) throw err(400, "validation", `'${missing}' is not a project you own`, { field: "projects", slug: missing });
+  return found;
+}
+
+// ---------- the caller's team ----------
+
+type MemberView = { user_id: string; name: string; email: string; joined_at: string; suspended: boolean; projects: ProjectRef[] };
+type InviteView = { id: string; email: string; created_at: string; url: string; projects: ProjectRef[] };
+type TeamView = {
+  seats: { allowed: number | null; used: number; enforced: boolean };
+  members: MemberView[];
+  invites: InviteView[];
+};
+
+function groupProjects(rows: (ProjectRef & { owner: string })[]): Map<string, ProjectRef[]> {
+  const byOwner = new Map<string, ProjectRef[]>();
+  for (const { owner, slug, name } of rows) {
+    const list = byOwner.get(owner) ?? [];
+    list.push({ slug, name });
+    byOwner.set(owner, list);
+  }
+  return byOwner;
+}
+
+/**
+ * An owner's team: the seats, the people on it in seat order with whether each is suspended and the
+ * owner's projects they work in, and the pending invites with the owner's projects they name. One
+ * batch of reads, and one more query while billing is on.
+ */
+async function readTeam(env: Bindings, ownerId: string, origin: string): Promise<TeamView> {
+  const db = env.DB;
+  const [members, memberProjects, invites, inviteProjects] = await db.batch([
+    db
+      .prepare(
+        `SELECT tm.user_id, u.name, u.email, tm.joined_at FROM team_members tm JOIN users u ON u.id = tm.user_id
+         WHERE tm.owner_id = ?1 ORDER BY tm.seat_order, tm.user_id`,
+      )
+      .bind(ownerId),
+    db
+      .prepare(
+        `SELECT pm.user_id AS owner, p.slug, p.name FROM project_members pm JOIN projects p ON p.id = pm.project_id
+         WHERE p.owner_id = ?1 ORDER BY p.slug`,
+      )
+      .bind(ownerId),
+    db.prepare("SELECT id, email, created_at FROM team_invites WHERE owner_id = ?1 ORDER BY created_at, id").bind(ownerId),
+    db
+      .prepare(
+        `SELECT tip.invite_id AS owner, p.slug, p.name FROM team_invites i
+         JOIN team_invite_projects tip ON tip.invite_id = i.id
+         JOIN projects p ON p.id = tip.project_id AND p.owner_id = i.owner_id
+         WHERE i.owner_id = ?1 ORDER BY p.slug`,
+      )
+      .bind(ownerId),
+  ]);
+  const allowed = await ownerSeatAllowance(db, env, ownerId);
+  const projectsOf = groupProjects(rowsOf<ProjectRef & { owner: string }>(memberProjects));
+  const invitedTo = groupProjects(rowsOf<ProjectRef & { owner: string }>(inviteProjects));
+  const people = rowsOf<{ user_id: string; name: string; email: string; joined_at: string }>(members);
+  const pending = rowsOf<{ id: string; email: string; created_at: string }>(invites);
+  return {
+    seats: { allowed, used: people.length + pending.length, enforced: billingEnabled(env) },
+    members: people.map((m, position) => ({
+      user_id: m.user_id,
+      name: m.name,
+      email: m.email,
+      joined_at: m.joined_at,
+      suspended: isSuspended(position, allowed),
+      projects: projectsOf.get(m.user_id) ?? [],
+    })),
+    invites: pending.map((i) => ({
+      id: i.id,
+      email: i.email,
+      created_at: i.created_at,
+      url: inviteUrl(origin, i.id),
+      projects: invitedTo.get(i.id) ?? [],
+    })),
+  };
+}
+
+teamRoutes.get("/", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  requireScope(actor, "read");
+  return json(await readTeam(c.env, actor.userId, originOf(c)));
+});
+
+const UNIQUE_INVITE = /UNIQUE constraint failed: team_invites\./;
+
+const pendingInvite = (email: string) =>
+  err(409, "conflict", `${email} already has a pending invite to your team. Change its projects or cancel it.`);
+
+/**
+ * Invites a person by email into some of the caller's projects. The invite holds a seat until it is
+ * answered or canceled, so while billing is on it needs a free one: the insert counts the seats in
+ * its own condition, so invites sent at the same time cannot pass the limit together.
+ */
+teamRoutes.post("/invites", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const body = await jsonObject(c);
+  const email = inviteEmail(body.email);
+  const db = c.env.DB;
+  const projects = await ownedProjects(db, actor.userId, body.projects, false);
+  if ((await userEmail(db, actor.userId)) === email) {
+    throw err(409, "conflict", "That is your own address: you already have every project you own.");
+  }
+  const onTeam = await db
+    .prepare("SELECT 1 AS found FROM team_members tm JOIN users u ON u.id = tm.user_id WHERE tm.owner_id = ? AND u.email = ?")
+    .bind(actor.userId, email)
+    .first<{ found: number }>();
+  if (onTeam) throw err(409, "conflict", `${email} is already on your team. Add them to more projects instead.`);
+  const pending = await db.prepare("SELECT id FROM team_invites WHERE owner_id = ? AND email = ?").bind(actor.userId, email).first();
+  if (pending) throw pendingInvite(email);
+
+  const origin = originOf(c);
+  let allowed: number | null = null;
+  let plan: PlanId = "free";
+  if (billingEnabled(c.env)) {
+    const account = await getAccountPlan(db, c.env, actor.userId);
+    plan = account.plan;
+    allowed = seatsAllowed(account);
+    if (allowed !== null) {
+      const used = await countSeatsUsed(db, actor.userId);
+      if (used >= allowed) throw seatsExceeded(plan, used, allowed, origin);
+    }
+  }
+  const id = uuid();
+  const createdAt = nowIso();
+  let results: D1Result[];
+  try {
+    results = await db.batch([
+      db
+        .prepare(
+          `INSERT INTO team_invites (id, owner_id, email, created_at) SELECT ?1, ?2, ?3, ?4
+           WHERE ?5 IS NULL OR ${seatsUsedSql("?2")} < ?5`,
+        )
+        .bind(id, actor.userId, email, createdAt, allowed),
+      db
+        .prepare(
+          `INSERT INTO team_invite_projects (invite_id, project_id) SELECT ?1, value FROM json_each(?2)
+           WHERE EXISTS (SELECT 1 FROM team_invites WHERE id = ?1)`,
+        )
+        .bind(id, JSON.stringify(projects.map((p) => p.id))),
+    ]);
+  } catch (e) {
+    if (UNIQUE_INVITE.test(e instanceof Error ? e.message : String(e))) throw pendingInvite(email);
+    throw e;
+  }
+  if (!results[0]?.meta?.changes && allowed !== null) {
+    throw seatsExceeded(plan, await countSeatsUsed(db, actor.userId), allowed, origin);
+  }
+  const view: InviteView = {
+    id,
+    email,
+    created_at: createdAt,
+    url: inviteUrl(origin, id),
+    projects: projects.map(({ slug, name }) => ({ slug, name })),
+  };
+  return json(view, 201);
+});
+
+async function ownInvite(c: Ctx, ownerId: string): Promise<InviteView> {
+  const id = c.req.param("id") ?? "";
+  const invite = (await readTeam(c.env, ownerId, originOf(c))).invites.find((i) => i.id === id);
+  if (!invite) throw err(404, "not_found", "Invite not found");
+  return invite;
+}
+
+// Replaces the projects an invite adds its person to.
+teamRoutes.patch("/invites/:id", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const body = await jsonObject(c);
+  const db = c.env.DB;
+  const id = c.req.param("id");
+  const found = await db.prepare("SELECT 1 AS found FROM team_invites WHERE id = ? AND owner_id = ?").bind(id, actor.userId).first();
+  if (!found) throw err(404, "not_found", "Invite not found");
+  const projects = await ownedProjects(db, actor.userId, body.projects, false);
+  const ids = JSON.stringify(projects.map((p) => p.id));
+  await db.batch([
+    db
+      .prepare(
+        `DELETE FROM team_invite_projects WHERE invite_id = ?1 AND project_id NOT IN (SELECT value FROM json_each(?2))`,
+      )
+      .bind(id, ids),
+    db
+      .prepare(
+        `INSERT INTO team_invite_projects (invite_id, project_id) SELECT ?1, value FROM json_each(?2)
+         WHERE EXISTS (SELECT 1 FROM team_invites WHERE id = ?1) ON CONFLICT (invite_id, project_id) DO NOTHING`,
+      )
+      .bind(id, ids),
+  ]);
+  return json(await ownInvite(c, actor.userId));
+});
+
+// Cancels an invite, which frees its seat.
+teamRoutes.delete("/invites/:id", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const db = c.env.DB;
+  const id = c.req.param("id");
+  const results = await db.batch([
+    db
+      .prepare("DELETE FROM team_invite_projects WHERE invite_id = ?1 AND EXISTS (SELECT 1 FROM team_invites WHERE id = ?1 AND owner_id = ?2)")
+      .bind(id, actor.userId),
+    db.prepare("DELETE FROM team_invites WHERE id = ?1 AND owner_id = ?2").bind(id, actor.userId),
+  ]);
+  if (!results[1]?.meta?.changes) throw err(404, "not_found", "Invite not found");
+  return json({ ok: true });
+});
+
+async function ownMember(c: Ctx, ownerId: string, userId: string): Promise<MemberView> {
+  const member = (await readTeam(c.env, ownerId, originOf(c))).members.find((m) => m.user_id === userId);
+  if (!member) throw err(404, "not_found", "This person is not on your team");
+  return member;
+}
+
+/**
+ * Changes a person on the caller's team: `projects` replaces the caller's projects they work in (an
+ * empty list keeps their seat), and `keep: true` moves them to the front of the seat order, so they
+ * stay active when the plan has fewer seats than people and someone else is suspended instead.
+ */
+teamRoutes.patch("/members/:userId", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const body = await jsonObject(c);
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const onTeam = await db
+    .prepare("SELECT 1 AS found FROM team_members WHERE owner_id = ? AND user_id = ?")
+    .bind(actor.userId, userId)
+    .first();
+  if (!onTeam) throw err(404, "not_found", "This person is not on your team");
+  if (body.projects === undefined && body.keep === undefined) {
+    throw err(400, "validation", "Nothing to update (supported: projects, keep)");
+  }
+  if (body.keep !== undefined && body.keep !== true) {
+    throw err(400, "validation", "keep must be true: it moves the person to the front of the seat order", { field: "keep" });
+  }
+  const statements: D1PreparedStatement[] = [];
+  if (body.projects !== undefined) {
+    const ids = JSON.stringify((await ownedProjects(db, actor.userId, body.projects, true)).map((p) => p.id));
+    statements.push(
+      db
+        .prepare(
+          `DELETE FROM project_members WHERE user_id = ?1 AND project_id IN (SELECT id FROM projects WHERE owner_id = ?2)
+             AND project_id NOT IN (SELECT value FROM json_each(?3))`,
+        )
+        .bind(userId, actor.userId, ids),
+      db
+        .prepare(
+          `INSERT INTO project_members (project_id, user_id, added_at) SELECT value, ?1, ?4 FROM json_each(?3)
+           WHERE EXISTS (SELECT 1 FROM team_members WHERE owner_id = ?2 AND user_id = ?1)
+           ON CONFLICT (project_id, user_id) DO NOTHING`,
+        )
+        .bind(userId, actor.userId, ids, nowIso()),
+    );
+  }
+  if (body.keep === true) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE team_members SET seat_order = (SELECT MIN(seat_order) FROM team_members WHERE owner_id = ?1) - 1
+           WHERE owner_id = ?1 AND user_id = ?2`,
+        )
+        .bind(actor.userId, userId),
+    );
+  }
+  await db.batch(statements);
+  return json(await ownMember(c, actor.userId, userId));
+});
+
+// Takes a person off the caller's team and out of all the caller's projects, which frees their seat.
+teamRoutes.delete("/members/:userId", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const db = c.env.DB;
+  const userId = c.req.param("userId");
+  const results = await db.batch([
+    db
+      .prepare("DELETE FROM project_members WHERE user_id = ?2 AND project_id IN (SELECT id FROM projects WHERE owner_id = ?1)")
+      .bind(actor.userId, userId),
+    db.prepare("DELETE FROM team_members WHERE owner_id = ?1 AND user_id = ?2").bind(actor.userId, userId),
+  ]);
+  if (!results[1]?.meta?.changes) throw err(404, "not_found", "This person is not on your team");
+  return json({ ok: true });
+});
+
+// ---------- invites to the caller ----------
+
+type ReceivedInvite = { id: string; owner: { name: string; email: string }; projects: ProjectRef[]; created_at: string };
+
+// The pending invites to the caller's email address, ignoring case.
+inviteRoutes.get("/", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  const db = c.env.DB;
+  const email = await userEmail(db, actor.userId);
+  const [invites, projects] = await db.batch([
+    db
+      .prepare(
+        `SELECT i.id, i.created_at, u.name AS owner_name, u.email AS owner_email FROM team_invites i
+         JOIN users u ON u.id = i.owner_id WHERE i.email = ?1 AND i.owner_id <> ?2 ORDER BY i.created_at, i.id`,
+      )
+      .bind(email, actor.userId),
+    db
+      .prepare(
+        `SELECT tip.invite_id AS owner, p.slug, p.name FROM team_invites i
+         JOIN team_invite_projects tip ON tip.invite_id = i.id
+         JOIN projects p ON p.id = tip.project_id AND p.owner_id = i.owner_id
+         WHERE i.email = ?1 ORDER BY p.slug`,
+      )
+      .bind(email),
+  ]);
+  const projectsOf = groupProjects(rowsOf<ProjectRef & { owner: string }>(projects));
+  const data: ReceivedInvite[] = rowsOf<{ id: string; created_at: string; owner_name: string; owner_email: string }>(invites).map(
+    (i) => ({
+      id: i.id,
+      owner: { name: i.owner_name, email: i.owner_email },
+      projects: projectsOf.get(i.id) ?? [],
+      created_at: i.created_at,
+    }),
+  );
+  return json({ data });
+});
+
+const inviteNotFound = () =>
+  err(404, "not_found", "Invite not found: it was canceled or answered already, or it is for another email address");
+
+/**
+ * Accepts an invite to the caller's address: the caller joins the owner's team, last in the seat
+ * order, and every project of the invite the owner still owns. Accepting always works, since the
+ * invite held a seat; if the owner's seats shrank since, the new member is the one suspended until
+ * seats return. One transaction joins and removes the invite, so an invite is accepted once.
+ */
+inviteRoutes.post("/:id/accept", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const db = c.env.DB;
+  const id = c.req.param("id");
+  const email = await userEmail(db, actor.userId);
+  const invite = await db
+    .prepare("SELECT owner_id FROM team_invites WHERE id = ? AND email = ? AND owner_id <> ?")
+    .bind(id, email, actor.userId)
+    .first<{ owner_id: string }>();
+  if (!invite) throw inviteNotFound();
+  const projects = await db
+    .prepare(
+      `SELECT p.slug, p.name FROM team_invite_projects tip JOIN projects p ON p.id = tip.project_id AND p.owner_id = ?2
+       WHERE tip.invite_id = ?1 ORDER BY p.slug`,
+    )
+    .bind(id, invite.owner_id)
+    .all<ProjectRef>();
+  const now = nowIso();
+  const results = await db.batch([
+    db
+      .prepare(
+        `INSERT INTO team_members (owner_id, user_id, seat_order, joined_at)
+         SELECT i.owner_id, ?2, COALESCE((SELECT MAX(seat_order) FROM team_members WHERE owner_id = i.owner_id), 0) + 1, ?3
+         FROM team_invites i WHERE i.id = ?1
+         ON CONFLICT (owner_id, user_id) DO NOTHING`,
+      )
+      .bind(id, actor.userId, now),
+    db
+      .prepare(
+        `INSERT INTO project_members (project_id, user_id, added_at)
+         SELECT tip.project_id, ?2, ?3 FROM team_invite_projects tip
+         JOIN team_invites i ON i.id = tip.invite_id
+         JOIN projects p ON p.id = tip.project_id AND p.owner_id = i.owner_id
+         WHERE tip.invite_id = ?1
+         ON CONFLICT (project_id, user_id) DO NOTHING`,
+      )
+      .bind(id, actor.userId, now),
+    db.prepare("DELETE FROM team_invite_projects WHERE invite_id = ?").bind(id),
+    db.prepare("DELETE FROM team_invites WHERE id = ?").bind(id),
+  ]);
+  if (!results[3]?.meta?.changes) throw inviteNotFound();
+  return json({ projects: projects.results ?? [] });
+});
+
+// Declines an invite to the caller's address, which frees the seat it held.
+inviteRoutes.post("/:id/decline", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const db = c.env.DB;
+  const id = c.req.param("id");
+  const email = await userEmail(db, actor.userId);
+  const results = await db.batch([
+    db
+      .prepare("DELETE FROM team_invite_projects WHERE invite_id = ?1 AND EXISTS (SELECT 1 FROM team_invites WHERE id = ?1 AND email = ?2)")
+      .bind(id, email),
+    db.prepare("DELETE FROM team_invites WHERE id = ?1 AND email = ?2").bind(id, email),
+  ]);
+  if (!results[1]?.meta?.changes) throw inviteNotFound();
+  return json({ ok: true });
+});
+
+// ---------- the members of a project ----------
+
+type ProjectMemberView = {
+  user_id: string;
+  name: string;
+  email?: string;
+  role: "owner" | "member";
+  suspended: boolean;
+  added_at: string;
+};
+
+/**
+ * A project's people: its owner first, then its members in the order they were added. Members see
+ * the list too, without email addresses.
+ */
+async function projectMembers(env: Bindings, project: { id: string; owner_id: string }, withEmail: boolean): Promise<ProjectMemberView[]> {
+  const db = env.DB;
+  const [owner, members] = await db.batch([
+    db
+      .prepare("SELECT u.id, u.name, u.email, p.created_at FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.id = ?")
+      .bind(project.id),
+    db
+      .prepare(
+        `SELECT pm.user_id, u.name, u.email, pm.added_at, ${seatPositionSql("tm")} AS position
+         FROM project_members pm
+         JOIN team_members tm ON tm.owner_id = ?1 AND tm.user_id = pm.user_id
+         JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = ?2 ORDER BY pm.added_at, pm.user_id`,
+      )
+      .bind(project.owner_id, project.id),
+  ]);
+  const allowed = await ownerSeatAllowance(db, env, project.owner_id);
+  const email = (address: string) => (withEmail ? { email: address } : {});
+  const people: ProjectMemberView[] = rowsOf<{ id: string; name: string; email: string; created_at: string }>(owner).map((o) => ({
+    user_id: o.id,
+    name: o.name,
+    ...email(o.email),
+    role: "owner",
+    suspended: false,
+    added_at: o.created_at,
+  }));
+  for (const m of rowsOf<{ user_id: string; name: string; email: string; added_at: string; position: number }>(members)) {
+    people.push({
+      user_id: m.user_id,
+      name: m.name,
+      ...email(m.email),
+      role: "member",
+      suspended: isSuspended(m.position, allowed),
+      added_at: m.added_at,
+    });
+  }
+  return people;
+}
+
+projectMemberRoutes.get("/:slug/members", async (c) => {
+  const actor = requireUser(c.get("actor"));
+  requireScope(actor, "read");
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
+  return json({ data: await projectMembers(c.env, project, project.role === "owner") });
+});
+
+// Adds a person already on the owner's team to this project; it takes no new seat.
+projectMemberRoutes.put("/:slug/members/:userId", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
+  requireOwner(project, "add people to it");
+  const userId = c.req.param("userId");
+  // a person already in the project stays as they are, so the request can be repeated
+  await c.env.DB
+    .prepare(
+      `INSERT INTO project_members (project_id, user_id, added_at)
+       SELECT ?1, user_id, ?3 FROM team_members WHERE owner_id = ?2 AND user_id = ?4
+       ON CONFLICT (project_id, user_id) DO NOTHING`,
+    )
+    .bind(project.id, project.owner_id, nowIso(), userId)
+    .run();
+  const member = (await projectMembers(c.env, project, true)).find((m) => m.role === "member" && m.user_id === userId);
+  if (!member) {
+    throw err(404, "not_found", "This person is not on your team: invite them from the Team page first");
+  }
+  return json(member);
+});
+
+/**
+ * Removes a member from the project: the owner removes anyone, a member removes themselves (Leave),
+ * a suspended member too. A member left with none of the owner's projects leaves the owner's team,
+ * which frees their seat. The owner cannot leave their own project.
+ */
+projectMemberRoutes.delete("/:slug/members/:userId", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"), { allowSuspended: true });
+  const userId = c.req.param("userId");
+  if (project.role === "owner") {
+    if (userId === actor.userId) throw err(400, "validation", "The owner cannot leave or be removed from their own project");
+  } else if (userId !== actor.userId) {
+    throw err(403, "forbidden", "Only the project's owner can remove other members");
+  }
+  const db = c.env.DB;
+  const found = await db
+    .prepare("SELECT 1 AS found FROM project_members WHERE project_id = ? AND user_id = ?")
+    .bind(project.id, userId)
+    .first();
+  if (!found) throw err(404, "not_found", "This person is not a member of this project");
+  await db.batch([
+    db.prepare("DELETE FROM project_members WHERE project_id = ? AND user_id = ?").bind(project.id, userId),
+    db
+      .prepare(
+        `DELETE FROM team_members WHERE owner_id = ?1 AND user_id = ?2 AND NOT EXISTS (
+           SELECT 1 FROM project_members pm JOIN projects p ON p.id = pm.project_id WHERE pm.user_id = ?2 AND p.owner_id = ?1)`,
+      )
+      .bind(project.owner_id, userId),
+  ]);
+  return json({ ok: true });
+});

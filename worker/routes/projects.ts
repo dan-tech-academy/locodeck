@@ -1,20 +1,75 @@
 import { Hono } from "hono";
 import { grantedScopes, requireUser, requireSessionUser, requireScope } from "../auth.ts";
-import { getProjectForActor, actorLabel } from "../core.ts";
-import { apiKeyLimit, apiKeysExceeded, countApiKeys, releaseWords, wordsAccount } from "../plans.ts";
+import { getProjectForActor, actorLabel, requireOwner } from "../core.ts";
+import {
+  apiKeyLimit,
+  apiKeysExceeded,
+  billingEnabled,
+  countApiKeys,
+  isSuspended,
+  releaseWords,
+  seatAllowance,
+  seatPositionSql,
+  wordsAccount,
+} from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
 
 export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
+type ProjectListRow = {
+  id: string;
+  slug: string;
+  name: string;
+  created_at: string;
+  role: "owner" | "member";
+  owner_id: string;
+  owner_name: string;
+  // member projects only: the caller's seat position on the owner's team and the owner's seat columns
+  position: number | null;
+  plan: string | null;
+  seats_purchased: number | null;
+  seats_limit: number | null;
+};
+
+// The projects the user owns and those of the owners whose team they work in, newest first. A
+// member project whose seat is suspended is listed too, so a client can say why it does not open.
 projectRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
   requireScope(actor, "read");
+  // the ORDER BY of a compound SELECT names result columns, so each is given its name
   const rows = await c.env.DB
-    .prepare("SELECT id, slug, name, created_at FROM projects WHERE owner_id = ? ORDER BY created_at DESC")
+    .prepare(
+      `SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'owner' AS role, p.owner_id, u.name AS owner_name,
+         NULL AS position, NULL AS plan, NULL AS seats_purchased, NULL AS seats_limit
+       FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.owner_id = ?1
+       UNION ALL
+       SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'member' AS role, p.owner_id, u.name AS owner_name,
+         ${seatPositionSql("tm")} AS position, a.plan, a.seats_purchased, a.seats_limit
+       FROM project_members pm
+       JOIN projects p ON p.id = pm.project_id
+       JOIN team_members tm ON tm.owner_id = p.owner_id AND tm.user_id = pm.user_id
+       JOIN users u ON u.id = p.owner_id
+       LEFT JOIN account_plans a ON a.user_id = p.owner_id
+       WHERE pm.user_id = ?1 AND p.owner_id <> ?1
+       ORDER BY created_at DESC, id`,
+    )
     .bind(actor.userId)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<ProjectListRow>();
+  const enforced = billingEnabled(c.env);
+  const data = (rows.results ?? []).map((r) => {
+    const seats = r.plan === null ? null : { plan: r.plan, seats_purchased: r.seats_purchased ?? 0, seats_limit: r.seats_limit };
+    return {
+      id: r.id,
+      slug: r.slug,
+      name: r.name,
+      created_at: r.created_at,
+      role: r.role,
+      owner: { id: r.owner_id, name: r.owner_name },
+      suspended: r.role === "member" && isSuspended(r.position ?? 0, seatAllowance(seats, enforced)),
+    };
+  });
+  return json({ data });
 });
 
 projectRoutes.post("/", async (c) => {
@@ -58,37 +113,42 @@ projectRoutes.post("/", async (c) => {
 projectRoutes.get("/:slug", async (c) => {
   const actor = c.get("actor");
   if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
-  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const langs = await c.env.DB
     .prepare("SELECT tag, name, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
     .all<{ tag: string; name: string; is_base: number }>();
-  const keyCount = await c.env.DB
-    .prepare("SELECT COUNT(*) AS n FROM keys WHERE project_id = ?")
-    .bind(project.id)
-    .first<{ n: number }>();
+  const counts = await c.env.DB
+    .prepare("SELECT (SELECT COUNT(*) FROM keys WHERE project_id = ?1) AS n, (SELECT name FROM users WHERE id = ?2) AS owner_name")
+    .bind(project.id, project.owner_id)
+    .first<{ n: number; owner_name: string | null }>();
   return json({
     id: project.id,
     slug: project.slug,
     name: project.name,
     auto_mt: !!project.auto_mt,
     languages: (langs.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })),
-    key_count: keyCount?.n ?? 0,
+    key_count: counts?.n ?? 0,
     // what the credential of this request may do here, so a client can tell whether a key it holds
     // is enough for a job before it starts (the CLI replaces a saved key that cannot write)
     access: { scopes: grantedScopes(actor) },
+    // owner or member for a user, null for a project API key
+    role: project.role,
+    owner: { name: counts?.owner_name ?? "" },
   });
 });
 
 projectRoutes.patch("/:slug", async (c) => {
   const actor = requireUser(c.get("actor"));
   requireScope(actor, "write");
-  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 200);
   const autoMt = body["auto_mt"];
   if (!name && autoMt === undefined) throw err(400, "validation", "Nothing to update (supported: name, auto_mt)");
   if (autoMt !== undefined && typeof autoMt !== "boolean") throw err(400, "validation", "auto_mt must be a boolean");
+  // members may turn auto_mt on or off; the name is the owner's
+  if (name) requireOwner(project, "rename it");
   // automatic machine translation spends Workers AI on every later base-language edit, which is
   // what the translate scope gates
   if (autoMt === true) requireScope(actor, "translate");
@@ -101,7 +161,8 @@ projectRoutes.patch("/:slug", async (c) => {
 
 projectRoutes.delete("/:slug", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
-  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
+  requireOwner(project, "delete it");
   if (c.env.SCREENSHOTS) {
     const shots = await c.env.DB
       .prepare("SELECT id, key_id FROM screenshots WHERE project_id = ?")
@@ -132,6 +193,9 @@ projectRoutes.delete("/:slug", async (c) => {
       .prepare("DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT id FROM webhooks WHERE project_id = ?)")
       .bind(project.id),
     c.env.DB.prepare("DELETE FROM webhooks WHERE project_id = ?").bind(project.id),
+    // the project's members keep their seats on the owner's team; only their place in it goes
+    c.env.DB.prepare("DELETE FROM project_members WHERE project_id = ?").bind(project.id),
+    c.env.DB.prepare("DELETE FROM team_invite_projects WHERE project_id = ?").bind(project.id),
     c.env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
   ]);
   return json({ ok: true });
@@ -141,7 +205,7 @@ projectRoutes.delete("/:slug", async (c) => {
 
 projectRoutes.get("/:slug/api-keys", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
-  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare("SELECT id, name, scopes, created_at, last_used_at FROM api_keys WHERE project_id = ? ORDER BY created_at DESC")
     .bind(project.id)
@@ -152,7 +216,7 @@ projectRoutes.get("/:slug/api-keys", async (c) => {
 
 projectRoutes.post("/:slug/api-keys", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
-  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100) || "key";
   const scopesRaw = optString(body, "scopes", 100) || "read,write";
@@ -185,7 +249,7 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
 
 projectRoutes.delete("/:slug/api-keys/:id", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
-  const project = await getProjectForActor(c.env.DB, actor, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const res = await c.env.DB
     .prepare("DELETE FROM api_keys WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)
