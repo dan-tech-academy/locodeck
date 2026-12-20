@@ -619,6 +619,72 @@ test("seats follow the subscription as Polar has it now; lowering them is undone
   assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
 });
 
+test("a seat change confirmed from a count Polar no longer has is refused with Polar's count, and goes through confirmed from it", { skip: SKIP }, async () => {
+  const owner = await newUser("expected");
+  const id = `sub_${owner.id}`;
+  const change = (body) => post("/v1/billing/seats", body, owner.token);
+  // seats changed in Polar's portal, whose webhook has not come yet
+  const changedInPortal = (seats) =>
+    polar.subscriptions.set(id, { ...polar.subscriptions.get(id), seats, modified_at: new Date().toISOString() });
+  // Refused: Polar is only read, and the account shows the member seats Polar has.
+  async function refused(body, purchased) {
+    const mark = polar.requests.length;
+    const error = expectError(await change(body), 409, "conflict", JSON.stringify(body));
+    assert.deepEqual(error.details, { purchased });
+    assert.equal(
+      error.message,
+      `The subscription now has ${purchased} seats for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.`,
+    );
+    assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`], "nothing is sent to Polar");
+    assert.deepEqual((await billing(owner)).seats, { allowed: purchased, used: 0, purchased, for_sale: true });
+  }
+  // Goes through: Polar is read, then sent the seats with the owner's, billed as `proration` says.
+  async function changed(body, proration) {
+    const mark = polar.requests.length;
+    const seats = body.seats;
+    assert.deepEqual(expectStatus(await change(body), 200, JSON.stringify(body)).seats, { allowed: seats, used: 0, purchased: seats });
+    assert.deepEqual(
+      polar.since(mark).map((r) => [r.method, r.body]),
+      [
+        ["GET", null],
+        ["PATCH", { seats: seats + 1, proration_behavior: proration }],
+      ],
+    );
+    assert.equal(polar.subscriptions.get(id).seats, seats + 1);
+  }
+
+  await onPlus(owner, 6);
+  const mark = polar.requests.length;
+  for (const expected of [-1, 1001, 2.5, "5", null, true]) {
+    const error = expectError(await change({ seats: 4, expected }), 400, "validation", JSON.stringify(expected));
+    assert.equal(error.details.field, "expected");
+  }
+  assert.equal(polar.requests.length, mark, "Polar is not asked");
+
+  // "Remove 1 seat" confirmed from 5 while Polar has 2: 2 added seats are not billed
+  changedInPortal(3);
+  await refused({ seats: 4, expected: 5 }, 2);
+  // "Add 1 seat" confirmed from 5 while Polar has 2: 4 added seats are not billed
+  await onPlus(owner, 6);
+  changedInPortal(3);
+  await refused({ seats: 6, expected: 5 }, 2);
+  // "Remove 1 seat" confirmed from 5 while Polar has 6: the stored count is not lowered to 4
+  await onPlus(owner, 6);
+  changedInPortal(7);
+  await refused({ seats: 4, expected: 5 }, 6);
+
+  // confirmed again from the count Polar has: seats added are billed now, seats removed credited
+  await changed({ seats: 7, expected: 6 }, "invoice");
+  // what counts is Polar's count, not the stored one, which waits on the webhook
+  changedInPortal(4);
+  await changed({ seats: 1, expected: 3 }, "prorate");
+  // without expected, the change starts from whatever count Polar has, as before
+  changedInPortal(6);
+  await changed({ seats: 3 }, "prorate");
+  changedInPortal(2);
+  await changed({ seats: 3 }, "invoice");
+});
+
 test("lowering seats counts the people holding them in the same statement as it stores the new count", { skip: SKIP }, async () => {
   const owner = await newUser("lower");
   const slug = await newProject(owner, "lower");
