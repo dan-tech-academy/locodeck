@@ -662,3 +662,36 @@ test("an upgrade keeps the seats Polar has just before the switch, and says so w
     polar.failSeats = 0;
   }
 });
+
+test("an upgrade is decided again from the subscription as Polar has it now, before anything is billed", { skip: SKIP }, async () => {
+  const checkout = (user) => post("/v1/billing/checkout", { product: "pro" }, user.token);
+  const owner = await newUser("upgrade-recheck");
+  const id = `sub_${owner.id}`;
+  // a change made in Polar's portal, whose webhook has not come yet
+  const changedInPortal = (fields) =>
+    polar.subscriptions.set(id, { ...polar.subscriptions.get(id), ...fields, modified_at: new Date().toISOString() });
+
+  // set to end: 409, and the plan is not switched
+  await onPlus(owner, 3);
+  changedInPortal({ cancel_at_period_end: true });
+  let mark = polar.requests.length;
+  assert.match(expectError(await checkout(owner), 409, "conflict").message, /^The subscription ends at the end of this period\. Resume it/);
+  assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`]);
+  assert.equal((await billing(owner)).subscription.cancel_at_period_end, true, "the state read applies");
+  assert.equal(polar.subscriptions.get(id).product_id, "prod_plus");
+
+  // switched to Pro already: 409
+  await onPlus(owner, 3);
+  changedInPortal({ product_id: "prod_pro" });
+  mark = polar.requests.length;
+  assert.equal(expectError(await checkout(owner), 409, "conflict").message, "This account is already on Pro.");
+  assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
+
+  // ended: there is nothing to switch, so Pro is bought with a checkout, as once the webhook came
+  await onPlus(owner, 3);
+  changedInPortal({ status: "canceled", ended_at: new Date().toISOString() });
+  mark = polar.requests.length;
+  assert.match(expectStatus(await checkout(owner), 200).url, /^https:\/\/polar\.test\/checkout\//);
+  assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`, "POST /v1/checkouts/"]);
+  assert.equal((await billing(owner)).plan.id, "free");
+});

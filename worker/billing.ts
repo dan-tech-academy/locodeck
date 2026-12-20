@@ -290,6 +290,37 @@ billingRoutes.get("/", async (c) => {
 
 const RANK: Record<SubscriptionPlanId, number> = { plus: 1, pro: 2 };
 
+type PlanSwitch = { subscriptionId: string; upgrade: boolean };
+
+/**
+ * How the account's subscription switches to `plan` in place: an upgrade applies now, a downgrade at
+ * the next period. Null when the account has no live subscription, so the plan is bought with a
+ * checkout. 409 on Enterprise, for the plan it is on or already switching to, and while the
+ * subscription is set to end: it is resumed in the portal before its plan changes, so a switch never
+ * bills for, or waits on, a subscription that is about to stop.
+ */
+function planSwitch(account: AccountPlan, plan: SubscriptionPlanId): PlanSwitch | null {
+  if (account.plan === "enterprise") {
+    throw err(409, "conflict", "This account is on Enterprise, whose plan the instance admin sets. Credit packs can still be bought.");
+  }
+  const subscriptionId = account.subscription_id;
+  if (subscriptionId === null || !liveSubscription(account)) return null;
+  const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
+  const name = PLANS[plan].name;
+  if (plan === current) throw err(409, "conflict", `This account is already on ${name}.`);
+  if (plan === account.subscription_plan) {
+    throw err(409, "conflict", `The subscription already changes to ${name} at the end of this period.`);
+  }
+  if (account.cancel_at_period_end) {
+    throw err(
+      409,
+      "conflict",
+      "The subscription ends at the end of this period. Resume it under Manage subscription first, then change the plan.",
+    );
+  }
+  return { subscriptionId, upgrade: current === null || RANK[plan] > RANK[current] };
+}
+
 billingRoutes.post("/checkout", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const config = requireBilling(c.env);
@@ -307,32 +338,20 @@ billingRoutes.post("/checkout", async (c) => {
   const origin = originOf(c);
 
   if (plan) {
-    if (account.plan === "enterprise") {
-      throw err(409, "conflict", "This account is on Enterprise, whose plan the instance admin sets. Credit packs can still be bought.");
-    }
-    const subscriptionId = account.subscription_id;
     // a subscription that gives its plan is switched in place instead of buying a second one
-    if (subscriptionId !== null && LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? "")) {
-      const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
-      const name = PLANS[plan].name;
-      if (plan === current) throw err(409, "conflict", `This account is already on ${name}.`);
-      if (plan === account.subscription_plan) {
-        throw err(409, "conflict", `The subscription already changes to ${name} at the end of this period.`);
-      }
-      // A subscription set to end is resumed in the portal before its plan changes, so a switch never
-      // bills for, or waits on, a subscription that is about to stop.
-      if (account.cancel_at_period_end) {
-        throw err(
-          409,
-          "conflict",
-          "The subscription ends at the end of this period. Resume it under Manage subscription first, then change the plan.",
-        );
-      }
-      const upgrade = current === null || RANK[plan] > RANK[current];
-      // the seats to keep are those Polar has just before the switch, not those of the last webhook
-      const before = upgrade ? await liveSubscriptionState(c.env, config, subscriptionId) : null;
+    let change = planSwitch(account, plan);
+    let before: Record<string, unknown> | null = null;
+    if (change?.upgrade) {
+      // An upgrade is billed now, so it is decided again from the subscription as Polar has it now,
+      // which may have been set to end, switched or ended in Polar's portal before its webhook came:
+      // read and applied, it gets the checks the stored state got. Its seats are the ones to keep.
+      before = await liveSubscriptionState(c.env, config, change.subscriptionId);
+      change = planSwitch(await getAccountPlan(c.env.DB, c.env, actor.userId), plan);
+    }
+    if (change) {
+      const { subscriptionId, upgrade } = change;
       const switched = await switchSubscription(c.env, subscriptionId, config[plan], upgrade ? "invoice" : "next_period");
-      if (before) await keepSeats(c.env, subscriptionId, seatsBought(subscriptionSeats(before)), switched);
+      if (upgrade && before) await keepSeats(c.env, subscriptionId, seatsBought(subscriptionSeats(before)), switched);
       return json({ changed: true, effective: upgrade ? "now" : "next_period" });
     }
   }
