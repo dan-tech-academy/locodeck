@@ -75,12 +75,15 @@ export async function render(ctx) {
   const packs = Array.isArray(catalog.credit_packs) ? catalog.credit_packs : [];
   const current = signedIn && account?.enabled !== false ? account?.plan?.id || "" : "";
   const contact = contactUrl(catalog.contact_url);
+  const sellsSeats = plans.some((p) => priceLabel(p.seat_price));
   ctx.root.innerHTML = String(
     frame(
       html`<section class="pricing" aria-labelledby="pricing-title">
         <header class="pricing__head">
           <h1 class="focus-card__title" id="pricing-title">Plans and pricing</h1>
-          <p class="focus-card__desc">Every plan has every feature. Plans differ only in how many words you store, how much machine translation you run each month, and how many API keys each project can have.</p>
+          <p class="focus-card__desc">${sellsSeats
+            ? "Every plan has every feature. Plans differ only in how many words you store, how much machine translation you run each month, how many API keys each project can have, and whether you can invite people: Plus and Pro sell a seat for each person you invite into your projects."
+            : "Every plan has every feature. Plans differ only in how many words you store, how much machine translation you run each month, and how many API keys each project can have."}</p>
         </header>
         <div class="plans">${plans.map((p) => planCard(p, { current: p.id === current, badge: false, cta: cta(p, { signedIn, current, contact }) }))}</div>
         ${packs.length
