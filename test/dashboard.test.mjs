@@ -445,6 +445,17 @@ test("an invite link carries its secret, which the invite page reads and keeps t
   assert.equal(invitePage("a b"), "#/invites/a%20b");
 });
 
+test("a key or webhook a member created names them, and a paused one says why it does nothing", () => {
+  const { creatorLabel, pausedReason } = team;
+  const byAna = { created_by: { id: "u2", name: "Ana" }, paused: true };
+  assert.equal(creatorLabel(byAna), "Created by Ana");
+  assert.equal(creatorLabel({ created_by: null }), "");
+  assert.equal(creatorLabel({}), "");
+  assert.equal(pausedReason(byAna, "key"), "Requests with it are refused while Ana has no access to this project.");
+  assert.equal(pausedReason(byAna, "webhook"), "Nothing is delivered to it while Ana has no access to this project.");
+  assert.equal(pausedReason({ created_by: null }, "key"), "Requests with it are refused while the person who created it has no access to this project.");
+});
+
 test("an invite opened from its link can be accepted; opened without it, only declined, with how to accept", async () => {
   const { inviteRow } = await import("../public/js/views/invites.js");
   const invite = { id: "inv1", owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "app", name: "App" }], created_at: "2026-12-20T00:00:00Z" };
