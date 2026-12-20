@@ -5,8 +5,9 @@
 // them from webhooks.
 //
 // Every failure to reach Polar, or an answer it refuses with, becomes 502 billing_unavailable with a
-// short message; only a subscription Polar does not have reads as none. Neither the access token
-// nor the webhook secret is ever logged or sent back.
+// short message; only a subscription Polar does not have reads as none, and polarRefused tells a
+// refusal, after which nothing changed in Polar, from a failure whose outcome is unknown. Neither the
+// access token nor the webhook secret is ever logged or sent back.
 
 import type { Bindings } from "./types.ts";
 import { ApiError } from "./util.ts";
@@ -57,6 +58,27 @@ export function creditPacks(value: string | undefined): Map<string, number> {
 }
 
 const unavailable = (message: string) => new ApiError(502, "billing_unavailable", message);
+
+// The error a request gets when Polar answers it with an error status, which it keeps (polarRefused).
+// Fields are assigned in the constructor, as ApiError's are, so Node can load this module by
+// stripping the types.
+class PolarStatusError extends ApiError {
+  polarStatus: number;
+
+  constructor(polarStatus: number, message: string) {
+    super(502, "billing_unavailable", message);
+    this.polarStatus = polarStatus;
+  }
+}
+
+/**
+ * Whether Polar refused a request: it answered with an HTTP 4xx, so the request changed nothing
+ * there. After any other failure (no answer in time, a network error, a 5xx, an answer that could
+ * not be read) whether a change was applied is unknown.
+ */
+export function polarRefused(e: unknown): boolean {
+  return e instanceof PolarStatusError && e.polarStatus >= 400 && e.polarStatus < 500;
+}
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -113,7 +135,8 @@ async function polarRequest(
   if (!res.ok) {
     const name = await polarErrorName(res);
     logFailure("Polar refused a request", { method, path, status: res.status, error: name });
-    throw unavailable(
+    throw new PolarStatusError(
+      res.status,
       `Polar, the payment provider, refused the request (HTTP ${res.status}${name ? `, ${name}` : ""}). Try again later, or ask the instance admin.`,
     );
   }

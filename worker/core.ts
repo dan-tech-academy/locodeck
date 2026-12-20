@@ -79,12 +79,13 @@ export async function getProjectForActor(
 // have access again, and the owner or a member can delete it meanwhile.
 export type CreatorAccess = "active" | "removed" | "suspended";
 
-// SQL: the joins that find the creator's place in the project, for a query naming the row that has
-// created_by `row` and its project `project` (with id and owner_id). With CREATOR_COLUMNS_SQL they
-// read a CreatorRow; nothing joins for a row the owner created.
-export const creatorJoinsSql = (row: string, project: string): string =>
-  `LEFT JOIN project_members cpm ON cpm.project_id = ${project}.id AND cpm.user_id = ${row}.created_by
-     AND ${row}.created_by <> ${project}.owner_id
+// SQL: the joins that find the creator's place in the project, for a query naming the row whose
+// column `column` holds the creator `row` and its project `project` (with id and owner_id). With
+// CREATOR_COLUMNS_SQL, and that column selected as created_by, they read a CreatorRow; nothing joins
+// for a row the owner created.
+export const creatorJoinsSql = (row: string, project: string, column = "created_by"): string =>
+  `LEFT JOIN project_members cpm ON cpm.project_id = ${project}.id AND cpm.user_id = ${row}.${column}
+     AND ${row}.${column} <> ${project}.owner_id
    LEFT JOIN team_members ctm ON ctm.owner_id = ${project}.owner_id AND ctm.user_id = cpm.user_id
    LEFT JOIN account_plans cap ON cap.user_id = ctm.owner_id`;
 export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, ${memberSeatSql("ctm", "cap")}`;

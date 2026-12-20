@@ -1526,14 +1526,22 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Webhook: {
     type: "object",
-    required: ["id", "url", "events", "active", "created_at", "created_by", "paused"],
+    required: ["id", "url", "events", "active", "created_at", "paused"],
     properties: {
       id: UUID,
       url: { type: "string", format: "uri" },
       events: arrayOf(schemaRef("WebhookEvent")),
       active: { type: "boolean", description: "true when deliveries are enabled." },
       created_at: TIMESTAMP,
-      created_by: CREATED_BY,
+      created_by: {
+        ...CREATED_BY,
+        description: text(
+          "The member of the owner's team who created it, or who last pointed it at a new URL (PATCH with a",
+          "different url); null when that was the owner, or when it is older than creators being recorded.",
+          "Only people see it: the field is left out when a project API key lists the webhooks, since such a key",
+          "may sit in a public web page.",
+        ),
+      },
       paused: pausedProperty(
         "webhook",
         "Meanwhile nothing is delivered to it, even when active, and a test delivery gets 409 conflict.",
@@ -2419,7 +2427,7 @@ const responses: Record<ResponseName, JsonObject> = {
       pausedWebhook: errorExample(
         "Test delivery to a paused webhook",
         "conflict",
-        "This webhook is paused: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
+        "This webhook is on hold: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
       ),
     }),
   },
@@ -2516,11 +2524,17 @@ const responses: Record<ResponseName, JsonObject> = {
   },
   DeviceLoginDenied: {
     description: text(
-      "The project's owner or one of its members denied the request (code access_denied). Asking again only makes",
-      "sense when they say so.",
+      "The project's owner or one of its members denied the request, or the member who approved it has no",
+      "access to the project now (removed, left, or suspended), so no key is made (code access_denied). Asking",
+      "again only makes sense when they say so, or after someone with access approves a new request.",
     ),
     content: errorContent({
       denied: errorExample("Denied", "access_denied", "The project's owner or one of its members denied this sign-in request"),
+      approverGone: errorExample(
+        "Approved by someone without access now",
+        "access_denied",
+        "The person who approved this sign-in request no longer has access to the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner or one of its members to approve it.",
+      ),
     }),
   },
   StorageUnavailable: {
@@ -2603,7 +2617,7 @@ const responses: Record<ResponseName, JsonObject> = {
   BillingUnavailable: {
     description: text(
       "Polar, the payment provider, could not be reached or refused the request (code billing_unavailable).",
-      "Nothing changed. Try again in a minute.",
+      "Nothing changed, unless the operation says otherwise. Try again in a minute.",
     ),
     content: errorContent({
       unreachable: errorExample(
@@ -2795,7 +2809,9 @@ const paths: JsonObject = {
       description: text(
         "Asks whether the request from POST /v1/auth/device was decided. 202: still pending, ask again after",
         "interval seconds. 200: approved; the response holds the new project API key, created now and handed out",
-        "this once, and the request is used up. 403 access_denied: the owner denied it. 410 expired: it expired,",
+        "this once, and the request is used up. 403 access_denied: the owner or a member denied it, or the",
+        "member who approved it has no access to the project now, in which case no key is made and none of the",
+        "project's keys is taken. 410 expired: it expired,",
         "was already collected, or the device code is unknown. While pending, a call only reads, so asking costs",
         "the instance no writes; it still counts against the client address's allowance. 402 plan_limit: on an",
         "instance with plans, the project got as many API keys as its owner's plan allows after the approval;",
@@ -3990,7 +4006,8 @@ const paths: JsonObject = {
       summary: "List webhooks",
       description: text(
         "Lists the project's webhooks, oldest first, with who created each and whether it is paused. Secrets",
-        "are never returned. No side effects.",
+        "are never returned. created_by goes only to personal credentials: with a project API key it is left",
+        "out, and paused stays. No side effects.",
       ),
       access: projectKey("read"),
       errors: [404],
@@ -4050,7 +4067,11 @@ const paths: JsonObject = {
       description: text(
         "Changes the URL, the subscribed events and/or the active flag; omitted fields keep their value.",
         "The secret cannot be changed (delete and recreate the webhook instead). Inactive webhooks receive no",
-        "events. Idempotent.",
+        "events. A url other than the current one makes the caller the webhook's creator (created_by), as if",
+        "they had created it there; with a project API key, whoever created the key. So a webhook a member",
+        "points somewhere is paused while that member has no access to the project, and the owner pointing it",
+        "elsewhere makes it the owner's again. Changing only events or active leaves the creator as it is.",
+        "Idempotent.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("WebhookUpdateRequest", { active: false }),
@@ -4546,9 +4567,10 @@ const paths: JsonObject = {
         "applied first, so seats changed in Polar's portal count before their webhook arrives. Lowering seats",
         "stores the new count before asking Polar, in a statement that counts the people holding seats, so an",
         "invite sent meanwhile is refused (402) rather than left without a seat; if Polar then refuses the",
-        "change, the count stored before comes back. The subscription Polar returns applies at once. 502 when",
-        "Polar cannot be reached or refuses, with nothing changed. Apps connected through OAuth cannot call this",
-        "operation.",
+        "change (HTTP 4xx), the count stored before comes back, and if its answer leaves unknown whether it",
+        "applied the change (no answer in time, a network error, a 5xx), the lower count stays until the",
+        "subscription's webhook or its next read settles it. The subscription Polar returns applies at once.",
+        "502 when Polar cannot be reached or refuses. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("SeatsUpdateRequest", { seats: 3 }),
@@ -4569,12 +4591,14 @@ const paths: JsonObject = {
         "user back to <origin>/#/billing?checkout=<id>. The plan or credits change once Polar's webhook confirms",
         "the payment, usually within seconds. With a live subscription (active, trialing or past_due), plus and pro",
         "switch it instead: an upgrade applies now and Polar bills the prorated difference, a downgrade applies at",
-        "the next renewal; the answer is changed with effective. An upgrade keeps the member seats the",
-        "subscription has in Polar just before the switch (read and applied first): when Polar's switched",
-        "subscription has fewer, they are set again and billed now (502 if that fails, though the plan has",
-        "changed). The plan the account is already on (or already",
-        "switching to), a subscription set to end, and plans for an Enterprise account get 409. Not idempotent.",
-        "Apps connected through OAuth cannot call this operation.",
+        "the next renewal; the answer is changed with effective. An upgrade is decided from the subscription as",
+        "Polar has it just before the switch (read and applied first), so a change made in Polar's portal",
+        "counts before its webhook arrives: a subscription set to end or already on the plan gets 409, and one",
+        "that ended is bought with a checkout. The upgrade keeps the member seats that subscription has: when",
+        "Polar's switched subscription has fewer, they are set again and billed now (502 if that fails, though",
+        "the plan has changed). The plan the account is already on (or already switching to), a subscription",
+        "set to end, and plans for an Enterprise account get 409. Not idempotent. Apps connected through OAuth",
+        "cannot call this operation.",
       ),
       access: USER_ONLY,
       requestBody: jsonBodyExamples("CheckoutRequest", {
@@ -4994,10 +5018,12 @@ function describeApi(origin: string): string {
       "export, machine translation, screenshots, webhooks, project API keys) except renaming or deleting a",
       "project and managing its members, which get 403 `forbidden`. `GET /v1/projects` lists both owned and",
       "member projects with the caller's `role`. Removing someone, or their leaving, takes effect at once.",
-      "Project API keys and webhooks record who created them (`created_by`): one a member created works only",
-      "while that member has access to the project, and is `paused` otherwise (its requests get 401, or 403",
-      "`seat_suspended` while the seat is suspended; nothing is delivered to a paused webhook). Nothing is",
-      "deleted, and it works again once they have access again. Those the owner created always work.",
+      "Project API keys and webhooks record who created them (`created_by`; for a webhook, whoever last",
+      "pointed it at a new URL): one a member created works only while that member has access to the project,",
+      "and is `paused` otherwise (its requests get 401, or 403 `seat_suspended` while the seat is suspended;",
+      "nothing is delivered to a paused webhook). Nothing is deleted, and it works again once they have",
+      "access again. Those the owner created always work. A CLI sign-in a member approved gives no key once",
+      "they have lost access (403 `access_denied`).",
     ),
     text(
       "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",

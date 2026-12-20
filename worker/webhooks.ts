@@ -74,13 +74,15 @@ const WEBHOOK_WITH_CREATOR = `SELECT w.id, w.url, w.secret, w.events, w.active, 
   ${creatorJoinsSql("w", "p")}`;
 type WebhookWithCreator = WebhookRow & CreatorRow & { active: number; created_at: string; creator_name: string | null };
 
-// Why a webhook is paused, by its creator's access; nothing for one that is delivered to.
+// Why a webhook is on hold (`paused` in the API), by its creator's access; nothing for one that is
+// delivered to. "On hold", since the dashboard calls a webhook turned off with its Active switch
+// paused.
 const WEBHOOK_PAUSED: Record<CreatorAccess, string | null> = {
   active: null,
   removed:
-    "This webhook is paused: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
+    "This webhook is on hold: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
   suspended:
-    "This webhook is paused: the seat of the person who created it is suspended. It is delivered to again once the project's owner has a seat for them.",
+    "This webhook is on hold: the seat of the person who created it is suspended. It is delivered to again once the project's owner has a seat for them.",
 };
 
 /** Fire matching project webhooks without blocking the response. */
@@ -189,8 +191,10 @@ function actor(c: { get: (k: string) => unknown }): Actor {
   return a as Actor;
 }
 
-// Each webhook with who created it (null for the owner, or one from before creators were recorded)
-// and whether it is paused because that person has no access to the project now.
+// Each webhook with who created it, or last pointed it at its URL (null for the owner, or one from
+// before creators were recorded), and whether it is paused because that person has no access to the
+// project now. Who that is goes only to people: a project API key, which may sit in a public web
+// page for the SDK, gets whether each webhook is paused but no member's name or ID.
 webhookRoutes.get("/:slug/webhooks", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -199,6 +203,7 @@ webhookRoutes.get("/:slug/webhooks", async (c) => {
     .bind(project.id)
     .all<WebhookWithCreator>();
   const enforced = billingEnabled(c.env);
+  const showCreator = a.type === "user";
   // events are stored comma-separated; responses always use an array and a boolean, as on creation
   return json({
     data: (rows.results ?? []).map((w) => ({
@@ -207,7 +212,7 @@ webhookRoutes.get("/:slug/webhooks", async (c) => {
       events: w.events.split(",").filter(Boolean),
       active: w.active === 1,
       created_at: w.created_at,
-      created_by: creatorView(w),
+      ...(showCreator ? { created_by: creatorView(w) } : {}),
       paused: creatorAccess(w, enforced) !== "active",
     })),
   });
@@ -250,9 +255,17 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
   checkUrl(url, allowPrivateWebhookTargets(c.req.url));
   const events = body["events"] === undefined ? row.events : parseEvents(body["events"]);
   const active = body["active"] === undefined ? row.active : body["active"] ? 1 : 0;
+  // Whoever points a webhook somewhere else becomes its creator, as if they had created it there:
+  // one a member points at their own server is delivered to only while they have access to the
+  // project, and the owner pointing it elsewhere makes it the owner's again. Changing only its events
+  // or turning it on or off leaves its creator as it is. The URL is compared with the stored one
+  // when the update runs, so a change another request made meanwhile counts too.
+  const editor = a.type === "user" ? a.userId : a.createdBy;
   await c.env.DB
-    .prepare("UPDATE webhooks SET url = ?, events = ?, active = ? WHERE id = ?")
-    .bind(url, events, active, row.id)
+    .prepare(
+      "UPDATE webhooks SET url = ?1, events = ?2, active = ?3, created_by = CASE WHEN url <> ?1 THEN ?4 ELSE created_by END WHERE id = ?5",
+    )
+    .bind(url, events, active, editor, row.id)
     .run();
   return json({ ok: true });
 });

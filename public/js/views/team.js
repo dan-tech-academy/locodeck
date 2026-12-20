@@ -225,7 +225,7 @@ export async function render(ctx) {
     const name = personLabel(m);
     const ok = await confirmDialog({
       title: `Remove ${name} from your team?`,
-      message: `${name} loses access to all your projects at once, and their seat frees up. What they wrote stays in the projects; the API keys and webhooks they created stop working until they have access again.`,
+      message: `${name} loses access to all your projects at once, and their seat frees up. What they wrote stays in the projects; the API keys they created, and the webhooks they created or last pointed at a new URL, stop working until they have access again.`,
       confirmLabel: "Remove from team",
       busyLabel: "Removing",
       danger: true,

@@ -567,7 +567,7 @@ test("Plus without seats bought says so when inviting; invites sent at once take
   assert.deepEqual((await team(owner)).seats, { allowed: 3, used: 3, enforced: true });
 });
 
-test("seats follow the subscription as Polar has it now, and nothing stored changes when Polar fails", { skip: SKIP }, async () => {
+test("seats follow the subscription as Polar has it now; lowering them is undone only when Polar refuses it", { skip: SKIP }, async () => {
   const owner = await newUser("live");
   const id = `sub_${owner.id}`;
   await onPlus(owner, 3);
@@ -587,18 +587,36 @@ test("seats follow the subscription as Polar has it now, and nothing stored chan
   assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
   assert.equal(await purchased(), 4);
 
-  // Polar refuses more seats: 502, and the seats stay
+  // Polar fails to add seats: 502, and the seats stay
   polar.failSeats = 1;
   expectError(await buySeats(owner, 6), 502, "billing_unavailable");
   assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
 
-  // Polar refuses fewer seats, which were stored first: they come back
-  polar.failSeats = 1;
+  try {
+    // Polar refuses fewer seats (HTTP 4xx), which were stored first: they come back
+    polar.failSeats = 1;
+    polar.failSeatsStatus = 422;
+    mark = polar.requests.length;
+    expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+    assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
+    assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
+
+    // Polar's answer leaves unknown whether it lowered them (HTTP 5xx): the lower count stays, the
+    // stricter one for invites, until Polar's state is read again
+    polar.failSeats = 1;
+    polar.failSeatsStatus = 500;
+    mark = polar.requests.length;
+    expectError(await buySeats(owner, 2), 502, "billing_unavailable");
+    assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 3]]);
+    assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [2, 5]);
+  } finally {
+    polar.failSeats = 0;
+    polar.failSeatsStatus = 500;
+  }
+  // the next change starts from the subscription as Polar has it
   mark = polar.requests.length;
-  expectError(await buySeats(owner, 1), 502, "billing_unavailable");
-  assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
-  assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
   assert.deepEqual(expectStatus(await buySeats(owner, 1), 200).seats, { allowed: 1, used: 0, purchased: 1 });
+  assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
 });
 
 test("lowering seats counts the people holding them in the same statement as it stores the new count", { skip: SKIP }, async () => {
@@ -661,4 +679,37 @@ test("an upgrade keeps the seats Polar has just before the switch, and says so w
     polar.seatsOnSwitch = "keep";
     polar.failSeats = 0;
   }
+});
+
+test("an upgrade is decided again from the subscription as Polar has it now, before anything is billed", { skip: SKIP }, async () => {
+  const checkout = (user) => post("/v1/billing/checkout", { product: "pro" }, user.token);
+  const owner = await newUser("upgrade-recheck");
+  const id = `sub_${owner.id}`;
+  // a change made in Polar's portal, whose webhook has not come yet
+  const changedInPortal = (fields) =>
+    polar.subscriptions.set(id, { ...polar.subscriptions.get(id), ...fields, modified_at: new Date().toISOString() });
+
+  // set to end: 409, and the plan is not switched
+  await onPlus(owner, 3);
+  changedInPortal({ cancel_at_period_end: true });
+  let mark = polar.requests.length;
+  assert.match(expectError(await checkout(owner), 409, "conflict").message, /^The subscription ends at the end of this period\. Resume it/);
+  assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`]);
+  assert.equal((await billing(owner)).subscription.cancel_at_period_end, true, "the state read applies");
+  assert.equal(polar.subscriptions.get(id).product_id, "prod_plus");
+
+  // switched to Pro already: 409
+  await onPlus(owner, 3);
+  changedInPortal({ product_id: "prod_pro" });
+  mark = polar.requests.length;
+  assert.equal(expectError(await checkout(owner), 409, "conflict").message, "This account is already on Pro.");
+  assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
+
+  // ended: there is nothing to switch, so Pro is bought with a checkout, as once the webhook came
+  await onPlus(owner, 3);
+  changedInPortal({ status: "canceled", ended_at: new Date().toISOString() });
+  mark = polar.requests.length;
+  assert.match(expectStatus(await checkout(owner), 200).url, /^https:\/\/polar\.test\/checkout\//);
+  assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`, "POST /v1/checkouts/"]);
+  assert.equal((await billing(owner)).plan.id, "free");
 });

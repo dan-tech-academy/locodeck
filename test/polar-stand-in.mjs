@@ -54,8 +54,10 @@ export const polar = {
   subscriptions: new Map(),
   // while above 0, GET /v1/subscriptions/:id answers 500, one fewer each time
   failures: 0,
-  // while above 0, a PATCH /v1/subscriptions/:id that sets seats answers 500, one fewer each time
+  // while above 0, a PATCH /v1/subscriptions/:id that sets seats fails, one fewer each time, with
+  // failSeatsStatus: 500 leaves unknown whether Polar applied the change, a 4xx is a refusal
   failSeats: 0,
+  failSeatsStatus: 500,
   // requests to a subscription held until a test releases them (see hold)
   holds: [],
   // what a switch to another product does to a subscription's seats: "keep" them, or "reset" them to
@@ -143,9 +145,13 @@ const standIn = createServer((req, res) => {
 function answerSubscription(res, method, id, body) {
   const fails = method === "GET" ? polar.failures > 0 : typeof body?.seats === "number" && polar.failSeats > 0;
   if (fails) {
-    if (method === "GET") polar.failures--;
-    else polar.failSeats--;
-    return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+    if (method === "GET") {
+      polar.failures--;
+      return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+    }
+    polar.failSeats--;
+    const status = polar.failSeatsStatus;
+    return answer(res, status, { error: status < 500 ? "PolarRequestValidationError" : "InternalServerError", detail: "The stand-in fails on demand" });
   }
   const found = polar.subscriptions.get(id);
   if (!found) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
