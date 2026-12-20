@@ -2617,7 +2617,7 @@ const responses: Record<ResponseName, JsonObject> = {
   BillingUnavailable: {
     description: text(
       "Polar, the payment provider, could not be reached or refused the request (code billing_unavailable).",
-      "Nothing changed. Try again in a minute.",
+      "Nothing changed, unless the operation says otherwise. Try again in a minute.",
     ),
     content: errorContent({
       unreachable: errorExample(
@@ -4567,9 +4567,10 @@ const paths: JsonObject = {
         "applied first, so seats changed in Polar's portal count before their webhook arrives. Lowering seats",
         "stores the new count before asking Polar, in a statement that counts the people holding seats, so an",
         "invite sent meanwhile is refused (402) rather than left without a seat; if Polar then refuses the",
-        "change, the count stored before comes back. The subscription Polar returns applies at once. 502 when",
-        "Polar cannot be reached or refuses, with nothing changed. Apps connected through OAuth cannot call this",
-        "operation.",
+        "change (HTTP 4xx), the count stored before comes back, and if its answer leaves unknown whether it",
+        "applied the change (no answer in time, a network error, a 5xx), the lower count stays until the",
+        "subscription's webhook or its next read settles it. The subscription Polar returns applies at once.",
+        "502 when Polar cannot be reached or refuses. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("SeatsUpdateRequest", { seats: 3 }),

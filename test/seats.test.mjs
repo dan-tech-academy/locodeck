@@ -567,7 +567,7 @@ test("Plus without seats bought says so when inviting; invites sent at once take
   assert.deepEqual((await team(owner)).seats, { allowed: 3, used: 3, enforced: true });
 });
 
-test("seats follow the subscription as Polar has it now, and nothing stored changes when Polar fails", { skip: SKIP }, async () => {
+test("seats follow the subscription as Polar has it now; lowering them is undone only when Polar refuses it", { skip: SKIP }, async () => {
   const owner = await newUser("live");
   const id = `sub_${owner.id}`;
   await onPlus(owner, 3);
@@ -587,18 +587,36 @@ test("seats follow the subscription as Polar has it now, and nothing stored chan
   assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
   assert.equal(await purchased(), 4);
 
-  // Polar refuses more seats: 502, and the seats stay
+  // Polar fails to add seats: 502, and the seats stay
   polar.failSeats = 1;
   expectError(await buySeats(owner, 6), 502, "billing_unavailable");
   assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
 
-  // Polar refuses fewer seats, which were stored first: they come back
-  polar.failSeats = 1;
+  try {
+    // Polar refuses fewer seats (HTTP 4xx), which were stored first: they come back
+    polar.failSeats = 1;
+    polar.failSeatsStatus = 422;
+    mark = polar.requests.length;
+    expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+    assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
+    assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
+
+    // Polar's answer leaves unknown whether it lowered them (HTTP 5xx): the lower count stays, the
+    // stricter one for invites, until Polar's state is read again
+    polar.failSeats = 1;
+    polar.failSeatsStatus = 500;
+    mark = polar.requests.length;
+    expectError(await buySeats(owner, 2), 502, "billing_unavailable");
+    assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 3]]);
+    assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [2, 5]);
+  } finally {
+    polar.failSeats = 0;
+    polar.failSeatsStatus = 500;
+  }
+  // the next change starts from the subscription as Polar has it
   mark = polar.requests.length;
-  expectError(await buySeats(owner, 1), 502, "billing_unavailable");
-  assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
-  assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
   assert.deepEqual(expectStatus(await buySeats(owner, 1), 200).seats, { allowed: 1, used: 0, purchased: 1 });
+  assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
 });
 
 test("lowering seats counts the people holding them in the same statement as it stores the new count", { skip: SKIP }, async () => {

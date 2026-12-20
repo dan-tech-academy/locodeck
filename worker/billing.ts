@@ -40,6 +40,7 @@ import {
   creditPacks,
   getSubscription,
   planPrice,
+  polarRefused,
   productPrice,
   productPrices,
   setSubscriptionSeats,
@@ -424,7 +425,9 @@ const MAX_SEATS = 1000;
  * apply it, so the answer shows the new count. Seats cannot go below the people holding them (team
  * members and pending invites): lowering them stores the new count first, in a statement that counts
  * those people, so an invite sent meanwhile cannot take a seat that is going away. When Polar then
- * refuses the change, the count stored before comes back, unless something has changed it since.
+ * refuses the change (HTTP 4xx), the count stored before comes back, unless something has changed it
+ * since; when its answer leaves the outcome unknown, the lower count stays until Polar's state
+ * settles it.
  */
 billingRoutes.post("/seats", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
@@ -471,10 +474,16 @@ billingRoutes.post("/seats", async (c) => {
     try {
       updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "prorate");
     } catch (e) {
-      await db
-        .prepare("UPDATE account_plans SET seats_purchased = ?3 WHERE user_id = ?1 AND seats_purchased = ?2")
-        .bind(actor.userId, seats, account.seats_purchased)
-        .run();
+      // Polar refused the change, so the subscription keeps its seats: the count stored before comes
+      // back, unless something has changed it since. Without an answer that says so (a timeout, a
+      // network error, a 5xx) Polar may have applied it: the lower count stays, the stricter one for
+      // invites, until the webhook of the change or the next read of the subscription settles it.
+      if (polarRefused(e)) {
+        await db
+          .prepare("UPDATE account_plans SET seats_purchased = ?3 WHERE user_id = ?1 AND seats_purchased = ?2")
+          .bind(actor.userId, seats, account.seats_purchased)
+          .run();
+      }
       throw e;
     }
   }
