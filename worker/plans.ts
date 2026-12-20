@@ -873,6 +873,11 @@ export type SubscriptionUpdate = {
   // the subscription's seats, the owner's own first seat included; null or absent for a product
   // without a seat-based price. The account's member seats are one fewer (seatsBought).
   seats?: number | null;
+  // When set, the state applies only while the account still holds this subscription and the seat
+  // decrease that started at this time (seats_pending_at): the hourly task's read for a hold that
+  // ended (settleSeatHolds in worker/billing.ts). A newer state that settled the hold while Polar
+  // was read cleared it, and the read, which may come from before that state, then changes nothing.
+  holdStartedAt?: string | null;
 };
 
 // The member seats a subscription state pays for: its seats less the owner's own, none for a
@@ -967,7 +972,8 @@ const latestModified = (id: string, modified: string) =>
  * seat decrease is in flight (holdsDecrease), a state no newer than the one it started from sets no
  * more seats than the decrease lowers to: Polar has not reported the change yet, and the previous
  * count would let an invite take a seat that is going away. A newer state, a subscription that
- * ended and another subscription clear the decrease.
+ * ended and another subscription clear the decrease. A state read for a decrease's hold that ended
+ * (holdStartedAt) applies only while that hold is still stored, checked in the same statement.
  */
 export async function applySubscription(
   db: D1Database,
@@ -988,6 +994,7 @@ export async function applySubscription(
   const periodStart = isoTime(update.periodStart, "periodStart");
   const periodEnd = isoTime(update.periodEnd, "periodEnd");
   const modifiedAt = isoTime(update.modifiedAt ?? null, "modifiedAt");
+  const holdStartedAt = update.holdStartedAt ?? null;
   // creates the row when the account has none, and renews a calendar period that has ended
   const current = await getAccountPlan(db, env, userId, now);
   const stamp = now.toISOString();
@@ -1011,7 +1018,8 @@ export async function applySubscription(
            subscription_modified_at = ${latestModified("?1", "?9")}, cancel_at_period_end = 0, updated_at = ?7,
            seats_purchased = 0, seats_pending = NULL, seats_pending_at = NULL
          WHERE user_id = ?8 AND (subscription_id = ?1 OR (subscription_id IS NULL AND ?10 = 1))
-           AND (?11 = 1 OR ${notOlder("?1", "?9")})`,
+           AND (?11 = 1 OR ${notOlder("?1", "?9")})
+           AND (?12 IS NULL OR (subscription_id = ?1 AND seats_pending_at = ?12))`,
       )
       .bind(
         update.subscriptionId,
@@ -1025,6 +1033,7 @@ export async function applySubscription(
         modifiedAt,
         update.ended ? 1 : 0,
         revoked ? 1 : 0,
+        holdStartedAt,
       )
       .run();
     return getAccountPlan(db, env, userId, now);
@@ -1051,7 +1060,8 @@ export async function applySubscription(
          seats_pending = CASE WHEN ${held} THEN seats_pending END,
          seats_pending_at = CASE WHEN ${held} THEN seats_pending_at END
        WHERE user_id = ?11 AND (subscription_id IS NOT ?6 OR COALESCE(subscription_status, '') NOT IN ${FINAL_SQL})
-         AND ${notOlder("?6", "?12")}`,
+         AND ${notOlder("?6", "?12")}
+         AND (?14 IS NULL OR (subscription_id = ?6 AND seats_pending_at = ?14))`,
     )
     .bind(
       plan,
@@ -1067,6 +1077,7 @@ export async function applySubscription(
       userId,
       modifiedAt,
       seatsBought(update.seats),
+      holdStartedAt,
     )
     .run();
   return getAccountPlan(db, env, userId, now);

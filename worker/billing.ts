@@ -643,12 +643,15 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
  * change the instance asked for (seats), which then shows at once instead of when the webhook that
  * follows arrives. `type` is the event that reported it; only subscription.revoked changes how it
  * applies. The state carries the subscription's seats, whose member seats the account then has.
+ * `holdStartedAt` makes it apply only while that seat decrease's hold is still stored
+ * (SubscriptionUpdate in worker/plans.ts).
  */
 async function applySubscriptionState(
   env: Bindings,
   config: BillingConfig,
   type: string,
   subscription: Record<string, unknown>,
+  holdStartedAt: string | null = null,
 ): Promise<void> {
   const subscriptionId = str(subscription.id);
   if (!subscriptionId || subscriptionId.length > 100) return;
@@ -674,6 +677,7 @@ async function applySubscriptionState(
     modifiedAt: dateOrNull(subscription.modified_at),
     revoked,
     seats: subscriptionSeats(subscription),
+    holdStartedAt,
   });
 }
 
@@ -688,7 +692,9 @@ const SEAT_HOLDS_PER_RUN = 5;
  * applied the decrease, and the count Polar has comes back when it did not. When Polar answers but
  * its state does not apply (a subscription that ended for good, or one Polar no longer has), the
  * hold ends with the count as stored. One Polar cannot be asked about now waits for the next run.
- * Does nothing while billing is off.
+ * The state read applies only while the same hold is still stored: a newer state that came while
+ * Polar was read has settled it, and the read may come from before that state. Does nothing while
+ * billing is off.
  */
 export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<void> {
   const config = billingConfig(env);
@@ -716,7 +722,9 @@ export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<
       );
       continue;
     }
-    if (live) await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id });
+    if (live) {
+      await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id }, row.seats_pending_at);
+    }
     // the same hold, when the state did not end it
     await env.DB.prepare(
       "UPDATE account_plans SET seats_pending = NULL, seats_pending_at = NULL WHERE user_id = ?1 AND seats_pending_at = ?2",

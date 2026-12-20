@@ -853,6 +853,42 @@ test("a seat decrease holds against a state with the same modified_at; a refusal
   assert.deepEqual(await state(), [2, null], "another subscription");
 });
 
+test("the hourly task's read of Polar does not apply once a newer state has settled the hold it was for", { skip: SKIP }, async () => {
+  const owner = await newUser("hold-overtaken");
+  const id = `sub_${owner.id}`;
+  // a subscription that has never changed: its states carry no modified_at
+  await onPlus(owner, 4);
+  const state = async () => [(await billing(owner)).seats.purchased, seatsPending(owner)];
+  polar.failSeats = 1;
+  try {
+    expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+  } finally {
+    polar.failSeats = 0;
+  }
+  assert.deepEqual(await state(), [1, 1]);
+  setAccount(owner, { seats_pending_at: new Date(Date.now() - 3 * 60_000).toISOString() });
+  const before = polar.subscriptions.get(id);
+
+  // the hourly task reads the subscription as it was, and its answer is slow to come
+  const held = polar.hold("GET");
+  const hourly = fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
+  await held.arrived;
+  // meanwhile Polar lowers the seats and the webhook for that settles the hold
+  const lowered = { ...before, seats: 2, modified_at: new Date().toISOString() };
+  polar.subscriptions.set(id, lowered);
+  await webhook("subscription.updated", lowered);
+  assert.deepEqual(await state(), [1, null], "settled by the newer state");
+  // the hourly task's answer is the state from before it, which must not put 3 seats back
+  polar.subscriptions.set(id, before);
+  try {
+    held.release();
+    assert.equal((await hourly).status, 200);
+  } finally {
+    polar.subscriptions.set(id, lowered);
+  }
+  assert.deepEqual(await state(), [1, null], "the overtaken read changes nothing");
+});
+
 test("an upgrade keeps the seats Polar has just before the switch, and says so when it cannot", { skip: SKIP }, async () => {
   const checkout = (user) => post("/v1/billing/checkout", { product: "pro" }, user.token);
   polar.seatsOnSwitch = "reset";
