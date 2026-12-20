@@ -456,6 +456,22 @@ test("a key or webhook a member created names them, and a paused one says why it
   assert.equal(pausedReason({ created_by: null }, "key"), "Requests with it are refused while the person who created it has no access to this project.");
 });
 
+test("a key or webhook whose creator has no access is on hold, a word the Active switch of webhooks does not use", async () => {
+  const { createdCell } = await import("../public/js/views/settings.js");
+  const byAna = { created_by: { id: "u2", name: "Ana" }, paused: true };
+  for (const [what, reason] of [
+    ["key", "Requests with it are refused while Ana has no access to this project."],
+    ["webhook", "Nothing is delivered to it while Ana has no access to this project."],
+  ]) {
+    const cell = String(createdCell("ci", byAna, what));
+    assert.match(cell, /<span class="badge badge--warning">On hold<\/span>/, what);
+    assert.ok(cell.includes(`<span class="cell-stack__sub">${reason}</span>`), what);
+    assert.ok(!/paused/i.test(cell), what);
+  }
+  const working = String(createdCell("ci", { created_by: { id: "u2", name: "Ana" }, paused: false }, "webhook", "Added today"));
+  assert.equal(working, '<span class="cell-stack"><span>ci</span><span class="cell-stack__sub">Added today · Created by Ana</span></span>');
+});
+
 test("an invite opened from its link can be accepted; opened without it, only declined, with how to accept", async () => {
   const { inviteRow } = await import("../public/js/views/invites.js");
   const invite = { id: "inv1", owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "app", name: "App" }], created_at: "2026-12-20T00:00:00Z" };

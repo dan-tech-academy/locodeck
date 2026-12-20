@@ -2427,7 +2427,7 @@ const responses: Record<ResponseName, JsonObject> = {
       pausedWebhook: errorExample(
         "Test delivery to a paused webhook",
         "conflict",
-        "This webhook is paused: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
+        "This webhook is on hold: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
       ),
     }),
   },

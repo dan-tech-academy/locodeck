@@ -74,13 +74,15 @@ const WEBHOOK_WITH_CREATOR = `SELECT w.id, w.url, w.secret, w.events, w.active, 
   ${creatorJoinsSql("w", "p")}`;
 type WebhookWithCreator = WebhookRow & CreatorRow & { active: number; created_at: string; creator_name: string | null };
 
-// Why a webhook is paused, by its creator's access; nothing for one that is delivered to.
+// Why a webhook is on hold (`paused` in the API), by its creator's access; nothing for one that is
+// delivered to. "On hold", since the dashboard calls a webhook turned off with its Active switch
+// paused.
 const WEBHOOK_PAUSED: Record<CreatorAccess, string | null> = {
   active: null,
   removed:
-    "This webhook is paused: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
+    "This webhook is on hold: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
   suspended:
-    "This webhook is paused: the seat of the person who created it is suspended. It is delivered to again once the project's owner has a seat for them.",
+    "This webhook is on hold: the seat of the person who created it is suspended. It is delivered to again once the project's owner has a seat for them.",
 };
 
 /** Fire matching project webhooks without blocking the response. */
