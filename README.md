@@ -339,8 +339,8 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 
 | Method | Path | Description |
 |---|---|---|
-| GET/POST | `/v1/projects/:slug/webhooks` | list / create `{url, events[]}` (secret shown once); each lists `paused`, and `created_by` for personal credentials (a project API key gets no names) |
-| PATCH/DELETE | `/v1/projects/:slug/webhooks/:id` | update url/events/active (a new url makes the caller its `created_by`) / remove |
+| GET/POST | `/v1/projects/:slug/webhooks` | list / create `{url, events[]}` (the url is stored normalized, as `new URL(url).href`; secret shown once); each lists `paused`, and `created_by` for personal credentials (a project API key gets no names) |
+| PATCH/DELETE | `/v1/projects/:slug/webhooks/:id` | update url/events/active, each optional (a url other than the stored one once normalized makes the caller its `created_by`) / remove |
 | POST | `/v1/projects/:slug/webhooks/:id/test` | send a test ping (409 while the webhook is paused) |
 | GET | `/v1/projects/:slug/webhooks/:id/deliveries` | recent delivery outcomes |
 

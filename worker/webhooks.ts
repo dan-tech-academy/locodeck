@@ -153,7 +153,10 @@ function isPrivateHost(host: string): boolean {
   );
 }
 
-function checkUrl(url: string, allowPrivate: boolean): void {
+// Checks a webhook URL and returns it as it is stored: serialized by the URL parser (u.href), so
+// spaces around it are gone and two spellings of one address are one string. Whether a PATCH
+// points a webhook somewhere else compares these strings.
+function checkUrl(url: string, allowPrivate: boolean): string {
   let u: URL;
   try {
     u = new URL(url);
@@ -172,6 +175,9 @@ function checkUrl(url: string, allowPrivate: boolean): void {
   if (!allowPrivate && isPrivateHost(host)) {
     throw err(400, "validation", "webhook url must be a public host", { field: "url" });
   }
+  // the parser percent-encodes what needs it, so the stored form can be longer than the one sent
+  if (u.href.length > 1000) throw err(400, "validation", "Field too long: url (max 1000)", { field: "url" });
+  return u.href;
 }
 
 function allowPrivateWebhookTargets(requestUrl: string): boolean {
@@ -224,8 +230,7 @@ webhookRoutes.post("/:slug/webhooks", async (c) => {
   const a = requireScope(requireScope(actor(c), "write"), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
-  const url = reqString(body, "url", 1000);
-  checkUrl(url, allowPrivateWebhookTargets(c.req.url));
+  const url = checkUrl(reqString(body, "url", 1000), allowPrivateWebhookTargets(c.req.url));
   const events = parseEvents(body["events"]);
   const secret = typeof body["secret"] === "string" && body["secret"] ? body["secret"] : `whsec_${crypto.randomUUID().replace(/-/g, "")}`;
 
@@ -244,26 +249,34 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const row = await c.env.DB
-    .prepare("SELECT id, url, events, active FROM webhooks WHERE id = ? AND project_id = ?")
+    .prepare("SELECT id FROM webhooks WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)
-    .first<{ id: string; url: string; events: string; active: number }>();
+    .first<{ id: string }>();
   if (!row) throw err(404, "not_found", "Webhook not found");
 
+  // Only the fields the body has change: an omitted (or empty) url, and an omitted events or
+  // active, bind NULL and keep the value stored when the update runs, so a change another request
+  // made meanwhile is not written over with what was read before it.
   const body = await c.req.json().catch(() => ({}));
-  const url = typeof body["url"] === "string" && body["url"] ? body["url"] : row.url;
-  if (url.length > 1000) throw err(400, "validation", "Field too long: url (max 1000)", { field: "url" });
-  checkUrl(url, allowPrivateWebhookTargets(c.req.url));
-  const events = body["events"] === undefined ? row.events : parseEvents(body["events"]);
-  const active = body["active"] === undefined ? row.active : body["active"] ? 1 : 0;
+  const sentUrl = typeof body["url"] === "string" && body["url"] ? body["url"] : null;
+  if (sentUrl !== null && sentUrl.length > 1000) throw err(400, "validation", "Field too long: url (max 1000)", { field: "url" });
+  const url = sentUrl === null ? null : checkUrl(sentUrl, allowPrivateWebhookTargets(c.req.url));
+  const events = body["events"] === undefined ? null : parseEvents(body["events"]);
+  const active = body["active"] === undefined ? null : body["active"] ? 1 : 0;
   // Whoever points a webhook somewhere else becomes its creator, as if they had created it there:
   // one a member points at their own server is delivered to only while they have access to the
-  // project, and the owner pointing it elsewhere makes it the owner's again. Changing only its events
-  // or turning it on or off leaves its creator as it is. The URL is compared with the stored one
-  // when the update runs, so a change another request made meanwhile counts too.
+  // project, and the owner pointing it elsewhere makes it the owner's again. Changing only its events,
+  // turning it on or off, or sending the URL it has leaves its creator as it is; the URL sent is
+  // compared in the form it is stored in, so spaces around it or another spelling of the same address
+  // change nothing. SQLite evaluates every SET expression on the row as it was before the update, so
+  // the comparison is with the URL stored when the update runs.
   const editor = a.type === "user" ? a.userId : a.createdBy;
   await c.env.DB
     .prepare(
-      "UPDATE webhooks SET url = ?1, events = ?2, active = ?3, created_by = CASE WHEN url <> ?1 THEN ?4 ELSE created_by END WHERE id = ?5",
+      `UPDATE webhooks SET
+         created_by = CASE WHEN ?1 IS NOT NULL AND ?1 <> url THEN ?4 ELSE created_by END,
+         url = COALESCE(?1, url), events = COALESCE(?2, events), active = COALESCE(?3, active)
+       WHERE id = ?5`,
     )
     .bind(url, events, active, editor, row.id)
     .run();
