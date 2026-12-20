@@ -1,121 +1,40 @@
 // Billing (worker/billing.ts, worker/polar.ts) end to end against the second test server, which
 // test/run.mjs starts with billing on and with Polar's API pointed at LOCODECK_TEST_POLAR_PORT. This
-// file plays Polar on that port: a stand-in that answers product, checkout, subscription and customer
-// session requests and records what it received. Webhooks are signed here with the secret the server
-// was given, as Polar signs them. Admin calls use admin@example.test, the server's ADMIN_EMAILS: an
-// account made under another address and then given that one, as an operator lists an admin who
-// has signed up (sign-up refuses a listed address).
+// file plays Polar on that port with the stand-in in test/polar-stand-in.mjs, which answers product,
+// checkout, subscription and customer session requests and records what it received. Webhooks are
+// signed with the secret the server was given, as Polar signs them. Admin calls use
+// admin@example.test, the server's ADMIN_EMAILS: an account made under another address and then
+// given that one, as an operator lists an admin who has signed up (sign-up refuses a listed address).
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { spawnSync } from "node:child_process";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { createCheckout, creditPacks, polarBaseUrl, priceOf, productPrice } from "../worker/polar.ts";
+import { createCheckout, creditPacks, planPrice, polarBaseUrl, priceOf, productPrice, seatPriceOf } from "../worker/polar.ts";
+import {
+  BASE,
+  NEXT_PERIOD,
+  PERIOD,
+  SECRET,
+  STATE,
+  d1,
+  deliver,
+  iso,
+  literal,
+  polar,
+  setAccount,
+  signature,
+  startPolar,
+  stopPolar,
+  subscription,
+  webhook,
+} from "./polar-stand-in.mjs";
 
-const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8789";
 const ORIGIN = new URL(BASE).origin;
-// set by test/run.mjs: the billing server's local database and its webhook secret
-const STATE = process.env.LOCODECK_TEST_STATE;
-const SECRET = process.env.LOCODECK_TEST_POLAR_WEBHOOK_SECRET;
-const POLAR_PORT = Number(process.env.LOCODECK_TEST_POLAR_PORT || 8790);
 const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database and its webhook secret (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 const ADMIN_EMAIL = "admin@example.test";
 
-// ---------- the Polar stand-in ----------
-
-// The products test/run.mjs configures: two subscriptions and three credit packs.
-const PRODUCTS = {
-  prod_plus: { amount: 900, interval: "month" },
-  prod_pro: { amount: 2900, interval: "month" },
-  prod_pack_5k: { amount: 500, interval: null },
-  prod_pack_25k: { amount: 2000, interval: null },
-  prod_pack_100k: { amount: 6000, interval: null },
-};
-
-const polar = {
-  // every request: { method, path, headers, body }
-  requests: [],
-  checkouts: 0,
-  // the subscriptions GET /v1/subscriptions/:id answers with, by ID: Polar's current state, which a
-  // subscription webhook sets unless it plays a late delivery (see deliver)
-  subscriptions: new Map(),
-  // while above 0, GET /v1/subscriptions/:id answers 500, one fewer each time
-  failures: 0,
-  since(mark) {
-    return this.requests.slice(mark);
-  },
-};
-
-function answer(res, status, body) {
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(body));
-}
-
-const standIn = createServer((req, res) => {
-  let raw = "";
-  req.on("data", (chunk) => (raw += chunk));
-  req.on("end", () => {
-    const path = new URL(req.url, "http://polar.test").pathname;
-    let body = null;
-    try {
-      body = raw ? JSON.parse(raw) : null;
-    } catch {
-      body = raw;
-    }
-    polar.requests.push({ method: req.method, path, headers: req.headers, body });
-    const product = /^\/v1\/products\/([^/]+)$/.exec(path);
-    if (req.method === "GET" && product) {
-      const known = PRODUCTS[decodeURIComponent(product[1])];
-      if (!known) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
-      return answer(res, 200, {
-        id: product[1],
-        name: product[1],
-        recurring_interval: known.interval,
-        is_archived: false,
-        prices: [
-          // an archived price first, which is not the one shown
-          { amount_type: "fixed", price_amount: 1, price_currency: "usd", is_archived: true },
-          { amount_type: "fixed", price_amount: known.amount, price_currency: "usd", is_archived: false },
-        ],
-      });
-    }
-    if (req.method === "POST" && path === "/v1/checkouts/") {
-      polar.checkouts++;
-      return answer(res, 201, { id: `chk_${polar.checkouts}`, url: `https://polar.test/checkout/chk_${polar.checkouts}` });
-    }
-    const subscription = /^\/v1\/subscriptions\/([^/]+)$/.exec(path);
-    if (req.method === "GET" && subscription) {
-      if (polar.failures > 0) {
-        polar.failures--;
-        return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
-      }
-      const found = polar.subscriptions.get(decodeURIComponent(subscription[1]));
-      return found ? answer(res, 200, found) : answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
-    }
-    if (req.method === "PATCH" && subscription) {
-      return answer(res, 200, { id: subscription[1], product_id: body?.product_id, status: "active" });
-    }
-    if (req.method === "POST" && path === "/v1/customer-sessions/") {
-      return answer(res, 201, { token: "polar_cst_test", customer_portal_url: `https://polar.test/portal?customer=${body?.external_customer_id}` });
-    }
-    answer(res, 404, { error: "ResourceNotFound", detail: "No such endpoint in the stand-in" });
-  });
-});
-
-let listening = false;
-async function startPolar() {
-  if (listening) return;
-  await new Promise((resolve, reject) => {
-    standIn.once("error", reject);
-    standIn.listen(POLAR_PORT, "127.0.0.1", resolve);
-  });
-  listening = true;
-}
-after(() => {
-  if (listening) standIn.close();
-});
+after(stopPolar);
 
 // ---------- the API ----------
 
@@ -173,68 +92,7 @@ const billing = async (user) => {
 };
 const checkout = (user, product, headers) => post("/v1/billing/checkout", { product }, { token: user.token, headers });
 
-// Runs SQL on the billing server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync(
-    "npx",
-    ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
-const literal = (value) => (value === null ? "NULL" : typeof value === "number" ? String(value) : `'${String(value).replace(/'/g, "''")}'`);
-const setAccount = (user, columns) =>
-  d1(`UPDATE account_plans SET ${Object.entries(columns).map(([k, v]) => `${k} = ${literal(v)}`).join(", ")} WHERE user_id = ${literal(user.id)}`);
 const grantsOf = (user) => d1(`SELECT kind, credits, external_id, note FROM credit_grants WHERE user_id = ${literal(user.id)} ORDER BY created_at, rowid`);
-
-// ---------- webhooks ----------
-
-// Standard Webhooks signs with the base64-decoded key after whsec_; Polar's own SDKs with the
-// UTF-8 bytes of the whole secret.
-function signature(id, timestamp, body, form = "standard", secret = SECRET) {
-  const key = form === "standard" ? Buffer.from(secret.slice("whsec_".length), "base64") : Buffer.from(secret, "utf8");
-  return `v1,${createHmac("sha256", key).update(`${id}.${timestamp}.${body}`).digest("base64")}`;
-}
-
-// A delivery of an event. A subscription event first makes its payload Polar's current state, as
-// when Polar sends it right after the change; `late` leaves Polar's state as it is, as when a
-// delivery arrives after later changes (Polar does not deliver in order, and retries for hours).
-async function deliver({ type, data, id = `msg_${randomUUID()}`, timestamp = Math.floor(Date.now() / 1000), form, sign, raw, headers: extra = {}, late = false }) {
-  await startPolar();
-  if (!late && typeof type === "string" && type.startsWith("subscription.") && data?.id) polar.subscriptions.set(data.id, data);
-  const body = raw ?? JSON.stringify({ type, timestamp: new Date().toISOString(), data });
-  const headers = { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": String(timestamp), ...extra };
-  headers["webhook-signature"] = sign ? sign(id, timestamp, body) : signature(id, timestamp, body, form);
-  const res = await fetch(`${BASE}/v1/billing/webhook`, { method: "POST", headers, body });
-  return { status: res.status, body: await res.json().catch(() => null), id };
-}
-
-async function webhook(type, data, options = {}) {
-  const res = await deliver({ type, data, ...options });
-  assert.equal(res.status, 200, `${type}: ${JSON.stringify(res.body)}`);
-  return res;
-}
-
-const DAY = 86_400_000;
-const iso = (ms) => new Date(ms).toISOString();
-// a billing period that started an hour ago, and the one after it
-const PERIOD_START = Date.now() - 3_600_000;
-const PERIOD = { current_period_start: iso(PERIOD_START), current_period_end: iso(PERIOD_START + 30 * DAY) };
-const NEXT_PERIOD = { current_period_start: iso(PERIOD_START + 30 * DAY), current_period_end: iso(PERIOD_START + 60 * DAY) };
-
-const subscription = (user, fields = {}) => ({
-  id: `sub_${user.id}`,
-  status: "active",
-  product_id: "prod_plus",
-  ...PERIOD,
-  cancel_at_period_end: false,
-  ended_at: null,
-  pending_update: null,
-  customer: { id: `cus_${user.id}`, external_id: user.id },
-  metadata: { user_id: user.id },
-  ...fields,
-});
 
 const order = (user, fields = {}) => ({
   id: `order_${randomUUID()}`,
@@ -276,6 +134,45 @@ test("credit packs and prices are read leniently: a bad entry or price is left o
   assert.equal(priceOf({ prices: [{ amount_type: "custom" }, { amount_type: "free" }, fixed({ is_archived: true })] }), null);
   assert.equal(priceOf({ prices: [fixed({ price_amount: -1 }), fixed({ price_currency: "dollars" })] }), null);
   assert.equal(priceOf(null), null);
+});
+
+test("a plan's price is its fixed price plus one seat, whether Polar sells it per seat, fixed, or both", (t) => {
+  const error = t.mock.method(console, "error", () => {});
+  const seat = (amount, fields = {}) => ({
+    amount_type: "seat_based",
+    price_currency: "USD",
+    seat_tiers: { seat_tier_type: "volume", tiers: [{ min_seats: 1, max_seats: null, price_per_seat: amount }], minimum_seats: 1 },
+    ...fields,
+  });
+  const fixed = (amount, fields = {}) => ({ amount_type: "fixed", price_amount: amount, price_currency: "usd", ...fields });
+  const month = (amount) => ({ amount, currency: "usd", interval: "month" });
+  const prices = (product) => ({ fixed: priceOf(product), seat: seatPriceOf(product) });
+
+  // Plus sold per seat: $9, and $9 a seat
+  const plus = { recurring_interval: "month", prices: [seat(900)] };
+  assert.deepEqual(prices(plus), { fixed: null, seat: month(900) });
+  assert.deepEqual(planPrice(prices(plus)), month(900));
+  // Pro at $20 plus $9 a seat: $29, and $9 a seat
+  const pro = { recurring_interval: "month", prices: [fixed(2000), seat(900)] };
+  assert.deepEqual(planPrice(prices(pro)), month(2900));
+  assert.deepEqual(seatPriceOf(pro), month(900));
+  // a fixed price alone, as before seats: the price as it is, and no seat price
+  const flat = { recurring_interval: "month", prices: [fixed(2900)] };
+  assert.deepEqual([planPrice(prices(flat)), seatPriceOf(flat)], [month(2900), null]);
+  assert.equal(planPrice({ fixed: null, seat: null }), null);
+
+  // the seat price is the first tier's, of the first seat price that is not archived; the interval
+  // comes from the product, or else from the price
+  const tiered = seat(0, { seat_tiers: { tiers: [{ min_seats: 11, price_per_seat: 700 }, { min_seats: 1, price_per_seat: 900 }] } });
+  assert.deepEqual(seatPriceOf({ recurring_interval: "month", prices: [seat(1, { is_archived: true }), tiered] }), month(900));
+  assert.deepEqual(seatPriceOf({ prices: [seat(900, { recurring_interval: "year" })] }), { amount: 900, currency: "usd", interval: "year" });
+  assert.equal(seatPriceOf({ prices: [seat(-1), seat(900, { price_currency: "dollars" }), seat(900, { seat_tiers: null })] }), null);
+  assert.equal(seatPriceOf(null), null);
+
+  // a fixed price and a seat price that cannot add up show no price, and say why in the log
+  assert.equal(planPrice({ fixed: month(2000), seat: { amount: 900, currency: "eur", interval: "month" } }), null);
+  assert.equal(planPrice({ fixed: month(2000), seat: { amount: 900, currency: "usd", interval: "year" } }), null);
+  assert.equal(error.mock.callCount(), 2);
 });
 
 test("a price Polar did not give is asked again after a minute, and a price given is kept for 10 minutes", async (t) => {
@@ -334,8 +231,8 @@ test("plans show no prices while Polar cannot be reached, and ask Polar again on
     assert.equal(down.status, 200, JSON.stringify(down.body));
     assert.equal(down.body.enabled, true);
     assert.deepEqual(
-      down.body.plans.map((p) => [p.id, p.price]),
-      [["free", { amount: 0, currency: "usd", interval: "month" }], ["plus", null], ["pro", null], ["enterprise", null]],
+      down.body.plans.map((p) => [p.id, p.price, p.seat_price]),
+      [["free", { amount: 0, currency: "usd", interval: "month" }, null], ["plus", null, null], ["pro", null, null], ["enterprise", null, null]],
     );
     assert.deepEqual(down.body.credit_packs, [
       { id: "prod_pack_5k", credits: 5000, price: null },
@@ -388,6 +285,7 @@ test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new ac
     usage: { words: 0 },
     credits: { plan_left: 100, plan_allowance: 100, purchased: 0, period_start: view.credits.period_start, period_end: view.credits.period_end },
     subscription: null,
+    seats: { allowed: 0, used: 0, purchased: 0, for_sale: false },
     portal: false,
   });
   assert.equal(view.credits.period_start, monthStart());
@@ -1061,6 +959,7 @@ test("an admin finds accounts by email and lists the newest without a search", {
       limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
       usage: { words: 0 },
       credits: { plan_left: 100, purchased: 0 },
+      seats: { allowed: 0, used: 0, purchased: 0, override: null },
     },
   ]);
   assert.deepEqual((await get("/v1/admin/accounts?q=nobody-has-this-address", { token: admin.token })).body.data, []);
@@ -1102,6 +1001,7 @@ test("an admin sets Enterprise with custom limits, which then apply, and grants 
     limits: { words: 5000, monthly_credits: 2000, api_keys_per_project: 2 },
     usage: { words: 0 },
     credits: { plan_left: 2000, purchased: 0 },
+    seats: { allowed: null, used: 0, purchased: 0, override: null },
   });
 
   // the custom limit applies: two API keys in a project, and the third is refused
@@ -1155,10 +1055,10 @@ test("plans show Polar's prices once Polar answers, and ask for them again only 
   const up = await get("/v1/billing/plans");
   assert.equal(up.status, 200);
   assert.deepEqual(up.body.plans, [
-    { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
-    { id: "plus", name: "Plus", price: { amount: 900, currency: "usd", interval: "month" }, words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
-    { id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null },
-    { id: "enterprise", name: "Enterprise", price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
+    { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, seat_price: null, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
+    { id: "plus", name: "Plus", price: { amount: 900, currency: "usd", interval: "month" }, seat_price: { amount: 900, currency: "usd", interval: "month" }, words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
+    { id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, seat_price: { amount: 900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null },
+    { id: "enterprise", name: "Enterprise", price: null, seat_price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
   ]);
   assert.deepEqual(up.body.credit_packs, [
     { id: "prod_pack_5k", credits: 5000, price: { amount: 500, currency: "usd", interval: null } },
