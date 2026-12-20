@@ -1,32 +1,117 @@
 import type { Actor } from "./auth.ts";
 import {
+  billingEnabled,
   checkWords,
   countWords,
+  memberSeatSql,
+  memberSuspended,
   wordsDeltaStatement,
   wordsLimitAborted,
   wordsLimitRefusal,
+  type MemberSeat,
   type WordsAccount,
   type WordsCell,
   type WordsChange,
 } from "./plans.ts";
+import type { Bindings } from "./types.ts";
 import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 
-export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number };
+// What the caller is in a project: its owner, a member of the owner's team working in it, or null
+// for a project API key, which belongs to the project.
+export type ProjectRole = "owner" | "member" | null;
+export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; role: ProjectRole };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
 
-export async function getProjectForActor(db: D1Database, actor: Actor, slug: string): Promise<Project> {
-  const project = await db
+export const SEAT_SUSPENDED_MESSAGE =
+  "Your access to this project is paused: its owner's plan has fewer seats than people on the team. Ask the owner to add a seat.";
+
+/**
+ * The project a request names, for the credential that makes it. A user reaches the projects they
+ * own and those of an owner whose team they are on and who added them to it (worker/team.ts); for
+ * anyone else the project does not exist (404). A member whose seat is suspended, because the
+ * owner's plan has fewer seats than people on the team, gets 403 seat_suspended, unless
+ * `allowSuspended` (leaving the project). The membership query runs only for a caller who is not the
+ * owner, so an owner's requests cost what they did before teams. Whatever a member writes counts
+ * against the owner's plan, as every write path charges project.owner_id.
+ */
+export async function getProjectForActor(
+  env: Bindings,
+  actor: Actor,
+  slug: string,
+  options: { allowSuspended?: boolean } = {},
+): Promise<Project> {
+  const db = env.DB;
+  const found = await db
     .prepare("SELECT id, slug, name, owner_id, auto_mt FROM projects WHERE slug = ?")
     .bind(slug)
-    .first<Project>();
-  if (!project) throw err(404, "not_found", "Project not found");
-  if (actor.type === "user") {
-    if (project.owner_id !== actor.userId) throw err(404, "not_found", "Project not found");
-  } else if (actor.projectId !== project.id) {
-    throw err(403, "forbidden", "API key does not belong to this project");
+    .first<Omit<Project, "role">>();
+  if (!found) throw err(404, "not_found", "Project not found");
+  if (actor.type !== "user") {
+    if (actor.projectId !== found.id) throw err(403, "forbidden", "API key does not belong to this project");
+    return { ...found, role: null };
   }
-  return project;
+  if (found.owner_id === actor.userId) return { ...found, role: "owner" };
+  const member = await db
+    .prepare(
+      `SELECT ${memberSeatSql("tm", "a")}
+       FROM project_members pm
+       JOIN team_members tm ON tm.owner_id = ?1 AND tm.user_id = pm.user_id
+       LEFT JOIN account_plans a ON a.user_id = tm.owner_id
+       WHERE pm.project_id = ?2 AND pm.user_id = ?3`,
+    )
+    .bind(found.owner_id, found.id, actor.userId)
+    .first<MemberSeat>();
+  if (!member) throw err(404, "not_found", "Project not found");
+  if (!options.allowSuspended && memberSuspended(member, billingEnabled(env))) {
+    throw err(403, "seat_suspended", SEAT_SUSPENDED_MESSAGE);
+  }
+  return { ...found, role: "member" };
+}
+
+// ---------- what members create: project API keys and webhooks ----------
+
+// A project API key or a webhook records who created it (created_by). One the owner created, or one
+// from before creators were recorded (NULL), always works. One a member of the owner's team created
+// works only while that member could make the same request themselves (getProjectForActor): while
+// they work in the project and their seat is not suspended. Removing them from the project or the
+// team, their leaving and a suspension pause it; nothing is deleted, so it works again once they
+// have access again, and the owner or a member can delete it meanwhile.
+export type CreatorAccess = "active" | "removed" | "suspended";
+
+// SQL: the joins that find the creator's place in the project, for a query naming the row whose
+// column `column` holds the creator `row` and its project `project` (with id and owner_id). With
+// CREATOR_COLUMNS_SQL, and that column selected as created_by, they read a CreatorRow; nothing joins
+// for a row the owner created.
+export const creatorJoinsSql = (row: string, project: string, column = "created_by"): string =>
+  `LEFT JOIN project_members cpm ON cpm.project_id = ${project}.id AND cpm.user_id = ${row}.${column}
+     AND ${row}.${column} <> ${project}.owner_id
+   LEFT JOIN team_members ctm ON ctm.owner_id = ${project}.owner_id AND ctm.user_id = cpm.user_id
+   LEFT JOIN account_plans cap ON cap.user_id = ctm.owner_id`;
+export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, ${memberSeatSql("ctm", "cap")}`;
+export type CreatorRow = MemberSeat & { created_by: string | null; owner_id: string; creator_member: string | null };
+
+// Who created a key or webhook, as a list shows it: the member, or null for the owner and for one
+// from before creators were recorded. `creator_name` is the users row's name, joined by created_by.
+export function creatorView(row: { created_by: string | null; owner_id: string; creator_name: string | null }): {
+  id: string;
+  name: string;
+} | null {
+  if (row.created_by === null || row.created_by === row.owner_id || row.creator_name === null) return null;
+  return { id: row.created_by, name: row.creator_name };
+}
+
+// Whether a key or webhook works now, from a CreatorRow; `enforced` is whether billing is on.
+export function creatorAccess(row: CreatorRow, enforced: boolean): CreatorAccess {
+  if (row.created_by === null || row.created_by === row.owner_id) return "active";
+  if (row.creator_member === null) return "removed";
+  return memberSuspended(row, enforced) ? "suspended" : "active";
+}
+
+// Renaming or deleting a project and managing its members are the owner's: a member gets 403.
+// `action` completes "Only the project's owner can ...".
+export function requireOwner(project: Project, action: string): void {
+  if (project.role !== "owner") throw err(403, "forbidden", `Only the project's owner can ${action}`);
 }
 
 export async function getLanguage(db: D1Database, projectId: string, tag: string): Promise<Language> {

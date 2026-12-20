@@ -5,7 +5,7 @@ import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash,
 import { getToken, setToken, onUnauthorized } from "./api.js";
 import { createShell } from "./shell.js";
 import { clearSession, logout } from "./session.js";
-import { installGlobalUi, errorState, emptyState } from "./ui/widgets.js";
+import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
 import { html } from "./ui/dom.js";
@@ -20,6 +20,10 @@ defineRoute("/authorize/:id", view("authorize"), { layout: "focus", public: true
 defineRoute("/device", view("device"), { layout: "focus", public: true });
 defineRoute("/pricing", view("pricing"), { layout: "focus", public: true });
 defineRoute("/projects", view("projects"), { section: "projects" });
+defineRoute("/team", view("team"), { section: "team" });
+// An invite link is sent by hand; signed out, it leads to log in or sign up and back here.
+defineRoute("/invites", view("invites"), { section: "invites" });
+defineRoute("/invites/:id", view("invites"), { section: "invites" });
 defineRoute("/p/:slug", view("overview"), { section: "overview" });
 defineRoute("/p/:slug/translations", view("translations"), { section: "translations" });
 defineRoute("/p/:slug/languages", view("languages"), { section: "languages" });
@@ -141,7 +145,11 @@ async function render() {
   } catch (e) {
     if (controller.signal.aborted || e?.name === "AbortError" || mySeq !== seq) return;
     if (e?.status === 401) return;
-    console.warn(e);
+    // a paused member is expected, not a failure: the page names the project it explains
+    if (isSeatSuspended(e) && match?.params.slug) {
+      setTitle("Access paused", match.params.slug);
+      shell.setCrumbs([{ label: "Projects", href: "#/projects" }, { label: match.params.slug }]);
+    } else console.warn(e);
     root.innerHTML = String(html`<div class="page">${errorState(e)}</div>`);
   } finally {
     firstRender = false;

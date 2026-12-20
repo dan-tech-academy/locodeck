@@ -45,7 +45,7 @@ const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
 
 transferRoutes.post("/:slug/import", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const langTag = reqString(body, "language", 20);
   const format = checkFormat(reqString(body, "format", 20));
@@ -92,7 +92,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     updated: counts.updated,
     unchanged: counts.unchanged,
   };
-  fireWebhooks(c.executionCtx, c.env.DB, project, "import.completed", summary);
+  fireWebhooks(c.executionCtx, c.env, project, "import.completed", summary);
   return json(summary);
 });
 
@@ -100,7 +100,7 @@ transferRoutes.post("/:slug/import", async (c) => {
 
 transferRoutes.get("/:slug/export", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const langTag = url.searchParams.get("language");
   if (!langTag) throw err(400, "validation", "Missing required query param: language");
@@ -156,7 +156,7 @@ transferRoutes.get("/:slug/export", async (c) => {
 
 transferRoutes.get("/:slug/stats", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const totalKeys = await c.env.DB
     .prepare("SELECT COUNT(*) AS n FROM keys WHERE project_id = ?")
     .bind(project.id)
@@ -200,7 +200,7 @@ transferRoutes.get("/:slug/stats", async (c) => {
 
 transferRoutes.post("/:slug/translate", async (c) => {
   const a = requireScope(actor(c), "translate");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   if (!c.env.AI) throw err(503, "mt_unavailable", "Workers AI binding is not configured");
 
   const body = await c.req.json().catch(() => ({}));
@@ -372,7 +372,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
     credits: account ? creditsSummary(await getAccountPlan(c.env.DB, c.env, account.user_id)) : null,
   };
   if (result.translated > 0) {
-    fireWebhooks(c.executionCtx, c.env.DB, project, "translate.completed", result);
+    fireWebhooks(c.executionCtx, c.env, project, "translate.completed", result);
   }
   return json(result);
 });

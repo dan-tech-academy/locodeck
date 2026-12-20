@@ -1,0 +1,787 @@
+// Seats (worker/team.ts, worker/plans.ts, worker/billing.ts) end to end against the billing test
+// server, with Polar played by the stand-in in test/polar-stand-in.mjs: Plus is sold per seat, Pro at
+// a fixed price plus seats, and the first seat of a subscription is the owner's. Each person on an
+// owner's team and each pending invite holds a seat; people beyond the seats are suspended. Admin
+// calls use admin@example.test, the server's ADMIN_EMAILS, as test/billing.test.mjs does.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { BASE, SECRET, STATE, d1, literal, polar, setAccount, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
+
+const ORIGIN = new URL(BASE).origin;
+const UPGRADE_URL = `${ORIGIN}/#/billing`;
+const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database and its webhook secret (run through npm test)";
+const RUN = randomBytes(4).toString("hex");
+const ADMIN_EMAIL = "admin@example.test";
+const SUSPENDED_MESSAGE =
+  "Your access to this project is paused: its owner's plan has fewer seats than people on the team. Ask the owner to add a seat.";
+
+after(stopPolar);
+
+async function call(method, path, { token, body, headers = {} } = {}) {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...headers,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+const get = (path, token) => call("GET", path, { token });
+const post = (path, body, token, headers) => call("POST", path, { body, token, headers });
+const put = (path, body, token) => call("PUT", path, { body, token });
+const patch = (path, body, token) => call("PATCH", path, { body, token });
+const del = (path, token) => call("DELETE", path, { token });
+
+function expectStatus(res, status, what = "") {
+  assert.equal(res.status, status, `${what} ${JSON.stringify(res.body)}`.trim());
+  return res.body;
+}
+function expectError(res, status, code, what = "") {
+  expectStatus(res, status, what);
+  assert.equal(res.body.error.code, code, what);
+  return res.body.error;
+}
+function expectSeatsLimit(res, details, message) {
+  const error = expectError(res, 402, "plan_limit");
+  assert.deepEqual(error.details, { limit: "seats", needed: 1, upgrade_url: UPGRADE_URL, ...details });
+  assert.match(error.message, message);
+}
+function expectSuspended(res, what) {
+  const error = expectError(res, 403, "seat_suspended", what);
+  assert.equal(error.message, SUSPENDED_MESSAGE);
+}
+
+async function signUp(email, name) {
+  const res = await post("/v1/auth/signup", { email, password: "password123", name });
+  expectStatus(res, 201, "sign-up");
+  return { id: res.body.user.id, email, name, token: res.body.token };
+}
+const newUser = (name) => signUp(`seats-${name}-${RUN}@example.com`, name);
+
+// The instance admin: the billing suite made the account; on a fresh server it is made here, under
+// another address and then given that one, since sign-up refuses ADMIN_EMAILS' address.
+let adminAccount;
+function adminUser() {
+  adminAccount ??= (async () => {
+    const logIn = () => post("/v1/auth/login", { email: ADMIN_EMAIL, password: "password123" });
+    let login = await logIn();
+    if (login.status === 401) {
+      const placeholder = await newUser("admin-to-be");
+      d1(`UPDATE users SET email = ${literal(ADMIN_EMAIL)} WHERE id = ${literal(placeholder.id)}`);
+      login = await logIn();
+    }
+    expectStatus(login, 200, "admin login");
+    return { id: login.body.user.id, token: login.body.token };
+  })();
+  return adminAccount;
+}
+
+async function newProject(user, name, languages = []) {
+  const slug = `seats-${name}-${RUN}`;
+  expectStatus(await post("/v1/projects", { name: `Seats ${name}`, slug, base_language: "en" }, user.token), 201, "project");
+  for (const tag of languages) expectStatus(await post(`/v1/projects/${slug}/languages`, { tag }, user.token), 201, "language");
+  return slug;
+}
+
+const billing = async (user) => expectStatus(await get("/v1/billing", user.token), 200, "billing");
+const team = async (owner) => expectStatus(await get("/v1/team", owner.token), 200, "team");
+const invite = (owner, email, slugs) => post("/v1/team/invites", { email, projects: slugs }, owner.token);
+const buySeats = (owner, seats) => post("/v1/billing/seats", { seats }, owner.token);
+// Writes texts in the base language, creating their keys, as `user`.
+const importTexts = (user, slug, data) => post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data }, user.token);
+const adminSet = async (user, body) => patch(`/v1/admin/accounts/${user.id}`, body, (await adminUser()).token);
+
+// Accepts an invite as `user`, with the secret of its link (<origin>/#/invites/<id>?t=<secret>).
+const accept = (sent, user) => post(`/v1/invites/${sent.id}/accept`, { token: new URLSearchParams(sent.url.split("?")[1]).get("t") }, user.token);
+
+// Invites `user` into `slugs` and accepts the invite as them.
+async function join(owner, user, slugs) {
+  const sent = expectStatus(await invite(owner, user.email, slugs), 201, "invite");
+  expectStatus(await accept(sent, user), 200, "accept");
+}
+
+// An owner on Plus whose subscription has `seats` seats, the owner's own included.
+async function onPlus(owner, seats, fields = {}) {
+  await webhook("subscription.updated", subscription(owner, { seats, ...fields }));
+}
+
+test("seat setup: Polar answers", { skip: SKIP }, async () => {
+  await startPolar();
+  polar.seatsOnSwitch = "keep";
+});
+
+test("Free sells no seats: an invite gets 402 seats, and seats cannot be bought", { skip: SKIP }, async () => {
+  const owner = await newUser("free");
+  const slug = await newProject(owner, "free");
+  expectSeatsLimit(
+    await invite(owner, `seats-friend-${RUN}@example.com`, [slug]),
+    { plan: "free", used: 0, allowed: 0 },
+    /^Inviting people needs the Plus or Pro plan: each person on a team holds a seat/,
+  );
+  assert.deepEqual((await billing(owner)).seats, { allowed: 0, used: 0, purchased: 0, for_sale: false });
+  assert.deepEqual((await team(owner)).seats, { allowed: 0, used: 0, enforced: true });
+  const mark = polar.requests.length;
+  const error = expectError(await buySeats(owner, 1), 409, "conflict");
+  assert.match(error.message, /Upgrade first/);
+  assert.equal(polar.requests.length, mark, "Polar is not asked");
+});
+
+test("plans sold per seat show the price of a seat; the plan's price includes the owner's seat", { skip: SKIP }, async () => {
+  const plans = expectStatus(await get("/v1/billing/plans"), 200).plans;
+  const month = (amount) => ({ amount, currency: "usd", interval: "month" });
+  assert.deepEqual(
+    plans.map((p) => [p.id, p.price, p.seat_price]),
+    [
+      ["free", month(0), null],
+      ["plus", month(900), month(900)],
+      ["pro", month(2900), month(900)],
+      ["enterprise", null, null],
+    ],
+  );
+});
+
+test("buying seats sends Polar the count with the owner's seat, billed now; removing seats is credited", { skip: SKIP }, async () => {
+  const owner = await newUser("buyer");
+  const id = `sub_${owner.id}`;
+  await onPlus(owner, 1);
+  assert.deepEqual((await billing(owner)).seats, { allowed: 0, used: 0, purchased: 0, for_sale: true });
+
+  let mark = polar.requests.length;
+  for (const seats of [-1, 1001, 1.5, "2", null, undefined]) {
+    const error = expectError(await buySeats(owner, seats), 400, "validation", JSON.stringify(seats));
+    assert.equal(error.details.field, "seats");
+  }
+  expectError(await buySeats({}, 2), 401, "unauthorized");
+  assert.equal(polar.requests.length, mark, "Polar is not asked");
+
+  // the change is decided from the subscription as Polar has it, read first
+  const bought = expectStatus(await buySeats(owner, 2), 200);
+  assert.deepEqual(bought, { seats: { allowed: 2, used: 0, purchased: 2 } });
+  let sent = polar.since(mark);
+  assert.deepEqual(
+    sent.map((r) => [`${r.method} ${r.path}`, r.body]),
+    [
+      [`GET /v1/subscriptions/${id}`, null],
+      [`PATCH /v1/subscriptions/${id}`, { seats: 3, proration_behavior: "invoice" }],
+    ],
+  );
+  for (const r of sent) assert.equal(r.headers.authorization, "Bearer test-token");
+  assert.deepEqual((await billing(owner)).seats, { allowed: 2, used: 0, purchased: 2, for_sale: true });
+  assert.deepEqual((await team(owner)).seats, { allowed: 2, used: 0, enforced: true });
+
+  // the same count again changes nothing
+  mark = polar.requests.length;
+  expectError(await buySeats(owner, 2), 409, "conflict");
+  assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
+
+  // fewer seats are credited on the next invoice
+  mark = polar.requests.length;
+  assert.deepEqual(expectStatus(await buySeats(owner, 0), 200), { seats: { allowed: 0, used: 0, purchased: 0 } });
+  sent = polar.since(mark);
+  assert.deepEqual(sent.map((r) => r.body), [null, { seats: 1, proration_behavior: "prorate" }]);
+  assert.equal(polar.subscriptions.get(id).seats, 1);
+});
+
+test("seats cannot go below the people holding them, pending invites included", { skip: SKIP }, async () => {
+  const owner = await newUser("holders");
+  const slug = await newProject(owner, "holders");
+  await onPlus(owner, 3);
+  const first = expectStatus(await invite(owner, `seats-holder-a-${RUN}@example.com`, [slug]), 201);
+  expectStatus(await invite(owner, `seats-holder-b-${RUN}@example.com`, [slug]), 201);
+  expectSeatsLimit(
+    await invite(owner, `seats-holder-c-${RUN}@example.com`, [slug]),
+    { plan: "plus", used: 2, allowed: 2 },
+    /^All 2 seats are in use: each person on the team and each pending invite holds one\. Add a seat on the Billing page or cancel a pending invite\.$/,
+  );
+
+  const mark = polar.requests.length;
+  const error = expectError(await buySeats(owner, 1), 409, "conflict");
+  assert.deepEqual(error.details, { used: 2 });
+  assert.equal(polar.requests.length, mark, "Polar is not asked");
+
+  // canceling an invite frees its seat
+  expectStatus(await del(`/v1/team/invites/${first.id}`, owner.token), 200);
+  assert.deepEqual(expectStatus(await buySeats(owner, 1), 200), { seats: { allowed: 1, used: 1, purchased: 1 } });
+  assert.deepEqual((await team(owner)).seats, { allowed: 1, used: 1, enforced: true });
+});
+
+test("the seats Polar reports apply: the subscription's seats less the owner's", { skip: SKIP }, async () => {
+  const owner = await newUser("reported");
+  const seats = async () => (await billing(owner)).seats;
+  await onPlus(owner, 5);
+  assert.deepEqual(await seats(), { allowed: 4, used: 0, purchased: 4, for_sale: true });
+  await onPlus(owner, 1);
+  assert.equal((await seats()).purchased, 0);
+  await onPlus(owner, 3, { product_id: "prod_pro" });
+  assert.deepEqual([(await billing(owner)).plan.id, (await seats()).allowed], ["pro", 2]);
+  // a subscription without seats, as a product not sold per seat has, buys none
+  await onPlus(owner, null);
+  assert.deepEqual(await seats(), { allowed: 0, used: 0, purchased: 0, for_sale: true });
+  await onPlus(owner, 3);
+
+  // a subscription set to end sells no seats until it is resumed
+  await onPlus(owner, 3, { cancel_at_period_end: true });
+  assert.deepEqual(await seats(), { allowed: 2, used: 0, purchased: 2, for_sale: false });
+  assert.match(expectError(await buySeats(owner, 3), 409, "conflict").message, /Resume it under Manage subscription/);
+  // an ended one has none
+  await webhook("subscription.revoked", subscription(owner, { seats: 3, status: "canceled", ended_at: new Date().toISOString() }));
+  assert.deepEqual(await seats(), { allowed: 0, used: 0, purchased: 0, for_sale: false });
+});
+
+test("with fewer seats than people, those who joined last are suspended until seats return; keep chooses whom", { skip: SKIP }, async () => {
+  const owner = await newUser("order");
+  const first = await newUser("first");
+  const second = await newUser("second");
+  const slug = await newProject(owner, "order");
+  const project = `/v1/projects/${slug}`;
+  await onPlus(owner, 3);
+  await join(owner, first, [slug]);
+  await join(owner, second, [slug]);
+  for (const user of [first, second]) expectStatus(await get(project, user.token), 200, user.name);
+
+  // Polar now reports one member seat: the second person, who joined last, is suspended
+  await onPlus(owner, 2);
+  expectStatus(await get(project, first.token), 200, "first");
+  expectSuspended(await get(project, second.token), "read");
+  expectSuspended(await put(`${project}/translations`, { key: "a", language: "en", text: "Hello" }, second.token), "write");
+  expectSuspended(await get(`${project}/members`, second.token), "members");
+  const listed = expectStatus(await get("/v1/projects", second.token), 200).data;
+  assert.deepEqual(listed.map((p) => [p.slug, p.role, p.suspended]), [[slug, "member", true]]);
+  let now = await team(owner);
+  assert.deepEqual(now.seats, { allowed: 1, used: 2, enforced: true });
+  assert.deepEqual(now.members.map((m) => [m.user_id, m.suspended]), [
+    [first.id, false],
+    [second.id, true],
+  ]);
+  const people = expectStatus(await get(`${project}/members`, owner.token), 200).data;
+  assert.deepEqual(people.map((p) => [p.user_id, p.suspended]), [
+    [owner.id, false],
+    [first.id, false],
+    [second.id, true],
+  ]);
+  // a suspended member cannot approve a sign-in to the project either
+  const started = expectStatus(await post("/v1/auth/device", { project: slug }, undefined, { "cf-connecting-ip": "203.0.113.92" }), 201);
+  const code = encodeURIComponent(started.user_code);
+  assert.equal(expectStatus(await get(`/v1/auth/device/${code}`, second.token), 200).project, null);
+  expectSuspended(await post(`/v1/auth/device/${code}/approve`, undefined, second.token), "approve");
+
+  // keeping the second person suspends the first instead
+  const kept = expectStatus(await patch(`/v1/team/members/${second.id}`, { keep: true }, owner.token), 200);
+  assert.equal(kept.suspended, false);
+  expectStatus(await get(project, second.token), 200, "kept");
+  expectSuspended(await get(project, first.token), "first, now last");
+  now = await team(owner);
+  assert.deepEqual(now.members.map((m) => [m.user_id, m.suspended]), [
+    [second.id, false],
+    [first.id, true],
+  ]);
+
+  // seats come back: everyone works again, nothing was lost
+  await onPlus(owner, 3);
+  for (const user of [first, second]) expectStatus(await get(project, user.token), 200, user.name);
+
+  // a suspended member can still leave, which frees their seat
+  await onPlus(owner, 2);
+  expectSuspended(await get(project, first.token), "first");
+  expectStatus(await del(`${project}/members/${first.id}`, first.token), 200, "leave");
+  now = await team(owner);
+  assert.deepEqual([now.seats, now.members.map((m) => [m.user_id, m.suspended])], [{ allowed: 1, used: 1, enforced: true }, [[second.id, false]]]);
+
+  // an invite held its seat, so accepting it works even after seats shrank; the newcomer waits
+  await onPlus(owner, 3);
+  const third = await newUser("third");
+  const held = expectStatus(await invite(owner, third.email, [slug]), 201);
+  await onPlus(owner, 2);
+  expectStatus(await accept(held, third), 200, "accept");
+  expectSuspended(await get(project, third.token), "newcomer");
+  expectStatus(await get(project, second.token), 200, "second");
+});
+
+test("the end of the subscription suspends every member; the owner keeps working", { skip: SKIP }, async () => {
+  const owner = await newUser("ended");
+  const member = await newUser("ended-member");
+  const slug = await newProject(owner, "ended");
+  const project = `/v1/projects/${slug}`;
+  await onPlus(owner, 2);
+  await join(owner, member, [slug]);
+  expectStatus(await get(project, member.token), 200);
+
+  await webhook("subscription.revoked", subscription(owner, { seats: 2, status: "canceled", ended_at: new Date().toISOString() }));
+  assert.equal((await billing(owner)).plan.id, "free");
+  expectSuspended(await get(project, member.token), "member");
+  expectStatus(await importTexts(owner, slug, { a: "Still mine" }), 200, "owner write");
+  const now = await team(owner);
+  assert.deepEqual([now.seats, now.members.map((m) => m.suspended)], [{ allowed: 0, used: 1, enforced: true }, [true]]);
+
+  // a new subscription with a member seat brings them back
+  await webhook("subscription.active", subscription(owner, { id: `sub_again_${owner.id}`, seats: 2 }));
+  expectStatus(await get(project, member.token), 200, "back");
+});
+
+test("what members write counts against the owner's words and AI credits, never their own", { skip: SKIP }, async (t) => {
+  const owner = await newUser("payer");
+  const member = await newUser("writer");
+  const slug = await newProject(owner, "payer", ["vi"]);
+  const project = `/v1/projects/${slug}`;
+  await onPlus(owner, 2);
+  await join(owner, member, [slug]);
+  const words = async (user) => (await billing(user)).usage.words;
+  const planCredits = async (user) => (await billing(user)).credits.plan_left;
+
+  expectStatus(await importTexts(member, slug, { "w.a": "one two three" }), 200, "write");
+  assert.deepEqual([await words(owner), await words(member)], [3, 0]);
+
+  // the owner's credits pay for machine translation a member asks for
+  setAccount(owner, { plan_credits: 0, purchased_credits: 0 });
+  const refused = expectError(await post(`${project}/translate`, { language: "vi" }, member.token), 402, "plan_limit");
+  assert.deepEqual(refused.details, { limit: "credits", plan: "plus", used: 1000, allowed: 1000, needed: 3, upgrade_url: UPGRADE_URL });
+  assert.match(refused.message, /the account that owns this project has 0 left/);
+  setAccount(owner, { plan_credits: 50 });
+  const translated = await post(`${project}/translate`, { language: "vi" }, member.token);
+  t.diagnostic(translated.status === 200 ? "Workers AI answered: checked the credits charged" : "no Workers AI here: checked the refund");
+  if (translated.status === 200) {
+    assert.equal(await planCredits(owner), 50 - (translated.body.translated ? 3 : 0));
+  } else {
+    expectError(translated, 502, "mt_unavailable");
+    assert.equal(await planCredits(owner), 50);
+  }
+  assert.deepEqual([await planCredits(member), (await billing(member)).credits.purchased], [100, 0]);
+
+  // the owner's words limit applies to what a member writes
+  setAccount(owner, { plan: "enterprise", words_limit: 5 });
+  const full = expectError(await importTexts(member, slug, { "w.b": "four five six" }), 402, "plan_limit");
+  const { used, ...limit } = full.details;
+  assert.deepEqual(limit, { limit: "words", plan: "enterprise", allowed: 5, needed: 3, upgrade_url: UPGRADE_URL });
+  assert.equal(used, await words(owner));
+  assert.equal(await words(member), 0);
+});
+
+test("an admin sets Enterprise seats: unlimited by default, a number, or -1 for unlimited", { skip: SKIP }, async () => {
+  const admin = await adminUser();
+  const owner = await newUser("enterprise");
+  const first = await newUser("ent-first");
+  const second = await newUser("ent-second");
+  const slug = await newProject(owner, "enterprise");
+  const project = `/v1/projects/${slug}`;
+  const set = (body) => adminSet(owner, body);
+  const found = async () => {
+    const res = expectStatus(await get(`/v1/admin/accounts?q=${encodeURIComponent(owner.email)}`, admin.token), 200);
+    assert.equal(res.data.length, 1);
+    return res.data[0].seats;
+  };
+
+  for (const [body, why] of [
+    [{ plan: "plus", seats: 2 }, "a plan other than Enterprise"],
+    [{ plan: "enterprise", seats: -2 }, "below -1"],
+    [{ plan: "enterprise", seats: 1.5 }, "not whole"],
+    [{ plan: "enterprise", seats: "3" }, "not a number"],
+  ]) {
+    const error = expectError(await set(body), 400, "validation", why);
+    assert.equal(error.details.field, "seats", why);
+  }
+
+  // Enterprise's own seats are unlimited
+  assert.deepEqual(expectStatus(await set({ plan: "enterprise" }), 200).seats, { allowed: null, used: 0, purchased: 0, override: null });
+  await join(owner, first, [slug]);
+  await join(owner, second, [slug]);
+  expectStatus(await invite(owner, `seats-ent-pending-${RUN}@example.com`, [slug]), 201);
+  assert.deepEqual((await billing(owner)).seats, { allowed: null, used: 3, purchased: 0, for_sale: false });
+  assert.match(expectError(await buySeats(owner, 5), 409, "conflict").message, /Enterprise/);
+
+  // a number limits them, and suspends those beyond it
+  const limited = expectStatus(await set({ plan: "enterprise", seats: 1 }), 200);
+  assert.deepEqual(limited.seats, { allowed: 1, used: 3, purchased: 0, override: 1 });
+  assert.deepEqual(await found(), { allowed: 1, used: 3, purchased: 0, override: 1 });
+  expectStatus(await get(project, first.token), 200, "first");
+  expectSuspended(await get(project, second.token), "second");
+  expectSeatsLimit(
+    await invite(owner, `seats-ent-more-${RUN}@example.com`, [slug]),
+    { plan: "enterprise", used: 3, allowed: 1 },
+    /^All 1 seat is in use/,
+  );
+
+  // -1 is unlimited; null, like leaving it out, is the plan's
+  assert.deepEqual(expectStatus(await set({ plan: "enterprise", seats: -1 }), 200).seats, { allowed: null, used: 3, purchased: 0, override: -1 });
+  expectStatus(await get(project, second.token), 200, "unlimited");
+  assert.deepEqual(expectStatus(await set({ plan: "enterprise", seats: 0 }), 200).seats.allowed, 0);
+  expectSuspended(await get(project, first.token), "no seats");
+  assert.deepEqual(expectStatus(await set({ plan: "enterprise", seats: null }), 200).seats, { allowed: null, used: 3, purchased: 0, override: null });
+  expectStatus(await get(project, first.token), 200, "the plan's seats");
+
+  // another plan has its own seats: Plus without a subscription has none
+  assert.deepEqual(expectStatus(await set({ plan: "plus" }), 200).seats, { allowed: 0, used: 3, purchased: 0, override: null });
+  expectSuspended(await get(project, first.token), "Plus without seats");
+});
+
+test("an upgrade keeps the seats bought, setting them again when Polar's switch dropped them", { skip: SKIP }, async () => {
+  const checkout = (user, product) => post("/v1/billing/checkout", { product }, user.token);
+  const owner = await newUser("upgrade");
+  const id = `sub_${owner.id}`;
+  await onPlus(owner, 3);
+
+  // Polar keeps the seats: the switch alone
+  let mark = polar.requests.length;
+  assert.deepEqual(expectStatus(await checkout(owner, "pro"), 200), { changed: true, effective: "now" });
+  assert.deepEqual(
+    polar.since(mark).map((r) => [`${r.method} ${r.path}`, r.body]),
+    [
+      [`GET /v1/subscriptions/${id}`, null],
+      [`PATCH /v1/subscriptions/${id}`, { product_id: "prod_pro", proration_behavior: "invoice" }],
+    ],
+  );
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+  let view = await billing(owner);
+  assert.deepEqual([view.plan.id, view.seats.purchased], ["pro", 2]);
+
+  // a downgrade waits for the next period and asks nothing about seats
+  mark = polar.requests.length;
+  assert.deepEqual(expectStatus(await checkout(owner, "plus"), 200), { changed: true, effective: "next_period" });
+  assert.deepEqual(polar.since(mark).map((r) => r.body), [{ product_id: "prod_plus", proration_behavior: "next_period" }]);
+
+  // Polar drops the seats to its minimum on a switch: they are set again, billed now
+  polar.seatsOnSwitch = "reset";
+  try {
+    const other = await newUser("upgrade-reset");
+    const otherId = `sub_${other.id}`;
+    await onPlus(other, 3);
+    mark = polar.requests.length;
+    assert.deepEqual(expectStatus(await checkout(other, "pro"), 200), { changed: true, effective: "now" });
+    assert.deepEqual(
+      polar.since(mark).map((r) => [`${r.method} ${r.path}`, r.body]),
+      [
+        [`GET /v1/subscriptions/${otherId}`, null],
+        [`PATCH /v1/subscriptions/${otherId}`, { product_id: "prod_pro", proration_behavior: "invoice" }],
+        [`PATCH /v1/subscriptions/${otherId}`, { seats: 3, proration_behavior: "invoice" }],
+      ],
+    );
+    await webhook("subscription.updated", polar.subscriptions.get(otherId));
+    view = await billing(other);
+    assert.deepEqual([view.plan.id, view.seats.purchased], ["pro", 2]);
+
+    // without member seats there is nothing to keep
+    const single = await newUser("upgrade-single");
+    await onPlus(single, 1);
+    mark = polar.requests.length;
+    expectStatus(await checkout(single, "pro"), 200);
+    assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET", "PATCH"]);
+  } finally {
+    polar.seatsOnSwitch = "keep";
+  }
+});
+
+test("the API keys and webhooks a suspended member created pause until seats return; the owner's keep working", { skip: SKIP }, async () => {
+  const { createServer } = await import("node:http");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      received.push({ path: req.url, key: JSON.parse(body).data?.key });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const owner = await newUser("paused");
+    const member = await newUser("paused-member");
+    const slug = await newProject(owner, "paused");
+    const project = `/v1/projects/${slug}`;
+    await onPlus(owner, 2);
+    await join(owner, member, [slug]);
+    const url = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
+    const memberKey = expectStatus(await post(`${project}/api-keys`, { name: "member-ci", scopes: "read,write" }, member.token), 201, "member key");
+    const ownerKey = expectStatus(await post(`${project}/api-keys`, { name: "owner-ci", scopes: "read" }, owner.token), 201, "owner key");
+    const hook = async (name, token) =>
+      expectStatus(await post(`${project}/webhooks`, { url: url(name), events: ["key.created"] }, token), 201, name).id;
+    const memberHook = await hook("member", member.token);
+    await hook("owner", owner.token);
+    const paused = async (path) =>
+      Object.fromEntries(expectStatus(await get(`${project}${path}`, owner.token), 200).data.map((item) => [item.id, item.paused]));
+    // Creates a key and returns the webhooks that got its key.created: once the expected ones have
+    // it, a moment more for any other delivery of the same event.
+    const deliveredTo = async (key, expected) => {
+      expectStatus(await post(`${project}/keys`, { key }, owner.token), 201, "key");
+      const paths = () => received.filter((r) => r.key === key).map((r) => r.path.slice(1)).sort();
+      for (let i = 0; i < 40 && paths().length < expected.length; i++) await sleep(250);
+      await sleep(500);
+      return paths();
+    };
+    assert.deepEqual(await deliveredTo("paused.one", ["member", "owner"]), ["member", "owner"]);
+
+    // Polar reports no member seat: the member's key gets what the member gets, their webhook rests
+    await onPlus(owner, 1);
+    expectSuspended(await get(project, memberKey.key), "the member's key");
+    expectSuspended(await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }, memberKey.key, { accept: "application/json, text/event-stream" }), "MCP");
+    expectStatus(await get(project, ownerKey.key), 200, "the owner's key");
+    assert.deepEqual(await paused("/api-keys"), { [memberKey.id]: true, [ownerKey.id]: false });
+    assert.deepEqual(Object.values(await paused("/webhooks")).sort(), [false, true]);
+    assert.equal((await paused("/webhooks"))[memberHook], true);
+    assert.deepEqual(await deliveredTo("paused.two", ["owner"]), ["owner"]);
+    const refused = expectError(await post(`${project}/webhooks/${memberHook}/test`, undefined, owner.token), 409, "conflict");
+    assert.match(refused.message, /the seat of the person who created it is suspended/);
+
+    // seats return: both work again, and nothing was deleted
+    await onPlus(owner, 2);
+    expectStatus(await get(project, memberKey.key), 200, "back");
+    assert.deepEqual(await paused("/api-keys"), { [memberKey.id]: false, [ownerKey.id]: false });
+    assert.deepEqual(await deliveredTo("paused.three", ["member", "owner"]), ["member", "owner"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("the API keys members create count against the project's keys on the owner's plan", { skip: SKIP }, async () => {
+  const owner = await newUser("key-limit");
+  const member = await newUser("key-limit-member");
+  const slug = await newProject(owner, "key-limit");
+  expectStatus(await adminSet(owner, { plan: "enterprise", api_keys_per_project: 2 }), 200, "enterprise");
+  await join(owner, member, [slug]);
+  const createKey = (user) => post(`/v1/projects/${slug}/api-keys`, { name: user.name }, user.token);
+  expectStatus(await createKey(member), 201, "the member's first");
+  expectStatus(await createKey(owner), 201, "the owner's");
+  for (const user of [member, owner]) {
+    const refused = expectError(await createKey(user), 402, "plan_limit", user.name);
+    assert.deepEqual(refused.details, { limit: "api_keys", plan: "enterprise", used: 2, allowed: 2, needed: 1, upgrade_url: UPGRADE_URL });
+  }
+});
+
+test("Plus without seats bought says so when inviting; invites sent at once take exactly the free seats", { skip: SKIP }, async () => {
+  const owner = await newUser("rush");
+  const slug = await newProject(owner, "rush");
+  await onPlus(owner, 1);
+  expectSeatsLimit(
+    await invite(owner, `seats-rush-early-${RUN}@example.com`, [slug]),
+    { plan: "plus", used: 0, allowed: 0 },
+    /^The Plus plan has no seats yet: each person on a team and each pending invite holds one\. Add a seat on the Billing page to invite someone\.$/,
+  );
+
+  await onPlus(owner, 4);
+  const sent = await Promise.all(Array.from({ length: 7 }, (_, i) => invite(owner, `seats-rush-${i}-${RUN}@example.com`, [slug])));
+  assert.deepEqual(sent.map((r) => r.status).sort(), [201, 201, 201, 402, 402, 402, 402]);
+  for (const refused of sent.filter((r) => r.status === 402)) assert.equal(refused.body.error.details.limit, "seats");
+  assert.deepEqual((await team(owner)).seats, { allowed: 3, used: 3, enforced: true });
+});
+
+test("seats follow the subscription as Polar has it now; lowering them is undone only when Polar refuses it", { skip: SKIP }, async () => {
+  const owner = await newUser("live");
+  const id = `sub_${owner.id}`;
+  await onPlus(owner, 3);
+  const purchased = async () => (await billing(owner)).seats.purchased;
+
+  // seats changed in Polar's portal, whose webhook has not come yet: the change starts from them
+  polar.subscriptions.set(id, { ...polar.subscriptions.get(id), seats: 5, modified_at: new Date().toISOString() });
+  let mark = polar.requests.length;
+  assert.match(expectError(await buySeats(owner, 4), 409, "conflict").message, /already has 4 seats/);
+  assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
+  assert.equal(await purchased(), 4, "the state read applies");
+
+  // Polar cannot be read: 502, and nothing is asked or stored
+  polar.failures = 1;
+  mark = polar.requests.length;
+  expectError(await buySeats(owner, 6), 502, "billing_unavailable");
+  assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
+  assert.equal(await purchased(), 4);
+
+  // Polar fails to add seats: 502, and the seats stay
+  polar.failSeats = 1;
+  expectError(await buySeats(owner, 6), 502, "billing_unavailable");
+  assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
+
+  try {
+    // Polar refuses fewer seats (HTTP 4xx), which were stored first: they come back
+    polar.failSeats = 1;
+    polar.failSeatsStatus = 422;
+    mark = polar.requests.length;
+    expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+    assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
+    assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
+
+    // Polar's answer leaves unknown whether it lowered them (HTTP 5xx): the lower count stays, the
+    // stricter one for invites, until Polar's state is read again
+    polar.failSeats = 1;
+    polar.failSeatsStatus = 500;
+    mark = polar.requests.length;
+    expectError(await buySeats(owner, 2), 502, "billing_unavailable");
+    assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 3]]);
+    assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [2, 5]);
+  } finally {
+    polar.failSeats = 0;
+    polar.failSeatsStatus = 500;
+  }
+  // the next change starts from the subscription as Polar has it
+  mark = polar.requests.length;
+  assert.deepEqual(expectStatus(await buySeats(owner, 1), 200).seats, { allowed: 1, used: 0, purchased: 1 });
+  assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
+});
+
+test("a seat change confirmed from a count Polar no longer has is refused with Polar's count, and goes through confirmed from it", { skip: SKIP }, async () => {
+  const owner = await newUser("expected");
+  const id = `sub_${owner.id}`;
+  const change = (body) => post("/v1/billing/seats", body, owner.token);
+  // seats changed in Polar's portal, whose webhook has not come yet
+  const changedInPortal = (seats) =>
+    polar.subscriptions.set(id, { ...polar.subscriptions.get(id), seats, modified_at: new Date().toISOString() });
+  // Refused: Polar is only read, and the account shows the member seats Polar has.
+  async function refused(body, purchased) {
+    const mark = polar.requests.length;
+    const error = expectError(await change(body), 409, "conflict", JSON.stringify(body));
+    assert.deepEqual(error.details, { purchased });
+    assert.equal(
+      error.message,
+      `The subscription now has ${purchased} seats for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.`,
+    );
+    assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`], "nothing is sent to Polar");
+    assert.deepEqual((await billing(owner)).seats, { allowed: purchased, used: 0, purchased, for_sale: true });
+  }
+  // Goes through: Polar is read, then sent the seats with the owner's, billed as `proration` says.
+  async function changed(body, proration) {
+    const mark = polar.requests.length;
+    const seats = body.seats;
+    assert.deepEqual(expectStatus(await change(body), 200, JSON.stringify(body)).seats, { allowed: seats, used: 0, purchased: seats });
+    assert.deepEqual(
+      polar.since(mark).map((r) => [r.method, r.body]),
+      [
+        ["GET", null],
+        ["PATCH", { seats: seats + 1, proration_behavior: proration }],
+      ],
+    );
+    assert.equal(polar.subscriptions.get(id).seats, seats + 1);
+  }
+
+  await onPlus(owner, 6);
+  const mark = polar.requests.length;
+  for (const expected of [-1, 2 ** 53, 2.5, "5", null, true]) {
+    const error = expectError(await change({ seats: 4, expected }), 400, "validation", JSON.stringify(expected));
+    assert.equal(error.details.field, "expected");
+  }
+  assert.equal(polar.requests.length, mark, "Polar is not asked");
+
+  // "Remove 1 seat" confirmed from 5 while Polar has 2: 2 added seats are not billed
+  changedInPortal(3);
+  await refused({ seats: 4, expected: 5 }, 2);
+  // "Add 1 seat" confirmed from 5 while Polar has 2: 4 added seats are not billed
+  await onPlus(owner, 6);
+  changedInPortal(3);
+  await refused({ seats: 6, expected: 5 }, 2);
+  // "Remove 1 seat" confirmed from 5 while Polar has 6: the stored count is not lowered to 4
+  await onPlus(owner, 6);
+  changedInPortal(7);
+  await refused({ seats: 4, expected: 5 }, 6);
+
+  // confirmed again from the count Polar has: seats added are billed now, seats removed credited
+  await changed({ seats: 7, expected: 6 }, "invoice");
+  // what counts is Polar's count, not the stored one, which waits on the webhook
+  changedInPortal(4);
+  await changed({ seats: 1, expected: 3 }, "prorate");
+  // without expected, the change starts from whatever count Polar has, as before
+  changedInPortal(6);
+  await changed({ seats: 3 }, "prorate");
+  changedInPortal(2);
+  await changed({ seats: 3 }, "invoice");
+
+  // seats set in the portal above the 1,000 a change can ask for: the owner can still come down,
+  // confirmed from the count Polar has, and a stale confirmation is still refused
+  changedInPortal(1002);
+  await refused({ seats: 1000, expected: 1005 }, 1001);
+  await changed({ seats: 1000, expected: 1001 }, "prorate");
+});
+
+test("lowering seats counts the people holding them in the same statement as it stores the new count", { skip: SKIP }, async () => {
+  const owner = await newUser("lower");
+  const slug = await newProject(owner, "lower");
+  const id = `sub_${owner.id}`;
+  await onPlus(owner, 3);
+
+  // an invite sent while the instance reads Polar takes a seat: lowering to none is refused, and
+  // Polar is not asked to change anything
+  let held = polar.hold("GET");
+  let mark = polar.requests.length;
+  const lowering = buySeats(owner, 0);
+  await held.arrived;
+  expectStatus(await invite(owner, `seats-lower-a-${RUN}@example.com`, [slug]), 201, "invite meanwhile");
+  held.release();
+  const refused = expectError(await lowering, 409, "conflict");
+  assert.deepEqual(refused.details, { used: 1 });
+  assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
+  assert.deepEqual([(await billing(owner)).seats.purchased, polar.subscriptions.get(id).seats], [2, 3]);
+
+  // once the lower count is stored, an invite sent while Polar is asked finds no seat for it
+  held = polar.hold("PATCH");
+  const lowered = buySeats(owner, 1);
+  await held.arrived;
+  expectSeatsLimit(await invite(owner, `seats-lower-b-${RUN}@example.com`, [slug]), { plan: "plus", used: 1, allowed: 1 }, /^All 1 seat is in use/);
+  held.release();
+  assert.deepEqual(expectStatus(await lowered, 200).seats, { allowed: 1, used: 1, purchased: 1 });
+  assert.equal(polar.subscriptions.get(id).seats, 2);
+});
+
+test("an upgrade keeps the seats Polar has just before the switch, and says so when it cannot", { skip: SKIP }, async () => {
+  const checkout = (user) => post("/v1/billing/checkout", { product: "pro" }, user.token);
+  polar.seatsOnSwitch = "reset";
+  try {
+    // seats added in Polar's portal, whose webhook has not come yet, are the ones kept
+    const owner = await newUser("upgrade-live");
+    const id = `sub_${owner.id}`;
+    await onPlus(owner, 3);
+    polar.subscriptions.set(id, { ...polar.subscriptions.get(id), seats: 4, modified_at: new Date().toISOString() });
+    const mark = polar.requests.length;
+    assert.deepEqual(expectStatus(await checkout(owner), 200), { changed: true, effective: "now" });
+    assert.deepEqual(
+      polar.since(mark).map((r) => [r.method, r.body]),
+      [
+        ["GET", null],
+        ["PATCH", { product_id: "prod_pro", proration_behavior: "invoice" }],
+        ["PATCH", { seats: 4, proration_behavior: "invoice" }],
+      ],
+    );
+
+    // the switch happened, but setting the seats again failed: 502 says so
+    const other = await newUser("upgrade-fails");
+    await onPlus(other, 3);
+    polar.failSeats = 1;
+    const failed = expectError(await checkout(other), 502, "billing_unavailable");
+    assert.equal(failed.message, "The plan changed, but Polar did not keep the subscription's 2 member seats. Set them again on the Billing page.");
+    assert.deepEqual([polar.subscriptions.get(`sub_${other.id}`).product_id, polar.subscriptions.get(`sub_${other.id}`).seats], ["prod_pro", 1]);
+  } finally {
+    polar.seatsOnSwitch = "keep";
+    polar.failSeats = 0;
+  }
+});
+
+test("an upgrade is decided again from the subscription as Polar has it now, before anything is billed", { skip: SKIP }, async () => {
+  const checkout = (user) => post("/v1/billing/checkout", { product: "pro" }, user.token);
+  const owner = await newUser("upgrade-recheck");
+  const id = `sub_${owner.id}`;
+  // a change made in Polar's portal, whose webhook has not come yet
+  const changedInPortal = (fields) =>
+    polar.subscriptions.set(id, { ...polar.subscriptions.get(id), ...fields, modified_at: new Date().toISOString() });
+
+  // set to end: 409, and the plan is not switched
+  await onPlus(owner, 3);
+  changedInPortal({ cancel_at_period_end: true });
+  let mark = polar.requests.length;
+  assert.match(expectError(await checkout(owner), 409, "conflict").message, /^The subscription ends at the end of this period\. Resume it/);
+  assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`]);
+  assert.equal((await billing(owner)).subscription.cancel_at_period_end, true, "the state read applies");
+  assert.equal(polar.subscriptions.get(id).product_id, "prod_plus");
+
+  // switched to Pro already: 409
+  await onPlus(owner, 3);
+  changedInPortal({ product_id: "prod_pro" });
+  mark = polar.requests.length;
+  assert.equal(expectError(await checkout(owner), 409, "conflict").message, "This account is already on Pro.");
+  assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
+
+  // ended: there is nothing to switch, so Pro is bought with a checkout, as once the webhook came
+  await onPlus(owner, 3);
+  changedInPortal({ status: "canceled", ended_at: new Date().toISOString() });
+  mark = polar.requests.length;
+  assert.match(expectStatus(await checkout(owner), 200).url, /^https:\/\/polar\.test\/checkout\//);
+  assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`, "POST /v1/checkouts/"]);
+  assert.equal((await billing(owner)).plan.id, "free");
+});

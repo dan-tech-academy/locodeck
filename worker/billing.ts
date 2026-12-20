@@ -1,11 +1,12 @@
 // Billing and instance administration for an instance that sells locodeck with Polar (worker/polar.ts):
-// the plans with their prices, an account's plan and balances, checkout and plan switches, the
-// customer portal, Polar's webhook, and the tools instance admins (ADMIN_EMAILS) use to set an
-// account's plan and grant credits. Plans and balances live in worker/plans.ts.
+// the plans with their prices, an account's plan, balances and seats, checkout, plan switches and
+// seat changes, the customer portal, Polar's webhook, and the tools instance admins (ADMIN_EMAILS)
+// use to set an account's plan and grant credits. Plans, balances and seats live in worker/plans.ts.
 //
-// Payments never change an account directly: Polar reports them with signed webhooks, and only the
-// webhook changes plans and adds purchased credits. A checkout or a plan switch asks Polar to act and
-// answers at once; the dashboard waits for the webhook. A subscription webhook is only a notice: the
+// Payments never change an account directly: Polar reports them with signed webhooks, and the
+// subscription states Polar reports change plans and seats; only the webhook adds purchased credits.
+// A checkout or a plan switch asks Polar to act and answers at once; the dashboard waits for the
+// webhook. A seat change applies the subscription Polar answers with at once, as the webhook would. A subscription webhook is only a notice: the
 // subscription's state is read from Polar when it arrives, so deliveries may come in any order.
 // Without billing configured (billingEnabled) the plans read as unpriced, checkout, portal and
 // webhook answer 404 billing_disabled, and the admin tools still work.
@@ -21,10 +22,15 @@ import {
   accountPlanInsert,
   applySubscription,
   billingEnabled,
+  countSeatsUsed,
+  countSeatsUsedFor,
   getAccountPlan,
   grantCredits,
   isPlanId,
   listAccountPlans,
+  seatsAllowed,
+  seatsBought,
+  seatsUsedSql,
   setPlan,
 } from "./plans.ts";
 import type { AccountPlan, Plan, PlanOverrides, SubscriptionPlanId } from "./plans.ts";
@@ -33,11 +39,16 @@ import {
   createPortalSession,
   creditPacks,
   getSubscription,
+  planPrice,
+  polarRefused,
   productPrice,
+  productPrices,
+  setSubscriptionSeats,
+  subscriptionSeats,
   switchSubscription,
   verifyWebhook,
 } from "./polar.ts";
-import type { Price } from "./polar.ts";
+import type { Price, ProductPrices } from "./polar.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { err, json, optString, uuid } from "./util.ts";
 
@@ -131,12 +142,14 @@ async function sessionUser(c: Ctx, actor: { userId: string }): Promise<UserRow> 
 
 // ---------- views ----------
 
-// The plans the instance sells, from Free to Enterprise.
-function planEntry(plan: Plan, price: Price | null) {
+// The plans the instance sells, from Free to Enterprise. `price` is what the plan costs with the
+// owner's own seat; `seatPrice` what each person invited adds, on a plan sold per seat.
+function planEntry(plan: Plan, price: Price | null, seatPrice: Price | null = null) {
   return {
     id: plan.id,
     name: plan.name,
     price,
+    seat_price: seatPrice,
     words: plan.words,
     monthly_credits: plan.monthly_credits,
     api_keys_per_project: plan.api_keys_per_project,
@@ -150,7 +163,25 @@ const planLeft = (account: AccountPlan) => (account.limits.monthly_credits === n
 
 const isSubscriptionPlan = (plan: string): plan is SubscriptionPlanId => plan === "plus" || plan === "pro";
 
-function accountView(account: AccountPlan) {
+const liveSubscription = (account: AccountPlan) =>
+  account.subscription_id !== null && LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? "");
+
+/**
+ * Why the account cannot buy or remove seats now, or null when it can: seats are sold with a live
+ * Plus or Pro subscription that is not set to end.
+ */
+function seatsNotForSale(account: AccountPlan): string | null {
+  if (account.plan === "enterprise") return "This account is on Enterprise, whose seats the instance admin sets.";
+  if (!isSubscriptionPlan(account.plan) || !liveSubscription(account)) {
+    return "Seats are bought with a Plus or Pro subscription, which this account does not have. Upgrade first.";
+  }
+  if (account.cancel_at_period_end) {
+    return "The subscription ends at the end of this period. Resume it under Manage subscription first, then change seats.";
+  }
+  return null;
+}
+
+function accountView(account: AccountPlan, seatsUsed: number) {
   const subscribed = isSubscriptionPlan(account.plan) ? account.plan : null;
   return {
     plan: { id: account.plan, name: PLANS[account.plan].name },
@@ -173,10 +204,22 @@ function accountView(account: AccountPlan) {
             // the account's period is the subscription's only while the subscription sets the plan
             current_period_end: subscribed ? account.period_end : null,
           },
+    // the people the account's team may hold (null: unlimited), those holding a seat (team members
+    // and pending invites), the member seats bought through Polar, and whether seats can be bought
+    seats: {
+      allowed: seatsAllowed(account),
+      used: seatsUsed,
+      purchased: account.seats_purchased,
+      for_sale: seatsNotForSale(account) === null,
+    },
   };
 }
 
-function adminAccountView(user: UserRow, account: AccountPlan) {
+// The admin's seat override as stored: null for the plan's seats, -1 for unlimited, else the number.
+const seatsOverride = (account: AccountPlan) =>
+  account.overrides.seats === undefined ? null : account.overrides.seats === null ? -1 : account.overrides.seats;
+
+function adminAccountView(user: UserRow, account: AccountPlan, seatsUsed: number) {
   return {
     id: user.id,
     email: user.email,
@@ -185,26 +228,36 @@ function adminAccountView(user: UserRow, account: AccountPlan) {
     limits: account.limits,
     usage: { words: account.words_used },
     credits: { plan_left: planLeft(account), purchased: account.purchased_credits },
+    seats: { allowed: seatsAllowed(account), used: seatsUsed, purchased: account.seats_purchased, override: seatsOverride(account) },
   };
 }
 
 // ---------- plans and the account ----------
 
 // Public: the pricing page shows it to visitors. Prices come from Polar; when Polar cannot be
-// reached the paid entries have no price rather than the page failing.
+// reached the paid entries have no price rather than the page failing. A plan sold per seat costs
+// its fixed price plus the owner's own seat (planPrice), and seat_price is what each person invited
+// adds.
 billingRoutes.get("/plans", async (c) => {
   const config = billingConfig(c.env);
   const contact_url = contactUrl(c.env);
   if (!config) {
     return json({ enabled: false, plans: PLAN_IDS.map((id) => planEntry(PLANS[id], null)), credit_packs: [], contact_url });
   }
-  // productPrice logs what went wrong; the page shows "Price not available" for that entry
+  // productPrices logs what went wrong; the page shows "Price not available" for that entry
+  const NO_PRICES: ProductPrices = { fixed: null, seat: null };
+  const prices = (productId: string) => productPrices(c.env, productId).catch(() => NO_PRICES);
   const price = (productId: string) => productPrice(c.env, productId).catch(() => null);
   const packIds = [...config.packs.keys()];
-  const [plus, pro, ...packPrices] = await Promise.all([price(config.plus), price(config.pro), ...packIds.map(price)]);
+  const [plus, pro, ...packPrices] = await Promise.all([prices(config.plus), prices(config.pro), ...packIds.map(price)]);
   return json({
     enabled: true,
-    plans: [planEntry(PLANS.free, FREE_PRICE), planEntry(PLANS.plus, plus), planEntry(PLANS.pro, pro), planEntry(PLANS.enterprise, null)],
+    plans: [
+      planEntry(PLANS.free, FREE_PRICE),
+      planEntry(PLANS.plus, planPrice(plus), plus.seat),
+      planEntry(PLANS.pro, planPrice(pro), pro.seat),
+      planEntry(PLANS.enterprise, null),
+    ],
     credit_packs: packIds.map((id, i) => ({ id, credits: config.packs.get(id) ?? 0, price: packPrices[i] ?? null })),
     contact_url,
   });
@@ -230,12 +283,44 @@ billingRoutes.get("/", async (c) => {
   const admin = isAdminEmail(c.env, user.email);
   if (!billingEnabled(c.env)) return json({ enabled: false, admin });
   const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
-  return json({ enabled: true, admin, ...accountView(account), portal: await portalAvailable(c.env.DB, account) });
+  const seatsUsed = await countSeatsUsed(c.env.DB, actor.userId);
+  return json({ enabled: true, admin, ...accountView(account, seatsUsed), portal: await portalAvailable(c.env.DB, account) });
 });
 
 // ---------- checkout, plan switches and the portal ----------
 
 const RANK: Record<SubscriptionPlanId, number> = { plus: 1, pro: 2 };
+
+type PlanSwitch = { subscriptionId: string; upgrade: boolean };
+
+/**
+ * How the account's subscription switches to `plan` in place: an upgrade applies now, a downgrade at
+ * the next period. Null when the account has no live subscription, so the plan is bought with a
+ * checkout. 409 on Enterprise, for the plan it is on or already switching to, and while the
+ * subscription is set to end: it is resumed in the portal before its plan changes, so a switch never
+ * bills for, or waits on, a subscription that is about to stop.
+ */
+function planSwitch(account: AccountPlan, plan: SubscriptionPlanId): PlanSwitch | null {
+  if (account.plan === "enterprise") {
+    throw err(409, "conflict", "This account is on Enterprise, whose plan the instance admin sets. Credit packs can still be bought.");
+  }
+  const subscriptionId = account.subscription_id;
+  if (subscriptionId === null || !liveSubscription(account)) return null;
+  const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
+  const name = PLANS[plan].name;
+  if (plan === current) throw err(409, "conflict", `This account is already on ${name}.`);
+  if (plan === account.subscription_plan) {
+    throw err(409, "conflict", `The subscription already changes to ${name} at the end of this period.`);
+  }
+  if (account.cancel_at_period_end) {
+    throw err(
+      409,
+      "conflict",
+      "The subscription ends at the end of this period. Resume it under Manage subscription first, then change the plan.",
+    );
+  }
+  return { subscriptionId, upgrade: current === null || RANK[plan] > RANK[current] };
+}
 
 billingRoutes.post("/checkout", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
@@ -254,29 +339,20 @@ billingRoutes.post("/checkout", async (c) => {
   const origin = originOf(c);
 
   if (plan) {
-    if (account.plan === "enterprise") {
-      throw err(409, "conflict", "This account is on Enterprise, whose plan the instance admin sets. Credit packs can still be bought.");
-    }
-    const subscriptionId = account.subscription_id;
     // a subscription that gives its plan is switched in place instead of buying a second one
-    if (subscriptionId !== null && LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? "")) {
-      const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
-      const name = PLANS[plan].name;
-      if (plan === current) throw err(409, "conflict", `This account is already on ${name}.`);
-      if (plan === account.subscription_plan) {
-        throw err(409, "conflict", `The subscription already changes to ${name} at the end of this period.`);
-      }
-      // A subscription set to end is resumed in the portal before its plan changes, so a switch never
-      // bills for, or waits on, a subscription that is about to stop.
-      if (account.cancel_at_period_end) {
-        throw err(
-          409,
-          "conflict",
-          "The subscription ends at the end of this period. Resume it under Manage subscription first, then change the plan.",
-        );
-      }
-      const upgrade = current === null || RANK[plan] > RANK[current];
-      await switchSubscription(c.env, subscriptionId, config[plan], upgrade ? "invoice" : "next_period");
+    let change = planSwitch(account, plan);
+    let before: Record<string, unknown> | null = null;
+    if (change?.upgrade) {
+      // An upgrade is billed now, so it is decided again from the subscription as Polar has it now,
+      // which may have been set to end, switched or ended in Polar's portal before its webhook came:
+      // read and applied, it gets the checks the stored state got. Its seats are the ones to keep.
+      before = await liveSubscriptionState(c.env, config, change.subscriptionId);
+      change = planSwitch(await getAccountPlan(c.env.DB, c.env, actor.userId), plan);
+    }
+    if (change) {
+      const { subscriptionId, upgrade } = change;
+      const switched = await switchSubscription(c.env, subscriptionId, config[plan], upgrade ? "invoice" : "next_period");
+      if (upgrade && before) await keepSeats(c.env, subscriptionId, seatsBought(subscriptionSeats(before)), switched);
       return json({ changed: true, effective: upgrade ? "now" : "next_period" });
     }
   }
@@ -290,6 +366,157 @@ billingRoutes.post("/checkout", async (c) => {
     customerIp: clientIp(c.req.header("cf-connecting-ip")),
   });
   return json({ url });
+});
+
+/**
+ * The subscription as Polar has it now, applied to the account as a webhook reporting it would be
+ * (an older state than the one stored changes nothing). Seat decisions are made from it rather than
+ * from the stored seats, which may wait on a late webhook. 502 billing_unavailable when Polar cannot
+ * be asked or has no such subscription.
+ */
+async function liveSubscriptionState(env: Bindings, config: BillingConfig, subscriptionId: string): Promise<Record<string, unknown>> {
+  const live = await getSubscription(env, subscriptionId);
+  if (!live) {
+    throw err(502, "billing_unavailable", "Polar, the payment provider, did not find this account's subscription. Try again in a minute.");
+  }
+  await applySubscriptionState(env, config, "subscription.updated", { ...live, id: subscriptionId });
+  return live;
+}
+
+/**
+ * After a switch that applies now: Polar may not carry a subscription's seat count over to another
+ * product, so when the subscription it reports has fewer seats than the owner's plus the member
+ * seats it had just before the switch (`bought`), the seats are set again, billed now. A subscription without seats (a product not
+ * sold per seat) cannot take them, which is logged. When setting them fails, the switch has still
+ * happened: the answer says so, and the seats can be set again on the Billing page.
+ */
+async function keepSeats(env: Bindings, subscriptionId: string, bought: number, switched: Record<string, unknown>): Promise<void> {
+  if (bought <= 0) return;
+  const seats = subscriptionSeats(switched);
+  if (seats === null) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: "a switched subscription has no seats, so its member seats could not be kept: is the product sold per seat?",
+        subscription_id: subscriptionId,
+      }),
+    );
+    return;
+  }
+  if (seats >= bought + 1) return;
+  try {
+    await setSubscriptionSeats(env, subscriptionId, bought + 1, "invoice");
+  } catch {
+    throw err(
+      502,
+      "billing_unavailable",
+      `The plan changed, but Polar did not keep the subscription's ${bought} member seats. Set them again on the Billing page.`,
+    );
+  }
+}
+
+const MAX_SEATS = 1000;
+
+const isSeatCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SEATS;
+
+const seatsLabel = (seats: number) => (seats === 1 ? "1 seat" : `${seats} seats`);
+
+/**
+ * Sets the member seats of the account's subscription: `seats` people besides the owner, whose own
+ * seat is the subscription's first. Polar bills seats added now and credits seats removed on the
+ * next invoice. The change is decided from the subscription as Polar has it now, and the
+ * subscription Polar reports after the change applies at once, as the webhook that follows it would
+ * apply it, so the answer shows the new count. `expected`, when sent, is the member seats the caller
+ * saw when it confirmed the change: when Polar has another count now (seats changed in Polar's
+ * portal since), the change is refused with that count and nothing is sent to Polar, so what is
+ * billed or credited is always the difference that was confirmed. Seats cannot go below the people
+ * holding them (team members and pending invites): lowering them stores the new count first, in a
+ * statement that counts those people, so an invite sent meanwhile cannot take a seat that is going
+ * away. When Polar then refuses the change (HTTP 4xx), the count stored before comes back, unless
+ * something has changed it since; when its answer leaves the outcome unknown, the lower count stays
+ * until Polar's state settles it.
+ */
+billingRoutes.post("/seats", async (c) => {
+  const actor = requireSessionUser(c.get("actor"));
+  const config = requireBilling(c.env);
+  const body = await jsonObject(c);
+  const seats = body.seats;
+  if (!isSeatCount(seats)) {
+    throw err(400, "validation", `seats must be a whole number from 0 to ${MAX_SEATS}: the people you invite, not counting you`, {
+      field: "seats",
+    });
+  }
+  // `expected` is a count Polar has, which the portal may have set above MAX_SEATS, so it has no cap:
+  // an owner with more seats than that can still confirm a change down to it
+  const expected = body.expected;
+  if (expected !== undefined && !(typeof expected === "number" && Number.isSafeInteger(expected) && expected >= 0)) {
+    throw err(
+      400,
+      "validation",
+      "expected must be a whole number of 0 or more: the seats for the people you invite that the change was confirmed from",
+      { field: "expected" },
+    );
+  }
+  const db = c.env.DB;
+  const holding = (used: number) =>
+    err(
+      409,
+      "conflict",
+      `${used === 1 ? "1 person holds a seat" : `${used} people hold seats`} (team members and pending invites). Remove someone or cancel an invite before lowering seats to ${seats}.`,
+      { used },
+    );
+  // what the stored state already refuses is refused without asking Polar
+  const stored = await getAccountPlan(db, c.env, actor.userId);
+  const storedNotForSale = seatsNotForSale(stored);
+  if (storedNotForSale) throw err(409, "conflict", storedNotForSale);
+  const used = await countSeatsUsed(db, actor.userId);
+  if (seats < used) throw holding(used);
+
+  const subscriptionId = stored.subscription_id ?? "";
+  const live = await liveSubscriptionState(c.env, config, subscriptionId);
+  const account = await getAccountPlan(db, c.env, actor.userId);
+  const notForSale = seatsNotForSale(account);
+  if (notForSale) throw err(409, "conflict", notForSale);
+  const purchased = seatsBought(subscriptionSeats(live));
+  if (expected !== undefined && expected !== purchased) {
+    throw err(
+      409,
+      "conflict",
+      `The subscription now has ${seatsLabel(purchased)} for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.`,
+      { purchased },
+    );
+  }
+  if (seats === purchased) throw err(409, "conflict", `The subscription already has ${seatsLabel(seats)} for the people you invite.`);
+
+  let updated: Record<string, unknown>;
+  if (seats > purchased) {
+    updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "invoice");
+  } else {
+    const lowered = await db
+      .prepare(`UPDATE account_plans SET seats_purchased = ?2 WHERE user_id = ?1 AND ${seatsUsedSql("?1")} <= ?2`)
+      .bind(actor.userId, seats)
+      .run();
+    if (!lowered.meta.changes) throw holding(await countSeatsUsed(db, actor.userId));
+    try {
+      updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "prorate");
+    } catch (e) {
+      // Polar refused the change, so the subscription keeps its seats: the count stored before comes
+      // back, unless something has changed it since. Without an answer that says so (a timeout, a
+      // network error, a 5xx) Polar may have applied it: the lower count stays, the stricter one for
+      // invites, until the webhook of the change or the next read of the subscription settles it.
+      if (polarRefused(e)) {
+        await db
+          .prepare("UPDATE account_plans SET seats_purchased = ?3 WHERE user_id = ?1 AND seats_purchased = ?2")
+          .bind(actor.userId, seats, account.seats_purchased)
+          .run();
+      }
+      throw e;
+    }
+  }
+  await applySubscriptionState(c.env, config, "subscription.updated", { ...updated, id: subscriptionId });
+  const after = await getAccountPlan(db, c.env, actor.userId);
+  return json({ seats: { allowed: seatsAllowed(after), used: await countSeatsUsed(db, actor.userId), purchased: after.seats_purchased } });
 });
 
 // An address Cloudflare reports, passed on only when it looks like one.
@@ -392,6 +619,23 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
     );
     return;
   }
+  await applySubscriptionState(env, config, type, { ...subscription, id: subscriptionId });
+}
+
+/**
+ * Applies a subscription as Polar reports it now: the state a webhook reads, or the answer to a
+ * change the instance asked for (seats), which then shows at once instead of when the webhook that
+ * follows arrives. `type` is the event that reported it; only subscription.revoked changes how it
+ * applies. The state carries the subscription's seats, whose member seats the account then has.
+ */
+async function applySubscriptionState(
+  env: Bindings,
+  config: BillingConfig,
+  type: string,
+  subscription: Record<string, unknown>,
+): Promise<void> {
+  const subscriptionId = str(subscription.id);
+  if (!subscriptionId || subscriptionId.length > 100) return;
   const status = str(subscription.status) ?? "";
   if (status === "incomplete") return;
   const revoked = type === "subscription.revoked";
@@ -413,6 +657,7 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
     ended,
     modifiedAt: dateOrNull(subscription.modified_at),
     revoked,
+    seats: subscriptionSeats(subscription),
   });
 }
 
@@ -619,10 +864,12 @@ adminRoutes.get("/accounts", async (c) => {
     ? c.env.DB.prepare(`SELECT id, email, name FROM users WHERE instr(email, ?) > 0 ORDER BY created_at DESC, rowid DESC LIMIT ${ADMIN_PAGE}`).bind(q)
     : c.env.DB.prepare(`SELECT id, email, name FROM users ORDER BY created_at DESC, rowid DESC LIMIT ${ADMIN_PAGE}`);
   const users = (await statement.all<UserRow>()).results ?? [];
-  const plans = await listAccountPlans(c.env.DB, c.env, users.map((u) => u.id));
+  const ids = users.map((u) => u.id);
+  const plans = await listAccountPlans(c.env.DB, c.env, ids);
+  const seatsUsed = await countSeatsUsedFor(c.env.DB, ids);
   const data = users.flatMap((user) => {
     const account = plans.get(user.id);
-    return account ? [adminAccountView(user, account)] : [];
+    return account ? [adminAccountView(user, account, seatsUsed.get(user.id) ?? 0)] : [];
   });
   return json({ data });
 });
@@ -636,7 +883,9 @@ async function accountUser(c: Ctx): Promise<UserRow> {
 const OVERRIDE_FIELDS = ["words_limit", "monthly_credits", "api_keys_per_project"] as const;
 
 // Sets the account's plan. Custom limits apply to Enterprise only: each a whole number of at least
-// 0, or null for unlimited; one left out takes the plan's default.
+// 0, or null for unlimited; one left out takes the plan's default. seats, the people the account's
+// team may hold, is written as it is stored: a whole number of at least 0, -1 for unlimited, or null
+// (as when left out) for the plan's seats, which on Enterprise are unlimited.
 adminRoutes.patch("/accounts/:id", async (c) => {
   const admin = await requireAdmin(c);
   const body = await jsonObject(c);
@@ -652,10 +901,20 @@ adminRoutes.patch("/accounts/:id", async (c) => {
     }
     overrides[field] = value;
   }
+  const seats = body.seats;
+  if (seats !== undefined && seats !== null) {
+    if (!(typeof seats === "number" && Number.isSafeInteger(seats) && seats >= -1)) {
+      throw err(400, "validation", "seats must be a whole number of at least 0, -1 for unlimited, or null for the plan's seats", {
+        field: "seats",
+      });
+    }
+    if (plan !== "enterprise") throw err(400, "validation", "seats applies to the enterprise plan only", { field: "seats" });
+    overrides.seats = seats === -1 ? null : seats;
+  }
   const user = await accountUser(c);
   const account = await setPlan(c.env.DB, c.env, user.id, plan, overrides);
-  logAdminAction(admin, user, "set_plan", { plan: account.plan, limits: account.limits });
-  return json(adminAccountView(user, account));
+  logAdminAction(admin, user, "set_plan", { plan: account.plan, limits: account.limits, seats: seatsOverride(account) });
+  return json(adminAccountView(user, account, await countSeatsUsed(c.env.DB, user.id)));
 });
 
 const MAX_ADMIN_GRANT = 10_000_000;
@@ -675,5 +934,5 @@ adminRoutes.post("/accounts/:id/credits", async (c) => {
   await grantCredits(c.env.DB, user.id, credits, note);
   const account = await getAccountPlan(c.env.DB, c.env, user.id);
   logAdminAction(admin, user, "grant_credits", { credits, purchased: account.purchased_credits });
-  return json(adminAccountView(user, account));
+  return json(adminAccountView(user, account, await countSeatsUsed(c.env.DB, user.id)));
 });

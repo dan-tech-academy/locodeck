@@ -1,6 +1,6 @@
 // Dashboard helpers that need no browser: language detection for imported files, the code
-// snippets the dashboard shows, and the plan, price and plan-limit helpers of the billing pages.
-// They run in Node directly, without the test server.
+// snippets the dashboard shows, the plan, price and plan-limit helpers of the billing pages, and
+// the team and seat helpers. They run in Node directly, without the test server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -9,8 +9,10 @@ globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt } = await import("../public/js/snippets.js");
 const { detectLanguage } = await import("../public/js/views/io.js");
 const plans = await import("../public/js/plans.js");
-const { errorDetail, errorState } = await import("../public/js/ui/widgets.js");
-const { portalButton } = await import("../public/js/views/billing.js");
+const team = await import("../public/js/team.js");
+const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
+const { portalButton, seatsPanel, seatFormState, seatChange, seatsAfterConflict } = await import("../public/js/views/billing.js");
+const { seatsCell } = await import("../public/js/views/admin.js");
 
 // the API error envelope as api.js turns it into an error: { status, code, details }
 function apiError(message, code, status, details) {
@@ -274,4 +276,340 @@ test("a plan card shows the live price, Unlimited and Custom limits, and escapes
   assert.match(current, /Plus &lt;b&gt;/);
   assert.match(current, /Price not available/);
   assert.ok(!String(planCard({ id: "plus", name: "Plus" }, { current: true, badge: false })).includes("Current plan"));
+});
+
+// ---------- teams and seats ----------
+
+const usd = (amount, interval = "month") => ({ amount, currency: "usd", interval });
+const seatPlans = [
+  { id: "free", name: "Free", price: usd(0), seat_price: null },
+  { id: "plus", name: "Plus", price: usd(900), seat_price: usd(900) },
+  { id: "pro", name: "Pro", price: usd(2900), seat_price: usd(900) },
+  { id: "enterprise", name: "Enterprise", price: null, seat_price: null },
+];
+
+test("the seats line reads in use of allowed, and Unlimited without a limit", () => {
+  const { seatSummary } = plans;
+  assert.equal(seatSummary({ allowed: 3, used: 2 }), "2 of 3 seats in use");
+  assert.equal(seatSummary({ allowed: 1, used: 1 }), "1 of 1 seat in use");
+  assert.equal(seatSummary({ allowed: 0, used: 0 }), "No seats", "Free sells none");
+  assert.equal(seatSummary({ allowed: 0, used: 2 }), "No seats, 2 in use", "after a downgrade");
+  assert.equal(seatSummary({ allowed: 1200, used: 1000 }), "1,000 of 1,200 seats in use");
+  // billing off, Enterprise, or an admin's unlimited override
+  assert.equal(seatSummary({ allowed: null, used: 5 }), "Unlimited seats");
+  assert.equal(seatSummary({ allowed: -1, used: 5 }), "Unlimited seats");
+  assert.equal(seatSummary({ used: 2 }), "2 seats in use", "a missing allowance is not unlimited");
+});
+
+test("a seat count is a whole number up to the maximum and never below the seats in use", () => {
+  const { readSeatCount, MAX_SEATS } = plans;
+  assert.deepEqual(readSeatCount("3", { used: 2 }), { seats: 3, error: "" });
+  assert.deepEqual(readSeatCount(" 1,000 ", { used: 0 }), { seats: 1000, error: "" });
+  assert.deepEqual(readSeatCount("0"), { seats: 0, error: "" });
+  assert.equal(MAX_SEATS, 1000);
+  for (const bad of ["", "abc", "-1", "2.5", "1001"]) {
+    const r = readSeatCount(bad);
+    assert.equal(r.seats, null, bad);
+    assert.match(r.error, /whole number of seats from 0 to 1,000/, bad);
+  }
+  const low = readSeatCount("1", { used: 2 });
+  assert.equal(low.seats, 1);
+  assert.match(low.error, /^2 seats are in use\. Remove someone or cancel a pending invite on the Team page before lowering seats to 1\.$/);
+  assert.match(readSeatCount("0", { used: 1 }).error, /^1 seat is in use\./);
+});
+
+test("the monthly price adds the plan, which holds the owner's seat, and each member seat", () => {
+  const { seatTotal, seatChargeLabel } = plans;
+  assert.deepEqual(seatTotal(usd(900), usd(900), 3), { plan: 900, seats: 2700, total: 3600, currency: "usd", interval: "month" });
+  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), 3), "Plus $9 + 3 seats $27 = $36 a month");
+  assert.equal(seatChargeLabel("Pro", usd(2900), usd(900), 1), "Pro $29 + 1 seat $9 = $38 a month");
+  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), 0), "Plus $9 + 0 seats $0 = $9 a month");
+  // prices that cannot be added up give no line rather than a wrong one
+  assert.equal(seatChargeLabel("Plus", usd(900), null, 3), "");
+  assert.equal(seatChargeLabel("Plus", usd(900), { amount: 900, currency: "eur", interval: "month" }, 3), "");
+  assert.equal(seatChargeLabel("Plus", usd(900), usd(900, "year"), 3), "");
+  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), -1), "");
+  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), 1.5), "");
+});
+
+test("Plus and Pro cards say what each invited person costs, and other plans say nothing", () => {
+  const { seatPriceLabel, planCard } = plans;
+  assert.equal(seatPriceLabel(usd(900)), "+ $9 per seat a month for each person you invite");
+  assert.equal(seatPriceLabel({ amount: 950, currency: "usd", interval: null }), "+ $9.50 per seat for each person you invite");
+  assert.equal(seatPriceLabel(null), "");
+  const plus = String(planCard(seatPlans[1]));
+  assert.match(plus, /<p class="plan__seats">\+ \$9 per seat a month for each person you invite<\/p>/);
+  assert.match(plus, /<span class="plan__amount">\$9<\/span>/);
+  assert.ok(!String(planCard(seatPlans[0])).includes("plan__seats"), "Free sells no seats");
+  assert.ok(!String(planCard({ ...seatPlans[3], seat_price: usd(900) })).includes("plan__seats"), "an admin sets Enterprise seats");
+});
+
+test("a seats refusal offers seats on Plus and Pro and an upgrade on Free", () => {
+  const { planLimitTitle, planLimitActionLabel } = plans;
+  const full = apiError("All 3 seats are in use. Add a seat on the Billing page or cancel a pending invite.", "plan_limit", 402, {
+    limit: "seats",
+    plan: "plus",
+    used: 3,
+    allowed: 3,
+    needed: 1,
+    upgrade_url: "https://locodeck.test/#/billing",
+  });
+  const free = apiError("Inviting people needs the Plus or Pro plan.", "plan_limit", 402, { limit: "seats", plan: "free", used: 0, allowed: 0, needed: 1 });
+  assert.equal(planLimitTitle(full), "No seat available");
+  assert.equal(planLimitActionLabel(full), "Add seats");
+  assert.equal(planLimitActionLabel(free), "Upgrade");
+  assert.equal(planLimitActionLabel({ code: "plan_limit", details: { limit: "words", plan: "plus" } }), "Upgrade");
+  const callout = String(errorDetail(full));
+  assert.match(callout, /No seat available/);
+  assert.match(callout, /All 3 seats are in use\./);
+  assert.match(callout, /<a class="btn btn--primary btn--sm" href="#\/billing">Add seats<\/a>/);
+  assert.match(String(errorDetail(free)), /href="#\/billing">Upgrade<\/a>/);
+  assert.match(String(errorDetail(full, { inline: true })), /<a href="#\/billing">Add seats<\/a>$/);
+  assert.match(String(errorState(full)), /href="#\/billing">Add seats</);
+});
+
+test("a paused project shows the server's explanation and the way back, not a generic error", () => {
+  const paused = apiError(
+    "Your access to this project is paused: its owner's plan has fewer seats than people on the team. Ask the owner to add a seat.",
+    "seat_suspended",
+    403,
+  );
+  assert.ok(isSeatSuspended(paused));
+  assert.ok(!isSeatSuspended(apiError("Only the project's owner can rename it", "forbidden", 403)));
+  assert.ok(!isSeatSuspended(null));
+  const state = String(errorState(paused));
+  assert.match(state, /<p class="empty__title">Access paused<\/p>/);
+  assert.match(state, /its owner&#39;s plan has fewer seats than people on the team\. Ask the owner to add a seat\./);
+  assert.match(state, /href="#\/projects">Go to projects</);
+  assert.match(state, /data-action="retry"/);
+  assert.ok(!state.includes("This page could not load"));
+  assert.ok(!state.includes("#/billing"), "a member cannot add seats to the owner's plan");
+});
+
+test("an admin's seat limit is empty for the plan's own, -1 for unlimited, or a whole number", () => {
+  const { parseSeatsOverride, seatsOverrideValue } = plans;
+  assert.equal(parseSeatsOverride(""), null);
+  assert.equal(parseSeatsOverride("  "), null);
+  assert.equal(parseSeatsOverride(undefined), null);
+  assert.equal(parseSeatsOverride("-1"), -1);
+  assert.equal(parseSeatsOverride(" -1 "), -1);
+  assert.equal(parseSeatsOverride("0"), 0);
+  assert.equal(parseSeatsOverride("1,000"), 1000);
+  for (const bad of ["-2", "1.5", "ten", "unlimited"]) assert.throws(() => parseSeatsOverride(bad), RangeError, bad);
+  assert.equal(seatsOverrideValue(null), "");
+  assert.equal(seatsOverrideValue(undefined), "");
+  assert.equal(seatsOverrideValue(-1), "-1");
+  assert.equal(seatsOverrideValue(0), "0");
+  assert.equal(seatsOverrideValue(12), "12");
+});
+
+test("projects say whether the user owns them or works in them for their owner", () => {
+  const { roleLabel, isMemberProject, ownedProjects, personLabel, projectNames, inviteTitle } = team;
+  assert.equal(roleLabel({ role: "owner", owner: { id: "u1", name: "Me" } }), "Owner");
+  assert.equal(roleLabel({ slug: "old" }), "Owner", "a project listed without a role is the user's own");
+  assert.equal(roleLabel({ role: "member", owner: { id: "u2", name: "Dan" } }), "Member, owned by Dan");
+  assert.equal(roleLabel({ role: "member", owner: { id: "u2", name: "  " } }), "Member");
+  assert.ok(isMemberProject({ role: "member" }) && !isMemberProject({ role: "owner" }) && !isMemberProject(null));
+  const list = [{ slug: "a", role: "owner" }, { slug: "b", role: "member" }, { slug: "c" }];
+  assert.deepEqual(ownedProjects(list).map((p) => p.slug), ["a", "c"]);
+  assert.deepEqual(ownedProjects(undefined), []);
+
+  assert.equal(personLabel({ name: "Minh", email: "minh@example.test" }), "Minh");
+  assert.equal(personLabel({ name: "", email: "lan@example.test" }), "lan@example.test");
+  assert.equal(projectNames([{ slug: "app-mobile", name: "App mobile" }, { slug: "web", name: "" }]), "App mobile, web");
+  assert.equal(projectNames([]), "No projects");
+  assert.equal(inviteTitle({ owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "a" }, { slug: "b" }] }), "Dan invited you to 2 projects");
+  assert.equal(inviteTitle({ owner: { name: "", email: "dan@example.test" }, projects: [{ slug: "a" }] }), "dan@example.test invited you to 1 project");
+  assert.equal(inviteTitle({ owner: { name: "Dan" }, projects: [] }), "Dan invited you to their team");
+});
+
+test("an invite link carries its secret, which the invite page reads and keeps through signing in", async () => {
+  const { inviteLink, inviteToken, invitePage } = team;
+  const { parseHash, safeNext } = await import("../public/js/router.js");
+  const url = "https://locodeck.test/#/invites/inv1?t=Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
+  assert.equal(inviteLink({ id: "inv1", url }), url);
+  assert.equal(inviteLink({ id: "inv2" }), "", "no link without the API's url: the ID alone accepts nothing");
+  assert.equal(inviteLink({}), "");
+
+  // the hash router keeps the secret in the query of the invite page
+  const { path, query } = parseHash(new URL(url).hash);
+  assert.equal(path, "/invites/inv1");
+  assert.equal(inviteToken(query), "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz");
+  assert.equal(inviteToken(new URLSearchParams("")), "", "opened from the banner or the list");
+  assert.equal(inviteToken(undefined), "");
+
+  // signing in and coming back leads to the same page, secret included
+  const back = invitePage("inv1", "a-b_c");
+  assert.equal(back, "#/invites/inv1?t=a-b_c");
+  assert.equal(safeNext(decodeURIComponent(encodeURIComponent(back))), back);
+  assert.equal(invitePage("a b"), "#/invites/a%20b");
+});
+
+test("a key or webhook a member created names them, and a paused one says why it does nothing", () => {
+  const { creatorLabel, pausedReason } = team;
+  const byAna = { created_by: { id: "u2", name: "Ana" }, paused: true };
+  assert.equal(creatorLabel(byAna), "Created by Ana");
+  assert.equal(creatorLabel({ created_by: null }), "");
+  assert.equal(creatorLabel({}), "");
+  assert.equal(pausedReason(byAna, "key"), "Requests with it are refused while Ana has no access to this project.");
+  assert.equal(pausedReason(byAna, "webhook"), "Nothing is delivered to it while Ana has no access to this project.");
+  assert.equal(pausedReason({ created_by: null }, "key"), "Requests with it are refused while the person who created it has no access to this project.");
+});
+
+test("a key or webhook whose creator has no access is on hold, a word the Active switch of webhooks does not use", async () => {
+  const { createdCell } = await import("../public/js/views/settings.js");
+  const byAna = { created_by: { id: "u2", name: "Ana" }, paused: true };
+  for (const [what, reason] of [
+    ["key", "Requests with it are refused while Ana has no access to this project."],
+    ["webhook", "Nothing is delivered to it while Ana has no access to this project."],
+  ]) {
+    const cell = String(createdCell("ci", byAna, what));
+    assert.match(cell, /<span class="badge badge--warning">On hold<\/span>/, what);
+    assert.ok(cell.includes(`<span class="cell-stack__sub">${reason}</span>`), what);
+    assert.ok(!/paused/i.test(cell), what);
+  }
+  const working = String(createdCell("ci", { created_by: { id: "u2", name: "Ana" }, paused: false }, "webhook", "Added today"));
+  assert.equal(working, '<span class="cell-stack"><span>ci</span><span class="cell-stack__sub">Added today · Created by Ana</span></span>');
+});
+
+test("saving a webhook's events in the Edit dialog sends its URL only when the field was changed", async () => {
+  const { webhookPatch } = await import("../public/js/views/settings.js");
+  const events = ["key.created", "key.deleted"];
+  const hook = { id: "w1", url: "https://hooks.example.test/a" };
+  assert.deepEqual(webhookPatch(hook, "https://hooks.example.test/a", events), { events });
+  // the URL field drops spaces around a URL stored with them, and that is no change either
+  assert.deepEqual(webhookPatch({ ...hook, url: " https://hooks.example.test/a " }, "https://hooks.example.test/a", events), { events });
+  assert.deepEqual(webhookPatch(hook, "https://hooks.example.test/b", events), { url: "https://hooks.example.test/b", events });
+});
+
+test("an invite opened from its link can be accepted; opened without it, only declined, with how to accept", async () => {
+  const { inviteRow } = await import("../public/js/views/invites.js");
+  const invite = { id: "inv1", owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "app", name: "App" }], created_at: "2026-12-20T00:00:00Z" };
+  const linked = String(inviteRow(invite, { wanted: "inv1", token: "secret" }));
+  assert.match(linked, /data-action="accept" data-id="inv1"/);
+  assert.match(linked, /data-action="decline" data-id="inv1"/);
+  assert.match(linked, /aria-current="true"/);
+  assert.ok(!linked.includes("data-needs-link"));
+
+  for (const [options, what] of [
+    [{}, "from the banner or the list"],
+    [{ wanted: "inv1" }, "a link without its secret"],
+    [{ wanted: "inv2", token: "secret" }, "the link of another invite"],
+  ]) {
+    const row = String(inviteRow(invite, options));
+    assert.ok(!row.includes('data-action="accept"'), what);
+    assert.match(row, /data-action="decline" data-id="inv1"/, what);
+    assert.match(row, /To accept, open the invite link Dan sent you\./, what);
+    assert.match(row, /Dan invited you to 1 project/, what);
+    assert.match(row, /App/, what);
+  }
+  // names from the API are escaped
+  assert.match(String(inviteRow({ ...invite, owner: { name: "<b>Eve</b>" } })), /&lt;b&gt;Eve&lt;\/b&gt; sent you/);
+});
+
+test("the billing page's seats card fits each plan", () => {
+  const free = String(seatsPanel({ plan: { id: "free" }, seats: { allowed: 0, used: 0, purchased: 0, for_sale: false } }, seatPlans));
+  assert.match(free, /Inviting people into your projects needs the Plus or Pro plan\. Each person you invite then holds a seat, at \$9 a month\./);
+  assert.match(free, /data-action="show-plans"/);
+  assert.ok(!free.includes("data-seats-form"));
+  // after a downgrade the people already on the team are suspended
+  assert.match(String(seatsPanel({ plan: { id: "free" }, seats: { allowed: 0, used: 2, purchased: 0, for_sale: false } }, seatPlans)), /No seats, 2 in use.*The people on your team stay suspended until then; nothing is deleted\./s);
+
+  const enterprise = String(seatsPanel({ plan: { id: "enterprise" }, seats: { allowed: 25, used: 4, purchased: 0, for_sale: false } }, seatPlans));
+  assert.match(enterprise, /4 of 25 seats in use/);
+  assert.match(enterprise, /The instance admin sets the seats/);
+  assert.ok(!enterprise.includes("data-seats-form"));
+  assert.match(String(seatsPanel({ plan: { id: "enterprise" }, seats: { allowed: null, used: 4 } }, seatPlans)), /Unlimited seats/);
+
+  const account = { plan: { id: "plus" }, subscription: { status: "active" }, seats: { allowed: 3, used: 2, purchased: 3, for_sale: true } };
+  const plus = String(seatsPanel(account, seatPlans, { inputId: "seat-x" }));
+  assert.match(plus, /2 of 3 seats in use/);
+  assert.match(plus, /\$9 per seat a month\. Each person you invite holds a seat, and so does a pending invite\./);
+  assert.match(plus, /<input class="input stepper__input" id="seat-x" name="seats" value="3"/);
+  assert.match(plus, /<label class="field__label" for="seat-x">/);
+  assert.match(plus, /data-update-seats disabled>Update seats</, "nothing to send while the count is unchanged");
+  assert.match(plus, /Next charge: Plus \$9 \+ 3 seats \$27 = \$36 a month\./);
+  assert.match(plus, /aria-label="One seat fewer"/);
+  assert.match(plus, /aria-label="One seat more"/);
+  assert.match(plus, /data-seats-error hidden/);
+
+  const more = String(seatsPanel(account, seatPlans, { inputId: "seat-x", value: "5" }));
+  assert.match(more, /data-update-seats >Update seats</);
+  assert.match(more, /Next charge: Plus \$9 \+ 5 seats \$45 = \$54 a month\./);
+
+  const refused = String(seatsPanel(account, seatPlans, { error: apiError("Polar refused the change", "conflict", 409) }));
+  assert.match(refused, /data-seats-error >/);
+  assert.match(refused, /Polar refused the change/);
+
+  const ending = String(seatsPanel({ ...account, subscription: { status: "active", cancel_at_period_end: true }, seats: { ...account.seats, for_sale: false } }, seatPlans));
+  assert.match(ending, /Seats cannot change while the subscription is set to end\./);
+  assert.ok(!ending.includes("data-seats-form"));
+
+  assert.equal(String(seatsPanel({ plan: { id: "plus" } }, seatPlans)), "", "an account without seats shows no card");
+});
+
+test("the seat stepper's value leads to a price, a reason it cannot be sent, or no change", () => {
+  const account = { plan: { id: "pro" }, seats: { allowed: 3, used: 2, purchased: 3, for_sale: true } };
+  const same = seatFormState(account, seatPlans, "3");
+  assert.equal(same.unchanged, true);
+  assert.equal(same.charge, "Next charge: Pro $29 + 3 seats $27 = $56 a month.");
+  const fewer = seatFormState(account, seatPlans, "2");
+  assert.deepEqual([fewer.seats, fewer.error, fewer.unchanged], [2, "", false]);
+  assert.equal(fewer.price, "Pro $29 + 2 seats $18 = $47 a month");
+  const tooFew = seatFormState(account, seatPlans, "1");
+  assert.match(tooFew.error, /2 seats are in use/);
+  const typo = seatFormState(account, seatPlans, "x");
+  assert.equal(typo.seats, null);
+  assert.match(typo.error, /whole number/);
+  assert.equal(typo.charge, "Next charge: Pro $29 + 3 seats $27 = $56 a month.", "the price stays on the count the account has");
+  assert.equal(seatFormState({ ...account, plan: { id: "pro" } }, [], "3").charge, "", "no prices, no line");
+});
+
+test("a seat change sends the count it was confirmed from, and a refusal with Polar's count brings the card to it", () => {
+  const account = { plan: { id: "plus" }, subscription: { status: "active" }, seats: { allowed: 5, used: 1, purchased: 5, for_sale: true } };
+  assert.deepEqual(seatChange(account, 4), { more: false, diff: 1, body: { seats: 4, expected: 5 } });
+  assert.deepEqual(seatChange(account, 7), { more: true, diff: 2, body: { seats: 7, expected: 5 } });
+  assert.deepEqual(seatChange({ plan: { id: "plus" } }, 2), { more: true, diff: 2, body: { seats: 2, expected: 0 } });
+
+  const message = "The subscription now has 2 seats for the people you invite: its seats were changed in Polar since this was confirmed. Check the count and confirm again.";
+  const moved = apiError(message, "conflict", 409, { purchased: 2 });
+  const next = seatsAfterConflict(account, moved);
+  assert.deepEqual(next.seats, { allowed: 2, used: 1, purchased: 2, for_sale: true });
+  assert.equal(account.seats.purchased, 5, "the account it started from stays as it was");
+  // the stepper, the price line and the summary show Polar's count, with the server's message
+  const card = String(seatsPanel(next, seatPlans, { inputId: "seat-x", error: moved }));
+  assert.match(card, /<input class="input stepper__input" id="seat-x" name="seats" value="2"/);
+  assert.match(card, /Next charge: Plus \$9 \+ 2 seats \$18 = \$27 a month\./);
+  assert.match(card, /1 of 2 seats in use/);
+  assert.match(card, /data-update-seats disabled>Update seats</, "the owner picks a count again before confirming");
+  assert.match(card, /data-seats-error >/);
+  assert.ok(card.includes(message), card);
+
+  // other refusals keep today's handling
+  for (const [err, why] of [
+    [apiError("1 person holds a seat (team members and pending invites).", "conflict", 409, { used: 1 }), "seats in use"],
+    [apiError("The subscription already has 2 seats for the people you invite.", "conflict", 409), "no details"],
+    [apiError("Polar did not answer", "billing_unavailable", 502, { purchased: 2 }), "another status"],
+    [apiError("Odd", "conflict", 409, { purchased: "2" }), "not a number"],
+    [apiError("Odd", "conflict", 409, { purchased: -1 }), "below 0"],
+    [null, "no error"],
+  ]) {
+    assert.equal(seatsAfterConflict(account, err), null, why);
+  }
+});
+
+test("the admin list shows seats in use of allowed, and where the allowance comes from", () => {
+  const cell = (seats) => String(seatsCell({ seats }));
+  assert.match(cell({ allowed: 5, used: 2, purchased: 5, override: null }), /2 <span class="muted">of 5<\/span>.*5 bought/);
+  assert.match(cell({ allowed: 10, used: 2, purchased: 0, override: 10 }), /of 10<\/span>.*Set by an admin/);
+  assert.match(cell({ allowed: null, used: 7, purchased: 0, override: -1 }), /7 <span class="muted">of Unlimited<\/span>/);
+  assert.ok(!cell({ allowed: 0, used: 0, purchased: 0, override: null }).includes("cell-stack__sub"));
+  assert.match(String(seatsCell({})), /Unknown/);
+});
+
+test("the team, invites, projects and settings views load in Node and render through their entry point", async () => {
+  for (const name of ["team", "invites", "projects", "settings"]) {
+    const mod = await import(`../public/js/views/${name}.js`);
+    assert.equal(typeof mod.render, "function", name);
+  }
 });

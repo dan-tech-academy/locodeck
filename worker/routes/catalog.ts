@@ -62,7 +62,7 @@ function validState(state: string): string {
 
 catalogRoutes.get("/:slug/languages", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare("SELECT tag, name, is_base, created_at FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
@@ -72,7 +72,7 @@ catalogRoutes.get("/:slug/languages", async (c) => {
 
 catalogRoutes.post("/:slug/languages", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const tag = reqString(body, "tag", 20);
   checkLangTag(tag);
@@ -100,7 +100,7 @@ catalogRoutes.post("/:slug/languages", async (c) => {
 
 catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const lang = await getLanguage(c.env.DB, project.id, c.req.param("tag"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100);
@@ -121,7 +121,7 @@ catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
 
 catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const lang = await getLanguage(c.env.DB, project.id, c.req.param("tag"));
   if (lang.is_base) throw err(409, "conflict", "Cannot delete the base language");
   await c.env.DB.batch([
@@ -142,7 +142,7 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
 
 catalogRoutes.get("/:slug/keys", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const limit = limitParam(url);
   const namespace = url.searchParams.get("namespace");
@@ -179,7 +179,7 @@ catalogRoutes.get("/:slug/keys", async (c) => {
 
 catalogRoutes.post("/:slug/keys", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const key = reqString(body, "key", 500);
   checkKey(key);
@@ -194,13 +194,13 @@ catalogRoutes.post("/:slug/keys", async (c) => {
     .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, ?)")
     .bind(id, project.id, namespace, key, description)
     .run();
-  fireWebhooks(c.executionCtx, c.env.DB, project, "key.created", { key, namespace, description });
+  fireWebhooks(c.executionCtx, c.env, project, "key.created", { key, namespace, description });
   return json({ id, namespace, key, description }, 201);
 });
 
 catalogRoutes.patch("/:slug/keys/:key", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
@@ -225,7 +225,7 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
     .prepare("UPDATE keys SET key = ?, namespace = ?, description = ? WHERE id = ?")
     .bind(targetKey, targetNs, body["description"] === undefined ? row.description : description, row.id)
     .run();
-  fireWebhooks(c.executionCtx, c.env.DB, project, "key.updated", {
+  fireWebhooks(c.executionCtx, c.env, project, "key.updated", {
     key: targetKey,
     namespace: targetNs,
     previous_key: row.key,
@@ -236,7 +236,7 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
 
 catalogRoutes.delete("/:slug/keys/:key", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
@@ -262,7 +262,7 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
     c.env.DB.prepare("DELETE FROM screenshots WHERE key_id = ?").bind(row.id),
     c.env.DB.prepare("DELETE FROM keys WHERE id = ?").bind(row.id),
   ]);
-  fireWebhooks(c.executionCtx, c.env.DB, project, "key.deleted", { key: row.key, namespace });
+  fireWebhooks(c.executionCtx, c.env, project, "key.deleted", { key: row.key, namespace });
   return json({ ok: true });
 });
 
@@ -270,7 +270,7 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
 
 catalogRoutes.get("/:slug/translations", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const langTag = url.searchParams.get("language");
   if (!langTag) throw err(400, "validation", "Missing required query param: language");
@@ -341,7 +341,7 @@ catalogRoutes.get("/:slug/translations", async (c) => {
 // state = any language in that state (untranslated also covers keys with no row).
 catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const langsRaw = url.searchParams.get("languages");
   if (!langsRaw) throw err(400, "validation", "Missing required query param: languages");
@@ -449,7 +449,7 @@ function foldAscii(s: string): string {
 // QA: compare base text against target-language translations and report issues.
 catalogRoutes.get("/:slug/qa", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const langTag = url.searchParams.get("language");
   if (!langTag) throw err(400, "validation", "Missing required query param: language");
@@ -490,7 +490,7 @@ catalogRoutes.get("/:slug/qa", async (c) => {
 
 catalogRoutes.put("/:slug/translations", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const key = reqString(body, "key", 500);
   checkKey(key);
@@ -533,7 +533,7 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   );
   const changed = result.inserted + result.updated > 0;
   if (changed) {
-    fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
+    fireWebhooks(c.executionCtx, c.env, project, "translation.updated", {
       key,
       namespace,
       language: lang.tag,
@@ -592,7 +592,7 @@ function batchItem(raw: unknown, i: number): BatchItem {
 
 catalogRoutes.put("/:slug/translations/batch", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const raw = body.items;
   if (!Array.isArray(raw) || raw.length === 0) {
@@ -667,7 +667,7 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
   // a batch is announced like an import: one import.completed per language and namespace
   fireWebhookEvents(
     c.executionCtx,
-    c.env.DB,
+    c.env,
     project,
     results.map((r) => ({ event: "import.completed", data: r })),
   );
@@ -812,7 +812,7 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
             .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, created_at) VALUES (?, ?, ?, ?, 'machine', NULL, ?)")
             .bind(uuid(), written.id, existing?.text ?? null, mtText, writeAt)
             .run();
-          fireWebhooks(ctx, env.DB, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
+          fireWebhooks(ctx, env, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
         } catch {
           // best effort per language
         }
@@ -830,7 +830,7 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
 
 catalogRoutes.post("/:slug/translations/review", async (c) => {
   const a = requireScope(actor(c), "write");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
   const key = reqString(body, "key", 500);
   checkKey(key);
@@ -868,7 +868,7 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
         )
         .bind(uuid(), existing.id, existing.text, existing.text, by.actorType, by.actorId, by.actorName),
     ]);
-    fireWebhooks(c.executionCtx, c.env.DB, project, "translation.updated", {
+    fireWebhooks(c.executionCtx, c.env, project, "translation.updated", {
       key,
       namespace,
       language: lang.tag,
@@ -882,7 +882,7 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
 
 catalogRoutes.get("/:slug/translations/history", async (c) => {
   const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env.DB, a, c.req.param("slug"));
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const langTag = url.searchParams.get("language");
   const key = url.searchParams.get("key");

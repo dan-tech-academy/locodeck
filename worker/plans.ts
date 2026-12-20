@@ -1,12 +1,12 @@
 // Account plans: what each account may store and spend on an instance that sells locodeck with
 // Polar billing. Every plan has every feature; plans differ in the words an account stores, the AI
-// credits it gets each period and the API keys it may have in each project. Plans apply only when
-// billing is configured (billingEnabled): a self-hosted instance without Polar has no plan limits,
-// and nothing here refuses anything there.
+// credits it gets each period, the API keys it may have in each project and the seats of its team.
+// Plans apply only when billing is configured (billingEnabled): a self-hosted instance without
+// Polar has no plan limits, and nothing here refuses anything there.
 //
 // Words are those of every stored translation (base language, every target language, machine
-// output included) in every project the account owns, whoever writes them: the user, a project API
-// key or a connected app. Words are counted only while billing is on, so a write on an instance
+// output included) in every project the account owns, whoever writes them: the user, a member of
+// the owner's team, a project API key or a connected app. Words are counted only while billing is on, so a write on an instance
 // without plans costs what it did before plans existed: each translation's count
 // (translations.words) is then NULL, as for rows from before counting, and the hourly cron counts
 // those once billing is on. With billing on, the account's total (account_plans.words_used) moves by
@@ -96,8 +96,14 @@ export function countWords(text: string, tag: string): number {
 // ---------- an account's plan ----------
 
 // Limits an instance admin sets for one account, mostly for Enterprise: a number, null for
-// unlimited, or absent for the plan's default. Stored as the number, -1 and NULL.
-export type PlanOverrides = { words_limit?: number | null; monthly_credits?: number | null; api_keys_per_project?: number | null };
+// unlimited, or absent for the plan's default. Stored as the number, -1 and NULL. `seats` is the
+// people the account's team may hold (see seats below).
+export type PlanOverrides = {
+  words_limit?: number | null;
+  monthly_credits?: number | null;
+  api_keys_per_project?: number | null;
+  seats?: number | null;
+};
 
 export type AccountPlan = {
   user_id: string;
@@ -113,6 +119,8 @@ export type AccountPlan = {
   // credits left of this period's allowance, and purchased credits left
   plan_credits: number;
   purchased_credits: number;
+  // member seats bought through Polar: the subscription's seats less the owner's own
+  seats_purchased: number;
   subscription_id: string | null;
   subscription_status: string | null;
   // the plan the subscription renews on: that of a change Polar scheduled for the next period, else
@@ -135,6 +143,8 @@ type AccountPlanRow = {
   period_end: string;
   plan_credits: number;
   purchased_credits: number;
+  seats_purchased: number;
+  seats_limit: number | null;
   subscription_id: string | null;
   subscription_status: string | null;
   subscription_plan: string | null;
@@ -144,8 +154,8 @@ type AccountPlanRow = {
 };
 
 const COLUMNS = `user_id, plan, words_limit, monthly_credits, keys_per_project, words_used, period_start, period_end,
-  plan_credits, purchased_credits, subscription_id, subscription_status, subscription_plan, subscription_modified_at,
-  cancel_at_period_end, updated_at`;
+  plan_credits, purchased_credits, seats_purchased, seats_limit, subscription_id, subscription_status, subscription_plan,
+  subscription_modified_at, cancel_at_period_end, updated_at`;
 
 // The UTC calendar month around `now`, the credit period of Free and Enterprise.
 export function calendarMonth(now: Date): { start: string; end: string } {
@@ -179,9 +189,11 @@ function toAccountPlan(row: AccountPlanRow, enforced: boolean): AccountPlan {
   const words = decodeOverride(row.words_limit);
   const credits = decodeOverride(row.monthly_credits);
   const keys = decodeOverride(row.keys_per_project);
+  const seats = decodeOverride(row.seats_limit);
   if (words !== undefined) overrides.words_limit = words;
   if (credits !== undefined) overrides.monthly_credits = credits;
   if (keys !== undefined) overrides.api_keys_per_project = keys;
+  if (seats !== undefined) overrides.seats = seats;
   return {
     user_id: row.user_id,
     plan,
@@ -192,6 +204,7 @@ function toAccountPlan(row: AccountPlanRow, enforced: boolean): AccountPlan {
     period_end: row.period_end,
     plan_credits: row.plan_credits,
     purchased_credits: row.purchased_credits,
+    seats_purchased: row.seats_purchased,
     subscription_id: row.subscription_id,
     subscription_status: row.subscription_status,
     subscription_plan: row.subscription_plan === "plus" || row.subscription_plan === "pro" ? row.subscription_plan : null,
@@ -308,6 +321,8 @@ export async function listAccountPlans(
       period_end: month.end,
       plan_credits: PLANS.free.monthly_credits ?? 0,
       purchased_credits: 0,
+      seats_purchased: 0,
+      seats_limit: null,
       subscription_id: null,
       subscription_status: null,
       subscription_plan: null,
@@ -325,15 +340,17 @@ export async function listAccountPlans(
 
 // ---------- the 402 plan_limit error ----------
 
-export type PlanLimitKind = "words" | "credits" | "api_keys";
+export type PlanLimitKind = "words" | "credits" | "api_keys" | "seats";
 
 export type PlanLimitFigures = {
   plan: PlanId;
-  // words stored, plan credits spent this period, or API keys in the project
+  // words stored, plan credits spent this period, API keys in the project, or seats held (team
+  // members and pending invites)
   used: number;
   // the plan's limit; null is unlimited
   allowed: number | null;
-  // what the refused request needed: words it would add, credits it would spend, keys it would add
+  // what the refused request needed: words it would add, credits it would spend, keys or seats it
+  // would add
   needed: number;
   // credits: the plan's and purchased credits left, for the message
   left?: number;
@@ -357,10 +374,23 @@ export function planLimitError(kind: PlanLimitKind, figures: PlanLimitFigures, o
       `Machine translation needs ${counted(needed, "AI credit", "AI credits")}, but the account that owns this ` +
       `project has ${figure(figures.left ?? 0)} left. Buy a credit pack or upgrade the plan; the ${name} plan's ` +
       `${figure(allowed)} monthly credits renew with each period.`;
-  } else {
+  } else if (kind === "api_keys") {
     message =
       `This project already has ${counted(used, "API key", "API keys")}, the most the ${name} plan allows per ` +
       "project. Revoke a key or upgrade the plan to add another.";
+  } else if (figures.plan === "free") {
+    message =
+      "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. " +
+      "Upgrade on the Billing page, then add a seat for each person.";
+  } else if (!allowed && (figures.plan === "plus" || figures.plan === "pro")) {
+    // Plus and Pro include no seats: the owner buys one for each person
+    message =
+      `The ${name} plan has no seats yet: each person on a team and each pending invite holds one. ` +
+      "Add a seat on the Billing page to invite someone.";
+  } else {
+    message =
+      `All ${counted(allowed ?? 0, "seat is", "seats are")} in use: each person on the team and each pending ` +
+      "invite holds one. Add a seat on the Billing page or cancel a pending invite.";
   }
   return new ApiError(402, "plan_limit", message, {
     limit: kind,
@@ -555,6 +585,106 @@ export async function checkApiKeys(db: D1Database, env: Bindings, project: { id:
   if (used >= limit.allowed) throw apiKeysExceeded(limit, used, origin);
 }
 
+// ---------- seats ----------
+
+// An owner invites people into the projects they own (worker/team.ts). Each person on the owner's
+// team holds one seat of the owner's plan, however many of the owner's projects they work in, and
+// so does each pending invite. While billing is on, an account has the seats an instance admin set
+// (seats_limit, -1 unlimited), else those of its plan: none on Free, those bought through Polar on
+// Plus and Pro, unlimited on Enterprise. With billing off, teams are unlimited.
+//
+// Whether a person is active is worked out at each access from the seat order and never stored: the
+// first `allowed` team members by seat_order (ties by user_id) are active, the others suspended until
+// seats return. So seat counts that Polar's webhooks apply in any order never leave a stale state.
+
+// The account_plans columns the seats of an account follow.
+export type SeatColumns = { plan: string; seats_purchased: number; seats_limit: number | null };
+
+/**
+ * The seats an account has, null for unlimited. `row` is its account_plans row, null for an account
+ * without one yet (a new account on Free); `enforced` whether billing is on (billingEnabled).
+ */
+export function seatAllowance(row: SeatColumns | null, enforced: boolean): number | null {
+  if (!enforced) return null;
+  if (row && row.seats_limit !== null) return row.seats_limit < 0 ? null : row.seats_limit;
+  const plan = row ? planOf(row) : "free";
+  if (plan === "plus" || plan === "pro") return Math.max(0, row?.seats_purchased ?? 0);
+  return plan === "enterprise" ? null : 0;
+}
+
+// The seats of an account read with getAccountPlan or listAccountPlans.
+export function seatsAllowed(account: AccountPlan): number | null {
+  return seatAllowance(
+    { plan: account.plan, seats_purchased: account.seats_purchased, seats_limit: encodeOverride(account.overrides.seats) },
+    account.enforced,
+  );
+}
+
+// The seats of an owner, read without writing anything: one query while billing is on, none while
+// it is off.
+export async function ownerSeatAllowance(db: D1Database, env: Bindings, ownerId: string): Promise<number | null> {
+  if (!billingEnabled(env)) return null;
+  const row = await db
+    .prepare("SELECT plan, seats_purchased, seats_limit FROM account_plans WHERE user_id = ?")
+    .bind(ownerId)
+    .first<SeatColumns>();
+  return seatAllowance(row, true);
+}
+
+// SQL for the 0-based seat position of the team_members row named `member` on its owner's team.
+export const seatPositionSql = (member: string): string =>
+  `(SELECT COUNT(*) FROM team_members ahead WHERE ahead.owner_id = ${member}.owner_id
+     AND (ahead.seat_order < ${member}.seat_order OR (ahead.seat_order = ${member}.seat_order AND ahead.user_id < ${member}.user_id)))`;
+
+// SQL for the seats an owner holds, `owner` being a parameter or a column: the people on the team
+// and the pending invites.
+export const seatsUsedSql = (owner: string): string =>
+  `((SELECT COUNT(*) FROM team_members WHERE owner_id = ${owner}) + (SELECT COUNT(*) FROM team_invites WHERE owner_id = ${owner}))`;
+
+export const isSuspended = (position: number, allowed: number | null): boolean => allowed !== null && position >= allowed;
+
+// A member's seat as a query reads it (memberSeatSql): their 0-based position on the owner's team
+// and the owner's seat columns, which are null for an owner without an account_plans row.
+export type MemberSeat = { position: number; plan: string | null; seats_purchased: number | null; seats_limit: number | null };
+
+// SQL for the MemberSeat columns of the team_members row named `member`, with `account` the owner's
+// account_plans row, LEFT JOINed.
+export const memberSeatSql = (member: string, account: string): string =>
+  `${seatPositionSql(member)} AS position, ${account}.plan, ${account}.seats_purchased, ${account}.seats_limit`;
+
+// Whether the member whose seat a query read is suspended; `enforced` is whether billing is on.
+export function memberSuspended(seat: MemberSeat, enforced: boolean): boolean {
+  const row = seat.plan === null ? null : { plan: seat.plan, seats_purchased: seat.seats_purchased ?? 0, seats_limit: seat.seats_limit };
+  return isSuspended(seat.position, seatAllowance(row, enforced));
+}
+
+export async function countSeatsUsed(db: D1Database, ownerId: string): Promise<number> {
+  const row = await db.prepare(`SELECT ${seatsUsedSql("?1")} AS n`).bind(ownerId).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+// The seats several owners hold, for a list such as an instance admin's account search: one query.
+export async function countSeatsUsedFor(db: D1Database, ownerIds: string[]): Promise<Map<string, number>> {
+  const used = new Map<string, number>();
+  if (ownerIds.length === 0) return used;
+  const { results } = await db
+    .prepare(
+      `SELECT owner_id, COUNT(*) AS n FROM (
+         SELECT owner_id FROM team_members WHERE owner_id IN (SELECT value FROM json_each(?1))
+         UNION ALL SELECT owner_id FROM team_invites WHERE owner_id IN (SELECT value FROM json_each(?1))
+       ) GROUP BY owner_id`,
+    )
+    .bind(JSON.stringify(ownerIds))
+    .all<{ owner_id: string; n: number }>();
+  for (const row of results ?? []) used.set(row.owner_id, row.n);
+  return used;
+}
+
+// HTTP 402 plan_limit for an invite the owner's seats have no room for.
+export function seatsExceeded(plan: PlanId, used: number, allowed: number, origin: string): ApiError {
+  return planLimitError("seats", { plan, used, allowed, needed: 1 }, origin);
+}
+
 // ---------- AI credits ----------
 
 // Credits taken for model calls, and the buckets they came from. Refunds take from it, so it always
@@ -680,6 +810,7 @@ export async function setPlan(
     words_limit: encodeOverride(overrides.words_limit),
     monthly_credits: encodeOverride(overrides.monthly_credits),
     keys_per_project: encodeOverride(overrides.api_keys_per_project),
+    seats_limit: encodeOverride(overrides.seats),
   };
   const before = allowanceValue(current.limits.monthly_credits);
   const after = limitsOf(plan, stored).monthly_credits;
@@ -691,7 +822,7 @@ export async function setPlan(
          plan_credits = CASE WHEN ?5 THEN ?6 ELSE min(plan_credits, ?6) END,
          period_start = CASE WHEN ?7 THEN ?8 ELSE period_start END,
          period_end = CASE WHEN ?7 THEN ?9 ELSE period_end END,
-         updated_at = ?10
+         updated_at = ?10, seats_limit = ?12
        WHERE user_id = ?11`,
     )
     .bind(
@@ -707,6 +838,7 @@ export async function setPlan(
       month.end,
       now.toISOString(),
       userId,
+      stored.seats_limit,
     )
     .run();
   return getAccountPlan(db, env, userId, now);
@@ -738,7 +870,16 @@ export type SubscriptionUpdate = {
   // read from before the revocation would; a subscription the account does not hold changes nothing
   // then.
   revoked?: boolean;
+  // the subscription's seats, the owner's own first seat included; null or absent for a product
+  // without a seat-based price. The account's member seats are one fewer (seatsBought).
+  seats?: number | null;
 };
+
+// The member seats a subscription state pays for: its seats less the owner's own, none for a
+// subscription without seats.
+export function seatsBought(seats: number | null | undefined): number {
+  return typeof seats === "number" && Number.isSafeInteger(seats) ? Math.max(0, seats - 1) : 0;
+}
 
 function isoTime(value: string | null, field: string): string | null {
   if (value === null) return null;
@@ -800,6 +941,10 @@ const latestModified = (id: string, modified: string) =>
  * Each decision is taken in SQL against the row as the statement finds it, so applying the same
  * state twice, one after the other or at the same time, gives its credits once, and deliveries that
  * run at the same time cannot interleave.
+ *
+ * The member seats the account has bought (seats_purchased) are the state's seats less the owner's
+ * own (seatsBought) and go with the state's other subscription fields: a state that applies sets
+ * them, one that changes nothing leaves them, and a subscription that ended pays for none.
  */
 export async function applySubscription(
   db: D1Database,
@@ -840,7 +985,8 @@ export async function applySubscription(
            period_end = CASE WHEN ${ends} THEN ?3 ELSE period_end END,
            plan_credits = CASE WHEN ${ends} THEN ?4 ELSE plan_credits END,
            subscription_id = ?1, subscription_status = ?5, subscription_plan = ?6,
-           subscription_modified_at = ${latestModified("?1", "?9")}, cancel_at_period_end = 0, updated_at = ?7
+           subscription_modified_at = ${latestModified("?1", "?9")}, cancel_at_period_end = 0, updated_at = ?7,
+           seats_purchased = 0
          WHERE user_id = ?8 AND (subscription_id = ?1 OR (subscription_id IS NULL AND ?10 = 1))
            AND (?11 = 1 OR ${notOlder("?1", "?9")})`,
       )
@@ -875,7 +1021,8 @@ export async function applySubscription(
          period_end = CASE WHEN plan <> 'enterprise' AND ?5 IS NOT NULL AND julianday(?2) >= julianday(period_start) THEN ?5
            ELSE period_end END,
          subscription_id = ?6, subscription_status = ?7, subscription_plan = ?8,
-         subscription_modified_at = ${latestModified("?6", "?12")}, cancel_at_period_end = ?9, updated_at = ?10
+         subscription_modified_at = ${latestModified("?6", "?12")}, cancel_at_period_end = ?9, updated_at = ?10,
+         seats_purchased = ?13
        WHERE user_id = ?11 AND (subscription_id IS NOT ?6 OR COALESCE(subscription_status, '') NOT IN ${FINAL_SQL})
          AND ${notOlder("?6", "?12")}`,
     )
@@ -892,6 +1039,7 @@ export async function applySubscription(
       stamp,
       userId,
       modifiedAt,
+      seatsBought(update.seats),
     )
     .run();
   return getAccountPlan(db, env, userId, now);

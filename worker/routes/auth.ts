@@ -5,11 +5,9 @@ import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
 import { accountPlanInsert, billingEnabled } from "../plans.ts";
 import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optString, uuid } from "../util.ts";
+import { EMAIL_RE, err, json, reqString, optString, uuid } from "../util.ts";
 
 export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
-
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 // What a sign-up form needs to know: the Turnstile site key when sign-ups need a browser check, and
 // whether the instance sells plans, so the dashboard links its pricing and billing pages.

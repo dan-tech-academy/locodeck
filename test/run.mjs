@@ -8,8 +8,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const STATE = process.env.LOCODECK_TEST_STATE || ".wrangler/test-state";
 
 // A second server runs with billing on (account plans, worker/plans.ts), on its own port and state,
-// with vars that configure Polar: its API points at a stand-in the billing suite serves on
-// POLAR_PORT, with fake products and a fixed webhook secret. Everything before it runs with billing
+// with vars that configure Polar: its API points at a stand-in the billing and seats suites serve on
+// POLAR_PORT (test/polar-stand-in.mjs), with fake products and a fixed webhook secret. Everything before it runs with billing
 // off, exactly as an instance without Polar does.
 const BILLING_PORT = Number(process.env.LOCODECK_TEST_BILLING_PORT || 8789);
 const BILLING_BASE = `http://127.0.0.1:${BILLING_PORT}`;
@@ -111,7 +111,7 @@ console.log("dev server ready, running tests");
 // alongside. The writes suite adds triggers to the database; it runs last, alone, so no other
 // suite's writes meet them. The core, dashboard and turnstile suites need no server; they run with
 // the first group.
-const runs = [["api", "cli", "core", "dashboard", "device", "mcp", "oauth", "openapi", "turnstile"], ["limits"], ["writes"]];
+const runs = [["api", "cli", "core", "dashboard", "device", "mcp", "oauth", "openapi", "team", "turnstile"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row
@@ -121,12 +121,14 @@ for (const names of runs) {
 await stopped(dev);
 
 // The plans suite sets accounts' plans and balances in the database and runs the hourly cron,
-// which recounts every account's words; the billing suite changes plans through Polar's webhooks.
-// Each runs alone, so neither sees the other's changes midway.
+// which recounts every account's words; the billing and seats suites change plans and seats through
+// Polar's webhooks, each serving the Polar stand-in on the same port. Each runs alone, so none sees
+// another's changes midway. The billing suite's first test needs Polar unreachable with no price
+// cached yet, so it runs before the seats suite, which asks Polar for prices too.
 const billing = startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS });
 await waitReady(billing);
 console.log("billing dev server ready, running tests");
-const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : [])];
+const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"]];
 for (const names of billingRuns) {
   const result = runSuites(names, {
     LOCODECK_TEST_BASE: BILLING_BASE,

@@ -900,14 +900,15 @@ oauthProtocolRoutes.post(
 // (for clients configured with a static bearer token). `waitUntil` keeps the activity update
 // alive after the response is sent.
 export async function resolveMcpActor(
-  db: D1Database,
+  env: Bindings,
   authHeader: string | null,
   origin: string,
   waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<Actor | null> {
+  const db = env.DB;
   if (!authHeader || !/^bearer\s/i.test(authHeader)) return null;
   const token = authHeader.slice(7).trim();
-  if (!token.startsWith("ldk_oat_")) return resolveActor(db, `Bearer ${token}`, waitUntil);
+  if (!token.startsWith("ldk_oat_")) return resolveActor(env, `Bearer ${token}`, waitUntil);
   const row = await db
     .prepare(
       `SELECT t.id, t.scope, t.resource, t.expires_at, g.id AS grant_id, g.user_id, g.client_id, g.last_used_at,

@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xem trước: Team và seat cho locodeck</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#667085; --line:#e3e6eb; --acc:#3b5bdb; --ok:#2b8a3e; --warn:#b54708; --bad:#c92a2a; --assume:#fff4d6; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 1040px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; font-weight: 600; }
+  h2 { font-size: 18px; margin: 34px 0 10px; font-weight: 600; }
+  h3 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+  .lead { color: var(--mute); margin: 0 0 18px; }
+  .tag { display:inline-block; font-size:12px; padding:2px 8px; border-radius:999px; background:#eef2ff; color:var(--acc); margin-right:6px; }
+  .assume { background: var(--assume); border:1px dashed #e0b44a; border-radius:8px; padding:8px 12px; font-size:13px; margin:10px 0; }
+  .assume::before { content:"Giả định: "; color: var(--warn); }
+  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; }
+  .step { flex:1 1 150px; background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; font-size:13px; position:relative; }
+  .step .n { font-size:12px; color:var(--mute); }
+  .arrow { align-self:center; color:var(--mute); font-size:20px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:16px; }
+  .screen { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .bar { background:#f0f2f5; border-bottom:1px solid var(--line); padding:6px 12px; font-size:12px; color:var(--mute); }
+  .body { padding:14px; }
+  table { width:100%; border-collapse: collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 6px; border-bottom:1px solid var(--line); vertical-align: top; }
+  th { color: var(--mute); font-weight: 500; }
+  .btn { display:inline-block; border:1px solid var(--line); border-radius:6px; padding:3px 10px; font-size:12px; background:#fff; margin: 2px 2px 2px 0; }
+  .btn.primary { background: var(--acc); border-color: var(--acc); color:#fff; }
+  .pill { font-size:11px; padding:1px 7px; border-radius:999px; }
+  .pill.ok { background:#e6f4ea; color:var(--ok); }
+  .pill.pending { background:#fff1e0; color:var(--warn); }
+  .pill.susp { background:#fde8e8; color:var(--bad); }
+  .meter { height:8px; background:#eef0f3; border-radius:999px; overflow:hidden; margin:6px 0 4px; }
+  .meter > span { display:block; height:100%; background: var(--acc); }
+  .note { font-size:12px; color: var(--mute); }
+  .err { border-left:3px solid var(--bad); background:#fff5f5; padding:8px 10px; font-size:13px; border-radius:4px; margin:6px 0; }
+  .banner { border:1px solid #c5d0fa; background:#f1f4ff; border-radius:8px; padding:10px 12px; font-size:13px; }
+  input.fake { border:1px solid var(--line); border-radius:6px; padding:4px 8px; font-size:12px; width: 210px; }
+  .stepper { display:inline-flex; align-items:center; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .stepper span { padding:2px 10px; font-size:13px; border-right:1px solid var(--line); }
+  .stepper span:last-child { border-right:0; }
+  ul.tight { margin:4px 0; padding-left: 18px; }
+  .cols { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+  @media (max-width: 720px) { .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <span class="tag">Bản xem trước</span><span class="tag">Chưa phải code</span>
+  <h1>Team và seat cho locodeck: kết quả dự kiến</h1>
+  <p class="lead">Mọi màn hình dưới đây là phác thảo trạng thái cuối, dựng từ câu trả lời phỏng vấn. Các ô vàng là giả định của tôi, bạn sửa được.</p>
+
+  <h2>1. Luồng chính</h2>
+  <div class="flow">
+    <div class="step"><div class="n">Bước 1</div>Chủ project đang ở gói Plus hoặc Pro.</div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="n">Bước 2</div>Trang Billing: chọn số seat (ví dụ 3), mỗi seat 9 USD/tháng. Polar tính tiền phần tháng còn lại.</div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="n">Bước 3</div>Trang Team: nhập email, tick các project người đó được vào, bấm Invite. Lời mời đang chờ đã chiếm 1 seat.</div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="n">Bước 4</div>Người được mời đăng nhập hoặc đăng ký bằng đúng email, thấy lời mời, bấm Accept.</div>
+    <div class="arrow">→</div>
+    <div class="step"><div class="n">Bước 5</div>Họ làm việc trên project của chủ qua dashboard, REST, CLI, MCP. Số từ và AI credits trừ vào hạn mức của chủ.</div>
+  </div>
+  <div class="assume">Không hệ thống nào gửi email. Chủ tự gửi link mời (copy từ trang Team) qua chat nếu muốn; link chỉ dùng được khi đăng nhập bằng đúng email được mời.</div>
+
+  <h2>2. Màn hình của chủ project</h2>
+  <div class="grid">
+    <div class="screen">
+      <div class="bar">#/billing (gói Plus)</div>
+      <div class="body">
+        <h3>Seats</h3>
+        <div>2 of 3 seats in use</div>
+        <div class="meter"><span style="width:66%"></span></div>
+        <div class="note">$9 per seat per month. Members you invite use a seat, pending invites too.</div>
+        <p style="margin:12px 0 6px">Seats: <span class="stepper"><span>-</span><span>3</span><span>+</span></span> <span class="btn primary">Update seats</span></p>
+        <div class="note">Next charge: Plus $9 + 3 seats $27 = $36 per month. Lower than 2 is refused until you remove someone.</div>
+      </div>
+    </div>
+
+    <div class="screen">
+      <div class="bar">#/team</div>
+      <div class="body">
+        <h3>Invite someone</h3>
+        <p style="margin:0 0 6px"><input class="fake" value="lan@example.com"> <span class="btn primary">Invite</span></p>
+        <div class="note">Projects: ☑ app-mobile ☑ web ☐ marketing</div>
+        <h3 style="margin-top:14px">Team (2 of 3 seats)</h3>
+        <table>
+          <tr><th>Person</th><th>Projects</th><th>Status</th><th></th></tr>
+          <tr><td>Minh<br><span class="note">minh@example.com</span></td><td>app-mobile, web</td><td><span class="pill ok">Active</span></td><td><span class="btn">Edit projects</span><span class="btn">Remove</span></td></tr>
+          <tr><td>lan@example.com</td><td>app-mobile, web</td><td><span class="pill pending">Pending</span></td><td><span class="btn">Copy invite link</span><span class="btn">Cancel</span></td></tr>
+        </table>
+      </div>
+    </div>
+
+    <div class="screen">
+      <div class="bar">#/p/app-mobile/settings, mục Members</div>
+      <div class="body">
+        <table>
+          <tr><th>Member</th><th>Since</th><th></th></tr>
+          <tr><td>Dan (owner)</td><td></td><td></td></tr>
+          <tr><td>Minh</td><td>2026-12-20</td><td><span class="btn">Remove from project</span></td></tr>
+        </table>
+        <p style="margin:10px 0 0">Add from your team: <span class="btn">Choose a person ▾</span></p>
+        <div class="note">Thêm người mới vào team thì dùng trang Team. Thêm người đã có trong team vào project khác không tốn thêm seat.</div>
+      </div>
+    </div>
+
+    <div class="screen">
+      <div class="bar">Các trường hợp bị chặn (402 plan_limit)</div>
+      <div class="body">
+        <div class="err">Gói Free: "Inviting people needs the Plus or Pro plan." kèm link Upgrade.</div>
+        <div class="err">Hết seat: "All 3 seats are in use. Add a seat on the Billing page."</div>
+        <div class="err">Giảm seat dưới số người: "3 people use seats. Remove someone before lowering seats to 2."</div>
+      </div>
+    </div>
+  </div>
+
+  <h2>3. Màn hình của người được mời</h2>
+  <div class="grid">
+    <div class="screen">
+      <div class="bar">Sau khi đăng nhập bằng lan@example.com</div>
+      <div class="body">
+        <div class="banner">Dan invited you to 2 projects: app-mobile, web. <span class="btn primary">Accept</span><span class="btn">Decline</span></div>
+      </div>
+    </div>
+    <div class="screen">
+      <div class="bar">#/projects của thành viên</div>
+      <div class="body">
+        <table>
+          <tr><th>Project</th><th>Access</th></tr>
+          <tr><td>my-side-project</td><td>Owner</td></tr>
+          <tr><td>app-mobile</td><td>Member, owned by Dan <span class="btn">Leave</span></td></tr>
+          <tr><td>web</td><td>Member, owned by Dan <span class="btn">Leave</span></td></tr>
+        </table>
+        <div class="note">Project riêng của thành viên dùng gói của chính họ. Project của Dan dùng hạn mức của Dan.</div>
+      </div>
+    </div>
+    <div class="screen">
+      <div class="bar">Khi chủ hủy gói hoặc giảm seat trong Polar</div>
+      <div class="body">
+        <table>
+          <tr><th>Person</th><th>Status</th></tr>
+          <tr><td>Minh (thêm trước)</td><td><span class="pill ok">Active</span></td></tr>
+          <tr><td>Lan (thêm sau)</td><td><span class="pill susp">Suspended</span></td></tr>
+        </table>
+        <div class="note">Người thêm sau cùng bị tạm khóa trước. Chủ bấm "Keep this person instead" để đổi. Đủ seat lại thì tự mở. Không xóa dữ liệu nào.</div>
+      </div>
+    </div>
+  </div>
+
+  <h2>4. Quyền và giá</h2>
+  <div class="cols">
+    <div class="screen"><div class="body">
+      <h3>Thành viên làm được</h3>
+      <ul class="tight">
+        <li>Key, ngôn ngữ, bản dịch, import và export</li>
+        <li>Dịch máy (trừ AI credits của chủ)</li>
+        <li>Screenshot, webhook, API key của project (tính vào giới hạn API key của chủ)</li>
+        <li>Dùng CLI và MCP với token của chính họ</li>
+        <li>Rời project (Leave)</li>
+      </ul>
+      <h3 style="margin-top:10px">Chỉ chủ làm được (thành viên nhận 403)</h3>
+      <ul class="tight">
+        <li>Đổi tên, xóa project</li>
+        <li>Mời, xóa, đổi project của thành viên</li>
+        <li>Billing và số seat</li>
+      </ul>
+    </div></div>
+    <div class="screen"><div class="body">
+      <h3>Giá</h3>
+      <table>
+        <tr><th>Gói</th><th>Seat</th></tr>
+        <tr><td>Free</td><td>Không mời được</td></tr>
+        <tr><td>Plus 9 USD</td><td>+ 9 USD mỗi seat, không kèm seat nào</td></tr>
+        <tr><td>Pro 29 USD</td><td>+ 9 USD mỗi seat, không kèm seat nào</td></tr>
+        <tr><td>Enterprise</td><td>Admin đặt số seat, thu tiền ngoài hệ thống</td></tr>
+        <tr><td>Billing tắt</td><td>Không giới hạn, không hiện mục seat</td></tr>
+      </table>
+      <div class="assume">Cách cấu hình trên Polar (vì Polar bắt số seat tối thiểu là 1): product Plus = giá theo seat 9 USD, tối thiểu 1 seat, seat đầu tiên chính là chủ. Product Pro = giá cố định 20 USD + 9 USD mỗi seat, tối thiểu 1. Số seat trên Polar = 1 + số seat bạn mua. Người dùng vẫn thấy "Plus 9 USD + 9 USD/seat".</div>
+    </div></div>
+  </div>
+
+  <h2>5. Ngoài phạm vi</h2>
+  <ul class="tight">
+    <li>Gửi email mời.</li>
+    <li>Nhiều vai trò (admin, editor, viewer).</li>
+    <li>Seat cho gói Free, seat kèm sẵn trong gói.</li>
+    <li>Lệnh quản lý team trong CLI và MCP (thành viên vẫn dùng CLI và MCP trên project được chia sẻ).</li>
+    <li>Chuyển quyền sở hữu project.</li>
+    <li>Luồng mời và nhận seat của chính Polar (Polar chỉ dùng để tính tiền theo số seat).</li>
+  </ul>
+</main>
+</body>
+</html>

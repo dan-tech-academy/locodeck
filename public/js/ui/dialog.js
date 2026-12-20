@@ -146,6 +146,7 @@ export function confirmDialog({
   message = "",
   confirmLabel = "Confirm",
   busyLabel = "",
+  cancelLabel = "Cancel",
   danger = false,
   typeToConfirm = "",
   onConfirm = null,
@@ -165,6 +166,7 @@ export function confirmDialog({
     submitLabel: confirmLabel,
     submitBusyLabel: busyLabel,
     submitVariant: danger ? "danger" : "primary",
+    cancelLabel,
     initialFocus: typeToConfirm ? `#${inputId}` : "[data-dlg-submit]",
     onSubmit: async (fd) => {
       if (typeToConfirm && String(fd.get("confirm") || "").trim() !== typeToConfirm) {

@@ -203,6 +203,79 @@ a.pcard:active {
   font-size: var(--text-xs);
 }
 
+/* a project shared with the user: the name is the link and covers the card, so the Leave button
+   beside it stays a separate control */
+.pcard--linked {
+  position: relative;
+  transition: border-color var(--dur-fast) var(--ease-out);
+}
+
+.pcard--linked:hover {
+  border-color: var(--border-hover);
+}
+
+.pcard__link {
+  color: inherit;
+}
+
+.pcard__link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.pcard__link:hover {
+  text-decoration: none;
+}
+
+.pcard__link:focus-visible {
+  outline: none;
+}
+
+.pcard__link:focus-visible::after {
+  outline: var(--ring) solid var(--focus-ring);
+  outline-offset: var(--ring);
+}
+
+.pcard__role {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.pcard__foot--actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.pcard__action {
+  position: relative;
+  z-index: 1;
+}
+
+.invites-banner {
+  margin-bottom: var(--space-5);
+}
+
+/* ---------- invites and team ---------- */
+.invite-row[aria-current="true"] {
+  background: var(--accent-soft);
+}
+
+.invite-row__actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 /* ---------- overview ---------- */
 .kpis {
   display: grid;
@@ -1960,6 +2033,12 @@ a.pcard:active {
   color: var(--text-muted);
 }
 
+.plan__seats {
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
 .plan__limits {
   display: grid;
   gap: var(--space-2);
@@ -2130,6 +2209,37 @@ a.pcard:active {
   font-size: var(--text-xs);
 }
 
+.seats__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.seats-form {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+}
+
+.seats-form__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.stepper__input {
+  width: 8ch;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 .admin-search {
   display: grid;
   gap: var(--space-2);
@@ -2249,6 +2359,17 @@ a.pcard:active {
 
   .app-row .btn {
     width: 100%;
+  }
+
+  /* an invite's Accept and Decline share a row under its text */
+  .invite-row__actions {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+  }
+
+  .invite-row__actions .btn {
+    flex: 1;
+    width: auto;
   }
 
   .shot {
