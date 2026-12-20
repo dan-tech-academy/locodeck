@@ -6,7 +6,7 @@ import { getBilling } from "../session.js";
 import { html, fmtNumber } from "../ui/dom.js";
 import { icon, logoMark } from "../ui/icons.js";
 import { errorState, skeletonLines } from "../ui/widgets.js";
-import { BILLING_HREF, CREDIT_NOTE, WORDS_NOTE, planCard, planRank, priceLabel, contactUrl } from "../plans.js";
+import { BILLING_HREF, CREDIT_NOTE, WORDS_NOTE, planCard, planRank, priceLabel } from "../plans.js";
 
 function frame(inner, { signedIn, foot = true }) {
   return html`<div class="focus-layout">
@@ -19,15 +19,11 @@ function frame(inner, { signedIn, foot = true }) {
 }
 
 // What each card offers: signed out, an account; signed in, the way to Billing, where the plan
-// changes. Enterprise is sold by contact, whoever looks.
-function cta(plan, { signedIn, current, contact }) {
+// changes.
+function cta(plan, { signedIn, current }) {
   if (plan.id === current) return html`<span class="btn btn--block" aria-disabled="true">Current plan</span>`;
-  if (plan.id === "enterprise") {
-    return contact ? html`<a class="btn btn--block" href="${contact}">${icon("send")}<span>Contact us</span></a>` : "";
-  }
   if (!signedIn) return html`<a class="btn btn--block" href="#/signup">Sign up</a>`;
   if (!current) return html`<a class="btn btn--block" href="${BILLING_HREF}">Open Billing</a>`;
-  if (current === "enterprise") return "";
   return planRank(plan.id) > planRank(current)
     ? html`<a class="btn btn--primary btn--block" href="${BILLING_HREF}">Upgrade</a>`
     : html`<a class="btn btn--block" href="${BILLING_HREF}">Change plan</a>`;
@@ -74,7 +70,6 @@ export async function render(ctx) {
   const plans = Array.isArray(catalog.plans) ? catalog.plans : [];
   const packs = Array.isArray(catalog.credit_packs) ? catalog.credit_packs : [];
   const current = signedIn && account?.enabled !== false ? account?.plan?.id || "" : "";
-  const contact = contactUrl(catalog.contact_url);
   const sellsSeats = plans.some((p) => priceLabel(p.seat_price));
   ctx.root.innerHTML = String(
     frame(
@@ -85,7 +80,7 @@ export async function render(ctx) {
             ? "Every plan has every feature. Plans differ only in how many words you store, how much machine translation you run each month, how many API keys each project can have, and whether you can invite people: Plus and Pro sell a seat for each person you invite into your projects."
             : "Every plan has every feature. Plans differ only in how many words you store, how much machine translation you run each month, and how many API keys each project can have."}</p>
         </header>
-        <div class="plans">${plans.map((p) => planCard(p, { current: p.id === current, badge: false, cta: cta(p, { signedIn, current, contact }) }))}</div>
+        <div class="plans">${plans.map((p) => planCard(p, { current: p.id === current, badge: false, cta: cta(p, { signedIn, current }) }))}</div>
         ${packs.length
           ? html`<section class="packs" aria-labelledby="packs-title">
               <div class="packs__intro">

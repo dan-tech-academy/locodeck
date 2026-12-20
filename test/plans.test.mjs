@@ -1,7 +1,7 @@
 // Account plans (worker/plans.ts), end to end against the second test server, which test/run.mjs
-// starts with billing on (Polar configured). Limits are made small enough to reach by setting an
-// account's plan, overrides and balances in the local database, as an admin would, rather than by
-// storing 20,000 words. Workers AI is not available locally: machine translation tests check the
+// starts with billing on (Polar configured). Limits are reached by setting an account's plan, words
+// used and balances in the local database rather than by storing 20,000 words: an account on Free
+// with FREE_WORDS - 10 words used has 10 words left. Workers AI is not available locally: machine translation tests check the
 // refusal before any model call and the refund when the model fails, and, where the model answers,
 // what it charged. The reservation arithmetic itself is in test/core.test.mjs.
 import { test } from "node:test";
@@ -21,6 +21,8 @@ const RUN = randomBytes(4).toString("hex");
 const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
 const UPGRADE_URL = `${new URL(BASE).origin}/#/billing`;
 const LONG_AGO = { period_start: "2026-01-01T00:00:00.000Z", period_end: "2026-02-01T00:00:00.000Z" };
+// Free's words
+const FREE_WORDS = 20_000;
 
 async function call(method, path, { token, body, headers = {} } = {}) {
   const res = await fetch(`${BASE}${path}`, {
@@ -123,9 +125,6 @@ test("sign-up starts the account on Free with this month's credits", { skip: NEE
   assert.deepEqual(
     {
       plan: row.plan,
-      words_limit: row.words_limit,
-      monthly_credits: row.monthly_credits,
-      keys_per_project: row.keys_per_project,
       words_used: row.words_used,
       plan_credits: row.plan_credits,
       purchased_credits: row.purchased_credits,
@@ -135,9 +134,6 @@ test("sign-up starts the account on Free with this month's credits", { skip: NEE
     },
     {
       plan: "free",
-      words_limit: null,
-      monthly_credits: null,
-      keys_per_project: null,
       words_used: 0,
       plan_credits: 100,
       purchased_credits: 0,
@@ -177,16 +173,18 @@ test("every write stores its words, counted with each language's word boundaries
 test("a write that would pass the plan's words is refused whole with 402 plan_limit", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("words");
   const slug = await newProject(u, "words", ["vi"]);
-  setAccount(u, { plan: "enterprise", words_limit: 10 });
+  // 10 words left before the limit
+  const base = FREE_WORDS - 10;
+  setAccount(u, { words_used: base });
   assert.equal((await importFlat(u, slug, "en", { "w.a": "one two three four five" })).status, 200);
   assert.equal((await post(`/v1/projects/${slug}/keys`, { key: "w.b" }, { token: u.token })).status, 201);
-  const refused = { limit: "words", plan: "enterprise", used: 5, allowed: 10, needed: 6 };
+  const refused = { limit: "words", plan: "free", used: base + 5, allowed: FREE_WORDS, needed: 6 };
 
   const single = await putText(u.token, slug, "w.b", "en", "six seven eight nine ten eleven");
   assertPlanLimit(
     single,
     refused,
-    /^This change would add 6 words, but the account that owns this project stores 5 of the 10 words its Enterprise plan allows\. Upgrade the plan, or delete or shorten translations to make room/,
+    /^This change would add 6 words, but the account that owns this project stores 19,995 of the 20,000 words its Free plan allows\. Upgrade the plan, or delete or shorten translations to make room/,
   );
   // a batch and an import are refused as a whole: none of their texts or new keys are written
   const many = await batch(u, slug, [
@@ -198,18 +196,18 @@ test("a write that would pass the plan's words is refused whole with 402 plan_li
   const keys = (await get(`/v1/projects/${slug}/keys`, { token: u.token })).body.data.map((k) => k.key);
   assert.deepEqual(keys, ["w.a", "w.b"]);
   assert.equal(projectWords(slug), 5);
-  assert.equal(account(u).words_used, 5);
+  assert.equal(account(u).words_used, base + 5);
 
   // what fits goes through, up to the limit itself
   assert.equal((await putText(u.token, slug, "w.b", "en", "six seven eight nine ten")).status, 200);
-  assert.equal(account(u).words_used, 10);
+  assert.equal(account(u).words_used, FREE_WORDS);
   // at the limit, a batch that adds as many words as it takes away still fits
   const swap = await batch(u, slug, [
     { key: "w.a", language: "en", text: "one two" },
     { key: "w.b", language: "vi", text: "ba bốn năm" },
   ]);
   assert.equal(swap.status, 200, JSON.stringify(swap.body));
-  assert.equal(account(u).words_used, 10);
+  assert.equal(account(u).words_used, FREE_WORDS);
 
   // MCP tools call the same routes and report the refusal as a tool error
   const res = await tool(u.token, "set_translations", { project: slug, language: "en", items: [{ key: "w.c", text: "more words here" }] });
@@ -220,7 +218,9 @@ test("a write that would pass the plan's words is refused whole with 402 plan_li
 test("writes sent at the same time cannot pass the words limit together; those refused write nothing", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("parallel");
   const slug = await newProject(u, "parallel");
-  setAccount(u, { plan: "enterprise", words_limit: 22 });
+  // 22 words left before the limit
+  const base = FREE_WORDS - 22;
+  setAccount(u, { words_used: base });
   // eight imports of five words each, all at once: four fit
   const results = await Promise.all(
     Array.from({ length: 8 }, (_, i) => importFlat(u, slug, "en", { [`p.${i}`]: "one two three four five" })),
@@ -229,9 +229,9 @@ test("writes sent at the same time cannot pass the words limit together; those r
   assert.equal(statuses.filter((s) => s === 200).length, 4, JSON.stringify(statuses));
   for (const res of results.filter((r) => r.status !== 200)) {
     // the figures are read when the write is refused, by which time the four have been stored
-    assertPlanLimit(res, { limit: "words", plan: "enterprise", used: 20, allowed: 22, needed: 5 });
+    assertPlanLimit(res, { limit: "words", plan: "free", used: base + 20, allowed: FREE_WORDS, needed: 5 });
   }
-  assert.equal(account(u).words_used, 20);
+  assert.equal(account(u).words_used, base + 20);
   assert.equal(projectWords(slug), 20);
   const keys = (await get(`/v1/projects/${slug}/keys`, { token: u.token })).body.data;
   assert.equal(keys.length, 4, "a refused import creates no key");
@@ -240,7 +240,9 @@ test("writes sent at the same time cannot pass the words limit together; those r
 test("the guard in the write's own transaction refuses words the check before it let through", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("guard");
   const slug = await newProject(u, "guard");
-  setAccount(u, { plan: "enterprise", words_limit: 10 });
+  // 10 words left before the limit
+  const base = FREE_WORDS - 10;
+  setAccount(u, { words_used: base });
   // A trigger stands in for another request that stores words after this write's check: when the
   // write creates its key, in the write's own transaction and before the words statement, it adds
   // eight words to the total.
@@ -249,15 +251,15 @@ test("the guard in the write's own transaction refuses words the check before it
       BEGIN UPDATE account_plans SET words_used = words_used + 8 WHERE user_id = ${literal(u.id)}; END`);
   try {
     // the figures are read after the failure, which rolled the eight words back with everything else
-    assertPlanLimit(await importFlat(u, slug, "en", { [key]: "one two three" }), { limit: "words", plan: "enterprise", used: 0, allowed: 10, needed: 3 });
+    assertPlanLimit(await importFlat(u, slug, "en", { [key]: "one two three" }), { limit: "words", plan: "free", used: base, allowed: FREE_WORDS, needed: 3 });
   } finally {
     d1(`DROP TRIGGER words_guard_${RUN}`);
   }
-  assert.equal(account(u).words_used, 0);
+  assert.equal(account(u).words_used, base);
   assert.deepEqual((await get(`/v1/projects/${slug}/keys`, { token: u.token })).body.data, []);
   // the same import fits without the other request's words
   assert.equal((await importFlat(u, slug, "en", { [key]: "one two three" })).status, 200);
-  assert.equal(account(u).words_used, 3);
+  assert.equal(account(u).words_used, base + 3);
 });
 
 test("changing a translation whose words were never counted adds its new words in full", { skip: NEEDS_STATE }, async () => {
@@ -286,23 +288,26 @@ test("at the limit, a translation never counted can be shortened or given a stat
   d1(
     `UPDATE translations SET words = NULL WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)})`,
   );
-  setAccount(u, { plan: "enterprise", words_limit: 10, words_used: 9 });
+  // 10 words left before the limit, 9 of them used
+  const base = FREE_WORDS - 10;
+  setAccount(u, { words_used: base + 9 });
 
   // the text loses three words; the total gains the three it keeps
   const shorter = await putText(u.token, slug, "l.a", "en", "one two three");
   assert.equal(shorter.status, 200, JSON.stringify(shorter.body));
-  assert.equal(account(u).words_used, 12);
+  assert.equal(account(u).words_used, base + 12);
   // the same text with a state: its two words join the total
   const reviewed = await put(`/v1/projects/${slug}/translations`, { key: "l.b", language: "en", text: "seven eight", state: "reviewed" }, { token: u.token });
   assert.deepEqual([reviewed.status, reviewed.body], [200, { ok: true, changed: true }]);
-  assert.equal(account(u).words_used, 14);
+  assert.equal(account(u).words_used, base + 14);
   assert.equal(projectWords(slug), 5);
 
   // a word more is refused, counted or not
-  assertPlanLimit(await putText(u.token, slug, "l.a", "en", "one two three four"), { limit: "words", plan: "enterprise", used: 14, allowed: 10, needed: 1 });
+  const over = { limit: "words", plan: "free", used: base + 14, allowed: FREE_WORDS };
+  assertPlanLimit(await putText(u.token, slug, "l.a", "en", "one two three four"), { ...over, needed: 1 });
   d1(`UPDATE translations SET words = NULL WHERE text = 'seven eight' AND key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)})`);
-  assertPlanLimit(await putText(u.token, slug, "l.b", "en", "seven eight nine"), { limit: "words", plan: "enterprise", used: 14, allowed: 10, needed: 3 });
-  assert.equal(account(u).words_used, 14);
+  assertPlanLimit(await putText(u.token, slug, "l.b", "en", "seven eight nine"), { ...over, needed: 3 });
+  assert.equal(account(u).words_used, base + 14);
 });
 
 test("at the limit, a new state for the same text keeps its stored words, even where a new count would differ", { skip: NEEDS_STATE }, async () => {
@@ -313,14 +318,15 @@ test("at the limit, a new state for the same text keeps its stored words, even w
   d1(
     `UPDATE translations SET words = 1 WHERE key_id IN (SELECT k.id FROM keys k JOIN projects p ON p.id = k.project_id WHERE p.slug = ${literal(slug)})`,
   );
-  setAccount(u, { plan: "enterprise", words_limit: 1, words_used: 1 });
+  // at the limit
+  setAccount(u, { words_used: FREE_WORDS });
 
   const reviewed = await put(`/v1/projects/${slug}/translations`, { key: "r.a", language: "en", text: "one two three", state: "reviewed" }, { token: u.token });
   assert.deepEqual([reviewed.status, reviewed.body], [200, { ok: true, changed: true }]);
-  assert.equal(account(u).words_used, 1);
+  assert.equal(account(u).words_used, FREE_WORDS);
   assert.equal(projectWords(slug), 1);
   // a new text is counted afresh
-  assertPlanLimit(await putText(u.token, slug, "r.a", "en", "one two three four"), { limit: "words", plan: "enterprise", used: 1, allowed: 1, needed: 3 });
+  assertPlanLimit(await putText(u.token, slug, "r.a", "en", "one two three four"), { limit: "words", plan: "free", used: FREE_WORDS, allowed: FREE_WORDS, needed: 3 });
 });
 
 test("over the limit, shortening, clearing, reviewing and deleting still work, and deletes free their words", { skip: NEEDS_STATE }, async () => {
@@ -338,28 +344,30 @@ test("over the limit, shortening, clearing, reviewing and deleting still work, a
   assert.equal((await importFlat(u, other, "en", { "x.a": "seven eight nine" })).status, 200);
   assert.equal(account(u).words_used, 17);
 
-  // the plan allows fewer words than are stored, as after a downgrade: nothing is deleted
-  setAccount(u, { plan: "enterprise", words_limit: 5 });
+  // the account stores more words than its plan allows, as after a downgrade: 12 over the limit,
+  // of which these projects hold 17. Nothing is deleted
+  const base = FREE_WORDS - 5;
+  setAccount(u, { words_used: base + 17 });
   assertPlanLimit(
     await putText(u.token, slug, "o.a", "en", "one two three four five"),
-    { limit: "words", plan: "enterprise", used: 17, allowed: 5, needed: 1 },
+    { limit: "words", plan: "free", used: base + 17, allowed: FREE_WORDS, needed: 1 },
     /^This change would add 1 word, /,
   );
   assert.equal((await putText(u.token, slug, "o.a", "en", "one two")).status, 200);
   assert.equal((await putText(u.token, slug, "o.a", "vi", "")).status, 200);
   const review = await post(`/v1/projects/${slug}/translations/review`, { key: "o.a", language: "en", action: "approve" }, { token: u.token });
   assert.equal(review.status, 200, JSON.stringify(review.body));
-  assert.equal(account(u).words_used, 12);
+  assert.equal(account(u).words_used, base + 12);
   // reading and exporting go on
   assert.equal((await get(`/v1/projects/${slug}/export?language=fr&format=flat-json`, { token: u.token })).status, 200);
 
   // deleting a key, a language and a project takes their words off the owner's total
   assert.equal((await del(`/v1/projects/${slug}/keys/o.b`, { token: u.token })).status, 200);
-  assert.equal(account(u).words_used, 7);
+  assert.equal(account(u).words_used, base + 7);
   assert.equal((await del(`/v1/projects/${slug}/languages/fr`, { token: u.token })).status, 200);
-  assert.equal(account(u).words_used, 5);
+  assert.equal(account(u).words_used, base + 5);
   assert.equal((await del(`/v1/projects/${slug}`, { token: u.token })).status, 200);
-  assert.equal(account(u).words_used, 3);
+  assert.equal(account(u).words_used, base + 3);
   assert.equal(projectWords(other), 3);
 });
 
@@ -398,10 +406,11 @@ test("a project holds as many API keys as the owner's plan allows, created or ap
   assert.match(got.body.key, /^ldk_prj_[0-9a-f]{48}$/);
   assert.equal((await collect(req.device_code)).status, 410, "the key is handed out once");
 
-  // keys that exist keep working when the plan allows fewer; only adding one is refused
-  setAccount(u, { keys_per_project: 3 });
+  // keys that exist keep working when the plan allows fewer; only adding one is refused. On Plus
+  // the project gets three, then the account is back on Free
+  setAccount(u, { plan: "plus" });
   for (let i = 0; i < 2; i++) assert.equal((await createKey()).status, 201);
-  setAccount(u, { keys_per_project: null });
+  setAccount(u, { plan: "free" });
   assert.equal((await get(`/v1/projects/${slug}`, { token: got.body.key })).status, 200);
   assertPlanLimit(await createKey(), atLimit(3));
 });
@@ -477,15 +486,9 @@ test("credits pay for translated strings only, and strings beyond them wait", { 
     assert.deepEqual(credits(u), { plan_credits: 2, purchased_credits: 0 });
   }
 
-  // an unlimited allowance spends nothing, whatever the balances say
-  setAccount(u, { plan: "enterprise", monthly_credits: -1, plan_credits: 0, purchased_credits: 0 });
-  const unlimited = await translate(u, slug, { language: "vi", keys: ["r.a", "r.b"] });
-  assert.ok([200, 502].includes(unlimited.status), JSON.stringify(unlimited.body));
-  if (unlimited.status === 200) assert.equal(unlimited.body.credits.plan, null);
-  assert.deepEqual(credits(u), { plan_credits: 0, purchased_credits: 0 });
 });
 
-test("an ended Free or Enterprise period renews with the full allowance; a subscription's waits for Polar", { skip: NEEDS_STATE }, async () => {
+test("an ended Free period renews with the full allowance; a subscription's waits for Polar", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("renew");
   const slug = await newProject(u, "renew", ["vi"]);
   assert.equal((await importFlat(u, slug, "en", { "n.a": "Hello" })).status, 200);
@@ -499,23 +502,17 @@ test("an ended Free or Enterprise period renews with the full allowance; a subsc
   let row = account(u);
   assert.deepEqual([row.period_start, row.period_end, row.plan_credits], [month().period_start, month().period_end, left(free, 100)]);
 
-  setAccount(u, { ...LONG_AGO, plan: "enterprise", monthly_credits: 50, plan_credits: 0 });
-  const enterprise = await run();
-  assert.ok([200, 502].includes(enterprise.status), JSON.stringify(enterprise.body));
-  row = account(u);
-  assert.deepEqual([row.period_start, row.plan_credits], [month().period_start, left(enterprise, 50)]);
-
   // Plus and Pro follow the billing period of a live Polar subscription: until Polar renews it, the
   // credits stay used up
-  setAccount(u, { ...LONG_AGO, plan: "plus", monthly_credits: null, subscription_id: `sub_${RUN}`, subscription_status: "active", plan_credits: 0 });
+  setAccount(u, { ...LONG_AGO, plan: "plus", subscription_id: `sub_${RUN}`, subscription_status: "active", plan_credits: 0 });
   assertPlanLimit(await run(), { limit: "credits", plan: "plus", used: 1000, allowed: 1000, needed: 1 });
   assert.equal(account(u).period_end, LONG_AGO.period_end);
 });
 
-test("a Plus plan without a live subscription, such as one an admin set after a subscription ended, renews each month", { skip: NEEDS_STATE }, async () => {
+test("a Plus plan without a live subscription, such as one written into the database after a subscription ended, renews each month", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("renew-plus");
-  // the subscription ended (its ID and final state stay), then an admin put the account on Plus,
-  // and its credits were spent in a month long gone
+  // the subscription ended (its ID and final state stay), then the account was put on Plus in the
+  // database, and its credits were spent in a month long gone
   setAccount(u, { ...LONG_AGO, plan: "plus", subscription_id: `sub_ended_${RUN}`, subscription_status: "canceled", subscription_plan: "plus", plan_credits: 0 });
   const view = await get("/v1/billing", { token: u.token });
   assert.equal(view.status, 200, JSON.stringify(view.body));

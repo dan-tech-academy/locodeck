@@ -1,4 +1,4 @@
-// Plans, seats and billing helpers shared by the pricing, billing, admin and team views and by
+// Plans, seats and billing helpers shared by the pricing, billing and team views and by
 // every place that shows an API error. They only build strings and markup, so they also run in
 // Node for tests.
 import { html, raw, fmtNumber, plural } from "./ui/dom.js";
@@ -9,7 +9,7 @@ import { icon } from "./ui/icons.js";
 export const BILLING_HREF = "#/billing";
 
 // The plan ids of the API contract, from the smallest plan to the largest.
-export const PLAN_IDS = ["free", "plus", "pro", "enterprise"];
+export const PLAN_IDS = ["free", "plus", "pro"];
 
 export const CREDIT_NOTE = "1 AI credit translates 1 source word into 1 language.";
 export const WORDS_NOTE = "Every stored translation counts, in every language, machine output included. Deleting frees words.";
@@ -51,14 +51,14 @@ export function planLimitActionLabel(err) {
 
 // ---------- seats ----------
 
-// The plans that sell seats for the people an owner invites. Enterprise seats are set by an admin.
+// The plans that sell seats for the people an owner invites.
 export const SEAT_PLANS = ["plus", "pro"];
 
 // The most member seats one account can buy, as POST /v1/billing/seats accepts them.
 export const MAX_SEATS = 1000;
 
-// "2 of 3 seats in use", or "Unlimited seats" when the account has no seat limit (billing off,
-// Enterprise, or an admin's unlimited override). An account without seats (Free) has "No seats".
+// "2 of 3 seats in use", or "Unlimited seats" when the account has no seat limit (billing off). An
+// account without seats (Free) has "No seats".
 export function seatSummary(seats) {
   const used = Math.max(Number(seats?.used) || 0, 0);
   const allowed = seats?.allowed;
@@ -156,9 +156,9 @@ export function priceLabel(price) {
 
 // ---------- limits and usage ----------
 
-// The API sends null for an unlimited figure; a negative number is the stored form of the same.
+// The API sends null for an unlimited figure.
 export function isUnlimited(value) {
-  return value === null || (typeof value === "number" && value < 0);
+  return value === null;
 }
 
 function count(value) {
@@ -197,7 +197,7 @@ export function usageBar(percent, label) {
   return html`<span class="cov" role="img" aria-label="${label}"><span class="cov__seg cov__seg--${tone || "translated"}" style="width:${percent.toFixed(2)}%"></span></span>`;
 }
 
-// ---------- admin input ----------
+// ---------- number input ----------
 
 // A whole number typed by a person: spaces, commas and underscores between digits are allowed.
 export function parseWholeNumber(raw) {
@@ -205,33 +205,6 @@ export function parseWholeNumber(raw) {
   if (!/^\d+$/.test(s)) return NaN;
   const n = Number(s);
   return Number.isSafeInteger(n) ? n : NaN;
-}
-
-// A custom limit: empty means unlimited (null); anything else must be a whole number.
-export function parseLimitInput(raw) {
-  if (String(raw ?? "").trim() === "") return null;
-  const n = parseWholeNumber(raw);
-  if (Number.isNaN(n)) throw new RangeError("Enter a whole number, or leave the field empty for unlimited.");
-  return n;
-}
-
-// An admin's seat limit for an account, as PATCH /v1/admin/accounts/:id takes it: empty clears it
-// (null, the plan's own seats), -1 is unlimited, anything else a whole number.
-export function parseSeatsOverride(raw) {
-  const s = String(raw ?? "").trim();
-  if (s === "") return null;
-  if (s === "-1") return -1;
-  const n = parseWholeNumber(s);
-  if (Number.isNaN(n)) throw new RangeError("Enter a whole number, -1 for unlimited, or leave the field empty for the plan's seats.");
-  return n;
-}
-
-// The seats override as the admin's field shows it: empty for none, -1 for unlimited.
-export function seatsOverrideValue(override) {
-  if (override === null || override === undefined) return "";
-  const n = Number(override);
-  if (!Number.isFinite(n)) return "";
-  return n < 0 ? "-1" : String(n);
 }
 
 // ---------- links from the API ----------
@@ -245,10 +218,6 @@ export function safeUrl(url, protocols = ["https:", "http:"]) {
   } catch {
     return "";
   }
-}
-
-export function contactUrl(url) {
-  return safeUrl(url, ["https:", "http:", "mailto:"]);
 }
 
 // ---------- confirming a payment ----------
@@ -273,28 +242,24 @@ export function billingChanged(before, after) {
 
 // ---------- plan cards ----------
 
-// One plan with its price and limits. Enterprise limits are set per account by an admin, so they
-// read "Custom" rather than the plan defaults. `badge` marks the current plan when no call to
-// action already says so. A plan that sells seats says what each invited person costs.
+// One plan with its price and limits. `badge` marks the current plan when no call to action already
+// says so. A plan that sells seats says what each invited person costs.
 export function planCard(plan, { current = false, badge = current, cta = "", level = 2 } = {}) {
-  const enterprise = plan.id === "enterprise";
-  const parts = enterprise ? null : priceParts(plan.price);
-  const seats = enterprise ? "" : seatPriceLabel(plan.seat_price);
-  const limit = (v) => (enterprise ? "Custom" : limitLabel(v));
+  const parts = priceParts(plan.price);
+  const seats = seatPriceLabel(plan.seat_price);
   const id = `plan-${String(plan.id || "x").replace(/[^a-z0-9-]/gi, "")}-title`;
   const tag = level === 3 ? "h3" : "h2";
-  let price;
-  if (enterprise) price = html`<span class="plan__amount">Contact us</span>`;
-  else if (parts) price = html`<span class="plan__amount">${parts.amount}</span>${parts.period ? html`<span class="plan__period">${parts.period}</span>` : ""}`;
-  else price = html`<span class="plan__period">Price not available</span>`;
+  const price = parts
+    ? html`<span class="plan__amount">${parts.amount}</span>${parts.period ? html`<span class="plan__period">${parts.period}</span>` : ""}`
+    : html`<span class="plan__period">Price not available</span>`;
   return html`<article class="plan${current ? " plan--current" : ""}" aria-labelledby="${id}">
     <div class="plan__head">${raw(`<${tag} class="plan__name" id="${id}">`)}${plan.name || planName(plan.id)}${raw(`</${tag}>`)}${current && badge ? html`<span class="badge badge--accent">Current plan</span>` : ""}</div>
     <p class="plan__price">${price}</p>
     ${seats ? html`<p class="plan__seats">${seats}</p>` : ""}
     <dl class="plan__limits">
-      <div><dt>Words stored</dt><dd>${limit(plan.words)}</dd></div>
-      <div><dt>AI credits a month</dt><dd>${limit(plan.monthly_credits)}</dd></div>
-      <div><dt>API keys per project</dt><dd>${limit(plan.api_keys_per_project)}</dd></div>
+      <div><dt>Words stored</dt><dd>${limitLabel(plan.words)}</dd></div>
+      <div><dt>AI credits a month</dt><dd>${limitLabel(plan.monthly_credits)}</dd></div>
+      <div><dt>API keys per project</dt><dd>${limitLabel(plan.api_keys_per_project)}</dd></div>
     </dl>
     <p class="plan__all">${icon("check")}<span>Every feature included</span></p>
     ${cta ? html`<div class="plan__cta">${cta}</div>` : ""}

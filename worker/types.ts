@@ -39,8 +39,6 @@ export type Bindings = {
   POLAR_PRODUCT_PRO?: string;
   // credit packs: productId:credits,productId:credits,…
   POLAR_CREDIT_PACKS?: string;
-  // where Enterprise's "Contact us" leads (mailto: or https:)
-  BILLING_CONTACT_URL?: string;
 };
 
 export type Variables = {

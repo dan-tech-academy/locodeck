@@ -36,7 +36,7 @@ test("billing is off without Polar: no prices, and payments are refused", async 
   assert.deepEqual(plans.body.credit_packs, []);
   assert.deepEqual(
     plans.body.plans.map((p) => [p.id, p.price]),
-    [["free", null], ["plus", null], ["pro", null], ["enterprise", null]],
+    [["free", null], ["plus", null], ["pro", null]],
   );
   const webhook = await api("/v1/billing/webhook", { method: "POST", body: { type: "order.paid", data: {} } });
   assert.equal(webhook.status, 404);

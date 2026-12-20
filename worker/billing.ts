@@ -1,15 +1,15 @@
-// Billing and instance administration for an instance that sells locodeck with Polar (worker/polar.ts):
-// the plans with their prices, an account's plan, balances and seats, checkout, plan switches and
-// seat changes, the customer portal, Polar's webhook, and the tools instance admins (users.is_admin)
-// use to set an account's plan and grant credits. Plans, balances and seats live in worker/plans.ts.
+// Billing for an instance that sells locodeck with Polar (worker/polar.ts): the plans with their
+// prices, an account's plan, balances and seats, checkout, plan switches and seat changes, the
+// customer portal and Polar's webhook. Plans, balances and seats live in worker/plans.ts. No account
+// manages another: an account's plan, credits and seats change only through Polar.
 //
 // Payments never change an account directly: Polar reports them with signed webhooks, and the
 // subscription states Polar reports change plans and seats; only the webhook adds purchased credits.
 // A checkout or a plan switch asks Polar to act and answers at once; the dashboard waits for the
 // webhook. A seat change applies the subscription Polar answers with at once, as the webhook would. A subscription webhook is only a notice: the
 // subscription's state is read from Polar when it arrives, so deliveries may come in any order.
-// Without billing configured (billingEnabled) the plans read as unpriced, checkout, portal and
-// webhook answer 404 billing_disabled, and the admin tools still work.
+// Without billing configured (billingEnabled) the plans read as unpriced, and checkout, portal and
+// webhook answer 404 billing_disabled.
 
 import { Hono } from "hono";
 import type { Context } from "hono";
@@ -24,17 +24,12 @@ import {
   applySubscription,
   billingEnabled,
   countSeatsUsed,
-  countSeatsUsedFor,
   getAccountPlan,
-  grantCredits,
-  isPlanId,
-  listAccountPlans,
   seatsAllowed,
   seatsBought,
   seatsUsedSql,
-  setPlan,
 } from "./plans.ts";
-import type { AccountPlan, Plan, PlanOverrides, SubscriptionPlanId } from "./plans.ts";
+import type { AccountPlan, Plan, SubscriptionPlanId } from "./plans.ts";
 import {
   createCheckout,
   createPortalSession,
@@ -51,13 +46,12 @@ import {
 } from "./polar.ts";
 import type { Price, ProductPrices } from "./polar.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { err, json, optString, uuid } from "./util.ts";
+import { err, json, uuid } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 type Ctx = Context<Env>;
 
 export const billingRoutes = new Hono<Env>();
-export const adminRoutes = new Hono<Env>();
 
 // ---------- configuration ----------
 
@@ -86,18 +80,6 @@ function requireBilling(env: Bindings): BillingConfig {
   return config;
 }
 
-// Where Enterprise's "Contact us" leads: BILLING_CONTACT_URL when it is a mailto: or https: address.
-function contactUrl(env: Bindings): string | null {
-  const raw = env.BILLING_CONTACT_URL?.trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "mailto:" || url.protocol === "https:" ? url.href : null;
-  } catch {
-    return null;
-  }
-}
-
 const planOfProduct = (config: BillingConfig, productId: string | null): SubscriptionPlanId | null =>
   productId === null ? null : productId === config.plus ? "plus" : productId === config.pro ? "pro" : null;
 
@@ -123,24 +105,15 @@ const originOf = (c: Ctx) => new URL(c.req.url).origin;
 
 type UserRow = { id: string; email: string; name: string };
 
-const findUser = (db: D1Database, id: string) =>
-  db.prepare("SELECT id, email, name FROM users WHERE id = ?").bind(id).first<UserRow>();
-
-// The signed-in user, with users.is_admin: 1 for an instance admin. No route sets it; the
-// instance's operator does, in the database (migrations/0012_user_admin.sql).
-type SessionUser = UserRow & { is_admin: number };
-
-async function sessionUser(c: Ctx, actor: { userId: string }): Promise<SessionUser> {
-  const user = await c.env.DB.prepare("SELECT id, email, name, is_admin FROM users WHERE id = ?")
-    .bind(actor.userId)
-    .first<SessionUser>();
+async function sessionUser(c: Ctx, actor: { userId: string }): Promise<UserRow> {
+  const user = await c.env.DB.prepare("SELECT id, email, name FROM users WHERE id = ?").bind(actor.userId).first<UserRow>();
   if (!user) throw err(401, "unauthorized", "Missing or invalid credentials");
   return user;
 }
 
 // ---------- views ----------
 
-// The plans the instance sells, from Free to Enterprise. `price` is what the plan costs with the
+// The plans the instance sells, from Free to Pro. `price` is what the plan costs with the
 // owner's own seat; `seatPrice` what each person invited adds, on a plan sold per seat.
 function planEntry(plan: Plan, price: Price | null, seatPrice: Price | null = null) {
   return {
@@ -169,7 +142,6 @@ const liveSubscription = (account: AccountPlan) =>
  * Plus or Pro subscription that is not set to end.
  */
 function seatsNotForSale(account: AccountPlan): string | null {
-  if (account.plan === "enterprise") return "This account is on Enterprise, whose seats the instance admin sets.";
   if (!isSubscriptionPlan(account.plan) || !liveSubscription(account)) {
     return "Seats are bought with a Plus or Pro subscription, which this account does not have. Upgrade first.";
   }
@@ -213,23 +185,6 @@ function accountView(account: AccountPlan, seatsUsed: number) {
   };
 }
 
-// The admin's seat override as stored: null for the plan's seats, -1 for unlimited, else the number.
-const seatsOverride = (account: AccountPlan) =>
-  account.overrides.seats === undefined ? null : account.overrides.seats === null ? -1 : account.overrides.seats;
-
-function adminAccountView(user: UserRow, account: AccountPlan, seatsUsed: number) {
-  return {
-    id: user.id,
-    email: user.email,
-    name: user.name,
-    plan: account.plan,
-    limits: account.limits,
-    usage: { words: account.words_used },
-    credits: { plan_left: planLeft(account), purchased: account.purchased_credits },
-    seats: { allowed: seatsAllowed(account), used: seatsUsed, purchased: account.seats_purchased, override: seatsOverride(account) },
-  };
-}
-
 // ---------- plans and the account ----------
 
 // Public: the pricing page shows it to visitors. Prices come from Polar; when Polar cannot be
@@ -238,10 +193,7 @@ function adminAccountView(user: UserRow, account: AccountPlan, seatsUsed: number
 // adds.
 billingRoutes.get("/plans", async (c) => {
   const config = billingConfig(c.env);
-  const contact_url = contactUrl(c.env);
-  if (!config) {
-    return json({ enabled: false, plans: PLAN_IDS.map((id) => planEntry(PLANS[id], null)), credit_packs: [], contact_url });
-  }
+  if (!config) return json({ enabled: false, plans: PLAN_IDS.map((id) => planEntry(PLANS[id], null)), credit_packs: [] });
   // productPrices logs what went wrong; the page shows "Price not available" for that entry
   const NO_PRICES: ProductPrices = { fixed: null, seat: null };
   const prices = (productId: string) => productPrices(c.env, productId).catch(() => NO_PRICES);
@@ -254,16 +206,14 @@ billingRoutes.get("/plans", async (c) => {
       planEntry(PLANS.free, FREE_PRICE),
       planEntry(PLANS.plus, planPrice(plus), plus.seat),
       planEntry(PLANS.pro, planPrice(pro), pro.seat),
-      planEntry(PLANS.enterprise, null),
     ],
     credit_packs: packIds.map((id, i) => ({ id, credits: config.packs.get(id) ?? 0, price: packPrices[i] ?? null })),
-    contact_url,
   });
 });
 
 // Whether Polar's customer portal has something for the account: a subscription, or a credit pack
-// it bought. Credits an admin granted alone do not count, since Polar knows nothing of them. The
-// portal route opens the portal only for such an account, and GET /v1/billing reports the same.
+// it bought. Credits granted outside Polar alone do not count, since Polar knows nothing of them.
+// The portal route opens the portal only for such an account, and GET /v1/billing reports the same.
 async function portalAvailable(db: D1Database, account: AccountPlan): Promise<boolean> {
   if (account.subscription_id !== null) return true;
   const purchase = await db
@@ -273,16 +223,14 @@ async function portalAvailable(db: D1Database, account: AccountPlan): Promise<bo
   return purchase !== null;
 }
 
-// The signed-in account's plan, usage and balances. `admin` tells the dashboard whether to show the
-// admin page, which works with billing off too; `portal` whether POST /portal opens the portal.
+// The signed-in account's plan, usage and balances; `portal` tells whether POST /portal opens the
+// portal.
 billingRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
-  const user = await sessionUser(c, actor);
-  const admin = user.is_admin === 1;
-  if (!billingEnabled(c.env)) return json({ enabled: false, admin });
+  if (!billingEnabled(c.env)) return json({ enabled: false });
   const account = await getAccountPlan(c.env.DB, c.env, actor.userId);
   const seatsUsed = await countSeatsUsed(c.env.DB, actor.userId);
-  return json({ enabled: true, admin, ...accountView(account, seatsUsed), portal: await portalAvailable(c.env.DB, account) });
+  return json({ enabled: true, ...accountView(account, seatsUsed), portal: await portalAvailable(c.env.DB, account) });
 });
 
 // ---------- checkout, plan switches and the portal ----------
@@ -294,14 +242,11 @@ type PlanSwitch = { subscriptionId: string; upgrade: boolean };
 /**
  * How the account's subscription switches to `plan` in place: an upgrade applies now, a downgrade at
  * the next period. Null when the account has no live subscription, so the plan is bought with a
- * checkout. 409 on Enterprise, for the plan it is on or already switching to, and while the
- * subscription is set to end: it is resumed in the portal before its plan changes, so a switch never
- * bills for, or waits on, a subscription that is about to stop.
+ * checkout. 409 for the plan it is on or already switching to, and while the subscription is set to
+ * end: it is resumed in the portal before its plan changes, so a switch never bills for, or waits
+ * on, a subscription that is about to stop.
  */
 function planSwitch(account: AccountPlan, plan: SubscriptionPlanId): PlanSwitch | null {
-  if (account.plan === "enterprise") {
-    throw err(409, "conflict", "This account is on Enterprise, whose plan the instance admin sets. Credit packs can still be bought.");
-  }
   const subscriptionId = account.subscription_id;
   if (subscriptionId === null || !liveSubscription(account)) return null;
   const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
@@ -905,104 +850,4 @@ billingRoutes.post("/webhook", async (c) => {
     .bind(deliveryId, type.slice(0, 100), new Date().toISOString())
     .run();
   return json({ ok: true });
-});
-
-// ---------- instance admins ----------
-
-// The signed-in instance admin.
-async function requireAdmin(c: Ctx): Promise<UserRow> {
-  const actor = requireSessionUser(c.get("actor"));
-  const user = await sessionUser(c, actor);
-  if (user.is_admin !== 1) throw err(403, "forbidden", "Only the instance's admins can manage accounts");
-  return user;
-}
-
-// Every change an admin makes to an account goes to the Worker's logs as one JSON line: who made it,
-// to which account, and the values it set. User IDs only, no emails.
-function logAdminAction(admin: UserRow, account: UserRow, action: "set_plan" | "grant_credits", values: Record<string, unknown>): void {
-  console.log(JSON.stringify({ level: "info", message: "admin action", action, admin_id: admin.id, user_id: account.id, ...values }));
-}
-
-const ADMIN_PAGE = 50;
-
-// Accounts whose email contains q, or with no q the most recent ones; newest first, 50 at most.
-adminRoutes.get("/accounts", async (c) => {
-  await requireAdmin(c);
-  const q = (c.req.query("q") ?? "").trim().toLowerCase();
-  if (q.length > 254) throw err(400, "validation", "q is longer than 254 characters", { field: "q" });
-  const statement = q
-    ? c.env.DB.prepare(`SELECT id, email, name FROM users WHERE instr(email, ?) > 0 ORDER BY created_at DESC, rowid DESC LIMIT ${ADMIN_PAGE}`).bind(q)
-    : c.env.DB.prepare(`SELECT id, email, name FROM users ORDER BY created_at DESC, rowid DESC LIMIT ${ADMIN_PAGE}`);
-  const users = (await statement.all<UserRow>()).results ?? [];
-  const ids = users.map((u) => u.id);
-  const plans = await listAccountPlans(c.env.DB, c.env, ids);
-  const seatsUsed = await countSeatsUsedFor(c.env.DB, ids);
-  const data = users.flatMap((user) => {
-    const account = plans.get(user.id);
-    return account ? [adminAccountView(user, account, seatsUsed.get(user.id) ?? 0)] : [];
-  });
-  return json({ data });
-});
-
-async function accountUser(c: Ctx): Promise<UserRow> {
-  const user = await findUser(c.env.DB, c.req.param("id") ?? "");
-  if (!user) throw err(404, "not_found", "Account not found");
-  return user;
-}
-
-const OVERRIDE_FIELDS = ["words_limit", "monthly_credits", "api_keys_per_project"] as const;
-
-// Sets the account's plan. Custom limits apply to Enterprise only: each a whole number of at least
-// 0, or null for unlimited; one left out takes the plan's default. seats, the people the account's
-// team may hold, is written as it is stored: a whole number of at least 0, -1 for unlimited, or null
-// (as when left out) for the plan's seats, which on Enterprise are unlimited.
-adminRoutes.patch("/accounts/:id", async (c) => {
-  const admin = await requireAdmin(c);
-  const body = await jsonObject(c);
-  const plan = body.plan;
-  if (!isPlanId(plan)) throw err(400, "validation", "plan must be one of: free, plus, pro, enterprise", { field: "plan" });
-  const overrides: PlanOverrides = {};
-  for (const field of OVERRIDE_FIELDS) {
-    const value = body[field];
-    if (value === undefined) continue;
-    if (plan !== "enterprise") throw err(400, "validation", `${field} applies to the enterprise plan only`, { field });
-    if (value !== null && !(typeof value === "number" && Number.isSafeInteger(value) && value >= 0)) {
-      throw err(400, "validation", `${field} must be a whole number of at least 0, or null for unlimited`, { field });
-    }
-    overrides[field] = value;
-  }
-  const seats = body.seats;
-  if (seats !== undefined && seats !== null) {
-    if (!(typeof seats === "number" && Number.isSafeInteger(seats) && seats >= -1)) {
-      throw err(400, "validation", "seats must be a whole number of at least 0, -1 for unlimited, or null for the plan's seats", {
-        field: "seats",
-      });
-    }
-    if (plan !== "enterprise") throw err(400, "validation", "seats applies to the enterprise plan only", { field: "seats" });
-    overrides.seats = seats === -1 ? null : seats;
-  }
-  const user = await accountUser(c);
-  const account = await setPlan(c.env.DB, c.env, user.id, plan, overrides);
-  logAdminAction(admin, user, "set_plan", { plan: account.plan, limits: account.limits, seats: seatsOverride(account) });
-  return json(adminAccountView(user, account, await countSeatsUsed(c.env.DB, user.id)));
-});
-
-const MAX_ADMIN_GRANT = 10_000_000;
-
-// Adds purchased credits, which never expire, recorded with the note as an admin grant.
-adminRoutes.post("/accounts/:id/credits", async (c) => {
-  const admin = await requireAdmin(c);
-  const body = await jsonObject(c);
-  const credits = body.credits;
-  if (typeof credits !== "number" || !Number.isInteger(credits) || credits < 1 || credits > MAX_ADMIN_GRANT) {
-    throw err(400, "validation", `credits must be a whole number from 1 to ${MAX_ADMIN_GRANT.toLocaleString("en-US")}`, {
-      field: "credits",
-    });
-  }
-  const note = optString(body, "note", 200).trim() || null;
-  const user = await accountUser(c);
-  await grantCredits(c.env.DB, user.id, credits, note);
-  const account = await getAccountPlan(c.env.DB, c.env, user.id);
-  logAdminAction(admin, user, "grant_credits", { credits, purchased: account.purchased_credits });
-  return json(adminAccountView(user, account, await countSeatsUsed(c.env.DB, user.id)));
 });

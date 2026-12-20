@@ -137,7 +137,7 @@ async function polarRequest(
     logFailure("Polar refused a request", { method, path, status: res.status, error: name });
     throw new PolarStatusError(
       res.status,
-      `Polar, the payment provider, refused the request (HTTP ${res.status}${name ? `, ${name}` : ""}). Try again later, or ask the instance admin.`,
+      `Polar, the payment provider, refused the request (HTTP ${res.status}${name ? `, ${name}` : ""}). Try again later, or ask whoever runs this instance.`,
     );
   }
   try {

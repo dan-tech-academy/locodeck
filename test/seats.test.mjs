@@ -1,8 +1,7 @@
 // Seats (worker/team.ts, worker/plans.ts, worker/billing.ts) end to end against the billing test
 // server, with Polar played by the stand-in in test/polar-stand-in.mjs: Plus is sold per seat, Pro at
 // a fixed price plus seats, and the first seat of a subscription is the owner's. Each person on an
-// owner's team and each pending invite holds a seat; people beyond the seats are suspended. Admin
-// calls use admin@example.test, made an instance admin in the database, as test/billing.test.mjs does.
+// owner's team and each pending invite holds a seat; people beyond the seats are suspended.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -12,7 +11,6 @@ const ORIGIN = new URL(BASE).origin;
 const UPGRADE_URL = `${ORIGIN}/#/billing`;
 const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database and its webhook secret (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
-const ADMIN_EMAIL = "admin@example.test";
 const SUSPENDED_MESSAGE =
   "Your access to this project is paused: its owner's plan has fewer seats than people on the team. Ask the owner to add a seat.";
 
@@ -62,23 +60,6 @@ async function signUp(email, name) {
 }
 const newUser = (name) => signUp(`seats-${name}-${RUN}@example.com`, name);
 
-// The instance admin: the billing suite made the account; on a fresh server it signs up here. Either
-// way it is made an admin as the operator does, by setting users.is_admin in the database.
-let adminAccount;
-function adminUser() {
-  adminAccount ??= (async () => {
-    const credentials = { email: ADMIN_EMAIL, password: "password123" };
-    const login = await post("/v1/auth/login", credentials);
-    const body =
-      login.status === 401
-        ? expectStatus(await post("/v1/auth/signup", { ...credentials, name: "Admin" }), 201, "admin sign-up")
-        : expectStatus(login, 200, "admin login");
-    d1(`UPDATE users SET is_admin = 1 WHERE id = ${literal(body.user.id)}`);
-    return { id: body.user.id, token: body.token };
-  })();
-  return adminAccount;
-}
-
 async function newProject(user, name, languages = []) {
   const slug = `seats-${name}-${RUN}`;
   expectStatus(await post("/v1/projects", { name: `Seats ${name}`, slug, base_language: "en" }, user.token), 201, "project");
@@ -94,7 +75,6 @@ const invite = (owner, email, slugs) => post("/v1/team/invites", { email, projec
 const buySeats = (owner, seats) => post("/v1/billing/seats", { seats }, owner.token);
 // Writes texts in the base language, creating their keys, as `user`.
 const importTexts = (user, slug, data) => post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data }, user.token);
-const adminSet = async (user, body) => patch(`/v1/admin/accounts/${user.id}`, body, (await adminUser()).token);
 
 // Accepts an invite as `user`, with the secret of its link (<origin>/#/invites/<id>?t=<secret>).
 const accept = (sent, user) => post(`/v1/invites/${sent.id}/accept`, { token: new URLSearchParams(sent.url.split("?")[1]).get("t") }, user.token);
@@ -140,7 +120,6 @@ test("plans sold per seat show the price of a seat; the plan's price includes th
       ["free", month(0), null],
       ["plus", month(900), month(900)],
       ["pro", month(2900), month(900)],
-      ["enterprise", null, null],
     ],
   );
 });
@@ -352,70 +331,13 @@ test("what members write counts against the owner's words and AI credits, never 
   }
   assert.deepEqual([await planCredits(member), (await billing(member)).credits.purchased], [100, 0]);
 
-  // the owner's words limit applies to what a member writes
-  setAccount(owner, { plan: "enterprise", words_limit: 5 });
+  // the owner's words limit applies to what a member writes: Plus's 100,000, two of them left
+  setAccount(owner, { words_used: 100_000 - 2 });
   const full = expectError(await importTexts(member, slug, { "w.b": "four five six" }), 402, "plan_limit");
   const { used, ...limit } = full.details;
-  assert.deepEqual(limit, { limit: "words", plan: "enterprise", allowed: 5, needed: 3, upgrade_url: UPGRADE_URL });
+  assert.deepEqual(limit, { limit: "words", plan: "plus", allowed: 100_000, needed: 3, upgrade_url: UPGRADE_URL });
   assert.equal(used, await words(owner));
   assert.equal(await words(member), 0);
-});
-
-test("an admin sets Enterprise seats: unlimited by default, a number, or -1 for unlimited", { skip: SKIP }, async () => {
-  const admin = await adminUser();
-  const owner = await newUser("enterprise");
-  const first = await newUser("ent-first");
-  const second = await newUser("ent-second");
-  const slug = await newProject(owner, "enterprise");
-  const project = `/v1/projects/${slug}`;
-  const set = (body) => adminSet(owner, body);
-  const found = async () => {
-    const res = expectStatus(await get(`/v1/admin/accounts?q=${encodeURIComponent(owner.email)}`, admin.token), 200);
-    assert.equal(res.data.length, 1);
-    return res.data[0].seats;
-  };
-
-  for (const [body, why] of [
-    [{ plan: "plus", seats: 2 }, "a plan other than Enterprise"],
-    [{ plan: "enterprise", seats: -2 }, "below -1"],
-    [{ plan: "enterprise", seats: 1.5 }, "not whole"],
-    [{ plan: "enterprise", seats: "3" }, "not a number"],
-  ]) {
-    const error = expectError(await set(body), 400, "validation", why);
-    assert.equal(error.details.field, "seats", why);
-  }
-
-  // Enterprise's own seats are unlimited
-  assert.deepEqual(expectStatus(await set({ plan: "enterprise" }), 200).seats, { allowed: null, used: 0, purchased: 0, override: null });
-  await join(owner, first, [slug]);
-  await join(owner, second, [slug]);
-  expectStatus(await invite(owner, `seats-ent-pending-${RUN}@example.com`, [slug]), 201);
-  assert.deepEqual((await billing(owner)).seats, { allowed: null, used: 3, purchased: 0, for_sale: false });
-  assert.match(expectError(await buySeats(owner, 5), 409, "conflict").message, /Enterprise/);
-
-  // a number limits them, and suspends those beyond it
-  const limited = expectStatus(await set({ plan: "enterprise", seats: 1 }), 200);
-  assert.deepEqual(limited.seats, { allowed: 1, used: 3, purchased: 0, override: 1 });
-  assert.deepEqual(await found(), { allowed: 1, used: 3, purchased: 0, override: 1 });
-  expectStatus(await get(project, first.token), 200, "first");
-  expectSuspended(await get(project, second.token), "second");
-  expectSeatsLimit(
-    await invite(owner, `seats-ent-more-${RUN}@example.com`, [slug]),
-    { plan: "enterprise", used: 3, allowed: 1 },
-    /^All 1 seat is in use/,
-  );
-
-  // -1 is unlimited; null, like leaving it out, is the plan's
-  assert.deepEqual(expectStatus(await set({ plan: "enterprise", seats: -1 }), 200).seats, { allowed: null, used: 3, purchased: 0, override: -1 });
-  expectStatus(await get(project, second.token), 200, "unlimited");
-  assert.deepEqual(expectStatus(await set({ plan: "enterprise", seats: 0 }), 200).seats.allowed, 0);
-  expectSuspended(await get(project, first.token), "no seats");
-  assert.deepEqual(expectStatus(await set({ plan: "enterprise", seats: null }), 200).seats, { allowed: null, used: 3, purchased: 0, override: null });
-  expectStatus(await get(project, first.token), 200, "the plan's seats");
-
-  // another plan has its own seats: Plus without a subscription has none
-  assert.deepEqual(expectStatus(await set({ plan: "plus" }), 200).seats, { allowed: 0, used: 3, purchased: 0, override: null });
-  expectSuspended(await get(project, first.token), "Plus without seats");
 });
 
 test("an upgrade keeps the seats bought, setting them again when Polar's switch dropped them", { skip: SKIP }, async () => {
@@ -540,14 +462,14 @@ test("the API keys members create count against the project's keys on the owner'
   const owner = await newUser("key-limit");
   const member = await newUser("key-limit-member");
   const slug = await newProject(owner, "key-limit");
-  expectStatus(await adminSet(owner, { plan: "enterprise", api_keys_per_project: 2 }), 200, "enterprise");
+  await onPlus(owner, 2);
   await join(owner, member, [slug]);
-  const createKey = (user) => post(`/v1/projects/${slug}/api-keys`, { name: user.name }, user.token);
-  expectStatus(await createKey(member), 201, "the member's first");
-  expectStatus(await createKey(owner), 201, "the owner's");
+  const createKey = (user, n) => post(`/v1/projects/${slug}/api-keys`, { name: `${user.name} ${n}` }, user.token);
+  // Plus allows five keys in a project, whoever creates them
+  for (const [n, user] of [member, owner, member, owner, member].entries()) expectStatus(await createKey(user, n), 201, `${user.name} ${n}`);
   for (const user of [member, owner]) {
-    const refused = expectError(await createKey(user), 402, "plan_limit", user.name);
-    assert.deepEqual(refused.details, { limit: "api_keys", plan: "enterprise", used: 2, allowed: 2, needed: 1, upgrade_url: UPGRADE_URL });
+    const refused = expectError(await createKey(user, "more"), 402, "plan_limit", user.name);
+    assert.deepEqual(refused.details, { limit: "api_keys", plan: "plus", used: 5, allowed: 5, needed: 1, upgrade_url: UPGRADE_URL });
   }
 });
 

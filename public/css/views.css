@@ -2240,23 +2240,6 @@ a.pcard:active {
   font-variant-numeric: tabular-nums;
 }
 
-.admin-search {
-  display: grid;
-  gap: var(--space-2);
-  max-width: var(--dialog-md);
-  margin-bottom: var(--space-5);
-}
-
-.admin-limits {
-  display: grid;
-  gap: var(--space-3);
-  margin-top: var(--space-3);
-}
-
-.admin-limits > .field + .field {
-  margin-top: 0;
-}
-
 @media (max-width: 1100px) {
   .ref-op__grid {
     grid-template-columns: minmax(0, 1fr);

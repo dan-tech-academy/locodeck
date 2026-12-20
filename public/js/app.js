@@ -34,7 +34,6 @@ defineRoute("/developers/:tab", view("developers"), { section: "developers" });
 defineRoute("/api", view("api-reference"), { section: "api" });
 defineRoute("/api/:operationId", view("api-reference"), { section: "api" });
 defineRoute("/billing", view("billing"), { section: "billing" });
-defineRoute("/admin", view("admin"), { section: "admin" });
 
 async function doLogout() {
   await logout();
