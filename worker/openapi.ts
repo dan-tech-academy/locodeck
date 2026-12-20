@@ -1560,7 +1560,10 @@ const schemas: Record<SchemaName, JsonObject> = {
           "http or https URL that receives POST requests. Link-local addresses (169.254.x.x) are rejected; loopback",
           "and private IP literals are accepted only when this instance itself runs on localhost. Stored and",
           "returned normalized, as the URL standard serializes it: spaces around it removed, the scheme and host in",
-          "lower case, and a path of / when it has none (https://Example.com becomes https://example.com/).",
+          "lower case, and a path of / when it has none (https://Example.com becomes https://example.com/). The",
+          "1000-character limit applies to the normalized form too, in which characters such as spaces within it and",
+          "non-ASCII letters are percent-encoded: a shorter URL that grows past it once encoded is refused with 400",
+          "validation.",
         ),
       },
       events: {
@@ -1597,7 +1600,8 @@ const schemas: Record<SchemaName, JsonObject> = {
         maxLength: 1000,
         description: text(
           "New target URL, same rules as on creation, and stored normalized the same way. Omitted or empty keeps the",
-          "stored URL, and so does one that is the stored URL once normalized.",
+          "stored URL. One that is the stored URL once normalized points the webhook at the same address, so it",
+          "leaves the creator as it is.",
         ),
       },
       events: {
@@ -4076,7 +4080,9 @@ const paths: JsonObject = {
         "from the stored one makes the caller the webhook's creator (created_by), as if they had created it",
         "there; with a project API key, whoever created the key. So a webhook a member points somewhere is paused",
         "while that member has no access to the project, and the owner pointing it elsewhere makes it the owner's",
-        "again. Changing only events or active leaves the creator as it is. Idempotent.",
+        "again. Changing only events or active leaves the creator as it is. A webhook stored before URLs were",
+        "normalized may still list its URL as it was sent: sending that URL back, or any spelling of the same",
+        "address, also leaves the creator as it is, and stores the URL normalized. Idempotent.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("WebhookUpdateRequest", { active: false }),

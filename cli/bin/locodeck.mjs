@@ -455,8 +455,9 @@ async function deviceLogin(flags, jsonMode) {
     if (res.status === 200) return finishDeviceLogin(baseUrl, project, res.body, jsonMode);
     if (res.status === 403) {
       updatePending(baseUrl, project, null);
-      const denied = `someone with access to project '${project}' denied this sign-in request; run \`${again}\` to ask again`;
-      die(noKeyReason(res, denied), 1, jsonMode, { code: "access_denied" });
+      // the server says why; the command to ask again is this machine's, with its base URL and flags
+      const reason = noKeyReason(res, `someone with access to project '${project}' denied this sign-in request`);
+      die(`${reason.replace(/\.$/, "")}; run \`${again}\` to ask again`, 1, jsonMode, { code: "access_denied" });
     }
     if (res.status === 202) {
       if (typeof res.body?.expires_at === "string") pending = { ...pending, expires_at: res.body.expires_at };
