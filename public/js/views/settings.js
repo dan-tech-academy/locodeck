@@ -35,6 +35,13 @@ export function createdCell(label, item, what, added = "") {
   return html`<span class="cell-stack"><span>${label}${item.paused ? html` ${badge("On hold", "warning")}` : ""}</span>${sub ? html`<span class="cell-stack__sub">${sub}</span>` : ""}${item.paused ? html`<span class="cell-stack__sub">${pausedReason(item, what)}</span>` : ""}</span>`;
 }
 
+// The body the Edit webhook dialog sends: the URL only when the field differs from the one it
+// loaded. A PATCH with another URL makes whoever sends it the webhook's creator, so saving only the
+// events must not send a URL back, which may differ from the stored one when the list shown is older.
+export function webhookPatch(hook, url, events) {
+  return url === hook.url.trim() ? { events } : { url, events };
+}
+
 function section(id, title, desc, body) {
   return html`<section class="section" aria-labelledby="${id}">
     <div class="section__intro"><h2 class="section__title" id="${id}">${title}</h2><p class="section__desc">${desc}</p></div>
@@ -301,7 +308,7 @@ export async function render(ctx) {
         }
         if (!events.length) throw new Error("Choose at least one event.");
         if (hook) {
-          await api(projectPath(slug, `/webhooks/${enc(hook.id)}`), { method: "PATCH", body: { url, events } });
+          await api(projectPath(slug, `/webhooks/${enc(hook.id)}`), { method: "PATCH", body: webhookPatch(hook, url, events) });
           toast("Webhook saved");
           return { updated: true };
         }
