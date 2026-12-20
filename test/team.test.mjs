@@ -559,6 +559,92 @@ test("webhooks a member created are not delivered while they have no access, and
   }
 });
 
+test("whoever points a webhook at a new URL is its creator from then on; project API keys do not see who that is", async () => {
+  const { createServer } = await import("node:http");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      received.push({ path: req.url, key: JSON.parse(body).data?.key });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const owner = await newUser("redirect");
+    const member = await newUser("redirector");
+    const project = await newProject(owner, "redirect");
+    await join(owner, member, [project]);
+    const at = (path) => `/v1/projects/${project.slug}${path}`;
+    const url = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
+    const hook = async (name) =>
+      expectStatus(await post(at("/webhooks"), { url: url(name), events: ["key.created"] }, owner.token), 201, name).id;
+    const first = await hook("owner-first");
+    const second = await hook("owner-second");
+    const memberKey = expectStatus(await post(at("/api-keys"), { name: "member-redirect", scopes: "read,write" }, member.token), 201, "member key");
+    const ownerKey = expectStatus(await post(at("/api-keys"), { name: "owner-redirect", scopes: "read,write" }, owner.token), 201, "owner key");
+    const listed = async () =>
+      Object.fromEntries(expectStatus(await get(at("/webhooks"), owner.token), 200).data.map((w) => [w.id, [w.url.split("/").pop(), w.created_by, w.paused]]));
+    const byMember = { id: member.id, name: member.name };
+    // Creates a key and returns the webhooks that got its key.created: once the expected ones have
+    // it, a moment more for any other delivery of the same event.
+    const deliveredTo = async (key, expected) => {
+      expectStatus(await post(at("/keys"), { key }, owner.token), 201, "key");
+      const paths = () => received.filter((r) => r.key === key).map((r) => r.path.slice(1)).sort();
+      for (let i = 0; i < 40 && paths().length < expected.length; i++) await sleep(250);
+      await sleep(500);
+      return paths();
+    };
+
+    // a member who changes only the events, turns it off and on, or sends the same URL leaves the
+    // owner's webhook the owner's
+    for (const body of [{ events: ["key.created", "key.deleted"] }, { active: false }, { active: true }, { url: url("owner-first") }]) {
+      expectStatus(await patch(at(`/webhooks/${first}`), body, member.token), 200, JSON.stringify(body));
+    }
+    assert.deepEqual((await listed())[first], ["owner-first", null, false]);
+
+    // a member who points the owner's webhooks at their own server, with their token or with a
+    // project API key they created, is their creator from then on
+    expectStatus(await patch(at(`/webhooks/${first}`), { url: url("member-first") }, member.token), 200, "redirect");
+    expectStatus(await patch(at(`/webhooks/${second}`), { url: url("member-second") }, memberKey.key), 200, "redirect with a key");
+    assert.deepEqual(await listed(), { [first]: ["member-first", byMember, false], [second]: ["member-second", byMember, false] });
+    assert.deepEqual(await deliveredTo("redirect.one", ["member-first", "member-second"]), ["member-first", "member-second"]);
+
+    // removed from the team, they get nothing more: the webhooks are on hold, and listed as theirs
+    expectStatus(await del(`/v1/team/members/${member.id}`, owner.token), 200, "remove");
+    assert.deepEqual(await listed(), { [first]: ["member-first", byMember, true], [second]: ["member-second", byMember, true] });
+    assert.deepEqual(await deliveredTo("redirect.two", []), []);
+
+    // the owner points them back, with their token or with their own project API key: they are the
+    // owner's again and delivered to
+    expectStatus(await patch(at(`/webhooks/${first}`), { url: url("owner-first") }, owner.token), 200, "take back");
+    expectStatus(await patch(at(`/webhooks/${second}`), { url: url("owner-second") }, ownerKey.key), 200, "take back with a key");
+    assert.deepEqual(await listed(), { [first]: ["owner-first", null, false], [second]: ["owner-second", null, false] });
+    assert.deepEqual(await deliveredTo("redirect.three", ["owner-first", "owner-second"]), ["owner-first", "owner-second"]);
+
+    // a project API key, which may sit in a public page for the SDK, sees whether each webhook is
+    // paused but not who created it
+    expectError(await patch(at(`/webhooks/${second}`), { url: url("member-second") }, member.token), 404, "not_found", "no longer a member");
+    await join(owner, member, [project]);
+    expectStatus(await patch(at(`/webhooks/${second}`), { url: url("member-again") }, member.token), 200, "redirect again");
+    expectStatus(await del(at(`/members/${member.id}`), member.token), 200, "leave");
+    const seenByKey = expectStatus(await get(at("/webhooks"), ownerKey.key), 200).data;
+    assert.deepEqual(
+      seenByKey.map((w) => [w.id, Object.keys(w).sort(), w.paused]),
+      [
+        [first, ["active", "created_at", "events", "id", "paused", "url"], false],
+        [second, ["active", "created_at", "events", "id", "paused", "url"], true],
+      ],
+    );
+    assert.ok(!JSON.stringify(seenByKey).includes(member.id));
+    assert.ok(!JSON.stringify(seenByKey).includes(member.name));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 // Apps connected through OAuth only reach /v1 through the MCP server's tools, and none of those
 // touch teams, so the refusals are checked in process, with the routes mounted as worker/index.ts
 // mounts them and a database that fails if anything reaches it.

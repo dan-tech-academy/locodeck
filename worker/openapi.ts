@@ -1526,14 +1526,22 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Webhook: {
     type: "object",
-    required: ["id", "url", "events", "active", "created_at", "created_by", "paused"],
+    required: ["id", "url", "events", "active", "created_at", "paused"],
     properties: {
       id: UUID,
       url: { type: "string", format: "uri" },
       events: arrayOf(schemaRef("WebhookEvent")),
       active: { type: "boolean", description: "true when deliveries are enabled." },
       created_at: TIMESTAMP,
-      created_by: CREATED_BY,
+      created_by: {
+        ...CREATED_BY,
+        description: text(
+          "The member of the owner's team who created it, or who last pointed it at a new URL (PATCH with a",
+          "different url); null when that was the owner, or when it is older than creators being recorded.",
+          "Only people see it: the field is left out when a project API key lists the webhooks, since such a key",
+          "may sit in a public web page.",
+        ),
+      },
       paused: pausedProperty(
         "webhook",
         "Meanwhile nothing is delivered to it, even when active, and a test delivery gets 409 conflict.",
@@ -3990,7 +3998,8 @@ const paths: JsonObject = {
       summary: "List webhooks",
       description: text(
         "Lists the project's webhooks, oldest first, with who created each and whether it is paused. Secrets",
-        "are never returned. No side effects.",
+        "are never returned. created_by goes only to personal credentials: with a project API key it is left",
+        "out, and paused stays. No side effects.",
       ),
       access: projectKey("read"),
       errors: [404],
@@ -4050,7 +4059,11 @@ const paths: JsonObject = {
       description: text(
         "Changes the URL, the subscribed events and/or the active flag; omitted fields keep their value.",
         "The secret cannot be changed (delete and recreate the webhook instead). Inactive webhooks receive no",
-        "events. Idempotent.",
+        "events. A url other than the current one makes the caller the webhook's creator (created_by), as if",
+        "they had created it there; with a project API key, whoever created the key. So a webhook a member",
+        "points somewhere is paused while that member has no access to the project, and the owner pointing it",
+        "elsewhere makes it the owner's again. Changing only events or active leaves the creator as it is.",
+        "Idempotent.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("WebhookUpdateRequest", { active: false }),
@@ -4994,10 +5007,11 @@ function describeApi(origin: string): string {
       "export, machine translation, screenshots, webhooks, project API keys) except renaming or deleting a",
       "project and managing its members, which get 403 `forbidden`. `GET /v1/projects` lists both owned and",
       "member projects with the caller's `role`. Removing someone, or their leaving, takes effect at once.",
-      "Project API keys and webhooks record who created them (`created_by`): one a member created works only",
-      "while that member has access to the project, and is `paused` otherwise (its requests get 401, or 403",
-      "`seat_suspended` while the seat is suspended; nothing is delivered to a paused webhook). Nothing is",
-      "deleted, and it works again once they have access again. Those the owner created always work.",
+      "Project API keys and webhooks record who created them (`created_by`; for a webhook, whoever last",
+      "pointed it at a new URL): one a member created works only while that member has access to the project,",
+      "and is `paused` otherwise (its requests get 401, or 403 `seat_suspended` while the seat is suspended;",
+      "nothing is delivered to a paused webhook). Nothing is deleted, and it works again once they have",
+      "access again. Those the owner created always work.",
     ),
     text(
       "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",

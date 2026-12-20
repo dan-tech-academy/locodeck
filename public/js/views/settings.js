@@ -442,7 +442,7 @@ export async function render(ctx) {
     const name = personLabel(m);
     const ok = await confirmDialog({
       title: `Remove ${name} from ${project.name}?`,
-      message: `${name} loses access to this project at once; what they wrote stays. The API keys and webhooks they created here stop working until they have access again. If it was their last project of yours, they also leave your team and free their seat.`,
+      message: `${name} loses access to this project at once; what they wrote stays. The API keys they created here, and the webhooks they created or last pointed at a new URL, stop working until they have access again. If it was their last project of yours, they also leave your team and free their seat.`,
       confirmLabel: "Remove from project",
       busyLabel: "Removing",
       danger: true,
@@ -456,7 +456,7 @@ export async function render(ctx) {
   const leaveProject = async () => {
     const ok = await confirmDialog({
       title: `Leave ${project.name}?`,
-      message: `You lose access to ${project.name} at once; what you wrote stays. The API keys and webhooks you created here stop working until ${ownerName || "the owner"} adds you again. If it was your last project of theirs, you also leave their team.`,
+      message: `You lose access to ${project.name} at once; what you wrote stays. The API keys you created here, and the webhooks you created or last pointed at a new URL, stop working until ${ownerName || "the owner"} adds you again. If it was your last project of theirs, you also leave their team.`,
       confirmLabel: "Leave project",
       busyLabel: "Leaving",
       danger: true,
