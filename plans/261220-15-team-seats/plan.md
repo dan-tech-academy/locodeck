@@ -1,6 +1,6 @@
 # Teams: invite people into owned projects, paid per seat
 
-Status: in progress. Tracking issue: https://github.com/dan-tech-academy/locodeck/issues/15
+Status: shipped and deployed on 2026-12-20 (pull request 19, `main` 67bdb80). Tracking issue: https://github.com/dan-tech-academy/locodeck/issues/15
 
 ## Outcome
 
@@ -179,3 +179,11 @@ A and C run in parallel in separate worktrees; the orchestrator merges A, then C
 - Whether Polar keeps the seat count when a subscription moves between two seat-priced products (the plan switch restores it if not).
 - The name of the seat count field in API version 2026-10 (`seats` in 2027-01). The isolated review checked Polar's documentation for 2026-10 and found `seats` on the Subscription and in the seat update request, so this is settled on paper; a sandbox run would confirm it.
 - Whether turning off "subscription seat management" in Polar's customer portal also hides seat count changes there (either way the webhook applies the count).
+
+## Deployment (2026-12-20)
+
+- Merged to `main` as `67bdb80` (pull request 19, squashed). Devin Review's last status stayed pending on its one finding left open, a seat decrease that a state Polar reported before it can undo for a moment; that is tracked in https://github.com/dan-tech-academy/locodeck/issues/20 and cannot happen while billing is off. Its other two findings were fixed before the merge: a seat change carries the count it was confirmed from (`expected`, 409 with `details.purchased` when Polar's count changed), and `expected` has no 1,000 cap.
+- Remote D1: migration `0010_team_seats.sql` applied (12 statements). Restore points taken just before: Time Travel bookmark `00000031-00000000-00005147-d650915458ddc25956bb8577d8229088` (`wrangler d1 time-travel restore locodeck --bookmark=<bookmark>`) and a `wrangler d1 export` kept outside the repository.
+- Worker: version `135087c0-3dee-424a-95af-6d9f9cd5d7c8`, replacing `1edba41c-0cdb-45c1-884b-0d1d41476911` (`wrangler rollback <version-id>`). The 17 changed dashboard files went up through the Cloudflare MCP server first, and `wrangler deploy` then found nothing to upload.
+- Checked on production with billing off: `/v1/health` is OK, `/v1/auth/config` reports `billing: false`, the OpenAPI document lists the 10 team, invite, member and seat routes, and the served dashboard files match `main`. With two throwaway accounts, 21 of 21 checks passed: an invite with no 402, the owner's link carrying the secret, the invitee seeing the invite without it, accept refused without the secret, with a wrong one and from another account, accept with it, the member seeing and opening the project but not renaming it, the project's members and the team's one seat in use, and removal taking access away at once. The script then deleted the project and logged both sessions out.
+- Left behind: 4 user rows `seatcheck-*@example.com` from two runs of that script (the first misread the list routes' `{data}` shape), with no sessions, projects, team rows, invites or plan rows.
