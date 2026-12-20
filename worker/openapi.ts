@@ -2075,7 +2075,6 @@ const schemas: Record<SchemaName, JsonObject> = {
       expected: {
         type: "integer",
         minimum: 0,
-        maximum: 1000,
         description: text(
           "Optional: the member seats the caller saw when it confirmed the change (seats.purchased of",
           "GET /v1/billing). When the subscription has another count in Polar now, the change gets 409 with",

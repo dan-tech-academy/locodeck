@@ -655,7 +655,7 @@ test("a seat change confirmed from a count Polar no longer has is refused with P
 
   await onPlus(owner, 6);
   const mark = polar.requests.length;
-  for (const expected of [-1, 1001, 2.5, "5", null, true]) {
+  for (const expected of [-1, 2 ** 53, 2.5, "5", null, true]) {
     const error = expectError(await change({ seats: 4, expected }), 400, "validation", JSON.stringify(expected));
     assert.equal(error.details.field, "expected");
   }
@@ -683,6 +683,12 @@ test("a seat change confirmed from a count Polar no longer has is refused with P
   await changed({ seats: 3 }, "prorate");
   changedInPortal(2);
   await changed({ seats: 3 }, "invoice");
+
+  // seats set in the portal above the 1,000 a change can ask for: the owner can still come down,
+  // confirmed from the count Polar has, and a stale confirmation is still refused
+  changedInPortal(1002);
+  await refused({ seats: 1000, expected: 1005 }, 1001);
+  await changed({ seats: 1000, expected: 1001 }, "prorate");
 });
 
 test("lowering seats counts the people holding them in the same statement as it stores the new count", { skip: SKIP }, async () => {

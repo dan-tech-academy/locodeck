@@ -447,12 +447,14 @@ billingRoutes.post("/seats", async (c) => {
       field: "seats",
     });
   }
+  // `expected` is a count Polar has, which the portal may have set above MAX_SEATS, so it has no cap:
+  // an owner with more seats than that can still confirm a change down to it
   const expected = body.expected;
-  if (expected !== undefined && !isSeatCount(expected)) {
+  if (expected !== undefined && !(typeof expected === "number" && Number.isSafeInteger(expected) && expected >= 0)) {
     throw err(
       400,
       "validation",
-      `expected must be a whole number from 0 to ${MAX_SEATS}: the seats for the people you invite that the change was confirmed from`,
+      "expected must be a whole number of 0 or more: the seats for the people you invite that the change was confirmed from",
       { field: "expected" },
     );
   }
