@@ -164,6 +164,27 @@ export function seatFormState(account, plans, raw) {
   return { seats: read.seats, error: read.error, price, charge: price ? `Next charge: ${price}.` : "", unchanged: read.seats === purchased };
 }
 
+// A change to `seats` member seats as the owner confirms it: whether it adds seats, how many it adds
+// or removes, and the request that makes it. The request names the member seats the confirmation
+// counted from (`expected`), so the server refuses it, rather than bill another difference, when
+// Polar's count has changed since.
+export function seatChange(account, seats) {
+  const purchased = Math.max(Number(account?.seats?.purchased) || 0, 0);
+  return { more: seats > purchased, diff: Math.abs(seats - purchased), body: { seats, expected: purchased } };
+}
+
+// After a seat change the server refused because Polar's count changed since it was confirmed (409
+// with details.purchased): the account with that count, for the owner to confirm again from. Null
+// for any other error.
+export function seatsAfterConflict(account, err) {
+  const purchased = err?.status === 409 ? err.details?.purchased : undefined;
+  if (!Number.isSafeInteger(purchased) || purchased < 0) return null;
+  const seats = account?.seats || {};
+  // the seats allowed follow the seats bought where they did: on Plus and Pro, the plans that sell them
+  const allowed = seats.allowed === seats.purchased ? purchased : seats.allowed;
+  return { ...account, seats: { ...seats, purchased, allowed } };
+}
+
 // The Seats panel. Each person the account invites holds a seat, and so does a pending invite.
 // Plus and Pro buy seats here while the subscription is live and not set to end (`for_sale`); Free
 // cannot invite; an admin sets Enterprise seats. `value` is the stepper's value to keep across a
@@ -490,7 +511,9 @@ export async function render(ctx) {
   }
 
   // Adding seats charges the saved payment method now for the rest of the period, so it is
-  // confirmed first; a refusal (409) stays in the card under the stepper.
+  // confirmed first; a refusal (409) stays in the card under the stepper. When the seats changed in
+  // Polar since the page loaded, the server refuses the change with Polar's count, which the card
+  // then shows, so the owner confirms again from it.
   async function updateSeats(form) {
     const submit = form.querySelector("[data-update-seats]");
     const input = form.querySelector(`#${seatInputId}`);
@@ -500,9 +523,7 @@ export async function render(ctx) {
       input.focus();
       return;
     }
-    const purchased = Math.max(Number(account.seats?.purchased) || 0, 0);
-    const more = state.seats > purchased;
-    const diff = Math.abs(state.seats - purchased);
+    const { more, diff, body } = seatChange(account, state.seats);
     const after = state.price ? ` From the next renewal: ${state.price}.` : "";
     const ok = await confirmDialog({
       title: more ? `Add ${plural(diff, "seat")}?` : `Remove ${plural(diff, "seat")}?`,
@@ -515,7 +536,7 @@ export async function render(ctx) {
     showSeatError(null);
     setBusy(submit, true, "Updating");
     try {
-      const res = await api("/v1/billing/seats", { method: "POST", body: { seats: state.seats } });
+      const res = await api("/v1/billing/seats", { method: "POST", body });
       if (ctx.signal.aborted) return;
       account = { ...account, seats: { ...account.seats, ...(res?.seats && typeof res.seats === "object" ? res.seats : { purchased: state.seats }) } };
       seatValue = null;
@@ -525,6 +546,17 @@ export async function render(ctx) {
       getBilling({ force: true }).catch(() => {});
     } catch (err) {
       if (ctx.signal.aborted || err?.name === "AbortError") return;
+      const moved = seatsAfterConflict(account, err);
+      if (moved) {
+        account = moved;
+        seatValue = null;
+        seatError = err;
+        paint();
+        ctx.root.querySelector(`#${seatInputId}`)?.focus();
+        // the server stored Polar's count too; the cached account other pages read catches up
+        getBilling({ force: true }).catch(() => {});
+        return;
+      }
       showSeatError(err);
       if (submit.isConnected) setBusy(submit, false);
       syncSeatForm();
