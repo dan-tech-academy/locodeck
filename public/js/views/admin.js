@@ -192,17 +192,18 @@ export async function render(ctx) {
               <input class="input" id="${ids[f.name]}" name="${f.name}" value="${value(f)}" inputmode="numeric" placeholder="Unlimited" autocomplete="off" />
             </div>`,
           )}</div>
-        </fieldset>
-        <div class="field">
-          <label class="field__label" for="${seatsId}">Seats for invited people</label>
-          <input class="input" id="${seatsId}" name="seats" value="${seatsOverrideValue(seatsOverride)}" placeholder="The plan's seats" autocomplete="off" aria-describedby="${seatsId}-help" />
-          <p class="field__help" id="${seatsId}-help">Leave empty for the plan's own seats: none on Free, those bought on Plus and Pro, unlimited on Enterprise. Enter -1 for unlimited.${account.seats ? ` In use now: ${fmtNumber(account.seats.used)}.` : ""}</p>
-        </div>`,
+          <div class="field">
+            <label class="field__label" for="${seatsId}">Seats for invited people</label>
+            <input class="input" id="${seatsId}" name="seats" value="${current === "enterprise" ? seatsOverrideValue(seatsOverride) : ""}" placeholder="Unlimited" autocomplete="off" aria-describedby="${seatsId}-help" />
+            <p class="field__help" id="${seatsId}-help">The people the account's team may hold, pending invites included.${account.seats ? ` In use now: ${fmtNumber(account.seats.used)}.` : ""}</p>
+          </div>
+        </fieldset>`,
       onSubmit: async (fd) => {
         const plan = String(fd.get("plan") || "");
         if (!PLAN_IDS.includes(plan)) throw new Error("Choose a plan.");
         const body = { plan };
-        // custom limits mean something only for Enterprise; other plans use their own
+        // custom limits and seats mean something only for Enterprise; other plans use their own,
+        // and the server refuses seats for them
         if (plan === "enterprise") {
           for (const f of LIMIT_FIELDS) {
             try {
@@ -211,15 +212,12 @@ export async function render(ctx) {
               throw fieldError(`${f.label}: ${e.message}`, f.name);
             }
           }
+          try {
+            body.seats = parseSeatsOverride(fd.get("seats"));
+          } catch (e) {
+            throw fieldError(`Seats: ${e.message}`, "seats");
+          }
         }
-        let seats;
-        try {
-          seats = parseSeatsOverride(fd.get("seats"));
-        } catch (e) {
-          throw fieldError(`Seats: ${e.message}`, "seats");
-        }
-        // sent when it says something: a limit, clearing one that is set, or Enterprise's seats
-        if (seats !== null || seatsOverride !== null || plan === "enterprise") body.seats = seats;
         await api(`/v1/admin/accounts/${enc(account.id)}`, { method: "PATCH", body });
         return plan;
       },
