@@ -724,7 +724,10 @@ test("login --project gets a key that the owner approves in the browser, and nev
   assert.equal((await api(`/v1/auth/device/${asked.user_code}/deny`, { method: "POST", token: state.token })).status, 200);
   const denied = keep(await run("login", "--project", "approved-repo", "--wait", "--json"));
   assert.equal(denied.status, 1);
-  assert.equal(JSON.parse(denied.stdout).error.code, "access_denied");
+  assert.deepEqual(JSON.parse(denied.stdout).error, {
+    code: "access_denied",
+    message: "The project's owner or one of its members denied this sign-in request",
+  });
   assert.equal(config().pending_logins, undefined);
 
   // a request that is over (here: collected elsewhere) is replaced by a new one
@@ -831,6 +834,46 @@ test("login --project collects an approved request after the deadline saved with
   assert.deepEqual(result.project, { slug: "late-approval", name: "Late Approval" });
   assert.match(config().api_keys[BASE]["late-approval"], /^ldk_prj_[0-9a-f]{48}$/);
   assert.equal(config().pending_logins, undefined);
+});
+
+test("login --project says so when the member who approved the request has lost access, instead of calling it denied", async () => {
+  const created = await api("/v1/projects", {
+    method: "POST",
+    token: state.token,
+    body: { name: "Gone Approver", slug: "gone-approver", base_language: "en" },
+  });
+  assert.equal(created.status, 201);
+  const signup = await api("/v1/auth/signup", {
+    method: "POST",
+    body: { email: "cli-member@example.com", password: "password123", name: "CLI Member" },
+  });
+  assert.equal(signup.status, 201);
+  const member = { id: signup.body.user.id, token: signup.body.token };
+  const sent = await api("/v1/team/invites", {
+    method: "POST",
+    token: state.token,
+    body: { email: "cli-member@example.com", projects: ["gone-approver"] },
+  });
+  assert.equal(sent.status, 201);
+  const secret = new URLSearchParams(sent.body.url.split("?")[1]).get("t");
+  const accepted = await api(`/v1/invites/${sent.body.id}/accept`, { method: "POST", token: member.token, body: { token: secret } });
+  assert.equal(accepted.status, 200);
+
+  const { run, config } = deviceSandbox("gone-approver");
+  const first = await run("login", "--project", "gone-approver", "--json");
+  assert.equal(first.status, 0, first.stderr);
+  const started = JSON.parse(first.stdout);
+  assert.equal((await api(`/v1/auth/device/${started.user_code}/approve`, { method: "POST", token: member.token })).status, 200);
+  assert.equal((await api(`/v1/team/members/${member.id}`, { method: "DELETE", token: state.token })).status, 200);
+
+  // the request this machine saved is collected, gives no key, and is dropped
+  const rerun = await run("login", "--project", "gone-approver", "--json");
+  assert.equal(rerun.status, 1, rerun.stderr);
+  const { error } = JSON.parse(rerun.stdout);
+  assert.equal(error.code, "access_denied");
+  assert.match(error.message, /^The person who approved this sign-in request no longer has access to the project, so it gives no key\./);
+  assert.equal(config().pending_logins, undefined);
+  assert.equal(config().api_keys, undefined);
 });
 
 test("the CLI sends nothing to a plain HTTP instance that is not on this machine", async () => {

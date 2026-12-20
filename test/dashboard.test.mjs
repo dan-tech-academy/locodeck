@@ -472,6 +472,16 @@ test("a key or webhook whose creator has no access is on hold, a word the Active
   assert.equal(working, '<span class="cell-stack"><span>ci</span><span class="cell-stack__sub">Added today · Created by Ana</span></span>');
 });
 
+test("saving a webhook's events in the Edit dialog sends its URL only when the field was changed", async () => {
+  const { webhookPatch } = await import("../public/js/views/settings.js");
+  const events = ["key.created", "key.deleted"];
+  const hook = { id: "w1", url: "https://hooks.example.test/a" };
+  assert.deepEqual(webhookPatch(hook, "https://hooks.example.test/a", events), { events });
+  // the URL field drops spaces around a URL stored with them, and that is no change either
+  assert.deepEqual(webhookPatch({ ...hook, url: " https://hooks.example.test/a " }, "https://hooks.example.test/a", events), { events });
+  assert.deepEqual(webhookPatch(hook, "https://hooks.example.test/b", events), { url: "https://hooks.example.test/b", events });
+});
+
 test("an invite opened from its link can be accepted; opened without it, only declined, with how to accept", async () => {
   const { inviteRow } = await import("../public/js/views/invites.js");
   const invite = { id: "inv1", owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "app", name: "App" }], created_at: "2026-12-20T00:00:00Z" };

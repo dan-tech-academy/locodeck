@@ -645,6 +645,81 @@ test("whoever points a webhook at a new URL is its creator from then on; project
   }
 });
 
+test("webhook URLs are stored normalized, so the owner who sends a member's URL back in another spelling does not take it over", async () => {
+  const { createServer } = await import("node:http");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      received.push({ path: req.url, key: JSON.parse(body).data?.key });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const owner = await newUser("spelling");
+    const member = await newUser("speller");
+    const project = await newProject(owner, "spelling");
+    await join(owner, member, [project]);
+    const at = (path) => `/v1/projects/${project.slug}${path}`;
+    const url = (name) => `http://127.0.0.1:${server.address().port}/${name}`;
+    const listed = async () =>
+      Object.fromEntries(
+        expectStatus(await get(at("/webhooks"), owner.token), 200).data.map((w) => [w.id, [w.url, w.events, w.active, w.created_by, w.paused]]),
+      );
+    const byMember = { id: member.id, name: member.name };
+    // Creates a key and returns the webhooks that got its key.created: once the expected ones have
+    // it, a moment more for any other delivery of the same event.
+    const deliveredTo = async (key, expected) => {
+      expectStatus(await post(at("/keys"), { key }, owner.token), 201, "key");
+      const paths = () => received.filter((r) => r.key === key).map((r) => r.path.slice(1)).sort();
+      for (let i = 0; i < 40 && paths().length < expected.length; i++) await sleep(250);
+      await sleep(500);
+      return paths();
+    };
+
+    // created with spaces around it and the scheme in capitals: stored, returned and listed as the
+    // URL parser writes it
+    const created = expectStatus(await post(at("/webhooks"), { url: ` HTTP${url("hooked").slice(4)} `, events: ["key.created"] }, owner.token), 201);
+    assert.equal(created.url, url("hooked"));
+    const control = expectStatus(await post(at("/webhooks"), { url: url("owner"), events: ["key.created"] }, owner.token), 201).id;
+    assert.deepEqual((await listed())[created.id], [url("hooked"), ["key.created"], true, null, false]);
+
+    // a member points it at their server with a space in front: stored without it, and theirs
+    expectStatus(await patch(at(`/webhooks/${created.id}`), { url: ` ${url("member")}` }, member.token), 200, "redirect");
+    assert.deepEqual((await listed())[created.id], [url("member"), ["key.created"], true, byMember, false]);
+
+    // The owner changes only its events, as the dashboard's Edit dialog sends them, turns it off and
+    // on, and sends its URL back as the dialog used to, trimmed, or in another spelling: none of it
+    // points the webhook somewhere else, so it stays the member's.
+    const events = ["key.created", "key.deleted"];
+    for (const body of [
+      { events },
+      { active: false },
+      { active: true },
+      { url: url("member"), events },
+      { url: `  HTTP${url("member").slice(4)}`, events },
+    ]) {
+      expectStatus(await patch(at(`/webhooks/${created.id}`), body, owner.token), 200, JSON.stringify(body));
+      assert.deepEqual((await listed())[created.id], [url("member"), events, body.active ?? true, byMember, false], JSON.stringify(body));
+    }
+    assert.deepEqual(await deliveredTo("spelling.one", ["member", "owner"]), ["member", "owner"]);
+
+    // removed from the team, the member gets nothing more, while the owner's own webhook still is
+    // delivered to
+    expectStatus(await del(`/v1/team/members/${member.id}`, owner.token), 200, "remove");
+    assert.deepEqual(await listed(), {
+      [created.id]: [url("member"), events, true, byMember, true],
+      [control]: [url("owner"), ["key.created"], true, null, false],
+    });
+    assert.deepEqual(await deliveredTo("spelling.two", ["owner"]), ["owner"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
 test("a CLI sign-in a member approved gives no key once they have lost access to the project", async () => {
   const owner = await newUser("signin");
   const member = await newUser("signin-member");
