@@ -526,9 +526,8 @@ async function deviceLogin(flags, jsonMode) {
     if (res.status === 202) continue;
     updatePending(baseUrl, project, null);
     if (res.status === 403) {
-      die(noKeyReason(res, `someone with access to project '${project}' denied this sign-in request`), 1, jsonMode, {
-        code: "access_denied",
-      });
+      const reason = noKeyReason(res, `someone with access to project '${project}' denied this sign-in request`);
+      die(`${reason.replace(/\.$/, "")}; run \`${again}\` to ask again`, 1, jsonMode, { code: "access_denied" });
     }
     die(`the sign-in request expired before it was approved; run \`${again}\` to start a new one`, 1, jsonMode, {
       code: "expired",
