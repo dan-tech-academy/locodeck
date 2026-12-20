@@ -48,7 +48,7 @@ projectRoutes.get("/", async (c) => {
   const rows = await c.env.DB
     .prepare(
       `SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'owner' AS role, p.owner_id, u.name AS owner_name,
-         NULL AS position, NULL AS plan, NULL AS seats_purchased, NULL AS seats_limit
+         NULL AS position, NULL AS plan, NULL AS seats_purchased
        FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.owner_id = ?1
        UNION ALL
        SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'member' AS role, p.owner_id, u.name AS owner_name,

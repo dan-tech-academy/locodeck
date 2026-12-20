@@ -7,7 +7,7 @@ import { catalogRoutes } from "./routes/catalog.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
-import { adminRoutes, billingRoutes, settleSeatHolds } from "./billing.ts";
+import { billingRoutes, settleSeatHolds } from "./billing.ts";
 import { inviteRoutes, projectMemberRoutes, teamRoutes } from "./team.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
@@ -122,7 +122,6 @@ app.route("/v1/projects", projectMemberRoutes);
 app.route("/v1/team", teamRoutes);
 app.route("/v1/invites", inviteRoutes);
 app.route("/v1/billing", billingRoutes);
-app.route("/v1/admin", adminRoutes);
 
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
 

@@ -25,7 +25,6 @@ import {
   usagePercent,
   usageBar,
   safeUrl,
-  contactUrl,
   billingChanged,
   seatSummary,
   readSeatCount,
@@ -80,7 +79,6 @@ function statusOf(account) {
   const sub = account.subscription;
   const plan = account.plan?.id;
   const end = fmtDate(sub?.current_period_end);
-  if (plan === "enterprise") return { text: "Your limits are set by the instance admin, and payment happens outside the dashboard." };
   if (sub?.cancel_at_period_end) {
     return {
       badge: badge(end ? `Ends ${end}` : "Ending", "warning"),
@@ -187,8 +185,8 @@ export function seatsAfterConflict(account, err) {
 
 // The Seats panel. Each person the account invites holds a seat, and so does a pending invite.
 // Plus and Pro buy seats here while the subscription is live and not set to end (`for_sale`); Free
-// cannot invite; an admin sets Enterprise seats. `value` is the stepper's value to keep across a
-// repaint, `error` an API refusal to show under it.
+// cannot invite. `value` is the stepper's value to keep across a repaint, `error` an API refusal to
+// show under it.
 export function seatsPanel(account, plans = [], { inputId = "seat-count", value = null, error = null } = {}) {
   const seats = account?.seats;
   if (!seats || typeof seats !== "object") return "";
@@ -200,8 +198,6 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
   const bar = isUnlimited(seats.allowed) || !(allowed > 0) ? "" : usageBar(usagePercent(used, allowed), summary);
   const head = html`<div class="usage__head"><span class="usage__label">Seats</span><span class="usage__value">${summary}</span></div>`;
   const row = (inner) => html`<div class="panel usage"><div class="usage__row">${inner}</div></div>`;
-
-  if (planId === "enterprise") return row(html`${head}${bar}<p class="usage__note">The instance admin sets the seats for the people you invite.</p>`);
 
   if (!SEAT_PLANS.includes(planId)) {
     const offered = list.find((p) => SEAT_PLANS.includes(p.id) && priceLabel(p.seat_price))?.seat_price;
@@ -277,7 +273,6 @@ export async function render(ctx) {
 
   const plans = Array.isArray(catalog?.plans) ? catalog.plans : [];
   const packs = Array.isArray(catalog?.credit_packs) ? catalog.credit_packs : [];
-  const contact = contactUrl(catalog?.contact_url);
   let note = null;
   // the seat stepper's value and the last refusal of a seat change survive a repaint
   const seatInputId = nextId("seats");
@@ -289,8 +284,7 @@ export async function render(ctx) {
 
   function planCta(plan) {
     const current = account.plan?.id;
-    if (plan.id === current || current === "enterprise") return "";
-    if (plan.id === "enterprise") return contact ? html`<a class="btn btn--block" href="${contact}">${icon("send")}<span>Contact us</span></a>` : "";
+    if (plan.id === current) return "";
     // Back to Free is a cancellation, which Polar's portal handles under Manage subscription.
     if (plan.id === "free") return "";
     const up = planRank(plan.id) > planRank(current);
@@ -300,7 +294,6 @@ export async function render(ctx) {
 
   function paint() {
     const status = statusOf(account);
-    const enterprise = account.plan?.id === "enterprise";
     ctx.root.innerHTML = String(html`<div class="page page--narrow">
       ${pageHeader({ title: "Billing", description: "Your plan, what it uses this period, and your AI credits." })}
       <div data-notice role="status" aria-live="polite">${notice(note)}</div>
@@ -315,7 +308,6 @@ export async function render(ctx) {
           </div>
           <div class="billing-plan__actions">
             ${portalButton(account)}
-            ${enterprise && contact ? html`<a class="btn" href="${contact}">${icon("send")}<span>Contact us</span></a>` : ""}
           </div>
         </div>`,
       )}
@@ -328,7 +320,7 @@ export async function render(ctx) {
             seatsPanel(account, plans, { inputId: seatInputId, value: seatValue, error: seatError }),
           )
         : ""}
-      ${enterprise || !plans.length
+      ${!plans.length
         ? ""
         : section(
             "plans-title",

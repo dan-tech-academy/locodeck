@@ -12,7 +12,6 @@ const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
 const { portalButton, seatsPanel, seatFormState, seatChange, seatsAfterConflict } = await import("../public/js/views/billing.js");
-const { seatsCell } = await import("../public/js/views/admin.js");
 
 // the API error envelope as api.js turns it into an error: { status, code, details }
 function apiError(message, code, status, details) {
@@ -131,7 +130,6 @@ test("prices read from the currency's smallest unit and drop decimals only when 
 test("unlimited figures read as Unlimited, and usage stays between 0 and 100 percent", () => {
   const { limitLabel, isUnlimited, usagePercent, usageTone, usageBar } = plans;
   assert.equal(limitLabel(null), "Unlimited");
-  assert.equal(limitLabel(-1), "Unlimited", "the stored form of unlimited");
   assert.equal(limitLabel(20000), "20,000");
   assert.equal(limitLabel(1), "1");
   assert.equal(limitLabel(0), "0");
@@ -190,23 +188,17 @@ test("a plan_limit error is known by its code and offers the way to the billing 
   assert.ok(!String(errorState(apiError("Server error", "internal", 500))).includes("Upgrade"));
 });
 
-test("custom limits typed by an admin are whole numbers, and empty means unlimited", () => {
-  const { parseLimitInput, parseWholeNumber } = plans;
-  assert.equal(parseLimitInput(""), null);
-  assert.equal(parseLimitInput("   "), null);
-  assert.equal(parseLimitInput(null), null);
-  assert.equal(parseLimitInput("500000"), 500000);
-  assert.equal(parseLimitInput("500,000"), 500000);
-  assert.equal(parseLimitInput(" 1 000 000 "), 1000000);
-  assert.equal(parseLimitInput("0"), 0);
-  for (const bad of ["-5", "1.5", "1e6", "ten", "99999999999999999999"]) assert.throws(() => parseLimitInput(bad), RangeError, bad);
+test("a whole number typed by a person may group its digits, and nothing else passes", () => {
+  const { parseWholeNumber } = plans;
+  assert.equal(parseWholeNumber("500000"), 500000);
   assert.equal(parseWholeNumber("5,000"), 5000);
-  assert.ok(Number.isNaN(parseWholeNumber("")));
-  assert.ok(Number.isNaN(parseWholeNumber("-1")));
+  assert.equal(parseWholeNumber(" 1 000 000 "), 1000000);
+  assert.equal(parseWholeNumber("0"), 0);
+  for (const bad of ["", "   ", null, "-1", "1.5", "1e6", "ten", "99999999999999999999"]) assert.ok(Number.isNaN(parseWholeNumber(bad)), String(bad));
 });
 
-test("addresses from the API are followed only with web schemes, and contact links may also mail", () => {
-  const { safeUrl, contactUrl } = plans;
+test("addresses from the API are followed only with web schemes", () => {
+  const { safeUrl } = plans;
   assert.equal(safeUrl("https://sandbox.polar.sh/checkout/abc"), "https://sandbox.polar.sh/checkout/abc");
   assert.equal(safeUrl("http://127.0.0.1:8790/checkout/abc"), "http://127.0.0.1:8790/checkout/abc");
   assert.equal(safeUrl("javascript:alert(1)"), "");
@@ -214,9 +206,6 @@ test("addresses from the API are followed only with web schemes, and contact lin
   assert.equal(safeUrl("/relative"), "");
   assert.equal(safeUrl(undefined), "");
   assert.equal(safeUrl("mailto:sales@example.test"), "", "a payment page is never an email");
-  assert.equal(contactUrl("mailto:sales@example.test"), "mailto:sales@example.test");
-  assert.equal(contactUrl("https://example.test/contact"), "https://example.test/contact");
-  assert.equal(contactUrl("javascript:alert(1)"), "");
 });
 
 test("a payment counts as confirmed when the plan, the subscription or purchased credits change, not when credits are spent", () => {
@@ -256,7 +245,7 @@ test("the billing page offers the customer portal whenever the API says the acco
   }
 });
 
-test("a plan card shows the live price, Unlimited and Custom limits, and escapes what the API names", () => {
+test("a plan card shows the live price and Unlimited limits, and escapes what the API names", () => {
   const { planCard } = plans;
   const pro = String(planCard({ id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null }));
   assert.match(pro, /<span class="plan__amount">\$29<\/span><span class="plan__period">a month<\/span>/);
@@ -264,11 +253,7 @@ test("a plan card shows the live price, Unlimited and Custom limits, and escapes
   assert.match(pro, /<dt>AI credits a month<\/dt><dd>10,000<\/dd>/);
   assert.match(pro, /Every feature included/);
   assert.ok(!pro.includes("Current plan"));
-
-  const enterprise = String(planCard({ id: "enterprise", name: "Enterprise", price: null, words: null, monthly_credits: null, api_keys_per_project: null }, { level: 3 }));
-  assert.match(enterprise, /<h3 class="plan__name"/);
-  assert.match(enterprise, /Contact us/);
-  assert.equal(enterprise.match(/<dd>Custom<\/dd>/g).length, 3, "an admin sets Enterprise limits per account");
+  assert.match(String(planCard({ id: "pro", name: "Pro" }, { level: 3 })), /<h3 class="plan__name"/);
 
   const current = String(planCard({ id: "plus", name: "Plus <b>", price: null, words: 100000 }, { current: true }));
   assert.match(current, /plan--current/);
@@ -285,7 +270,6 @@ const seatPlans = [
   { id: "free", name: "Free", price: usd(0), seat_price: null },
   { id: "plus", name: "Plus", price: usd(900), seat_price: usd(900) },
   { id: "pro", name: "Pro", price: usd(2900), seat_price: usd(900) },
-  { id: "enterprise", name: "Enterprise", price: null, seat_price: null },
 ];
 
 test("the seats line reads in use of allowed, and Unlimited without a limit", () => {
@@ -295,9 +279,8 @@ test("the seats line reads in use of allowed, and Unlimited without a limit", ()
   assert.equal(seatSummary({ allowed: 0, used: 0 }), "No seats", "Free sells none");
   assert.equal(seatSummary({ allowed: 0, used: 2 }), "No seats, 2 in use", "after a downgrade");
   assert.equal(seatSummary({ allowed: 1200, used: 1000 }), "1,000 of 1,200 seats in use");
-  // billing off, Enterprise, or an admin's unlimited override
+  // billing off
   assert.equal(seatSummary({ allowed: null, used: 5 }), "Unlimited seats");
-  assert.equal(seatSummary({ allowed: -1, used: 5 }), "Unlimited seats");
   assert.equal(seatSummary({ used: 2 }), "2 seats in use", "a missing allowance is not unlimited");
 });
 
@@ -341,7 +324,6 @@ test("Plus and Pro cards say what each invited person costs, and other plans say
   assert.match(plus, /<p class="plan__seats">\+ \$9 per seat a month for each person you invite<\/p>/);
   assert.match(plus, /<span class="plan__amount">\$9<\/span>/);
   assert.ok(!String(planCard(seatPlans[0])).includes("plan__seats"), "Free sells no seats");
-  assert.ok(!String(planCard({ ...seatPlans[3], seat_price: usd(900) })).includes("plan__seats"), "an admin sets Enterprise seats");
 });
 
 test("a seats refusal offers seats on Plus and Pro and an upgrade on Free", () => {
@@ -384,23 +366,6 @@ test("a paused project shows the server's explanation and the way back, not a ge
   assert.match(state, /data-action="retry"/);
   assert.ok(!state.includes("This page could not load"));
   assert.ok(!state.includes("#/billing"), "a member cannot add seats to the owner's plan");
-});
-
-test("an admin's seat limit is empty for the plan's own, -1 for unlimited, or a whole number", () => {
-  const { parseSeatsOverride, seatsOverrideValue } = plans;
-  assert.equal(parseSeatsOverride(""), null);
-  assert.equal(parseSeatsOverride("  "), null);
-  assert.equal(parseSeatsOverride(undefined), null);
-  assert.equal(parseSeatsOverride("-1"), -1);
-  assert.equal(parseSeatsOverride(" -1 "), -1);
-  assert.equal(parseSeatsOverride("0"), 0);
-  assert.equal(parseSeatsOverride("1,000"), 1000);
-  for (const bad of ["-2", "1.5", "ten", "unlimited"]) assert.throws(() => parseSeatsOverride(bad), RangeError, bad);
-  assert.equal(seatsOverrideValue(null), "");
-  assert.equal(seatsOverrideValue(undefined), "");
-  assert.equal(seatsOverrideValue(-1), "-1");
-  assert.equal(seatsOverrideValue(0), "0");
-  assert.equal(seatsOverrideValue(12), "12");
 });
 
 test("projects say whether the user owns them or works in them for their owner", () => {
@@ -515,12 +480,6 @@ test("the billing page's seats card fits each plan", () => {
   // after a downgrade the people already on the team are suspended
   assert.match(String(seatsPanel({ plan: { id: "free" }, seats: { allowed: 0, used: 2, purchased: 0, for_sale: false } }, seatPlans)), /No seats, 2 in use.*The people on your team stay suspended until then; nothing is deleted\./s);
 
-  const enterprise = String(seatsPanel({ plan: { id: "enterprise" }, seats: { allowed: 25, used: 4, purchased: 0, for_sale: false } }, seatPlans));
-  assert.match(enterprise, /4 of 25 seats in use/);
-  assert.match(enterprise, /The instance admin sets the seats/);
-  assert.ok(!enterprise.includes("data-seats-form"));
-  assert.match(String(seatsPanel({ plan: { id: "enterprise" }, seats: { allowed: null, used: 4 } }, seatPlans)), /Unlimited seats/);
-
   const account = { plan: { id: "plus" }, subscription: { status: "active" }, seats: { allowed: 3, used: 2, purchased: 3, for_sale: true } };
   const plus = String(seatsPanel(account, seatPlans, { inputId: "seat-x" }));
   assert.match(plus, /2 of 3 seats in use/);
@@ -596,15 +555,6 @@ test("a seat change sends the count it was confirmed from, and a refusal with Po
   ]) {
     assert.equal(seatsAfterConflict(account, err), null, why);
   }
-});
-
-test("the admin list shows seats in use of allowed, and where the allowance comes from", () => {
-  const cell = (seats) => String(seatsCell({ seats }));
-  assert.match(cell({ allowed: 5, used: 2, purchased: 5, override: null }), /2 <span class="muted">of 5<\/span>.*5 bought/);
-  assert.match(cell({ allowed: 10, used: 2, purchased: 0, override: 10 }), /of 10<\/span>.*Set by an admin/);
-  assert.match(cell({ allowed: null, used: 7, purchased: 0, override: -1 }), /7 <span class="muted">of Unlimited<\/span>/);
-  assert.ok(!cell({ allowed: 0, used: 0, purchased: 0, override: null }).includes("cell-stack__sub"));
-  assert.match(String(seatsCell({})), /Unknown/);
 });
 
 test("the team, invites, projects and settings views load in Node and render through their entry point", async () => {

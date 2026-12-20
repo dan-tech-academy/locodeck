@@ -23,8 +23,7 @@ type Tag =
   | "Webhooks"
   | "OAuth"
   | "Team"
-  | "Billing"
-  | "Admin";
+  | "Billing";
 
 type Scope = "read" | "write" | "translate";
 
@@ -137,11 +136,7 @@ type SchemaName =
   | "CheckoutRequest"
   | "CheckoutResult"
   | "BillingPortal"
-  | "PolarWebhookEvent"
-  | "AdminAccount"
-  | "AdminSeats"
-  | "AdminAccountUpdateRequest"
-  | "AdminCreditGrantRequest";
+  | "PolarWebhookEvent";
 
 type ParameterName =
   | "ProjectSlug"
@@ -156,8 +151,6 @@ type ParameterName =
   | "DeviceUserCode"
   | "InviteId"
   | "MemberUserId"
-  | "AccountId"
-  | "AccountSearch"
   | "LanguageQuery"
   | "NamespaceFilter"
   | "NamespaceSelector"
@@ -429,13 +422,6 @@ const tags: Json[] = [
       "Plans, prices and the signed-in account's plan, usage and AI credits; checkout, plan switches and the",
       "customer portal through Polar, and the webhook Polar reports payments to. See Plans in the API",
       "description.",
-    ),
-  },
-  {
-    name: "Admin",
-    description: text(
-      "Instance admins (users.is_admin, which the instance's operator sets in the database) find accounts,",
-      "set their plan and custom limits, and grant AI credits.",
     ),
   },
 ];
@@ -1743,9 +1729,8 @@ const schemas: Record<SchemaName, JsonObject> = {
       allowed: {
         ...NULLABLE_COUNT,
         description: text(
-          "Seats the owner's plan gives: the member seats bought on Plus and Pro, 0 on Free, unlimited (null) on",
-          "Enterprise, or what an instance admin set. null when unlimited, which includes an instance without",
-          "billing.",
+          "Seats the owner's plan gives: the member seats bought on Plus and Pro, 0 on Free. null when unlimited,",
+          "as on an instance without billing.",
         ),
       },
       used: { ...COUNT, description: "People on the team plus pending invites: each holds one seat." },
@@ -1898,8 +1883,8 @@ const schemas: Record<SchemaName, JsonObject> = {
     },
   },
 
-  // ----- plans, billing and admin -----
-  PlanId: { type: "string", enum: ["free", "plus", "pro", "enterprise"], description: "A plan, from the smallest to the largest." },
+  // ----- plans and billing -----
+  PlanId: { type: "string", enum: ["free", "plus", "pro"], description: "A plan, from the smallest to the largest." },
   PlanLimits: {
     type: "object",
     description: "What a plan allows; null is unlimited.",
@@ -1936,15 +1921,15 @@ const schemas: Record<SchemaName, JsonObject> = {
             ...nullable(schemaRef("Price")),
             description: text(
               "The plan's price for its owner alone: the Polar product's fixed price plus one seat, the owner's,",
-              "when the product also has a per-seat price. null for Enterprise (sold by contact, see contact_url),",
-              "on an instance without billing, and when Polar cannot be reached.",
+              "when the product also has a per-seat price. null for Free, on an instance without billing, and when",
+              "Polar cannot be reached.",
             ),
           },
           seat_price: {
             ...nullable(schemaRef("Price")),
             description: text(
               "What each person the owner invites adds: the Polar product's price per seat. null for plans that",
-              "sell no seats (Free, Enterprise), on an instance without billing, and when Polar cannot be reached.",
+              "sell no seats (Free), on an instance without billing, and when Polar cannot be reached.",
             ),
           },
         },
@@ -1962,15 +1947,11 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   BillingCatalog: {
     type: "object",
-    required: ["enabled", "plans", "credit_packs", "contact_url"],
+    required: ["enabled", "plans", "credit_packs"],
     properties: {
       enabled: { type: "boolean", description: "Whether this instance sells plans. When false, no plan limits apply." },
-      plans: { ...arrayOf(schemaRef("BillingPlan")), description: "Free, Plus, Pro and Enterprise, in that order." },
+      plans: { ...arrayOf(schemaRef("BillingPlan")), description: "Free, Plus and Pro, in that order." },
       credit_packs: { ...arrayOf(schemaRef("CreditPack")), description: "Empty when billing is off." },
-      contact_url: {
-        type: ["string", "null"],
-        description: "Where to ask for Enterprise: a mailto: or https: address, or null when none is set.",
-      },
     },
   },
   BillingSubscription: {
@@ -2001,17 +1982,16 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   BillingAccount: {
     type: "object",
-    description: "With billing off, only enabled (false) and admin.",
-    required: ["enabled", "admin"],
+    description: "With billing off, only enabled (false).",
+    required: ["enabled"],
     properties: {
       enabled: { type: "boolean" },
-      admin: { type: "boolean", description: "Whether the user is an admin of this instance (users.is_admin)." },
       plan: {
         type: "object",
         required: ["id", "name"],
         properties: { id: schemaRef("PlanId"), name: { type: "string" } },
       },
-      limits: { ...schemaRef("PlanLimits"), description: "The limits that apply: the plan's, or the account's own on Enterprise." },
+      limits: { ...schemaRef("PlanLimits"), description: "The limits of the account's plan." },
       usage: {
         type: "object",
         required: ["words"],
@@ -2034,7 +2014,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "boolean",
         description: text(
           "Whether POST /v1/billing/portal opens Polar's customer portal for this account: true once it has a",
-          "subscription or has bought a credit pack. Credits an admin granted alone do not count.",
+          "subscription or has bought a credit pack.",
         ),
       },
     },
@@ -2047,8 +2027,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       allowed: {
         ...NULLABLE_COUNT,
         description: text(
-          "Seats the account may fill: the seats bought on Plus and Pro, 0 on Free, unlimited (null) on",
-          "Enterprise, or what an instance admin set.",
+          "Seats the account may fill: the seats bought on Plus and Pro, 0 on Free.",
         ),
       },
       used: { ...COUNT, description: "People on the team plus pending invites." },
@@ -2147,67 +2126,6 @@ const schemas: Record<SchemaName, JsonObject> = {
       data: { type: "object", description: "The subscription or order the event is about." },
     },
   },
-  AdminAccount: {
-    type: "object",
-    required: ["id", "email", "name", "plan", "limits", "usage", "credits", "seats"],
-    properties: {
-      id: UUID,
-      email: { type: "string", format: "email" },
-      name: { type: "string" },
-      plan: schemaRef("PlanId"),
-      limits: schemaRef("PlanLimits"),
-      usage: { type: "object", required: ["words"], properties: { words: COUNT } },
-      credits: {
-        type: "object",
-        required: ["plan_left", "purchased"],
-        properties: {
-          plan_left: { ...NULLABLE_COUNT, description: "Plan credits left this period; null when unlimited." },
-          purchased: COUNT,
-        },
-      },
-      seats: schemaRef("AdminSeats"),
-    },
-  },
-  AdminSeats: {
-    type: "object",
-    required: ["allowed", "used", "purchased", "override"],
-    properties: {
-      allowed: { ...NULLABLE_COUNT, description: "Seats the account may fill; null is unlimited." },
-      used: { ...COUNT, description: "People on the account's team plus pending invites." },
-      purchased: { ...COUNT, description: "Member seats bought through Polar." },
-      override: {
-        type: ["integer", "null"],
-        minimum: -1,
-        description: "The admin's seat limit: null when the plan's applies, -1 for unlimited, else the limit.",
-      },
-    },
-  },
-  AdminAccountUpdateRequest: {
-    type: "object",
-    required: ["plan"],
-    properties: {
-      plan: schemaRef("PlanId"),
-      words_limit: { ...NULLABLE_COUNT, description: "Enterprise only: words stored; null is unlimited, absent the plan's default." },
-      monthly_credits: { ...NULLABLE_COUNT, description: "Enterprise only: AI credits each month; null is unlimited." },
-      api_keys_per_project: { ...NULLABLE_COUNT, description: "Enterprise only: API keys per project; null is unlimited." },
-      seats: {
-        type: ["integer", "null"],
-        minimum: -1,
-        description: text(
-          "Seats for people the account invites. null or absent: the plan's (Enterprise unlimited). Enterprise",
-          "only: -1 is unlimited, 0 or more is the limit.",
-        ),
-      },
-    },
-  },
-  AdminCreditGrantRequest: {
-    type: "object",
-    required: ["credits"],
-    properties: {
-      credits: { type: "integer", minimum: 1, maximum: 10_000_000, description: "Purchased credits to add; they never expire." },
-      note: { type: "string", maxLength: 200, description: "Why, for the record." },
-    },
-  },
 };
 
 // ---------- parameters ----------
@@ -2270,15 +2188,6 @@ const parameters: Record<ParameterName, JsonObject> = {
     description: "The person's user id, from GET /v1/team or GET /v1/projects/{slug}/members.",
     schema: { type: "string" },
     example: MEMBER_ID,
-  },
-  AccountId: idParameter("Account (user) id, from GET /v1/admin/accounts.", USER_ID),
-  AccountSearch: {
-    name: "q",
-    in: "query",
-    required: false,
-    description: "Only accounts whose email contains this text, ignoring case. Empty or absent: the most recent accounts.",
-    schema: { type: "string", maxLength: 254 },
-    example: "@example.com",
   },
   LanguageQuery: {
     name: "language",
@@ -2770,8 +2679,8 @@ const paths: JsonObject = {
       summary: "Create an account",
       description: text(
         "Creates a user account and returns a new user PAT (named signup) for it.",
-        "Not idempotent: signing up again with the same email returns 409. A new account is never an instance",
-        "admin; the instance's operator makes one in the database. When GET /v1/auth/config returns a turnstile_site_key, the request needs turnstile_token from the Turnstile",
+        "Not idempotent: signing up again with the same email returns 409. When GET /v1/auth/config returns a",
+        "turnstile_site_key, the request needs turnstile_token from the Turnstile",
         "widget: without one it gets 400, with one that does not pass 403. Sign-ups therefore happen in a browser",
         "on such instances. Sign-ups pause with 429 quota_exceeded once the instance has used up its daily write",
         "budget (see Rate limits).",
@@ -4539,7 +4448,7 @@ const paths: JsonObject = {
       tag: "Billing",
       summary: "List plans and prices",
       description: text(
-        "Lists the plans with their limits and prices, the AI credit packs and where to ask for Enterprise.",
+        "Lists the plans with their limits and prices, and the AI credit packs.",
         "Prices come from the Polar products and are cached for up to 10 minutes; an entry whose price Polar",
         "could not give has price null. A plan's price is for its owner alone; seat_price is what each invited",
         "person adds on Plus and Pro. With billing off, enabled is false, no plan has a price and there are no",
@@ -4569,10 +4478,8 @@ const paths: JsonObject = {
               monthly_credits: 10000,
               api_keys_per_project: null,
             },
-            { id: "enterprise", name: "Enterprise", price: null, seat_price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
           ],
           credit_packs: [{ id: POLAR_PRODUCT_ID, credits: 5000, price: { amount: 500, currency: "usd", interval: null } }],
-          contact_url: "mailto:sales@locodeck.example.com",
         }),
       },
     }),
@@ -4585,14 +4492,13 @@ const paths: JsonObject = {
       description: text(
         "Returns the signed-in account's plan, the limits that apply, the words it stores, its AI credits this",
         "period, its Polar subscription, its seats for the people on its team, whether the customer portal opens",
-        "for it, and whether the user is an instance admin. With billing off it returns only enabled (false) and admin. No side effects, except that",
-        "a Free or Enterprise period that has ended renews.",
+        "for it. With billing off it returns only enabled (false). No side effects, except that a calendar-month",
+        "period that has ended renews: a Free one, or one without a live subscription.",
       ),
       access: USER_ONLY,
       responses: {
         "200": jsonResponse("The account's billing state.", schemaRef("BillingAccount"), {
           enabled: true,
-          admin: false,
           plan: { id: "plus", name: "Plus" },
           limits: { words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
           usage: { words: 18342 },
@@ -4613,7 +4519,7 @@ const paths: JsonObject = {
         "Sets how many people besides the owner the account's Plus or Pro subscription pays for (0 to 1,000), each",
         "at the plan's seat_price. The Polar subscription's seat count becomes this plus one, the owner's own seat.",
         "Added seats are billed now (prorated); removed seats are credited on the next invoice. 409 when seats are",
-        "not for sale (Free, Enterprise, no live subscription, or one set to end; the message says which), when",
+        "not for sale (Free, no live subscription, or one set to end; the message says which), when",
         "seats is below the seats in use (details.used: people on the team and pending invites), when expected",
         "is sent and differs from the member seats the subscription has in Polar now (details.purchased: that",
         "count; nothing is sent to Polar), or when seats equals the seats bought. The change starts from the",
@@ -4655,9 +4561,8 @@ const paths: JsonObject = {
         "counts before its webhook arrives: a subscription set to end or already on the plan gets 409, and one",
         "that ended is bought with a checkout. The upgrade keeps the member seats that subscription has: when",
         "Polar's switched subscription has fewer, they are set again and billed now (502 if that fails, though",
-        "the plan has changed). The plan the account is already on (or already switching to), a subscription",
-        "set to end, and plans for an Enterprise account get 409. Not idempotent. Apps connected through OAuth",
-        "cannot call this operation.",
+        "the plan has changed). The plan the account is already on (or already switching to) and a subscription",
+        "set to end get 409. Not idempotent. Apps connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
       requestBody: jsonBodyExamples("CheckoutRequest", {
@@ -4716,8 +4621,8 @@ const paths: JsonObject = {
         "read from Polar (GET /v1/subscriptions/{id}) and applied, so events may arrive in any order and late",
         "retries change nothing; when Polar cannot be read the delivery gets 502 and Polar retries it. A",
         "webhook-id is recorded only once its event has applied; one already recorded, an event about an",
-        "unknown user, a subscription Polar does not have, a live subscription of a product the instance does",
-        "not sell, and an Enterprise account's subscription change nothing and still get 200. Signed deliveries",
+        "unknown user, a subscription Polar does not have, and a live subscription of a product the instance",
+        "does not sell change nothing and still get 200. Signed deliveries",
         "are not rate limited; requests refused before their signature passes are, per client address.",
       ),
       access: PUBLIC,
@@ -4774,101 +4679,6 @@ const paths: JsonObject = {
         "401": responseRef("WebhookSignatureInvalid"),
         "404": responseRef("BillingDisabled"),
         "502": responseRef("BillingUnavailable"),
-      },
-    }),
-  },
-  "/v1/admin/accounts": {
-    get: operation({
-      operationId: "listAdminAccounts",
-      tag: "Admin",
-      summary: "Find accounts",
-      description: text(
-        "Lists accounts whose email contains q, newest first, at most 50; without q, the 50 newest accounts.",
-        "Each has its plan, limits, words stored, AI credits and seats. Instance admins only; others get",
-        "403. Works with billing off too. No side effects.",
-      ),
-      access: USER_ONLY,
-      parameters: [parameterRef("AccountSearch")],
-      errors: [400, 403],
-      responses: {
-        "200": jsonResponse("Matching accounts.", listOf("AdminAccount"), {
-          data: [
-            {
-              id: USER_ID,
-              email: "ana@example.com",
-              name: "Ana",
-              plan: "free",
-              limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
-              usage: { words: 1840 },
-              credits: { plan_left: 62, purchased: 0 },
-              seats: { allowed: 0, used: 0, purchased: 0, override: null },
-            },
-          ],
-        }),
-      },
-    }),
-  },
-  "/v1/admin/accounts/{id}": {
-    parameters: [parameterRef("AccountId")],
-    patch: operation({
-      operationId: "updateAdminAccount",
-      tag: "Admin",
-      summary: "Set an account's plan",
-      description: text(
-        "Puts the account on a plan. Enterprise takes custom limits (words_limit, monthly_credits,",
-        "api_keys_per_project: a whole number, or null for unlimited; one left out takes the plan's default) and",
-        "seats (a whole number, -1 for unlimited, or null or left out for the plan's, which is unlimited);",
-        "other plans take none. A higher monthly credit allowance gives its full credits at once, a lower one caps",
-        "what is left. A Polar subscription is not changed: cancel it in Polar when the account stops paying",
-        "through it. Instance admins only. Idempotent.",
-      ),
-      access: USER_ONLY,
-      requestBody: jsonBodyExamples("AdminAccountUpdateRequest", {
-        enterprise: {
-          summary: "Enterprise with custom limits",
-          value: { plan: "enterprise", words_limit: 2000000, monthly_credits: 50000, api_keys_per_project: null, seats: 25 },
-        },
-        free: { summary: "Back to Free", value: { plan: "free" } },
-      }),
-      errors: [400, 403, 404],
-      responses: {
-        "200": jsonResponse("The account as it is now.", schemaRef("AdminAccount"), {
-          id: USER_ID,
-          email: "ana@example.com",
-          name: "Ana",
-          plan: "enterprise",
-          limits: { words: 2000000, monthly_credits: 50000, api_keys_per_project: null },
-          usage: { words: 1840 },
-          credits: { plan_left: 50000, purchased: 0 },
-          seats: { allowed: 25, used: 4, purchased: 0, override: 25 },
-        }),
-      },
-    }),
-  },
-  "/v1/admin/accounts/{id}/credits": {
-    parameters: [parameterRef("AccountId")],
-    post: operation({
-      operationId: "grantAdminCredits",
-      tag: "Admin",
-      summary: "Grant AI credits",
-      description: text(
-        "Adds purchased AI credits to the account (1 to 10,000,000), which never expire and are spent after the",
-        "plan's, and records the grant with the note. Instance admins only. Not idempotent: each call adds them.",
-      ),
-      access: USER_ONLY,
-      requestBody: jsonBody("AdminCreditGrantRequest", { credits: 20000, note: "Pilot agreement" }),
-      errors: [400, 403, 404],
-      responses: {
-        "200": jsonResponse("The account as it is now.", schemaRef("AdminAccount"), {
-          id: USER_ID,
-          email: "ana@example.com",
-          name: "Ana",
-          plan: "free",
-          limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
-          usage: { words: 1840 },
-          credits: { plan_left: 62, purchased: 20000 },
-          seats: { allowed: 0, used: 0, purchased: 0, override: null },
-        }),
       },
     }),
   },
@@ -5057,9 +4867,8 @@ function describeApi(origin: string): string {
       "`GET /v1/billing/plans` lists the plans, prices and AI credit packs, `GET /v1/billing` the account's plan,",
       "usage, credits and seats, `POST /v1/billing/checkout` opens a checkout (or switches a live subscription),",
       "`POST /v1/billing/seats` sets the seats of a Plus or Pro subscription and `POST /v1/billing/portal` opens",
-      "Polar's customer portal. Plans, seats and credits change when Polar's signed webhook reaches",
-      "`POST /v1/billing/webhook`. Instance admins (`users.is_admin`) set an account's plan, with custom limits",
-      "and seats for Enterprise, and grant credits under `/v1/admin/accounts`.",
+      "Polar's customer portal. Plans, seats and credits change only when Polar's signed webhook reaches",
+      "`POST /v1/billing/webhook`; no account manages another.",
     ),
     "## Teams",
     text(
@@ -5087,8 +4896,8 @@ function describeApi(origin: string): string {
     text(
       "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",
       "plan, however many projects they work in. Plus and Pro sell seats (`seat_price` in",
-      "`GET /v1/billing/plans`, bought with `POST /v1/billing/seats`); Free has none, and an instance admin sets",
-      "Enterprise seats. An invite without a free seat gets 402 `plan_limit` (`details.limit` `seats`). When the",
+      "`GET /v1/billing/plans`, bought with `POST /v1/billing/seats`); Free has none. An invite without a free",
+      "seat gets 402 `plan_limit` (`details.limit` `seats`). When the",
       "plan has fewer seats than people (seats lowered in Polar, a failed payment, a subscription that ended),",
       "the people who joined last get 403 `seat_suspended` in the owner's projects until seats return; no data",
       "is deleted, and the owner can keep someone else instead (`PATCH /v1/team/members/{userId}` with",

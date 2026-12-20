@@ -2,9 +2,7 @@
 // test/run.mjs starts with billing on and with Polar's API pointed at LOCODECK_TEST_POLAR_PORT. This
 // file plays Polar on that port with the stand-in in test/polar-stand-in.mjs, which answers product,
 // checkout, subscription and customer session requests and records what it received. Webhooks are
-// signed with the secret the server was given, as Polar signs them. Admin calls use
-// admin@example.test, an account that signs up like any other and is then made an instance admin
-// as the operator does, by setting users.is_admin in the database.
+// signed with the secret the server was given, as Polar signs them.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -32,7 +30,6 @@ import {
 const ORIGIN = new URL(BASE).origin;
 const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database and its webhook secret (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
-const ADMIN_EMAIL = "admin@example.test";
 
 after(stopPolar);
 
@@ -54,30 +51,11 @@ const get = (path, opts) => call("GET", path, opts);
 const post = (path, body, opts = {}) => call("POST", path, { ...opts, body });
 const patch = (path, body, opts = {}) => call("PATCH", path, { ...opts, body });
 
-async function signUp(email, name) {
+async function newUser(name) {
+  const email = `billing-${name}-${RUN}@example.com`;
   const res = await post("/v1/auth/signup", { email, password: "password123", name });
-  if (res.status === 409) {
-    const login = await post("/v1/auth/login", { email, password: "password123" });
-    assert.equal(login.status, 200, JSON.stringify(login.body));
-    return { id: login.body.user.id, email, token: login.body.token };
-  }
   assert.equal(res.status, 201, JSON.stringify(res.body));
   return { id: res.body.user.id, email, token: res.body.token };
-}
-const newUser = (name) => signUp(`billing-${name}-${RUN}@example.com`, name);
-
-// Makes the account an instance admin, or takes the rights away, as the operator does in the database.
-const setAdmin = (user, admin) => d1(`UPDATE users SET is_admin = ${admin ? 1 : 0} WHERE id = ${literal(user.id)}`);
-
-// The instance admin: signs up like any other account, then is made an admin in the database.
-let adminAccount;
-function adminUser() {
-  adminAccount ??= (async () => {
-    const admin = await signUp(ADMIN_EMAIL, "Admin");
-    setAdmin(admin, true);
-    return admin;
-  })();
-  return adminAccount;
 }
 
 const billing = async (user) => {
@@ -227,14 +205,13 @@ test("plans show no prices while Polar cannot be reached, and ask Polar again on
     assert.equal(down.body.enabled, true);
     assert.deepEqual(
       down.body.plans.map((p) => [p.id, p.price, p.seat_price]),
-      [["free", { amount: 0, currency: "usd", interval: "month" }, null], ["plus", null, null], ["pro", null, null], ["enterprise", null, null]],
+      [["free", { amount: 0, currency: "usd", interval: "month" }, null], ["plus", null, null], ["pro", null, null]],
     );
     assert.deepEqual(down.body.credit_packs, [
       { id: "prod_pack_5k", credits: 5000, price: null },
       { id: "prod_pack_25k", credits: 25000, price: null },
       { id: "prod_pack_100k", credits: 100000, price: null },
     ]);
-    assert.equal(down.body.contact_url, "mailto:sales@example.test");
   } finally {
     await startPolar();
   }
@@ -245,7 +222,7 @@ test("plans show no prices while Polar cannot be reached, and ask Polar again on
   assert.equal(soon.status, 200, JSON.stringify(soon.body));
   assert.deepEqual(
     soon.body.plans.map((p) => p.price),
-    [{ amount: 0, currency: "usd", interval: "month" }, null, null, null],
+    [{ amount: 0, currency: "usd", interval: "month" }, null, null],
   );
   assert.deepEqual(soon.body.credit_packs.map((p) => p.price), [null, null, null]);
   assert.equal(polar.requests.length, mark);
@@ -260,7 +237,6 @@ test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new ac
   const view = await billing(u);
   assert.deepEqual(view, {
     enabled: true,
-    admin: false,
     plan: { id: "free", name: "Free" },
     limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
     usage: { words: 0 },
@@ -271,9 +247,6 @@ test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new ac
   });
   assert.equal(view.credits.period_start, monthStart());
   assert.equal((await get("/v1/billing")).status, 401);
-
-  const admin = await adminUser();
-  assert.equal((await billing(admin)).admin, true);
 });
 
 // ---------- checkout ----------
@@ -402,11 +375,9 @@ test("the customer portal opens for an account Polar knows, and GET /v1/billing 
   assert.deepEqual([bought.subscription, bought.portal], [null, true]);
   assert.equal((await post("/v1/billing/portal", undefined, { token: buyer.token })).status, 200);
 
-  // credits an admin granted are no purchase Polar knows of
+  // credits written into the database, as an admin's grants once were, are no purchase Polar knows of
   const granted = await newUser("portal-granted");
-  const admin = await adminUser();
-  const grant = await post(`/v1/admin/accounts/${granted.id}/credits`, { credits: 500 }, { token: admin.token });
-  assert.equal(grant.status, 200, JSON.stringify(grant.body));
+  setAccount(granted, { purchased_credits: 500 });
   const view = await billing(granted);
   assert.deepEqual([view.credits.purchased, view.portal], [500, false]);
   assert.equal((await post("/v1/billing/portal", undefined, { token: granted.token })).status, 409);
@@ -567,21 +538,6 @@ test("a revoked subscription returns the account to Free", { skip: SKIP }, async
     [view.plan.id, view.limits.words, view.credits.plan_left, view.credits.period_start, view.subscription.status, view.subscription.current_period_end],
     ["free", 20000, 100, monthStart(), "canceled", null],
   );
-});
-
-test("an Enterprise account keeps its plan whatever a subscription says", { skip: SKIP }, async () => {
-  const admin = await adminUser();
-  const u = await newUser("enterprise-sub");
-  const set = await patch(`/v1/admin/accounts/${u.id}`, { plan: "enterprise", monthly_credits: 777 }, { token: admin.token });
-  assert.equal(set.status, 200, JSON.stringify(set.body));
-  await webhook("subscription.active", subscription(u, { product_id: "prod_pro" }));
-  await webhook("subscription.revoked", subscription(u, { product_id: "prod_pro", status: "canceled", ended_at: iso(Date.now()) }));
-  const view = await billing(u);
-  assert.deepEqual([view.plan.id, view.limits.monthly_credits, view.credits.plan_left], ["enterprise", 777, 777]);
-  // plans are not sold to it; credit packs are
-  await startPolar();
-  assert.equal((await checkout(u, "pro")).status, 409);
-  assert.equal((await checkout(u, "prod_pack_5k")).status, 200);
 });
 
 test("events about an unknown user, or no user, change nothing and still answer 200", { skip: SKIP }, async () => {
@@ -914,141 +870,23 @@ test("two partial refunds of one order processed at once take back the pack's cr
   assert.equal(grantsOf(u).filter((g) => g.kind === "refund").reduce((sum, g) => sum + g.credits, 0), -50000);
 });
 
-// ---------- instance admins ----------
+// ---------- no account manages another ----------
 
-test("only instance admins manage accounts", { skip: SKIP }, async () => {
-  const u = await newUser("not-admin");
+test("no route changes another account's plan or credits", { skip: SKIP }, async () => {
+  const u = await newUser("no-admin");
+  const other = await newUser("no-admin-other");
+  // the routes instance admins once had are gone
   for (const res of [
     await get("/v1/admin/accounts", { token: u.token }),
-    await patch(`/v1/admin/accounts/${u.id}`, { plan: "pro" }, { token: u.token }),
-    await post(`/v1/admin/accounts/${u.id}/credits`, { credits: 10 }, { token: u.token }),
+    await patch(`/v1/admin/accounts/${other.id}`, { plan: "pro" }, { token: u.token }),
+    await post(`/v1/admin/accounts/${other.id}/credits`, { credits: 10 }, { token: u.token }),
   ]) {
-    assert.equal(res.status, 403, JSON.stringify(res.body));
-    assert.equal(res.body.error.code, "forbidden");
+    assert.equal(res.status, 404, JSON.stringify(res.body));
+    assert.equal(res.body.error.code, "not_found");
   }
-  assert.equal((await get("/v1/admin/accounts")).status, 401);
-  assert.equal((await billing(u)).plan.id, "free");
-});
-
-test("admin rights come from users.is_admin alone, and apply to sessions already signed in", { skip: SKIP }, async () => {
-  const u = await newUser("made-admin");
-  assert.equal(d1(`SELECT is_admin FROM users WHERE id = ${literal(u.id)}`)[0].is_admin, 0, "a new account is not an admin");
-  assert.equal((await billing(u)).admin, false);
-  assert.equal((await get("/v1/admin/accounts", { token: u.token })).status, 403);
-
-  setAdmin(u, true);
-  assert.equal((await billing(u)).admin, true);
-  const list = await get(`/v1/admin/accounts?q=${encodeURIComponent(u.email)}`, { token: u.token });
-  assert.equal(list.status, 200, JSON.stringify(list.body));
-  assert.deepEqual(list.body.data.map((a) => a.id), [u.id]);
-
-  setAdmin(u, false);
-  assert.equal((await billing(u)).admin, false);
-  const revoked = await get("/v1/admin/accounts", { token: u.token });
-  assert.equal(revoked.status, 403, JSON.stringify(revoked.body));
-  assert.equal(revoked.body.error.code, "forbidden");
-});
-
-test("an admin finds accounts by email and lists the newest without a search", { skip: SKIP }, async () => {
-  const admin = await adminUser();
-  const u = await newUser("findme");
-  const found = await get(`/v1/admin/accounts?q=${encodeURIComponent(`FINDME-${RUN}`)}`, { token: admin.token });
-  assert.equal(found.status, 200, JSON.stringify(found.body));
-  assert.deepEqual(found.body.data, [
-    {
-      id: u.id,
-      email: u.email,
-      name: "findme",
-      plan: "free",
-      limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
-      usage: { words: 0 },
-      credits: { plan_left: 100, purchased: 0 },
-      seats: { allowed: 0, used: 0, purchased: 0, override: null },
-    },
-  ]);
-  assert.deepEqual((await get("/v1/admin/accounts?q=nobody-has-this-address", { token: admin.token })).body.data, []);
-
-  for (const path of ["/v1/admin/accounts", "/v1/admin/accounts?q=", "/v1/admin/accounts?q=%20%20"]) {
-    const recent = await get(path, { token: admin.token });
-    assert.equal(recent.status, 200, `${path}: ${JSON.stringify(recent.body)}`);
-    assert.ok(recent.body.data.length >= 1 && recent.body.data.length <= 50);
-    assert.equal(recent.body.data[0].id, u.id, "newest first");
-  }
-});
-
-test("an admin sets Enterprise with custom limits, which then apply, and grants credits", { skip: SKIP }, async () => {
-  const admin = await adminUser();
-  const u = await newUser("custom");
-  const path = `/v1/admin/accounts/${u.id}`;
-
-  for (const [body, field] of [
-    [{ plan: "gold" }, "plan"],
-    [{}, "plan"],
-    [{ plan: "plus", words_limit: 5 }, "words_limit"],
-    [{ plan: "enterprise", words_limit: -1 }, "words_limit"],
-    [{ plan: "enterprise", monthly_credits: 1.5 }, "monthly_credits"],
-    [{ plan: "enterprise", api_keys_per_project: "2" }, "api_keys_per_project"],
-  ]) {
-    const res = await patch(path, body, { token: admin.token });
-    assert.equal(res.status, 400, `${JSON.stringify(body)}: ${JSON.stringify(res.body)}`);
-    assert.equal(res.body.error.details.field, field);
-  }
-  assert.equal((await patch(`/v1/admin/accounts/${randomUUID()}`, { plan: "pro" }, { token: admin.token })).status, 404);
-
-  const set = await patch(path, { plan: "enterprise", words_limit: 5000, monthly_credits: 2000, api_keys_per_project: 2 }, { token: admin.token });
-  assert.equal(set.status, 200, JSON.stringify(set.body));
-  assert.deepEqual(set.body, {
-    id: u.id,
-    email: u.email,
-    name: "custom",
-    plan: "enterprise",
-    limits: { words: 5000, monthly_credits: 2000, api_keys_per_project: 2 },
-    usage: { words: 0 },
-    credits: { plan_left: 2000, purchased: 0 },
-    seats: { allowed: null, used: 0, purchased: 0, override: null },
-  });
-
-  // the custom limit applies: two API keys in a project, and the third is refused
-  const slug = `billing-custom-${RUN}`;
-  assert.equal((await post("/v1/projects", { name: slug, slug, base_language: "en" }, { token: u.token })).status, 201);
-  for (const name of ["one", "two"]) {
-    const key = await post(`/v1/projects/${slug}/api-keys`, { name }, { token: u.token });
-    assert.equal(key.status, 201, JSON.stringify(key.body));
-  }
-  const third = await post(`/v1/projects/${slug}/api-keys`, { name: "three" }, { token: u.token });
-  assert.equal(third.status, 402, JSON.stringify(third.body));
-  assert.equal(third.body.error.code, "plan_limit");
-  assert.deepEqual([third.body.error.details.plan, third.body.error.details.allowed], ["enterprise", 2]);
-
-  // null is unlimited; a field left out goes back to the plan's default
-  const unlimited = await patch(path, { plan: "enterprise", api_keys_per_project: null, words_limit: 5000 }, { token: admin.token });
-  assert.deepEqual(unlimited.body.limits, { words: 5000, monthly_credits: 10000, api_keys_per_project: null });
-  assert.equal((await post(`/v1/projects/${slug}/api-keys`, { name: "three" }, { token: u.token })).status, 201);
-
-  // credits
-  const grants = `${path}/credits`;
-  for (const credits of [0, -5, 1.5, "100", 10_000_001, undefined]) {
-    const res = await post(grants, { credits }, { token: admin.token });
-    assert.equal(res.status, 400, `${JSON.stringify(credits)}: ${JSON.stringify(res.body)}`);
-    assert.equal(res.body.error.details.field, "credits");
-  }
-  assert.equal((await post(`/v1/admin/accounts/${randomUUID()}/credits`, { credits: 5 }, { token: admin.token })).status, 404);
-  const granted = await post(grants, { credits: 2500, note: "Pilot agreement" }, { token: admin.token });
-  assert.equal(granted.status, 200, JSON.stringify(granted.body));
-  assert.deepEqual(granted.body.credits, { plan_left: 10000, purchased: 2500 });
-  await post(grants, { credits: 10_000_000 }, { token: admin.token });
-  assert.equal((await billing(u)).credits.purchased, 10_002_500);
-  assert.deepEqual(
-    grantsOf(u).map((g) => [g.kind, g.credits, g.external_id, g.note]),
-    [
-      ["admin", 2500, null, "Pilot agreement"],
-      ["admin", 10_000_000, null, null],
-    ],
-  );
-
-  // back to Free: its own limits again
-  const free = await patch(path, { plan: "free" }, { token: admin.token });
-  assert.deepEqual([free.body.plan, free.body.limits], ["free", { words: 20000, monthly_credits: 100, api_keys_per_project: 1 }]);
+  const view = await billing(other);
+  assert.deepEqual([view.plan.id, view.credits.purchased], ["free", 0]);
+  assert.equal(d1(`SELECT COUNT(*) AS n FROM pragma_table_info('users') WHERE name = 'is_admin'`)[0].n, 0);
 });
 
 // Last, so the failure the first price test left has aged out by now; it waits for what is left.
@@ -1062,7 +900,6 @@ test("plans show Polar's prices once Polar answers, and ask for them again only 
     { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, seat_price: null, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
     { id: "plus", name: "Plus", price: { amount: 900, currency: "usd", interval: "month" }, seat_price: { amount: 900, currency: "usd", interval: "month" }, words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
     { id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, seat_price: { amount: 900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null },
-    { id: "enterprise", name: "Enterprise", price: null, seat_price: null, words: null, monthly_credits: 10000, api_keys_per_project: null },
   ]);
   assert.deepEqual(up.body.credit_packs, [
     { id: "prod_pack_5k", credits: 5000, price: { amount: 500, currency: "usd", interval: null } },

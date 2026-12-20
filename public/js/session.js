@@ -46,9 +46,9 @@ export function getAuthConfig() {
   return configPromise;
 }
 
-// The signed-in account's plan, usage and credits, and whether it is an instance admin. Kept for
-// the session so the sidebar and the pricing page share one request; views that show the figures
-// pass force to read them fresh.
+// The signed-in account's plan, usage and credits. Kept for the session, so the pricing page can
+// mark the current plan without another request; views that show the figures pass force to read
+// them fresh.
 export function getBilling({ force = false, signal } = {}) {
   if (!billingPromise || force) {
     const request = api("/v1/billing", { signal }).catch((e) => {
