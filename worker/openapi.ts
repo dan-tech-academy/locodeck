@@ -1600,7 +1600,8 @@ const schemas: Record<SchemaName, JsonObject> = {
         maxLength: 1000,
         description: text(
           "New target URL, same rules as on creation, and stored normalized the same way. Omitted or empty keeps the",
-          "stored URL, and so does one that is the stored URL once normalized.",
+          "stored URL. One that is the stored URL once normalized points the webhook at the same address, so it",
+          "leaves the creator as it is.",
         ),
       },
       events: {
@@ -4079,7 +4080,9 @@ const paths: JsonObject = {
         "from the stored one makes the caller the webhook's creator (created_by), as if they had created it",
         "there; with a project API key, whoever created the key. So a webhook a member points somewhere is paused",
         "while that member has no access to the project, and the owner pointing it elsewhere makes it the owner's",
-        "again. Changing only events or active leaves the creator as it is. Idempotent.",
+        "again. Changing only events or active leaves the creator as it is. A webhook stored before URLs were",
+        "normalized may still list its URL as it was sent: sending that URL back, or any spelling of the same",
+        "address, also leaves the creator as it is, and stores the URL normalized. Idempotent.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("WebhookUpdateRequest", { active: false }),

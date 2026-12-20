@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const ORIGIN = new URL(BASE).origin;
@@ -715,6 +715,86 @@ test("webhook URLs are stored normalized, so the owner who sends a member's URL 
       [control]: [url("owner"), ["key.created"], true, null, false],
     });
     assert.deepEqual(await deliveredTo("spelling.two", ["owner"]), ["owner"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a webhook stored before URLs were normalized stays the owner's when a member sends its URL back as listed", { skip: NEEDS_STATE }, async () => {
+  const { createServer } = await import("node:http");
+  const received = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => (body += chunk));
+    req.on("end", () => {
+      received.push({ path: req.url, key: JSON.parse(body).data?.key });
+      res.writeHead(200).end("ok");
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const owner = await newUser("legacy");
+    const member = await newUser("legacy-member");
+    const project = await newProject(owner, "legacy");
+    await join(owner, member, [project]);
+    const at = (path) => `/v1/projects/${project.slug}${path}`;
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const listed = async () =>
+      Object.fromEntries(
+        expectStatus(await get(at("/webhooks"), owner.token), 200).data.map((w) => [w.id, [w.url, w.events, w.created_by, w.paused]]),
+      );
+    const byMember = { id: member.id, name: member.name };
+    // Creates a key and returns the paths that got its key.created: once the expected ones have it,
+    // a moment more for any other delivery of the same event.
+    const deliveredTo = async (key, expected) => {
+      expectStatus(await post(at("/keys"), { key }, owner.token), 201, "key");
+      const paths = () => received.filter((r) => r.key === key).map((r) => r.path).sort();
+      for (let i = 0; i < 40 && paths().length < expected.length; i++) await sleep(250);
+      await sleep(500);
+      return paths();
+    };
+
+    // Webhooks as they were stored before URLs were normalized: the URL as it was sent, here with no
+    // path or with the scheme in capitals, and no creator recorded. One more holds a URL that does
+    // not parse, so none of its spellings is the same address.
+    const projectId = expectStatus(await get(at(""), owner.token), 200).id;
+    const rawUrls = { echoed: origin, moved: `HTTP${origin.slice(4)}/legacy`, unparsed: "not a url" };
+    const ids = Object.fromEntries(Object.keys(rawUrls).map((name) => [name, randomUUID()]));
+    d1(
+      "INSERT INTO webhooks (id, project_id, url, secret, events) VALUES " +
+        Object.keys(rawUrls)
+          .map((name) => `(${literal(ids[name])}, ${literal(projectId)}, ${literal(rawUrls[name])}, 'whsec_legacy', 'key.created')`)
+          .join(", "),
+    );
+    assert.deepEqual(await listed(), {
+      [ids.echoed]: [origin, ["key.created"], null, false],
+      [ids.moved]: [rawUrls.moved, ["key.created"], null, false],
+      [ids.unparsed]: ["not a url", ["key.created"], null, false],
+    });
+
+    // A member changes the events and sends the URL back exactly as listed, as a client that writes
+    // back the object it read does: it is the same address, so the webhook stays the owner's, now
+    // stored normalized.
+    const events = ["key.created", "key.deleted"];
+    expectStatus(await patch(at(`/webhooks/${ids.echoed}`), { url: origin, events }, member.token), 200, "echo");
+    assert.deepEqual((await listed())[ids.echoed], [`${origin}/`, events, null, false]);
+
+    // pointing the others somewhere else does make the member their creator
+    expectStatus(await patch(at(`/webhooks/${ids.moved}`), { url: `${origin}/member` }, member.token), 200, "redirect");
+    expectStatus(await patch(at(`/webhooks/${ids.unparsed}`), { url: `${origin}/member-unparsed` }, member.token), 200, "redirect");
+    const all = ["/", "/member", "/member-unparsed"];
+    assert.deepEqual(await deliveredTo("legacy.one", all), all);
+
+    // removed from the team, the member gets nothing more, while the owner's webhook still is
+    // delivered to
+    expectStatus(await del(`/v1/team/members/${member.id}`, owner.token), 200, "remove");
+    assert.deepEqual(await listed(), {
+      [ids.echoed]: [`${origin}/`, events, null, false],
+      [ids.moved]: [`${origin}/member`, ["key.created"], byMember, true],
+      [ids.unparsed]: [`${origin}/member-unparsed`, ["key.created"], byMember, true],
+    });
+    assert.deepEqual(await deliveredTo("legacy.two", ["/"]), ["/"]);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

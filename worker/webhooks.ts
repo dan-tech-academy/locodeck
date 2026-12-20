@@ -183,6 +183,15 @@ function checkUrl(url: string, allowPrivate: boolean): string {
   return u.href;
 }
 
+// A stored URL in the form checkUrl stores it, or null when it does not parse.
+function normalizedUrl(url: string): string | null {
+  try {
+    return new URL(url).href;
+  } catch {
+    return null;
+  }
+}
+
 function allowPrivateWebhookTargets(requestUrl: string): boolean {
   try {
     const h = new URL(requestUrl).hostname;
@@ -252,9 +261,9 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const row = await c.env.DB
-    .prepare("SELECT id FROM webhooks WHERE id = ? AND project_id = ?")
+    .prepare("SELECT id, url FROM webhooks WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)
-    .first<{ id: string }>();
+    .first<{ id: string; url: string }>();
   if (!row) throw err(404, "not_found", "Webhook not found");
 
   // Only the fields the body has change: an omitted (or empty) url, and an omitted events or
@@ -269,19 +278,24 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
   // Whoever points a webhook somewhere else becomes its creator, as if they had created it there:
   // one a member points at their own server is delivered to only while they have access to the
   // project, and the owner pointing it elsewhere makes it the owner's again. Changing only its events,
-  // turning it on or off, or sending the URL it has leaves its creator as it is; the URL sent is
-  // compared in the form it is stored in, so spaces around it or another spelling of the same address
-  // change nothing. SQLite evaluates every SET expression on the row as it was before the update, so
-  // the comparison is with the URL stored when the update runs.
+  // turning it on or off, or sending the URL it has leaves its creator as it is. The URL sent is
+  // normalized and compared with the stored one, so spaces around it or another spelling of the same
+  // address change nothing. A webhook stored before URLs were normalized can hold its URL as it was
+  // sent, so a URL sent that equals the normalized form of the stored one changes nothing either; that
+  // form is then written over the stored one. SQLite evaluates every SET expression on the row as it
+  // was before the update, so both comparisons are with the URL stored when the update runs: the
+  // normalized form computed here (?7) counts only while the row still holds the URL read above (?6).
+  // It is NULL when that URL does not parse, hence IS rather than =, which would make the whole
+  // condition NULL and keep the creator whatever URL is sent.
   const editor = a.type === "user" ? a.userId : a.createdBy;
   await c.env.DB
     .prepare(
       `UPDATE webhooks SET
-         created_by = CASE WHEN ?1 IS NOT NULL AND ?1 <> url THEN ?4 ELSE created_by END,
+         created_by = CASE WHEN ?1 IS NOT NULL AND ?1 <> url AND NOT (url = ?6 AND ?1 IS ?7) THEN ?4 ELSE created_by END,
          url = COALESCE(?1, url), events = COALESCE(?2, events), active = COALESCE(?3, active)
        WHERE id = ?5`,
     )
-    .bind(url, events, active, editor, row.id)
+    .bind(url, events, active, editor, row.id, row.url, normalizedUrl(row.url))
     .run();
   return json({ ok: true });
 });
