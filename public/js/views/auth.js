@@ -246,9 +246,13 @@ export function gatePage({ foot = "", stage, stageClass = "gate__stage" }) {
   </div>`;
 }
 
+// The public pages every account page links to: the terms, or the prices of an instance that sells
+// plans without saying who runs it, which nothing else leads to.
 export async function legalLinks() {
-  const { site } = await getAuthConfig();
-  return site ? html`<a class="btn btn--text btn--sm" href="#/terms">Terms</a><a class="btn btn--text btn--sm" href="#/privacy">Privacy</a>` : "";
+  const { site, billing } = await getAuthConfig();
+  const link = (href, label) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`;
+  if (site) return html`${link("#/terms", "Terms")}${link("#/privacy", "Privacy")}`;
+  return billing ? link("#/pricing", "Pricing") : "";
 }
 
 export async function render(ctx) {

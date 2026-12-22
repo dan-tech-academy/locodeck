@@ -32,8 +32,8 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 
 - **Projects & languages** — unlimited projects, any number of languages per project, one base language as translation source
 - **Keys & namespaces** — dot-style keys (`home.title`), grouped into namespaces, optional descriptions
-- **Translation grid** — every shown language side by side with the base language, keyboard editing, missing-only and state filters, state markers (translated / machine / reviewed / missing) and per-cell history
-- **In-context editing** — tiny JS SDK: your app renders translations live, alt+click any text to edit it in place
+- **Translation grid** — every shown language side by side with the base language, keyboard editing, filters for what is missing, waiting for a review or done, marks for each text (translated / machine / reviewed / missing) and its history
+- **In-context editing** — tiny JS SDK: your app renders translations live, Alt + click any text to edit it in place
 - **Import & export** — nested JSON, flat JSON, CSV, PO and XLIFF; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
 - **Machine translation** — fill missing translations with Workers AI (`m2m100-1.2b`, 100+ languages); optional **auto-MT** fills every base-language edit into all project languages in the background
 - **Pluralization** — ICU messages (`{count, plural, one{...} other{...}}`) validated at write time, formatted in the SDK with per-locale plural rules (`Intl.PluralRules`)
@@ -45,10 +45,11 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - **Scoped API keys** — project-level keys with `read` / `write` / `translate` scopes for CI and agents
 - **Teams** — invite people by email into the projects you own; they work in them as members, with a Team page to manage who works where
 - **Accounts** — email and password, a reset link by email when the password is lost, and deletion that takes everything the account owns with it
-- **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step. Light and dark themes, a Developers area (CLI, MCP, tokens, connected apps) and a built-in API reference
+- **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step. Light and dark themes, a Connect page (AI agents, CLI, in-context editing, API, tokens and signed-in apps) and a built-in API reference that sends the calls you fill in
+- **Public pages** — a landing page, prices, terms and privacy for an instance that is open to everyone, [off until it says who runs it](#show-public-pages)
 - **Agent-friendly** — consistent error envelopes, cursor pagination, natural-key addressing (`namespace` + `key` + `language`, no internal IDs needed), `--json` output on every CLI command
 - MCP server at `/mcp` with built-in OAuth 2.1: connect claude.ai, ChatGPT, Claude Code, Cursor or VS Code by URL, or run `locodeck mcp` for local agents
-- **Set up with an AI agent** — a project without keys offers one prompt to paste into Claude Code, Cursor, Codex or another coding agent: it installs the CLI and the MCP server, links the repository to the project and pushes the translations the repository already has, while the dashboard shows the keys arriving. The prompt holds no key: the agent asks for access to the project, and you approve it in your browser
+- **Set up with an AI agent** — a project without strings offers one prompt to paste into Claude Code, Cursor, Codex or another coding agent: it installs the CLI and the MCP server, links the repository to the project and pushes the translations the repository already has, while the dashboard shows the keys arriving. The prompt holds no key: the agent asks for access to the project, and you approve it in your browser
 - One-line CLI install from any instance (`curl <instance>/install.sh | sh`), and an OpenAPI 3.1 document at `/v1/openapi.json`
 - **Cost guards** — rate limits per account, key and address, a daily machine translation cap, daily budgets for the database rows each account and the whole instance write, and optional Turnstile bot protection at sign-up
 
@@ -75,7 +76,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 ```
 
 - `worker/` — TypeScript API (Hono), bundled by wrangler's esbuild in milliseconds. `worker/team.ts` holds teams and invites, `worker/password-reset.ts` and `worker/account.ts` password resets and account deletion, `worker/mcp.ts` is the MCP server, `worker/oauth.ts` the OAuth authorization server, `worker/openapi.ts` the API description, `worker/cli-dist.ts` the CLI installers
-- `public/` — dashboard: hand-written HTML/CSS/JS modules, served as Worker static assets
+- `public/` — dashboard and public pages: hand-written HTML/CSS/JS modules, served as Worker static assets. Colors, shapes and motion are tokens in `public/css/tokens.css`; the one typeface, Google Sans Flex, is served from `public/fonts/` with its license (OFL-1.1)
 - `cli/` — dependency-free Node.js CLI (`node cli/bin/locodeck.mjs`)
 - `migrations/` — D1 SQL migrations (tracked in `d1_migrations`)
 - `test/` — integration tests running against a real local workerd + D1
@@ -84,10 +85,9 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 
 Live instance: **https://locodeck.dan-tran.workers.dev**
 
-1. Open the URL, create an account, create a project (base language e.g. `en`).
-2. Add a target language (`vi`, `ja`, …).
-3. Import your base strings, or add keys by hand.
-4. Hit **Machine translate** to fill the target language, then refine inline.
+1. Open the URL, create an account, then a project: its name, the language it is written in (`en`) and the ones it should learn (`vi`, `ja`, …).
+2. Drop your base file on **Files**, or type strings by hand on **Strings**.
+3. Press **Fill** on a language to machine translate what it lacks, then refine it on **Strings**.
 
 ![languages](docs/screenshots/languages.png)
 
@@ -112,7 +112,7 @@ One script tag, no build step on either side. Mark text with `data-lk`, the SDK 
 
 The key is visible to anyone who opens the page. On public sites use a key with only the `read` scope; enable in-context editing (write-scoped key) only on pages limited to translators — staging environments, password-protected previews, or local development.
 
-Hold **Alt** — every translatable element highlights — and click one to open the in-place editor. Saving writes straight to the project and re-renders. Try it on the bundled demo page at `/demo.html`.
+Hold **Alt** — every translatable element lights up — and click one to open the editor. **Save** or Enter writes straight to the project and re-renders; Shift + Enter starts a new line. Try it on the bundled page at `/demo.html`: its texts are the keys `demo.title`, `demo.tagline`, `demo.departures`, `demo.departure_line`, `demo.cta` and `demo.nav.home`, `.routes`, `.settings`, so it edits a project that has them.
 
 ![in-context editing](docs/screenshots/in-context-editing.png)
 
@@ -257,7 +257,7 @@ If the agent does not see your shell's `PATH`, use the full path of the installe
 | `machine_translate` | translate | fill a language from the base language with Workers AI |
 | `create_project`, `update_project` | write | user tokens and OAuth only |
 
-OAuth scopes are the API key scopes: `read`, `write` and `translate`. A client sees only the tools its scopes allow, and turning on automatic machine translation (`update_project` with `auto_mt`) needs `translate`. Access tokens last one hour and work only on `/mcp`. Refresh tokens rotate; presenting a spent one again signs out that sign-in only, so the same app on your other devices stays connected. A malformed authorization request is reported on locodeck's own page and never sent back to the app before you decide. Translation history records an app's edits under the app's name, apart from your own. The Developers page of the dashboard lists connected apps, and disconnecting one revokes its tokens on every device at once.
+OAuth scopes are the API key scopes: `read`, `write` and `translate`. A client sees only the tools its scopes allow, and turning on automatic machine translation (`update_project` with `auto_mt`) needs `translate`. Access tokens last one hour and work only on `/mcp`. Refresh tokens rotate; presenting a spent one again signs out that sign-in only, so the same app on your other devices stays connected. A malformed authorization request is reported on locodeck's own page and never sent back to the app before you decide. Translation history records an app's edits under the app's name, apart from your own. The dashboard's Connect page lists them under Signed in, and disconnecting one revokes its tokens on every device at once.
 
 ## REST API
 
@@ -265,13 +265,13 @@ Base URL `/v1`. Auth: `Authorization: Bearer <token>` where token is a user PAT 
 
 Errors are always `{ "error": { "code", "message", "details?" } }` with proper HTTP status. List endpoints use cursor pagination: `limit` + `cursor` → `next_cursor`.
 
-The full reference is the OpenAPI 3.1 document at `GET /v1/openapi.json` (no auth; import it into Postman, Insomnia or a client generator). The dashboard renders it as a browsable API reference (API reference in the sidebar, `#/api`). A test fails when a route and the document disagree.
+The full reference is the OpenAPI 3.1 document at `GET /v1/openapi.json` (no auth; import it into Postman, Insomnia or a client generator). The dashboard renders it as a page where each address is a form to fill in and send (Connect, then API, or `#/api`). A test fails when a route and the document disagree.
 
 ### Auth
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/v1/auth/config` | instance settings: `{turnstile_site_key, billing, password_reset, site}`; the site key is null unless [bot protection](#turn-on-bot-protection-at-sign-up) is on, `billing` is true when [plans and billing](#plans-and-billing) are on, `password_reset` when the instance [can email a reset link](#turn-on-password-reset-by-email), and `site` says who runs the instance (null unless it does) |
+| GET | `/v1/auth/config` | instance settings: `{turnstile_site_key, billing, password_reset, site}`; the site key is null unless [bot protection](#turn-on-bot-protection-at-sign-up) is on, `billing` is true when [plans and billing](#plans-and-billing) are on, `password_reset` when the instance [can email a reset link](#turn-on-password-reset-by-email), and `site` says who runs the instance, `{operator, contact, country}`, null unless it [shows public pages](#show-public-pages) |
 | POST | `/v1/auth/signup` | `{email, password, name?, turnstile_token?}` → `{user, token}` |
 | POST | `/v1/auth/login` | `{email, password}` → `{user, token}` |
 | POST | `/v1/auth/logout` | revoke current token |
@@ -426,7 +426,7 @@ What the limits cannot do, and what to set up in the Cloudflare dashboard:
 
 ## Plans and billing
 
-An instance that sells locodeck as a service can limit each account by a plan, with payments through [Polar](https://polar.sh) as the merchant of record. Plans are off unless the instance configures Polar, as [Turn on plans and billing with Polar](#turn-on-plans-and-billing-with-polar) describes. A self-hosted instance without that configuration has no plan limits and no billing pages.
+An instance that sells locodeck as a service can limit each account by a plan, with payments through [Polar](https://polar.sh) as the merchant of record. Plans are off unless the instance configures Polar, as [Turn on plans and billing with Polar](#turn-on-plans-and-billing-with-polar) describes. A self-hosted instance without that configuration has no plan limits and no Plan page.
 
 | | Free | Plus | Pro |
 |---|---|---|---|
@@ -436,9 +436,9 @@ An instance that sells locodeck as a service can limit each account by a plan, w
 | API keys per project | 1 | 5 | Unlimited |
 | Seats for people you invite | None | $9 a person a month | $9 a person a month |
 
-Every plan has every feature; plans differ only in the figures above. Credit packs add AI credits on any plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. The prices the dashboard shows come from the Polar products, read again at most every 10 minutes, so a price change needs only Polar; the limits are `PLANS` in `worker/plans.ts`. The dashboard has a public Pricing page, linked from sign-in and sign-up, and a Billing page in the sidebar with the account's plan, what it uses, plan changes and the credit packs.
+Every plan has every feature; plans differ only in the figures above. Credit packs add AI credits on any plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. The prices the dashboard shows come from the Polar products, read again at most every 10 minutes, so a price change needs only Polar; the limits are `PLANS` in `worker/plans.ts`. The dashboard's Plan page has the account's plan, what it uses, plan changes, seats and the credit packs, and visitors see the prices on a public page, `#/pricing`.
 
-A plan belongs to the account that owns a project: whoever writes to the project, the owner, a member of the owner's team, a project API key or a connected app, uses the owner's words and credits. A request that needs more than the plan allows gets HTTP 402 with code `plan_limit` and changes nothing; machine translation instead does what the credits allow, as [AI credits](#ai-credits) describes. The error's `details` hold `limit` (`words`, `credits`, `api_keys` or `seats`), `plan`, `used`, `allowed` (null is unlimited), `needed` and `upgrade_url`, the dashboard's Billing page. The dashboard shows the message with an Upgrade button, and the REST API, the MCP tools and the CLI get the same error.
+A plan belongs to the account that owns a project: whoever writes to the project, the owner, a member of the owner's team, a project API key or a connected app, uses the owner's words and credits. A request that needs more than the plan allows gets HTTP 402 with code `plan_limit` and changes nothing; machine translation instead does what the credits allow, as [AI credits](#ai-credits) describes. The error's `details` hold `limit` (`words`, `credits`, `api_keys` or `seats`), `plan`, `used`, `allowed` (null is unlimited), `needed` and `upgrade_url`, the dashboard's Plan page. The dashboard shows the message with an Upgrade button, and the REST API, the MCP tools and the CLI get the same error.
 
 ### How words are counted
 
@@ -464,7 +464,7 @@ The limit is checked when a key is created: in the dashboard, with `POST /api-ke
 
 ### Upgrades, downgrades and cancellation
 
-Plans and credit packs are bought on the Billing page through Polar's checkout, and the account changes once Polar's webhook reaches the instance. With an active subscription, switching from Plus to Pro applies at once, with Pro's full monthly credits, and Polar bills the prorated difference for the rest of the period; the seats bought stay, and if Polar's switched subscription has fewer, the instance sets them again, billed at once. Switching from Pro to Plus takes effect at the next period, and the Billing page shows the change waiting. A subscription set to cancel at the end of its period is not switched (409): resume it in the customer portal first. An upgrade checks this, and the plan, on the subscription as Polar has it at that moment, so a cancellation made in the portal counts before its webhook arrives. To cancel, choose Manage subscription on the Billing page, which opens Polar's customer portal. Deleting the account ends the subscription at once instead, without a refund, as [Deleting an account](#deleting-an-account) describes. The plan returns to Free when the subscription ends, also when its product is no longer `POLAR_PRODUCT_PLUS` or `POLAR_PRODUCT_PRO`. Nothing is deleted: an account over Free's limits keeps its translations and keys, and writes that add words and new keys are refused until there is room.
+Plans and credit packs are bought on the Plan page through Polar's checkout, and the account changes once Polar's webhook reaches the instance. With an active subscription, switching from Plus to Pro applies at once, with Pro's full monthly credits, and Polar bills the prorated difference for the rest of the period; the seats bought stay, and if Polar's switched subscription has fewer, the instance sets them again, billed at once. Switching from Pro to Plus takes effect at the next period, and the Plan page shows the change waiting. A subscription set to cancel at the end of its period is not switched (409): resume it first, with Keep on the Plan page, which opens Polar's customer portal. An upgrade checks this, and the plan, on the subscription as Polar has it at that moment, so a cancellation made in the portal counts before its webhook arrives. To cancel, choose Invoices, card, cancel on the Plan page, which opens the same portal. Deleting the account ends the subscription at once instead, without a refund, as [Deleting an account](#deleting-an-account) describes. The plan returns to Free when the subscription ends, also when its product is no longer `POLAR_PRODUCT_PLUS` or `POLAR_PRODUCT_PRO`. Nothing is deleted: an account over Free's limits keeps its translations and keys, and writes that add words and new keys are refused until there is room.
 
 Polar delivers webhooks in no particular order and retries failed ones for hours, so a subscription event only tells the instance that the subscription changed: the instance then reads the subscription's current state from Polar and applies it, unless the account already holds a later state of the same subscription by Polar's `modified_at`. A late or repeated event therefore never puts an account back on a plan its subscription no longer gives, nor gives a period's credits twice. A subscription that was canceled, expired before its first payment or left unpaid stays ended, and `subscription.revoked` ends the account's subscription even when Polar's API still reports it live, since a revocation is final.
 
@@ -474,13 +474,13 @@ An account's plan, credits and seats change only through Polar: its checkout and
 
 ## Teams and seats
 
-A project's owner invites people into the projects they own from the Team page, or from Members in a project's settings: an email address and the projects to share. No email is sent: the owner copies the invite's link and sends it to the person themselves. The link is what lets them accept: it carries a secret, and accepting needs it as well as an account signed in with the invited address, since sign-up does not verify addresses. The invited person also sees the invite on their dashboard once signed in with that address and can decline it there, but accepting needs the link. Accepting puts them on the owner's team and into the invite's projects; they can decline instead, and the owner can change an invite's projects or cancel it while it waits. Later, the owner adds someone already on the team to more projects, changes their projects or removes them from the team, which takes their access to every project of the owner at once. A member leaves a project with Leave in its settings, and leaving the last of an owner's projects leaves that owner's team.
+A project's owner invites people into the projects they own from the Team page, or from People in a project's settings: an email address and the projects to share. No email is sent: the owner copies the invite's link and sends it to the person themselves. The link is what lets them accept: it carries a secret, and accepting needs it as well as an account signed in with the invited address, since sign-up does not verify addresses. The invited person also sees the invite on their dashboard once signed in with that address and can decline it there, but accepting needs the link. Accepting puts them on the owner's team and into the invite's projects; they can decline instead, and the owner can change an invite's projects or cancel it while it waits. Later, the owner adds someone already on the team to more projects, changes their projects or removes them from the team, which takes their access to every project of the owner at once. A member leaves a project with Leave, in its settings or its menu on the Projects page, and leaving the last of an owner's projects leaves that owner's team.
 
 There is one member role. Members do everything in the owner's projects that the owner does, keys, languages, translations, import and export, machine translation, screenshots, webhooks, project API keys and approving `locodeck login --project` in the browser, except renaming or deleting the project, managing its members and its billing, which get 403 `forbidden`. What members write counts against the owner's plan: the owner's words, AI credits and API keys per project. The daily write budget under [Rate limits and costs](#rate-limits-and-costs) is each person's own: a member's requests use theirs, in the owner's projects too, and project API keys use the owner's. A project API key or a webhook records who created it, and one a member created works only while that member has access to the project: once they are removed or leave, requests with their keys get 401 `unauthorized` and nothing is delivered to their webhooks, and while their seat is suspended the keys get 403 `seat_suspended`. A webhook counts as created by whoever last pointed it at a new URL, so a member who points the owner's webhook at their own server gets nothing more once removed, and the owner pointing it elsewhere makes it the owner's again. A `locodeck login --project` request a member approved gives no key once they have lost access. Nothing is deleted: the keys and webhooks work again once the member has access again, and the project's settings show who created each one and which are on hold. The keys and webhooks of a member who deletes their account stay on hold, shown as created by "Deleted account", until the owner deletes them. Keys and webhooks the owner created always work. Members see the owner's projects they work in on their project list with the owner's name; the CLI and the MCP server work on them with the member's token as on their own.
 
-On an instance that sells plans, each person on an owner's team holds one seat, however many of the owner's projects they work in, and so does each pending invite. Plus and Pro sell seats at $9 a person a month, with none included; Free cannot invite (402 `plan_limit` with `limit: "seats"`). The owner buys seats ahead on the Billing page: seats added are billed at once, prorated, and seats removed are credited on the next invoice. Seats cannot go below the people holding them: remove someone or cancel an invite first. Lowering seats takes effect for invites before Polar is asked, and a state of the subscription that Polar reports with no change newer than the one the decrease started from cannot put the previous count back. When Polar's answer is lost (a timeout or a server error), the lower count stays until Polar reports a newer state of the subscription. After 2 minutes without one, the next state Polar reports settles it, and the hourly task reads the subscription from Polar to settle it if none comes. Only a change Polar refuses puts the previous count back at once. An invite without a free seat is refused with 402 `plan_limit`.
+On an instance that sells plans, each person on an owner's team holds one seat, however many of the owner's projects they work in, and so does each pending invite. Plus and Pro sell seats at $9 a person a month, with none included; Free cannot invite (402 `plan_limit` with `limit: "seats"`). The owner buys seats ahead on the Plan page: seats added are billed at once, prorated, and seats removed are credited on the next invoice. Seats cannot go below the people holding them: remove someone or cancel an invite first. Lowering seats takes effect for invites before Polar is asked, and a state of the subscription that Polar reports with no change newer than the one the decrease started from cannot put the previous count back. When Polar's answer is lost (a timeout or a server error), the lower count stays until Polar reports a newer state of the subscription. After 2 minutes without one, the next state Polar reports settles it, and the hourly task reads the subscription from Polar to settle it if none comes. Only a change Polar refuses puts the previous count back at once. An invite without a free seat is refused with 402 `plan_limit`.
 
-When an owner has fewer seats than people, because seats were lowered in Polar's customer portal, a payment failed or the subscription ended, the people who joined last are suspended: their requests to the owner's projects get 403 `seat_suspended`, and their project list shows the project as paused. Nothing is deleted. On the Team page the owner can keep a suspended person instead, which suspends whoever is then last, and everyone comes back on their own once there are seats for them again. Suspension is worked out at each request from the seats and the join order, so it follows Polar's webhooks in whatever order they arrive.
+When an owner has fewer seats than people, because seats were lowered in Polar's customer portal, a payment failed or the subscription ended, the people who joined last are suspended: their requests to the owner's projects get 403 `seat_suspended`, and their project list shows the project as paused. Nothing is deleted. On the Team page the owner can swap a suspended person with the last one who has a seat, which suspends that one instead, and everyone comes back on their own once there are seats for them again. Suspension is worked out at each request from the seats and the join order, so it follows Polar's webhooks in whatever order they arrive.
 
 With billing off, as on an instance without Polar, teams are unlimited and nobody is suspended. Turning billing on later suspends the members of the teams made until then, since Free has no seats and Plus and Pro start with none bought: they stay suspended until their owner buys seats on a Plus or Pro subscription. Nothing is deleted, and each member comes back once there is a seat for them.
 
@@ -512,7 +512,7 @@ What stays is part of other people's projects: the translations the person wrote
 
 ## Review workflow
 
-States follow the Tolgee model: `untranslated` → `translated` → `reviewed`. `POST /translations/review` with `action: approve` marks a translation reviewed; `reject` drops it back to `translated`. The grid filters by state, and `stats` reports reviewed counts per language. Machine output starts as `translated` with `mt=1` — review is how you sign it off.
+States follow the Tolgee model: `untranslated` → `translated` → `reviewed`. `POST /translations/review` with `action: approve` marks a translation reviewed; `reject` drops it back to `translated`. The Strings page filters by it (Missing, Review, Done), and `stats` reports reviewed counts per language. Machine output starts as `translated` with `mt=1` — review is how you sign it off.
 
 ## Webhooks
 
@@ -554,6 +554,22 @@ The sign-up form (also on the OAuth consent screen) then shows the check, and `P
 
 The Worker serves both the API and the dashboard on the same hostname. No build step for the frontend, no servers to babysit, free tier covers small teams.
 
+### Show public pages
+
+Someone who is not signed in lands on log in, which suits an instance that is only for you or your team. One that is open to everyone can greet them with a landing page instead, and with pages for prices, terms and privacy (`/pricing`, `/terms` and `/privacy` lead to them). They appear once the instance says who runs it. Each of these commands asks for its value:
+
+```bash
+npx wrangler secret put SITE_OPERATOR   # the person or company that runs it, as the terms name them
+npx wrangler secret put SITE_CONTACT    # the email address people can write to
+npx wrangler secret put SITE_COUNTRY    # the country whose law the terms follow
+```
+
+They are secrets only to keep them out of `wrangler.jsonc`, which everyone who hosts a copy starts from: the pages show them, and so does `GET /v1/auth/config`. `SITE_OPERATOR` turns the pages on, and the pages mark the place of the other two until they are set. Remove it with `npx wrangler secret delete SITE_OPERATOR` to go back.
+
+The texts say what the instance at the top of this page does: what it stores and for how long, that Polar sells the plans and that nothing is refunded. Read `public/js/views/legal.js`, and change what is not true of yours before you turn the pages on. They are not legal advice.
+
+![landing page](docs/screenshots/landing.png)
+
 ### Turn on password reset by email
 
 [Resetting a password](#resetting-a-password) needs an address to send the links from. Until `EMAIL_FROM` holds one, the log-in page does not offer it, and `POST /v1/auth/password/forgot` answers 503 `email_unavailable`.
@@ -566,7 +582,7 @@ On the Workers Free plan, Cloudflare delivers only to addresses verified in your
 
 ### Turn on plans and billing with Polar
 
-[Plans and billing](#plans-and-billing) turn on only when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. With any of them missing, the instance has no plan limits and no billing pages.
+[Plans and billing](#plans-and-billing) turn on only when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. With any of them missing, the instance has no plan limits and no Plan page.
 
 Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https://sandbox.polar.sh) with a sandbox token, and set `POLAR_SERVER` to `"sandbox"`. The sandbox and production have separate organizations, products, tokens and webhook secrets, so repeat the steps in production when you switch, and remove `POLAR_SERVER` or set it to `"production"`.
 
@@ -590,9 +606,9 @@ Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https:
 5. Under Settings > Webhooks, add an endpoint with the URL `https://<instance>/v1/billing/webhook` and the format Raw, and select the events `subscription.created`, `subscription.active`, `subscription.updated`, `subscription.canceled`, `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.cycled`, `order.paid` and `order.refunded`. Copy the endpoint's secret (`whsec_…`) and store it with `npx wrangler secret put POLAR_WEBHOOK_SECRET`. For each subscription event the instance reads the subscription from Polar's API with the token; while that fails, the delivery gets 502 and Polar retries it.
 6. Apply the migrations with `npx wrangler d1 migrations apply locodeck --remote`, then deploy with `npx wrangler deploy`.
 
-`GET /v1/auth/config` then reports `billing: true`, sign-in and sign-up link to the Pricing page, and the Billing page appears in the sidebar. Every account that existed before migration `0009_account_plans.sql` starts on Free and moves to Plus or Pro by subscribing.
+`GET /v1/auth/config` then reports `billing: true`, the Plan page appears in the sidebar, and `#/pricing` shows the prices to visitors: log in and sign up link to it, or the landing page where the instance [shows public pages](#show-public-pages). Every account that existed before migration `0009_account_plans.sql` starts on Free and moves to Plus or Pro by subscribing.
 
-Teams made while billing was off keep their people, but Free has no seats and Plus and Pro start with none bought, so turning billing on suspends every member of those teams (see [Teams and seats](#teams-and-seats)). Their owners buy seats on the Billing page once they subscribe to Plus or Pro; nothing is deleted meanwhile. Check the teams on the instance before going live, and tell their owners.
+Teams made while billing was off keep their people, but Free has no seats and Plus and Pro start with none bought, so turning billing on suspends every member of those teams (see [Teams and seats](#teams-and-seats)). Their owners buy seats on the Plan page once they subscribe to Plus or Pro; nothing is deleted meanwhile. Check the teams on the instance before going live, and tell their owners.
 
 Without billing, no words are counted and no account total moves, so writes cost the CPU time and D1 rows they cost before plans existed, and the hourly cron writes nothing for them. Translations written then store no count. Once billing is on, every write counts the words it stores, and the hourly cron counts the translations without a count in one pass over the table, reading 1,000 translations a run (about 8 days for 200,000 translations), and sets every account's total from the stored counts each run. Until the pass is through, an account's words read lower than they are, and its writes are checked against that lower figure. When the hourly cron runs while billing is off, it forgets where the pass got to, so the next time billing is on a new pass starts and counts the translations written in between too. If billing was off for less than an hour, so that no cron run saw it off, a pass that had completed does not start again, and the translations written meanwhile stay out of the accounts' words until they are next edited. To count them, delete the pass's place; the next cron runs then go over the table again:
 
@@ -630,7 +646,7 @@ locodeck translate --lang vi        # fill missing with AI
 locodeck push                       # sync up local edits
 ```
 
-To start from an existing repository, open a project that has no keys yet and choose **Show setup prompt** (on the overview, or **Set up with an AI agent** in the empty editor). The prompt holds no key. It walks a coding agent through `install.sh`, `locodeck login --project` (the agent shows you a link and a code, you approve in the browser, and `--wait` saves a `read,write` key for that project on the agent's machine), `locodeck mcp --project`, `locodeck init`, `locodeck languages add` and `locodeck push`. The login, MCP and `init` commands name the instance with `--base-url`, and the commands after `init` follow the link, so a project with the same slug on another instance is never touched. The dashboard watches for the first keys and links to the editor when they arrive.
+To start from an existing repository, open a project that has no strings yet, or **Connect**, and copy the setup prompt. The prompt holds no key. It walks a coding agent through `install.sh`, `locodeck login --project` (the agent shows you a link and a code, you approve in the browser, and `--wait` saves a `read,write` key for that project on the agent's machine), `locodeck mcp --project`, `locodeck init`, `locodeck languages add` and `locodeck push`. The login, MCP and `init` commands name the instance with `--base-url`, and the commands after `init` follow the link, so a project with the same slug on another instance is never touched. The project's page watches for the first strings and shows them when they arrive.
 
 ## Roadmap
 

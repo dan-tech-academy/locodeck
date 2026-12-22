@@ -350,7 +350,7 @@
 /* tablets: two or three columns instead of one long strip */
 @media (min-width: 600px) and (max-width: 920px) {
   .legal > .tile { grid-column: span 6; }
-  .legal > :is(.is-row, .is-7) { grid-column: 1 / -1; }
+  .legal > .is-7 { grid-column: 1 / -1; }
 }
 @media (min-width: 700px) and (max-width: 920px) {
   .plans { grid-template-columns: repeat(3, minmax(0, 1fr)); }
