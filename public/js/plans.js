@@ -132,6 +132,10 @@ export const INTERVALS = ["month", "year"];
 // A plan's prices when it is paid that way: { price, seat_price }, both null where it is not sold so.
 export const pricesOf = (plan, interval) => (interval === "year" ? plan?.yearly : plan) || { price: null, seat_price: null };
 
+// What one more seat costs an account: the price of its own plan, paid as the account pays.
+export const ownSeatPrice = (account, plans) =>
+  pricesOf((plans || []).find((p) => p.id === account?.plan?.id), account?.plan?.interval).seat_price;
+
 // What a plan costs a team of `people`, its owner counted: the price in the API's shape, null when it
 // is not known. `shut` is a plan that sells no seats, for more than one person.
 export function teamPrice(plan, { people = 1, interval = "month" } = {}) {
@@ -225,19 +229,20 @@ export function safeUrl(url, protocols = ["https:", "http:"]) {
 
 // ---------- confirming a payment ----------
 
-// Whether the account changed in a way a payment causes: another plan, another subscription state
-// or period, or more purchased credits. Spending credits meanwhile is not a confirmation.
+// Whether the account changed in a way a payment causes: another plan or another way to pay it,
+// another subscription state or period, or more purchased credits. Credits spent meanwhile are no
+// confirmation, nor is a new month of the plan's own, which starts by itself.
 export function billingChanged(before, after) {
   if (!before || !after) return false;
   const sub = (b) => b.subscription || {};
   const fields = [
     (b) => b.plan?.id,
+    (b) => b.plan?.interval,
     (b) => sub(b).status,
     (b) => sub(b).plan,
+    (b) => sub(b).interval,
     (b) => Boolean(sub(b).cancel_at_period_end),
     (b) => sub(b).current_period_end,
-    (b) => b.credits?.plan_allowance,
-    (b) => b.credits?.period_end,
   ];
   if (fields.some((f) => (f(before) ?? null) !== (f(after) ?? null))) return true;
   return (Number(after.credits?.purchased) || 0) > (Number(before.credits?.purchased) || 0);
@@ -247,9 +252,9 @@ export function billingChanged(before, after) {
 export function billingMarks({ plan, subscription, credits }) {
   const pick = (from, names) => from && Object.fromEntries(names.map((name) => [name, from[name]]));
   return {
-    plan: pick(plan, ["id"]),
-    subscription: pick(subscription, ["status", "plan", "cancel_at_period_end", "current_period_end"]),
-    credits: pick(credits, ["plan_allowance", "period_end", "purchased"]),
+    plan: pick(plan, ["id", "interval"]),
+    subscription: pick(subscription, ["status", "plan", "interval", "cancel_at_period_end", "current_period_end"]),
+    credits: pick(credits, ["purchased"]),
   };
 }
 

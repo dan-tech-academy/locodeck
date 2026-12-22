@@ -306,6 +306,24 @@ test("a payment counts as confirmed when the plan, the subscription or purchased
   assert.equal(billingChanged(null, base), false);
 });
 
+test("another way to pay confirms a payment too, and a new month of the plan's credits does not", () => {
+  const { billingChanged, billingMarks } = plans;
+  const account = {
+    plan: { id: "plus", interval: "month" },
+    credits: { plan_left: 12, plan_allowance: 1000, purchased: 0, period_start: "2026-12-22T00:00:00Z", period_end: "2027-01-22T00:00:00Z" },
+    subscription: { status: "active", plan: "plus", interval: "month", cancel_at_period_end: false, current_period_end: "2027-01-22T00:00:00Z" },
+  };
+  // what stays in the browser while it is on Polar's page
+  const left = JSON.parse(JSON.stringify(billingMarks(account)));
+  const later = (patch) => ({ ...account, ...patch });
+  assert.equal(billingChanged(left, account), false);
+  assert.equal(billingChanged(left, later({ plan: { id: "plus", interval: "year" } })), true, "paid by the year now");
+  assert.equal(billingChanged(left, later({ subscription: { ...account.subscription, interval: "year" } })), true, "and from the renewal");
+  const month = { ...account.credits, plan_left: 1000, period_start: "2027-01-22T00:00:00Z", period_end: "2027-02-22T00:00:00Z" };
+  assert.equal(billingChanged(left, later({ credits: month })), false, "a credit month starts by itself");
+  assert.equal(billingChanged(left, later({ credits: { ...month, purchased: 5000 } })), true, "a credit pack");
+});
+
 test("the key to Polar's portal that a return from Polar carries is taken out of the address, and nothing else", () => {
   const { withoutPolarToken } = plans;
   const at = "https://locodeck.test/";
@@ -380,6 +398,118 @@ test("the button of a plan fits where the subscription is going", () => {
   assert.ok(say(ending, free).includes(`Yours from ${fmtDay(end)}`));
   assert.match(say(ending, pro), /data-action="portal"><span data-word>Keep Plus first</);
   assert.equal(say({ ...on(), portal: false }, free), "", "nowhere to cancel, no button");
+});
+
+test("the button of a plan fits how it is paid, by the month or by the year", () => {
+  const { planDo } = billing;
+  const [free, plus, pro] = bothWays;
+  const end = new Date(Date.now() + 364 * 86400e3).toISOString();
+  const [day, month, year] = fmtDay(end).split(" ");
+  assert.match(year, /^\d{4}$/, "a day that far away comes with its year");
+  const till = `${day} ${month.slice(0, 3)} ${year}`;
+  const on = (id, interval, next = {}) => ({ plan: { id, interval }, portal: true, subscription: { status: "active", plan: id, interval, cancel_at_period_end: false, current_period_end: end, ...next } });
+  const say = (account, plan, interval) => String(planDo(account, plan, interval));
+  const said = (account, plan, interval, text) => {
+    const shown = say(account, plan, interval);
+    assert.ok(shown.includes(`<span>${text}</span>`), `${plan.id} by the ${interval}: ${shown}`);
+    assert.ok(!shown.includes("<button"), "nothing to press");
+  };
+  const offers = (account, plan, interval, label) =>
+    assert.ok(say(account, plan, interval).includes(`data-pays="${interval}" data-action="plan" data-product="${plan.id}"><span data-word>${label}</span>`), `${plan.id} by the ${interval}: ${say(account, plan, interval)}`);
+
+  // paid by the year: the other way to pay, and the other plan both ways
+  const yearly = on("plus", "year");
+  said(yearly, plus, "year", `Your plan, renews ${till}`);
+  offers(yearly, plus, "month", "Switch to monthly");
+  offers(yearly, pro, "year", "Switch to Pro");
+  offers(yearly, pro, "month", "Switch to Pro");
+  assert.match(say(yearly, free, "month"), /data-action="portal"><span data-word>Cancel Plus</);
+  // and by the month
+  said(on("plus", "month"), plus, "month", `Your plan, renews ${till}`);
+  offers(on("plus", "month"), plus, "year", "Switch to yearly");
+  // a card that was declined leaves the plan where it is
+  said(on("plus", "year", { status: "past_due" }), plus, "year", `Your plan, renews ${till}`);
+
+  // on its way to the other way to pay
+  const toMonthly = on("plus", "year", { interval: "month" });
+  said(toMonthly, plus, "year", `Your plan until ${till}`);
+  said(toMonthly, plus, "month", `Yours from ${till}`);
+  offers(toMonthly, pro, "month", "Switch to Pro");
+  // to another plan
+  const toPlus = on("pro", "year", { plan: "plus" });
+  said(toPlus, pro, "year", `Your plan until ${till}`);
+  said(toPlus, plus, "year", `Yours from ${till}`);
+  offers(toPlus, plus, "month", "Switch to Plus");
+  offers(toPlus, pro, "month", "Switch to monthly");
+  // and to both at once
+  const toBoth = on("pro", "year", { plan: "plus", interval: "month" });
+  said(toBoth, pro, "year", `Your plan until ${till}`);
+  said(toBoth, plus, "month", `Yours from ${till}`);
+  offers(toBoth, plus, "year", "Switch to Plus");
+
+  // set to end: kept first, whatever is looked at
+  const ending = on("plus", "year", { cancel_at_period_end: true });
+  said(ending, plus, "year", `Your plan until ${till}`);
+  said(ending, free, "month", `Yours from ${till}`);
+  for (const [plan, interval] of [[plus, "month"], [pro, "year"], [pro, "month"]]) assert.match(say(ending, plan, interval), /data-action="portal"><span data-word>Keep Plus first</, `${plan.id} by the ${interval}`);
+
+  // on Free, and back on it after a subscription that ended
+  const ended = { plan: { id: "free", interval: null }, portal: true, subscription: { status: "canceled", plan: "plus", interval: null, cancel_at_period_end: false, current_period_end: null } };
+  for (const account of [{ ...ended, portal: false, subscription: null }, ended]) {
+    said(account, free, "month", "Your plan");
+    offers(account, plus, "year", "Switch to Plus");
+    offers(account, plus, "month", "Switch to Plus");
+  }
+  // a plan that was given, not bought, is the account's whichever way is pressed
+  const given = { plan: { id: "pro", interval: null }, portal: false, subscription: null };
+  for (const interval of ["month", "year"]) said(given, pro, interval, "Your plan");
+});
+
+test("a change is charged at once for a plan as large or larger that is not paid for a shorter time", () => {
+  const { appliesNow } = billing;
+  for (const [id, interval, to, pays, now] of [
+    ["plus", "month", "pro", "month", true],
+    ["plus", "month", "plus", "year", true],
+    ["plus", "month", "pro", "year", true],
+    ["plus", "year", "pro", "year", true],
+    ["pro", "month", "pro", "year", true],
+    ["pro", "month", "plus", "month", false],
+    ["pro", "month", "plus", "year", false],
+    ["pro", "year", "plus", "year", false],
+    ["pro", "year", "plus", "month", false],
+    ["pro", "year", "pro", "month", false],
+    ["plus", "year", "plus", "month", false],
+    ["plus", "year", "pro", "month", false],
+  ]) {
+    assert.equal(appliesNow({ plan: { id, interval }, subscription: { status: "active" } }, to, pays), now, `${id} by the ${interval} to ${to} by the ${pays}`);
+  }
+});
+
+test("the plan page starts with the way to pay chosen on Pricing, else the account's own, else the year", async () => {
+  const { startInterval, intervalFor } = billing;
+  const { planHref } = await import("../public/js/views/pricing.js");
+  const { safeNext } = await import("../public/js/router.js");
+  const [free, plus] = bothWays;
+  // the choice travels in the plan's link, through signing up for a visitor
+  assert.equal(planHref(plus, { interval: "year", signedIn: true }), "#/billing?plan=plus&interval=year");
+  assert.equal(planHref(plus, { interval: "month", signedIn: true }), "#/billing?plan=plus&interval=month");
+  assert.equal(planHref(plus, { signedIn: true }), "#/billing?plan=plus", "nothing to choose from");
+  const signup = planHref(plus, { interval: "year" });
+  assert.match(signup, /^#\/signup\?next=/);
+  assert.equal(safeNext(new URLSearchParams(signup.split("?").slice(1).join("?")).get("next")), "#/billing?plan=plus&interval=year");
+
+  const none = { plan: { id: "free", interval: null }, subscription: null };
+  const paying = (interval) => ({ plan: { id: "plus", interval }, subscription: { status: "active" } });
+  assert.equal(startInterval(none, "month"), "month");
+  assert.equal(startInterval(paying("month"), "year"), "year");
+  assert.equal(startInterval(paying("month"), null), "month");
+  assert.equal(startInterval(paying("year"), "week"), "year", "only the two there are");
+  assert.equal(startInterval(none, null), "year");
+  // a plan sold one way is shown that way, and the account's own as it is paid
+  assert.equal(intervalFor(none, plus, "year"), "year");
+  assert.equal(intervalFor(none, free, "year"), "month");
+  assert.equal(intervalFor(none, seatPlans[1], "year"), "month");
+  assert.equal(intervalFor(paying("year"), seatPlans[1], "month"), "year", "bought by the year before that went off sale");
 });
 
 test("without Polar the pricing page shows the list prices and its own packs, and with Polar only what it sells", () => {
@@ -503,6 +633,17 @@ test("the monthly price adds the plan, which holds the owner's seat, and each me
   assert.deepEqual(planPrice({ id: "plus", price: null }, 2), { amount: "", line: "Price not available" });
   // Free sells no seats, whatever the count
   assert.deepEqual(planPrice(free, 3), { amount: "$0", line: "for one person" });
+});
+
+test("a plan paid by the year costs what is paid at once", () => {
+  const { planPrice } = billing;
+  const [free, plus, pro] = bothWays;
+  assert.deepEqual(planPrice(plus, 0, "year"), { amount: "$75.60", line: "a year for one person" });
+  assert.deepEqual(planPrice(plus, 2, "year"), { amount: "$226.80", line: "a year with 2 seats" });
+  assert.deepEqual(planPrice(pro, 1, "year"), { amount: "$319.20", line: "a year with 1 seat" });
+  assert.deepEqual(planPrice(plus, 2, "month"), { amount: "$27", line: "a month with 2 seats" });
+  assert.deepEqual(planPrice(free, 0, "year"), { amount: "", line: "Price not available" }, "Free is never paid by the year");
+  assert.deepEqual(planPrice(seatPlans[1], 0, "year"), { amount: "", line: "Price not available" }, "nor does a monthly price stand in for a yearly one");
 });
 
 test("a card for more than one person carries the price of all of them, and Free says it is for one", () => {
@@ -731,6 +872,26 @@ test("the seat stepper's value leads to what the button does, a reason it cannot
   assert.equal(typo.seats, null);
   assert.match(typo.error, /Enter a number/);
   assert.equal(seatFormState(account, [], "4").label, "Add 1", "no prices, no sum");
+});
+
+test("seats show and add at the price of the way the account pays", () => {
+  const { ownSeatPrice, priceLabel } = plans;
+  const on = (id, interval, seats = {}) => ({ plan: { id, interval }, subscription: { status: "active", plan: id, interval }, seats: { allowed: 1, used: 0, purchased: 1, for_sale: true, ...seats } });
+  assert.equal(seatFormState(on("plus", "year"), bothWays, "3").label, "Add 2, $151.20 a year");
+  assert.equal(seatFormState(on("pro", "year"), bothWays, "2").label, "Add 1, $75.60 a year");
+  assert.equal(seatFormState(on("plus", "month"), bothWays, "3").label, "Add 2, $18 a month");
+  assert.equal(seatFormState(on("plus", "year"), bothWays, "0").label, "Remove 1");
+  assert.equal(seatFormState(on("plus", "year"), seatPlans, "3").label, "Add 2", "no yearly price, no sum rather than the monthly one");
+  // a team without seats yet reads what one costs
+  const none = { allowed: 0, purchased: 0 };
+  assert.match(String(seatsPanel(on("plus", "year", none), bothWays)), /\$75\.60 a year each/);
+  assert.match(String(seatsPanel(on("plus", "month", none), bothWays)), /\$9 a month each/);
+  assert.match(String(seatsPanel(on("plus", "year"), bothWays, { value: "3" })), /data-update-seats ><span data-word>Add 2, \$151\.20 a year</);
+  // the Team page names the same one
+  assert.equal(priceLabel(ownSeatPrice(on("plus", "year"), bothWays)), "$75.60 a year");
+  assert.equal(priceLabel(ownSeatPrice(on("plus", "month"), bothWays)), "$9 a month");
+  assert.equal(priceLabel(ownSeatPrice(on("free", null), bothWays)), "", "Free has no seats to add");
+  assert.equal(priceLabel(ownSeatPrice(null, undefined)), "", "neither the account nor the prices are there");
 });
 
 test("a seat change sends the count it was confirmed from, and a refusal with Polar's count brings the card to it", () => {
