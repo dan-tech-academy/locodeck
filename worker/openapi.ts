@@ -187,6 +187,7 @@ type ResponseName =
   | "BillingDisabled"
   | "BillingUnavailable"
   | "SeatsConflict"
+  | "CheckoutConflict"
   | "WebhookSignatureInvalid";
 
 type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 429;
@@ -308,6 +309,8 @@ const NULLABLE_TIMESTAMP: JsonObject = { type: ["string", "null"], format: "date
 const FLAG: JsonObject = { type: "integer", enum: [0, 1] };
 const COUNT: JsonObject = { type: "integer", minimum: 0 };
 const NULLABLE_COUNT: JsonObject = { type: ["integer", "null"], minimum: 0 };
+// how a plan is paid
+const NULLABLE_INTERVAL: JsonObject = { type: ["string", "null"], enum: ["month", "year", null] };
 // Who created a project API key or a webhook, and whether it is paused because that person has no
 // access to the project now (worker/core.ts, creatorAccess).
 const CREATED_BY: JsonObject = {
@@ -1528,7 +1531,7 @@ const schemas: Record<SchemaName, JsonObject> = {
               plan: {
                 type: ["integer", "null"],
                 minimum: 0,
-                description: "Credits left of the plan's allowance this period; null when the plan's credits are unlimited.",
+                description: "Credits left of the plan's allowance this month; null when the plan's credits are unlimited.",
               },
               purchased: { ...COUNT, description: "Purchased credits left. They never expire and are spent after the plan's." },
               period_end: { ...TIMESTAMP, description: "When the plan's credits renew." },
@@ -1953,7 +1956,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     required: ["words", "monthly_credits", "api_keys_per_project"],
     properties: {
       words: { ...NULLABLE_COUNT, description: "Words stored in all of the account's projects, in every language." },
-      monthly_credits: { ...NULLABLE_COUNT, description: "AI credits each period; one credit is one source word translated into one language." },
+      monthly_credits: { ...NULLABLE_COUNT, description: "AI credits each month; one credit is one source word translated into one language." },
       api_keys_per_project: { ...NULLABLE_COUNT, description: "API keys each project may have." },
     },
   },
@@ -1975,23 +1978,38 @@ const schemas: Record<SchemaName, JsonObject> = {
       schemaRef("PlanLimits"),
       {
         type: "object",
-        required: ["id", "name", "price", "seat_price"],
+        required: ["id", "name", "price", "seat_price", "yearly"],
         properties: {
           id: schemaRef("PlanId"),
           name: { type: "string", examples: ["Plus"] },
           price: {
             ...nullable(schemaRef("Price")),
             description: text(
-              "The plan's price for its owner alone: the Polar product's fixed price plus one seat, the owner's,",
-              "when the product also has a per-seat price. null for Free, on an instance without billing, and when",
-              "Polar cannot be reached.",
+              "The plan's price by the month for its owner alone: the Polar product's fixed price plus one seat,",
+              "the owner's, when the product also has a per-seat price. null on an instance without billing, and",
+              "when Polar cannot be reached.",
             ),
           },
           seat_price: {
             ...nullable(schemaRef("Price")),
             description: text(
-              "What each person the owner invites adds: the Polar product's price per seat. null for plans that",
-              "sell no seats (Free), on an instance without billing, and when Polar cannot be reached.",
+              "What each person the owner invites adds a month: the Polar product's price per seat. null for plans",
+              "that sell no seats (Free), on an instance without billing, and when Polar cannot be reached.",
+            ),
+          },
+          yearly: {
+            ...nullable({
+              type: "object",
+              required: ["price", "seat_price"],
+              properties: {
+                price: { ...nullable(schemaRef("Price")), description: "The price of a year for the owner alone; null when Polar cannot be reached." },
+                seat_price: { ...nullable(schemaRef("Price")), description: "What each person the owner invites adds a year; null when Polar cannot be reached." },
+              },
+            }),
+            description: text(
+              "The same plan paid by the year: the limits, monthly credits included, are the same. null for a plan",
+              "this instance does not sell by the year (Free, one without a yearly Polar product, and every plan",
+              "without billing).",
             ),
           },
         },
@@ -2018,7 +2036,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   BillingSubscription: {
     type: "object",
-    required: ["status", "plan", "cancel_at_period_end", "current_period_end"],
+    required: ["status", "plan", "interval", "cancel_at_period_end", "current_period_end"],
     properties: {
       status: {
         type: ["string", "null"],
@@ -2035,10 +2053,17 @@ const schemas: Record<SchemaName, JsonObject> = {
           "current plan. It differs from the account's plan while such a switch waits.",
         ),
       },
+      interval: {
+        ...NULLABLE_INTERVAL,
+        description: text(
+          "How the subscription is paid from its next renewal: the interval of a switch scheduled for then, else",
+          "the one it is paid by now (plan.interval). null once it has ended.",
+        ),
+      },
       cancel_at_period_end: { type: "boolean", description: "The subscription ends at the end of this period; the account then returns to Free." },
       current_period_end: {
         ...NULLABLE_TIMESTAMP,
-        description: "End of the billing period; null when the subscription does not set the account's plan.",
+        description: "End of the period paid for, a month or a year; null when the subscription does not set the account's plan.",
       },
     },
   },
@@ -2050,8 +2075,12 @@ const schemas: Record<SchemaName, JsonObject> = {
       enabled: { type: "boolean" },
       plan: {
         type: "object",
-        required: ["id", "name"],
-        properties: { id: schemaRef("PlanId"), name: { type: "string" } },
+        required: ["id", "name", "interval"],
+        properties: {
+          id: schemaRef("PlanId"),
+          name: { type: "string" },
+          interval: { ...NULLABLE_INTERVAL, description: "How the plan is paid now; null without a live subscription." },
+        },
       },
       limits: { ...schemaRef("PlanLimits"), description: "The limits of the account's plan." },
       usage: {
@@ -2063,11 +2092,17 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "object",
         required: ["plan_left", "plan_allowance", "purchased", "period_start", "period_end"],
         properties: {
-          plan_left: { ...NULLABLE_COUNT, description: "Plan credits left this period (they do not roll over); null when unlimited." },
-          plan_allowance: { ...NULLABLE_COUNT, description: "The plan's credits each period; null when unlimited." },
+          plan_left: { ...NULLABLE_COUNT, description: "Plan credits left this month (they do not roll over); null when unlimited." },
+          plan_allowance: { ...NULLABLE_COUNT, description: "The plan's credits each month; null when unlimited." },
           purchased: { ...COUNT, description: "Purchased credits left; they never expire and are spent after the plan's." },
-          period_start: TIMESTAMP,
-          period_end: { ...TIMESTAMP, description: "When the plan's credits renew." },
+          period_start: { ...TIMESTAMP, description: "When this month of the plan's credits started." },
+          period_end: {
+            ...TIMESTAMP,
+            description: text(
+              "When the plan's credits renew. On a plan paid by the year that is the end of one of the year's",
+              "months, and the year ends at the subscription's current_period_end.",
+            ),
+          },
         },
       },
       subscription: { ...nullable(schemaRef("BillingSubscription")), description: "The Polar subscription; null when there is none." },
@@ -2148,6 +2183,15 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: "plus, pro, or the id of a credit pack from GET /v1/billing/plans.",
         examples: ["pro"],
       },
+      interval: {
+        type: "string",
+        enum: ["month", "year"],
+        description: text(
+          "How to pay for a plan. Left out, it is paid the way the account pays now, or by the month without a",
+          "live subscription. year needs a plan sold so (yearly in GET /v1/billing/plans). A credit pack is paid",
+          "once and takes no interval.",
+        ),
+      },
     },
   },
   CheckoutResult: {
@@ -2160,14 +2204,18 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       {
         type: "object",
-        description: "A live subscription switched plans; the account changes when Polar confirms it.",
+        description: "A live subscription switched, or will; the account changes when Polar confirms it.",
         required: ["changed", "effective"],
         properties: {
           changed: OK_TRUE,
           effective: {
             type: "string",
             enum: ["now", "next_period"],
-            description: "now for an upgrade (billed prorated at once), next_period for a downgrade.",
+            description: text(
+              "now for a switch that takes nothing away (a plan as large or larger, for as long or longer), whose",
+              "difference is billed at once; next_period for one that waits for the next renewal: a smaller plan,",
+              "or the month instead of the year.",
+            ),
           },
         },
       },
@@ -2332,6 +2380,8 @@ const errorExample = (summary: string, code: string, message: string, details?: 
   summary,
   value: { error: details ? { code, message, details } : { code, message } },
 });
+
+const CARD_NOT_CHARGED = "The card could not be charged, so nothing changed. Choose another card, then try again.";
 
 const responses: Record<ResponseName, JsonObject> = {
   Ok: {
@@ -2617,7 +2667,7 @@ const responses: Record<ResponseName, JsonObject> = {
       credits: errorExample(
         "AI credits used up",
         "plan_limit",
-        "Machine translation needs 42 AI credits, but the account that owns this project has 0 left. Buy a credit pack or upgrade the plan; the Free plan's 100 monthly credits renew with each period.",
+        "Machine translation needs 42 AI credits, but the account that owns this project has 0 left. Buy a credit pack or upgrade the plan; the Free plan's 100 monthly credits renew every month.",
         { limit: "credits", plan: "free", used: 100, allowed: 100, needed: 42, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
       apiKeys: errorExample(
@@ -2670,7 +2720,9 @@ const responses: Record<ResponseName, JsonObject> = {
       "The seats cannot change as asked (code conflict), and nothing was billed or credited: seats are not for",
       "sale on this account (the message says why), seats is below the seats in use (details.used), the member",
       "seats in Polar now differ from expected (details.purchased: the count Polar has, which the account now",
-      "shows; confirm the change again from it), or seats equals the seats bought.",
+      "shows; confirm the change again from it), seats equals the seats bought, or the card could not be",
+      "charged for the seats to add, so none were added: choose another card in the customer portal, then send",
+      "the request again.",
     ),
     content: errorContent({
       notForSale: errorExample(
@@ -2691,6 +2743,34 @@ const responses: Record<ResponseName, JsonObject> = {
         { purchased: 2 },
       ),
       unchanged: errorExample("The seats bought already", "conflict", "The subscription already has 3 seats for the people you invite."),
+      notCharged: errorExample("The card could not be charged", "conflict", CARD_NOT_CHARGED),
+    }),
+  },
+  CheckoutConflict: {
+    description: text(
+      "Nothing was bought or switched (code conflict; the message says why): the account is on that plan and",
+      "interval, its subscription already changes to them, or it is set to end; the card could not be charged for",
+      "a switch that applies at once, so choose another in the customer portal, then send the request again; or",
+      "Polar does not take the account's email address, so no checkout can open for it.",
+    ),
+    content: errorContent({
+      current: errorExample("The plan it is on", "conflict", "This account is already on Pro, paid by the month."),
+      scheduled: errorExample(
+        "Already scheduled",
+        "conflict",
+        "The subscription already changes to Plus, paid by the month, at the end of this period.",
+      ),
+      ending: errorExample(
+        "Set to end",
+        "conflict",
+        "The subscription ends at the end of this period. Keep it on the Plan page first, then change the plan.",
+      ),
+      notCharged: errorExample("The card could not be charged", "conflict", CARD_NOT_CHARGED),
+      address: errorExample(
+        "An address Polar does not take",
+        "conflict",
+        "Polar, the payment provider, does not take this account's email address: either it receives no mail, or another customer there has it. Ask whoever runs this instance.",
+      ),
     }),
   },
   WebhookSignatureInvalid: {
@@ -4638,20 +4718,21 @@ const paths: JsonObject = {
         "Lists the plans with their limits and prices, and the AI credit packs.",
         "Prices come from the Polar products and are cached for up to 10 minutes; an entry whose price Polar",
         "could not give has price null. A plan's price is for its owner alone; seat_price is what each invited",
-        "person adds on Plus and Pro. With billing off, enabled is false, no plan has a price and there are no",
-        "packs. No side effects.",
+        "person adds on Plus and Pro. Both are by the month; yearly has the two by the year for a plan sold so",
+        "too. With billing off, enabled is false, no plan has a price and there are no packs. No side effects.",
       ),
       access: PUBLIC,
       responses: {
         "200": jsonResponse("Plans and credit packs.", schemaRef("BillingCatalog"), {
           enabled: true,
           plans: [
-            { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, seat_price: null, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
+            { id: "free", name: "Free", price: { amount: 0, currency: "usd", interval: "month" }, seat_price: null, yearly: null, words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
             {
               id: "plus",
               name: "Plus",
               price: { amount: 900, currency: "usd", interval: "month" },
               seat_price: { amount: 900, currency: "usd", interval: "month" },
+              yearly: { price: { amount: 7560, currency: "usd", interval: "year" }, seat_price: { amount: 7560, currency: "usd", interval: "year" } },
               words: 100000,
               monthly_credits: 1000,
               api_keys_per_project: 5,
@@ -4661,6 +4742,7 @@ const paths: JsonObject = {
               name: "Pro",
               price: { amount: 2900, currency: "usd", interval: "month" },
               seat_price: { amount: 900, currency: "usd", interval: "month" },
+              yearly: { price: { amount: 24360, currency: "usd", interval: "year" }, seat_price: { amount: 7560, currency: "usd", interval: "year" } },
               words: null,
               monthly_credits: 10000,
               api_keys_per_project: null,
@@ -4677,20 +4759,21 @@ const paths: JsonObject = {
       tag: "Billing",
       summary: "Get the account's plan and usage",
       description: text(
-        "Returns the signed-in account's plan, the limits that apply, the words it stores, its AI credits this",
-        "period, its Polar subscription, its seats for the people on its team, whether the customer portal opens",
-        "for it. With billing off it returns only enabled (false). No side effects, except that a calendar-month",
-        "period that has ended renews: a Free one, or one without a live subscription.",
+        "Returns the signed-in account's plan and how it is paid, the limits that apply, the words it stores, its",
+        "AI credits this month, its Polar subscription, its seats for the people on its team, and whether the",
+        "customer portal opens for it. With billing off it returns only enabled (false). No side effects, except",
+        "that a month of credits that has ended renews: a calendar month of an account without a live",
+        "subscription, or a month of the year a plan is paid for.",
       ),
       access: USER_ONLY,
       responses: {
         "200": jsonResponse("The account's billing state.", schemaRef("BillingAccount"), {
           enabled: true,
-          plan: { id: "plus", name: "Plus" },
+          plan: { id: "plus", name: "Plus", interval: "year" },
           limits: { words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
           usage: { words: 18342 },
           credits: { plan_left: 740, plan_allowance: 1000, purchased: 5000, period_start: T1, period_end: "2027-01-19T06:15:00.000Z" },
-          subscription: { status: "active", plan: "plus", cancel_at_period_end: false, current_period_end: "2027-01-19T06:15:00.000Z" },
+          subscription: { status: "active", plan: "plus", interval: "year", cancel_at_period_end: false, current_period_end: "2027-12-19T06:15:00.000Z" },
           seats: { allowed: 3, used: 2, purchased: 3, for_sale: true },
           portal: true,
         }),
@@ -4705,11 +4788,13 @@ const paths: JsonObject = {
       description: text(
         "Sets how many people besides the owner the account's Plus or Pro subscription pays for (0 to 1,000), each",
         "at the plan's seat_price. The Polar subscription's seat count becomes this plus one, the owner's own seat.",
-        "Added seats are billed now (prorated); removed seats are credited on the next invoice. 409 when seats are",
+        "Added seats are billed now (prorated); removed seats are credited on the next invoice, which on a plan",
+        "paid by the year may be its renewal. 409 when seats are",
         "not for sale (Free, no live subscription, or one set to end; the message says which), when",
         "seats is below the seats in use (details.used: people on the team and pending invites), when expected",
         "is sent and differs from the member seats the subscription has in Polar now (details.purchased: that",
-        "count; nothing is sent to Polar), or when seats equals the seats bought. The change starts from the",
+        "count; nothing is sent to Polar), when seats equals the seats bought, or when the card cannot be charged",
+        "for the seats to add (nothing changes). The change starts from the",
         "subscription as Polar has it now, which is read and applied first, so seats changed in Polar's portal",
         "count before their webhook arrives; a client that asked its user to confirm the change sends expected,",
         "so such a change is confirmed again rather than billed for another difference. Lowering seats",
@@ -4739,24 +4824,31 @@ const paths: JsonObject = {
       tag: "Billing",
       summary: "Buy a plan or a credit pack",
       description: text(
-        "Opens a Polar checkout for plus, pro or a credit pack and returns the payment page's url; Polar sends the",
+        "Opens a Polar checkout for plus or pro, paid by the month or the year (interval), or a credit pack, and",
+        "returns the payment page's url, which shows the account's email; Polar sends the",
         "user back to <origin>/#/billing?checkout=<id>. The plan or credits change once Polar's webhook confirms",
         "the payment, usually within seconds. With a live subscription (active, trialing or past_due), plus and pro",
-        "switch it instead: an upgrade applies now and Polar bills the prorated difference, a downgrade applies at",
-        "the next renewal; the answer is changed with effective. An upgrade is decided from the subscription as",
+        "switch it instead, and the answer is changed with effective. A switch that takes nothing away (Plus to",
+        "Pro, the month to the year, or both) applies now and Polar bills the difference; any other (Pro to Plus,",
+        "or the year to the month) applies at the next renewal, and replaces one that waits already. A switch that",
+        "applies now is decided from the subscription as",
         "Polar has it just before the switch (read and applied first), so a change made in Polar's portal",
-        "counts before its webhook arrives: a subscription set to end or already on the plan gets 409, and one",
-        "that ended is bought with a checkout. The upgrade keeps the member seats that subscription has: when",
+        "counts before its webhook arrives: a subscription set to end or already on the plan and interval gets 409,",
+        "and one that ended is bought with a checkout. It keeps the member seats that subscription has: when",
         "Polar's switched subscription has fewer, they are set again and billed now (502 if that fails, though",
-        "the plan has changed). The plan the account is already on (or already switching to) and a subscription",
-        "set to end get 409. Not idempotent. Apps connected through OAuth cannot call this operation.",
+        "the plan has changed). When the card cannot be charged for it, nothing changes (409). The plan and",
+        "interval the account is already on (or already switching to), a subscription",
+        "set to end, and an account whose email address Polar does not take get 409. 400 for an interval the plan",
+        "is not sold by, and for one sent with a credit pack. Not idempotent. Apps connected through OAuth cannot",
+        "call this operation.",
       ),
       access: USER_ONLY,
       requestBody: jsonBodyExamples("CheckoutRequest", {
-        plan: { summary: "A plan", value: { product: "pro" } },
+        plan: { summary: "A plan, paid as the account pays now or by the month", value: { product: "pro" } },
+        yearly: { summary: "A plan paid by the year", value: { product: "pro", interval: "year" } },
         creditPack: { summary: "A credit pack", value: { product: POLAR_PRODUCT_ID } },
       }),
-      errors: [400, 403, 409],
+      errors: [400, 403],
       responses: {
         "200": {
           description: "A checkout to open, or a subscription switched.",
@@ -4765,14 +4857,14 @@ const paths: JsonObject = {
               schema: schemaRef("CheckoutResult"),
               examples: {
                 checkout: { summary: "Checkout", value: { url: "https://polar.sh/checkout/polar_c_example" } },
-                upgrade: { summary: "Subscription upgraded", value: { changed: true, effective: "now" } },
-                downgrade: { summary: "Subscription downgraded", value: { changed: true, effective: "next_period" } },
+                upgrade: { summary: "Subscription switched now", value: { changed: true, effective: "now" } },
+                downgrade: { summary: "Subscription switches at its next renewal", value: { changed: true, effective: "next_period" } },
               },
             },
           },
         },
       },
-      extraResponses: { "404": responseRef("BillingDisabled"), "502": responseRef("BillingUnavailable") },
+      extraResponses: { "404": responseRef("BillingDisabled"), "409": responseRef("CheckoutConflict"), "502": responseRef("BillingUnavailable") },
     }),
   },
   "/v1/billing/portal": {
@@ -4851,6 +4943,7 @@ const paths: JsonObject = {
                 id: "sub_example",
                 status: "active",
                 product_id: POLAR_PRODUCT_ID,
+                recurring_interval: "month",
                 current_period_start: T1,
                 current_period_end: "2027-01-19T06:15:00.000Z",
                 cancel_at_period_end: false,
@@ -5038,7 +5131,7 @@ function describeApi(origin: string): string {
       "An instance that sells locodeck as a service limits each account by its plan; a self-hosted instance",
       "without billing has no plan limits. A plan sets the words stored in all of the account's projects (the",
       "words of every translation, in every language, machine output included), the AI credits it gets each",
-      "period (one credit is one source word machine translated into one language; purchased credits never",
+      "month (one credit is one source word machine translated into one language; purchased credits never",
       "expire and are spent after the plan's), the API keys it may have per project, and the seats for the",
       "people on its team (see Teams). Whoever writes to a project (its owner, a member of the owner's team, a",
       "project API key or a connected app) uses the owner's plan.",
@@ -5053,7 +5146,8 @@ function describeApi(origin: string): string {
     ),
     text(
       "`GET /v1/auth/config` says whether the instance sells plans (`billing`). Polar takes the payments:",
-      "`GET /v1/billing/plans` lists the plans, prices and AI credit packs, `GET /v1/billing` the account's plan,",
+      "`GET /v1/billing/plans` lists the plans, prices by the month and by the year, and AI credit packs,",
+      "`GET /v1/billing` the account's plan,",
       "usage, credits and seats, `POST /v1/billing/checkout` opens a checkout (or switches a live subscription),",
       "`POST /v1/billing/seats` sets the seats of a Plus or Pro subscription and `POST /v1/billing/portal` opens",
       "Polar's customer portal. Plans, seats and credits change only when Polar's signed webhook reaches",

@@ -1338,3 +1338,80 @@ test("plans show Polar's prices once Polar answers, and ask for them again only 
   assert.equal((await get("/v1/billing/plans")).status, 200);
   assert.equal(polar.requests.length, again);
 });
+
+// ---------- the API document ----------
+
+const resolved = (doc, node) => (node.$ref ? resolved(doc, node.$ref.slice(2).split("/").reduce((at, key) => at[key], doc)) : node);
+
+// Where `value` and a schema of the API document `doc` disagree: a field the schema does not name, a
+// required one that is missing, a value of another type or none of the enum's.
+function disagreements(doc, schema, value, at) {
+  let { allOf, ...rules } = resolved(doc, schema);
+  if (allOf) {
+    const parts = allOf.map((part) => resolved(doc, part));
+    rules = { type: "object", required: parts.flatMap((p) => p.required ?? []), properties: Object.assign({}, ...parts.map((p) => p.properties)) };
+  }
+  const options = rules.anyOf ?? rules.oneOf;
+  if (options) {
+    const each = options.map((option) => disagreements(doc, option, value, at));
+    return each.find((list) => list.length === 0) ?? each.flat();
+  }
+  const type = value === null ? "null" : Array.isArray(value) ? "array" : Number.isInteger(value) ? "integer" : typeof value;
+  if (![rules.type].flat().includes(type)) return [`${at} is ${type}, not ${rules.type}`];
+  if (rules.enum && !rules.enum.includes(value)) return [`${at} is ${value}, not one of ${rules.enum}`];
+  if (type === "array") return value.flatMap((item, i) => disagreements(doc, rules.items, item, `${at}[${i}]`));
+  if (type !== "object") return [];
+  const { required = [], properties = {} } = rules;
+  return [
+    ...required.filter((key) => !Object.hasOwn(value, key)).map((key) => `${at}.${key} is missing`),
+    ...Object.entries(value).flatMap(([key, field]) =>
+      Object.hasOwn(properties, key) ? disagreements(doc, properties[key], field, `${at}.${key}`) : [`${at}.${key} is not in the document`],
+    ),
+  ];
+}
+
+test("the API document names every field the billing routes answer with, in its examples too", { skip: SKIP }, async () => {
+  await startPolar();
+  const doc = (await get("/v1/openapi.json")).body;
+  const json = (part) => resolved(doc, part).content["application/json"];
+  const agree = (part, value, why) => assert.deepEqual(disagreements(doc, json(part).schema, value, why), []);
+
+  // the webhook takes Polar's events, whose data is Polar's to describe
+  const ours = Object.entries(doc.paths).filter(([path]) => path.startsWith("/v1/billing") && path !== "/v1/billing/webhook");
+  let examples = 0;
+  for (const [path, item] of ours) {
+    for (const { operationId, requestBody, responses } of Object.values(item)) {
+      for (const part of [requestBody, responses["200"]].filter(Boolean)) {
+        const { example, examples: named = { example: { value: example } } } = json(part);
+        for (const [name, { value }] of Object.entries(named)) {
+          agree(part, value, `${path} ${operationId} ${name}`);
+          examples++;
+        }
+      }
+    }
+  }
+  assert.ok(examples >= 10, `${examples} examples`);
+
+  const answered = (method, path, res, why) => {
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    agree(doc.paths[path][method].responses["200"], res.body, why);
+    return res.body;
+  };
+  assert.ok(answered("get", "/v1/billing/plans", await get("/v1/billing/plans"), "plans").plans[1].yearly.price);
+  const u = await newUser("document");
+  const shown = async (why) => answered("get", "/v1/billing", await get("/v1/billing", { token: u.token }), why);
+  await shown("on Free");
+  answered("post", "/v1/billing/checkout", await choose(u, "plus", "year"), "a checkout");
+  await webhook("subscription.active", subscription(u, { product_id: "prod_plus_yearly", seats: 1, ...YEAR }));
+  await shown("paid by the year");
+  answered("post", "/v1/billing/seats", await post("/v1/billing/seats", { seats: 1 }, { token: u.token }), "seats");
+  answered("post", "/v1/billing/portal", await post("/v1/billing/portal", undefined, { token: u.token }), "the portal");
+  answered("post", "/v1/billing/checkout", await choose(u, "plus", "month"), "a switch at the renewal");
+  await webhook("subscription.updated", polar.subscriptions.get(`sub_${u.id}`));
+  const waiting = await shown("with a switch waiting");
+  assert.deepEqual([waiting.plan.interval, waiting.subscription.interval], ["year", "month"]);
+  answered("post", "/v1/billing/checkout", await choose(u, "pro", "year"), "a switch now");
+  await webhook("subscription.revoked", { ...polar.subscriptions.get(`sub_${u.id}`), status: "canceled", ended_at: iso(Date.now()) });
+  await shown("after the subscription ended");
+});
+
