@@ -42,7 +42,7 @@ The first four are null without a subscription and after one ended. A row from b
 - Before the start it is the first month, after the end the last one, so a state from an older period never starts a new month. A null start or end passes through, as today.
 - `applySubscription` keeps its rules and gets the credit month's bounds where it had the billing period's: a later month gives the full allowance, the same one gives nothing twice. It also stores the five columns.
 - Of two states of the same subscription the one Polar changed later is newer. A scheduled change leaves `modified_at` as it was, so between equal ones the state that was asked for later is newer. An older state changes nothing, also when its answer comes last.
-- `getAccountPlan` starts the next credit month of a live subscription by itself when the month is over and the paid period is not. After the paid period's end it waits for Polar, as today. The update holds only for the row it read (the old `period_end` and the plan), so two requests renew once and a plan changed meanwhile is not given another plan's allowance.
+- `getAccountPlan` starts the next credit month of a live subscription by itself when the month is over and the paid period is not. After the paid period's end it waits for Polar, as today, and a state that still names the period that is over starts no month either. The update holds only for the row it read (the old `period_end` and the plan), so two requests renew once and a plan changed meanwhile is not given another plan's allowance.
 
 ## API
 

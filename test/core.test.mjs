@@ -892,9 +892,13 @@ test("a plan paid by the year gets its credits month by month until the paid yea
     account = await read(after);
     assert.deepEqual(creditPeriod(account), ["2027-11-19T10:00:00.000Z", "2027-12-19T10:00:00.000Z", 5], after);
   }
-  // nor does an account that was last used months before the end get those of the last month
+  // nor does an account that was last used months before the end get those of the last month, by itself
+  // or from a state that still names the year that is over
   db.sqlite.exec("UPDATE account_plans SET period_start = '2027-06-19T10:00:00.000Z', period_end = '2027-07-19T10:00:00.000Z'");
-  assert.deepEqual(creditPeriod(await read("2027-12-20T00:00:00Z")), ["2027-06-19T10:00:00.000Z", "2027-07-19T10:00:00.000Z", 5]);
+  const june = ["2027-06-19T10:00:00.000Z", "2027-07-19T10:00:00.000Z", 5];
+  assert.deepEqual(creditPeriod(await read("2027-12-20T00:00:00Z")), june);
+  account = await apply({ seats: 5, modifiedAt: "2027-12-19T10:00:01Z" }, "2027-12-19T10:00:02Z");
+  assert.deepEqual([...creditPeriod(account), account.seats_purchased], [...june, 4]);
   account = await apply({ ...NEXT_PAID_YEAR, modifiedAt: "2027-12-19T10:00:05Z" }, "2027-12-19T10:00:10Z");
   assert.deepEqual(creditPeriod(account), ["2027-12-19T10:00:00.000Z", "2028-01-19T10:00:00.000Z", 1000]);
   assert.equal(account.billing_end, "2028-12-19T10:00:00.000Z");

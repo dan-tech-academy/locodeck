@@ -842,7 +842,8 @@ const latestModified = (id: string, modified: string) =>
  * Applies a Polar subscription, in the state Polar reports for it now, to the account. The credit
  * period is the month `now` falls in of the period the state has been paid for (creditMonth). A new
  * one (one that starts after the stored one) or an upgrade gives the plan's full monthly credits, and
- * a downgrade caps what is left; a change within the same period may move its end. A subscription
+ * a downgrade caps what is left; a change within the same period may move its end. A paid period that
+ * is over starts no month any more: the next one comes with the renewal. A subscription
  * that ended puts the account on Free with a calendar-month period when it is the subscription that
  * gave the account its plan; the end of one the account has left since changes nothing, and the end
  * of one that never gave the plan (one written into the database) only records the subscription. The
@@ -943,8 +944,10 @@ export async function applySubscription(
 
   if (plan === null) throw err(400, "validation", "A live subscription's plan is plus or pro", { field: "plan" });
   // A credit period that starts later than the stored one is new. One that starts at the same time
-  // is the same period, whose end Polar may have moved; an earlier one comes from an older state.
-  const month = creditMonth(periodStart, periodEnd, now);
+  // is the same period, whose end Polar may have moved; an earlier one comes from an older state. A
+  // state whose paid period is over, not renewed yet, names none, as in nextPeriod.
+  const over = periodEnd !== null && Date.parse(periodEnd) <= now.getTime();
+  const month = over ? { start: null, end: null } : creditMonth(periodStart, periodEnd, now);
   const newPeriod = "julianday(?2) > julianday(period_start)";
   const paid = periodStart !== null && periodEnd !== null;
   const namesPaid = "(subscription_id IS NOT ?6 OR ?15 IS NOT NULL)";
