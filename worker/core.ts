@@ -91,6 +91,9 @@ export const creatorJoinsSql = (row: string, project: string, column = "created_
 export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, ${memberSeatSql("ctm", "cap")}`;
 export type CreatorRow = MemberSeat & { created_by: string | null; owner_id: string; creator_member: string | null };
 
+// What someone is called where their id is still on record but their account is gone.
+export const DELETED_ACCOUNT = "Deleted account";
+
 // Who created a key or webhook, as a list shows it: the member, or null for the owner and for one
 // from before creators were recorded. `creator_name` is the users row's name, joined by created_by;
 // a member who has deleted their account since has none.
@@ -99,7 +102,7 @@ export function creatorView(row: { created_by: string | null; owner_id: string; 
   name: string;
 } | null {
   if (row.created_by === null || row.created_by === row.owner_id) return null;
-  return { id: row.created_by, name: row.creator_name ?? "Deleted account" };
+  return { id: row.created_by, name: row.creator_name ?? DELETED_ACCOUNT };
 }
 
 // Whether a key or webhook works now, from a CreatorRow; `enforced` is whether billing is on.

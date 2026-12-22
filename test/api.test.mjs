@@ -1000,6 +1000,48 @@ test("translations matrix: multi-language rows, filters", async () => {
   assert.equal(noLang.status, 400);
 });
 
+test("translations matrix: search finds a text in the key name, the base text or a requested language", async () => {
+  const slug = "search-demo";
+  const made = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Search demo", slug } });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  for (const tag of ["vi", "ru"]) {
+    assert.equal((await api(`/v1/projects/${slug}/languages`, { method: "POST", token: state.token, body: { tag } })).status, 201);
+  }
+  const longKey = "checkout.payment.errors.card_declined_insufficient_funds";
+  const texts = {
+    en: { "bus.next": "Next stop", "home.title": "Find your 100% electric bus", [longKey]: "Declined" },
+    vi: { "bus.next": "Điểm dừng tới", "home.title": "Tìm xe" },
+    ru: { "home.title": "Привет" },
+  };
+  for (const [language, data] of Object.entries(texts)) {
+    const res = await api(`/v1/projects/${slug}/import`, { method: "POST", token: state.token, body: { language, format: "flat-json", data } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+  }
+  const keys = async (query, path = "/translations/matrix") => {
+    const res = await api(`/v1/projects/${slug}${path}?${new URLSearchParams(query)}`, { token: state.token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data.map((r) => r.key);
+  };
+  const find = (search, languages = "vi", more = {}) => keys({ languages, search, ...more });
+
+  assert.deepEqual(await find("BUS"), ["bus.next", "home.title"], "key names and base texts, whatever the case of the letters");
+  assert.deepEqual(await find("điểm"), ["bus.next"], "a sentence that starts with a letter outside ASCII");
+  assert.deepEqual(await find("ПРИВЕТ", "ru"), ["home.title"]);
+  assert.deepEqual(await find("привет", "vi"), [], "only the requested languages");
+  assert.deepEqual(await find("%"), ["home.title"], "no wildcards");
+  assert.deepEqual(await find("bus_next"), []);
+  assert.deepEqual(await find("bus", "vi,ru", { missing: "1" }), ["bus.next"], "together with a filter");
+  assert.deepEqual(await find("e", "vi", { limit: "1" }), ["bus.next"], "page by page");
+  assert.equal((await api(`/v1/projects/${slug}/translations/matrix?languages=vi&search=${"a".repeat(501)}`, { token: state.token })).status, 400);
+
+  // a key name longer than a LIKE pattern may be is found all the same, wherever key names are searched
+  for (const path of ["/keys", "/translations", "/translations/matrix"]) {
+    assert.deepEqual(await keys({ language: "vi", languages: "vi", q: longKey.toUpperCase() }, path), [longKey], path);
+    assert.deepEqual(await keys({ language: "vi", languages: "vi", q: "bus_next" }, path), ["bus.next"], path);
+  }
+  assert.equal((await api(`/v1/projects/${slug}`, { method: "DELETE", token: state.token })).status, 200);
+});
+
 test("ICU validation on write paths", async () => {
   await api("/v1/projects/demo-app/keys", { method: "POST", token: state.token, body: { key: "qa.icucheck" } });
 

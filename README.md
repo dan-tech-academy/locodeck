@@ -324,11 +324,11 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 | GET/POST | `/v1/projects/:slug/keys` | list (`namespace`, `q`, cursor) / create |
 | PATCH/DELETE | `/v1/projects/:slug/keys/:key?namespace=` | rename/move/delete |
 | GET | `/v1/projects/:slug/translations?language=` | grid rows incl. `base_text`; `missing=1`, `state=`, `q`, cursor |
-| GET | `/v1/projects/:slug/translations/matrix?languages=en,vi,ja` | multi-language rows: one entry per key with per-language `{text, state, mt}` objects (max 10 tags); filters apply across all selected languages |
+| GET | `/v1/projects/:slug/translations/matrix?languages=en,vi,ja` | multi-language rows: one entry per key with per-language `{text, state, mt}` objects (max 10 tags); filters apply across all selected languages, and `search=` finds a text in the key name, the base text or any of them |
 | PUT | `/v1/projects/:slug/translations` | upsert `{namespace, key, language, text, state?}` |
 | PUT | `/v1/projects/:slug/translations/batch` | upsert `{items: [{key, language, text, namespace?}]}`: up to 500 items in up to 10 languages and namespaces, all or nothing; missing keys are created → `{results, auto_mt}` |
 | POST | `/v1/projects/:slug/translations/review` | `{key, language, action: approve\|reject}` → state transition |
-| GET | `/v1/projects/:slug/translations/history` | audit trail per key+language |
+| GET | `/v1/projects/:slug/translations/history` | audit trail per key+language: texts, time, and the person, app, key or machine behind each change |
 | GET | `/v1/projects/:slug/qa?language=` | QA issues per key: placeholder/brace/trailing-space/length vs base |
 
 ### Screenshots

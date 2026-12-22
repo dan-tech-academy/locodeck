@@ -318,6 +318,18 @@ test("a member works in the owner's project like the owner: keys, languages, tra
   );
   state.memberKey = key;
 
+  // history names the person behind each change, to the people of the project but not to its keys,
+  // which can stand in a public page
+  expectStatus(await put(at("/translations"), { key: "home.title", language: "vi", text: "Tìm chuyến xe" }, owner.token), 200, "translation");
+  const history = async (token) =>
+    expectStatus(await get(at("/translations/history?language=vi&key=home.title"), token), 200).data.map((h) => [h.new_text, h.actor_type, h.user]);
+  const named = [
+    ["Tìm chuyến xe", "user", { id: owner.id, name: owner.name }],
+    ["Tìm xe buýt", "user", { id: member.id, name: member.name }],
+  ];
+  for (const { token } of [owner, member]) assert.deepEqual(await history(token), named);
+  assert.deepEqual(await history(key.key), named.map(([text, type]) => [text, type, null]));
+
   // the MCP server works on the shared project with the member's token
   const mcp = await call("POST", "/mcp", {
     token: member.token,

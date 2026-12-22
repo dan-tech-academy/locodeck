@@ -8,6 +8,7 @@ import {
   writeCells,
   countOutcomes,
   actorLabel,
+  DELETED_ACCOUNT,
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { validateIcu } from "../icu.ts";
@@ -52,6 +53,35 @@ function actor(c: { get: (k: string) => unknown }) {
 
 // The origin the dashboard is served from, for the upgrade link of a plan_limit error.
 const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
+
+// D1 refuses a LIKE pattern over 50 bytes. A longer search compares the text as it is, so its % and _
+// stand for themselves.
+const LIKE_PATTERN_MAX_BYTES = 50;
+
+function keyContains(column: string, q: string): [condition: string, param: string] {
+  const pattern = `%${q}%`;
+  return new TextEncoder().encode(pattern).length <= LIKE_PATTERN_MAX_BYTES
+    ? [`${column} LIKE ?`, pattern]
+    : [`instr(lower(${column}), lower(?)) > 0`, q];
+}
+
+const SEARCH_MAX_LENGTH = 500;
+
+/**
+ * The rows of a key `k` that show the text somewhere: in the key name, the base text or one of the
+ * translations into `tags`. SQLite folds the case of ASCII letters only, so for every other letter
+ * the spellings a text usually has are looked for: as typed, all lower case, sentence case, capitals.
+ */
+function showsText(search: string, tags: string[]): [condition: string, params: string[]] {
+  const lower = search.toLowerCase();
+  const spellings = [...new Set([search, lower, lower.replace(/\p{L}/u, (ch) => ch.toUpperCase()), search.toUpperCase()].map(foldAscii))];
+  const has = (column: string) => spellings.map(() => `instr(lower(${column}), ?) > 0`).join(" OR ");
+  return [
+    `(${has("k.key")} OR EXISTS (SELECT 1 FROM translations st JOIN languages sl ON sl.id = st.language_id
+      WHERE st.key_id = k.id AND (sl.is_base = 1 OR sl.tag IN (${tags.map(() => "?").join(", ")})) AND (${has("st.text")})))`,
+    [...spellings, ...tags, ...spellings],
+  ];
+}
 
 function validState(state: string): string {
   if (state === "untranslated" || state === "translated" || state === "reviewed") return state;
@@ -156,8 +186,9 @@ catalogRoutes.get("/:slug/keys", async (c) => {
     params.push(namespace);
   }
   if (q) {
-    conds.push("key LIKE ?");
-    params.push(`%${q}%`);
+    const [cond, param] = keyContains("key", q);
+    conds.push(cond);
+    params.push(param);
   }
   if (cursor) {
     conds.push("(namespace, key) > (?, ?)");
@@ -290,8 +321,9 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     params.push(namespace);
   }
   if (q) {
-    conds.push("k.key LIKE ?");
-    params.push(`%${q}%`);
+    const [cond, param] = keyContains("k.key", q);
+    conds.push(cond);
+    params.push(param);
   }
   if (cursor) {
     conds.push("(k.namespace, k.key) > (?, ?)");
@@ -338,7 +370,8 @@ catalogRoutes.get("/:slug/translations", async (c) => {
 
 // Multi-language matrix view: one row per key, per-language entries as JSON.
 // Filters apply across the selected languages: missing = any language empty,
-// state = any language in that state (untranslated also covers keys with no row).
+// state = any language in that state (untranslated also covers keys with no row),
+// search = the text in the key name, the base text or any language.
 catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -369,6 +402,10 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const limit = limitParam(url);
   const namespace = url.searchParams.get("namespace");
   const q = url.searchParams.get("q");
+  const search = url.searchParams.get("search");
+  if (search && search.length > SEARCH_MAX_LENGTH) {
+    throw err(400, "validation", `search must be at most ${SEARCH_MAX_LENGTH} characters`);
+  }
   const cursor = url.searchParams.get("cursor");
   const missingOnly = url.searchParams.get("missing") === "1";
   const stateFilter = url.searchParams.get("state");
@@ -386,8 +423,14 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     params.push(namespace);
   }
   if (q) {
-    conds.push("k.key LIKE ?");
-    params.push(`%${q}%`);
+    const [cond, param] = keyContains("k.key", q);
+    conds.push(cond);
+    params.push(param);
+  }
+  if (search) {
+    const [cond, texts] = showsText(search, tags);
+    conds.push(cond);
+    params.push(...texts);
   }
   if (cursor) {
     conds.push("(k.namespace, k.key) > (?, ?)");
@@ -893,13 +936,22 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   if (!keyRow) throw err(404, "not_found", "Key not found");
   const rows = await c.env.DB
     .prepare(
-      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at
+      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at, h.actor_id, u.name AS user_name
        FROM translation_history h
        JOIN translations t ON t.id = h.translation_id
+       LEFT JOIN users u ON h.actor_type = 'user' AND u.id = h.actor_id
        WHERE t.key_id = ? AND t.language_id = ?
        ORDER BY h.created_at DESC LIMIT 50`,
     )
     .bind(keyRow.id, lang.id)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<Record<string, string | null>>();
+  // Project keys can stand in a public page, so only people who work in the project see the names of
+  // the others, as in its member list.
+  const named = a.type === "user";
+  return json({
+    data: (rows.results ?? []).map(({ actor_id, user_name, ...entry }) => ({
+      ...entry,
+      user: named && entry.actor_type === "user" && actor_id ? { id: actor_id, name: user_name ?? DELETED_ACCOUNT } : null,
+    })),
+  });
 });

@@ -158,6 +158,7 @@ type ParameterName =
   | "NamespaceFilter"
   | "NamespaceSelector"
   | "KeySearch"
+  | "TextSearch"
   | "Limit"
   | "Cursor"
   | "MissingOnly"
@@ -1316,7 +1317,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   HistoryEntry: {
     type: "object",
-    required: ["old_text", "new_text", "actor_type", "actor_name", "created_at"],
+    required: ["old_text", "new_text", "actor_type", "actor_name", "user", "created_at"],
     properties: {
       old_text: { type: ["string", "null"], description: "Text before the change; null for the first write." },
       new_text: { type: "string", description: "Text after the change. Equals old_text for review decisions." },
@@ -1333,6 +1334,13 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: text(
           "For oauth_app, the app's name when it made the change, as the app registered it (not verified);",
           "kept after the app is disconnected. null for every other actor_type.",
+        ),
+      },
+      user: {
+        ...nullable({ type: "object", required: ["id", "name"], properties: { id: UUID, name: { type: "string" } } }),
+        description: text(
+          "For user, the person who made the change; once they have deleted their account, the name is Deleted",
+          "account. null for every other actor_type, and for all of them when a project API key asks.",
         ),
       },
       created_at: TIMESTAMP,
@@ -2264,9 +2272,20 @@ const parameters: Record<ParameterName, JsonObject> = {
     name: "q",
     in: "query",
     required: false,
-    description: "Only keys whose name contains this text (SQL LIKE, so % and _ act as wildcards).",
+    description: "Only keys whose name contains this text (SQL LIKE, so % and _ act as wildcards; a text over 48 bytes is compared as it is).",
     schema: { type: "string" },
     example: "home.",
+  },
+  TextSearch: {
+    name: "search",
+    in: "query",
+    required: false,
+    description: text(
+      "Only keys that show this text: in the key name, the base-language text or a translation into one of the",
+      "requested languages. Case is ignored, and there are no wildcards.",
+    ),
+    schema: { type: "string", maxLength: 500 },
+    example: "bus",
   },
   Limit: {
     name: "limit",
@@ -3639,6 +3658,7 @@ const paths: JsonObject = {
         },
         parameterRef("NamespaceFilter"),
         parameterRef("KeySearch"),
+        parameterRef("TextSearch"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
         parameterRef("Limit"),
@@ -3763,8 +3783,8 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("Changes, newest first.", listOf("HistoryEntry"), {
           data: [
-            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "oauth_app", actor_name: "Claude", created_at: T3 },
-            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", actor_name: null, created_at: T2 },
+            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "oauth_app", actor_name: "Claude", user: null, created_at: T3 },
+            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", actor_name: null, user: null, created_at: T2 },
           ],
         }),
       },

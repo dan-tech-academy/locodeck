@@ -380,6 +380,8 @@ test("deleting an account removes everything it owns and its place in other peop
   for (const [path, id] of [["/api-keys", inShared.key.id], ["/webhooks", inShared.hook.id]]) {
     assert.deepEqual(expectStatus(await get(at(path), friend.token), 200).data.map((x) => [x.id, x.created_by, x.paused]), [[id, gone, true]], path);
   }
+  const history = expectStatus(await get(at("/translations/history?language=vi&key=home.title"), friend.token), 200).data;
+  assert.deepEqual(history.map((h) => [h.new_text, h.actor_type, h.user]), [["Tìm chuyến xe", "user", gone], ["Tìm xe buýt", "user", gone]]);
   assert.match(expectError(await get(at(""), inShared.key.key), 401, "unauthorized").message, /ask the project's owner for another key/);
   assert.deepEqual(expectStatus(await get("/v1/team", friend.token), 200).members, []);
 
