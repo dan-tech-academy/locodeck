@@ -506,6 +506,18 @@ test("namespaces isolated", async () => {
   );
   const obj = JSON.parse(expNs.text);
   assert.deepEqual(obj, { "e.404": "Not found" });
+
+  // the figures are those of the whole project, or of one namespace
+  const figures = async (query = "") => {
+    const { body } = await api(`/v1/projects/demo-app/stats${query}`, { token: state.token });
+    return Object.fromEntries([["keys", body.total_keys], ...body.languages.map((l) => [l.tag, [l.total_keys, l.translated, l.percent]])]);
+  };
+  const [all, usual] = [await figures(), await figures("?namespace=default")];
+  assert.deepEqual(await figures("?namespace=errors"), { keys: 1, en: [1, 1, 100], vi: [1, 0, 0] });
+  assert.equal(usual.keys, all.keys - 1);
+  assert.equal(usual.en[1], all.en[1] - 1);
+  assert.equal(usual.vi[1], all.vi[1]);
+  assert.deepEqual(await figures("?namespace=nothing"), { keys: 0, en: [0, 0, 100], vi: [0, 0, 100] });
 });
 
 test("unknown endpoint 404 envelope", async () => {

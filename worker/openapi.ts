@@ -3980,6 +3980,7 @@ const paths: JsonObject = {
         "translated, and the completion percent. No side effects.",
       ),
       access: projectKey("read"),
+      parameters: [parameterRef("NamespaceFilter")],
       errors: [404],
       responses: {
         "200": jsonResponse("Progress per language.", schemaRef("Stats"), {

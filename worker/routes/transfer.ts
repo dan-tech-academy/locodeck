@@ -157,9 +157,10 @@ transferRoutes.get("/:slug/export", async (c) => {
 transferRoutes.get("/:slug/stats", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  const namespace = new URL(c.req.url).searchParams.get("namespace");
   const totalKeys = await c.env.DB
-    .prepare("SELECT COUNT(*) AS n FROM keys WHERE project_id = ?")
-    .bind(project.id)
+    .prepare(`SELECT COUNT(*) AS n FROM keys WHERE project_id = ?${namespace ? " AND namespace = ?" : ""}`)
+    .bind(...[project.id, ...(namespace ? [namespace] : [])])
     .first<{ n: number }>();
   const total = totalKeys?.n ?? 0;
 
@@ -177,9 +178,9 @@ transferRoutes.get("/:slug/stats", async (c) => {
            SUM(CASE WHEN t.text <> '' AND t.state = 'reviewed' THEN 1 ELSE 0 END) AS reviewed,
            SUM(CASE WHEN t.text <> '' AND t.mt = 1 THEN 1 ELSE 0 END) AS machine
          FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ?
-         WHERE k.project_id = ?`,
+         WHERE k.project_id = ?${namespace ? " AND k.namespace = ?" : ""}`,
       )
-      .bind(l.id, project.id)
+      .bind(...[l.id, project.id, ...(namespace ? [namespace] : [])])
       .first<{ translated: number | null; reviewed: number | null; machine: number | null }>();
     const translated = row?.translated ?? 0;
     out.push({

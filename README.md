@@ -355,7 +355,7 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 |---|---|---|
 | POST | `/v1/projects/:slug/import` | `{language, format, data, namespace?}` → counters |
 | GET | `/v1/projects/:slug/export` | `language`, `format`, `namespace`, `download=1` |
-| GET | `/v1/projects/:slug/stats` | per-language completion matrix |
+| GET | `/v1/projects/:slug/stats` | per-language completion matrix; `namespace` for one namespace |
 | POST | `/v1/projects/:slug/translate` | `{language, namespace?, keys?, limit?}` machine-fill missing |
 
 Import is capped at 2000 entries per request — split bigger files and import in chunks.
