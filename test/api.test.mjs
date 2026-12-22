@@ -1096,6 +1096,32 @@ test("QA endpoint flags placeholder mismatches", async () => {
   assert.ok(codes.includes("missing_placeholder"));
   assert.ok(row.issues.some((i) => i.detail === "{minutes}"));
 
+  // gaps are findings as well, unless they are left out
+  await api("/v1/projects/demo-app/keys", { method: "POST", token: state.token, body: { key: "qa.gap" } });
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "qa.gap", language: "en", text: "Nothing here yet" },
+  });
+  const keysOf = async (query) => {
+    const keys = [];
+    for (let cursor = ""; cursor !== null; ) {
+      const page = await api(`/v1/projects/demo-app/qa?language=vi${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token: state.token });
+      assert.equal(page.status, 200);
+      keys.push(...page.body.data.map((r) => r.key));
+      cursor = page.body.next_cursor;
+    }
+    return keys;
+  };
+  const all = await keysOf("");
+  assert.ok(all.includes("qa.gap"));
+  const written = await keysOf("&missing=0");
+  assert.ok(written.includes("qa.placeholders"));
+  assert.ok(!written.includes("qa.gap"));
+  // page by page, however small, every key is checked once
+  assert.deepEqual(await keysOf("&limit=1"), all);
+  assert.deepEqual(await keysOf("&limit=1&missing=0"), written);
+
   const noLang = await api("/v1/projects/demo-app/qa", { token: state.token });
   assert.equal(noLang.status, 400);
   const baseTarget = await api("/v1/projects/demo-app/qa?language=en", { token: state.token });

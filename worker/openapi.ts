@@ -1386,10 +1386,14 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   QAReport: {
     type: "object",
-    required: ["language", "data"],
+    required: ["language", "data", "next_cursor"],
     properties: {
       language: { type: "string", description: "Tag of the checked language." },
       data: { ...arrayOf(schemaRef("QAKeyReport")), description: "Only keys with at least one issue." },
+      next_cursor: {
+        type: ["string", "null"],
+        description: "Cursor for the keys after the last one checked; null once every key was checked.",
+      },
     },
   },
 
@@ -3703,12 +3707,25 @@ const paths: JsonObject = {
       description: text(
         "Compares each non-empty base-language text with its translation in the requested language and returns",
         "the keys that have issues (see QAIssue for the checks). Returns at most limit keys, scanning up to",
-        "5 times limit keys that have base text, ordered by namespace and key name; there is no cursor.",
+        "5 times limit keys that have base text, ordered by namespace and key name. A page can therefore be",
+        "short or empty while next_cursor says that more keys are left to check.",
         "The language must not be the base language (400); a project without a base language returns 409.",
         "No side effects.",
       ),
       access: projectKey("read"),
-      parameters: [parameterRef("LanguageQuery"), parameterRef("NamespaceFilter"), parameterRef("Limit")],
+      parameters: [
+        parameterRef("LanguageQuery"),
+        parameterRef("NamespaceFilter"),
+        {
+          name: "missing",
+          in: "query",
+          required: false,
+          description: "Set to 0 to leave out keys whose translation is empty or absent. Other values are ignored.",
+          schema: { type: "string", enum: ["0"] },
+        },
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
       errors: [400, 404, 409],
       responses: {
         "200": jsonResponse("Keys with QA issues.", schemaRef("QAReport"), {
@@ -3727,6 +3744,7 @@ const paths: JsonObject = {
               issues: [{ code: "empty_target", detail: "Source has text but target is empty" }],
             },
           ],
+          next_cursor: null,
         }),
       },
     }),

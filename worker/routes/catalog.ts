@@ -509,6 +509,14 @@ catalogRoutes.get("/:slug/qa", async (c) => {
     conds.push("k.namespace = ?");
     params.push(namespace);
   }
+  // a gap is a finding too, and a language with many of them would leave no room for the others
+  if (url.searchParams.get("missing") === "0") conds.push("tt.text <> ''");
+  const cursor = url.searchParams.get("cursor");
+  if (cursor) {
+    conds.push("(k.namespace, k.key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
+  }
+  const scan = limit * 5;
   const rows = await c.env.DB
     .prepare(
       `SELECT k.key, k.namespace, bt.text AS source_text, tt.text AS target_text
@@ -517,18 +525,23 @@ catalogRoutes.get("/:slug/qa", async (c) => {
        LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
        WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
-    .bind(base.id, target.id, ...params, String(limit * 5))
+    .bind(base.id, target.id, ...params, String(scan + 1))
     .all<{ key: string; namespace: string; source_text: string; target_text: string | null }>();
 
+  const list = rows.results ?? [];
   const issues = [];
-  for (const r of rows.results ?? []) {
+  let read = 0;
+  while (read < Math.min(list.length, scan) && issues.length < limit) {
+    const r = list[read++];
     const found = qaPair(r.source_text, r.target_text ?? "");
-    if (found.length > 0) {
-      issues.push({ key: r.key, namespace: r.namespace, language: target.tag, issues: found });
-      if (issues.length >= limit) break;
-    }
+    if (found.length > 0) issues.push({ key: r.key, namespace: r.namespace, language: target.tag, issues: found });
   }
-  return json({ language: target.tag, data: issues });
+  const last = list[read - 1];
+  return json({
+    language: target.tag,
+    data: issues,
+    next_cursor: read < list.length ? encodeKeyCursor(last.namespace, last.key) : null,
+  });
 });
 
 catalogRoutes.put("/:slug/translations", async (c) => {

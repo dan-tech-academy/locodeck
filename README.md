@@ -329,7 +329,7 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 | PUT | `/v1/projects/:slug/translations/batch` | upsert `{items: [{key, language, text, namespace?}]}`: up to 500 items in up to 10 languages and namespaces, all or nothing; missing keys are created → `{results, auto_mt}` |
 | POST | `/v1/projects/:slug/translations/review` | `{key, language, action: approve\|reject}` → state transition |
 | GET | `/v1/projects/:slug/translations/history` | audit trail per key+language: texts, time, and the person, app, key or machine behind each change |
-| GET | `/v1/projects/:slug/qa?language=` | QA issues per key: placeholder/brace/trailing-space/length vs base |
+| GET | `/v1/projects/:slug/qa?language=` | QA issues per key: placeholder/brace/trailing-space/length vs base; `missing=0` leaves out untranslated keys, paginated with `next_cursor` |
 
 ### Screenshots
 
