@@ -69,19 +69,37 @@ function keyContains(column: string, q: string): [condition: string, param: stri
 
 const SEARCH_MAX_LENGTH = 500;
 
+// How many letters a search folds at most: each nests the expression two levels deeper, and D1 takes
+// 100 levels.
+const SEARCH_FOLDS = 32;
+
 /**
- * The rows of a key `k` that show the text somewhere: in the key name, the base text or one of the
- * translations into `tags`. SQLite folds the case of ASCII letters only, so for every other letter
- * the spellings a text usually has are looked for: as typed, all lower case, sentence case, capitals.
+ * The condition of a search: the text is in the key's name, its base-language text or one of its
+ * translations into `tags`, whatever the case of the letters. SQLite's lower() knows the letters of
+ * ASCII only, so every other letter of the search is folded by itself: its capital becomes the small
+ * letter, both in the search and in what is searched. Past SEARCH_FOLDS of them, the rest are
+ * compared as typed.
  */
 function showsText(search: string, tags: string[]): [condition: string, params: string[]] {
-  const lower = search.toLowerCase();
-  const spellings = [...new Set([search, lower, lower.replace(/\p{L}/u, (ch) => ch.toUpperCase()), search.toUpperCase()].map(foldAscii))];
-  const has = (column: string) => spellings.map(() => `instr(lower(${column}), ?) > 0`).join(" OR ");
+  const small = (letter: string) => letter.toLowerCase().toUpperCase().toLowerCase();
+  const folds = new Map<string, string>();
+  // the search in small letters too, for a sigma at the end of a Greek word, which has a form of its own
+  for (const letter of search + search.toLowerCase()) {
+    for (const form of [letter, letter.toUpperCase()]) {
+      const foldable = form > "\x7f" && [...form].length === 1 && form !== small(letter);
+      if (foldable && folds.size < SEARCH_FOLDS) folds.set(form, small(letter));
+    }
+  }
+  const chars = (text: string) => `char(${[...text].map((ch) => ch.codePointAt(0)).join(", ")})`;
+  const has = (column: string) => {
+    const folded = [...folds].reduce((sql, [from, to]) => `replace(${sql}, ${chars(from)}, ${chars(to)})`, `lower(${column})`);
+    return `instr(${folded}, ?) > 0`;
+  };
+  const text = foldAscii(Array.from(search, (letter) => folds.get(letter) ?? letter).join(""));
   return [
     `(${has("k.key")} OR EXISTS (SELECT 1 FROM translations st JOIN languages sl ON sl.id = st.language_id
-      WHERE st.key_id = k.id AND (sl.is_base = 1 OR sl.tag IN (${tags.map(() => "?").join(", ")})) AND (${has("st.text")})))`,
-    [...spellings, ...tags, ...spellings],
+      WHERE st.key_id = k.id AND (sl.is_base = 1 OR sl.tag IN (${tags.map(() => "?").join(", ")})) AND ${has("st.text")}))`,
+    [text, ...tags, text],
   ];
 }
 
