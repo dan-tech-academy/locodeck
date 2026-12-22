@@ -306,6 +306,15 @@ test("a payment counts as confirmed when the plan, the subscription or purchased
   assert.equal(billingChanged(null, base), false);
 });
 
+test("the key to Polar's portal that a return from Polar carries is taken out of the address, and nothing else", () => {
+  const { withoutPolarToken } = plans;
+  const at = "https://locodeck.test/";
+  assert.equal(withoutPolarToken(`${at}?customer_session_token=polar_cst_x#/billing?checkout=1`), `${at}#/billing?checkout=1`);
+  assert.equal(withoutPolarToken(`${at}?a=1&customer_session_token=polar_cst_x&b=2#/pricing`), `${at}?a=1&b=2#/pricing`);
+  assert.equal(withoutPolarToken(`${at}?customer_session_token=`), at);
+  for (const clean of [at, `${at}#/billing?checkout=1`, `${at}?a=1#/billing`]) assert.equal(withoutPolarToken(clean), "", `nothing to do for ${clean}`);
+});
+
 test("the billing page offers the customer portal whenever the API says the account has one, subscribed or not", () => {
   const live = { status: "active", plan: "plus", cancel_at_period_end: false, current_period_end: "2027-01-19T00:00:00Z" };
   assert.equal(String(portalButton({ portal: false, subscription: null })), "");

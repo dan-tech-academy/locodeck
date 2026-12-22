@@ -216,6 +216,16 @@ export function billingMarks({ plan, subscription, credits }) {
   };
 }
 
+// Polar returns the buyer with customer_session_token in the query, in front of the #… part: a key to
+// their customer portal, which has no place in the address bar, the history or a copied link. The
+// address without it, or "" when it holds none.
+export function withoutPolarToken(href) {
+  const url = new URL(href);
+  if (!url.searchParams.has("customer_session_token")) return "";
+  url.searchParams.delete("customer_session_token");
+  return url.href;
+}
+
 // ---------- list prices ----------
 
 // What an instance asks for before it sells anything (billing off). With billing on, every price comes

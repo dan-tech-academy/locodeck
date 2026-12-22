@@ -9,6 +9,10 @@ import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/w
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
 import { html, setHtml } from "./ui/dom.js";
+import { withoutPolarToken } from "./plans.js";
+
+const clean = withoutPolarToken(location.href);
+if (clean) history.replaceState(history.state, "", clean);
 
 const app = document.getElementById("app");
 
