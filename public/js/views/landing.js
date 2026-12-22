@@ -113,7 +113,7 @@ export function render(ctx) {
       <div class="hero__grid">
         <div class="hero__say">
           <h1 class="t-hero">Your app in<br><button type="button" class="hero__lang" data-next></button></h1>
-          <div class="deck" role="group" aria-label="Language">${LANGS.map((l) => html`<button type="button" class="lang l-${langLook(l.tag).palette}" data-lang="${l.tag}">${langShape(l.tag, { level: 0, own: false })}<span class="num" data-share></span></button>`)}</div>
+          <div class="deck" role="group" aria-label="Language">${LANGS.map((l) => html`<button type="button" class="lang l-${langLook(l.tag).palette}" data-lang="${l.tag}">${langShape(l.tag, { level: 0, own: false })} <span class="num" data-share></span></button>`)}</div>
           <a class="btn btn--lang btn--xl" href="#/signup"><span>Start free</span>${icon("arrow-right")}</a>
         </div>
         <div class="hero__app">
@@ -173,12 +173,12 @@ export function render(ctx) {
     const next = $("[data-next]");
     next.textContent = lang.name;
     next.lang = lang.tag;
-    next.setAttribute("aria-label", `${lang.en}. Show the next language`);
+    next.setAttribute("aria-label", `${lang.name}, next language`);
     for (const b of root.querySelectorAll("[data-lang]")) {
       const l = LANGS.find((x) => x.tag === b.dataset.lang);
       const percent = share(l.tag);
       b.setAttribute("aria-pressed", String(l === lang));
-      b.setAttribute("aria-label", `${l.en}, ${percent}% translated`);
+      b.setAttribute("aria-label", `${l.tag.toUpperCase()} ${percent}%, ${l.en}`);
       b.querySelector(".wave").style.setProperty("--level", percent);
       b.querySelector("[data-share]").textContent = `${percent}%`;
     }

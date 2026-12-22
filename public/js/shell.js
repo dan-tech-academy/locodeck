@@ -1,7 +1,7 @@
 // App shell: the navigation rail and the page beside it. On phones the rail is a toolbar that
 // floats at the bottom, and its `late` items move into the account menu. The shell persists across
 // navigations; only the page is re-rendered.
-import { html, el, setHtml } from "./ui/dom.js";
+import { html, el, initials, setHtml } from "./ui/dom.js";
 import { icon, logoMark } from "./ui/icons.js";
 import { personShape } from "./ui/look.js";
 import { openMenu } from "./ui/menu.js";
@@ -81,7 +81,7 @@ export function createShell({ onLogout }) {
     try {
       me = await getMe();
       setHtml(meBtn, personShape(me));
-      meBtn.setAttribute("aria-label", `Account: ${me.name || me.email}`);
+      meBtn.setAttribute("aria-label", `Account ${initials(me.name || me.email)}, ${me.name || me.email}`);
     } catch {
       // the unauthorized handler leads to the log-in page
     }

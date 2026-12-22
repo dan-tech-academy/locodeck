@@ -236,7 +236,7 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
 const packButton = (p, i) => {
   const n = packLabel(p.credits);
   const price = priceLabel(p.price);
-  return html`<button type="button" class="buy l-${PACK_COLORS[i % PACK_COLORS.length]}" style="--size:calc(${PACK_SIZES[Math.min(i, PACK_SIZES.length - 1)]}px * var(--packs, 1))" data-action="pack" data-product="${p.id}" aria-label="Buy ${fmtNumber(p.credits)} credits${price ? ` for ${price}` : ""}"><span class="shape s-cookie12"><span class="num">${n}</span></span><b class="t-title num">${price || "No price"}</b></button>`;
+  return html`<button type="button" class="buy l-${PACK_COLORS[i % PACK_COLORS.length]}" style="--size:calc(${PACK_SIZES[Math.min(i, PACK_SIZES.length - 1)]}px * var(--packs, 1))" data-action="pack" data-product="${p.id}" aria-label="${n} ${price || "No price"}, buy ${fmtNumber(p.credits)} credits"><span class="shape s-cookie12"><span class="num">${n}</span></span> <b class="t-title num">${price || "No price"}</b></button>`;
 };
 
 export async function render(ctx) {

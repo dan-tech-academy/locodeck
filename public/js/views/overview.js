@@ -5,7 +5,7 @@ import { api, projectPath, enc } from "../api.js";
 import { baseLanguage, getAuthConfig, getBilling, invalidateProject, listProjects } from "../session.js";
 import { el, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { langClass, langShape, wave } from "../ui/look.js";
+import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { openDialog } from "../ui/dialog.js";
 import { toastError } from "../ui/toast.js";
@@ -374,13 +374,13 @@ export async function render(ctx) {
 
   const paint = () => {
     const langs = targets();
-    const written = html`<button type="button" class="pip" data-action="base" aria-haspopup="menu" aria-expanded="false" aria-label="Written in ${langName(base)}" data-tip="Written in ${langName(base)}">${langShape(base.tag, { size: 56 })}</button>`;
+    const written = html`<button type="button" class="pip" data-action="base" aria-haspopup="menu" aria-expanded="false" aria-label="Written in ${tagLabel(base.tag, langName(base))}" data-tip="Written in ${langName(base)}">${langShape(base.tag, { size: 56 })}</button>`;
     if (!stats.total_keys) {
       setHtml(
         ctx.root,
         html`${pageBar({
           title: title(project),
-          before: html`${written}${langs.map((l) => html`<button type="button" class="pip in" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${langName(l)}" data-tip="${langName(l)}">${langShape(l.tag, { size: 56 })}</button>`)}<button type="button" class="pip" data-action="add" data-tip="Add language" aria-label="Add language"><span class="shape s-cookie12 pip__add" style="--size: 56px" aria-hidden="true">${icon("plus")}</span></button>`,
+          before: html`${written}${langs.map((l) => html`<button type="button" class="pip in" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { size: 56 })}</button>`)}<button type="button" class="pip" data-action="add" data-tip="Add language" aria-label="Add language"><span class="shape s-cookie12 pip__add" style="--size: 56px" aria-hidden="true">${icon("plus")}</span></button>`,
         })}<div data-add hidden></div>${bring(slug)}`,
       );
       wireBring(ctx.root, slug, { onKeys: () => ctx.rerender() });

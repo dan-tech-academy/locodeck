@@ -61,6 +61,13 @@ export function tagMark(tag) {
   return rest.length ? html`<span class="shape__tag">${lang.toUpperCase()}<small>${rest.join("-")}</small></span>` : html`<span>${lang.toUpperCase()}</span>`;
 }
 
+// The spoken name of a button that shows only a language's shape: the tag one reads on it, then the
+// language.
+export function tagLabel(tag, name) {
+  const read = String(tag || "").replace(/-/g, " ").toUpperCase();
+  return !name || name.toLowerCase() === String(tag || "").toLowerCase() ? read : `${read}, ${name}`;
+}
+
 // A language's shape with its tag. `level` fills it with the wave; without a `label` it is
 // decoration next to a name that says the same.
 export function langShape(tag, { size = 0, level = null, label = "", cls = "", own = true } = {}) {

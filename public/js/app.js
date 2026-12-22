@@ -104,7 +104,8 @@ async function render() {
     shell.unmount();
     container = app;
   }
-  const root = document.createElement("div");
+  // the shell brings its own <main>
+  const root = document.createElement(layout === "shell" ? "div" : "main");
   root.className = layout === "shell" ? "view" : "view view--bare";
   container.replaceChildren(root);
   if (!firstRender) window.scrollTo(0, 0);

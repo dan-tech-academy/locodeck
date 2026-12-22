@@ -4,7 +4,7 @@ import { api, apiText, projectPath, enc } from "../api.js";
 import { baseLanguage, invalidateProject } from "../session.js";
 import { debounce, downloadText, esc, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { langClass, langShape, wave } from "../ui/look.js";
+import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { copyButton, errorBox, highlight, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
 import { langName, openProject } from "./shared.js";
 
@@ -97,7 +97,7 @@ export function handOver(file) {
 const deck = (languages, chosen, label) =>
   html`<div class="deck deck--s" role="group" aria-label="${label}">${languages.map(
     (l) =>
-      html`<button type="button" class="lang ${langClass(l.tag)}" data-tag="${l.tag}" aria-pressed="${String(l.tag === chosen)}" aria-label="${langName(l)}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
+      html`<button type="button" class="lang ${langClass(l.tag)}" data-tag="${l.tag}" aria-pressed="${String(l.tag === chosen)}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
   )}</div>`;
 
 function press(group, btn) {

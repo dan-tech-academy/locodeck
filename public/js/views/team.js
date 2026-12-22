@@ -55,7 +55,7 @@ const inviteCard = (i, owned) => html`<li class="seat seat--waiting ${personClas
   <div class="seat__top">${personShape(who(i))}<button type="button" class="btn btn--text" data-drop aria-label="Cancel the invite to ${i.email}"><span data-word>Cancel</span></button></div>
   <div class="seat__who"><h2 class="t-title">Waiting</h2><p class="truncate">${i.email}</p></div>
   ${jobChips(owned, slugsOf(i))}
-  <button type="button" class="btn btn--lang btn--lg btn--wide" data-link aria-label="Copy the invite link for ${i.email}">${icon("link")}<span>Copy invite link</span></button>
+  <button type="button" class="btn btn--lang btn--lg btn--wide" data-link aria-label="Copy invite link for ${i.email}">${icon("link")}<span>Copy invite link</span></button>
 </li>`;
 
 const freeSeat = html`<li class="seat seat--free"><button type="button" class="seat__open" data-open><span class="shape s-cookie12">${icon("seat")}</span><b class="t-title">Invite</b></button></li>`;

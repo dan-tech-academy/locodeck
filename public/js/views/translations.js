@@ -5,7 +5,7 @@ import { setQuery } from "../router.js";
 import { baseLanguage, getMe, invalidateProject, setShownLanguages, shownLanguages } from "../session.js";
 import { debounce, el, fmtNumber, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { langClass, langShape } from "../ui/look.js";
+import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, coverageParts, emptyState, errorBox, errorState, pageBar, setBusy, showFormError } from "../ui/widgets.js";
@@ -171,7 +171,7 @@ export async function render(ctx) {
       const l = find(btn.dataset.tag);
       const { level } = coverageParts(l);
       btn.setAttribute("aria-pressed", String(shown.includes(l.tag)));
-      btn.setAttribute("aria-label", `${langName(l)}, ${level}%`);
+      btn.setAttribute("aria-label", `${tagLabel(l.tag, langName(l))}, ${level}%`);
       btn.querySelector(".wave").style.setProperty("--level", level);
     }
   };
