@@ -2,23 +2,21 @@
 // address, opens it and chooses a new password, which signs them in. Mounted at /v1/auth/password.
 //
 // Asking answers the same whether an account has the address or not, and at the same time: the
-// lookup and the email happen after the answer. A link works once and for an hour. Setting the
-// password ends every sign-in, personal token and connected app the account had, since whoever knew
-// the old password may have made them; project API keys belong to their projects and stay.
+// lookup, the limits and the email come after the answer. A link works once and for an hour. Setting
+// the password ends every sign-in, personal token and connected app the account had, since whoever
+// knew the old password may have made them; project API keys belong to their projects and stay.
 //
 // It is off until the instance can send email (worker/email.ts).
 
 import { Hono } from "hono";
-import type { Context } from "hono";
 import { checkPassword, createPat, hashPassword } from "./auth.ts";
 import { mailer, resetEmail, sendEmail } from "./email.ts";
 import type { Mailer } from "./email.ts";
-import { limitAuthAttempt, resetEmailLimit, tooManyRequests } from "./limits.ts";
+import { limitAuthAttempt, resetEmailLimit } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { ApiError, EMAIL_RE, err, json, jsonObject, randomSecret, reqString, sha256hex } from "./util.ts";
+import { ApiError, EMAIL_RE, err, inBackground, json, jsonObject, randomSecret, reqString, sha256hex } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
-type Ctx = Context<Env>;
 
 export const passwordRoutes = new Hono<Env>();
 
@@ -43,12 +41,12 @@ function requireResetMailer(env: Bindings): Mailer {
   return mail;
 }
 
-function inBackground(c: Ctx, work: Promise<unknown>): void {
-  try {
-    c.executionCtx.waitUntil(work);
-  } catch {
-    /* no execution context (in-process callers): the work still runs, unawaited */
-  }
+// Where a link leads: the address it was asked for at, over https unless that is a machine's own
+// (local development). A domain may answer plain http too, and whoever asks for a link picks how.
+function linkOrigin(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  if (!/^(localhost|[\d.]+|\[.+\])$/.test(url.hostname)) url.protocol = "https:";
+  return url.origin;
 }
 
 passwordRoutes.post("/forgot", async (c) => {
@@ -56,27 +54,14 @@ passwordRoutes.post("/forgot", async (c) => {
   await limitAuthAttempt(c, "reset");
   const email = reqString(await jsonObject(c), "email", 254).trim().toLowerCase();
   if (!EMAIL_RE.test(email)) throw err(400, "validation", "Invalid email address", { field: "email" });
-  // The instance's own limit is told to everyone alike, so it says nothing about the address.
-  const limit = resetEmailLimit(c.env);
-  const sent = await c.env.DB
-    .prepare("SELECT COUNT(*) AS n FROM password_resets WHERE created_at > ?")
-    .bind(isoAt(Date.now() - DAY_MS))
-    .first<{ n: number }>();
-  if ((sent?.n ?? 0) >= limit) {
-    throw tooManyRequests(
-      3600,
-      "This instance has sent all the reset links it may for now. Try again later, or ask whoever runs it.",
-      "quota_exceeded",
-      { limit },
-    );
-  }
-  inBackground(c, sendLink(c.env, mail, email, new URL(c.req.url).origin));
+  inBackground(c, sendLink(c.env, mail, email, linkOrigin(c.req.url)));
   return json({ ok: true });
 });
 
 // Sends a link to the account with this address, if there is one and it may get another. The limits
-// are part of the insert, so requests that race cannot pass them together. A link whose email could
-// not be sent is forgotten, so the person can ask again at once.
+// are part of the insert, so requests that race cannot pass them together. The instance's own limit
+// goes to its log only: an answer that told it is reached would tell whose address used up the last
+// link. A link whose email could not be sent is forgotten, so the person can ask again at once.
 async function sendLink(env: Bindings, mail: Mailer, email: string, origin: string): Promise<void> {
   const db = env.DB;
   try {
@@ -85,6 +70,8 @@ async function sendLink(env: Bindings, mail: Mailer, email: string, origin: stri
     const token = randomSecret();
     const hash = await sha256hex(token);
     const now = Date.now();
+    const dayAgo = isoAt(now - DAY_MS);
+    const limit = resetEmailLimit(env);
     const stored = await db
       .prepare(
         `INSERT INTO password_resets (token_hash, user_id, created_at, expires_at)
@@ -98,13 +85,20 @@ async function sendLink(env: Bindings, mail: Mailer, email: string, origin: stri
         user.id,
         isoAt(now),
         isoAt(now + RESET_TTL_MINUTES * 60_000),
-        isoAt(now - DAY_MS),
-        resetEmailLimit(env),
+        dayAgo,
+        limit,
         RESETS_PER_ACCOUNT,
         isoAt(now - RESET_INTERVAL_MINUTES * 60_000),
       )
       .run();
-    if (!stored.meta.changes) return;
+    if (!stored.meta.changes) {
+      const sent = await db.prepare("SELECT COUNT(*) AS n FROM password_resets WHERE created_at > ?").bind(dayAgo).first<{ n: number }>();
+      if ((sent?.n ?? 0) >= limit) {
+        const message = "no more password reset links go out for now: the instance has sent all it may in 24 hours (RESET_EMAIL_DAILY_LIMIT)";
+        console.warn(JSON.stringify({ level: "warn", message, limit }));
+      }
+      return;
+    }
     try {
       // after the #, where neither a server log nor a referrer header sees the token
       await sendEmail(mail, user.email, resetEmail(`${origin}/#/reset?token=${token}`));
@@ -153,7 +147,7 @@ passwordRoutes.post("/reset", async (c) => {
     db.prepare(`UPDATE password_resets SET used_at = ?2 WHERE used_at IS NULL AND user_id = ${LINK_OWNER}`).bind(hash, now),
   ]);
   if (!changed.meta.changes) throw linkExpired();
-  const pat = await createPat(db, user.id, "login");
+  const pat = await createPat(db, user.id, "login", { passwordHash });
   return json({ user: { id: user.id, email: user.email, name: user.name }, token: pat.token });
 });
 

@@ -134,26 +134,34 @@ test("password reset links are limited per client address, and tries at deleting
   assert.equal((await get("/v1/me", { token: user.token })).status, 200);
 });
 
-test("the instance sends so many reset links in 24 hours, and says so alike for every address", { skip: NEEDS_STATE }, async () => {
+test("the instance sends so many reset links in 24 hours; past that it answers as usual and sends nothing", { skip: NEEDS_STATE }, async () => {
+  // the links sent are other people's, so the account that asks is not at its own limit
+  const others = await newUser("reset-cap-others");
   const user = await newUser("reset-cap");
   const LIMIT = 100; // RESET_EMAIL_DAILY_LIMIT in wrangler.jsonc
   const sent = (n, ago) => `
     INSERT INTO password_resets (token_hash, user_id, created_at, expires_at)
     WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})
-    SELECT 'limits-${ago}-' || i, id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${ago} hours'), '2000-01-01T00:00:00.000Z' FROM n, users WHERE email = '${user.email}'`;
+    SELECT 'limits-${ago}-' || i, id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${ago} hours'), '2000-01-01T00:00:00.000Z' FROM n, users WHERE email = '${others.email}'`;
+  const links = () => d1(`SELECT COUNT(*) AS n FROM password_resets r JOIN users u ON u.id = r.user_id WHERE u.email = '${user.email}'`)[0].n;
   const mark = d1("SELECT COUNT(*) AS n FROM password_resets")[0].n;
   // yesterday's links do not count
-  d1(`${sent(LIMIT, 25)}; ${sent(LIMIT - mark - 1, 3)}`);
+  d1(`${sent(LIMIT, 25)}; ${sent(LIMIT - mark, 3)}`);
   try {
-    assert.equal((await post("/v1/auth/password/forgot", { email: `limits-nobody-${RUN}@example.com` })).status, 200);
-    d1(sent(1, 4));
+    // An answer that told the limit is reached would tell whose address has an account: someone who
+    // had used up all links but one could ask for an address and see whether that took the last.
     for (const email of [user.email, `limits-nobody-${RUN}@example.com`]) {
-      const refused = await post("/v1/auth/password/forgot", { email });
-      assert.equal(refused.status, 429);
-      assert.equal(refused.headers.get("retry-after"), "3600");
-      assert.equal(refused.body.error.code, "quota_exceeded");
-      assert.equal(refused.body.error.details.limit, LIMIT);
+      const res = await post("/v1/auth/password/forgot", { email });
+      assert.deepEqual([res.status, res.body], [200, { ok: true }]);
     }
+    await delay(500);
+    assert.equal(links(), 0);
+
+    // with one less sent today, the same request gets its link
+    d1("DELETE FROM password_resets WHERE token_hash = 'limits-3-1'");
+    assert.equal((await post("/v1/auth/password/forgot", { email: user.email })).status, 200);
+    for (let i = 0; i < 20 && links() === 0; i++) await delay(100);
+    assert.equal(links(), 1);
   } finally {
     d1("DELETE FROM password_resets WHERE token_hash LIKE 'limits-%'");
   }

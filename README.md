@@ -397,7 +397,7 @@ Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Wo
 | Sign-ups | 5 a minute | client address |
 | Password reset links asked for | 5 a minute | client address |
 | Password reset links sent | 1 every 2 minutes and 5 in 24 hours; more requests get the usual answer and send nothing | account |
-| Password reset links sent | 100 in 24 hours | the whole instance |
+| Password reset links sent | 100 in 24 hours; past that too, requests get the usual answer and send nothing, and the Worker logs it | the whole instance |
 | Sign-in requests approved in the browser (`login --project`) | 5 a minute | client address |
 | Sign-in codes looked up, approved or denied | 10 a minute | signed-in account |
 | REST API and MCP requests | 100 units per 10 seconds: a read costs 1, a write 2 | signed-in account (all its tokens and connected apps together, also in projects of an owner whose team it is on); project API key for writes, key and client address for reads; client address without valid credentials |

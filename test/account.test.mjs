@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { STATE, d1 } from "./local-d1.mjs";
 
@@ -36,6 +37,35 @@ const get = (path, token) => call("GET", path, { token });
 const post = (path, body, token) => call("POST", path, { body, token });
 const put = (path, body, token) => call("PUT", path, { body, token });
 const deleteAccount = (token, password = PASSWORD) => call("DELETE", "/v1/me", { token, body: { password } });
+
+// A JSON request over node:http, which can hold back its body and name another host. It sends the
+// headers, and with them the credentials, at once; finish(body) sends the rest and returns the answer.
+function openRequest(method, path, { token, host } = {}) {
+  const req = httpRequest(`${BASE}${path}`, {
+    method,
+    headers: {
+      "content-type": "application/json",
+      "transfer-encoding": "chunked",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(host ? { host } : {}),
+    },
+  });
+  const answer = new Promise((resolve, reject) => {
+    req.once("error", reject);
+    req.once("response", async (res) => {
+      let text = "";
+      for await (const chunk of res) text += chunk;
+      resolve({ status: res.statusCode, body: JSON.parse(text) });
+    });
+  });
+  req.write(" "); // a space JSON allows in front, so the request is under way
+  return {
+    finish(body) {
+      req.end(JSON.stringify(body));
+      return answer;
+    },
+  };
+}
 
 function expectStatus(res, status, what = "") {
   assert.equal(res.status, status, `${what} ${JSON.stringify(res.body)}`.trim());
@@ -77,9 +107,8 @@ async function join(owner, user, projects) {
   expectStatus(await post(`/v1/invites/${sent.id}/accept`, { token: secret }, user.token), 200, "accept");
 }
 
-// Connects an app to the user's account over OAuth, as its consent screen does, and returns its
-// access token for the MCP endpoint.
-async function connectApp(user) {
+// An app asks for access over OAuth, up to the request its consent screen decides about.
+async function askForAccess() {
   const redirectUri = "http://127.0.0.1:9/callback";
   const client = expectStatus(await post("/oauth/register", { client_name: "Test Agent", redirect_uris: [redirectUri], token_endpoint_auth_method: "none" }), 201);
   const verifier = randomBytes(32).toString("base64url");
@@ -93,15 +122,21 @@ async function connectApp(user) {
     scope: "read write translate",
   });
   const step = await fetch(url, { redirect: "manual" });
-  const requestId = step.headers.get("location").split("/").pop();
-  const { redirect_to } = expectStatus(await post(`/v1/oauth/requests/${requestId}/approve`, undefined, user.token), 200, "approve");
+  return { clientId: client.client_id, redirectUri, verifier, requestId: step.headers.get("location").split("/").pop() };
+}
+const approve = (user, requestId) => post(`/v1/oauth/requests/${requestId}/approve`, undefined, user.token);
+
+// Connects an app to the user's account and returns its access token for the MCP endpoint.
+async function connectApp(user) {
+  const { clientId, redirectUri, verifier, requestId } = await askForAccess();
+  const { redirect_to } = expectStatus(await approve(user, requestId), 200, "approve");
   const res = await fetch(`${BASE}/oauth/token`, {
     method: "POST",
     body: new URLSearchParams({
       grant_type: "authorization_code",
       code: new URL(redirect_to).searchParams.get("code"),
       code_verifier: verifier,
-      client_id: client.client_id,
+      client_id: clientId,
       redirect_uri: redirectUri,
     }),
   });
@@ -178,6 +213,15 @@ test("asking for a reset link answers the same for every address, and only an ac
   for (const body of [{}, { email: "" }, { email: "not-an-address" }, { email: 5 }]) {
     assert.equal(expectError(await post("/v1/auth/password/forgot", body), 400, "validation").details.field, "email");
   }
+});
+
+test("the link leads to where it was asked for, over https", { skip: SKIP }, async () => {
+  const user = await newUser("elsewhere");
+  // plain http is for this machine only, as in the test above; Cloudflare serves every other host over https
+  const asked = openRequest("POST", "/v1/auth/password/forgot", { host: "locodeck.example.com" });
+  assert.deepEqual(await asked.finish({ email: user.email }), { status: 200, body: { ok: true } });
+  const [email] = await waitForEmails(user.email, 1);
+  assert.match(linkIn(email), /^https:\/\/locodeck\.example\.com\/#\/reset\?token=/);
 });
 
 test("an account gets a link at most every 2 minutes and 5 a day; asking more answers the same", { skip: SKIP }, async () => {
@@ -259,6 +303,30 @@ test("a link past its hour does not work, and of two requests with one link only
   const both = await Promise.all(["new-password-1", "new-password-2"].map(async (password) => ({ password, res: await reset(token, password) })));
   assert.deepEqual(both.map(({ res }) => res.status).sort(), [200, 410]);
   for (const { password, res } of both) expectStatus(await logIn(twice, password), res.status === 200 ? 200 : 401, password);
+});
+
+test("nothing begun with the old password or an old session outlives a reset", { skip: SKIP }, async () => {
+  const tokensOf = async (session) => expectStatus(await get("/v1/auth/tokens", session), 200).data.map((t) => t.name);
+
+  // a request for a personal token that was let in before the reset and sends its body after it
+  const held = await newUser("held");
+  const heldLink = await resetToken(held);
+  const request = openRequest("POST", "/v1/auth/tokens", { token: held.token });
+  await delay(400);
+  const { token: afterHeld } = expectStatus(await reset(heldLink, "new-password-1"), 200, "reset");
+  expectError(await request.finish({ name: "kept" }), 401, "unauthorized");
+  assert.deepEqual(await tokensOf(afterHeld), ["login"]);
+
+  // sign-ins with the old password and approvals of apps that race the reset: whichever comes first,
+  // the reset's own sign-in is the only access left
+  const racer = await newUser("racer");
+  const link = await resetToken(racer);
+  const requests = await Promise.all(Array.from({ length: 5 }, () => askForAccess()));
+  const racing = [...Array.from({ length: 8 }, () => logIn(racer, PASSWORD)), ...requests.map(({ requestId }) => approve(racer, requestId))];
+  const { token: session } = expectStatus(await reset(link, "new-password-1"), 200, "reset");
+  for (const res of await Promise.all(racing)) assert.ok([200, 401].includes(res.status), JSON.stringify(res));
+  assert.deepEqual(await tokensOf(session), ["login"]);
+  assert.deepEqual(expectStatus(await get("/v1/oauth/grants", session), 200).data, []);
 });
 
 test("someone who runs the instance can make a link by hand, as the README shows", { skip: SKIP }, async () => {

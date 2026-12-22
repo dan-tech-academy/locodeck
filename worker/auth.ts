@@ -200,13 +200,22 @@ export function requireScope(actor: Actor | null, scope: "read" | "write" | "tra
   return actor;
 }
 
-export async function createPat(db: D1Database, userId: string, name: string): Promise<{ id: string; token: string }> {
+// What a personal token is made on: the password the person just proved they know, by the hash it
+// was checked against, or the session that asks.
+export type TokenGround = { passwordHash: string } | { tokenId: string };
+
+// The statement that stores the token checks its ground once more. A password reset, a log-out or
+// the account's deletion may have happened since the request was let in, and must leave no token
+// behind that was asked for with the old password or session.
+export async function createPat(db: D1Database, userId: string, name: string, ground: TokenGround): Promise<{ id: string; token: string }> {
   const id = crypto.randomUUID();
   const token = randomToken("pat");
-  const hash = await sha256hex(token);
-  await db
-    .prepare("INSERT INTO tokens (id, user_id, name, token_hash) VALUES (?, ?, ?, ?)")
-    .bind(id, userId, name, hash)
+  const byPassword = "passwordHash" in ground;
+  const holds = byPassword ? "SELECT 1 FROM users WHERE id = ?2 AND password_hash = ?5" : "SELECT 1 FROM tokens WHERE id = ?5 AND user_id = ?2";
+  const stored = await db
+    .prepare(`INSERT INTO tokens (id, user_id, name, token_hash) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (${holds})`)
+    .bind(id, userId, name, await sha256hex(token), byPassword ? ground.passwordHash : ground.tokenId)
     .run();
+  if (!stored.meta.changes) throw err(401, "unauthorized", byPassword ? "Invalid email or password" : "Missing or invalid credentials");
   return { id, token };
 }

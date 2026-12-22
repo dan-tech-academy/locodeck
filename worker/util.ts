@@ -29,6 +29,16 @@ export function json(data: unknown, status = 200): Response {
   });
 }
 
+// Lets work go on after the answer is sent, or when the client has gone: Cloudflare may stop a request
+// at either. Work that can fail handles its own failure.
+export function inBackground(c: { readonly executionCtx: { waitUntil(work: Promise<unknown>): void } }, work: Promise<unknown>): void {
+  try {
+    c.executionCtx.waitUntil(work);
+  } catch {
+    /* no execution context (in-process callers): the work still runs, unawaited */
+  }
+}
+
 export function uuid(): string {
   return crypto.randomUUID();
 }

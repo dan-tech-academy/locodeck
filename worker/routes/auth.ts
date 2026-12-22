@@ -60,7 +60,7 @@ authRoutes.post("/signup", async (c) => {
   const user = c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)").bind(id, email, name, pwHash);
   await c.env.DB.batch(billingEnabled(c.env) ? [user, accountPlanInsert(c.env.DB, id)] : [user]);
 
-  const pat = await createPat(c.env.DB, id, "signup");
+  const pat = await createPat(c.env.DB, id, "signup", { passwordHash: pwHash });
   return json({ user: { id, email, name }, token: pat.token }, 201);
 });
 
@@ -80,7 +80,7 @@ authRoutes.post("/login", async (c) => {
   const ok = await verifyPassword(password, user.password_hash);
   if (!ok) throw err(401, "unauthorized", "Invalid email or password");
 
-  const pat = await createPat(c.env.DB, user.id, "login");
+  const pat = await createPat(c.env.DB, user.id, "login", { passwordHash: user.password_hash });
   return json({ user: { id: user.id, email: user.email, name: user.name }, token: pat.token });
 });
 
@@ -116,7 +116,7 @@ authRoutes.post("/tokens", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100) || "token";
-  const pat = await createPat(c.env.DB, actor.userId, name);
+  const pat = await createPat(c.env.DB, actor.userId, name, { tokenId: actor.tokenId });
   return json({ id: pat.id, token: pat.token }, 201);
 });
 

@@ -996,27 +996,32 @@ oauthApiRoutes.post("/requests/:id/approve", async (c) => {
   const now = nowIso();
   // One transaction: the request is consumed together with the grant and the code it produces,
   // so it is decided once even when approve and deny race, and the scheduled cleanup cannot
-  // remove the grant between the two writes.
-  const pending = "EXISTS (SELECT 1 FROM oauth_requests WHERE id = ?)";
+  // remove the grant between the two writes. The session has to be there still: a password reset
+  // that ended it since the request was let in leaves no app connected by it.
+  const session = "EXISTS (SELECT 1 FROM tokens WHERE id = ?)";
+  const pending = `EXISTS (SELECT 1 FROM oauth_requests WHERE id = ?) AND ${session}`;
   const results = await db.batch([
     db
       .prepare(
         `INSERT INTO oauth_grants (id, user_id, client_id, scope, resource) SELECT ?, ?, ?, ?, ? WHERE ${pending}
          ON CONFLICT(user_id, client_id) DO UPDATE SET scope = excluded.scope, resource = excluded.resource`,
       )
-      .bind(uuid(), user.userId, req.client_id, req.scope, req.resource, req.id),
+      .bind(uuid(), user.userId, req.client_id, req.scope, req.resource, req.id, user.tokenId),
     db
       .prepare(
         `INSERT INTO oauth_codes (code_hash, grant_id, redirect_uri, code_challenge, scope, resource, expires_at)
          SELECT ?, g.id, ?, ?, ?, ?, ? FROM oauth_grants g WHERE g.user_id = ? AND g.client_id = ? AND ${pending}`,
       )
-      .bind(await sha256hex(code), req.redirect_uri, req.code_challenge, req.scope, req.resource, isoIn(CODE_TTL), user.userId, req.client_id, req.id),
+      .bind(await sha256hex(code), req.redirect_uri, req.code_challenge, req.scope, req.resource, isoIn(CODE_TTL), user.userId, req.client_id, req.id, user.tokenId),
     db
       .prepare(`UPDATE oauth_clients SET granted_at = COALESCE(granted_at, ?), last_used_at = ? WHERE id = ? AND ${pending}`)
-      .bind(now, now, req.client_id, req.id),
-    db.prepare("DELETE FROM oauth_requests WHERE id = ?").bind(req.id),
+      .bind(now, now, req.client_id, req.id, user.tokenId),
+    db.prepare(`DELETE FROM oauth_requests WHERE id = ? AND ${session}`).bind(req.id, user.tokenId),
+    db.prepare("SELECT 1 AS found FROM tokens WHERE id = ?").bind(user.tokenId),
   ]);
-  if (!results[1].meta.changes) throw alreadyDecided();
+  if (!results[1].meta.changes) {
+    throw results[4].results?.length ? alreadyDecided() : err(401, "unauthorized", "Missing or invalid credentials");
+  }
   const origin = new URL(c.req.url).origin;
   return json({ redirect_to: redirectWith(req.redirect_uri, { code, state: req.state, iss: origin }) });
 });
