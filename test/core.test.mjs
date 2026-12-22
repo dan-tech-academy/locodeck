@@ -6,9 +6,9 @@
 // starts, and is skipped without it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
+import { STATE, d1 } from "./local-d1.mjs";
 import { bulkUpsertTranslations, writeCells } from "../worker/core.ts";
 import {
   applySubscription,
@@ -920,9 +920,8 @@ test("machine translation keeps the credits of the strings it stored, gives back
 
 // ---------- the test server, with billing off ----------
 
-// set by test/run.mjs for the first group of suites: the server with billing off and its database
+// set by test/run.mjs for the first group of suites: the server with billing off
 const SERVER = process.env.LOCODECK_TEST_BASE;
-const STATE = process.env.LOCODECK_TEST_STATE;
 const NO_SERVER = !(SERVER && STATE) && "needs the test server with billing off and its local database (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 
@@ -935,15 +934,6 @@ async function call(method, path, { token, body } = {}) {
   return { status: res.status, body: await res.json().catch(() => null) };
 }
 
-// Runs SQL on the server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync("npx", ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 
 test("with billing off, writes count no words and the hourly cron writes nothing for them", { skip: NO_SERVER }, async () => {
   const signup = await call("POST", "/v1/auth/signup", { body: { email: `core-off-${RUN}@example.com`, password: "password123", name: "Off" } });

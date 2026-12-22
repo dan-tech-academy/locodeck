@@ -1,21 +1,20 @@
 // What the suites that run against the billing test server share (test/billing.test.mjs,
-// test/seats.test.mjs, test/account-billing.test.mjs): a stand-in for Polar's API, signed webhook deliveries, Polar's subscription
-// shape, and SQL on the server's local database. test/run.mjs starts that server with Polar's API
-// pointed at LOCODECK_TEST_POLAR_PORT and gives it the webhook secret in
-// LOCODECK_TEST_POLAR_WEBHOOK_SECRET; the suites run one after the other, each serving the stand-in
-// on that port while it runs.
+// test/seats.test.mjs, test/account-billing.test.mjs): a stand-in for Polar's API, signed webhook
+// deliveries, Polar's subscription shape, and an account's plan set in the server's local database.
+// test/run.mjs starts that server with Polar's API pointed at LOCODECK_TEST_POLAR_PORT and gives it
+// the webhook secret in LOCODECK_TEST_POLAR_WEBHOOK_SECRET; the suites run one after the other, each
+// serving the stand-in on that port while it runs.
 //
 // The server keeps product prices for 10 minutes, per isolate and per product, so every suite
 // serves the same products, as configured in test/run.mjs: Plus sold per seat ($9 a seat, at least
 // one, the owner's), Pro at a fixed $20 plus $9 a seat, and three credit packs.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { spawnSync } from "node:child_process";
 import { createHmac, randomUUID } from "node:crypto";
+import { d1 } from "./local-d1.mjs";
 
 export const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8789";
-// set by test/run.mjs: the billing server's local database and its webhook secret
-export const STATE = process.env.LOCODECK_TEST_STATE;
+// set by test/run.mjs: the billing server's webhook secret
 export const SECRET = process.env.LOCODECK_TEST_POLAR_WEBHOOK_SECRET;
 const POLAR_PORT = Number(process.env.LOCODECK_TEST_POLAR_PORT || 8790);
 
@@ -282,16 +281,6 @@ export const subscription = (user, fields = {}) => ({
 
 // ---------- the local database ----------
 
-// Runs SQL on the billing server's local database and returns the rows of every statement.
-export function d1(command) {
-  const res = spawnSync(
-    "npx",
-    ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 export const literal = (value) => (value === null ? "NULL" : typeof value === "number" ? String(value) : `'${String(value).replace(/'/g, "''")}'`);
 export const setAccount = (user, columns) =>
   d1(`UPDATE account_plans SET ${Object.entries(columns).map(([k, v]) => `${k} = ${literal(v)}`).join(", ")} WHERE user_id = ${literal(user.id)}`);

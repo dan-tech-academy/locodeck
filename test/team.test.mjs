@@ -4,13 +4,11 @@
 // server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
+import { STATE, d1 } from "./local-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const ORIGIN = new URL(BASE).origin;
-// set by test/run.mjs: the local database of the test server
-const STATE = process.env.LOCODECK_TEST_STATE;
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 // 1x1 transparent PNG
@@ -44,15 +42,6 @@ function expectError(res, status, code, what = "") {
   return res.body.error;
 }
 
-// Runs SQL on the test server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync("npx", ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 const literal = (value) => `'${String(value).replace(/'/g, "''")}'`;
 
 async function newUser(name) {
@@ -389,7 +378,7 @@ test("people outside the team get 404 on the owner's projects and their members"
 test("a member can approve a CLI's sign-in to the project; the key is recorded as theirs", async () => {
   const { owner, member, stranger, app } = state;
   // an address of its own, so starting a sign-in does not use the allowance of the other suites
-  const started = expectStatus(await post("/v1/auth/device", { project: app.slug }, undefined, { "cf-connecting-ip": "203.0.113.91" }), 201);
+  const started = expectStatus(await post("/v1/auth/device", { project: app.slug }, undefined, { "cf-connecting-ip": "192.0.2.91" }), 201);
   const code = encodeURIComponent(started.user_code);
   assert.deepEqual(expectStatus(await get(`/v1/auth/device/${code}`, member.token), 200).project, ref(app));
   assert.equal(expectStatus(await get(`/v1/auth/device/${code}`, stranger.token), 200).project, null);
@@ -819,7 +808,7 @@ test("a CLI sign-in a member approved gives no key once they have lost access to
   await join(owner, member, [project]);
   const keyCount = async () => expectStatus(await get(`/v1/projects/${project.slug}/api-keys`, owner.token), 200).data.length;
   // an address of its own, so starting a sign-in does not use the allowance of the other tests
-  const started = expectStatus(await post("/v1/auth/device", { project: project.slug }, undefined, { "cf-connecting-ip": "203.0.113.92" }), 201);
+  const started = expectStatus(await post("/v1/auth/device", { project: project.slug }, undefined, { "cf-connecting-ip": "192.0.2.92" }), 201);
   expectStatus(await post(`/v1/auth/device/${encodeURIComponent(started.user_code)}/approve`, undefined, member.token), 200, "approve");
   const collect = () => post("/v1/auth/device/token", { device_code: started.device_code });
 

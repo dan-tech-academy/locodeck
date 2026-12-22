@@ -4,12 +4,10 @@
 // starting and on checking codes are in test/limits.test.mjs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { STATE, d1 } from "./local-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
-// set by test/run.mjs: the local database of the test server, for aging rows with wrangler d1 execute
-const STATE = process.env.LOCODECK_TEST_STATE;
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 const CODE = /^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/;
@@ -32,16 +30,6 @@ const collect = (deviceCode) => api("/v1/auth/device/token", { method: "POST", b
 const lookUp = (code, token) => api(`/v1/auth/device/${encodeURIComponent(code)}`, { token });
 const decide = (code, action, token) => api(`/v1/auth/device/${encodeURIComponent(code)}/${action}`, { method: "POST", token });
 
-// Runs SQL on the test server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync(
-    "npx",
-    ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 const stored = (userCode) => userCode.replace("-", "");
 
 async function newUser(name) {

@@ -5,7 +5,8 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { BASE, SECRET, STATE, d1, literal, polar, setAccount, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
+import { STATE, d1 } from "./local-d1.mjs";
+import { BASE, SECRET, literal, polar, setAccount, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
 
 const ORIGIN = new URL(BASE).origin;
 const UPGRADE_URL = `${ORIGIN}/#/billing`;

@@ -8,17 +8,16 @@
 // translation counter, which would make their translate calls fail.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { STATE, d1 } from "./local-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
-// set by test/run.mjs: the local database of the test server, read and changed with wrangler d1 execute
-const STATE = process.env.LOCODECK_TEST_STATE;
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
 const RUN = randomBytes(4).toString("hex");
@@ -73,16 +72,6 @@ async function freshWindow(periodSeconds, neededSeconds) {
   if (left < neededSeconds * 1000) await delay(left + 50);
 }
 
-// Runs SQL on the test server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync(
-    "npx",
-    ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 
 const utcDay = () => new Date().toISOString().slice(0, 10);
 const mtUsed = () => d1(`SELECT used FROM usage_daily WHERE day = '${utcDay()}' AND metric = 'mt_chars'`)[0]?.used ?? 0;

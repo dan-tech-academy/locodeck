@@ -4,7 +4,8 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { BASE, SECRET, STATE, d1, deliver, polar, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
+import { STATE, d1 } from "./local-d1.mjs";
+import { BASE, SECRET, deliver, polar, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
 
 const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database and its webhook secret (run through npm test)";
 const RUN = randomBytes(4).toString("hex");

@@ -9,11 +9,10 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { STATE, d1 } from "./local-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
-// set by test/run.mjs: the test server's local database, for aging rows with wrangler d1 execute, and
-// its log
-const STATE = process.env.LOCODECK_TEST_STATE;
+// set by test/run.mjs: the test server's log
 const LOG = process.env.LOCODECK_TEST_LOG;
 const SKIP = (!STATE || !LOG) && "needs the local test database and the server's log (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
@@ -48,15 +47,6 @@ function expectError(res, status, code, what = "") {
   return res.body.error;
 }
 
-// Runs SQL on the test server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync("npx", ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 
 // Whether the local bucket holds an object.
 function stored(key) {

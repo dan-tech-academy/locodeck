@@ -8,13 +8,12 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { createCheckout, creditPacks, planPrice, polarBaseUrl, priceOf, productPrice, seatPriceOf } from "../worker/polar.ts";
+import { STATE, d1 } from "./local-d1.mjs";
 import {
   BASE,
   NEXT_PERIOD,
   PERIOD,
   SECRET,
-  STATE,
-  d1,
   deliver,
   iso,
   literal,
