@@ -136,6 +136,8 @@ app.get("/device", (c) => {
   const code = new URL(c.req.url).searchParams.get("code");
   return c.redirect(code ? `/#/device?code=${encodeURIComponent(code)}` : "/#/device", 302);
 });
+// The public pages under the addresses people type and link to (worker/site.ts).
+for (const page of ["/pricing", "/terms", "/privacy"]) app.get(page, (c) => c.redirect(`/#${page}`, 302));
 app.all("/mcp", (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
 app.route("/", cliDistRoutes);
 

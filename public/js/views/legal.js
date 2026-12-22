@@ -1,0 +1,104 @@
+// Terms and Privacy: one clause, one tile. Who runs the instance, their contact and the law that
+// applies come from the instance's settings (SITE_*); what is not set shows as a marked gap.
+import { getAuthConfig } from "../session.js";
+import { githubButton, siteFoot, siteTop } from "../site.js";
+import { html, on } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
+import { wave } from "../ui/look.js";
+
+const UPDATED = "22 December 2026";
+
+const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
+const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, "contact email"));
+const mark = (shape, glyph) => html`<span class="shape s-${shape}" aria-hidden="true">${icon(glyph)}</span>`;
+
+// span is the tile's width of 12; a palette makes it a promise, none a plain rule
+function clause({ span = 4, palette = "", shape = "", title, big = Boolean(palette) && span > 4, body }) {
+  return html`<section class="tile${palette ? ` tile--lang l-${palette}` : ""}${span === 4 ? "" : ` is-${span}`}">${shape}<h2 class="${big ? "t-display" : "t-head"}">${title}</h2>${body}</section>`;
+}
+
+function terms(site) {
+  return html`<section class="legal__head"><h1 class="t-hero">Fair terms.</h1><p class="t-sub muted">${UPDATED}</p></section>
+    <div class="legal">
+      ${clause({ span: 7, palette: "coral", shape: mark("cookie9", "strings"), title: "Your words stay yours.", body: html`<p>You own every string, translation and screenshot you add. locodeck stores and processes them to run the service, and for nothing else.</p>` })}
+      ${clause({ span: 5, palette: "mint", shape: mark("gem", "refresh-cw"), title: "Cancel any time.", body: html`<p>Your plan runs to the end of the period you paid for, and credits you bought stay. Deleting your account ends both at once.</p>` })}
+      ${clause({ title: "Polar takes the payment.", body: html`<p>Polar is the seller of plans and credits. It charges you, adds tax and sends the invoice. Payments are not refunded unless the law requires it.</p>` })}
+      ${clause({ title: "AI slips up.", body: html`<p>Read machine translations before you ship them.</p>` })}
+      ${clause({ title: "One person, one account.", body: html`<p>Keep your password and API keys to yourself. You answer for what they do.</p>` })}
+      ${clause({ title: "Play fair.", body: html`<p>No attacks, nothing illegal, nothing that isn’t yours to share. Breaking this closes the account.</p>` })}
+      ${clause({ title: "No warranty.", body: html`<p>locodeck comes as is. If it fails you, the most it owes you is what you paid in the last 12 months.</p>` })}
+      ${clause({ title: "Who runs this?", body: html`<p>${fact(site.operator, "full name")}<br>${contactOf(site)}<br>Law of ${fact(site.country, "country")}</p>` })}
+      <section class="tile tile--ink is-row"><div><h2 class="t-display">Or run your own.</h2><p>The code is open under MIT. On your own server, these terms don’t apply.</p></div>${githubButton("GitHub", "btn--block btn--lg")}</section>
+    </div>`;
+}
+
+const VIEWERS = [
+  ["loco", "locodeck", "peri", "To run the service, and for nothing else."],
+  ["team", "Your team", "lime", "Only in the projects you share."],
+  ["cf", "Cloudflare", "amber", "Hosts locodeck, sends its emails and runs the AI translation. Your words don’t train it."],
+  ["polar", "Polar", "violet", "Sells the plans and credits."],
+  ["rest", "Anyone else", "mint", "No ads, no trackers, nothing sold."],
+];
+const DATA = [
+  ["Name", "users", "loco team cf"],
+  ["Email", "mail", "loco team cf polar"],
+  ["Strings and translations", "strings", "loco team cf"],
+  ["Edit history", "history", "loco team cf"],
+  ["Screenshots", "image", "loco team cf"],
+  ["Plan and credits", "sparkle", "loco cf polar"],
+  ["IP address", "globe", "loco cf polar"],
+  ["Card", "credit-card", "polar"],
+  ["Password", "lock", ""],
+  ["API keys", "key", ""],
+];
+
+function privacy(site) {
+  const kept = (palette, shape, unit, what) => html`<div class="l-${palette}"><dt>${shape}${unit}</dt><dd>${what}</dd></div>`;
+  return html`<section class="hero who" data-who>
+      ${wave(0, "xl")}
+      <h1 class="t-hero">Who sees what?</h1>
+      <div class="group group--lang group--wrap" role="group" aria-label="Who">${VIEWERS.map(([id, name]) => html`<button type="button" class="btn btn--lg" data-viewer="${id}">${name}</button>`)}</div>
+      <ul class="data" aria-label="What locodeck keeps">${DATA.map(([name, glyph]) => html`<li class="datum">${icon(glyph)}${name}<span data-eye></span><span class="sr-only" data-says></span></li>`)}</ul>
+      <p class="t-title" aria-live="polite" data-note></p>
+    </section>
+    <div class="legal">
+      ${clause({
+        span: 7,
+        title: "Then it’s gone.",
+        big: true,
+        body: html`<dl>${kept("mint", html`<span class="shape s-cookie7"><span>7</span></span>`, "days", "Server logs")}${kept("sky", html`<span class="shape s-cookie12"><span>30</span></span>`, "days", "Usage totals, payment events, the random id of a deleted account")}${kept("coral", html`<span class="shape s-sunny">${icon("trash")}</span>`, "your call", "Projects and everything in them")}</dl>`,
+      })}
+      ${clause({ span: 5, palette: "lime", shape: mark("clover", "download"), title: "Take it with you.", body: html`<p>Export every language, any time. Delete your account from its menu. What you wrote in other people’s projects stays, without your name. For anything else, write to ${contactOf(site)}.</p>` })}
+      ${clause({ palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
+      ${clause({ palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, the last project you opened and the theme you picked.</p>` })}
+      ${clause({ title: "Who runs this?", body: html`<p>${fact(site.operator, "full name")}<br>${contactOf(site)}<br>${UPDATED}</p>` })}
+    </div>`;
+}
+
+export async function render(ctx) {
+  const isTerms = ctx.route.pattern === "/terms";
+  ctx.setTitle(isTerms ? "Terms" : "Privacy");
+  const { site } = await getAuthConfig();
+  if (ctx.signal.aborted || !site) return;
+  const { root, signal } = ctx;
+  root.innerHTML = String(html`<div class="site">${siteTop({ page: "" })}${isTerms ? terms(site) : privacy(site)}${siteFoot()}</div>`);
+  if (isTerms) return;
+
+  root.querySelector(".legal > .is-7").classList.add("keep");
+  const paint = (viewer) => {
+    const [id, , palette, note] = VIEWERS.find(([v]) => v === viewer);
+    const sees = DATA.map(([, , who]) => who.split(" ").includes(id));
+    const hero = root.querySelector("[data-who]");
+    hero.className = `hero who l-${palette}`;
+    hero.querySelector(".wave").style.setProperty("--level", Math.round((sees.filter(Boolean).length / DATA.length) * 100));
+    root.querySelector("[data-note]").textContent = note;
+    for (const b of root.querySelectorAll("[data-viewer]")) b.setAttribute("aria-pressed", String(b.dataset.viewer === id));
+    root.querySelectorAll(".datum").forEach((li, i) => {
+      li.classList.toggle("is-seen", sees[i]);
+      li.querySelector("[data-eye]").innerHTML = String(icon(sees[i] ? "eye" : "eye-off"));
+      li.querySelector("[data-says]").textContent = sees[i] ? ": seen" : ": not seen";
+    });
+  };
+  on(root, "click", "[data-viewer]", (e, b) => paint(b.dataset.viewer), { signal });
+  paint("loco");
+}

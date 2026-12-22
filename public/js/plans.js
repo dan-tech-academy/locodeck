@@ -1,8 +1,9 @@
 // Plans, seats and billing helpers shared by the pricing, billing and team views and by
 // every place that shows an API error. They only build strings and markup, so they also run in
 // Node for tests.
-import { html, raw, fmtNumber, plural } from "./ui/dom.js";
+import { html, fmtNumber, plural } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
+import { wave } from "./ui/look.js";
 
 // Where an "Upgrade" action leads. The API's details.upgrade_url names the same page on this
 // origin; the hash route keeps the navigation inside the app.
@@ -240,28 +241,73 @@ export function billingChanged(before, after) {
   return (Number(after.credits?.purchased) || 0) > (Number(before.credits?.purchased) || 0);
 }
 
+// ---------- list prices ----------
+
+// What an instance asks for before it sells anything (billing off). With billing on, every price comes
+// from Polar through GET /v1/billing/plans, and only the interval sold there is offered.
+export const YEARLY_OFF = 0.3;
+const usd = (amount, interval = null) => ({ amount, currency: "usd", interval });
+const LIST_PRICES = {
+  free: { price: usd(0), seat_price: null },
+  plus: { price: usd(900, "month"), seat_price: usd(900, "month") },
+  pro: { price: usd(2900, "month"), seat_price: usd(900, "month") },
+};
+const LIST_PACKS = [
+  { id: "5k", credits: 5_000, price: usd(500) },
+  { id: "25k", credits: 25_000, price: usd(2000) },
+  { id: "100k", credits: 100_000, price: usd(6000) },
+];
+
+// The catalog to show: the API's own when it sells, else its plans and limits with the list prices.
+export function priceList(catalog) {
+  const plans = Array.isArray(catalog?.plans) ? catalog.plans : [];
+  const packs = Array.isArray(catalog?.credit_packs) ? catalog.credit_packs : [];
+  if (catalog?.enabled) return { selling: true, plans, packs };
+  return { selling: false, plans: plans.map((p) => ({ ...p, ...LIST_PRICES[p.id] })), packs: LIST_PACKS };
+}
+
 // ---------- plan cards ----------
 
-// One plan with its price and limits. `badge` marks the current plan when no call to action already
-// says so. A plan that sells seats says what each invited person costs.
-export function planCard(plan, { current = false, badge = current, cta = "", level = 2 } = {}) {
-  const parts = priceParts(plan.price);
-  const seats = seatPriceLabel(plan.seat_price);
+// The color of a plan, the same on the pricing page and on the account's plan page.
+const PLAN_COLORS = { free: "mint", plus: "peri", pro: "violet" };
+export const planColor = (id) => PLAN_COLORS[id] || "sky";
+
+// What a plan costs a team of `people`, its owner counted. `shut` is a plan that sells no seats, for
+// more than one person. A yearly price is the monthly one less YEARLY_OFF, paid once a year.
+export function planFigures(plan, { people = 1, yearly = false } = {}) {
+  const invited = Math.max(people - 1, 0);
+  const seats = invited ? seatTotal(plan?.price, plan?.seat_price, invited) : null;
+  const shut = invited > 0 && !seats;
+  const price = seats && !shut ? { ...plan.price, amount: seats.total } : plan?.price;
+  const cut = yearly && Number(price?.amount) > 0 ? { ...price, amount: Math.round(price.amount * (1 - YEARLY_OFF)) } : price;
+  const parts = priceParts(cut);
+  if (!parts) return { amount: "", period: "Price not available", shut };
+  const year = cut !== price ? `, ${formatMoney(cut.amount * 12, cut.currency)} a year` : "";
+  return { amount: parts.amount, period: `${parts.period}${year}`, shut };
+}
+
+// The people a price is for, one seat each, up to five.
+export const planFaces = (people) => html`${Array.from({ length: Math.min(Math.max(people, 1), 5) }, () => html`<span class="shape s-cookie9">${icon("seat")}</span>`)}`;
+
+// How full a plan's card stands: the more words it holds, the higher the water.
+const planLevel = (plan) => (isUnlimited(plan.words) ? 100 : Math.min(12 + Math.round(Math.max(count(plan.words) || 0, 0) / 2900), 80));
+
+// One plan with its price for this many people and what it holds. `cta` is what the card offers.
+export function planCard(plan, { people = 1, yearly = false, current = false, cta = "" } = {}) {
+  const { amount, period, shut } = planFigures(plan, { people, yearly });
   const id = `plan-${String(plan.id || "x").replace(/[^a-z0-9-]/gi, "")}-title`;
-  const tag = level === 3 ? "h3" : "h2";
-  const price = parts
-    ? html`<span class="plan__amount">${parts.amount}</span>${parts.period ? html`<span class="plan__period">${parts.period}</span>` : ""}`
-    : html`<span class="plan__period">Price not available</span>`;
-  return html`<article class="plan${current ? " plan--current" : ""}" aria-labelledby="${id}">
-    <div class="plan__head">${raw(`<${tag} class="plan__name" id="${id}">`)}${plan.name || planName(plan.id)}${raw(`</${tag}>`)}${current && badge ? html`<span class="badge badge--accent">Current plan</span>` : ""}</div>
-    <p class="plan__price">${price}</p>
-    ${seats ? html`<p class="plan__seats">${seats}</p>` : ""}
-    <dl class="plan__limits">
-      <div><dt>Words stored</dt><dd>${limitLabel(plan.words)}</dd></div>
-      <div><dt>AI credits a month</dt><dd>${limitLabel(plan.monthly_credits)}</dd></div>
-      <div><dt>API keys per project</dt><dd>${limitLabel(plan.api_keys_per_project)}</dd></div>
-    </dl>
-    <p class="plan__all">${icon("check")}<span>Every feature included</span></p>
-    ${cta ? html`<div class="plan__cta">${cta}</div>` : ""}
+  const fact = (value, label) => html`<li><b>${limitLabel(value)}</b><span>${label}</span></li>`;
+  const keys = plan.api_keys_per_project;
+  return html`<article class="plan l-${planColor(plan.id)}${shut ? " is-shut" : ""}" aria-labelledby="${id}" data-plan="${plan.id}">
+    ${wave(planLevel(plan), "xl")}
+    <div class="plan__top"><h2 class="t-head" id="${id}">${plan.name || planName(plan.id)}</h2>${current ? html`<span class="chip chip--wave">${icon("check")}Your plan</span>` : html`<span class="faces" aria-hidden="true" data-faces>${planFaces(plan.seat_price ? people : 1)}</span>`}</div>
+    <p class="plan__price"><span class="plan__amount" data-amount>${amount}</span><span class="plan__period" data-period>${period}</span></p>
+    <ul class="plan__facts">
+      ${fact(plan.words, "words")}
+      ${fact(plan.monthly_credits, "AI credits a month")}
+      ${fact(keys, isUnlimited(keys) ? "API keys" : count(keys) === 1 ? "API key per project" : "API keys per project")}
+    </ul>
+    <div class="plan__do" data-do>${shut ? PLAN_SHUT : cta}</div>
   </article>`;
 }
+export const PLAN_SHUT = html`<p class="plan__no">One person only</p>`;
