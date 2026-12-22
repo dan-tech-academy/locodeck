@@ -11,6 +11,7 @@ import {
   DELETED_ACCOUNT,
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
+import { deleteNotedImages, noteKeyImages } from "../deletion.ts";
 import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
@@ -29,6 +30,7 @@ import {
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
+  inBackground,
   json,
   reqString,
   optString,
@@ -272,18 +274,10 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
   if (!row) throw err(404, "not_found", "Key not found");
-  if (c.env.SCREENSHOTS) {
-    const shots = await c.env.DB
-      .prepare("SELECT id FROM screenshots WHERE key_id = ?")
-      .bind(row.id)
-      .all<{ id: string }>();
-    for (const s of shots.results ?? []) {
-      await c.env.SCREENSHOTS.delete(`${project.id}/${row.id}/${s.id}`);
-    }
-  }
   await c.env.DB.batch([
     // the words of the key's translations come off the owner's total in the same transaction
     ...releaseWords(c.env.DB, wordsAccount(c.env, project, originOf(c)), { keyId: row.id }),
+    noteKeyImages(c.env.DB, row.id),
     c.env.DB
       .prepare(
         "DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id = ?)",
@@ -293,6 +287,7 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
     c.env.DB.prepare("DELETE FROM screenshots WHERE key_id = ?").bind(row.id),
     c.env.DB.prepare("DELETE FROM keys WHERE id = ?").bind(row.id),
   ]);
+  inBackground(c, deleteNotedImages(c.env));
   fireWebhooks(c.executionCtx, c.env, project, "key.deleted", { key: row.key, namespace });
   return json({ ok: true });
 });

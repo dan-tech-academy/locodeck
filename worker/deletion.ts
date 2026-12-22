@@ -1,29 +1,35 @@
 // Deleting projects with everything in them: one project from its settings
 // (worker/routes/projects.ts), or all the projects of an account that goes (worker/account.ts).
+//
+// The images of screenshots are in R2, which no D1 transaction covers. So the batch that deletes the
+// rows notes where the images are (deleted_images), and they go once it is through: a deletion that
+// fails leaves every image where it was, and one that storage refuses is not forgotten.
 
 import type { Bindings } from "./types.ts";
 
 export type ProjectScope = { projectId: string } | { ownerId: string };
-export type StoredScreenshot = { id: string; key_id: string; project_id: string };
 
 const projectsIn = (scope: ProjectScope): [where: string, id: string] =>
   "projectId" in scope ? ["id = ?1", scope.projectId] : ["owner_id = ?1", scope.ownerId];
 
-// The screenshots stored for the projects, for deleteScreenshotObjects.
-export function screenshotsOf(db: D1Database, scope: ProjectScope): D1PreparedStatement {
-  const [where, id] = projectsIn(scope);
-  return db.prepare(`SELECT id, key_id, project_id FROM screenshots WHERE project_id IN (SELECT id FROM projects WHERE ${where})`).bind(id);
-}
+// Notes where the images of these screenshots are stored, as worker/routes/screenshots.ts names them.
+const noteImages = (where: string) =>
+  `INSERT INTO deleted_images (object_key) SELECT project_id || '/' || key_id || '/' || id FROM screenshots WHERE ${where}
+   ON CONFLICT (object_key) DO NOTHING`;
+
+// For the batch that deletes one key, before its screenshots go; call deleteNotedImages after it.
+export const noteKeyImages = (db: D1Database, keyId: string): D1PreparedStatement => db.prepare(noteImages("key_id = ?1")).bind(keyId);
 
 /**
  * For one batch: the statements that delete the projects and everything in them, in dependency
  * order, so nothing relies on foreign key actions. The projects' members keep their seats on the
- * owner's team; only their place in these projects goes.
+ * owner's team; only their place in these projects goes. Call deleteNotedImages after the batch.
  */
 export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedStatement[] {
   const [where, id] = projectsIn(scope);
   const projects = `(SELECT id FROM projects WHERE ${where})`;
   return [
+    noteImages(`project_id IN ${projects}`),
     `DELETE FROM translation_history WHERE translation_id IN
        (SELECT t.id FROM translations t JOIN keys k ON k.id = t.key_id WHERE k.project_id IN ${projects})`,
     `DELETE FROM translations WHERE key_id IN (SELECT id FROM keys WHERE project_id IN ${projects})`,
@@ -42,11 +48,33 @@ export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedS
 
 // R2 deletes at most this many objects a call.
 const R2_DELETE_KEYS = 1000;
+// Calls made at once, so that a request or the hourly job keeps to the D1 calls one may make on the
+// Workers Free plan (see D1_LIST_CHUNK in worker/util.ts). What is left goes the next time.
+const R2_DELETE_CALLS = 10;
 
-// Removes the images of screenshots from storage.
-export async function deleteScreenshotObjects(env: Bindings, shots: StoredScreenshot[]): Promise<void> {
+/**
+ * Deletes the noted images from storage and forgets them: in the background of a request that noted
+ * some, and hourly (the scheduled handler in index.ts) for what was left. Nothing shows these images
+ * any more, so a failure is only logged.
+ */
+export async function deleteNotedImages(env: Bindings): Promise<void> {
   if (!env.SCREENSHOTS) return;
-  for (let i = 0; i < shots.length; i += R2_DELETE_KEYS) {
-    await env.SCREENSHOTS.delete(shots.slice(i, i + R2_DELETE_KEYS).map((s) => `${s.project_id}/${s.key_id}/${s.id}`));
+  try {
+    for (let call = 0; call < R2_DELETE_CALLS; call++) {
+      const noted = await env.DB.prepare("SELECT object_key FROM deleted_images LIMIT ?").bind(R2_DELETE_KEYS).all<{ object_key: string }>();
+      const images = (noted.results ?? []).map((row) => row.object_key);
+      if (images.length === 0) return;
+      await env.SCREENSHOTS.delete(images);
+      await env.DB.prepare("DELETE FROM deleted_images WHERE object_key IN (SELECT value FROM json_each(?))").bind(JSON.stringify(images)).run();
+      if (images.length < R2_DELETE_KEYS) return;
+    }
+  } catch (e) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        message: "images of deleted screenshots are still in storage; the hourly job tries again",
+        error: e instanceof Error ? e.message : String(e),
+      }),
+    );
   }
 }

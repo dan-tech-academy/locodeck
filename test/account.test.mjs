@@ -88,6 +88,16 @@ function stored(key) {
   return false;
 }
 
+// Whether the image of a deleted screenshot is gone, from the bucket and from the list of those still to
+// go. It goes in the background of the deletion, so this looks for a while before it says no.
+async function imageGone(key) {
+  for (let look = 0; look < 20; look++) {
+    if (!stored(key) && d1(`SELECT 1 FROM deleted_images WHERE object_key = '${key}'`).length === 0) return true;
+    await delay(100);
+  }
+  return false;
+}
+
 async function signUp(email, name) {
   const { user, token } = expectStatus(await post("/v1/auth/signup", { email, password: PASSWORD, name }), 201, "sign-up");
   return { id: user.id, email, name, token };
@@ -98,6 +108,18 @@ async function newProject(user, name) {
   const slug = `account-${name}-${RUN}`;
   const project = expectStatus(await post("/v1/projects", { name: `Account ${name}`, slug, base_language: "en" }, user.token), 201, "project");
   return { id: project.id, slug };
+}
+
+// A new string in the project with a picture on it: the picture's id and address, and its object in the bucket.
+async function newPicture(user, project, key) {
+  const string = expectStatus(await post(`/v1/projects/${project.slug}/keys`, { key }, user.token), 201, "key");
+  const res = await fetch(`${BASE}/v1/projects/${project.slug}/keys/${key}/screenshots?filename=home.png`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${user.token}`, "content-type": "image/png" },
+    body: PNG,
+  });
+  const { id } = expectStatus({ status: res.status, body: await res.json() }, 201, "picture");
+  return { id, path: `/v1/projects/${project.slug}/screenshots/${id}`, object: `${project.id}/${string.id}/${id}` };
 }
 
 // Invites `user` into `projects` and accepts the invite as them, with its link.
@@ -394,15 +416,7 @@ test("deleting an account removes everything it owns and its place in other peop
   };
   const inOwn = await fill(own);
   const inShared = await fill(shared);
-  const upload = await fetch(`${BASE}/v1/projects/${own.slug}/keys/home.title/screenshots?filename=home.png`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${user.token}`, "content-type": "image/png" },
-    body: PNG,
-  });
-  const shot = await upload.json();
-  assert.equal(upload.status, 201, JSON.stringify(shot));
-  const [{ key_id: keyId }] = d1(`SELECT key_id FROM screenshots WHERE id = '${shot.id}'`);
-  const image = `${own.id}/${keyId}/${shot.id}`;
+  const { object: image } = await newPicture(user, own, "home.photo");
   assert.equal(stored(image), true);
   const personal = expectStatus(await post("/v1/auth/tokens", { name: "script" }, user.token), 201).token;
   const app = await connectApp(user);
@@ -420,7 +434,7 @@ test("deleting an account removes everything it owns and its place in other peop
   expectError(await get(`/v1/projects/${own.slug}`, inOwn.key.key), 401, "unauthorized");
   expectError(await get(`/v1/projects/${own.slug}`, friend.token), 404, "not_found");
   assert.deepEqual(expectStatus(await get("/v1/projects", friend.token), 200).data.map((p) => p.slug), [shared.slug]);
-  assert.equal(stored(image), false);
+  assert.equal(await imageGone(image), true);
 
   // nothing in the database is theirs any more: only the id, for a payment that comes in late
   const count = (table, where) => `SELECT '${table}' AS name, COUNT(*) AS n FROM ${table} WHERE ${where}`;
@@ -463,6 +477,49 @@ test("deleting an account removes everything it owns and its place in other peop
   assert.deepEqual(expectStatus(await get("/v1/projects", again.token), 200).data, []);
   expectError(await get(at(""), again.token), 404, "not_found");
   expectStatus(await post("/v1/projects", { name: "Own", slug: own.slug }, friend.token), 201, "the slug is free");
+});
+
+test("a deletion the database refuses keeps every picture, and one that goes through takes them", { skip: SKIP }, async () => {
+  const user = await newUser("pictures");
+  const project = await newProject(user, "pictures");
+  const second = await newProject(user, "more-pictures");
+  const pictures = {
+    key: await newPicture(user, project, "home.title"),
+    project: await newPicture(user, project, "home.start"),
+    account: await newPicture(user, second, "home.title"),
+  };
+  const deletions = {
+    key: () => call("DELETE", `/v1/projects/${project.slug}/keys/home.title`, { token: user.token }),
+    project: () => call("DELETE", `/v1/projects/${project.slug}`, { token: user.token }),
+    account: () => deleteAccount(user.token),
+  };
+  const opens = async (picture) => (await fetch(`${BASE}${picture.path}`, { headers: { authorization: `Bearer ${user.token}` } })).status;
+
+  // each of the three deletes keys
+  d1(`CREATE TRIGGER refuse_${RUN} BEFORE DELETE ON keys WHEN OLD.project_id IN ('${project.id}', '${second.id}') BEGIN SELECT RAISE(ABORT, 'forced failure'); END`);
+  try {
+    for (const [what, run] of Object.entries(deletions)) {
+      expectError(await run(), 500, "internal", what);
+      for (const [of, picture] of Object.entries(pictures)) assert.equal(await opens(picture), 200, `the picture of the ${of}, after deleting the ${what} failed`);
+    }
+  } finally {
+    d1(`DROP TRIGGER refuse_${RUN}`);
+  }
+
+  for (const [what, run] of Object.entries(deletions)) {
+    expectStatus(await run(), 200, what);
+    assert.equal(await imageGone(pictures[what].object), true, `the picture of the ${what}`);
+  }
+});
+
+test("a picture that storage could not delete goes with the next hourly cleanup", { skip: SKIP }, async () => {
+  const user = await newUser("leftover");
+  const { id, object } = await newPicture(user, await newProject(user, "leftover"), "home.title");
+  // what a deletion leaves then: the row is gone, and where its image is stored is noted
+  d1(`DELETE FROM screenshots WHERE id = '${id}'; INSERT INTO deleted_images (object_key) VALUES ('${object}')`);
+  assert.equal(stored(object), true);
+  assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
+  assert.equal(await imageGone(object), true);
 });
 
 test("the hourly cleanup forgets reset links after a day and deleted accounts after 30", { skip: SKIP }, async () => {

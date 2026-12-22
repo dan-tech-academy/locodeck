@@ -10,7 +10,7 @@ import {
   requireOwner,
   type CreatorRow,
 } from "../core.ts";
-import { deleteProjects, deleteScreenshotObjects, screenshotsOf, type StoredScreenshot } from "../deletion.ts";
+import { deleteNotedImages, deleteProjects } from "../deletion.ts";
 import {
   apiKeyLimit,
   apiKeysExceeded,
@@ -23,7 +23,7 @@ import {
   type MemberSeat,
 } from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
+import { err, inBackground, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
 
 export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -169,13 +169,12 @@ projectRoutes.delete("/:slug", async (c) => {
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   requireOwner(project, "delete it");
   const scope = { projectId: project.id };
-  const shots = await screenshotsOf(c.env.DB, scope).all<StoredScreenshot>();
-  await deleteScreenshotObjects(c.env, shots.results ?? []);
   await c.env.DB.batch([
     // the words of the project's translations come off the owner's total in the same transaction
     ...releaseWords(c.env.DB, wordsAccount(c.env, project, new URL(c.req.url).origin), scope),
     ...deleteProjects(c.env.DB, scope),
   ]);
+  inBackground(c, deleteNotedImages(c.env));
   return json({ ok: true });
 });
 

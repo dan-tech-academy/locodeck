@@ -17,8 +17,7 @@
 
 import type { Context } from "hono";
 import { requireSessionUser, verifyPassword } from "./auth.ts";
-import { deleteProjects, deleteScreenshotObjects, screenshotsOf } from "./deletion.ts";
-import type { StoredScreenshot } from "./deletion.ts";
+import { deleteNotedImages, deleteProjects } from "./deletion.ts";
 import { limitAuthAttempt } from "./limits.ts";
 import { LIVE_SUBSCRIPTION_STATUSES, billingEnabled } from "./plans.ts";
 import { endCustomer } from "./polar.ts";
@@ -43,7 +42,7 @@ export async function deleteAccountHandler(c: Ctx): Promise<Response> {
   }
   // Cloudflare may stop a request whose client is gone, and this one must not stop halfway.
   const deletion = endPayments(c.env, user.id).then((ended) => deleteEverything(c.env, user.id, ended));
-  inBackground(c, deletion.catch(() => {}));
+  inBackground(c, deletion.then(() => deleteNotedImages(c.env)).catch(() => {}));
   await deletion;
   return json({ ok: true });
 }
@@ -67,15 +66,10 @@ async function endPayments(env: Bindings, userId: string): Promise<string | null
 
 async function deleteEverything(env: Bindings, userId: string, ended: string | null): Promise<void> {
   const db = env.DB;
-  const owned = { ownerId: userId };
-  // The images go first: if storage fails, the account is still there to try again with.
-  const before = await screenshotsOf(db, owned).all<StoredScreenshot>();
-  await deleteScreenshotObjects(env, before.results ?? []);
   const grants = "(SELECT id FROM oauth_grants WHERE user_id = ?1)";
-  const [shots, plan] = await db.batch<unknown>([
-    screenshotsOf(db, owned),
+  const [plan] = await db.batch<unknown>([
     subscriptionOf(db, userId),
-    ...deleteProjects(db, owned),
+    ...deleteProjects(db, { ownerId: userId }),
     ...[
       "DELETE FROM team_invite_projects WHERE invite_id IN (SELECT id FROM team_invites WHERE owner_id = ?1)",
       "DELETE FROM team_invites WHERE owner_id = ?1",
@@ -93,14 +87,8 @@ async function deleteEverything(env: Bindings, userId: string, ended: string | n
     db.prepare("INSERT INTO deleted_accounts (id, deleted_at) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING").bind(userId, nowIso()),
     db.prepare("DELETE FROM users WHERE id = ?1").bind(userId),
   ]);
-  // What came in between: an image someone added, a checkout that was paid. The account is gone by
-  // now, so a failure is only logged. One paid from here on ends when Polar reports it (billing.ts).
-  const removed = new Set((before.results ?? []).map((s) => s.id));
-  const late = ((shots.results ?? []) as StoredScreenshot[]).filter((s) => !removed.has(s.id));
-  await deleteScreenshotObjects(env, late).catch(() => {
-    const objects = late.map((s) => `${s.project_id}/${s.key_id}/${s.id}`);
-    console.error(JSON.stringify({ level: "error", message: "screenshots of a deleted account are still in storage", objects }));
-  });
+  // A checkout that was paid in between. The account is gone by now, so a failure is only logged. One
+  // paid from here on ends when Polar reports it (billing.ts).
   const live = liveSubscription((plan.results as StoredSubscription[] | undefined)?.[0]);
   if (live === null || live === ended) return;
   await endCustomer(env, userId, live).catch(() => {

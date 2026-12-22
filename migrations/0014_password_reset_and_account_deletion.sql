@@ -1,4 +1,4 @@
--- Password reset by email (worker/password-reset.ts) and account deletion (worker/account.ts). Both
+-- Password reset by email (worker/password-reset.ts) and account deletion (worker/account.ts). The
 -- tables are new and nothing reads them before this migration's Worker, so apply it before deploying.
 
 -- One row per reset link sent. The link's token is stored as a hash, works once and for an hour.
@@ -23,3 +23,11 @@ CREATE TABLE deleted_accounts (
   deleted_at TEXT NOT NULL
 );
 CREATE INDEX idx_deleted_accounts_deleted ON deleted_accounts(deleted_at);
+
+-- Where the image of a deleted screenshot is stored, until it is deleted there too
+-- (worker/deletion.ts). A row is written in the transaction that deletes the screenshot with its key,
+-- project or account, and storage comes after it: a deletion that fails keeps every image, and an
+-- image that storage does not delete then goes with the hourly cron.
+CREATE TABLE deleted_images (
+  object_key TEXT PRIMARY KEY
+) WITHOUT ROWID;

@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { STATE, d1 } from "./local-d1.mjs";
 import { bulkUpsertTranslations, writeCells } from "../worker/core.ts";
+import { deleteNotedImages } from "../worker/deletion.ts";
 import {
   applySubscription,
   countUncountedWords,
@@ -128,6 +129,33 @@ test("an image whose key is deleted while it is being stored is not kept", { ski
   );
   assert.deepEqual([res.status, (await res.json()).error], [404, { code: "not_found", message: "Key not found" }]);
   assert.deepEqual([...images], []);
+});
+
+test("images of deleted screenshots leave storage a thousand a call, and stay noted while it fails", { skip: NO_SQLITE }, async (t) => {
+  const db = database();
+  db.sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)
+    INSERT INTO deleted_images (object_key) SELECT 'project-1/key-1/' || i FROM n`);
+  const noted = () => db.sqlite.prepare("SELECT COUNT(*) AS n FROM deleted_images").get().n;
+  const logged = t.mock.method(console, "error", () => {});
+  const gone = new Set();
+  let calls = [];
+  const bucket = {
+    delete: async (names) => {
+      calls.push(names.length);
+      if (gone.size === 1000 && calls.length === 2) throw new Error("storage is down");
+      for (const name of names) gone.add(name);
+    },
+  };
+  const run = async (env) => {
+    calls = [];
+    await deleteNotedImages({ DB: db, ...env });
+    return { calls, noted: noted(), logged: logged.mock.callCount() };
+  };
+  assert.deepEqual(await run({}), { calls: [], noted: 12000, logged: 0 }, "an instance without a bucket");
+  assert.deepEqual(await run({ SCREENSHOTS: bucket }), { calls: [1000, 1000], noted: 11000, logged: 1 }, "storage fails halfway");
+  assert.deepEqual(await run({ SCREENSHOTS: bucket }), { calls: Array(10).fill(1000), noted: 1000, logged: 1 }, "ten calls at once");
+  assert.deepEqual(await run({ SCREENSHOTS: bucket }), { calls: [1000], noted: 0, logged: 1 }, "the rest");
+  assert.equal(gone.size, 12000);
 });
 
 test("keys created by others before every attempt: 409 after three, and nothing written", { skip: NO_SQLITE }, async () => {
