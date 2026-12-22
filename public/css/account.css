@@ -28,6 +28,8 @@
 .bill { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--gap); }
 .bill > .tile { display: flex; flex-direction: column; grid-column: span 7; gap: 16px; min-width: 0; min-height: 392px; padding: 28px; }
 .bill > :is(.bill__now, .bill__seats) { grid-column: span 5; }
+.bill__now .group { flex-wrap: nowrap; }
+.bill__now .group .btn { min-width: 0; padding-inline: clamp(12px, 1.9vw, 30px); }
 .bill > .gauge { grid-column: span 4; }
 .bill > .gauge + .gauge { grid-column: span 3; }
 .bill__price { display: grid; gap: 6px; margin-block: auto; }
@@ -220,8 +222,7 @@
   .seat__open { min-height: 220px; }
   .seat__form { padding: 22px; }
   .bill > .gauge, .bill > .gauge + .gauge { grid-column: 1 / -1; min-height: 260px; }
-  .bill__now .group { flex-wrap: nowrap; }
-  .bill__now .group .btn { flex: 1; min-width: 0; padding-inline: 12px; }
+  .bill__now .group .btn { flex: 1; }
   .bill__price .num { font-size: 4rem; }
   .bill__mine { padding-inline: 12px; font-size: 1rem; }
   .bill__packs .list__top { flex-wrap: wrap; }
