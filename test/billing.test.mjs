@@ -829,6 +829,29 @@ test("Polar gets 30 seconds to answer a change billed at once, and 10 for any ot
   assert.deepEqual(waits, [30_000, 30_000, 10_000, 10_000]);
 });
 
+test("a change billed at once is unconfirmed only when Polar's answer leaves open whether it was made", async (t) => {
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => reply());
+  t.mock.method(console, "error", () => {});
+  const env = { POLAR_ACCESS_TOKEN: "test-token", POLAR_API_URL: "http://polar.test" };
+  const refusal = (status, error) => () => Response.json({ error, detail: "" }, { status });
+  const open = {
+    "an error of Polar's": refusal(500, "InternalServerError"),
+    "an answer that cannot be read": () => new Response("<p>odd</p>"),
+    "no answer": () => Promise.reject(new TypeError("fetch failed")),
+  };
+  const clear = { "a card refused": refusal(402, "PaymentFailed"), "one set to end": refusal(403, "AlreadyCanceledSubscription"), "a wrong field": refusal(422, "PolarRequestValidationError") };
+  const told = async (proration) => {
+    const failure = await setSubscriptionSeats(env, "sub_1", 3, proration).then(() => null, (e) => e);
+    return failure?.details?.unconfirmed ?? false;
+  };
+  for (const [why, answer] of Object.entries({ ...open, ...clear })) {
+    reply = answer;
+    assert.equal(await told("invoice"), why in open, why);
+    assert.equal(await told("prorate"), false, `${why}, with nothing billed now`);
+  }
+});
+
 test("the customer portal opens for an account Polar knows, and GET /v1/billing says which accounts those are", { skip: SKIP }, async () => {
   await startPolar();
   const stranger = await newUser("portal-none");

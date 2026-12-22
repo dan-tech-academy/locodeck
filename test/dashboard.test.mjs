@@ -506,20 +506,36 @@ test("a change is charged at once for a plan as large or larger that is not paid
   assert.deepEqual(planOrder({ plan: { id: "pro", interval: null }, subscription: null }, "plus", "year"), opens, "a plan that was given");
 });
 
-test("a change charged at once may have gone through when Polar's answer, or the server's own, never came", () => {
+test("a change charged at once may have gone through unless the answer says that it did not", () => {
   const { mayHaveCharged } = billing;
-  const lost = apiError("Polar did not say", "billing_unavailable", 502, { unconfirmed: true });
-  const offline = apiError("Cannot reach the server.", "network", 0);
-  assert.equal(mayHaveCharged(lost), true);
-  assert.equal(mayHaveCharged(offline), true);
+  for (const [why, err] of Object.entries({
+    "Polar's answer never came": apiError("Polar did not say", "billing_unavailable", 502, { unconfirmed: true }),
+    "the server's own never came": apiError("Cannot reach the server.", "network", 0),
+    "the server failed, maybe after the charge": apiError("Internal error", "internal", 500),
+    "a page of Cloudflare's stands in for the answer": apiError("Request failed (HTTP 503)", "http", 503),
+  }))
+    assert.equal(mayHaveCharged(err), true, why);
   for (const [why, err] of Object.entries({
     "Polar was not reached to ask": apiError("Polar did not answer", "billing_unavailable", 502),
+    "too many presses": apiError("Too many requests", "rate_limited", 429),
+    "a refusal without words": apiError("Request failed (HTTP 403)", "http", 403),
     "the card was refused": apiError("The card could not be charged", "conflict", 409),
     "the account is another one now": apiError("The plan has changed", "conflict", 409, { effective: "now" }),
     "an error of the page": new Error("odd"),
     nothing: null,
   }))
     assert.equal(mayHaveCharged(err), false, why);
+});
+
+test("a wait for a switch ends with that switch and with no other change", () => {
+  const { isSwitched } = billing;
+  const on = (id, interval, purchased = 1) => ({ plan: { id, interval }, subscription: { status: "active", plan: id }, seats: { purchased } });
+  const toYearly = { product: "plus", interval: "year" };
+  assert.equal(isSwitched(on("plus", "month"), toYearly), false);
+  assert.equal(isSwitched(on("plus", "month", 2), toYearly), false, "a seat was added meanwhile");
+  assert.equal(isSwitched(on("pro", "year"), toYearly), false);
+  assert.equal(isSwitched(on("plus", "year"), toYearly), true);
+  assert.equal(isSwitched(on("pro", "month"), { product: "pro", interval: "month" }), true);
 });
 
 test("after a refusal the page takes the account as it is now, with the seats Polar has", async (t) => {

@@ -249,8 +249,14 @@ export async function accountAfterConflict(account, err) {
 }
 
 // Whether a change that is charged at once may have gone through although it failed: Polar's answer
-// never reached the server (502 with details.unconfirmed), or the server's own never reached the page.
-export const mayHaveCharged = (err) => err?.details?.unconfirmed === true || err?.code === "network";
+// never reached the server (502 with details.unconfirmed), the server failed on the way, which may have
+// been after the charge, or its own answer never reached the page, also when a proxy's error page did.
+export const mayHaveCharged = (err) =>
+  err?.details?.unconfirmed === true || ["network", "internal"].includes(err?.code) || (err?.code === "http" && err.status >= 500);
+
+// Whether the account is on the plan a switch was to, paid the way it was to be: what a wait for that
+// switch ends with, and not with a seat added meanwhile.
+export const isSwitched = (account, { product, interval }) => account.plan?.id === product && paidBy(account) === interval;
 
 // One chair for each seat: taken, free, or about to be bought. With none, what one costs.
 function chairs({ used, bought, count, each = "" }) {
@@ -445,10 +451,10 @@ export async function render(ctx) {
   // ---------- Polar ----------
 
   // Polar confirms payments with a webhook, usually within seconds. The page asks a bounded number of
-  // times and stops at the first change a payment causes; it never loops for good. A second wait takes
-  // the place of the one before it, so that a change is told once.
+  // times whether the account has `arrived` at what it waits for; it never loops for good. A second wait
+  // takes the place of the one before it, so that a change is told once.
   let waits = 0;
-  async function awaitConfirmation(text, done, before = account) {
+  async function awaitConfirmation(text, done, arrived) {
     const mine = ++waits;
     const over = () => signal.aborted || mine !== waits;
     setNote({ busy: true, text });
@@ -464,10 +470,9 @@ export async function render(ctx) {
         continue;
       }
       if (over()) return;
-      const changed = billingChanged(before, next);
       const differs = JSON.stringify(next) !== JSON.stringify(account);
       account = next;
-      if (changed) {
+      if (arrived(account)) {
         note = null;
         look = account.plan?.id;
         interval = account.plan?.interval || interval;
@@ -477,16 +482,16 @@ export async function render(ctx) {
       }
       if (differs) paint();
     }
-    setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done, before) });
+    setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done, arrived) });
   }
 
   // Whether a switch keeps the plan and changes only how it is paid.
   const samePlan = (product) => product === account.plan?.id;
 
   // A switch that applies now shows once Polar's webhook has come.
-  const awaitSwitch = ({ product, interval: pays }) => {
-    const word = samePlan(product) ? INTERVAL_WORDS[pays] : "";
-    awaitConfirmation(`Switching to ${word || nameOf(product)}`, () => `You are on ${nameOf(account.plan?.id)}${word && `, ${word}`}`);
+  const awaitSwitch = (order) => {
+    const word = samePlan(order.product) ? INTERVAL_WORDS[order.interval] : "";
+    awaitConfirmation(`Switching to ${word || nameOf(order.product)}`, () => `You are on ${nameOf(account.plan?.id)}${word && `, ${word}`}`, (now) => isSwitched(now, order));
   };
 
   // A checkout answers { url } for Polar's payment page, or { changed, effective } when a live
@@ -650,7 +655,7 @@ export async function render(ctx) {
         seatValue = null;
         paintSeats();
         toastError(err, "Not confirmed yet");
-        awaitConfirmation(`Adding ${plural(diff, "seat")}`, () => changed);
+        awaitConfirmation(`Adding ${plural(diff, "seat")}`, () => changed, (now) => boughtSeats(now) === state.seats);
         return;
       }
       await catchUp(err);
@@ -705,6 +710,9 @@ export async function render(ctx) {
 
   paint();
   if (!returnedFromCheckout) return;
-  if (left && billingChanged(left, account)) toast("Payment confirmed");
-  else awaitConfirmation("Confirming your payment", () => "Payment confirmed", left || account);
+  // the account as it was when the browser left for Polar, or else as it is on the way back
+  const before = left || account;
+  const paid = (now) => billingChanged(before, now);
+  if (paid(account)) toast("Payment confirmed");
+  else awaitConfirmation("Confirming your payment", () => "Payment confirmed", paid);
 }
