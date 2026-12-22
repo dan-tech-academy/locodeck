@@ -157,6 +157,13 @@ export function priceLabel(price) {
 
 // ---------- limits and usage ----------
 
+// What is left to spend, the plan's credits and bought ones together; null when nothing counts them.
+// Takes the `credits` of GET /v1/billing and the ones /translate answers with.
+export function creditsLeft(credits) {
+  const plan = credits?.plan === undefined ? credits?.plan_left : credits.plan;
+  return plan === null || plan === undefined ? null : plan + (credits.purchased || 0);
+}
+
 // The API sends null for an unlimited figure.
 export function isUnlimited(value) {
   return value === null;

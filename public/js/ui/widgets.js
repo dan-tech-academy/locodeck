@@ -30,13 +30,14 @@ export function setBusy(btn, busy, label = "") {
 
 // ---------- "Sure?" ----------
 
-// A destructive button asks once: the first press turns it into "Sure?", the second one acts. In a
-// click handler: `if (!sure(btn, "Delete ci")) return;`. Leaving the button, pressing anywhere else
-// or Escape takes the question back. A double click or a key held down is no answer.
+// A destructive button asks once: the first press turns it into "Sure?", or into `ask` when the
+// question can name what is lost, and the second one acts. In a click handler:
+// `if (!sure(btn, "Delete ci")) return;`. Leaving the button, pressing anywhere else or Escape takes
+// the question back. A double click or a key held down is no answer.
 const ARM_MS = 350;
 const asked = new WeakMap();
 
-export function sure(btn, what = "") {
+export function sure(btn, what = "", ask = "Sure?") {
   const before = asked.get(btn);
   if (before) {
     if (Date.now() - before.at < ARM_MS) return false;
@@ -57,8 +58,8 @@ export function sure(btn, what = "") {
   };
   asked.set(btn, { at: Date.now(), takeBack });
   btn.classList.add("is-armed");
-  if (text) text.textContent = "Sure?";
-  if (what || label) btn.setAttribute("aria-label", `Sure? ${what || label}`);
+  if (text) text.textContent = ask;
+  if (what || label) btn.setAttribute("aria-label", `${ask} ${what || label}`);
   announce("Press again to confirm");
   btn.addEventListener("blur", takeBack, { signal: away.signal });
   btn.addEventListener(

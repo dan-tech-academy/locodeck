@@ -38,9 +38,10 @@ The clickable design the owner approved on 2026-12-22 runs as the real app: a la
 ## Progress
 
 - [x] Password reset and account deletion: Worker, tests, API reference, README
-- [ ] Foundation: tokens, font, base, components, shell, icons, dialog, menu, toast
-- [ ] Public pages
-- [ ] Sign up, log in, forgot and reset password, agent consent, device code, invites
-- [ ] Projects, project page, strings, files, settings
-- [ ] Team, connect, plan, API calls, delete account
+- [x] Foundation: tokens, font, base, components, shell, icons, dialog, menu, toast
+- [x] Public pages
+- [x] Sign up, log in, forgot and reset password, agent consent, device code, invites, delete account
+- [x] Projects, new project, project page with its languages, files, agent setup
+- [ ] Strings, project settings
+- [ ] Team, connect, plan, API calls
 - [ ] Tests, checks on the running app, docs, screenshots

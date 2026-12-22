@@ -52,15 +52,15 @@
   .rail__logo, .rail__gap, .rail__link--late { display: none; }
   .rail__link { display: flex; align-items: center; gap: 0; width: auto; padding: 0; border-radius: 26px; }
   .rail__link b { display: none; }
-  .rail__pip { width: 56px; height: 52px; border-radius: 26px; }
+  /* seven targets fit side by side on the narrowest phone */
+  .rail__pip { width: clamp(36px, (100vw - 98px) / 6, 56px); height: 52px; border-radius: 26px; }
   .rail__link[aria-current] { background: var(--primary-container); color: var(--on-primary-container); }
   .rail__link[aria-current] b { display: block; margin-inline-start: -6px; padding-inline-end: 18px; font-size: 0.9375rem; }
   .rail__me { margin: 0; padding: 0; }
 }
 
-@media (max-width: 375px) {
+@media (max-width: 599px) {
   .rail__link[aria-current] b { display: none; }
-  .rail__pip { width: 52px; }
 }
 
 /* a phone lying down has no height to spare for the rail's gaps */

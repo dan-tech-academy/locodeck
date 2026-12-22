@@ -162,6 +162,15 @@ export function plural(n, one, many = `${one}s`) {
   return `${fmtNumber(n)} ${Number(n) === 1 ? one : many}`;
 }
 
+// How texts are compared in a search: without case or accents, so "tieng" finds Tiếng Việt.
+export function fold(s) {
+  return String(s ?? "")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/đ/g, "d");
+}
+
 export function slugify(s) {
   return String(s || "")
     .toLowerCase()

@@ -1,78 +1,53 @@
-// "Set up with an AI agent", offered while a project has no keys: one prompt that a coding agent
-// follows to install the CLI and the MCP server, link the repository to this project and push
-// the translations the repository already has. The prompt holds no secret: the agent asks for
-// access with `locodeck login --project`, and the user approves it on the #/device page. Once the
-// prompt is shown, the page watches for the first keys.
-import { api, projectPath } from "../api.js";
+// "Ask your agent": one prompt that a coding agent follows to install the CLI and the MCP server,
+// link the repository to a project and push the translations the repository already has. The prompt
+// holds no secret: the agent asks for access with `locodeck login --project`, and the user approves
+// it on the #/device page. While the prompt is on screen the page watches for the first strings.
+import { api, projectPath, enc } from "../api.js";
 import { getProject, invalidateProject } from "../session.js";
-import { html, plural } from "../ui/dom.js";
+import { html, plural, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { setBusy, copyButton } from "../ui/widgets.js";
+import { bones, chip, copyButton, errorBox, showErrorBox } from "../ui/widgets.js";
 import { openDialog } from "../ui/dialog.js";
-import { toast, toastError } from "../ui/toast.js";
 import { agentSetupPrompt } from "../snippets.js";
 
 const POLL_MS = 4000;
 const POLL_FOR_MS = 30 * 60 * 1000;
 
-export const AGENT_SETUP_INTRO =
-  "Paste one prompt into Claude Code, Cursor, Codex or another coding agent. It installs the locodeck CLI and MCP server, links your repository to this project and pushes the translations you already have.";
+// What to know before pasting it. The key the agent gets reads and writes this project only.
+export const agentFacts = () =>
+  html`<p class="t-sub">Your agent shows you a code. Approve only when the page shows the same one.</p>
+    <p class="chips">${chip("No key inside", "", { icon: "shield-check" })}${chip("This project only", "", { icon: "lock" })}${chip("Revoke it in Settings", "", { icon: "key" })}</p>`;
 
-function startMarkup() {
-  return html`<div class="agent-setup__start">
-    <button type="button" class="btn btn--primary" data-action="agent-prompt">${icon("bot")}<span>Show setup prompt</span></button>
-    <span class="agent-setup__hint">The prompt holds no key. Your agent asks for access, and you approve it in this browser.</span>
-  </div>`;
-}
+const waitingLine = html`<span class="wiggle" aria-hidden="true"></span><span>Listening for your agent</span>`;
 
-function promptMarkup(prompt) {
-  return html`<div class="callout callout--accent">${icon("shield-check")}<div class="callout__body">
-      <span class="callout__title">No secret in this prompt</span>
-      <span>Your agent asks for access to this project and shows you a link and a code. Approve only when the page shows the code your agent gave you. The key it gets can read and write this project only, and you can revoke it in Settings, under API keys.</span>
-    </div></div>
-    <div class="code agent-setup__prompt">
-      <div class="code__head"><span class="code__label">Prompt for your agent</span>${copyButton(prompt, { label: "Copy prompt", withLabel: true, variant: "primary" })}</div>
-      <pre tabindex="0"><code>${prompt}</code></pre>
-    </div>
-    <p class="agent-setup__status" role="status" data-agent-status></p>`;
-}
+const arrivedLine = (slug, count) =>
+  html`<span class="shape s-cookie9 l-mint" style="--size: 48px" aria-hidden="true">${icon("check")}</span><span class="grow">${plural(count, "string")} in</span><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">See them</a>`;
 
-function paintStatus(el, state, keyCount = 0) {
-  if (state === "waiting") {
-    el.innerHTML = String(html`<span class="spinner spinner--sm" aria-hidden="true"></span><span>Waiting for your agent to push strings. This updates by itself.</span>`);
-  } else if (state === "arrived") {
-    el.innerHTML = String(html`${icon("check-circle")}<span>Your agent has pushed ${plural(keyCount, "key")} so far.</span>
-      <button type="button" class="btn btn--sm" data-action="agent-open-editor">${icon("table")}<span>Open editor</span></button>`);
-  } else {
-    el.innerHTML = String(html`${icon("clock")}<span>Stopped checking after 30 minutes. Reload the page to see what your agent pushed.</span>`);
-  }
-  el.dataset.state = state;
-}
-
-// Polls the project's key count while the prompt is on screen and the tab is visible.
-function watchForKeys(slug, statusEl, signal, onArrived) {
+// Watches a project for its agent's strings while `line` is on the page and the tab is visible, and
+// writes there what it sees. `from` is how many there were before the prompt was handed out.
+export function watchForStrings(line, { slug, signal, from = 0, onArrived }) {
   const started = Date.now();
-  let last = 0;
+  let last = from;
+  setHtml(line, waitingLine);
   const tick = async () => {
-    if (signal.aborted || !statusEl.isConnected) return;
+    if (signal.aborted || !line.isConnected) return;
     if (Date.now() - started > POLL_FOR_MS) {
-      if (last === 0) paintStatus(statusEl, "stopped");
+      if (last === from) line.textContent = "Stopped listening. Reload to look again.";
       return;
     }
     if (document.visibilityState === "visible") {
       try {
         const p = await api(projectPath(slug), { signal });
-        if (p.key_count > 0 && p.key_count !== last) {
-          if (last === 0) toast("Your agent is pushing strings", { detail: `${p.name} has its first keys.` });
+        if (p.key_count > from && p.key_count !== last) {
           last = p.key_count;
           // the agent adds languages too: views opened from here must not reuse the cached project
           invalidateProject(slug);
-          paintStatus(statusEl, "arrived", last);
+          setHtml(line, arrivedLine(slug, last - from));
           onArrived?.(last);
         }
       } catch (e) {
         if (e?.name === "AbortError") return;
-        // a failed check is retried on the next tick
+        // a failed look is repeated at the next tick
       }
     }
     setTimeout(tick, POLL_MS);
@@ -80,77 +55,50 @@ function watchForKeys(slug, statusEl, signal, onArrived) {
   setTimeout(tick, POLL_MS);
 }
 
-// Runs the flow inside a container that shows the start button: show the prompt, watch for keys. `onOpenEditor` runs from the "Open editor" button once keys have arrived, and
-// `onArrived` with the key count each time it grows.
-export function mountAgentSetup(container, { slug, signal, onOpenEditor, onArrived }) {
-  container.addEventListener(
-    "click",
-    async (e) => {
-      const t = e.target.closest("[data-action]");
-      if (!t) return;
-      if (t.dataset.action === "agent-open-editor") {
-        onOpenEditor();
-        return;
-      }
-      if (t.dataset.action !== "agent-prompt") return;
-      setBusy(t, true, "Loading");
-      let prompt;
-      try {
-        // fresh languages: the prompt lists the ones the project already has
-        prompt = agentSetupPrompt({ project: await getProject(slug, { force: true }) });
-      } catch (err) {
-        if (err?.name === "AbortError") return;
-        setBusy(t, false);
-        toastError(err, "The setup prompt could not be created");
-        return;
-      }
-      if (signal.aborted) return;
-      container.innerHTML = String(promptMarkup(prompt));
-      const statusEl = container.querySelector("[data-agent-status]");
-      paintStatus(statusEl, "waiting");
-      container.querySelector(".agent-setup__prompt .copy-btn")?.focus();
-      watchForKeys(slug, statusEl, signal, onArrived);
-    },
-    { signal },
-  );
-}
-
-// The panel on the overview of a project without keys.
-export function agentSetupPanel() {
-  return html`<section class="panel agent-setup" aria-labelledby="agent-setup-title">
-    <div class="agent-setup__head">
-      <span class="agent-setup__icon" aria-hidden="true">${icon("bot")}</span>
-      <div class="agent-setup__titles">
-        <h2 class="panel__title" id="agent-setup-title">Set up with your AI agent</h2>
-        <p class="agent-setup__intro">${AGENT_SETUP_INTRO}</p>
-      </div>
-    </div>
-    <div class="agent-setup__body" data-agent-setup>${startMarkup()}</div>
-  </section>`;
-}
-
-// The same flow in a dialog, opened from the empty translation editor. However the dialog
-// closes, `onKeys` runs if the agent pushed keys meanwhile, so the editor behind it can reload.
+// The prompt for a project in a dialog, opened where a project has no strings yet. However it
+// closes, `onKeys` runs if the agent pushed strings meanwhile, so the page behind it can reload.
 export function agentSetupDialog(slug, { onKeys }) {
-  const d = openDialog({
-    title: "Set up with your AI agent",
-    description: AGENT_SETUP_INTRO,
-    size: "lg",
-    cancelLabel: "Close",
-    body: html`<div class="agent-setup__body agent-setup__body--dialog" data-agent-setup>${startMarkup()}</div>`,
-    initialFocus: '[data-action="agent-prompt"]',
-  });
   let arrived = false;
-  mountAgentSetup(d.el.querySelector("[data-agent-setup]"), {
-    slug,
-    signal: d.signal,
-    onOpenEditor: () => d.close(true),
-    onArrived: () => {
-      arrived = true;
-    },
+  const d = openDialog({
+    title: "Ask your agent",
+    description: "Paste this into Claude Code, Cursor, Codex or another coding agent.",
+    size: "lg",
+    hideCancel: true,
+    body: html`<div class="agent l-violet" data-agent>${bones(4)}</div>`,
   });
-  return d.result.then((value) => {
-    if (arrived) onKeys();
-    return value;
+  const box = d.el.querySelector("[data-agent]");
+  // fresh languages: the prompt lists the ones the project already has
+  getProject(slug, { force: true }).then(
+    (project) => {
+      if (d.signal.aborted) return;
+      const prompt = agentSetupPrompt({ project });
+      setHtml(
+        box,
+        html`<pre class="codebox agent__prompt" tabindex="0" aria-label="Prompt"><code>${prompt}</code></pre>
+          ${copyButton(prompt, { label: "Copy prompt", withLabel: true, variant: "lang", size: "xl" })}
+          ${agentFacts()}
+          <p class="wait" role="status" data-wait></p>`,
+      );
+      box.querySelector(".copy-btn").focus();
+      const line = box.querySelector("[data-wait]");
+      line.addEventListener("click", (e) => e.target.closest("a") && d.close(true));
+      watchForStrings(line, {
+        slug,
+        signal: d.signal,
+        from: project.key_count,
+        onArrived: () => {
+          arrived = true;
+        },
+      });
+    },
+    (err) => {
+      if (d.signal.aborted) return;
+      setHtml(box, errorBox({ box: true }));
+      showErrorBox(box.querySelector(".oops"), err);
+    },
+  );
+  return d.result.then((followed) => {
+    // a link in the dialog is already on its way to another page
+    if (arrived && !followed) onKeys();
   });
 }

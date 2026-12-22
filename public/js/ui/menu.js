@@ -1,6 +1,6 @@
 // Dropdown menus and listbox selects. Menus render position: fixed inside the nearest
 // open <dialog> (so they stay in the top layer and never get clipped) or the body.
-import { html, el, nextId } from "./dom.js";
+import { html, el, fold, nextId } from "./dom.js";
 import { icon } from "./icons.js";
 import { sure } from "./widgets.js";
 
@@ -12,7 +12,8 @@ export function closeMenu() {
 
 // An item is { label, description, icon or lead (markup), meta, href, external, onSelect, current,
 // disabled }, with `danger` for a destructive one, which asks "Sure?" before it runs unless it opens
-// a dialog of its own (`danger: "asks"`). Other types: separator, header, checkbox.
+// a dialog of its own (`danger: "asks"`). `ask` is a question of its own, on any item that should not
+// run at the first press. Other types: separator, header, checkbox.
 function itemMarkup(item, i, role) {
   if (item.type === "separator") return html`<div class="menu__sep" role="separator"></div>`;
   if (item.type === "header") {
@@ -38,8 +39,9 @@ function itemMarkup(item, i, role) {
 }
 
 // focusOnClose: where focus returns when the menu closes; the trigger unless given (a grid cell
-// passes itself so arrow keys keep working after the menu closes).
-export function openMenu(trigger, { items, role = "menu", align = "start", minWidth = 0, search = false, searchPlaceholder = "Search", label = "", onClose = null, focusOnClose = null } = {}) {
+// passes itself so arrow keys keep working after the menu closes). `other` makes one more item out of
+// what was typed in the search, or null: other(text) returns { label, description, lead, onSelect }.
+export function openMenu(trigger, { items, role = "menu", align = "start", minWidth = 0, search = false, searchPlaceholder = "Search", label = "", onClose = null, focusOnClose = null, other = null } = {}) {
   closeMenu();
   const id = nextId("menu");
   const host = trigger.closest("dialog[open]") || document.body;
@@ -103,7 +105,7 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
       btn.setAttribute(role === "listbox" ? "aria-selected" : "aria-checked", next ? "true" : "false");
       return;
     }
-    if (item.danger === true && !sure(btn)) return;
+    if ((item.ask || item.danger === true) && !sure(btn, "", item.ask || "Sure?")) return;
     state.close();
     item.onSelect?.();
   };
@@ -169,15 +171,24 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
   );
 
   if (searchInput) {
+    const known = items.length;
     searchInput.addEventListener(
       "input",
       () => {
-        const q = searchInput.value.trim().toLowerCase();
+        const text = searchInput.value.trim();
+        const q = fold(text);
         let shown = 0;
+        items.length = known;
+        menu.querySelector(`[data-index="${known}"]`)?.remove();
+        const made = q && other ? other(text) : null;
+        if (made) {
+          items.push(made);
+          menu.querySelector(".menu__scroll").appendChild(el(itemMarkup(made, known, role)));
+        }
         for (const b of menu.querySelectorAll(".menu__item")) {
           const item = items[Number(b.dataset.index)];
-          const hay = `${item.label} ${item.description || ""} ${item.keywords || ""}`.toLowerCase();
-          const hit = !q || hay.includes(q);
+          const hay = fold(`${item.label} ${item.description || ""} ${item.keywords || ""}`);
+          const hit = !q || item === made || hay.includes(q);
           b.hidden = !hit;
           if (hit) shown++;
         }

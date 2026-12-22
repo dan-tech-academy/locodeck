@@ -148,6 +148,13 @@
 .field--pick[aria-expanded="true"] { border-radius: var(--r-m); background: var(--primary-container); color: var(--on-primary-container); }
 .field--pick[aria-expanded="true"] > .icon { rotate: 180deg; }
 
+/* one line with its label in front: what a few people set and most leave alone */
+.mini-field { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; height: 48px; padding: 0 20px; border-radius: 24px; background: var(--fill); font-size: 0.9375rem; font-weight: 600; cursor: text; transition: background-color 0.2s var(--fade); }
+.mini-field input { appearance: none; min-width: 6ch; max-width: 100%; padding: 0; border: 0; background: transparent; font-family: var(--code); font-variation-settings: normal; font-weight: 600; letter-spacing: 0; outline: 0; field-sizing: content; }
+.mini-field:hover { background: var(--fill-high); }
+.mini-field:focus-within { background: var(--primary-container); color: var(--on-primary-container); }
+.mini-field:has([aria-invalid="true"]) { background: var(--error-container); color: var(--on-error-container); }
+
 .field__help { padding: 0 24px; color: var(--on-surface-variant); font-size: 0.9375rem; font-weight: 520; }
 .fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .fields--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -193,6 +200,12 @@
 .chip--ink { background: var(--ink-fill); color: var(--on-ink); }
 .chip--lang { background: var(--l-bg); color: var(--l-on); }
 .chip--wave { background: var(--l-wave); color: var(--l-on); }
+
+/* beside a page's title */
+.chip--big { min-height: 48px; padding: 0 20px 0 16px; border-radius: 24px; font-size: 1rem; }
+.chip--big:not([class*="chip--good"]) { background: var(--block); }
+.chip--big:has(> .shape:first-child) { padding-inline-start: 8px; }
+.chip--big .shape { --size: 36px; }
 
 /* a chip to turn on and off: a button with aria-pressed, or a label around a hidden checkbox */
 .chip--tap { appearance: none; min-height: 44px; padding: 0 18px; border: 0; border-radius: 14px; background: var(--fill-highest); cursor: pointer; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade), color 0.2s var(--fade); }
@@ -399,6 +412,11 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
 .tip { position: fixed; z-index: var(--z-tip); max-width: min(320px, calc(100vw - 16px)); padding: 8px 14px; border-radius: 16px; background: var(--inverse-surface); color: var(--inverse-on-surface); font-size: 0.875rem; font-weight: 600; line-height: 1.35; opacity: 0; pointer-events: none; transform: scale(0.94); transition: opacity 0.12s var(--fade), transform 0.25s var(--spring-fast); }
 .tip.is-visible { opacity: 1; transform: none; }
 
+/* waiting for something that comes from elsewhere */
+.wait { display: flex; align-items: center; gap: 14px; min-height: 48px; font-weight: 650; }
+.wiggle { flex: none; width: 84px; height: 14px; background: var(--l-strong, var(--primary)); mask: var(--wave-line) 0 50% / 28px 14px repeat-x; animation: swim-s 0.9s linear infinite; }
+@keyframes swim-s { to { mask-position: 28px 50%; } }
+
 /* ---------- nothing here, not loaded, still loading ---------- */
 
 .state { display: grid; justify-items: start; align-content: end; gap: 20px; min-height: min(560px, 62vh); padding: 40px; border-radius: 44px; background: var(--l-bg, var(--block)); color: var(--l-on, var(--on-surface)); }
@@ -441,6 +459,8 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
   .state { min-height: 0; padding: 28px 24px; border-radius: 36px; }
   .state > .shape { --size: 104px; margin-bottom: 40px; }
   .state--small > .shape { margin-bottom: 4px; --size: 72px; }
+  /* clear of the toolbar that floats at the bottom of the page */
+  .toasts { bottom: 92px; }
 }
 
 @media (max-width: 599px) {
@@ -448,7 +468,7 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
   .dlg { width: calc(100vw - 16px); margin-bottom: 8px; border-radius: 36px; }
   .dlg__form { padding: 20px; }
   .dlg__foot .btn { flex: 1 1 auto; }
-  .toasts { right: 10px; bottom: 92px; left: 10px; justify-items: stretch; }
+  .toasts { right: 10px; left: 10px; justify-items: stretch; }
   .toast { max-width: none; }
   .list li { flex-wrap: wrap; gap: 12px; padding: 12px 8px 12px 12px; }
   .list li .btn:not(.btn--icon) { min-width: 88px; }
