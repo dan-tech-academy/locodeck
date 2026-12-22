@@ -3,17 +3,18 @@
 // happen on Polar's pages; the account changes here once Polar's webhook reaches the API, so a return
 // from checkout waits a bounded while for that. Seat changes answer with the new count at once.
 import { api } from "../api.js";
-import { getBilling } from "../session.js";
+import { getBilling, keepPaying, takePaying } from "../session.js";
 import { setQuery } from "../router.js";
 import { fmtDay, fmtNumber, html, nextId, plural, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, emptyState, errorBox, pageBar, setBusy, showErrorBox, sure } from "../ui/widgets.js";
+import { announce, emptyState, errorBox, pageBar, setBusy, showErrorBox, sure, unask } from "../ui/widgets.js";
 import {
   MAX_SEATS,
   SEAT_PLANS,
   billingChanged,
+  billingMarks,
   creditsLeft,
   isUnlimited,
   packLabel,
@@ -247,6 +248,7 @@ export async function render(ctx) {
   // A return from Polar's checkout carries ?checkout=<id>. It is read once and dropped from the
   // address, so a reload shows the page as it is instead of waiting again.
   const returnedFromCheckout = ctx.query.has("checkout");
+  const left = takePaying();
   if (returnedFromCheckout) setQuery({ checkout: null });
 
   let account;
@@ -297,8 +299,10 @@ export async function render(ctx) {
     const now = at("[data-now]");
     now.className = `tile tile--lang bill__now l-${planColor(look)}`;
     for (const b of now.querySelectorAll("[data-look]")) b.setAttribute("aria-pressed", String(b.dataset.look === look));
+    // the seats typed are for the account's own plan; a switch keeps the ones it has
+    const mine = look === account.plan?.id;
     const typed = seatFormState(account, plans, seatValue ?? String(boughtSeats(account)));
-    const { amount, line } = planPrice(plan, typed.error ? boughtSeats(account) : typed.seats);
+    const { amount, line } = planPrice(plan, mine && !typed.error ? typed.seats : boughtSeats(account));
     at("[data-amount]").textContent = amount;
     at("[data-now] [data-line]").textContent = line;
     const keys = plan.api_keys_per_project;
@@ -312,7 +316,6 @@ export async function render(ctx) {
       el.querySelector("[data-line]").textContent = g.line;
       setHtml(el.querySelector("[data-act]"), act);
     };
-    const mine = look === account.plan?.id;
     const words = wordsGauge(account, mine ? { ...plan, words: account.limits?.words ?? null } : plan);
     const up = plans.find((p) => planRank(p.id) > planRank(account.plan?.id));
     fill("words", words, words.full && mine && up ? html`<button type="button" class="btn btn--lang btn--lg btn--wide" data-look="${up.id}">See ${up.name}</button>` : "");
@@ -356,27 +359,29 @@ export async function render(ctx) {
   // ---------- Polar ----------
 
   // Polar confirms payments with a webhook, usually within seconds. The page asks a bounded number of
-  // times and stops at the first change a payment causes; it never loops for good.
-  let before = null;
-  async function awaitConfirmation(text, done) {
-    before ||= account;
-    setNote({ busy: true, text, done });
+  // times and stops at the first change a payment causes; it never loops for good. A second wait takes
+  // the place of the one before it, so that a change is told once.
+  let waits = 0;
+  async function awaitConfirmation(text, done, before = account) {
+    const mine = ++waits;
+    const over = () => signal.aborted || mine !== waits;
+    setNote({ busy: true, text });
     const until = Date.now() + POLL_FOR_MS;
     while (Date.now() < until) {
-      if (!(await wait(POLL_EVERY_MS, signal))) return;
+      await wait(POLL_EVERY_MS, signal);
+      if (over()) return;
       let next;
       try {
         next = await getBilling({ force: true, signal });
       } catch {
-        if (signal.aborted) return;
+        if (over()) return;
         continue;
       }
-      if (signal.aborted) return;
+      if (over()) return;
       const changed = billingChanged(before, next);
       const differs = JSON.stringify(next) !== JSON.stringify(account);
       account = next;
       if (changed) {
-        before = null;
         note = null;
         look = account.plan?.id;
         paint();
@@ -385,7 +390,7 @@ export async function render(ctx) {
       }
       if (differs) paint();
     }
-    setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done) });
+    setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done, before) });
   }
 
   // A checkout answers { url } for Polar's payment page, or { changed, effective } when a live
@@ -394,6 +399,7 @@ export async function render(ctx) {
     if (res?.url) {
       const url = safeUrl(res.url);
       if (!url) throw new Error("The server sent a payment page address that is not valid.");
+      keepPaying(billingMarks(account));
       location.assign(url);
       return true;
     }
@@ -468,6 +474,8 @@ export async function render(ctx) {
     if (state.error) form.elements.seats.setAttribute("aria-invalid", "true");
     const submit = form.querySelector("[data-update-seats]");
     if (!submit.dataset.busy) {
+      // a yes to one count is none to another
+      unask(submit);
       submit.hidden = Boolean(state.error) || state.unchanged;
       setHtml(submit, html`<span data-word>${state.label}</span>`);
     }
@@ -559,5 +567,7 @@ export async function render(ctx) {
   window.addEventListener("pageshow", (e) => e.persisted && ctx.rerender(), { signal });
 
   paint();
-  if (returnedFromCheckout) awaitConfirmation("Confirming your payment", () => "Payment confirmed");
+  if (!returnedFromCheckout) return;
+  if (left && billingChanged(left, account)) toast("Payment confirmed");
+  else awaitConfirmation("Confirming your payment", () => "Payment confirmed", left || account);
 }

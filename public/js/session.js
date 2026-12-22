@@ -4,6 +4,7 @@ import { api, setToken, projectPath, ApiError } from "./api.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
+const PAYING_KEY = "locodeck_paying";
 const PROJECT_TTL = 30_000;
 
 let mePromise = null;
@@ -67,6 +68,22 @@ export function getBilling({ force = false, signal } = {}) {
     billingPromise = request;
   }
   return billingPromise;
+}
+
+// What the account was when the browser left for Polar's payment page. The payment can reach the API
+// before the browser is back; next to this it still shows as one. Reading it takes it away.
+export function keepPaying(marks) {
+  sessionStorage.setItem(PAYING_KEY, JSON.stringify(marks));
+}
+
+export function takePaying() {
+  const kept = sessionStorage.getItem(PAYING_KEY);
+  sessionStorage.removeItem(PAYING_KEY);
+  try {
+    return JSON.parse(kept);
+  } catch {
+    return null;
+  }
 }
 
 export function listProjects({ force = false } = {}) {
@@ -162,6 +179,7 @@ export function clearSession() {
   projectsPromise = null;
   billingPromise = null;
   projectCache.clear();
+  sessionStorage.removeItem(PAYING_KEY);
   emit();
 }
 

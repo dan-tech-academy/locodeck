@@ -10,7 +10,7 @@ import { personClass, personShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, errorBox, fieldError, pageBar, setBusy, sure } from "../ui/widgets.js";
-import { BILLING_HREF, SEAT_PLANS, isUnlimited, priceLabel } from "../plans.js";
+import { BILLING_HREF, SEAT_PLANS, isUnlimited, planName, priceLabel } from "../plans.js";
 import { inviteLink, ownedProjects, personLabel } from "../team.js";
 import { seatChange, seatsAfterConflict } from "./billing.js";
 import { wireMaker } from "./owned.js";
@@ -112,7 +112,11 @@ export async function render(ctx) {
     const { allowed, used } = team.seats;
     if (isUnlimited(allowed)) return freeSeat;
     if (allowed > used) return html`${Array.from({ length: Math.min(allowed - used, MAX_FREE) }, () => freeSeat)}`;
-    if (SEAT_PLANS.includes(account?.plan?.id)) return "";
+    if (SEAT_PLANS.includes(account?.plan?.id)) {
+      // the bar sells them, but only while the subscription is live and goes on
+      if (account.seats?.for_sale) return "";
+      return shutSeat(BILLING_HREF, "seat", "Add a seat", account.subscription?.cancel_at_period_end ? `Keep ${planName(account.plan.id)} first` : "once the plan is active");
+    }
     const price = seatPrice("plus");
     return shutSeat(`${BILLING_HREF}?plan=plus`, "seat", "Add a seat", price ? `${price}, with Plus` : "with Plus");
   };
@@ -132,6 +136,17 @@ export async function render(ctx) {
     team = next;
     paint();
   };
+  // The team after a change that the API has made. A list that does not load now takes nothing back:
+  // the page then shows what `change` knows of it.
+  const loadAfter = async (change) => {
+    try {
+      await load();
+    } catch {
+      if (signal.aborted) return;
+      change();
+      paint();
+    }
+  };
 
   // ---------- who works on what ----------
 
@@ -150,7 +165,7 @@ export async function render(ctx) {
         saving.set(key, false);
         const projects = slugsOf(row);
         await api(path, { method: "PATCH", body: { projects } });
-        kept = row.projects.filter((p) => projects.includes(p.slug));
+        kept = owned.filter((p) => projects.includes(p.slug));
       } while (saving.get(key));
     } catch (err) {
       row.projects = kept;
@@ -243,12 +258,9 @@ export async function render(ctx) {
   const addSeat = async (btn) => {
     if (!sure(btn, "", "Charge the card now?")) return;
     setBusy(btn, true, "Adding");
+    const { body } = seatChange(account, (Number(account.seats.purchased) || 0) + 1);
     try {
-      const { body } = seatChange(account, (Number(account.seats.purchased) || 0) + 1);
       await api("/v1/billing/seats", { method: "POST", body });
-      account = await getBilling({ force: true }).catch(() => ({ ...account, seats: { ...account.seats, purchased: body.seats } }));
-      await load();
-      if (!signal.aborted) toast("Seat added");
     } catch (err) {
       if (signal.aborted) return;
       // seats bought elsewhere meanwhile: the next press counts from what Polar says now
@@ -256,20 +268,36 @@ export async function render(ctx) {
       if (moved) account = moved;
       setBusy(btn, false);
       toastError(err, "No seat added");
+      return;
     }
+    account = await getBilling({ force: true }).catch(() => ({ ...account, seats: { ...account.seats, purchased: body.seats } }));
+    await loadAfter(() => {
+      team.seats.allowed = body.seats;
+    });
+    if (!signal.aborted) toast("Seat added");
   };
 
-  const act = async (btn, call, done) => {
+  // `change` makes the same change to what is on the page, for when the team cannot be read again.
+  const act = async (btn, { call, change, done }) => {
     setBusy(btn, true);
     try {
       await call();
-      await load();
-      if (!signal.aborted) done();
     } catch (err) {
       if (signal.aborted) return;
       setBusy(btn, false);
       toastError(err, "Didn’t change");
+      return;
     }
+    await loadAfter(change);
+    if (!signal.aborted) done();
+  };
+  const swapSeats = (id) => {
+    const gives = team.members.filter((m) => !m.suspended).at(-1);
+    for (const m of team.members) if (m === gives || m.user_id === id) m.suspended = m === gives;
+  };
+  const takeOff = (id) => {
+    const others = (list, key) => list.filter((x) => String(x[key]) !== id);
+    team = { ...team, members: others(team.members, "user_id"), invites: others(team.invites, "id"), seats: { ...team.seats, used: team.seats.used - 1 } };
   };
 
   ctx.root.addEventListener(
@@ -304,17 +332,22 @@ export async function render(ctx) {
       const name = personLabel(row);
       if (btn.matches("[data-link]")) copyLink(btn, row);
       else if (btn.matches("[data-keep]")) {
-        if (sure(btn)) act(btn, () => api(`/v1/team/members/${enc(row.user_id)}`, { method: "PATCH", body: { keep: true } }), () => announce(`${name} has a seat`));
+        if (!sure(btn)) return;
+        act(btn, {
+          call: () => api(`/v1/team/members/${enc(row.user_id)}`, { method: "PATCH", body: { keep: true } }),
+          change: () => swapSeats(row.user_id),
+          done: () => announce(`${name} has a seat`),
+        });
       } else if (btn.matches("[data-drop]")) {
         if (!sure(btn, isInvite ? `Cancel the invite to ${row.email}` : `Remove ${name}`)) return;
-        act(
-          btn,
-          () => api(isInvite ? `/v1/team/invites/${enc(row.id)}` : `/v1/team/members/${enc(row.user_id)}`, { method: "DELETE" }),
-          () => {
+        act(btn, {
+          call: () => api(isInvite ? `/v1/team/invites/${enc(row.id)}` : `/v1/team/members/${enc(row.user_id)}`, { method: "DELETE" }),
+          change: () => takeOff(String(isInvite ? row.id : row.user_id)),
+          done: () => {
             toast(isInvite ? "Invite cancelled" : `${name} is off the team`, { type: "info" });
             ctx.root.querySelector("[data-open]")?.focus({ preventScroll: true });
           },
-        );
+        });
       }
     },
     { signal },

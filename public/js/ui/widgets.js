@@ -7,6 +7,10 @@ import { BILLING_HREF, isPlanLimit, planLimitTitle, planLimitActionLabel } from 
 
 // ---------- busy buttons ----------
 
+// A button that waits cannot keep the focus. When it is over the focus comes back to it, unless it
+// went somewhere else meanwhile.
+const hadFocus = new WeakSet();
+
 export function setBusy(btn, busy, label = "") {
   if (!btn) return;
   if (busy) {
@@ -15,6 +19,7 @@ export function setBusy(btn, busy, label = "") {
     btn.dataset.idleHtml = btn.innerHTML;
     btn.style.minWidth = `${btn.offsetWidth}px`;
     btn.innerHTML = `<span class="spinner" aria-hidden="true"></span>${label ? `<span>${esc(label)}</span>` : ""}`;
+    if (document.activeElement === btn) hadFocus.add(btn);
     btn.disabled = true;
     btn.setAttribute("aria-busy", "true");
   } else {
@@ -25,6 +30,7 @@ export function setBusy(btn, busy, label = "") {
     btn.style.minWidth = "";
     btn.disabled = false;
     btn.removeAttribute("aria-busy");
+    if (hadFocus.delete(btn) && document.activeElement === document.body) btn.focus({ preventScroll: true });
   }
 }
 
@@ -81,6 +87,11 @@ export function sure(btn, what = "", ask = "Sure?") {
     { capture: true, signal: away.signal },
   );
   return false;
+}
+
+// Takes a question back whose subject has changed, so the next press asks anew.
+export function unask(btn) {
+  asked.get(btn)?.takeBack();
 }
 
 // ---------- copy ----------

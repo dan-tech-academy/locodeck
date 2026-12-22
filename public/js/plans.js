@@ -206,6 +206,16 @@ export function billingChanged(before, after) {
   return (Number(after.credits?.purchased) || 0) > (Number(before.credits?.purchased) || 0);
 }
 
+// The part of an account that billingChanged() looks at, to keep while the browser is on Polar's page.
+export function billingMarks({ plan, subscription, credits }) {
+  const pick = (from, names) => from && Object.fromEntries(names.map((name) => [name, from[name]]));
+  return {
+    plan: pick(plan, ["id"]),
+    subscription: pick(subscription, ["status", "plan", "cancel_at_period_end", "current_period_end"]),
+    credits: pick(credits, ["plan_allowance", "period_end", "purchased"]),
+  };
+}
+
 // ---------- list prices ----------
 
 // What an instance asks for before it sells anything (billing off). With billing on, every price comes
