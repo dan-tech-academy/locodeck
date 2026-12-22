@@ -1,7 +1,8 @@
 // Dropdown menus and listbox selects. Menus render position: fixed inside the nearest
 // open <dialog> (so they stay in the top layer and never get clipped) or the body.
-import { html, el, esc, nextId } from "./dom.js";
+import { html, el, nextId } from "./dom.js";
 import { icon } from "./icons.js";
+import { sure } from "./widgets.js";
 
 let active = null;
 
@@ -9,9 +10,11 @@ export function closeMenu() {
   active?.close({ restoreFocus: false });
 }
 
+// An item is { label, description, icon or lead (markup), meta, href, external, onSelect, current,
+// disabled }, with `danger` for a destructive one, which asks "Sure?" before it runs unless it opens
+// a dialog of its own (`danger: "asks"`). Other types: separator, header, checkbox.
 function itemMarkup(item, i, role) {
   if (item.type === "separator") return html`<div class="menu__sep" role="separator"></div>`;
-  if (item.type === "label") return html`<div class="menu__label">${item.label}</div>`;
   if (item.type === "header") {
     return html`<div class="menu__header">${item.label ? html`<span>${item.label}</span>` : ""}${item.description ? html`<span class="menu__desc">${item.description}</span>` : ""}</div>`;
   }
@@ -21,15 +24,17 @@ function itemMarkup(item, i, role) {
     ? html`aria-selected="${item.checked ? "true" : "false"}"`
     : item.type === "checkbox"
       ? html`aria-checked="${item.checked ? "true" : "false"}"`
-      : "";
-  const text = html`<span class="menu__text"><span class="${item.mono ? "mono" : ""}">${item.label}</span>${item.description ? html`<span class="menu__desc">${item.description}</span>` : ""}</span>`;
+      : item.current
+        ? html`aria-current="true"`
+        : "";
+  const lead = item.lead || (item.icon ? icon(item.icon) : "");
+  const text = html`<span class="menu__text"><span data-word class="${item.mono ? "mono" : ""}">${item.label}</span>${item.description ? html`<span class="menu__desc">${item.description}</span>` : ""}</span>`;
   const trail = isOption || item.type === "checkbox" ? html`<span class="menu__check">${icon("check")}</span>` : item.meta ? html`<span class="menu__meta">${item.meta}</span>` : "";
   const cls = `menu__item${item.danger ? " menu__item--danger" : ""}`;
-  const disabled = item.disabled ? html`aria-disabled="true"` : "";
   if (item.href && !item.disabled) {
-    return html`<a class="${cls}" role="${itemRole}" href="${item.href}" data-index="${i}" tabindex="-1" ${item.external ? html`target="_blank" rel="noopener"` : ""}>${item.icon ? icon(item.icon) : ""}${text}${trail}</a>`;
+    return html`<a class="${cls}" role="${itemRole}" href="${item.href}" data-index="${i}" tabindex="-1" ${stateAttr} ${item.external ? html`target="_blank" rel="noopener"` : ""}>${lead}${text}${trail}</a>`;
   }
-  return html`<button type="button" class="${cls}" role="${itemRole}" data-index="${i}" tabindex="-1" ${stateAttr} ${disabled}>${item.icon ? icon(item.icon) : ""}${text}${trail}</button>`;
+  return html`<button type="button" class="${cls}" role="${itemRole}" data-index="${i}" tabindex="-1" ${stateAttr} ${item.disabled ? html`aria-disabled="true"` : ""}>${lead}${text}${trail}</button>`;
 }
 
 // focusOnClose: where focus returns when the menu closes; the trigger unless given (a grid cell
@@ -39,9 +44,9 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
   const id = nextId("menu");
   const host = trigger.closest("dialog[open]") || document.body;
   const menu = el(html`<div class="menu" id="${id}" role="${role}" ${label ? html`aria-label="${label}"` : ""} tabindex="-1">
-    ${search ? html`<div class="menu__search"><input class="input" type="search" placeholder="${searchPlaceholder}" aria-label="${searchPlaceholder}" autocomplete="off" spellcheck="false" /></div>` : ""}
+    ${search ? html`<div class="menu__search"><input type="search" placeholder="${searchPlaceholder}" aria-label="${searchPlaceholder}" autocomplete="off" spellcheck="false" /></div>` : ""}
     <div class="menu__scroll">${items.map((it, i) => itemMarkup(it, i, role))}</div>
-    <div class="menu__empty" hidden>No matches</div>
+    <div class="menu__empty" role="status" hidden>No match</div>
   </div>`);
   if (minWidth) menu.style.minWidth = `${Math.round(minWidth)}px`;
   host.appendChild(menu);
@@ -54,15 +59,18 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
 
   function position() {
     const r = trigger.getBoundingClientRect();
-    const m = menu.getBoundingClientRect();
-    const gap = 4;
-    let top = r.bottom + gap;
-    if (top + m.height > window.innerHeight - 8 && r.top - m.height - gap > 8) top = r.top - m.height - gap;
+    // offset sizes: the entrance scales the menu, and the rectangle with it
+    const m = { width: menu.offsetWidth, height: menu.offsetHeight };
+    const gap = 8;
+    const above = r.bottom + gap + m.height > window.innerHeight - 8 && r.top - m.height - gap > 8;
+    let top = above ? r.top - m.height - gap : r.bottom + gap;
     top = Math.max(8, Math.min(top, window.innerHeight - m.height - 8));
     let left = align === "end" ? r.right - m.width : r.left;
     left = Math.max(8, Math.min(left, window.innerWidth - m.width - 8));
     menu.style.top = `${Math.round(top)}px`;
     menu.style.left = `${Math.round(left)}px`;
+    // it grows out of what opened it
+    menu.style.transformOrigin = `${Math.round(r.left + r.width / 2 - left)}px ${above ? "100%" : "0"}`;
   }
   position();
 
@@ -95,6 +103,7 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
       btn.setAttribute(role === "listbox" ? "aria-selected" : "aria-checked", next ? "true" : "false");
       return;
     }
+    if (item.danger === true && !sure(btn)) return;
     state.close();
     item.onSelect?.();
   };
@@ -173,7 +182,6 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
           if (hit) shown++;
         }
         emptyEl.hidden = shown > 0;
-        emptyEl.textContent = `No matches for "${searchInput.value.trim()}"`;
       },
       { signal: ac.signal },
     );
@@ -199,17 +207,22 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
   window.addEventListener("resize", follow, { signal: ac.signal });
   window.addEventListener("scroll", follow, { capture: true, passive: true, signal: ac.signal });
 
-  const first = searchInput || menu.querySelector('.menu__item[aria-selected="true"]') || focusable()[0] || menu;
+  const first = searchInput || menu.querySelector('.menu__item:is([aria-selected="true"], [aria-current])') || focusable()[0] || menu;
   first.focus({ preventScroll: true });
   return state;
 }
 
-// A styled select: <button class="select"> + listbox. Returns a small controller.
-export function selectMarkup({ id = nextId("sel"), name = "", label = "", placeholder = "Select", block = false, prefix = "" } = {}) {
-  return html`<button type="button" class="select${block ? " select--block" : ""}" id="${id}" aria-haspopup="listbox" aria-expanded="false" ${label ? html`aria-label="${label}"` : ""} data-select="${name}">${prefix ? html`<span class="select__prefix">${prefix}</span>` : ""}<span class="select__value select__value--placeholder">${placeholder}</span>${icon("chevron-down")}</button>${name ? html`<input type="hidden" name="${name}" />` : ""}`;
+// A select: a button that shows the choice and opens a listbox. In a form it is a field with its
+// label inside; `bare` makes it a plain button for a toolbar, where the label is only read out.
+export function selectMarkup({ id = nextId("sel"), name = "", label = "", placeholder = "Choose", bare = false, cls = "" } = {}) {
+  const value = html`<span class="select__value">${placeholder}</span>${icon("chevron-down")}`;
+  const attrs = html`id="${id}" aria-haspopup="listbox" aria-expanded="false" data-select="${name}"`;
+  const hidden = name ? html`<input type="hidden" name="${name}" />` : "";
+  if (bare) return html`<button type="button" class="btn select${cls ? ` ${cls}` : ""}" ${attrs} aria-label="${label}">${value}</button>${hidden}`;
+  return html`<button type="button" class="field field--pick select${cls ? ` ${cls}` : ""}" ${attrs}><span class="field__label">${label}</span>${value}</button>${hidden}`;
 }
 
-export function mountSelect(button, { options, value = null, onChange = null, search = null, placeholder = "Select", label = "" }) {
+export function mountSelect(button, { options, value = null, onChange = null, search = null, placeholder = "Choose", label = "" }) {
   let current = value;
   let opts = options;
   const valueEl = button.querySelector(".select__value");
@@ -217,20 +230,20 @@ export function mountSelect(button, { options, value = null, onChange = null, se
   const render = () => {
     const opt = opts.find((o) => o.value === current);
     valueEl.textContent = opt ? opt.selectedLabel || opt.label : placeholder;
-    valueEl.classList.toggle("select__value--placeholder", !opt);
     if (hidden) hidden.value = current ?? "";
   };
   const open = () => {
     if (button.disabled) return;
     openMenu(button, {
       role: "listbox",
-      label: label || button.getAttribute("aria-label") || "",
+      label: label || button.getAttribute("aria-label") || button.querySelector(".field__label")?.textContent || "",
       minWidth: button.offsetWidth,
       search: search ?? opts.length > 8,
       items: opts.map((o) => ({
         label: o.label,
         description: o.description,
         mono: o.mono,
+        lead: o.lead,
         keywords: o.keywords,
         checked: o.value === current,
         onSelect: () => {
@@ -264,8 +277,4 @@ export function mountSelect(button, { options, value = null, onChange = null, se
       render();
     },
   };
-}
-
-export function escapeLabel(s) {
-  return esc(s);
 }

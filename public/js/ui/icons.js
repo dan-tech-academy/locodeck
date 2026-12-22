@@ -1,6 +1,7 @@
 // Inline SVG icons. Paths from Lucide (https://lucide.dev), ISC License,
 // Copyright (c) Lucide Contributors; portions MIT, Copyright (c) Cole Bemis (Feather).
-// One stroke family: 24px grid, round caps and joins, stroke width 1.75.
+// One stroke family: 24px grid, round caps and joins, stroke width 2.4. The solid ones and the logo
+// are locodeck's own.
 import { raw, esc } from "./dom.js";
 
 const P = {
@@ -63,46 +64,32 @@ const P = {
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
   webhook: '<path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+
+  "check-double": '<path d="m2.5 12.5 4.5 4.5L16 7"/><path d="m12.5 16.5.5.5L21.5 7"/>',
+  cursor: '<path fill="currentColor" d="m5 3.5 14.5 7-6.2 2.1-2.3 6.4Z"/>',
+  deck: '<path fill="currentColor" stroke="none" d="M8.2 3.2h9.6a3.4 3.4 0 0 1 3.4 3.4v7.8a1.3 1.3 0 0 1-2.6 0V6.6a.8.8 0 0 0-.8-.8H8.2a1.3 1.3 0 0 1 0-2.6Z"/><rect fill="currentColor" stroke="none" x="2.8" y="7.8" width="13.4" height="13.4" rx="3.8"/>',
+  files: '<path d="M14 2.5H7a2.5 2.5 0 0 0-2.5 2.5v14A2.5 2.5 0 0 0 7 21.5h10a2.5 2.5 0 0 0 2.5-2.5V8Z"/><path d="M12 17v-6"/><path d="m9.5 13.3 2.5-2.5 2.5 2.5"/>',
+  github: '<path fill="currentColor" stroke="none" d="M12 1.8A10.2 10.2 0 0 0 8.8 21.7c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.2-4.6-1.1-4.6-5a4 4 0 0 1 1-2.7c-.1-.3-.4-1.3.1-2.7 0 0 .9-.3 2.8 1a9.7 9.7 0 0 1 5.1 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7a4 4 0 0 1 1 2.7c0 3.9-2.3 4.8-4.6 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8Z"/>',
+  moon: '<path fill="currentColor" d="M20.5 14.3A8.7 8.7 0 1 1 9.7 3.5a7 7 0 0 0 10.8 10.8Z"/>',
+  seat: '<path fill="currentColor" stroke="none" d="M8.5 3h7A2.5 2.5 0 0 1 18 5.5V12H6V5.5A2.5 2.5 0 0 1 8.5 3Zm-4 7A1.5 1.5 0 0 1 6 11.5V14h12v-2.5a1.5 1.5 0 0 1 3 0V16a2.5 2.5 0 0 1-2.5 2.5H18V20a1 1 0 0 1-2 0v-1.5H8V20a1 1 0 0 1-2 0v-1.5h-.5A2.5 2.5 0 0 1 3 16v-4.5A1.5 1.5 0 0 1 4.5 10Z"/>',
+  sparkle: '<path fill="currentColor" d="M12 1.6c.9 5.6 3.9 9 10.4 10.4C15.9 13.4 12.9 16.8 12 22.4 11.1 16.8 8.1 13.4 1.6 12 8.1 10.6 11.1 7.2 12 1.6Z"/>',
+  strings: '<path d="M4 6.5h10"/><path d="M4 12h16"/><path d="M4 17.5h7"/>',
+  sun: '<circle fill="currentColor" cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
 };
 
 export function icon(name, { size, label, cls = "" } = {}) {
   const d = P[name];
   if (!d) throw new Error(`unknown icon: ${name}`);
-  const dims = size ? ` width="${size}" height="${size}"` : ' width="16" height="16"';
+  const dims = size ? ` width="${size}" height="${size}"` : ' width="24" height="24"';
   const a11y = label ? ` role="img" aria-label="${esc(label)}"` : ' aria-hidden="true"';
   return raw(
-    `<svg class="icon${cls ? " " + cls : ""}"${dims} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" focusable="false"${a11y}>${d}</svg>`,
+    `<svg class="icon${cls ? " " + cls : ""}"${dims} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" focusable="false"${a11y}>${d}</svg>`,
   );
 }
 
-// State glyphs: distinct shapes per translation state so the grid reads in grayscale.
-const GLYPH = {
-  translated: '<circle cx="6" cy="6" r="3.75" fill="currentColor"/>',
-  machine: '<rect x="3.1" y="3.1" width="5.8" height="5.8" rx="1" transform="rotate(45 6 6)" fill="currentColor"/>',
-  reviewed:
-    '<circle cx="6" cy="6" r="5.25" fill="currentColor"/><path d="M3.6 6.1 5.2 7.7 8.4 4.5" fill="none" style="stroke: var(--surface)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>',
-  missing: '<circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/>',
-};
-
-export const STATE_LABEL = {
-  translated: "Translated",
-  machine: "Machine translated",
-  reviewed: "Reviewed",
-  missing: "Missing",
-};
-
-export function stateGlyph(state, { labelled = true } = {}) {
-  const s = GLYPH[state] ? state : "missing";
+// The mark: two sheets of strings, water between them.
+export function logoMark() {
   return raw(
-    `<svg class="sglyph sglyph--${s}" viewBox="0 0 12 12" aria-hidden="true" focusable="false">${GLYPH[s]}</svg>${
-      labelled ? `<span class="sr-only">${STATE_LABEL[s]}</span>` : ""
-    }`,
-  );
-}
-
-// Logo mark: a small deck of string cards on the accent tile.
-export function logoMark(cls = "brand__mark") {
-  return raw(
-    `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect width="24" height="24" rx="6" style="fill: var(--accent)"/><rect x="7.25" y="5" width="11.75" height="8.5" rx="2" fill="none" style="stroke: var(--text-on-accent)" stroke-opacity=".55" stroke-width="1.5"/><rect x="5" y="9" width="12" height="10" rx="2" style="fill: var(--text-on-accent)"/><path d="M7.9 12.6h6.2M7.9 15.6h3.8" style="stroke: var(--accent)" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+    `<svg viewBox="0 0 40 40" aria-hidden="true" focusable="false"><rect x="11" y="2" width="26" height="26" rx="9" fill="#6fe3b8"/><path d="M12 11h8a9 9 0 0 1 9 9v2.5c-4.3 3.4-8.7-3.4-13-.2-4.3 3.2-8.6 3.4-13 .2V20a9 9 0 0 1 9-9Z" fill="#b9c8ff"/><path d="M3 22.3c4.4 3.2 8.7 3 13-.2 4.3-3.2 8.7 3.6 13 .2V28a9 9 0 0 1-9 9h-8a9 9 0 0 1-9-9Z" fill="#0b52e0"/></svg>`,
   );
 }

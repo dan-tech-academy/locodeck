@@ -33,15 +33,23 @@ export function getMe() {
   return mePromise;
 }
 
-// Instance settings for the dashboard: the Turnstile site key for sign-up (or null) and whether
-// billing is on. Asked once per page load; a failed request reads as neither and is asked again
-// next time, so a passing network error never hides billing for the rest of the visit.
+// Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
+// is on, whether a lost password can be reset by email, and who runs the instance (site), without
+// which there are no public pages. Asked once per page load; a failed request reads as none of them
+// and is asked again next time, so a passing network error never hides anything for the whole visit.
+const authConfig = (c) => ({
+  turnstile_site_key: c?.turnstile_site_key || null,
+  billing: c?.billing === true,
+  password_reset: c?.password_reset === true,
+  site: c?.site || null,
+});
+
 export function getAuthConfig() {
   configPromise ??= api("/v1/auth/config")
-    .then((c) => ({ turnstile_site_key: c?.turnstile_site_key || null, billing: c?.billing === true }))
+    .then(authConfig)
     .catch(() => {
       configPromise = null;
-      return { turnstile_site_key: null, billing: false };
+      return authConfig(null);
     });
   return configPromise;
 }

@@ -2,13 +2,13 @@
 // the platform; this adds busy/error states, focus restore and a promise result.
 import { html, el, nextId } from "./dom.js";
 import { icon } from "./icons.js";
-import { setBusy, errorDetail } from "./widgets.js";
+import { setBusy, errorBox, showErrorBox, showFormError } from "./widgets.js";
 
 export function openDialog({
   title,
   description = "",
   body = "",
-  size = "md",
+  size = "",
   submitLabel = "",
   submitBusyLabel = "",
   submitVariant = "primary",
@@ -21,22 +21,22 @@ export function openDialog({
 } = {}) {
   const id = nextId("dlg");
   const hasFoot = Boolean(submitLabel) || !hideCancel;
-  const dlg = el(html`<dialog class="dlg dlg--${size}" aria-labelledby="${id}-title" ${description ? html`aria-describedby="${id}-desc"` : ""}>
+  const dlg = el(html`<dialog class="dlg${size ? ` dlg--${size}` : ""}" aria-labelledby="${id}-title" ${description ? html`aria-describedby="${id}-desc"` : ""}>
     <form class="dlg__form" novalidate>
       <header class="dlg__head">
         <div class="dlg__titles">
           <h2 class="dlg__title" id="${id}-title">${title}</h2>
           ${description ? html`<p class="dlg__desc" id="${id}-desc">${description}</p>` : ""}
         </div>
-        <button type="button" class="btn btn--ghost btn--icon btn--sm dlg__close" data-dlg-close aria-label="Close dialog">${icon("x")}</button>
+        <button type="button" class="btn btn--text btn--icon" data-dlg-close aria-label="Close">${icon("x")}</button>
       </header>
       <div class="dlg__body">${body}</div>
-      <div class="callout callout--danger dlg__error" role="alert" hidden>${icon("alert-circle")}<div class="callout__body"></div></div>
+      ${errorBox({ attrs: "data-dlg-error" })}
       ${hasFoot
         ? html`<footer class="dlg__foot">
             ${footNote ? html`<span class="dlg__foot-note">${footNote}</span>` : ""}
-            ${hideCancel ? "" : html`<button type="button" class="btn" data-dlg-close>${cancelLabel}</button>`}
-            ${submitLabel ? html`<button type="submit" class="btn btn--${submitVariant}" data-dlg-submit>${submitLabel}</button>` : ""}
+            ${hideCancel ? "" : html`<button type="button" class="btn btn--text btn--lg" data-dlg-close>${cancelLabel}</button>`}
+            ${submitLabel ? html`<button type="submit" class="btn btn--${submitVariant} btn--lg" data-dlg-submit>${submitLabel}</button>` : ""}
           </footer>`
         : ""}
     </form>
@@ -44,7 +44,7 @@ export function openDialog({
 
   const form = dlg.querySelector("form");
   const bodyEl = dlg.querySelector(".dlg__body");
-  const errorBox = dlg.querySelector(".dlg__error");
+  const errorEl = dlg.querySelector("[data-dlg-error]");
   const submitBtn = dlg.querySelector("[data-dlg-submit]");
   const opener = document.activeElement;
   const controller = new AbortController();
@@ -67,12 +67,7 @@ export function openDialog({
     },
     // A message, or the error itself so a plan_limit refusal shows its Upgrade action.
     setError(error) {
-      if (!error) {
-        errorBox.hidden = true;
-        return;
-      }
-      errorBox.querySelector(".callout__body").innerHTML = String(errorDetail(error));
-      errorBox.hidden = false;
+      showErrorBox(errorEl, error);
     },
     setBusy(on) {
       busy = on;
@@ -109,19 +104,13 @@ export function openDialog({
       ctl.close();
       return;
     }
-    ctl.setError("");
-    for (const f of form.querySelectorAll('[aria-invalid="true"]')) f.removeAttribute("aria-invalid");
+    showFormError(form, errorEl, null);
     ctl.setBusy(true);
     try {
       const value = await onSubmit(new FormData(form), ctl);
       if (value !== false) ctl.close(value === undefined ? true : value);
     } catch (err) {
-      ctl.setError(err?.message ? err : String(err));
-      const field = err?.details?.field ? form.querySelector(`[name="${err.details.field}"]`) : null;
-      if (field) {
-        field.setAttribute("aria-invalid", "true");
-        field.focus();
-      }
+      showFormError(form, errorEl, err?.message ? err : String(err));
     } finally {
       if (dlg.isConnected) ctl.setBusy(false);
     }
@@ -131,7 +120,7 @@ export function openDialog({
   dlg.showModal();
   const focusTarget =
     (initialFocus && dlg.querySelector(initialFocus)) ||
-    bodyEl.querySelector("input:not([type=hidden]):not([disabled]), textarea, select, .select") ||
+    bodyEl.querySelector("input:not([type=hidden]):not([disabled]), textarea, .select") ||
     submitBtn ||
     dlg.querySelector("[data-dlg-close]");
   focusTarget?.focus();
@@ -152,15 +141,12 @@ export function confirmDialog({
   onConfirm = null,
 }) {
   const inputId = nextId("confirm");
-  const body = html`${message ? html`<p class="muted">${message}</p>` : ""}
-    ${typeToConfirm
-      ? html`<div class="field" style="margin-top: var(--space-4)">
-          <label class="field__label" for="${inputId}">Type <code class="inline">${typeToConfirm}</code> to confirm</label>
-          <input class="input input--mono" id="${inputId}" name="confirm" autocomplete="off" spellcheck="false" autocapitalize="off" />
-        </div>`
-      : ""}`;
+  const body = typeToConfirm
+    ? html`<label class="field"><span class="field__label">Type ${typeToConfirm}</span><input class="mono" id="${inputId}" name="confirm" autocomplete="off" spellcheck="false" autocapitalize="off" /></label>`
+    : "";
   const d = openDialog({
     title,
+    description: message,
     body,
     size: "sm",
     submitLabel: confirmLabel,

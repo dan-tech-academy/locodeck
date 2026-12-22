@@ -73,6 +73,6 @@ export function startRouter(fn) {
 // Only same-app hash routes are valid post-login destinations.
 export function safeNext(next) {
   if (!next || !next.startsWith("#/")) return "";
-  if (/^#\/(login|signup)\b/.test(next)) return "";
+  if (/^#\/(login|signup|forgot|reset)\b/.test(next)) return "";
   return next;
 }

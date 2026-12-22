@@ -1,51 +1,58 @@
-// Dashboard entry: routes, layouts (app shell or focused) and the view lifecycle.
-// Each navigation renders into a fresh root element with its own AbortSignal, so
-// listeners and requests of the previous view can never touch the new one.
+// Dashboard entry: routes, layouts (beside the rail, or a page of its own) and the view lifecycle.
+// Each navigation renders into a fresh root element with its own AbortSignal, so listeners and
+// requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onUnauthorized } from "./api.js";
 import { createShell } from "./shell.js";
-import { clearSession, logout } from "./session.js";
+import { clearSession, getAuthConfig, logout } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
-import { html } from "./ui/dom.js";
+import { html, setHtml } from "./ui/dom.js";
 
 const app = document.getElementById("app");
 
 const view = (name) => () => import(`./views/${name}.js`);
 
-defineRoute("/login", view("auth"), { layout: "focus", public: true, authMode: "login" });
-defineRoute("/signup", view("auth"), { layout: "focus", public: true, authMode: "signup" });
-defineRoute("/authorize/:id", view("authorize"), { layout: "focus", public: true });
-defineRoute("/device", view("device"), { layout: "focus", public: true });
-defineRoute("/pricing", view("pricing"), { layout: "focus", public: true });
+// Public pages. `site` ones are there only where the instance names who runs it, `billing` also
+// where it sells plans; anywhere else they lead to log in.
+const bare = { layout: "bare", public: true };
+defineRoute("/", view("landing"), { ...bare, site: true });
+defineRoute("/pricing", view("pricing"), { ...bare, site: true, billing: true });
+defineRoute("/terms", view("legal"), { ...bare, site: true });
+defineRoute("/privacy", view("legal"), { ...bare, site: true });
+defineRoute("/login", view("auth"), { ...bare, authMode: "login" });
+defineRoute("/signup", view("auth"), { ...bare, authMode: "signup" });
+defineRoute("/forgot", view("password"), bare);
+defineRoute("/reset", view("password"), bare);
+defineRoute("/authorize/:id", view("authorize"), bare);
+defineRoute("/device", view("device"), bare);
+
 defineRoute("/projects", view("projects"), { section: "projects" });
+defineRoute("/projects/new", view("new-project"), { layout: "bare" });
+defineRoute("/p/:slug", view("overview"), { section: "project" });
+// the languages are on the project's page
+defineRoute("/p/:slug/languages", view("overview"), { section: "project" });
+defineRoute("/p/:slug/translations", view("translations"), { section: "strings" });
+defineRoute("/p/:slug/io", view("io"), { section: "files" });
+defineRoute("/p/:slug/settings", view("settings"), { section: "settings" });
+
 defineRoute("/team", view("team"), { section: "team" });
 // An invite link is sent by hand; signed out, it leads to log in or sign up and back here.
-defineRoute("/invites", view("invites"), { section: "invites" });
-defineRoute("/invites/:id", view("invites"), { section: "invites" });
-defineRoute("/p/:slug", view("overview"), { section: "overview" });
-defineRoute("/p/:slug/translations", view("translations"), { section: "translations" });
-defineRoute("/p/:slug/languages", view("languages"), { section: "languages" });
-defineRoute("/p/:slug/io", view("io"), { section: "io" });
-defineRoute("/p/:slug/settings", view("settings"), { section: "settings" });
-defineRoute("/developers", view("developers"), { section: "developers" });
-defineRoute("/developers/:tab", view("developers"), { section: "developers" });
-defineRoute("/api", view("api-reference"), { section: "api" });
-defineRoute("/api/:operationId", view("api-reference"), { section: "api" });
-defineRoute("/billing", view("billing"), { section: "billing" });
-
-async function doLogout() {
-  await logout();
-  toast("Logged out", { type: "info" });
-  navigate("#/login", { replace: true });
-}
+defineRoute("/invites", view("invites"), { layout: "bare" });
+defineRoute("/invites/:id", view("invites"), { layout: "bare" });
+defineRoute("/developers", view("developers"), { section: "connect" });
+defineRoute("/developers/:tab", view("developers"), { section: "connect" });
+defineRoute("/api", view("api-reference"), { section: "connect" });
+defineRoute("/api/:operationId", view("api-reference"), { section: "connect" });
+defineRoute("/billing", view("billing"), { section: "plan" });
+defineRoute("/delete-account", view("delete-account"), { layout: "bare" });
 
 const shell = createShell({
-  onLogout: doLogout,
-  onNewProject: async () => {
-    const { createProjectDialog } = await import("./views/shared.js");
-    createProjectDialog();
+  onLogout: async () => {
+    await logout();
+    toast("Logged out", { type: "info" });
+    navigate("#/login", { replace: true });
   },
 });
 
@@ -57,28 +64,31 @@ function setTitle(...parts) {
   document.title = [...parts.filter(Boolean), "locodeck"].join(" · ");
 }
 
+// Where a visit to this address goes instead, or "" to stay.
+async function redirectOf(path, query, route) {
+  const signedIn = Boolean(getToken());
+  if (path === "/" && signedIn) return "#/projects";
+  if (route?.site) {
+    const { site, billing } = await getAuthConfig();
+    if (!site && !(route.billing && billing)) return signedIn ? "#/projects" : "#/login";
+  }
+  if (signedIn) return route?.authMode ? safeNext(query.get("next")) || "#/projects" : "";
+  if (!route) return "#/login";
+  return route.public ? "" : `#/login?next=${encodeURIComponent(currentHash())}`;
+}
+
 async function render() {
   const mySeq = ++seq;
   closeMenu();
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
 
   const { path, query } = parseHash();
-  if (path === "/") {
-    navigate(getToken() ? "#/projects" : "#/login", { replace: true });
-    return;
-  }
   const match = matchRoute(path);
   const route = match?.route;
-  if (route && !route.public && !getToken()) {
-    navigate(`#/login?next=${encodeURIComponent(currentHash())}`, { replace: true });
-    return;
-  }
-  if (route?.authMode && getToken()) {
-    navigate(safeNext(query.get("next")) || "#/projects", { replace: true });
-    return;
-  }
-  if (!route && !getToken()) {
-    navigate("#/login", { replace: true });
+  const elsewhere = await redirectOf(path, query, route);
+  if (mySeq !== seq) return;
+  if (elsewhere) {
+    navigate(elsewhere, { replace: true });
     return;
   }
 
@@ -95,7 +105,7 @@ async function render() {
     container = app;
   }
   const root = document.createElement("div");
-  root.className = "view";
+  root.className = layout === "shell" ? "view" : "view view--bare";
   container.replaceChildren(root);
   if (!firstRender) window.scrollTo(0, 0);
 
@@ -106,7 +116,6 @@ async function render() {
     route,
     signal: controller.signal,
     setTitle,
-    setCrumbs: (c) => shell.setCrumbs(c),
     navigate,
     rerender: render,
   };
@@ -124,14 +133,9 @@ async function render() {
   try {
     if (!route) {
       setTitle("Page not found");
-      shell.setCrumbs([{ label: "Page not found" }]);
-      root.innerHTML = String(
-        html`<div class="page">${emptyState({
-          icon: "alert-circle",
-          title: "Page not found",
-          text: "The link may be old, or the page moved.",
-          actions: html`<a class="btn btn--primary" href="#/projects">Go to projects</a>`,
-        })}</div>`,
+      setHtml(
+        root,
+        emptyState({ icon: "search", palette: "violet", title: "Nothing here", actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>` }),
       );
       return;
     }
@@ -145,11 +149,9 @@ async function render() {
     if (controller.signal.aborted || e?.name === "AbortError" || mySeq !== seq) return;
     if (e?.status === 401) return;
     // a paused member is expected, not a failure: the page names the project it explains
-    if (isSeatSuspended(e) && match?.params.slug) {
-      setTitle("Access paused", match.params.slug);
-      shell.setCrumbs([{ label: "Projects", href: "#/projects" }, { label: match.params.slug }]);
-    } else console.warn(e);
-    root.innerHTML = String(html`<div class="page">${errorState(e)}</div>`);
+    if (isSeatSuspended(e) && match?.params.slug) setTitle("Access paused", match.params.slug);
+    else console.warn(e);
+    setHtml(root, errorState(e));
   } finally {
     firstRender = false;
   }
@@ -159,9 +161,8 @@ let expiredNotice = false;
 onUnauthorized(() => {
   setToken("");
   clearSession();
-  const h = currentHash();
-  // these pages sign in inline, or are public, and stay where they are
-  if (["#/authorize/", "#/device", "#/login", "#/signup", "#/pricing"].some((p) => h.startsWith(p))) return;
+  // public pages stay where they are; some of them sign in inline
+  if (matchRoute(parseHash().path)?.route.public) return;
   if (!expiredNotice) {
     expiredNotice = true;
     toast("Your session ended", { type: "info", detail: "Log in again to continue." });
@@ -169,7 +170,7 @@ onUnauthorized(() => {
       expiredNotice = false;
     }, 4000);
   }
-  navigate(`#/login?next=${encodeURIComponent(h)}`, { replace: true });
+  navigate(`#/login?next=${encodeURIComponent(currentHash())}`, { replace: true });
 });
 
 installGlobalUi();

@@ -136,7 +136,7 @@ export function fmtRelative(s) {
 // <time> element with a relative label and the exact timestamp as a tooltip.
 export function timeAgo(s, fallback = "Never") {
   const d = parseDate(s);
-  if (!d) return html`<span class="subtle">${fallback}</span>`;
+  if (!d) return html`<span class="muted">${fallback}</span>`;
   return html`<time datetime="${d.toISOString()}" data-tip="${dtf.format(d)}">${fmtRelative(s)}</time>`;
 }
 
