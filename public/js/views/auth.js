@@ -1,13 +1,21 @@
-// Log in and sign up: focused layout without the app shell. authForm() is reused by
-// the OAuth consent screen to sign in inline.
+// Sign up and log in. authForm() is also what the pages another program opened (consent, device
+// code) show to someone who is signed out.
 import { api, setToken } from "../api.js";
 import { navigate, safeNext } from "../router.js";
 import { clearSession, getAuthConfig } from "../session.js";
+import { brand } from "../site.js";
+import { isDark } from "../theme.js";
+import { langLine } from "../ui/ask.js";
 import { html, nextId } from "../ui/dom.js";
-import { icon, logoMark } from "../ui/icons.js";
-import { setBusy } from "../ui/widgets.js";
+import { icon } from "../ui/icons.js";
+import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
 
-const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+export const MIN_PASSWORD = 8;
+
+// The address last typed into one of the account forms, so the next one starts with it: "Forgot
+// password?" and a change from sign up to log in keep it.
+export const typed = { email: "" };
 
 // ---------- Turnstile on the sign-up form ----------
 // Instances that set TURNSTILE_SITE_KEY and TURNSTILE_SECRET ask for a Cloudflare Turnstile check
@@ -48,7 +56,7 @@ function browserCheck(slot, signal) {
       return;
     }
     if (signal?.aborted || !slot.isConnected) return;
-    widgetId = turnstile.render(slot, { sitekey: siteKey, action: "signup", theme: "auto", size: "flexible" });
+    widgetId = turnstile.render(slot, { sitekey: siteKey, action: "signup", theme: isDark() ? "dark" : "light", size: "flexible" });
     signal?.addEventListener("abort", () => turnstile.remove(widgetId), { once: true });
   })();
   return {
@@ -72,117 +80,131 @@ function browserCheck(slot, signal) {
   };
 }
 
-export function authForm(container, { mode = "login", onSuccess, onModeChange, signal, switchHref = null }) {
-  const id = nextId("auth");
-  const isSignup = mode === "signup";
-  container.innerHTML = String(html`<form class="auth-form" novalidate>
-    <div class="callout callout--danger" role="alert" data-error hidden>${icon("alert-circle")}<div class="callout__body"></div></div>
-    ${isSignup
-      ? html`<div class="field">
-          <label class="field__label" for="${id}-name">Name <span class="field__optional">Optional</span></label>
-          <input class="input input--lg" id="${id}-name" name="name" autocomplete="name" maxlength="100" />
-        </div>`
-      : ""}
-    <div class="field">
-      <label class="field__label" for="${id}-email">Email</label>
-      <input class="input input--lg" id="${id}-email" name="email" type="email" autocomplete="email" required inputmode="email" spellcheck="false" autocapitalize="off" aria-describedby="${id}-email-err" />
-      <p class="field__error" id="${id}-email-err" hidden></p>
-    </div>
-    <div class="field">
-      <label class="field__label" for="${id}-password">Password</label>
-      <div class="input-group input-group--trail">
-        <input class="input input--lg" id="${id}-password" name="password" type="password" autocomplete="${isSignup ? "new-password" : "current-password"}" required minlength="${isSignup ? 8 : 1}" aria-describedby="${id}-password-help ${id}-password-err" />
-        <span class="input-group__trail"><button type="button" class="btn btn--ghost btn--icon btn--sm" data-reveal aria-label="Show password" aria-pressed="false" data-tip="Show password">${icon("eye")}</button></span>
-      </div>
-      ${isSignup ? html`<p class="field__help" id="${id}-password-help">At least 8 characters.</p>` : html`<span id="${id}-password-help" hidden></span>`}
-      <p class="field__error" id="${id}-password-err" hidden></p>
-    </div>
-    ${isSignup ? html`<div class="auth-form__check" data-turnstile hidden></div>` : ""}
-    <button type="submit" class="btn btn--primary btn--lg btn--block auth-form__submit">${isSignup ? "Create account" : "Log in"}</button>
-    <p class="auth-form__switch">
-      ${isSignup ? "Already have an account?" : "New to locodeck?"}
-      ${switchHref
-        ? html`<a href="${switchHref}">${isSignup ? "Log in" : "Create an account"}</a>`
-        : html`<button type="button" class="link-button" data-switch>${isSignup ? "Log in" : "Create an account"}</button>`}
-    </p>
-  </form>`);
+// ---------- fields the account forms share ----------
 
-  const form = container.querySelector("form");
-  const errorBox = form.querySelector("[data-error]");
-  const submit = form.querySelector(".auth-form__submit");
-  const email = form.querySelector(`#${id}-email`);
-  const password = form.querySelector(`#${id}-password`);
-  const check = isSignup ? browserCheck(form.querySelector("[data-turnstile]"), signal) : null;
-  const fieldError = (input, msg) => {
-    const p = form.querySelector(`#${input.id}-err`);
-    if (msg) {
-      input.setAttribute("aria-invalid", "true");
-      p.textContent = msg;
-      p.hidden = false;
-    } else {
-      input.removeAttribute("aria-invalid");
-      p.hidden = true;
-    }
-    return !msg;
-  };
-  const showError = (message) => {
-    errorBox.querySelector(".callout__body").textContent = message;
-    errorBox.hidden = false;
-  };
-  const checkEmail = () => fieldError(email, EMAIL_RE.test(email.value.trim()) ? "" : "Enter an email address like you@example.com.");
-  const checkPassword = () =>
-    fieldError(password, !password.value ? "Enter your password." : isSignup && password.value.length < 8 ? "Use at least 8 characters." : "");
+export function emailField(value = "") {
+  return html`<label class="field"><span class="field__label">Email</span><input name="email" type="email" value="${value}" autocomplete="email" inputmode="email" spellcheck="false" autocapitalize="off" required /></label>`;
+}
 
-  email.addEventListener("blur", () => email.value && checkEmail(), { signal });
-  password.addEventListener("blur", () => password.value && checkPassword(), { signal });
-  form.querySelector("[data-reveal]").addEventListener(
+// A password with an eye to read it back. `fresh` is a new one, which shows how many letters are
+// still to go; an input event anywhere in the form keeps both up to date (wirePassword).
+export function passwordField({ label = "Password", fresh = false } = {}) {
+  const id = nextId("pw");
+  return html`<div class="field field--row"><label for="${id}">${label}</label><input id="${id}" name="password" type="password" autocomplete="${fresh ? "new-password" : "current-password"}" ${fresh ? html`aria-describedby="${id}-left"` : ""} required /><button type="button" class="btn btn--text btn--icon" data-reveal aria-label="Show password" aria-pressed="false">${icon("eye")}</button></div>
+    ${fresh ? html`<div class="pips">${PIPS.map((p) => html`<span class="shape ${p}" aria-hidden="true"></span>`)}<b class="num" id="${id}-left" data-left>${MIN_PASSWORD} to go</b></div>` : ""}`;
+}
+const PIPS = ["s-cookie9 l-coral", "s-flower l-pink", "s-sunny l-amber", "s-clover l-lime", "s-pentagon l-sky", "s-cookie6 l-mint", "s-gem l-violet", "s-square l-peri"];
+
+export function wirePassword(form, signal) {
+  const input = form.querySelector('[name="password"]');
+  const eye = form.querySelector("[data-reveal]");
+  const pips = form.querySelectorAll(".pips .shape");
+  const left = form.querySelector("[data-left]");
+  eye.addEventListener(
     "click",
-    (e) => {
-      const b = e.currentTarget;
-      const show = password.type === "password";
-      password.type = show ? "text" : "password";
-      b.setAttribute("aria-pressed", String(show));
-      b.setAttribute("aria-label", show ? "Hide password" : "Show password");
-      b.setAttribute("data-tip", show ? "Hide password" : "Show password");
-      b.innerHTML = String(icon(show ? "eye-off" : "eye"));
+    () => {
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      eye.setAttribute("aria-pressed", String(show));
+      eye.setAttribute("aria-label", show ? "Hide password" : "Show password");
+      eye.innerHTML = String(icon(show ? "eye-off" : "eye"));
     },
     { signal },
   );
-  form.querySelector("[data-switch]")?.addEventListener("click", () => onModeChange?.(isSignup ? "login" : "signup"), { signal });
+  const count = () => {
+    const n = Math.min(input.value.length, MIN_PASSWORD);
+    pips.forEach((p, i) => p.classList.toggle("is-on", i < n));
+    if (left) left.textContent = n < MIN_PASSWORD ? `${MIN_PASSWORD - n} to go` : "Good";
+  };
+  input.addEventListener("input", count, { signal });
+  count();
+  return input;
+}
+
+// Marks an input and says why under it; no message clears both.
+export function markField(form, input, message) {
+  const box = form.querySelector(`[data-error="${input.name}"]`);
+  if (message) input.setAttribute("aria-invalid", "true");
+  else input.removeAttribute("aria-invalid");
+  showErrorBox(box, message || null);
+  return !message;
+}
+export const fieldError = (name) => errorBox({ attrs: `data-error="${name}"` });
+export const emailProblem = (value) => (EMAIL_RE.test(value.trim()) ? "" : "Check your email");
+export const newPasswordProblem = (value) => (value.length >= MIN_PASSWORD ? "" : "Too short");
+
+// ---------- the form ----------
+
+export function authForm(container, { mode = "login", title, onSuccess, onName = null, signal }) {
+  const isNew = mode === "signup";
+  container.innerHTML = String(html`<form class="auth" novalidate>
+    ${title}
+    ${isNew ? html`<label class="field"><span class="field__label">Name</span><input name="name" autocomplete="name" maxlength="100" /></label>` : ""}
+    ${emailField(typed.email)}${fieldError("email")}
+    ${passwordField({ fresh: isNew })}${fieldError("password")}
+    ${isNew ? html`<div class="auth__check" data-turnstile hidden></div>` : html`<a class="btn btn--text btn--sm" href="#/forgot" data-forgot hidden>Forgot password?</a>`}
+    ${errorBox({ attrs: "data-form-error" })}
+    <button type="submit" class="btn btn--primary btn--xl btn--wide">${isNew ? "Create account" : "Log in"}</button>
+  </form>`);
+
+  const form = container.querySelector("form");
+  const formError = form.querySelector("[data-form-error]");
+  const submit = form.querySelector('[type="submit"]');
+  const name = form.querySelector('[name="name"]');
+  const email = form.querySelector('[name="email"]');
+  const password = wirePassword(form, signal);
+  const check = isNew ? browserCheck(form.querySelector("[data-turnstile]"), signal) : null;
+  const passwordProblem = () => (isNew ? newPasswordProblem(password.value) : password.value ? "" : "Enter your password");
+
+  if (!isNew) {
+    getAuthConfig().then((config) => {
+      if (config.password_reset && form.isConnected) form.querySelector("[data-forgot]").hidden = false;
+    });
+  }
+  name?.addEventListener("input", () => onName?.(name.value.trim()), { signal });
+  email.addEventListener("input", () => {
+    typed.email = email.value.trim();
+    markField(form, email, "");
+  }, { signal });
+  password.addEventListener("input", () => markField(form, password, ""), { signal });
 
   form.addEventListener(
     "submit",
     async (e) => {
       e.preventDefault();
-      errorBox.hidden = true;
-      const okEmail = checkEmail();
-      const okPassword = checkPassword();
+      showErrorBox(formError, null);
+      const okEmail = markField(form, email, emailProblem(email.value));
+      const okPassword = markField(form, password, passwordProblem());
       if (!okEmail || !okPassword) {
         (okEmail ? password : email).focus();
         return;
       }
-      setBusy(submit, true, isSignup ? "Creating account" : "Logging in");
+      setBusy(submit, true, isNew ? "Creating account" : "Logging in");
       let sent = false;
       try {
         const body = { email: email.value.trim(), password: password.value };
-        if (isSignup) body.name = form.querySelector(`#${id}-name`).value.trim();
+        if (isNew) body.name = name.value.trim();
         const proof = check ? await check.response() : {};
-        if (proof.error) {
-          showError(proof.error);
-          return;
-        }
+        if (proof.error) return showErrorBox(formError, proof.error);
         if (proof.token) body.turnstile_token = proof.token;
         sent = true;
-        const res = await api(`/v1/auth/${isSignup ? "signup" : "login"}`, { method: "POST", body });
+        const res = await api(`/v1/auth/${isNew ? "signup" : "login"}`, { method: "POST", body });
         clearSession();
         setToken(res.token);
         onSuccess?.(res);
       } catch (err) {
         if (signal?.aborted) return;
-        showError(err.status === 409 ? "That email already has an account. Log in instead." : err.message);
-        if (err.details?.field === "turnstile_token" || String(err.code).startsWith("captcha_")) return;
-        password.focus();
-        password.select();
+        if (err.status === 409) {
+          markField(form, email, "This email has an account. Log in instead.");
+          email.focus();
+        } else if (err.status === 401 || err.details?.field === "password") {
+          markField(form, password, err.status === 401 ? "Wrong email or password" : err.message);
+          password.focus();
+          password.select();
+        } else if (err.details?.field === "email") {
+          markField(form, email, err.message);
+          email.focus();
+        } else showErrorBox(formError, err);
       } finally {
         // a token is spent once sent, so every attempt that leaves the form open gets a new check
         if (sent) check?.reset();
@@ -194,31 +216,67 @@ export function authForm(container, { mode = "login", onSuccess, onModeChange, s
   return form;
 }
 
+// New here, or back again: links to the two pages, or buttons with data-mode where the form stands
+// inside another page.
+export function modeSwitch(mode, hrefs = null) {
+  const item = (id, label) =>
+    hrefs
+      ? html`<a class="btn" href="${hrefs[id]}" ${id === mode ? html`aria-current="page"` : ""}>${label}</a>`
+      : html`<button type="button" class="btn" data-mode="${id}" aria-pressed="${id === mode ? "true" : "false"}">${label}</button>`;
+  return html`<div class="group" role="group" aria-label="Account">${item("signup", "New here")}${item("login", "Log in")}</div>`;
+}
+
+// ---------- the page ----------
+
+// The name a person types says hello back in six languages: the one thing the app does.
+const HELLO = [
+  ["en", "Hello, ", "!"],
+  ["vi", "Chào ", "!"],
+  ["ja", "こんにちは、", "さん"],
+  ["es", "¡Hola, ", "!"],
+  ["de", "Hallo ", "!"],
+  ["fr", "Bonjour ", " !"],
+];
+
+// The two halves every account page has: the form, and what it does.
+export function gatePage({ foot = "", stage, stageClass = "gate__stage" }) {
+  return html`<div class="gate">
+    <section class="tile gate__form">${brand()}<div data-auth></div><div class="gate__foot">${foot}</div></section>
+    <section class="${stageClass}" aria-hidden="true">${stage}</section>
+  </div>`;
+}
+
+export async function legalLinks() {
+  const { site } = await getAuthConfig();
+  return site ? html`<a class="btn btn--text btn--sm" href="#/terms">Terms</a><a class="btn btn--text btn--sm" href="#/privacy">Privacy</a>` : "";
+}
+
 export async function render(ctx) {
   const mode = ctx.route.authMode;
+  const isNew = mode === "signup";
   const next = safeNext(ctx.query.get("next"));
-  const nextQs = next ? `?next=${encodeURIComponent(next)}` : "";
-  ctx.setTitle(mode === "signup" ? "Create account" : "Log in");
-  ctx.root.innerHTML = String(html`<div class="focus-layout">
-    <div class="focus-layout__brand"><a class="brand" href="#/login">${logoMark()}<span>locodeck</span></a></div>
-    <section class="focus-card" aria-labelledby="auth-title">
-      <h1 class="focus-card__title" id="auth-title">${mode === "signup" ? "Create your account" : "Log in"}</h1>
-      <p class="focus-card__desc">${mode === "signup" ? "Manage your app's strings in every language." : "Welcome back. Pick up where your team left off."}
-        <span class="auth-host">Instance <span class="mono">${location.host}</span></span></p>
-      <div class="auth-slot"></div>
-    </section>
-    <p class="focus-foot">Self-hosted translation management. The REST API, CLI and MCP server live on this same instance.</p>
-    <p class="focus-foot" data-pricing hidden><a href="#/pricing">Pricing</a></p>
-  </div>`);
-  // Plans exist only where the instance sells them, so the link waits for the instance settings.
-  getAuthConfig().then(({ billing }) => {
-    if (billing && !ctx.signal.aborted) ctx.root.querySelector("[data-pricing]").hidden = false;
-  });
-  authForm(ctx.root.querySelector(".auth-slot"), {
+  const query = next ? `?next=${encodeURIComponent(next)}` : "";
+  ctx.setTitle(isNew ? "Create account" : "Log in");
+  const legal = await legalLinks();
+  if (ctx.signal.aborted) return;
+  ctx.root.innerHTML = String(
+    gatePage({
+      foot: html`${modeSwitch(mode, { signup: `#/signup${query}`, login: `#/login${query}` })}${legal}`,
+      stage: HELLO.map(([tag, before, after]) => langLine(tag, html`${before}<span class="hole" data-name>{name}</span>${after}`)),
+    }),
+  );
+  const names = ctx.root.querySelectorAll("[data-name]");
+  authForm(ctx.root.querySelector("[data-auth]"), {
     mode,
     signal: ctx.signal,
-    switchHref: `#/${mode === "signup" ? "login" : "signup"}${nextQs}`,
-    onSuccess: () => navigate(next || "#/projects", { replace: true }),
+    title: html`<h1 class="t-display">${isNew ? "Say hello." : "Welcome back."}</h1>`,
+    onSuccess: () => navigate(next || (isNew ? "#/projects/new" : "#/projects"), { replace: true }),
+    onName: (name) => {
+      for (const n of names) {
+        n.textContent = name || "{name}";
+        n.className = name ? "is-real" : "hole";
+      }
+    },
   });
-  ctx.root.querySelector(`input[name="${mode === "signup" ? "name" : "email"}"]`)?.focus();
+  ctx.root.querySelector(`input[name="${isNew ? "name" : "email"}"]`).focus({ preventScroll: true });
 }
