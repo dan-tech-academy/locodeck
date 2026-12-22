@@ -483,6 +483,32 @@ test("projects say whether the user owns them or works in them for their owner",
   assert.equal(inviteTitle({ owner: { name: "Dan" }, projects: [] }), "Dan invited you to their team");
 });
 
+test("projects that share a name are told apart by their ID", () => {
+  const list = [{ slug: "web", name: "Website" }, { slug: "web-2", name: " website" }, { slug: "app", name: "App" }];
+  assert.deepEqual(list.map((p) => team.twinId(p, list)), ["web", "web-2", ""]);
+  assert.equal(team.twinId(list[0], [list[0]]), "", "a project is no twin of itself");
+});
+
+test("keys, tokens and log-ins say since when they are there and whether anything uses them", async () => {
+  const { ageLine } = await import("../public/js/views/owned.js");
+  const text = (markup) => String(markup).replace(/<[^>]+>/g, "");
+  const now = new Date().toISOString();
+  const day = fmtDay(now);
+  assert.equal(text(ageLine({ created_at: now })), `Since ${day}, never used`);
+  assert.equal(text(ageLine({ created_at: now, last_used_at: now })), `Since ${day}, used just now`);
+  assert.equal(text(ageLine({ created_at: now }, "claude.ai")), `claude.ai, since ${day}, never used`);
+  // a day a month away is written the same way as the day it was made
+  const old = new Date(Date.now() - 60 * 86400e3).toISOString();
+  assert.equal(text(ageLine({ created_at: old, last_used_at: old })), `Since ${fmtDay(old)}, used ${fmtDay(old)}`);
+});
+
+test("a webhook says what it hears about in the words of its form", async () => {
+  const { heard } = await import("../public/js/views/settings.js");
+  assert.equal(heard(["translation.updated"]), "Text changes");
+  assert.equal(heard(["translate.completed", "key.created", "translation.updated"]), "Text changes, key added, AI done");
+  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "import.completed", "translate.completed"]), "Every change");
+});
+
 test("an invite link carries its secret, which the invite page reads and keeps through signing in", async () => {
   const { inviteLink, inviteToken, invitePage } = team;
   const { parseHash, safeNext } = await import("../public/js/router.js");

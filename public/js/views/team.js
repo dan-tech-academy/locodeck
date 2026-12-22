@@ -4,14 +4,14 @@
 // invite's link and sends it. The link holds the invite's secret, which accepting needs.
 import { api, enc } from "../api.js";
 import { getBilling, getMe, lastProject, listProjects } from "../session.js";
-import { fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
+import { fmtDay, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personClass, personShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, errorBox, fieldError, pageBar, setBusy, sure } from "../ui/widgets.js";
 import { BILLING_HREF, SEAT_PLANS, isUnlimited, planName, priceLabel } from "../plans.js";
-import { inviteLink, ownedProjects, personLabel } from "../team.js";
+import { inviteLink, ownedProjects, personLabel, twinId } from "../team.js";
 import { seatChange, seatsAfterConflict } from "./billing.js";
 import { wireMaker } from "./owned.js";
 
@@ -27,12 +27,14 @@ const slugsOf = (row) => (row.projects || []).map((p) => p.slug);
 function jobChips(owned, has) {
   const few = owned.length <= MAX_JOBS;
   const shown = few ? owned : owned.filter((p) => has.includes(p.slug));
+  const twin = (p) => twinId(p, owned);
   return html`<div class="chips chips--lang" role="group" aria-label="Projects" data-jobs>${shown.map(
-    (p) => html`<button type="button" class="chip chip--tap" aria-pressed="${String(has.includes(p.slug))}" data-job="${p.slug}">${p.name}</button>`,
+    (p) => html`<button type="button" class="chip chip--tap" aria-pressed="${String(has.includes(p.slug))}" data-job="${p.slug}">${p.name}${twin(p) ? html` <span class="mono">${twin(p)}</span>` : ""}</button>`,
   )}${few ? "" : html`<button type="button" class="chip chip--tap" data-more-jobs aria-haspopup="menu" aria-expanded="false">${icon("plus")}<span>Project</span></button>`}</div>`;
 }
 
 const who = (row) => ({ id: row.user_id || row.id, name: row.name, email: row.email });
+const since = (at) => html`<p class="t-label">Since ${fmtDay(at)}</p>`;
 
 const ownerCard = (me) => html`<li class="seat ${personClass(me)}">
   <div class="seat__top">${personShape(me)}</div>
@@ -45,7 +47,7 @@ const memberCard = (m, owned, swap) => {
   const name = personLabel(m);
   return html`<li class="seat ${m.suspended ? "l-off" : personClass(who(m))}" data-id="${m.user_id}">
     <div class="seat__top">${personShape(who(m))}<button type="button" class="btn btn--text" data-drop aria-label="Remove ${name}"><span data-word>Remove</span></button></div>
-    <div class="seat__who"><h2 class="t-title">${name}${m.suspended ? html` ${chip("No seat", "warn")}` : ""}</h2>${m.email && m.email !== name ? html`<p class="truncate">${m.email}</p>` : ""}</div>
+    <div class="seat__who"><h2 class="t-title">${name}${m.suspended ? html` ${chip("No seat", "warn")}` : ""}</h2>${m.email && m.email !== name ? html`<p class="truncate">${m.email}</p>` : ""}${since(m.joined_at)}</div>
     ${jobChips(owned, slugsOf(m))}
     ${m.suspended && swap ? html`<button type="button" class="btn btn--block btn--lg btn--wide" data-keep>${icon("seat")}<span data-word>Swap with ${personLabel(swap)}</span></button>` : ""}
   </li>`;
@@ -53,7 +55,7 @@ const memberCard = (m, owned, swap) => {
 
 const inviteCard = (i, owned) => html`<li class="seat seat--waiting ${personClass(who(i))}" data-id="${i.id}">
   <div class="seat__top">${personShape(who(i))}<button type="button" class="btn btn--text" data-drop aria-label="Cancel the invite to ${i.email}"><span data-word>Cancel</span></button></div>
-  <div class="seat__who"><h2 class="t-title">Waiting</h2><p class="truncate">${i.email}</p></div>
+  <div class="seat__who"><h2 class="t-title">Waiting</h2><p class="truncate">${i.email}</p>${since(i.created_at)}</div>
   ${jobChips(owned, slugsOf(i))}
   <button type="button" class="btn btn--lang btn--lg btn--wide" data-link aria-label="Copy invite link for ${i.email}">${icon("link")}<span>Copy invite link</span></button>
 </li>`;
@@ -317,7 +319,7 @@ export async function render(ctx) {
           label: "Projects",
           search: true,
           searchPlaceholder: "Find a project",
-          items: owned.map((p) => ({ type: "checkbox", label: p.name, checked: (row ? slugsOf(row) : into).includes(p.slug), onSelect: () => flipJob(row, isInvite, p.slug) })),
+          items: owned.map((p) => ({ type: "checkbox", label: p.name, description: twinId(p, owned), keywords: p.slug, checked: (row ? slugsOf(row) : into).includes(p.slug), onSelect: () => flipJob(row, isInvite, p.slug) })),
           onClose: () => {
             const jobs = btn.closest("[data-jobs]");
             const held = document.activeElement === btn;

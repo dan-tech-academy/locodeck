@@ -11,7 +11,7 @@ import { openDialog } from "../ui/dialog.js";
 import { toastError } from "../ui/toast.js";
 import { chip, codeBlock, coverageParts, errorBox, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
 import { BILLING_HREF, creditsLeft } from "../plans.js";
-import { isMemberProject, roleLabel } from "../team.js";
+import { isMemberProject, roleLabel, twinId } from "../team.js";
 import { fillAllMarkup, fillAllState, findSlips, langName, languageFiller, languageName, languageOffers, openProject, ownLanguages, slipText, stringsHref, swapControl, withHoles } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
 
@@ -35,7 +35,8 @@ async function projectsMenu(btn, slug) {
     items: [
       ...projects.map((p) => ({
         label: p.name,
-        description: isMemberProject(p) ? roleLabel(p) : "",
+        description: [twinId(p, projects), isMemberProject(p) ? roleLabel(p) : ""].filter(Boolean).join(", "),
+        keywords: p.slug,
         icon: "deck",
         href: `#/p/${enc(p.slug)}`,
         current: p.slug === slug,

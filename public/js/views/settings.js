@@ -4,7 +4,7 @@
 import { api, projectPath, enc } from "../api.js";
 import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects } from "../session.js";
 import { navigate } from "../router.js";
-import { fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { fmtDay, fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personShape, wave } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
@@ -12,7 +12,7 @@ import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBusy, showErrorBox, sure, switchButton } from "../ui/widgets.js";
 import { creatorLabel, isMemberProject, personLabel } from "../team.js";
-import { SCOPES, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
+import { SCOPES, ageLine, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
 import { openProject } from "./shared.js";
 
 const EVENTS = [
@@ -23,6 +23,13 @@ const EVENTS = [
   { id: "import.completed", label: "Import done" },
   { id: "translate.completed", label: "AI done" },
 ].map((e) => ({ ...e, tip: e.id }));
+
+// What a webhook hears about, in the words of its form: "Text changes, key added", or "Every change".
+export function heard(events) {
+  const labels = EVENTS.filter((e) => events.includes(e.id)).map((e) => e.label);
+  if (labels.length === EVENTS.length) return "Every change";
+  return labels.map((label, i) => (i && !label.startsWith("AI") ? label[0].toLowerCase() + label.slice(1) : label)).join(", ");
+}
 
 // deliveries drawn in a webhook's row, and webhooks whose deliveries are read side by side
 const BEATS = 12;
@@ -48,7 +55,7 @@ const keyForm = () => {
 
 const keyRow = (k) => html`<li data-id="${k.id}">
   <span class="shape s-cookie6 l-amber" aria-hidden="true">${icon("key")}</span>
-  ${createdCell(k.name, k, "key", k.last_used_at ? html`Used ${timeAgo(k.last_used_at)}` : "Never used")}
+  ${createdCell(k.name, k, "key", ageLine(k))}
   ${scopeIcons(k.scopes || [])}
   <button type="button" class="btn btn--text" data-drop aria-label="Revoke ${k.name}"><span data-word>Revoke</span></button>
 </li>`;
@@ -116,7 +123,7 @@ const hookRow = (w, log) => {
   const host = hostOf(w.url);
   return html`<li class="hook" data-id="${w.id}">
     ${switchButton({ checked: w.active, label: `Send to ${host}`, attrs: "data-flip" })}
-    <span class="hook__main">${createdCell(html`<button type="button" class="hook__open" data-log data-tip="${w.url}" aria-label="Deliveries to ${shortUrl(w.url)}">${shortUrl(w.url)}</button>`, w, "webhook")}<span data-beats>${beats(log)}</span></span>
+    <span class="hook__main">${createdCell(html`<button type="button" class="hook__open" data-log data-tip="${w.url}" aria-label="Deliveries to ${shortUrl(w.url)}">${shortUrl(w.url)}</button>`, w, "webhook", `${heard(w.events || [])}, since ${fmtDay(w.created_at)}`)}<span data-beats>${beats(log)}</span></span>
     <button type="button" class="btn" data-test>${icon("send")}<span>Test</span></button>
     <button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="More for ${shortUrl(w.url)}">${icon("more-horizontal")}</button>
   </li>`;

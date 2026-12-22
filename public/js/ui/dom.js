@@ -102,8 +102,8 @@ export function parseDate(s) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-const dtf = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" });
-const df = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
+// "21 January 2026 at 16:05"
+const dtf = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeStyle: "short" });
 // "21 January", with the year only for a day more than eleven months away.
 const dayf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
 const dayYearf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
@@ -113,6 +113,7 @@ export function fmtDay(s) {
   return (Math.abs(d.getTime() - Date.now()) < 330 * 86400e3 ? dayf : dayYearf).format(d);
 }
 
+// "2 hours ago", "yesterday", and the day itself once it is a month away.
 const rtf = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
 export function fmtRelative(s) {
   const d = parseDate(s);
@@ -123,7 +124,7 @@ export function fmtRelative(s) {
   if (abs < 3600) return rtf.format(Math.round(sec / 60), "minute");
   if (abs < 86400) return rtf.format(Math.round(sec / 3600), "hour");
   if (abs < 86400 * 30) return rtf.format(Math.round(sec / 86400), "day");
-  return df.format(d);
+  return fmtDay(s);
 }
 
 // <time> element with a relative label and the exact timestamp as a tooltip.

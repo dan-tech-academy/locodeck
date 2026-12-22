@@ -10,7 +10,7 @@ import { openMenu } from "../ui/menu.js";
 import { chip, coverageParts, emptyState, pageBar, share } from "../ui/widgets.js";
 import { confirmDialog } from "../ui/dialog.js";
 import { toast } from "../ui/toast.js";
-import { isMemberProject } from "../team.js";
+import { isMemberProject, twinId } from "../team.js";
 import { shareTitle } from "./invites.js";
 
 const MAX_LANGS = 8;
@@ -46,8 +46,9 @@ function figure(p, stats) {
     : html`<p class="proj__why t-title">${plural(stats.total_keys, "string")}, one language</p>`;
 }
 
-// The name is the link and covers the card, so a shared project can hold a menu of its own.
-function card(p, stats, i) {
+// The name is the link and covers the card, so a shared project can hold a menu of its own. `twin` is
+// its ID when another project has the same name.
+function card(p, stats, i, twin) {
   const member = isMemberProject(p);
   return html`<article class="tile proj in${p.suspended ? " l-off" : ""}" style="--n: ${i}">
     ${!p.suspended && stats && overall(stats) ? wave(overall(stats), "xl") : ""}
@@ -56,7 +57,7 @@ function card(p, stats, i) {
         ? html`<button type="button" class="btn btn--text btn--icon proj__more" data-action="more" data-slug="${p.slug}" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${p.name}">${icon("more-horizontal")}</button>`
         : ""
     }</div>
-    ${member ? html`<div class="chips">${chip(`${ownerOf(p)}’s`)}</div>` : ""}
+    ${member || twin ? html`<div class="chips">${member ? chip(`${ownerOf(p)}’s`) : ""}${twin ? html`<span class="chip mono">${twin}</span>` : ""}</div>` : ""}
     ${figure(p, stats)}
     ${stats && !p.suspended ? deck(stats) : ""}
   </article>`;
@@ -153,6 +154,6 @@ export async function render(ctx) {
     ),
   );
   if (ctx.signal.aborted) return;
-  setHtml(list, html`${projects.map((p, i) => card(p, stats[i], i))}`);
+  setHtml(list, html`${projects.map((p, i) => card(p, stats[i], i, twinId(p, projects)))}`);
   list.setAttribute("aria-label", `${fmtNumber(projects.length)} ${projects.length === 1 ? "project" : "projects"}`);
 }

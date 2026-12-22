@@ -1,7 +1,7 @@
 // A tile that lists what someone made: keys, webhooks, tokens. "New" opens a form inside the tile,
 // what the API shows only once stays on top until the page is left, and "Revoke" asks once.
 import { api, enc } from "../api.js";
-import { html, setHtml } from "../ui/dom.js";
+import { fmtDay, html, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { toastError } from "../ui/toast.js";
 import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
@@ -24,6 +24,12 @@ export function choices(name, label, options, on) {
 export function scopeIcons(scopes) {
   const can = SCOPES.filter((s) => scopes.includes(s.id));
   return html`<span class="can" role="img" aria-label="Can ${can.map((s) => s.label.toLowerCase()).join(", ")}">${SCOPES.map((s) => html`<span class="${can.includes(s) ? "" : "is-off"}" data-tip="${s.label}">${icon(s.icon)}</span>`)}</span>`;
+}
+
+// How old a key, a token or a log-in is and whether anything uses it: "Since 21 December, used 2 hours
+// ago". `before` is what stands in front of that.
+export function ageLine(item, before = "") {
+  return html`${before ? `${before}, since` : "Since"} ${fmtDay(item.created_at)}, ${item.last_used_at ? html`used ${timeAgo(item.last_used_at)}` : "never used"}`;
 }
 
 // The middle of a key's or webhook's row: its name, what `added` says about it, who made it when a

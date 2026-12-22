@@ -4,7 +4,7 @@
 import { api, authFetch, enc } from "../api.js";
 import { getProject, lastProject, listProjects } from "../session.js";
 import { navigate, setPath, setQuery } from "../router.js";
-import { fmtDay, hostOf, html, plural, raw, setHtml, timeAgo } from "../ui/dom.js";
+import { fmtDay, hostOf, html, plural, raw, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personLook } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -12,8 +12,9 @@ import { toastError } from "../ui/toast.js";
 import { announce, bones, chip, codeBlock, copyText, errorBox, fieldError, highlight, pageBar, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { agentSetupPrompt, cliInstall, cliLines, mcpApps, restCurl, sdkSnippet } from "../snippets.js";
 import { watchForStrings } from "./agent-setup.js";
-import { freshSecret, makerForm, owned, ownedTile, scopeIcons } from "./owned.js";
+import { ageLine, freshSecret, makerForm, owned, ownedTile, scopeIcons } from "./owned.js";
 import { exampleFacts } from "./shared.js";
+import { twinId } from "../team.js";
 
 const WAYS = [
   { id: "agent", path: "", label: "AI agent", icon: "bot" },
@@ -278,6 +279,8 @@ export async function render(ctx) {
           searchPlaceholder: "Find a project",
           items: projects.map((p) => ({
             label: p.name,
+            description: twinId(p, projects),
+            keywords: p.slug,
             current: p.slug === s.project.slug,
             onSelect: () => {
               setQuery({ project: p.slug });
@@ -369,15 +372,16 @@ export async function render(ctx) {
   const signed = { sessions: null, grants: null, all: false };
   const signedList = at("[data-signed] [data-list]");
   const sessionName = (t) => (t.current ? "This browser" : t.name === "signup" ? "Sign-up" : "Log-in");
-  const used = (at) => (at ? html`Used ${timeAgo(at)}` : "Never used");
+  // an app names itself, so where it lives stands next to its name
+  const siteOf = (g) => (g.client_uri ? hostOf(g.client_uri) : /^https?:/.test(g.client_id) ? hostOf(g.client_id) : "");
   const paintSigned = () => {
     if (!signed.sessions || !signed.grants) return;
     const apps = signed.grants.map((g) => ({
       id: `app:${g.id}`,
-      name: g.client_name || hostOf(g.client_uri || g.client_id) || "Unnamed app",
+      name: g.client_name || siteOf(g) || g.client_id || "Unnamed app",
       look: personLook(g.client_id),
       glyph: "bot",
-      line: used(g.last_used_at),
+      line: ageLine(g, g.client_name && g.client_name !== siteOf(g) ? siteOf(g) : ""),
       scopes: g.scopes || [],
       at: g.last_used_at || g.created_at,
       word: "Disconnect",
@@ -387,7 +391,7 @@ export async function render(ctx) {
       name: sessionName(t),
       look: { palette: "peri", shape: "cookie9" },
       glyph: "globe",
-      line: t.current ? `Since ${fmtDay(t.created_at)}` : html`Since ${fmtDay(t.created_at)}, used ${timeAgo(t.last_used_at, "never")}`,
+      line: t.current ? `Since ${fmtDay(t.created_at)}` : ageLine(t),
       here: t.current,
       at: t.last_used_at || t.created_at,
       word: "Sign out",
@@ -434,7 +438,7 @@ export async function render(ctx) {
       return { name };
     },
     fresh: (made) => html`${freshSecret(made.token, { label: "Copy token", note: "It can do everything you can, in every project." })}${codeBlock(`locodeck login --token ${made.token}`, { label: "Copy the log-in line" })}`,
-    row: (t) => html`<li data-id="${t.id}"><span class="shape s-cookie6 l-amber" aria-hidden="true">${icon("key")}</span><span class="grow"><b class="truncate">${t.name}</b><span class="t-label">${used(t.last_used_at)}</span></span><button type="button" class="btn btn--text" data-drop aria-label="Revoke ${t.name}"><span data-word>Revoke</span></button></li>`,
+    row: (t) => html`<li data-id="${t.id}"><span class="shape s-cookie6 l-amber" aria-hidden="true">${icon("key")}</span><span class="grow"><b class="truncate">${t.name}</b><span class="t-label">${ageLine(t)}</span></span><button type="button" class="btn btn--text" data-drop aria-label="Revoke ${t.name}"><span data-word>Revoke</span></button></li>`,
     empty: "For scripts and other tools. A token is you, everywhere.",
     what: (t) => t.name,
     onPaint: (items) => {
