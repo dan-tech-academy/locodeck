@@ -102,6 +102,34 @@ test("a key another request creates between the read and the write: the write is
   assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM translation_history").get().n, 1);
 });
 
+test("an image whose key is deleted while it is being stored is not kept", { skip: NO_SQLITE }, async () => {
+  const [{ Hono }, { screenshotRoutes }] = await Promise.all([import("hono"), import("../worker/routes/screenshots.ts")]);
+  const db = database();
+  theirKey(db.sqlite, "home.title");
+  const images = new Set();
+  const bucket = {
+    put: async (name) => {
+      images.add(name);
+      db.sqlite.exec("DELETE FROM keys");
+    },
+    delete: async (name) => void images.delete(name),
+  };
+  const app = new Hono();
+  app.use("*", async (c, next) => {
+    c.set("actor", { type: "user", userId: "user-1", tokenId: "token-1" });
+    await next();
+  });
+  app.route("/v1/projects", screenshotRoutes);
+  app.onError((e, c) => c.json({ error: { code: e.code, message: e.message } }, e.status ?? 500));
+  const res = await app.request(
+    "/v1/projects/core/keys/home.title/screenshots",
+    { method: "POST", headers: { "content-type": "image/png" }, body: new Uint8Array([1, 2, 3]) },
+    { DB: db, SCREENSHOTS: bucket },
+  );
+  assert.deepEqual([res.status, (await res.json()).error], [404, { code: "not_found", message: "Key not found" }]);
+  assert.deepEqual([...images], []);
+});
+
 test("keys created by others before every attempt: 409 after three, and nothing written", { skip: NO_SQLITE }, async () => {
   const keys = ["a", "b", "c"];
   const db = database((sql, n) => theirKey(sql, keys[n - 1]));
