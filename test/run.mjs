@@ -8,7 +8,12 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const STATE = process.env.LOCODECK_TEST_STATE || ".wrangler/test-state";
 // This server can send password reset links: wrangler dev writes each email to a file instead, and
 // logs its path. It has no public pages, as an instance people host for themselves.
-const VARS = { EMAIL_FROM: "no-reply@locodeck.example.com" };
+// It has moved: pages asked for at its old host go to its new address, which nothing here serves.
+const VARS = {
+  EMAIL_FROM: "no-reply@locodeck.example.com",
+  SITE_URL: "https://locodeck.example.com",
+  SITE_OLD_HOSTS: "old.locodeck.example.com",
+};
 
 // A second server runs with billing on (account plans, worker/plans.ts), on its own port and state,
 // with vars that configure Polar: its API points at a stand-in the billing and seats suites serve on
@@ -26,6 +31,8 @@ const BILLING_VARS = {
   POLAR_API_URL: `http://127.0.0.1:${POLAR_PORT}`,
   POLAR_PRODUCT_PLUS: "prod_plus",
   POLAR_PRODUCT_PRO: "prod_pro",
+  POLAR_PRODUCT_PLUS_YEARLY: "prod_plus_yearly",
+  POLAR_PRODUCT_PRO_YEARLY: "prod_pro_yearly",
   POLAR_CREDIT_PACKS: "prod_pack_5k:5000,prod_pack_25k:25000,prod_pack_100k:100000",
   // the public pages of an instance that says who runs it; it sends no email
   SITE_OPERATOR: "Ana Example",
