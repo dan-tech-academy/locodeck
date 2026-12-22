@@ -207,7 +207,7 @@ export function errorState(err, { retry = true } = {}) {
 
 // ---------- plan limits ----------
 
-// The way out of every plan_limit refusal: the billing page, where the account upgrades, buys
+// The way out of every plan_limit refusal: the Plan page, where the account upgrades, buys
 // credits or adds seats. Every place that shows an API error offers it through errorState(),
 // errorDetail(), the dialog error and toastError(), so no view has to know about plans.
 export function upgradeAction({ size = "sm", label = "Upgrade" } = {}) {
@@ -224,10 +224,10 @@ export function errorDetail(err, { inline = false, fallback = "Something went wr
   return html`<span>${message}</span>${upgradeAction({ label })}`;
 }
 
-// The line that says what went wrong, right under what it is about: empty and hidden until
-// showErrorBox() fills it.
-export function errorBox({ box = false, attrs = "" } = {}) {
-  return html`<div class="oops${box ? " oops--box" : ""}" role="alert" ${raw(attrs)} hidden>${icon("alert-triangle")}<div class="oops__text"></div></div>`;
+// The line that says what went wrong, right under what it is about: empty and hidden without `err`,
+// until showErrorBox() fills it.
+export function errorBox({ box = false, attrs = "", err = null } = {}) {
+  return html`<div class="oops${box ? " oops--box" : ""}" role="alert" ${raw(attrs)} ${err ? "" : raw("hidden")}>${icon("alert-triangle")}<div class="oops__text">${err ? errorDetail(err) : ""}</div></div>`;
 }
 
 export function showErrorBox(box, err) {

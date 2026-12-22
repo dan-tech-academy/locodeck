@@ -328,7 +328,7 @@ async function liveSubscriptionState(env: Bindings, config: BillingConfig, subsc
  * product, so when the subscription it reports has fewer seats than the owner's plus the member
  * seats it had just before the switch (`bought`), the seats are set again, billed now. A subscription without seats (a product not
  * sold per seat) cannot take them, which is logged. When setting them fails, the switch has still
- * happened: the answer says so, and the seats can be set again on the Billing page.
+ * happened: the answer says so, and the seats can be set again on the Plan page.
  */
 async function keepSeats(env: Bindings, subscriptionId: string, bought: number, switched: Record<string, unknown>): Promise<void> {
   if (bought <= 0) return;
@@ -350,7 +350,7 @@ async function keepSeats(env: Bindings, subscriptionId: string, bought: number, 
     throw err(
       502,
       "billing_unavailable",
-      `The plan changed, but Polar did not keep the subscription's ${bought} member seats. Set them again on the Billing page.`,
+      `The plan changed, but Polar did not keep the subscription's ${bought} member seats. Set them again on the Plan page.`,
     );
   }
 }

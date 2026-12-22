@@ -414,7 +414,7 @@ const tags: Json[] = [
     name: "OAuth",
     description: text(
       "Consent and connected-app management behind the OAuth authorization server that protects the MCP endpoint.",
-      "Used by the dashboard consent screen and Developers page.",
+      "Used by the dashboard consent screen and its Connect page.",
     ),
   },
   {
@@ -2603,7 +2603,7 @@ const responses: Record<ResponseName, JsonObject> = {
       "details.limit is words (the words stored in all of the account's projects), credits (AI credits for",
       "machine translation), api_keys (API keys in one project) or seats (people on the account's team and",
       "pending invites, one seat each). details also holds the plan, what is used, what the plan allows (null is",
-      "unlimited), what the request needed and upgrade_url, the dashboard's billing page. Nothing was written.",
+      "unlimited), what the request needed and upgrade_url, the dashboard's Plan page. Nothing was written.",
       "Make room (delete or shorten translations, revoke a key, cancel an invite), buy credits or seats, or",
       "upgrade the plan, then send the request again. See Plans in the API description.",
     ),
@@ -2629,19 +2629,19 @@ const responses: Record<ResponseName, JsonObject> = {
       seats: errorExample(
         "No free seat",
         "plan_limit",
-        "All 2 seats are in use: each person on the team and each pending invite holds one. Add a seat on the Billing page or cancel a pending invite.",
+        "All 2 seats are in use: each person on the team and each pending invite holds one. Add a seat on the Plan page or cancel a pending invite.",
         { limit: "seats", plan: "plus", used: 2, allowed: 2, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
       seatsOnFree: errorExample(
         "Inviting on Free",
         "plan_limit",
-        "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. Upgrade on the Billing page, then add a seat for each person.",
+        "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. Upgrade on the Plan page, then add a seat for each person.",
         { limit: "seats", plan: "free", used: 0, allowed: 0, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
       noSeatsYet: errorExample(
         "Inviting on Plus or Pro before buying a seat",
         "plan_limit",
-        "The Plus plan has no seats yet: each person on a team and each pending invite holds one. Add a seat on the Billing page to invite someone.",
+        "The Plus plan has no seats yet: each person on a team and each pending invite holds one. Add a seat on the Plan page to invite someone.",
         { limit: "seats", plan: "plus", used: 0, allowed: 0, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
     }),

@@ -12,9 +12,6 @@ export const BILLING_HREF = "#/billing";
 // The plan ids of the API contract, from the smallest plan to the largest.
 export const PLAN_IDS = ["free", "plus", "pro"];
 
-export const CREDIT_NOTE = "1 AI credit translates 1 source word into 1 language.";
-export const WORDS_NOTE = "Every stored translation counts, in every language, machine output included. Deleting frees words.";
-
 export function planName(id) {
   const s = String(id || "");
   return s ? s[0].toUpperCase() + s.slice(1) : "Unknown";
@@ -27,7 +24,7 @@ export function planRank(id) {
 // ---------- plan limit errors ----------
 
 // A write the account's plan has no room for: HTTP 402 with code plan_limit. Its message says
-// what was refused and how to make room; the dashboard adds a way to the billing page.
+// what was refused and how to make room; the dashboard adds a way to the Plan page.
 export function isPlanLimit(err) {
   return Boolean(err) && typeof err === "object" && err.code === "plan_limit";
 }
@@ -43,7 +40,7 @@ export function planLimitTitle(err) {
   return LIMIT_TITLES[err?.details?.limit] || "Plan limit reached";
 }
 
-// The label of the way to the billing page. On Plus and Pro a full team needs another seat, not
+// The label of the way to the Plan page. On Plus and Pro a full team needs another seat, not
 // another plan; every other refusal is solved by a larger plan or more credits.
 export function planLimitActionLabel(err) {
   const d = err?.details;
@@ -58,19 +55,7 @@ export const SEAT_PLANS = ["plus", "pro"];
 // The most member seats one account can buy, as POST /v1/billing/seats accepts them.
 export const MAX_SEATS = 1000;
 
-// "2 of 3 seats in use", or "Unlimited seats" when the account has no seat limit (billing off). An
-// account without seats (Free) has "No seats".
-export function seatSummary(seats) {
-  const used = Math.max(Number(seats?.used) || 0, 0);
-  const allowed = seats?.allowed;
-  if (isUnlimited(allowed)) return "Unlimited seats";
-  const max = Number(allowed);
-  if (!Number.isFinite(max)) return `${plural(used, "seat")} in use`;
-  if (max === 0) return used ? `No seats, ${fmtNumber(used)} in use` : "No seats";
-  return `${fmtNumber(used)} of ${plural(max, "seat")} in use`;
-}
-
-// The seat count typed into the billing page's stepper: a whole number from 0 to MAX_SEATS, and
+// The seat count typed into the Plan page's stepper: a whole number from 0 to MAX_SEATS, and
 // not below the seats people and pending invites hold, which the API refuses too.
 export function readSeatCount(raw, { used = 0 } = {}) {
   const n = parseWholeNumber(raw);
@@ -97,22 +82,6 @@ export function seatTotal(planPrice, seatPrice, seats) {
   if (String(planPrice.currency || "").toLowerCase() !== String(seatPrice.currency || "").toLowerCase()) return null;
   if (String(planPrice.interval || "") !== String(seatPrice.interval || "")) return null;
   return { plan: base, seats: each * n, total: base + each * n, currency: planPrice.currency, interval: planPrice.interval || null };
-}
-
-// "Plus $9 + 3 seats $27 = $36 a month", or "" when the prices cannot be added up.
-export function seatChargeLabel(planLabel, planPrice, seatPrice, seats) {
-  const t = seatTotal(planPrice, seatPrice, seats);
-  if (!t) return "";
-  const money = (amount) => formatMoney(amount, t.currency);
-  const period = priceParts({ amount: t.total, currency: t.currency, interval: t.interval })?.period || "";
-  return `${planLabel} ${money(t.plan)} + ${plural(seats, "seat")} ${money(t.seats)} = ${money(t.total)}${period ? ` ${period}` : ""}`;
-}
-
-// The line a plan card adds for its seat price: "+ $9 per seat a month for each person you invite".
-export function seatPriceLabel(price) {
-  const parts = priceParts(price);
-  if (!parts) return "";
-  return `+ ${parts.amount} per seat${parts.period ? ` ${parts.period}` : ""} for each person you invite`;
 }
 
 // ---------- prices ----------
@@ -192,20 +161,6 @@ export function usagePercent(used, limit) {
   const n = Math.max(count(used) || 0, 0);
   if (max <= 0) return 100;
   return Math.min((n / max) * 100, 100);
-}
-
-export function usageTone(percent) {
-  if (percent === null || percent === undefined) return "";
-  if (percent >= 100) return "danger";
-  if (percent >= 80) return "warning";
-  return "";
-}
-
-// A bar of consumption in the coverage bar style; empty for an unlimited figure.
-export function usageBar(percent, label) {
-  if (percent === null) return "";
-  const tone = usageTone(percent);
-  return html`<span class="cov" role="img" aria-label="${label}"><span class="cov__seg cov__seg--${tone || "translated"}" style="width:${percent.toFixed(2)}%"></span></span>`;
 }
 
 // ---------- number input ----------

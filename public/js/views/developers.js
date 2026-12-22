@@ -1,7 +1,7 @@
 // Connect: four ways in. An agent sets itself up from one prompt, a terminal from three lines, a page
 // of your app from one script, anything else from one call. Every line is made from this instance's
 // address and the project chosen, so it runs as it stands. Below them: tokens, and what is signed in.
-import { api, authFetch, enc, projectPath } from "../api.js";
+import { api, authFetch, enc } from "../api.js";
 import { getProject, lastProject, listProjects } from "../session.js";
 import { navigate, setPath, setQuery } from "../router.js";
 import { fmtDay, hostOf, html, plural, raw, setHtml, timeAgo } from "../ui/dom.js";
@@ -13,6 +13,7 @@ import { announce, bones, chip, codeBlock, copyText, errorBox, fieldError, highl
 import { agentSetupPrompt, cliInstall, cliLines, mcpApps, restCurl, sdkSnippet } from "../snippets.js";
 import { watchForStrings } from "./agent-setup.js";
 import { freshSecret, makerForm, owned, ownedTile, scopeIcons } from "./owned.js";
+import { exampleFacts } from "./shared.js";
 
 const WAYS = [
   { id: "agent", path: "", label: "AI agent", icon: "bot" },
@@ -151,28 +152,6 @@ const WAY = { agent: agentWay, cli: cliWay, app: appWay, api: apiWay };
 
 // ---------- the page ----------
 
-// What the lines are filled with: the project chosen, the language that is furthest along and a
-// string it has. Without a project they name an example.
-async function factsOf(project, signal) {
-  if (!project) return { slug: "my-app", lang: "vi", key: "home.title", text: "Welcome", namespace: "default", call: "/v1/projects" };
-  const base = project.languages.find((l) => l.is_base)?.tag || "en";
-  const [stats, first] = await Promise.all([
-    api(projectPath(project.slug, "/stats"), { signal }).catch(() => null),
-    api(projectPath(project.slug, `/translations/matrix?limit=1&languages=${enc(base)}`), { signal }).then((r) => r.data[0], () => null),
-  ]);
-  const others = (stats?.languages || project.languages).filter((l) => l.tag !== base).sort((a, b) => (b.translated || 0) - (a.translated || 0));
-  const lang = others[0]?.tag || base;
-  return {
-    slug: project.slug,
-    lang,
-    key: first?.key || "home.title",
-    text: first?.base_text || "Welcome",
-    namespace: first?.namespace || "default",
-    // a language without a text yet would answer {}
-    call: `/v1/projects/${enc(project.slug)}/export?language=${enc(others[0]?.translated ? lang : base)}&format=flat-json`,
-  };
-}
-
 export async function render(ctx) {
   const { signal } = ctx;
   const tab = ctx.params.tab || "";
@@ -262,7 +241,7 @@ export async function render(ctx) {
   if (signal.aborted) return;
   const choose = async (slug) => {
     const project = slug ? await getProject(slug, { force: true }) : null;
-    const facts = await factsOf(project, signal);
+    const facts = await exampleFacts(project, signal);
     if (signal.aborted) return;
     Object.assign(s, { project, facts, asked: null, answer: "" });
     paintBar();

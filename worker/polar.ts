@@ -39,9 +39,9 @@ export function polarBaseUrl(env: Bindings): string {
 }
 
 /**
- * POLAR_CREDIT_PACKS: `productId:credits` entries separated by commas, in the order the billing page
+ * POLAR_CREDIT_PACKS: `productId:credits` entries separated by commas, in the order the Plan page
  * shows them. An entry that does not parse is left out and logged, so a typo hides that one pack
- * rather than the billing page.
+ * rather than the Plan page.
  */
 export function creditPacks(value: string | undefined): Map<string, number> {
   const packs = new Map<string, number>();

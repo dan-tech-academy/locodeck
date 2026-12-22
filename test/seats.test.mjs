@@ -175,7 +175,7 @@ test("seats cannot go below the people holding them, pending invites included", 
   expectSeatsLimit(
     await invite(owner, `seats-holder-c-${RUN}@example.com`, [slug]),
     { plan: "plus", used: 2, allowed: 2 },
-    /^All 2 seats are in use: each person on the team and each pending invite holds one\. Add a seat on the Billing page or cancel a pending invite\.$/,
+    /^All 2 seats are in use: each person on the team and each pending invite holds one\. Add a seat on the Plan page or cancel a pending invite\.$/,
   );
 
   const mark = polar.requests.length;
@@ -480,7 +480,7 @@ test("Plus without seats bought says so when inviting; invites sent at once take
   expectSeatsLimit(
     await invite(owner, `seats-rush-early-${RUN}@example.com`, [slug]),
     { plan: "plus", used: 0, allowed: 0 },
-    /^The Plus plan has no seats yet: each person on a team and each pending invite holds one\. Add a seat on the Billing page to invite someone\.$/,
+    /^The Plus plan has no seats yet: each person on a team and each pending invite holds one\. Add a seat on the Plan page to invite someone\.$/,
   );
 
   await onPlus(owner, 4);
@@ -835,7 +835,7 @@ test("an upgrade keeps the seats Polar has just before the switch, and says so w
     await onPlus(other, 3);
     polar.failSeats = 1;
     const failed = expectError(await checkout(other), 502, "billing_unavailable");
-    assert.equal(failed.message, "The plan changed, but Polar did not keep the subscription's 2 member seats. Set them again on the Billing page.");
+    assert.equal(failed.message, "The plan changed, but Polar did not keep the subscription's 2 member seats. Set them again on the Plan page.");
     assert.deepEqual([polar.subscriptions.get(`sub_${other.id}`).product_id, polar.subscriptions.get(`sub_${other.id}`).seats], ["prod_pro", 1]);
   } finally {
     polar.seatsOnSwitch = "keep";
@@ -855,7 +855,7 @@ test("an upgrade is decided again from the subscription as Polar has it now, bef
   await onPlus(owner, 3);
   changedInPortal({ cancel_at_period_end: true });
   let mark = polar.requests.length;
-  assert.match(expectError(await checkout(owner), 409, "conflict").message, /^The subscription ends at the end of this period\. Resume it/);
+  assert.match(expectError(await checkout(owner), 409, "conflict").message, /^The subscription ends at the end of this period\. Keep it on the Plan page first/);
   assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`]);
   assert.equal((await billing(owner)).subscription.cancel_at_period_end, true, "the state read applies");
   assert.equal(polar.subscriptions.get(id).product_id, "prod_plus");

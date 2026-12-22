@@ -43,5 +43,5 @@ The clickable design the owner approved on 2026-12-22 runs as the real app: a la
 - [x] Sign up, log in, forgot and reset password, agent consent, device code, invites, delete account
 - [x] Projects, new project, project page with its languages, files, agent setup
 - [x] Strings, project settings
-- [ ] Team, connect, plan, API calls
+- [x] Team, connect, plan, API calls
 - [ ] Tests, checks on the running app, docs, screenshots

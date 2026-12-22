@@ -24,7 +24,6 @@ import {
   priceLabel,
   readSeatCount,
   safeUrl,
-  seatTotal,
   usagePercent,
 } from "../plans.js";
 
@@ -228,7 +227,7 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
         <button type="button" class="btn btn--icon btn--veil" data-step="1" aria-label="One seat more" aria-controls="${inputId}">${icon("plus")}</button>
       </div>
       <button type="submit" class="btn btn--lang btn--lg" data-update-seats ${state.error || state.unchanged ? html`hidden` : ""}><span data-word>${state.label}</span></button>
-      ${errorBox({ box: true, attrs: "data-seats-error" })}
+      ${errorBox({ box: true, attrs: "data-seats-error", err: error })}
     </form>`;
 }
 
@@ -485,9 +484,7 @@ export async function render(ctx) {
   }
 
   const paintSeats = (error = null) => {
-    setHtml(at("[data-seats]"), seatsPanel(account, plans, { inputId: seatInputId, value: seatValue }));
-    const box = at("[data-seats-error]");
-    if (box && error) showErrorBox(box, error);
+    setHtml(at("[data-seats]"), seatsPanel(account, plans, { inputId: seatInputId, value: seatValue, error }));
     paintLook();
   };
 

@@ -352,3 +352,27 @@ export function stringsHref(slug, params = {}) {
     .join("&");
   return `#/p/${enc(slug)}/translations${qs ? `?${qs}` : ""}`;
 }
+
+// ---------- examples ----------
+
+// What the lines on Connect and the calls of the API page are filled with: the project chosen, the
+// language that is furthest along and a string it has. Without a project they name an example.
+export async function exampleFacts(project, signal) {
+  if (!project) return { slug: "my-app", lang: "vi", key: "home.title", text: "Welcome", namespace: "default", call: "/v1/projects" };
+  const base = project.languages.find((l) => l.is_base)?.tag || "en";
+  const [stats, first] = await Promise.all([
+    api(projectPath(project.slug, "/stats"), { signal }).catch(() => null),
+    api(projectPath(project.slug, `/translations/matrix?limit=1&languages=${enc(base)}`), { signal }).then((r) => r.data[0], () => null),
+  ]);
+  const others = (stats?.languages || project.languages).filter((l) => l.tag !== base).sort((a, b) => (b.translated || 0) - (a.translated || 0));
+  const lang = others[0]?.tag || base;
+  return {
+    slug: project.slug,
+    lang,
+    key: first?.key || "home.title",
+    text: first?.base_text || "Welcome",
+    namespace: first?.namespace || "default",
+    // a language without a text yet would answer {}
+    call: `/v1/projects/${enc(project.slug)}/export?language=${enc(others[0]?.translated ? lang : base)}&format=flat-json`,
+  };
+}

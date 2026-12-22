@@ -284,16 +284,16 @@ export function planLimitError(kind: PlanLimitKind, figures: PlanLimitFigures, o
   } else if (figures.plan === "free") {
     message =
       "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. " +
-      "Upgrade on the Billing page, then add a seat for each person.";
+      "Upgrade on the Plan page, then add a seat for each person.";
   } else if (!allowed && (figures.plan === "plus" || figures.plan === "pro")) {
     // Plus and Pro include no seats: the owner buys one for each person
     message =
       `The ${name} plan has no seats yet: each person on a team and each pending invite holds one. ` +
-      "Add a seat on the Billing page to invite someone.";
+      "Add a seat on the Plan page to invite someone.";
   } else {
     message =
       `All ${counted(allowed ?? 0, "seat is", "seats are")} in use: each person on the team and each pending ` +
-      "invite holds one. Add a seat on the Billing page or cancel a pending invite.";
+      "invite holds one. Add a seat on the Plan page or cancel a pending invite.";
   }
   return new ApiError(402, "plan_limit", message, {
     limit: kind,
