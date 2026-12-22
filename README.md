@@ -506,7 +506,7 @@ echo "https://<instance>/#/reset?token=$token"
 
 - every project the account owns, with its keys, translations, history, screenshots, API keys and webhooks. The people who work in those projects lose them too, so export first what anyone still needs;
 - its team and invites, its place in other people's projects, and all its sign-ins, tokens and connected apps;
-- its plan and AI credits. The subscription ends at once, nothing more is charged and nothing is refunded. Polar keeps the records of past payments, which it has to as the seller, without the person's email and billing address, and without their name unless they gave a tax ID. When Polar cannot end the subscription at that moment, nothing is deleted and the person can try again.
+- its plan and AI credits. The subscription ends at once, nothing more is charged and nothing is refunded. Polar keeps the records of past payments, which it has to as the seller, without the person's email and billing address, and without their name unless they gave a tax ID. When Polar cannot end the subscription at that moment, the account and its plan stay as they were, and the person can try again.
 
 What stays is part of other people's projects: the translations the person wrote there, and the API keys and webhooks they made there, on hold. They carry the account's random id, which leads to no name any more. An invite someone else sent to the address stays until they cancel it. A list of deleted ids is kept for 30 days, so that a checkout paid after the account is gone ends at once too. The address is free to sign up again, and that account starts with nothing.
 

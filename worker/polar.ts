@@ -386,12 +386,15 @@ export async function createPortalSession(env: Bindings, userId: string, returnU
 // tax ID, and clears their billing address. The records of what was paid stay with Polar, which has
 // to keep them as the seller.
 //
-// Then ends the subscription, unless it has ended already. Polar may have its customer without the
-// account's id: it keeps one customer per email address, and one it had before a checkout keeps the
-// id it had. The subscription goes last, so that a call which failed halfway can be made again.
+// The subscription needs a call of its own only when it is another customer's: Polar keeps one
+// customer per email address, and one it had before a checkout keeps the account id it had, or none.
+// So Polar is asked first whose it is. In either case what ends the subscription is the last call, so
+// one that fails leaves the plan as it was, and all of it can be done again.
 export async function endCustomer(env: Bindings, userId: string, subscriptionId: string | null): Promise<void> {
+  const subscription = subscriptionId === null ? null : await getSubscription(env, subscriptionId);
   await polarRequest(env, "DELETE", `/v1/customers/external/${encodeURIComponent(userId)}?anonymize=true`, undefined, { missing: "null" });
-  if (subscriptionId === null) return;
+  if (subscriptionId === null || subscription === null) return;
+  if (isObject(subscription.customer) && subscription.customer.external_id === userId) return;
   await polarRequest(env, "DELETE", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, undefined, {
     missing: "null",
     already: "AlreadyCanceledSubscription",

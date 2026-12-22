@@ -73,19 +73,26 @@ test("deleting an account with a live subscription ends it in Polar, with the cu
   await webhook("order.paid", { id: `ord_${user.id}`, product_id: "prod_pack_5k", customer: { external_id: user.id }, metadata: {} });
   assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 1, deleted: 0 });
 
-  // while Polar cannot end the subscription, the account stays, so nobody pays for one that is gone
-  polar.failCustomers = 1;
-  let mark = polar.requests.length;
-  const failed = await deleteAccount(user);
-  assert.equal(failed.status, 502, JSON.stringify(failed.body));
-  assert.equal(failed.body.error.code, "billing_unavailable");
-  assert.deepEqual(deletions(mark), [customer(user)]);
-  assert.equal(await signedIn(user), true);
-  assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 1, deleted: 0 });
+  // while Polar cannot end the subscription, the account stays, so nobody pays for one that is gone,
+  // and so does its plan
+  for (const [failure, asked] of [["failures", []], ["failCustomers", [customer(user)]]]) {
+    polar[failure] = 1;
+    const mark = polar.requests.length;
+    const failed = await deleteAccount(user);
+    assert.equal(failed.status, 502, JSON.stringify(failed.body));
+    assert.equal(failed.body.error.code, "billing_unavailable");
+    assert.deepEqual(deletions(mark), asked);
+    assert.equal(polar.subscriptions.get(`sub_${user.id}`).status, "active");
+    assert.equal(await signedIn(user), true);
+    assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 1, deleted: 0 });
+  }
 
-  mark = polar.requests.length;
+  // Polar ends the subscription with its customer, in one call: a second one could fail with the plan gone already
+  let mark = polar.requests.length;
+  polar.failRevocations = 1;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
-  assert.deepEqual(deletions(mark), [customer(user), revocation(`sub_${user.id}`)]);
+  polar.failRevocations = 0;
+  assert.deepEqual(deletions(mark), [customer(user)]);
   assert.equal(polar.subscriptions.get(`sub_${user.id}`).status, "canceled");
   assert.equal(await signedIn(user), false);
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
@@ -113,7 +120,9 @@ test("a subscription ends with the account also when Polar has its customer with
   assert.equal(polar.subscriptions.get(id).status, "active");
   assert.equal(await signedIn(user), true);
 
+  const mark = polar.requests.length;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
+  assert.deepEqual(deletions(mark), [customer(user), revocation(id)]);
   assert.equal(polar.subscriptions.get(id).status, "canceled");
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
 });
@@ -161,13 +170,13 @@ test("a checkout paid after the account was deleted ends at once; another instan
   const id = `sub_${user.id}`;
   let mark = polar.requests.length;
   await webhook("subscription.active", subscription(user));
-  assert.deepEqual(deletions(mark), [customer(user), `/v1/subscriptions/${id}`]);
+  assert.deepEqual(deletions(mark), [customer(user)]);
   assert.equal(polar.subscriptions.get(id).status, "canceled");
 
   // also when Polar no longer knows the customer by the account, only the checkout's metadata does
   mark = polar.requests.length;
   await webhook("subscription.active", subscription(user, { id: `${id}_2`, customer: { id: `cus_${user.id}_2`, external_id: null } }));
-  assert.deepEqual(deletions(mark), [customer(user), `/v1/subscriptions/${id}_2`]);
+  assert.deepEqual(deletions(mark), [customer(user), revocation(`${id}_2`)]);
   assert.equal(polar.subscriptions.get(`${id}_2`).status, "canceled");
 
   // a credit pack leaves nothing that keeps charging, only a customer to forget
