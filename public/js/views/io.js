@@ -140,6 +140,12 @@ export async function render(ctx) {
   let file = null;
   let to = base?.tag;
   let namespace = "default";
+  // a file on its way goes once, as what it was sent as: nothing about it can change until it is in
+  let sending = false;
+  const hold = (on) => {
+    sending = on;
+    for (const x of into.querySelectorAll("button, input")) if (x.type !== "submit") x.disabled = on;
+  };
 
   const chooser = html`<input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".json,.csv,.po,.pot,.xlf,.xliff,application/json,text/csv" data-chooser />`;
   const pad = (inside, shape) =>
@@ -172,7 +178,7 @@ export async function render(ctx) {
   };
 
   const take = (f) => {
-    if (!f) return;
+    if (!f || sending) return;
     file = f;
     to = detectLanguage(f.name, languages.map((l) => l.tag)) || to;
     paintReady();
@@ -209,36 +215,40 @@ export async function render(ctx) {
   });
   into.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!file || sending) return;
     const btn = into.querySelector('button[type="submit"]');
-    if (!file || btn.disabled) return;
     const oops = into.querySelector(".oops");
+    const water = into.querySelector(".wave").style;
+    const { name } = file;
+    const sent = { language: to, namespace, format: detectFormat(name) };
     showErrorBox(oops, null);
-    const format = detectFormat(file.name);
-    let data = await file.text();
-    if (format === "json") {
-      try {
-        data = JSON.parse(data);
-      } catch {
-        showErrorBox(oops, `${file.name} is not valid JSON. Files can be JSON, CSV, PO or XLIFF.`);
-        return;
-      }
-    }
     setBusy(btn, true, "Importing");
-    into.querySelector(".wave").style.setProperty("--level", 72);
+    hold(true);
+    water.setProperty("--level", 72);
     try {
-      const res = await api(projectPath(slug, "/import"), { method: "POST", body: { language: to, namespace, format, data } });
+      let data = await file.text();
+      if (sent.format === "json") {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          throw new Error(`${name} is not valid JSON. Files can be JSON, CSV, PO or XLIFF.`);
+        }
+      }
+      const res = await api(projectPath(slug, "/import"), { method: "POST", body: { ...sent, data } });
       invalidateProject(slug);
       if (ctx.signal.aborted) return;
+      sending = false;
       paintDone(res);
       // what went in is what comes out: the other side turns to the same language
       kept.clear();
-      out.tag = to;
-      press($("[data-out-langs] .deck"), $(`[data-out-langs] [data-tag="${CSS.escape(to)}"]`));
+      out.tag = sent.language;
+      press($("[data-out-langs] .deck"), $(`[data-out-langs] [data-tag="${CSS.escape(out.tag)}"]`));
       show();
     } catch (err) {
       if (ctx.signal.aborted) return;
+      hold(false);
       setBusy(btn, false);
-      into.querySelector(".wave").style.setProperty("--level", 26);
+      water.setProperty("--level", 26);
       showErrorBox(oops, err);
     }
   });
@@ -249,48 +259,77 @@ export async function render(ctx) {
   const kept = new Map();
   const saveBtn = $("[data-save]");
   const body = $("[data-body]");
+  const outOops = $("[data-out-oops]");
   setHtml($("[data-out-langs]"), deck(languages, out.tag, "Language to take out"));
 
   const fileName = () => `${out.namespace ? `${out.namespace}.` : ""}${out.tag}.${FORMATS.find((f) => f.id === out.format).ext}`;
   const command = () =>
     `locodeck pull --project ${slug} --lang ${out.tag}${out.format === "json" ? "" : ` --format ${out.format}`}${out.namespace ? ` --namespace ${out.namespace}` : ""}`;
 
+  const load = async (query) => kept.set(query, await apiText(projectPath(slug, `/export?${query}`), { signal: ctx.signal }));
+  const draw = () => {
+    const lines = kept.get(body.dataset.query).split("\n");
+    const shown = lines.slice(0, SHOWN_LINES).join("\n");
+    body.innerHTML = highlight(shown, out.format.endsWith("json") ? "json" : "") + (lines.length > SHOWN_LINES ? `\n<i>${esc(`${fmtNumber(lines.length - SHOWN_LINES)} more lines`)}</i>` : "");
+  };
+  const paintSave = () => {
+    if (saveBtn.dataset.busy) return;
+    $("[data-file]").textContent = fileName();
+    saveBtn.disabled = !kept.has(body.dataset.query);
+  };
+
   // The newest question wins: an answer that comes late for an older one is kept, not shown.
   async function show() {
     out.namespace = $("[data-out-ns]").value.trim();
     const query = new URLSearchParams({ language: out.tag, format: out.format, ...(out.namespace ? { namespace: out.namespace } : {}) }).toString();
     body.dataset.query = query;
-    $("[data-file]").textContent = fileName();
     setHtml($("[data-command]"), copyButton(command(), { label: "Copy command", withLabel: true, variant: "text", size: "lg" }));
-    showErrorBox($("[data-out-oops]"), null);
-    saveBtn.disabled = !kept.has(query);
+    showErrorBox(outOops, null);
+    paintSave();
     if (!kept.has(query)) {
       body.setAttribute("aria-busy", "true");
       try {
-        kept.set(query, await apiText(projectPath(slug, `/export?${query}`), { signal: ctx.signal }));
+        await load(query);
       } catch (err) {
         if (ctx.signal.aborted || err?.name === "AbortError" || body.dataset.query !== query) return;
         body.removeAttribute("aria-busy");
         body.textContent = "";
-        showErrorBox($("[data-out-oops]"), err);
+        showErrorBox(outOops, err);
         return;
       }
     }
     if (body.dataset.query !== query) return;
-    const lines = kept.get(query).split("\n");
-    const shown = lines.slice(0, SHOWN_LINES).join("\n");
-    body.innerHTML = highlight(shown, out.format.endsWith("json") ? "json" : "") + (lines.length > SHOWN_LINES ? `\n<i>${esc(`${fmtNumber(lines.length - SHOWN_LINES)} more lines`)}</i>` : "");
+    draw();
     body.removeAttribute("aria-busy");
     body.scrollTop = 0;
-    saveBtn.disabled = false;
+    paintSave();
   }
+
+  // The file holds the strings as they are now, which can be newer than what the page shows.
+  const save = async () => {
+    const { query } = body.dataset;
+    const name = fileName();
+    showErrorBox(outOops, null);
+    setBusy(saveBtn, true, name);
+    try {
+      await load(query);
+      downloadText(kept.get(query), name);
+      if (body.dataset.query === query) draw();
+    } catch (err) {
+      if (ctx.signal.aborted) return;
+      showErrorBox(outOops, err);
+    } finally {
+      setBusy(saveBtn, false);
+      paintSave();
+    }
+  };
 
   $(".out").addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (btn?.dataset.tag) out.tag = btn.dataset.tag;
     else if (btn?.dataset.format) out.format = btn.dataset.format;
     else {
-      if (btn === saveBtn) downloadText(kept.get(body.dataset.query), fileName());
+      if (btn === saveBtn) save();
       return;
     }
     press(btn.parentElement, btn);
