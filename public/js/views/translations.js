@@ -61,7 +61,7 @@ function marked(text, q) {
 export async function render(ctx) {
   const { slug } = ctx.params;
   // the one namespace that is shown; empty for all of them
-  let ns = (ctx.query.get("namespace") || "").trim();
+  let ns = ctx.query.get("namespace") || "";
   const statsPath = () => `/stats${ns ? `?namespace=${enc(ns)}` : ""}`;
   ctx.setTitle("Strings");
   setHtml(
@@ -1201,13 +1201,13 @@ export async function render(ctx) {
 
   paintCounts();
   if (ctx.query.get("new") && !noStrings()) openNew();
-  // a link that opens a string has its key as the search, and its namespace here
+  // a link that opens a string has its key as the search, spaces around it included, and its namespace here
   const namespace = ctx.query.get("open");
   await load("new");
   if (ctx.signal.aborted) return;
   if (ctx.query.get("new")) $("[data-new] form")?.elements.key.focus({ preventScroll: true });
   if (namespace) {
-    const row = await stringNamed(q, namespace).catch(() => null);
+    const row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
     if (ctx.signal.aborted) return;
     if (row) openCell(row, shown.find((t) => FITS[filter](stateOf(row, t))) || shown[0] || base.tag);
   }
