@@ -40,9 +40,9 @@ The hosted instance runs at `locodeck.dantech.app` and sells Plus, Pro and AI cr
 ## Progress
 
 - [x] Facts about Polar checked in its sandbox (phase 2, "What Polar does")
-- [ ] Address
-- [ ] Billing server
-- [ ] Pages
+- [x] Address
+- [x] Billing server
+- [x] Pages
 - [ ] The whole flow of point 7 through a local instance connected to Polar's sandbox
 - [ ] Isolated review
 - [ ] Merged
