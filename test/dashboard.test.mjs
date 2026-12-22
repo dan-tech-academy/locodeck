@@ -284,7 +284,7 @@ test("addresses from the API are followed only with web schemes", () => {
   assert.equal(safeUrl("mailto:sales@example.test"), "", "a payment page is never an email");
 });
 
-test("a payment counts as confirmed when the plan, the subscription or purchased credits change, not when credits are spent", () => {
+test("a payment counts as confirmed when the plan, the subscription, the seats or purchased credits change, not when credits are spent", () => {
   const { billingChanged } = plans;
   const base = {
     plan: { id: "free", name: "Free" },
@@ -303,6 +303,9 @@ test("a payment counts as confirmed when the plan, the subscription or purchased
   const subscribed = copy({ subscription: sub });
   assert.equal(billingChanged(subscribed, copy({ subscription: { ...sub, plan: "pro" } })), true, "a switch");
   assert.equal(billingChanged(subscribed, copy({ subscription: { ...sub, cancel_at_period_end: true } })), true, "a cancellation");
+  const team = copy({ seats: { used: 1, purchased: 2, allowed: 2 } });
+  assert.equal(billingChanged(team, copy({ seats: { used: 2, purchased: 2, allowed: 2 } })), false, "somebody joined");
+  assert.equal(billingChanged(team, copy({ seats: { used: 1, purchased: 4, allowed: 4 } })), true, "seats bought");
   assert.equal(billingChanged(null, base), false);
 });
 
@@ -312,6 +315,7 @@ test("another way to pay confirms a payment too, and a new month of the plan's c
     plan: { id: "plus", interval: "month" },
     credits: { plan_left: 12, plan_allowance: 1000, purchased: 0, period_start: "2026-12-22T00:00:00Z", period_end: "2027-01-22T00:00:00Z" },
     subscription: { status: "active", plan: "plus", interval: "month", cancel_at_period_end: false, current_period_end: "2027-01-22T00:00:00Z" },
+    seats: { used: 1, purchased: 2, allowed: 2 },
   };
   // what stays in the browser while it is on Polar's page
   const left = JSON.parse(JSON.stringify(billingMarks(account)));
@@ -322,6 +326,7 @@ test("another way to pay confirms a payment too, and a new month of the plan's c
   const month = { ...account.credits, plan_left: 1000, period_start: "2027-01-22T00:00:00Z", period_end: "2027-02-22T00:00:00Z" };
   assert.equal(billingChanged(left, later({ credits: month })), false, "a credit month starts by itself");
   assert.equal(billingChanged(left, later({ credits: { ...month, purchased: 5000 } })), true, "a credit pack");
+  assert.equal(billingChanged(left, later({ seats: { used: 1, purchased: 3, allowed: 3 } })), true, "a seat");
 });
 
 test("the key to Polar's portal that a return from Polar carries is taken out of the address, and nothing else", () => {
@@ -499,6 +504,22 @@ test("a change is charged at once for a plan as large or larger that is not paid
   assert.deepEqual(planOrder({ plan: { id: "free", interval: null }, subscription: null }, "plus", "year"), opens);
   assert.deepEqual(planOrder({ plan: { id: "free", interval: null }, subscription: { status: "canceled" } }, "plus", "year"), opens);
   assert.deepEqual(planOrder({ plan: { id: "pro", interval: null }, subscription: null }, "plus", "year"), opens, "a plan that was given");
+});
+
+test("a change charged at once may have gone through when Polar's answer, or the server's own, never came", () => {
+  const { mayHaveCharged } = billing;
+  const lost = apiError("Polar did not say", "billing_unavailable", 502, { unconfirmed: true });
+  const offline = apiError("Cannot reach the server.", "network", 0);
+  assert.equal(mayHaveCharged(lost), true);
+  assert.equal(mayHaveCharged(offline), true);
+  for (const [why, err] of Object.entries({
+    "Polar was not reached to ask": apiError("Polar did not answer", "billing_unavailable", 502),
+    "the card was refused": apiError("The card could not be charged", "conflict", 409),
+    "the account is another one now": apiError("The plan has changed", "conflict", 409, { effective: "now" }),
+    "an error of the page": new Error("odd"),
+    nothing: null,
+  }))
+    assert.equal(mayHaveCharged(err), false, why);
 });
 
 test("after a refusal the page takes the account as it is now, with the seats Polar has", async (t) => {

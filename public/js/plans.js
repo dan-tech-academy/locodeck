@@ -230,8 +230,9 @@ export function safeUrl(url, protocols = ["https:", "http:"]) {
 // ---------- confirming a payment ----------
 
 // Whether the account changed in a way a payment causes: another plan or another way to pay it,
-// another subscription state or period, or more purchased credits. Credits spent meanwhile are no
-// confirmation, nor is a new month of the plan's own, which starts by itself.
+// another subscription state or period, another number of seats bought, or more purchased credits.
+// Credits spent meanwhile are no confirmation, nor is a new month of the plan's own, which starts by
+// itself, nor somebody taking a seat.
 export function billingChanged(before, after) {
   if (!before || !after) return false;
   const sub = (b) => b.subscription || {};
@@ -243,17 +244,19 @@ export function billingChanged(before, after) {
     (b) => sub(b).interval,
     (b) => Boolean(sub(b).cancel_at_period_end),
     (b) => sub(b).current_period_end,
+    (b) => Number(b.seats?.purchased) || 0,
   ];
   if (fields.some((f) => (f(before) ?? null) !== (f(after) ?? null))) return true;
   return (Number(after.credits?.purchased) || 0) > (Number(before.credits?.purchased) || 0);
 }
 
 // The part of an account that billingChanged() looks at, to keep while the browser is on Polar's page.
-export function billingMarks({ plan, subscription, credits }) {
+export function billingMarks({ plan, subscription, seats, credits }) {
   const pick = (from, names) => from && Object.fromEntries(names.map((name) => [name, from[name]]));
   return {
     plan: pick(plan, ["id", "interval"]),
     subscription: pick(subscription, ["status", "plan", "interval", "cancel_at_period_end", "current_period_end"]),
+    seats: pick(seats, ["purchased"]),
     credits: pick(credits, ["purchased"]),
   };
 }

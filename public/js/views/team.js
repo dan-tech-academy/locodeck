@@ -12,7 +12,7 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, errorBox, fieldError, pageBar, setBusy, sure } from "../ui/widgets.js";
 import { BILLING_HREF, SEAT_PLANS, isUnlimited, ownSeatPrice, planName, priceLabel } from "../plans.js";
 import { inviteLink, ownedProjects, personLabel, twinId } from "../team.js";
-import { accountAfterConflict, seatChange } from "./billing.js";
+import { accountAfterConflict, mayHaveCharged, seatChange } from "./billing.js";
 import { wireMaker } from "./owned.js";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -276,7 +276,7 @@ export async function render(ctx) {
         paint();
         ctx.root.querySelector("[data-add-seat]")?.focus({ preventScroll: true });
       }
-      toastError(err, "No seat added");
+      toastError(err, mayHaveCharged(err) ? "Not confirmed yet" : "No seat added");
       return;
     }
     account = await getBilling({ force: true }).catch(() => ({ ...account, seats: { ...account.seats, purchased: body.seats } }));

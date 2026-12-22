@@ -248,6 +248,10 @@ export async function accountAfterConflict(account, err) {
   return seatsAfterConflict(now, err) || now;
 }
 
+// Whether a change that is charged at once may have gone through although it failed: Polar's answer
+// never reached the server (502 with details.unconfirmed), or the server's own never reached the page.
+export const mayHaveCharged = (err) => err?.details?.unconfirmed === true || err?.code === "network";
+
 // One chair for each seat: taken, free, or about to be bought. With none, what one costs.
 function chairs({ used, bought, count, each = "" }) {
   if (!count) return each ? html`<p class="t-sub">${each} each</p>` : "";
@@ -343,6 +347,9 @@ export async function render(ctx) {
   const seatInputId = nextId("seats");
   let seatValue = null;
   let note = null;
+  // Whether a change of the subscription is under way. The next one waits for its answer, since two at
+  // the same moment would each be decided, and charged, without the other.
+  let changing = false;
   const at = (sel) => ctx.root.querySelector(sel);
 
   // ---------- drawing ----------
@@ -353,6 +360,11 @@ export async function render(ctx) {
     note = next;
     const slot = at("[data-note]");
     if (slot) setHtml(slot, noteLine());
+  };
+
+  const setChanging = (on = changing) => {
+    changing = on;
+    for (const b of ctx.root.querySelectorAll('[data-action="plan"], [data-update-seats]')) b.setAttribute("aria-disabled", String(on));
   };
 
   // Everything that depends on the plan being looked at, on how it is paid and on the stepper, changed in
@@ -380,6 +392,7 @@ export async function render(ctx) {
     const keys = plan.api_keys_per_project;
     at("[data-keys]").textContent = isUnlimited(keys) ? "Unlimited API keys" : `${plural(Number(keys) || 0, "API key")} a project`;
     setHtml(at("[data-do]"), planDo(account, plan, pays));
+    setChanging();
 
     const fill = (id, g, act) => {
       const el = at(`[data-gauge="${id}"]`);
@@ -467,9 +480,18 @@ export async function render(ctx) {
     setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done, before) });
   }
 
+  // Whether a switch keeps the plan and changes only how it is paid.
+  const samePlan = (product) => product === account.plan?.id;
+
+  // A switch that applies now shows once Polar's webhook has come.
+  const awaitSwitch = ({ product, interval: pays }) => {
+    const word = samePlan(product) ? INTERVAL_WORDS[pays] : "";
+    awaitConfirmation(`Switching to ${word || nameOf(product)}`, () => `You are on ${nameOf(account.plan?.id)}${word && `, ${word}`}`);
+  };
+
   // A checkout answers { url } for Polar's payment page, or { changed, effective } when a live
   // subscription switched in place. True when the browser is leaving for Polar.
-  async function afterCheckout(res, { product, interval: pays }) {
+  async function afterCheckout(res, order) {
     if (res?.url) {
       const url = safeUrl(res.url);
       if (!url) throw new Error("The server sent a payment page address that is not valid.");
@@ -478,17 +500,16 @@ export async function render(ctx) {
       return true;
     }
     if (!res?.changed) throw new Error("The server did not say how to continue. Reload the page and try again.");
-    // the plan stays and only how it is paid changes
-    const same = product === account.plan?.id;
-    const word = INTERVAL_WORDS[pays];
     if (res.effective === "next_period") {
+      const { product, interval: pays } = order;
       // the account reports it once Polar's webhook has come; the API has already said it is so
       account = { ...account, subscription: { ...account.subscription, plan: product, interval: pays } };
       paint();
       const end = fmtDay(account.subscription?.current_period_end);
-      const name = same ? word[0].toUpperCase() + word.slice(1) : nameOf(product);
+      const word = INTERVAL_WORDS[pays];
+      const name = samePlan(product) ? word[0].toUpperCase() + word.slice(1) : nameOf(product);
       toast(end ? `${name} from ${end}` : `${name} is next`);
-    } else awaitConfirmation(`Switching to ${same ? word : nameOf(product)}`, () => `You are on ${nameOf(account.plan?.id)}${same ? `, ${word}` : ""}`);
+    } else awaitSwitch(order);
     return false;
   }
 
@@ -497,7 +518,7 @@ export async function render(ctx) {
   async function catchUp(err) {
     const now = await accountAfterConflict(account, err);
     if (!now || signal.aborted) return false;
-    const moved = billingChanged(account, now) || boughtSeats(account) !== boughtSeats(now);
+    const moved = billingChanged(account, now);
     account = now;
     if (!moved) return false;
     // what the page may have been waiting for is here
@@ -518,19 +539,26 @@ export async function render(ctx) {
       if (await afterCheckout(res, order)) return;
     } catch (err) {
       if (signal.aborted) return;
-      const moved = await catchUp(err);
-      if (signal.aborted) return;
-      toastError(err, failure());
-      if (moved) showPlan(look);
+      if (order.expected === "now" && mayHaveCharged(err)) {
+        toastError(err, "Not confirmed yet");
+        awaitSwitch(order);
+      } else {
+        const moved = await catchUp(err);
+        if (signal.aborted) return;
+        toastError(err, failure());
+        if (moved) showPlan(look);
+      }
     }
     if (btn.isConnected) setBusy(btn, false);
   };
 
   // A live subscription changes with this press alone, so the button asks first, with what happens.
-  const choosePlan = (btn, product, pays) => {
+  const choosePlan = async (btn, product, pays) => {
     const { ask, body } = planOrder(account, product, pays);
     if (ask && !sure(btn, "", ask)) return;
-    checkout(btn, body, ask ? "Switching" : "Opening checkout", () => `Still on ${nameOf(account.plan?.id)}`);
+    setChanging(true);
+    await checkout(btn, body, ask ? "Switching" : "Opening checkout", () => `Still on ${nameOf(account.plan?.id)}`);
+    setChanging(false);
   };
 
   const openPortal = async (btn) => {
@@ -594,6 +622,8 @@ export async function render(ctx) {
   // the page loaded, the server refuses the change, and the page shows what the account has now, so the
   // owner confirms again from it.
   async function updateSeats(submit) {
+    // Enter in the field asks for it too, also while the button is off
+    if (changing) return;
     const state = seatFormState(account, plans, at(`#${seatInputId}`).value);
     if (state.error || state.unchanged || state.seats === null) {
       syncSeats();
@@ -605,15 +635,24 @@ export async function render(ctx) {
     submit.focus({ preventScroll: true });
     if (!sure(submit, "", more ? "Charge the card now?" : "Sure?")) return;
     setBusy(submit, true, more ? "Adding" : "Removing");
+    setChanging(true);
+    const changed = `${plural(diff, "seat")} ${more ? "added" : "removed"}`;
     try {
       const res = await api("/v1/billing/seats", { method: "POST", body });
       if (signal.aborted) return;
       account = { ...account, seats: { ...account.seats, ...(res?.seats && typeof res.seats === "object" ? res.seats : { purchased: state.seats }) } };
       seatValue = null;
       paintSeats();
-      toast(`${plural(diff, "seat")} ${more ? "added" : "removed"}`);
+      toast(changed);
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
+      if (more && mayHaveCharged(err)) {
+        seatValue = null;
+        paintSeats();
+        toastError(err, "Not confirmed yet");
+        awaitConfirmation(`Adding ${plural(diff, "seat")}`, () => changed);
+        return;
+      }
       await catchUp(err);
       if (signal.aborted) return;
       setBusy(submit, false);
@@ -622,6 +661,8 @@ export async function render(ctx) {
       if (field) field.focus();
       else toastError(err, "Seats didn’t change");
       return;
+    } finally {
+      setChanging(false);
     }
     // other pages read the cached account, so it is fetched again in the background
     getBilling({ force: true }).catch(() => {});
