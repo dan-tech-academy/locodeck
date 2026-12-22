@@ -193,7 +193,7 @@ export async function render(ctx) {
       if (slot.dataset.next !== "add") setHtml(slot, html`<a class="btn btn--primary btn--lg" href="#/p/${enc(slug)}?add=1">${icon("plus")}<span>Add a language</span></a>`);
       slot.dataset.next = "add";
     } else {
-      swapControl(slot, fillAllState(shown.map(find), filler.queue.length > 0), fillAllMarkup);
+      swapControl(slot, fillAllState(shown.map(find), filler.mode), fillAllMarkup);
     }
   };
 
@@ -433,6 +433,12 @@ export async function render(ctx) {
     } catch {
       return;
     }
+    // one of the languages on the page can be gone from the project by now
+    if (!shown.every(find)) {
+      if (open && !find(open.tag)) dropOpen();
+      shown = shown.filter(find);
+      paintRows();
+    }
     paintCounts();
   };
   const refreshStatsSoon = debounce(refreshStats, 800);
@@ -550,7 +556,7 @@ export async function render(ctx) {
   const filler = languageFiller({
     slug,
     signal: ctx.signal,
-    missing: (tag) => coverageParts(find(tag)).missing,
+    missing: (tag) => (find(tag) ? coverageParts(find(tag)).missing : null),
     onChange: () => paintCounts(),
     onStep: (tag, res) => {
       const l = find(tag);
@@ -574,10 +580,21 @@ export async function render(ctx) {
     const line = lines.get(row.key_id);
     return (tag === base.tag ? line?.firstElementChild : line?.querySelector(`:scope > .slot[data-tag="${CSS.escape(tag)}"]`)) || null;
   };
-  // False when the open cell has to stay: what is in it could not be stored.
+  // False when the open cell has to stay: what is in it could not be stored. While this waits for it
+  // someone pressed something else, so no next string opens by itself.
+  let leaving = 0;
   const settle = async () => {
-    while (open) if (!(await open.editor.leave())) return false;
-    return true;
+    leaving += 1;
+    try {
+      while (open) if (!(await open.editor.leave())) return false;
+      return true;
+    } finally {
+      leaving -= 1;
+    }
+  };
+  const dropOpen = () => {
+    open.editor.drop();
+    open = null;
   };
 
   // What comes after a string is done: the next gap in the same language after filling one, the next
@@ -604,16 +621,20 @@ export async function render(ctx) {
     drawn.delete(box);
     paintRow(row);
     holdTab();
+    if (leaving) return;
     const next = nextAfter(done, how);
     if (next) openCell(next, tag, { top, part: how === "approve" ? "approve" : "text" });
     else if (how !== "leave") focusOn(row, tag === base.tag ? "text" : tag);
   };
 
   // `top` is where on the screen it should stand: where it was pressed, or where the one before it
-  // stood, so whoever goes from one to the next need not look for it.
+  // stood, so whoever goes from one to the next need not look for it. Of several cells pressed while
+  // the one before is still being stored, the last one opens.
+  let presses = 0;
   const openCell = async (row, tag, { top = boxOf(row, tag)?.getBoundingClientRect().top, part = "text" } = {}) => {
     if (open?.row === row && open.tag === tag) return;
-    if (!(await settle()) || ctx.signal.aborted) return;
+    const mine = ++presses;
+    if (!(await settle()) || ctx.signal.aborted || mine !== presses) return;
     const box = boxOf(row, tag);
     const line = lines.get(row.key_id);
     if (!box || stateOf(row, tag) === "loading") return;
@@ -842,10 +863,7 @@ export async function render(ctx) {
       return;
     }
     if (ctx.signal.aborted) return;
-    if (open?.row === row) {
-      open.editor.drop();
-      open = null;
-    }
+    if (open?.row === row) dropOpen();
     const i = rows.indexOf(row);
     rows = rows.filter((r) => r !== row);
     byId.delete(row.key_id);
@@ -1082,7 +1100,6 @@ export async function render(ctx) {
           break;
         case "stop":
           filler.stop();
-          setBusy(btn, true, "Stopping");
           break;
         default:
       }

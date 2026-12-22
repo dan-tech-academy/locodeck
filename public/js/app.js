@@ -118,7 +118,8 @@ async function render() {
     signal: controller.signal,
     setTitle,
     navigate,
-    rerender: render,
+    // a page that was left has nothing to draw again
+    rerender: () => (controller.signal.aborted ? undefined : render()),
   };
   current = { controller, ctx };
 

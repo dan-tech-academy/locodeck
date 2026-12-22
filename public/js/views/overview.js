@@ -49,10 +49,12 @@ async function projectsMenu(btn, slug) {
 // ---------- tubes ----------
 
 // What is next for a language: fill it, write what cannot be filled, look over what a machine or a
-// person wrote, or nothing. `run` is "on" while it is being filled and "next" while it waits.
+// person wrote, or nothing. `run` is "on" while it is being filled, "wait" while the server wants a
+// pause, and "next" before its turn.
 function nextOf(l, run) {
   const c = coverageParts(l);
-  if (run) return { mode: run, text: run === "on" ? `${fmtNumber(c.missing)} left` : "Next" };
+  if (run === "next") return { mode: "next", text: "Next" };
+  if (run) return { mode: "on", text: run === "wait" ? "Waiting" : `${fmtNumber(c.missing)} left` };
   if (c.missing) return l.stuck ? { mode: "write", text: `Write ${fmtNumber(c.missing)}` } : { mode: "fill", text: `Fill ${fmtNumber(c.missing)}` };
   const review = c.translated - c.reviewed;
   return review ? { mode: "review", text: `Review ${fmtNumber(review)}` } : { mode: "done", text: "Done" };
@@ -77,10 +79,10 @@ function nextMarkup(slug, l, next) {
   }
 }
 
-function tube(slug, l, i) {
+function tube(slug, l, i, run) {
   const c = coverageParts(l);
   const name = langName(l);
-  const next = nextOf(l, "");
+  const next = nextOf(l, run);
   return html`<article class="tube in ${langClass(l.tag)}" style="--n: ${i}" data-tag="${l.tag}">
     ${wave(c.level)}
     <div class="tube__top">${langShape(l.tag, { own: false })}<button type="button" class="btn btn--text btn--icon" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${name}">${icon("more-horizontal")}</button></div>
@@ -147,7 +149,7 @@ export async function render(ctx) {
   const filler = languageFiller({
     slug,
     signal: ctx.signal,
-    missing: (tag) => coverageParts(find(tag)).missing,
+    missing: (tag) => (find(tag) ? coverageParts(find(tag)).missing : null),
     onChange: () => sync(),
     onStep: (tag, res) => {
       const l = find(tag);
@@ -162,6 +164,7 @@ export async function render(ctx) {
     onEnd: () => refresh(),
   });
   const { queue } = filler;
+  const runOf = (tag) => (queue[0] === tag ? (filler.waiting ? "wait" : "on") : queue.includes(tag) ? "next" : "");
 
   // Brings the figures of what is on the page up to date in place, so the water moves and the
   // keyboard stays where it is.
@@ -172,10 +175,10 @@ export async function render(ctx) {
       const { level } = coverageParts(l);
       box.querySelector(".wave").style.setProperty("--level", level);
       box.querySelector("[data-pct]").textContent = level;
-      swapControl(box.querySelector("[data-next]"), nextOf(l, queue[0] === l.tag ? "on" : queue.includes(l.tag) ? "next" : ""), (next) => nextMarkup(slug, l, next));
+      swapControl(box.querySelector("[data-next]"), nextOf(l, runOf(l.tag)), (next) => nextMarkup(slug, l, next));
     }
     const slot = $("[data-all]");
-    if (slot) swapControl(slot, fillAllState(targets(), queue.length > 0), fillAllMarkup);
+    if (slot) swapControl(slot, fillAllState(targets(), filler.mode), fillAllMarkup);
     const left = $("[data-credits]");
     if (left && credits !== null) left.textContent = fmtNumber(credits);
   };
@@ -324,7 +327,7 @@ export async function render(ctx) {
     try {
       await api(projectPath(slug, "/languages"), { method: "POST", body: { tag, name } });
       await reload();
-      $(`.tube[data-tag="${CSS.escape(tag)}"] a`)?.focus({ preventScroll: true });
+      $(`:is(.tube[data-tag="${CSS.escape(tag)}"] a, .pip[data-tag="${CSS.escape(tag)}"])`)?.focus({ preventScroll: true });
     } catch (err) {
       if (ctx.signal.aborted) return;
       setBusy(btn, false);
@@ -334,9 +337,12 @@ export async function render(ctx) {
 
   // ---------- the page ----------
 
+  // only the newest look at them is shown
+  let looks = 0;
   const paintSlips = async () => {
     const slot = $("[data-slips]");
     if (!slot) return;
+    const mine = ++looks;
     const langs = targets().filter((l) => l.translated);
     slot.hidden = !langs.length;
     if (!langs.length) return;
@@ -352,9 +358,9 @@ export async function render(ctx) {
         const page = await api(projectPath(slug, `/translations/matrix?languages=${enc(lang.tag)}&namespace=${enc(item.namespace)}&q=${enc(item.key)}&limit=200`), { signal: ctx.signal });
         found[0].row = page.data.find((r) => r.key === item.key);
       }
-      if (slot.isConnected) setHtml(slot, slipTile(slug, base, found));
+      if (mine === looks) setHtml(slot, slipTile(slug, base, found));
     } catch (err) {
-      if (err?.name !== "AbortError") slot.hidden = true;
+      if (err?.name !== "AbortError" && mine === looks) slot.hidden = true;
     }
   };
   const paintCredits = async () => {
@@ -372,8 +378,12 @@ export async function render(ctx) {
     }
   };
 
+  // another page can lead here to add a language; that opens the list once
+  let adding = ctx.query.has("add");
   const paint = () => {
     const langs = targets();
+    const pick = adding;
+    adding = false;
     const written = html`<button type="button" class="pip" data-action="base" aria-haspopup="menu" aria-expanded="false" aria-label="Written in ${tagLabel(base.tag, langName(base))}" data-tip="Written in ${langName(base)}">${langShape(base.tag, { size: 56 })}</button>`;
     if (!stats.total_keys) {
       setHtml(
@@ -384,9 +394,10 @@ export async function render(ctx) {
         })}<div data-add hidden></div>${bring(slug)}`,
       );
       wireBring(ctx.root, slug, { onKeys: () => ctx.rerender() });
+      if (pick) openPick();
       return;
     }
-    const next = fillAllState(langs, false);
+    const next = fillAllState(langs, filler.mode);
     setHtml(
       ctx.root,
       html`${pageBar({
@@ -394,10 +405,10 @@ export async function render(ctx) {
         before: written,
         actions: html`<span data-credits-slot hidden></span>${langs.length ? html`<span data-all data-next="${next.mode}">${fillAllMarkup(next)}</span>` : ""}`,
       })}
-      <section class="tubes${langs.length > 6 ? " tubes--many" : ""}" aria-label="Languages">${langs.map((l, i) => tube(slug, l, i))}${addTile()}</section>
+      <section class="tubes${langs.length > 6 ? " tubes--many" : ""}" aria-label="Languages">${langs.map((l, i) => tube(slug, l, i, runOf(l.tag)))}${addTile()}</section>
       <section class="two">${langs.length ? html`<div data-slips><div class="tile bone slip"></div></div>` : ""}${shipTile(slug)}</section>`,
     );
-    if (!langs.length || ctx.query.get("add")) openPick(Boolean(ctx.query.get("add")));
+    if (!langs.length || pick) openPick(pick);
     paintSlips();
     paintCredits();
   };
@@ -426,7 +437,6 @@ export async function render(ctx) {
           break;
         case "stop":
           filler.stop();
-          setBusy(btn, true, "Stopping");
           break;
         case "add":
           openPick();

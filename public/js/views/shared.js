@@ -200,75 +200,97 @@ async function namespaceToFill(slug, tag, done, signal) {
   }
 }
 
+// Waits in short steps, so that stopping does not have to wait it out.
+async function pause(ms, keepGoing) {
+  for (const until = Date.now() + ms; keepGoing() && Date.now() < until; ) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(250, until - Date.now())));
+  }
+}
+
 // Fills what is missing in one language, some strings at a time so the page can show it happen.
-// `onStep` hears of each answer; `keepGoing` is asked before each request. Resolves to
-// { translated, failed }; the error that stops it (no credits, no model) is thrown with `translated`.
-export async function fillLanguage(slug, tag, { missing = 100, signal, onStep = () => {}, keepGoing = () => true } = {}) {
+// `onStep` hears of each answer and `onWait` of a pause the server asked for, when it begins and when
+// it is over; `keepGoing` is asked before each request. Resolves to how many strings the model had no
+// answer for; the error that stops it (no credits, no model) is thrown.
+export async function fillLanguage(slug, tag, { missing = 100, signal, onStep = () => {}, onWait = () => {}, keepGoing = () => true } = {}) {
   // a small job moves in small steps; a large one does not call webhooks more often than it must
   const limit = Math.min(100, Math.max(10, Math.ceil(missing / 5)));
+  const going = () => keepGoing() && !signal?.aborted;
   const done = new Set();
-  let translated = 0;
   let failed = 0;
-  try {
-    while (keepGoing()) {
-      const namespace = await namespaceToFill(slug, tag, done, signal);
-      if (namespace === null) break;
-      done.add(namespace);
-      for (let waits = 0; keepGoing(); ) {
-        let res;
-        try {
-          res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit }, signal });
-          waits = 0;
-        } catch (err) {
-          // a short rate limit (seconds) is waited out; the daily cap and other errors stop the run
-          const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
-          if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
-          await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-          continue;
-        }
-        translated += res.translated;
-        failed += res.failed_keys?.length || 0;
-        onStep(res);
-        if (!res.remaining_missing || !res.translated) break;
+  while (going()) {
+    const namespace = await namespaceToFill(slug, tag, done, signal);
+    if (namespace === null) break;
+    done.add(namespace);
+    for (let waits = 0; going(); ) {
+      let res;
+      try {
+        res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit }, signal });
+        waits = 0;
+      } catch (err) {
+        // a short rate limit (seconds) is waited out; the daily cap and other errors stop the run
+        const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
+        if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
+        onWait(true);
+        await pause(wait * 1000, going);
+        onWait(false);
+        continue;
       }
+      failed += res.failed_keys?.length || 0;
+      onStep(res);
+      if (!res.remaining_missing || !res.translated) break;
     }
-  } catch (err) {
-    if (err && typeof err === "object") err.translated = translated;
-    throw err;
   }
-  return { translated, failed };
+  return failed;
 }
 
 // Fills the gaps of several languages, one after the other. `queue` holds the languages still to do,
-// the first of them at work. `missing(tag)` counts what a language misses; `onStep` hears of every
-// answer, `onChange` of every move in the queue, `onStuck` of a language that still misses strings
-// after its turn (no text in the base language, or none the model can do), and `onEnd` of the end.
+// the first of them at work; `mode` is "run" while it goes on, "stopping" while the last request is
+// still being answered, and "" when there is nothing to do; `waiting` is true during a pause the
+// server asked for. `missing(tag)` counts what a language misses and is null for one that is not in
+// the project any more; `onStep` hears of every answer, `onChange` of every move, `onStuck` of a
+// language that still misses strings after its turn (no text in the base language, or none the model
+// can do), and `onEnd` of the end.
 export function languageFiller({ slug, signal, missing, onStep, onChange, onStuck, onEnd }) {
   const queue = [];
-  let stopped = false;
+  let working = false;
+  let stopping = false;
+  let waiting = false;
   const run = async (tags) => {
-    const running = queue.length > 0;
     queue.push(...tags.filter((t) => !queue.includes(t)));
     onChange();
-    if (running) return;
-    stopped = false;
+    if (working || !queue.length) return;
+    working = true;
     let failed = 0;
-    while (queue.length && !stopped && !signal.aborted) {
+    while (queue.length) {
       const tag = queue[0];
       try {
-        const done = await fillLanguage(slug, tag, { missing: missing(tag), signal, keepGoing: () => !stopped, onStep: (res) => onStep(tag, res) });
-        failed += done.failed;
-        if (!stopped && missing(tag)) onStuck(tag);
+        failed += await fillLanguage(slug, tag, {
+          missing: missing(tag) ?? 0,
+          signal,
+          keepGoing: () => !stopping,
+          onStep: (res) => missing(tag) !== null && onStep(tag, res),
+          onWait: (on) => {
+            waiting = on;
+            onChange();
+          },
+        });
+        if (!stopping && missing(tag)) onStuck(tag);
       } catch (err) {
         if (signal.aborted || err?.name === "AbortError") return;
-        const m = mtErrorMessage(err);
-        toast(m.title, { type: "error", detail: m.detail, error: err });
-        stopped = true;
+        // a language that was removed meanwhile has nothing left to fill
+        if (missing(tag) !== null) {
+          const m = mtErrorMessage(err);
+          toast(m.title, { type: "error", detail: m.detail, error: err });
+          // what stopped this one would stop the others too
+          queue.length = 1;
+        }
       }
+      if (signal.aborted) return;
       queue.shift();
+      stopping = false;
+      onChange();
     }
-    queue.length = 0;
-    if (signal.aborted) return;
+    working = false;
     if (failed) toast(`${fmtNumber(failed)} ${failed === 1 ? "string stays" : "strings stay"} missing`, { type: "info", detail: "The AI had no answer for them." });
     invalidateProject(slug);
     await onEnd();
@@ -276,16 +298,28 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
   return {
     queue,
     run,
+    get mode() {
+      if (!queue.length) return "";
+      return stopping ? "stopping" : "run";
+    },
+    get waiting() {
+      return waiting;
+    },
+    // The request on its way is still answered; no other one is made. A language asked for after this
+    // is filled as usual.
     stop() {
-      stopped = true;
+      if (!queue.length) return;
+      stopping = true;
+      queue.length = 1;
+      onChange();
     },
   };
 }
 
 // The loud button that fills every gap of `langs` (the figures of GET /stats): what it does now, and
-// how it looks. A language marked `stuck` has gaps the machine cannot fill.
-export function fillAllState(langs, running) {
-  if (running) return { mode: "run", text: "Stop" };
+// how it looks. A language marked `stuck` has gaps the machine cannot fill. `mode` is the filler's.
+export function fillAllState(langs, mode = "") {
+  if (mode) return { mode, text: mode === "stopping" ? "Stopping" : "Stop" };
   const missing = langs.reduce((n, l) => n + (l.stuck ? 0 : coverageParts(l).missing), 0);
   if (missing) return { mode: "fill", text: `Fill ${fmtNumber(missing)} missing` };
   return langs.some((l) => coverageParts(l).missing) ? { mode: "none", text: "" } : { mode: "done", text: "Nothing missing" };
@@ -295,6 +329,7 @@ export function fillAllMarkup(next) {
   const text = html`<span data-text>${next.text}</span>`;
   if (next.mode === "fill") return html`<button type="button" class="btn btn--primary btn--lg" data-action="fill-all">${icon("sparkle")}${text}</button>`;
   if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
   return next.mode === "done" ? html`<p class="chip chip--big chip--good">${icon("check")}${text}</p>` : text;
 }
 
@@ -303,7 +338,7 @@ export function fillAllMarkup(next) {
 export function swapControl(slot, next, markup) {
   if (slot.dataset.next === next.mode) {
     const text = slot.querySelector("[data-text]");
-    if (text.textContent !== next.text) text.textContent = next.text;
+    if (text && text.textContent !== next.text) text.textContent = next.text;
     return;
   }
   const focused = slot.contains(document.activeElement);
