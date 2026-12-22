@@ -20,7 +20,8 @@ Every point of "Done when" in the plan, on production, with test accounts that a
 
 ## Going back
 
-- Selling: delete the webhook secret from the Worker and every plan limit and buy button is gone; accounts keep their rows.
+- Selling: archive the products in Polar. Polar then refuses new checkouts of them and switches to them, while live plans, their seats, renewals, scheduled changes and events go on. The buttons stay, and a press answers 502. Keep the webhook secret and the product settings for as long as anybody pays: without them renewals, ends and seats that were paid for do not arrive.
 - Address: delete `SITE_OLD_HOSTS` and the old address serves its pages again.
-- Code: roll back to the previous version. The new columns do not disturb it.
-- Data: the restore point of step 2.
+- Code: the previous version knows only plans paid by the month. It can come back until the first plan by the year is sold. After that a fault is fixed forward.
+- Data: the restore point of step 2 takes the plan and the credits from everybody who bought after it, so it is for the time before the first sale.
+- Events that were lost, or that the previous version answered: see in Polar that the endpoint is enabled, forget the ids of the subscription events (`DELETE FROM billing_events WHERE type LIKE 'subscription.%'`), then redeliver one event of each live subscription. Without the second step nothing happens, since Polar sends the same `webhook-id` again.

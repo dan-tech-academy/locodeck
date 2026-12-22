@@ -6,7 +6,8 @@
 -- These four are NULL without a live Polar subscription. One from before this migration keeps NULL
 -- until Polar's next word about it, and reads as paid by the month, as every plan was until now.
 --
--- Apply this before deploying: the Worker reads the columns, and the Worker before it ignores them.
+-- Apply this before deploying: the Worker reads the columns. The Worker before it ignores them, but it
+-- knows only plans paid by the month, so it must not come back once one paid by the year is sold.
 
 -- the period the subscription has been paid for
 ALTER TABLE account_plans ADD COLUMN billing_start TEXT;

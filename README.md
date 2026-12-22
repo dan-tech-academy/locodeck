@@ -605,7 +605,7 @@ On the Workers Free plan, Cloudflare delivers only to addresses verified in your
 
 ### Turn on plans and billing with Polar
 
-[Plans and billing](#plans-and-billing) turn on only when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. With any of them missing, the instance has no plan limits and no Plan page. `POLAR_PRODUCT_PLUS_YEARLY` and `POLAR_PRODUCT_PRO_YEARLY` are optional: a plan without one is sold by the month only.
+[Plans and billing](#plans-and-billing) turn on only when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. With any of them missing, the instance has no plan limits and no Plan page. `POLAR_PRODUCT_PLUS_YEARLY` and `POLAR_PRODUCT_PRO_YEARLY` are optional: a plan without one is sold by the month only. Once somebody pays by the year, keep them (step 3).
 
 Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https://sandbox.polar.sh) with a sandbox token, and set `POLAR_SERVER` to `"sandbox"`. The sandbox and production have separate organizations, products, tokens and webhook secrets, so repeat the steps in production when you switch, and remove `POLAR_SERVER` or set it to `"production"`.
 
@@ -620,7 +620,7 @@ Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https:
    | Pro by the year | every year | $168 | $75.60 |
 
    A subscription's member seats are its seats less one, so the plans cost $9 and $29 a month, or $75.60 and $243.60 a year, for the owner alone, as in the plans table. The credit packs are three one-time products with fixed prices ($5, $20 and $60). Make every product private in Polar: a plan then changes only on the Plan page, where the rules above hold.
-3. Put the product IDs in `wrangler.jsonc` under `vars`. Keep a product configured while it has subscribers: a subscription to a product the instance no longer sells still ends its plan when it ends, but its renewals give no credits. Keep a credit pack's credits as they are once it has sold; to sell a different pack, create a new product. Refunds and late payments of an order are worked out with the pack's credits at the time they arrive.
+3. Put the product IDs in `wrangler.jsonc` under `vars`. Keep a product configured while it has subscribers: a subscription to a product that is not configured still ends its plan when it ends, but its renewals give no credits, and seats bought for it do not arrive. To stop selling a product, archive it in Polar instead: Polar then refuses new checkouts of it and switches to it, while the subscriptions it has go on. Keep a credit pack's credits as they are once it has sold; to sell a different pack, create a new product. Refunds and late payments of an order are worked out with the pack's credits at the time they arrive.
 
    ```jsonc
    "vars": {
