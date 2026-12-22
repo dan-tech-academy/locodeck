@@ -4,7 +4,10 @@
 // in Node directly, without the test server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
@@ -109,21 +112,35 @@ test("the agent setup prompt holds no key, pins the sign-in, the link and the MC
   assert.match(prompt, /Gettext plural entries/);
 });
 
-test("the lines for the terminal name the project, and a string's name that a shell would read as more is left out", () => {
+// What the CLI gets when this line is typed into a shell, or null when the shell runs nothing.
+const EMPTY = mkdtempSync(join(tmpdir(), "locodeck-typed-"));
+function typed(line) {
+  const { status, stdout } = spawnSync("sh", ["-c", `locodeck() { printf '%s\\n' "$@"; }\n${line}`], { cwd: EMPTY, encoding: "utf8" });
+  return status === 0 ? stdout.split("\n").slice(0, -1) : null;
+}
+
+test("the lines for the terminal name the project, and those about one string its key and namespace", () => {
   const lines = cliLines({ slug: "my-app", lang: "vi", key: "home.title" });
   assert.equal(lines.login, "locodeck login --project my-app --wait");
   assert.equal(lines.pull.code, "locodeck pull --project my-app");
-  assert.equal(lines.set.code, 'locodeck set home.title --lang vi --text "..." --project my-app');
+  assert.equal(lines.set.code, 'locodeck set home.title --lang vi --text "..." --namespace default --project my-app');
   // the key that login saves may not translate, so that line brings a token
   assert.match(lines.translate.code, / --token ldk_pat_\.\.\.$/);
-  for (const key of ["a; rm -rf ~", "$(id)", "it's", "--all", ""]) assert.match(cliLines({ slug: "my-app", key }).set.code, /^locodeck set home\.title /, key);
-  // two namespaces can hold the same key: a line about one string says which it means, unless it is the default one
-  for (const [cmd, rest] of [["set", 'set title --lang vi --namespace checkout --text "..."'], ["review", "review title approve --lang vi --namespace checkout"], ["shot", "shot title --namespace checkout --file screen.png"]]) {
-    assert.equal(cliLines({ slug: "my-app", lang: "vi", key: "title", namespace: "checkout" })[cmd].code, `locodeck ${rest} --project my-app`);
-    assert.doesNotMatch(cliLines({ slug: "my-app", key: "title", namespace: "default" })[cmd].code, /--namespace/, cmd);
-    for (const namespace of ["a; rm -rf ~", "$(id)", "it's", "--all"]) {
-      const { code } = cliLines({ slug: "my-app", key: "title", namespace })[cmd];
-      assert.ok(code.includes(" home.title ") && !code.includes("--namespace"), `${cmd}, ${namespace}`);
+
+  // two namespaces can hold the same key, and a linked folder has a namespace of its own: the line says which is meant
+  const about = (key, namespace) => ({
+    set: ["set", key, "--lang", "vi", "--text", "...", "--namespace", namespace, "--project", "my-app"],
+    review: ["review", key, "approve", "--lang", "vi", "--namespace", namespace, "--project", "my-app"],
+    shot: ["shot", key, "--file", "screen.png", "--namespace", namespace, "--project", "my-app"],
+  });
+  for (const [key, namespace] of [["title", "default"], ["button.title", "Checkout screen"], ["Where to?", "web"], ["Don't go", "it’s"], ["Đặt vé (1)", "màn hình"]]) {
+    for (const [cmd, words] of Object.entries(about(key, namespace))) assert.deepEqual(typed(cliLines({ slug: "my-app", lang: "vi", key, namespace })[cmd].code), words);
+  }
+  // a name that quotes do not carry through every shell is left to fill in, and that line runs nothing as it is
+  for (const name of ["a; rm -rf ~", "$(id)", "$HOME", "`id`", 'say "hi"', "say “hi”", "Hi!there", "100%", "a&b", "a\\b", "a\nb", "--all", " a", ""]) {
+    for (const [facts, gap] of [[{ key: name }, "set <key> --lang vi"], [{ key: "title", namespace: name }, "--namespace <namespace> --project"]]) {
+      for (const cmd of ["set", "review", "shot"]) assert.equal(typed(cliLines({ slug: "my-app", ...facts })[cmd].code), null, `${cmd}, ${JSON.stringify(facts)}`);
+      assert.ok(cliLines({ slug: "my-app", ...facts }).set.code.includes(gap), JSON.stringify(facts));
     }
   }
   // the one file is run with node, and PowerShell sets a variable its own way

@@ -14,30 +14,35 @@ export function cliInstall() {
   };
 }
 
+// A string's key or namespace as one word of a line. They can hold anything: one that every shell, sh,
+// PowerShell and cmd alike, takes as it is between double quotes stands there. Any other is left to fill
+// in, in the brackets of a usage line, which no shell runs.
+const word = (name, gap) =>
+  /^\w[\w.-]*$/.test(name) ? name : /^[\p{L}\p{N}_][\p{L}\p{M}\p{N} _.,:;?/()'’+-]*$/u.test(name) ? `"${name}"` : gap;
+
 // What to type once the CLI is there: `login`, which asks for access to one project in the browser,
 // then any of the commands, each { code, said }. `os` is how it was installed (see cliInstall).
 export function cliLines({ slug = "my-app", lang = "vi", key = "home.title", namespace = "default" } = {}, os = "unix") {
   const run = os === "file" ? "node locodeck.mjs" : "locodeck";
   const on = (rest) => `${run} ${rest} --project ${slug}`;
-  // A string's key and namespace can hold anything; a string with one that a shell would read as more
-  // than a word is not put here. Another namespace may have the same key, so its own is named.
-  const plain = [key, namespace].every((name) => /^\w[\w.-]*$/.test(name));
-  const k = plain ? key : "home.title";
-  const ns = plain && namespace !== "default" ? ` --namespace ${namespace}` : "";
+  // Another namespace may have the same key, and a linked folder has one of its own, so a line about one
+  // string names both.
+  const k = word(key, "<key>");
+  const onString = (rest) => on(`${rest} --namespace ${word(namespace, "<namespace>")}`);
   const env = os === "windows" ? '$env:LOCODECK_API_KEY="ldk_prj_..."; ' : "LOCODECK_API_KEY=ldk_prj_... ";
   return {
     login: `${on("login")} --wait`,
     pull: { code: on("pull"), said: "a file per language, in locales" },
     push: { code: on("push"), said: "sends your edits back" },
-    set: { code: on(`set ${k} --lang ${lang}${ns} --text "..."`), said: "writes one string" },
+    set: { code: onString(`set ${k} --lang ${lang} --text "..."`), said: "writes one string" },
     // the key that `login --project` saves may read and write, not translate
     translate: { code: `${on(`translate --lang ${lang}`)} --token ldk_pat_...`, said: "fills the gaps, with a token from below" },
-    review: { code: on(`review ${k} approve --lang ${lang}${ns}`), said: "approves one string" },
+    review: { code: onString(`review ${k} approve --lang ${lang}`), said: "approves one string" },
     qa: { code: on(`qa --lang ${lang}`), said: "finds broken placeholders" },
     stats: { code: on("stats"), said: "how far every language is" },
     keys: { code: on("keys --q home"), said: "finds strings" },
     languages: { code: on("languages add fr"), said: "adds a language" },
-    shot: { code: on(`shot ${k}${ns} --file screen.png`), said: "pins a picture to a string" },
+    shot: { code: onString(`shot ${k} --file screen.png`), said: "pins a picture to a string" },
     webhooks: { code: on("webhooks list"), said: "who hears about changes" },
     init: { code: on("init"), said: "links this folder, so --project can go" },
     ci: { code: `${env}${on("pull")}`, said: "with a key from the project’s settings" },
