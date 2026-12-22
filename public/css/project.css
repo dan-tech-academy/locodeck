@@ -180,11 +180,11 @@ a.lang--more:hover .shape { --s: var(--shape-circle); }
 .newrow { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr) auto; align-items: stretch; gap: 8px; }
 .newrow > .btn { --h: 72px; min-width: 132px; height: auto; min-height: var(--h); border-radius: 36px; }
 .newrow .field textarea { min-height: 1.4em; }
-.newrow__more { display: flex; flex-wrap: wrap; grid-column: 1 / -1; align-items: center; gap: 8px; }
+.newrow__more { display: flex; flex-wrap: wrap; grid-column: 1 / -1; align-items: start; gap: 8px; }
 .newrow__more .mini-field { background: var(--block); }
 .newrow__more .mini-field:focus-within { background: var(--primary-container); }
-.mini-field--text { flex: 0 1 460px; }
-.mini-field--text input { flex: 1; min-width: 0; font-family: inherit; font-variation-settings: inherit; }
+.mini-field--text { flex: 0 1 460px; align-items: start; height: auto; min-height: 48px; padding-block: 12px; line-height: 24px; }
+.mini-field--text textarea { flex: 1; min-width: 0; max-height: 144px; font-family: inherit; font-variation-settings: inherit; }
 .newrow > .oops { grid-column: 1 / -1; }
 
 .strings { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -192,7 +192,7 @@ a.lang--more:hover .shape { --s: var(--shape-circle); }
 .srow, .srow :is(.src, .slot, [data-nav], .newrow) { scroll-margin-block: 104px 24px; }
 .srow.is-going { opacity: 0.4; pointer-events: none; }
 .srow.is-editing { display: block; }
-.srow.is-editing > :not(.newrow) { display: none; }
+.srow.is-editing > :not(.srow__form) { display: none; }
 .srow.in { animation-name: pop; }
 
 .src { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; align-items: center; gap: 4px 8px; min-width: 0; min-height: 78px; padding: 12px 10px 12px 24px; border-radius: 30px 12px 12px 30px; background: var(--block); }

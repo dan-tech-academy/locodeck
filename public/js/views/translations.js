@@ -740,7 +740,7 @@ export async function render(ctx) {
     <button type="submit" class="btn btn--primary btn--lg">${row ? "Save" : "Add"}</button>
     <div class="newrow__more">
       <label class="mini-field">Namespace<input name="namespace" value="${row?.namespace || ns || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
-      <label class="mini-field mini-field--text">Note<input name="description" value="${row?.description}" placeholder="Where it appears" maxlength="1000" autocomplete="off" /></label>
+      <label class="mini-field mini-field--text">Note<textarea name="description" rows="1" placeholder="Where it appears" maxlength="1000"></textarea></label>
       ${row ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>Cancel</button>` : ""}
     </div>
     ${errorBox({ box: true })}
@@ -753,26 +753,31 @@ export async function render(ctx) {
       throw err;
     });
 
-  // `onSave` gets what is in the form and answers once it is stored; `onClose` runs when it is closed
-  // without that.
+  // `onSave` gets what is in the form and what was in it at first, and answers once it is stored;
+  // `onClose` runs when it is closed without that.
   const stringForm = ({ row = null, onSave, onClose }) => {
     const form = el(formMarkup(row));
     const { key, text, namespace, description } = form.elements;
     const submit = form.querySelector('[type="submit"]');
     const oops = form.querySelector(".oops");
     text.value = row?.base_text || "";
+    description.value = row?.description || "";
+    const read = () => ({ key: key.value.trim(), text: text.value, namespace: namespace.value.trim() || "default", description: description.value.trim() });
+    // A field changes some of what it is given, line breaks above all. So an edit is what differs from
+    // what the fields held at first, not from what is stored.
+    const was = read();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (submit.disabled) return;
       showFormError(form, oops, null);
-      const values = { key: key.value.trim(), text: text.value, namespace: namespace.value.trim() || "default", description: description.value.trim() };
+      const values = read();
       if (!values.key) {
         showFormError(form, oops, Object.assign(new Error("Give it a key, like home.buy."), { details: { field: "key" } }));
         return;
       }
       setBusy(submit, true);
       try {
-        await onSave(values);
+        await onSave(values, was);
       } catch (err) {
         if (form.isConnected) showFormError(form, oops, err);
         else toastError(err, "Didn’t save");
@@ -784,7 +789,7 @@ export async function render(ctx) {
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();
-      } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target === text) {
+      } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (e.target === text || e.target === description)) {
         // Enter ends a text here as in any other field; a line break takes Shift
         e.preventDefault();
         form.requestSubmit();
@@ -860,34 +865,36 @@ export async function render(ctx) {
     const line = lines.get(row.key_id);
     if (!line || line.querySelector(".newrow")) return;
     const close = () => {
-      form.remove();
+      cell.remove();
       line.classList.remove("is-editing");
       focusOn(row, "more");
     };
     const form = stringForm({
       row,
       onClose: close,
-      onSave: async ({ key, text, namespace, description }) => {
-        const body = {};
-        if (key !== row.key) body.key = key;
-        if (namespace !== row.namespace) body.namespace = namespace;
-        if (description !== (row.description || "")) body.description = description;
+      onSave: async (now, was) => {
+        const body = Object.fromEntries(["key", "namespace", "description"].filter((name) => now[name] !== was[name]).map((name) => [name, now[name]]));
         if (Object.keys(body).length) {
           await atKey(api(keyPath(row), { method: "PATCH", body }));
-          Object.assign(row, { key, namespace, description: description || null });
+          Object.assign(row, body);
+          // stored now, so trying again after a text that was refused does not send it twice
+          Object.assign(was, body);
           markStored(row, "key");
-          several ||= namespace !== "default";
+          several ||= row.namespace !== "default";
           paintRow(row);
           if (ns && body.namespace) refreshStatsSoon();
           for (const t of shown) toCheck.add(t);
           checkSoon();
         }
-        if (text !== (row.base_text || "")) await storeSource(row, text);
+        if (now.text !== was.text) await storeSource(row, now.text);
         close();
       },
     });
+    // a row of a grid holds nothing but cells
+    const cell = el(html`<div class="srow__form" role="gridcell"></div>`);
+    cell.append(form);
     line.classList.add("is-editing");
-    line.append(form);
+    line.append(cell);
     form.elements.key.focus({ preventScroll: true });
     line.scrollIntoView({ block: "nearest" });
   };
