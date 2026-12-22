@@ -171,7 +171,7 @@ export async function render(ctx) {
     setHtml(
       into,
       html`${wave(100, "xl")}<h2 class="t-display" tabindex="-1">${fmtNumber(res.total_entries)} ${res.total_entries === 1 ? "string" : "strings"} in</h2>${pad(icon("check"), "cookie12")}
-        <div class="stack"><dl class="tally">${figure(res.inserted, "new")}${figure(res.updated, "changed")}${figure(res.unchanged, "same")}</dl>
+        <div class="stack"><dl class="tally">${figure(res.inserted, "new")}${figure(res.updated, "changed")}${figure(res.unchanged, "same")}${res.created_keys && res.created_keys !== res.inserted ? figure(res.created_keys, res.created_keys === 1 ? "key added" : "keys added") : ""}</dl>
           <div class="row"><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">See strings</a><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${chooser}`,
     );
     into.querySelector("h2").focus({ preventScroll: true });

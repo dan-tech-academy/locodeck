@@ -3,7 +3,7 @@
 // strings asks for the first ones instead: from a file, from an agent, or typed.
 import { api, projectPath, enc } from "../api.js";
 import { baseLanguage, getAuthConfig, getBilling, invalidateProject, listProjects } from "../session.js";
-import { el, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
+import { el, fmtNumber, html, nextId, plural, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -210,11 +210,17 @@ export async function render(ctx) {
         { label: "Rename", icon: "pencil", onSelect: () => renameBase() },
       ],
     });
+  // "40 of 62 strings, 12 by AI, 30 approved"
+  const figures = (l) => {
+    const c = coverageParts(l);
+    return [`${fmtNumber(c.translated)} of ${plural(c.total, "string")}`, c.machine ? `${fmtNumber(c.machine)} by AI` : "", c.reviewed ? `${fmtNumber(c.reviewed)} approved` : ""].filter(Boolean).join(", ");
+  };
   const langMenu = (btn, l) =>
     openMenu(btn, {
       align: "end",
       label: `More for ${langName(l)}`,
       items: [
+        { type: "header", label: langName(l), description: figures(l) },
         { label: "Open", icon: "strings", href: stringsHref(slug, { langs: l.tag }) },
         { label: "Rename", icon: "pencil", onSelect: () => rename(l) },
         { label: "Make base", icon: "globe", ask: `Translate from ${langName(l)}?`, onSelect: () => change(l, { method: "PATCH", body: { is_base: true } }) },
