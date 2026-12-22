@@ -32,7 +32,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 
 - **Projects & languages** — unlimited projects, any number of languages per project, one base language as translation source
 - **Keys & namespaces** — dot-style keys (`home.title`), grouped into namespaces, optional descriptions
-- **Translation grid** — every shown language side by side with the base language, keyboard editing, filters for what is missing, waiting for a review or done, marks for each text (translated / machine / reviewed / missing) and its history
+- **Translation grid** — every shown language side by side with the base language, keyboard editing, filters for what is missing, waiting for a review or done, and for one namespace, marks for each text (translated / machine / reviewed / missing) and its history
 - **In-context editing** — tiny JS SDK: your app renders translations live, Alt + click any text to edit it in place
 - **Import & export** — nested JSON, flat JSON, CSV, PO and XLIFF; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
 - **Machine translation** — fill missing translations with Workers AI (`m2m100-1.2b`, 100+ languages); optional **auto-MT** fills every base-language edit into all project languages in the background
