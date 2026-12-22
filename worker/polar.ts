@@ -9,7 +9,8 @@
 // address Polar takes no customer with (ensureCustomer), and a card it could not charge
 // (updateSubscription). Only a subscription or a customer Polar does not have reads as none, and
 // polarRefused tells a refusal, after which nothing changed in Polar, from a failure whose outcome is
-// unknown. Neither the access token nor the webhook secret is ever logged or sent back.
+// unknown. A change billed at once with such an outcome says so, since the card may have been charged
+// (unconfirmed). Neither the access token nor the webhook secret is ever logged or sent back.
 
 import type { Bindings } from "./types.ts";
 import { ApiError } from "./util.ts";
@@ -21,6 +22,8 @@ const PRODUCTION_URL = "https://api.polar.sh";
 const SANDBOX_URL = "https://sandbox-api.polar.sh";
 // A request that takes longer fails rather than hold the dashboard's page.
 const TIMEOUT_MS = 10_000;
+// A change billed at once is answered when the card has been charged, which can take a bank longer.
+const CHARGE_TIMEOUT_MS = 30_000;
 // Reading a subscription for a webhook delivery gives up sooner: Polar waits 10 seconds for the
 // delivery's answer, so a slow API then fails the delivery with a 502 Polar receives and retries,
 // rather than Polar timing out first.
@@ -304,7 +307,7 @@ export async function ensureCustomer(env: Bindings, userId: string, email: strin
         throw new ApiError(
           409,
           "conflict",
-          "Polar, the payment provider, does not take this account's email address: either it receives no mail, or another customer there has it. Ask whoever runs this instance.",
+          "Polar, the payment provider, does not take this account's email address: either it receives no mail, or another customer there has it. Try again in a minute, or ask whoever runs this instance.",
         );
       }
     }
@@ -367,6 +370,17 @@ export async function getSubscription(env: Bindings, subscriptionId: string): Pr
 // prorated difference goes on the next invoice, as a credit for seats removed.
 export type Proration = "invoice" | "next_period" | "prorate";
 
+// A change billed at once that Polar did not answer in a way that tells whether it went through. It
+// may have, so nobody is told that nothing changed: the account shows it when Polar's webhook comes,
+// and a caller that asks again gets the subscription read first, as it is then.
+const unconfirmed = () =>
+  new ApiError(
+    502,
+    "billing_unavailable",
+    "Polar, the payment provider, did not say whether the change went through, so the card may have been charged. Look at the plan again before you repeat it.",
+    { unconfirmed: true },
+  );
+
 // PATCH /v1/subscriptions/{id}: the subscription as Polar has it after the change. A change billed at
 // once that Polar cannot charge the card for (402: the payment failed, or the bank wants the buyer to
 // confirm it) has changed nothing there. That is for the person to put right with another card, so it
@@ -377,28 +391,32 @@ async function updateSubscription(
   change: { proration_behavior: Proration } & ({ product_id: string } | { seats: number }),
 ): Promise<Record<string, unknown>> {
   const path = `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`;
-  const answer = await polarRequest(env, "PATCH", path, change).catch((e: unknown) => {
-    if (change.proration_behavior === "invoice" && e instanceof PolarStatusError && e.polarStatus === 402) {
+  const billed = change.proration_behavior === "invoice";
+  let answer: unknown;
+  try {
+    answer = await polarRequest(env, "PATCH", path, change, { timeoutMs: billed ? CHARGE_TIMEOUT_MS : TIMEOUT_MS });
+  } catch (e) {
+    if (billed && e instanceof PolarStatusError && e.polarStatus === 402) {
       throw new ApiError(409, "conflict", "The card could not be charged, so nothing changed. Choose another card, then try again.");
     }
-    throw e;
-  });
+    throw billed && !polarRefused(e) ? unconfirmed() : e;
+  }
   if (!isObject(answer)) {
     logFailure("Polar's answer is not a subscription", { path });
-    throw unavailable("Polar, the payment provider, sent an answer that could not be read. Try again in a minute.");
+    throw billed ? unconfirmed() : unavailable("Polar, the payment provider, sent an answer that could not be read. Try again in a minute.");
   }
   return answer;
 }
 
-// Moves a subscription to another product, which sells the plan and how it is paid, and returns the
-// subscription Polar reports after it. The account changes when Polar's webhook confirms it.
+// Moves a subscription to another product, which sells the plan and how it is paid; its seats stay.
+// The account changes when Polar's webhook confirms it.
 export async function switchSubscription(
   env: Bindings,
   subscriptionId: string,
   productId: string,
   proration: "invoice" | "next_period",
-): Promise<Record<string, unknown>> {
-  return updateSubscription(env, subscriptionId, { product_id: productId, proration_behavior: proration });
+): Promise<void> {
+  await updateSubscription(env, subscriptionId, { product_id: productId, proration_behavior: proration });
 }
 
 // Sets a subscription's seats, the owner's own included, and returns the subscription Polar reports

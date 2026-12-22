@@ -1319,6 +1319,7 @@ test("a plan without a yearly product is sold by the month only", { skip: NO_ROU
       "GET /v1/products/prod_pro": [200, monthly(2900)],
       "GET /v1/customers/external/user-1": [200, { id: "cus_1" }],
       "POST /v1/checkouts/": [201, { url: "https://polar.test/checkout/1" }],
+      "GET /v1/subscriptions/sub_1": [200, { id: "sub_1", status: "active", product_id: "prod_pro_yearly", recurring_interval: "year", seats: 1 }],
       "PATCH /v1/subscriptions/sub_1": [200, { id: "sub_1" }],
     },
   );
@@ -1351,7 +1352,10 @@ test("a plan without a yearly product is sold by the month only", { skip: NO_ROU
   await notSold({ product: "plus" }, "Plus");
   assert.deepEqual(asked, []);
   assert.deepEqual(await send("POST", "/checkout", { product: "plus", interval: "month" }), { status: 200, body: { changed: true, effective: "next_period" } });
-  assert.deepEqual(asked, [["PATCH /v1/subscriptions/sub_1", { product_id: "prod_plus", proration_behavior: "next_period" }]]);
+  assert.deepEqual(asked, [
+    ["GET /v1/subscriptions/sub_1", null],
+    ["PATCH /v1/subscriptions/sub_1", { product_id: "prod_plus", proration_behavior: "next_period" }],
+  ]);
 });
 
 test("an instance without billing names its plans and sells none", { skip: NO_ROUTE }, async (t) => {

@@ -795,7 +795,7 @@ function isoTime(value: string | null, field: string): string | null {
 
 // The subscription statuses as SQL lists, from the sets above.
 const sqlList = (values: readonly string[]) => `(${values.map((v) => `'${v}'`).join(", ")})`;
-const LIVE_SQL = sqlList(LIVE_STATUSES);
+export const LIVE_SQL = sqlList(LIVE_STATUSES);
 const FINAL_SQL = sqlList(FINAL_STATUSES);
 // A stored plan's rank, in SQL, to tell an upgrade when the statement runs.
 const RANK_SQL = `CASE plan ${Object.entries(PLAN_RANK)

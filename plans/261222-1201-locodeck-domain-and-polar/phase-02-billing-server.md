@@ -10,12 +10,15 @@ Checked in Polar's sandbox on 2026-12-22 with API version 2026-10:
 - A subscription set to end refuses a product change with 403 `AlreadyCanceledSubscription`, and keeps its scheduled change when it is resumed.
 - `GET /v1/customers/external/{id}` answers 404 for an unknown account. `POST /v1/customers/` answers 422 when the external ID or the email (in any case) already belongs to a customer, or when the email's domain takes no mail. After a customer is deleted, the same external ID and email can be used again.
 - `modified_at` is null until a subscription changes for the first time; `created_at` is always there.
+- Polar's API reads subscriptions and customers from a copy of its database, as its source shows, and that copy can be about half a second behind. Its events do not wait for the copy: in the sandbox some came 0.1 seconds after the change.
+- A change that is billed at once charges the card inside the request, which took 1.4 to 3 seconds in the sandbox.
+- An event that is not answered with a 2xx within 10 seconds is sent again, 10 times in all. After 10 events in a row that failed for good Polar turns the endpoint off. Redelivering one by hand sends the same `webhook-id`.
 - A checkout made with `customer_id` opens with that customer's email, locked.
 - Polar sends the buyer back to `success_url` with `customer_session_token` added to its query, in front of the `#…` part, which it keeps.
 
 ## Settings
 
-`POLAR_PRODUCT_PLUS_YEARLY` and `POLAR_PRODUCT_PRO_YEARLY`: the product of each plan paid by the year. Optional; a plan without one is sold by the month only. Already in `worker/types.ts` and in the billing server's settings in `test/run.mjs` (`prod_plus_yearly`, `prod_pro_yearly`).
+`POLAR_PRODUCT_PLUS_YEARLY` and `POLAR_PRODUCT_PRO_YEARLY`: the product of each plan paid by the year. Optional; a plan without one is sold by the month only. They stay for as long as somebody pays by the year: renewals and seats of a product that is not configured do not arrive. Already in `worker/types.ts` and in the billing server's settings in `test/run.mjs` (`prod_plus_yearly`, `prod_pro_yearly`).
 
 ## Data (`migrations/0015_yearly_plans.sql`)
 
@@ -54,7 +57,14 @@ The first four are null without a subscription and after one ended. A row from b
 - At once, charging the difference: a plan of the same or a higher rank whose interval is not shorter (Plus to Pro, month to year, Plus by the month to Pro by the year).
 - At the next renewal: everything else (Pro to Plus, year to month, Plus by the year to Pro by the month).
 - 409 `conflict` for the plan and interval the account is on, for the ones already scheduled, and while the subscription is set to end.
-- A change at once is still decided again from the subscription as Polar has it now, and still keeps the seats.
+- Every change is decided again from the subscription as Polar has it now. The seats stay, as Polar keeps them.
+- A change that charges the card waits 30 seconds for Polar's answer, any other request 10. When no answer comes, or a 5xx, the change may have gone through: 502 `billing_unavailable` with `details.unconfirmed`. The page then claims no plan and waits for Polar's notice. Asking again charges nothing twice, since the request names the plan or the count to have and Polar is read first.
+- The Plan page makes one change of the subscription at a time.
+
+## Notices from Polar
+
+- An event says only that something changed, and the state comes from Polar's API. When that state is older than the one in the event, or Polar has no subscription that was only just made, the delivery gets 502 and Polar sends it again. An event older than 10 minutes takes the state as it is, so nothing fails for long. A revocation does not wait for the read.
+- An event can be lost for good, as when the instance is down for hours. Every hour a task reads up to ten live subscriptions whose paid period ended more than an hour ago, and applies them: a renewal then gives its credits, and an end puts the account on Free. When Polar does not have the subscription, the account keeps its plan and the log says so.
 
 ## One Polar customer per account
 
@@ -70,6 +80,7 @@ An account can be deleted while a checkout of it is opening. The deletion asks P
 - A row from before the migration with a live subscription.
 - Customers: made once and reused, found when it exists, two checkouts at once, refusal, Polar unreachable, an account deleted meanwhile. The stand-in keeps customers and refuses as Polar does.
 - States read before a change and applied after it, with and without `modified_at`.
+- An event ahead of Polar's API, an answer lost after the card was charged, and a paid period that ended without a word (renewed, ended, unknown to Polar, Polar failing).
 - A plan or seats confirmed on a page older than the account: refused, nothing sent to Polar.
 - `GET /v1/billing/plans` with and without yearly products, and with billing off.
 - The stand-in follows Polar: `modified_at` does not move for a scheduled change, an interval change starts a new period, a change at once removes a scheduled one.

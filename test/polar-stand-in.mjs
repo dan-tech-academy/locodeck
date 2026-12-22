@@ -57,6 +57,8 @@ export const polar = {
   subscriptions: new Map(),
   // while above 0, GET /v1/subscriptions/:id answers 500, one fewer each time
   failures: 0,
+  // the IDs of the subscriptions whose GET answers 500 for as long as they are here
+  failing: new Set(),
   // while above 0, a PATCH /v1/subscriptions/:id that sets seats fails, one fewer each time, with
   // failSeatsStatus: 500 leaves unknown whether Polar applied the change, a 4xx is a refusal
   failSeats: 0,
@@ -71,9 +73,9 @@ export const polar = {
   // what the next changes billed at once get, one each: PaymentFailed or PaymentActionRequired for a
   // card that cannot be charged, after which nothing has changed, or null for one that is charged
   declines: [],
-  // what a switch to another product does to a subscription's seats: "keep" them, or "reset" them to
-  // the product's minimum of one, as Polar might when the new product prices seats on its own
-  seatsOnSwitch: "keep",
+  // while above 0, a PATCH /v1/subscriptions/:id makes its change and the answer never comes, one
+  // fewer each time
+  lostAnswers: 0,
   since(mark) {
     return this.requests.slice(mark);
   },
@@ -96,9 +98,9 @@ function answer(res, status, body) {
 }
 
 // PATCH /v1/subscriptions/{id}, as Polar's sandbox answers it. Seats change now, and so does a
-// product switch: one to a product paid another way starts a new period, and one scheduled before is
-// gone. A switch from the next period waits as a pending update, the last one asked for, and
-// leaves modified_at as it was; every other change moves it.
+// product switch, which keeps them: one to a product paid another way starts a new period, and one
+// scheduled before is gone. A switch from the next period waits as a pending update, the last one
+// asked for, and leaves modified_at as it was; every other change moves it.
 function updateSubscription(current, change) {
   const next = { ...current };
   if (typeof change?.product_id === "string") {
@@ -109,7 +111,6 @@ function updateSubscription(current, change) {
     next.pending_update = null;
     const { interval } = PRODUCTS[change.product_id];
     if (interval !== current.recurring_interval) Object.assign(next, { recurring_interval: interval, ...periodFrom(new Date().toISOString(), interval) });
-    if (polar.seatsOnSwitch === "reset" && typeof current.seats === "number") next.seats = 1;
   }
   if (typeof change?.seats === "number") next.seats = change.seats;
   next.modified_at = new Date().toISOString();
@@ -167,12 +168,13 @@ const standIn = createServer((req, res) => {
   });
 });
 
-// GET or PATCH /v1/subscriptions/{id}, failing as `failures` and `failSeats` ask.
+// GET or PATCH /v1/subscriptions/{id}, failing as `failures`, `failing` and `failSeats` ask.
 function answerSubscription(res, method, id, body) {
-  const fails = method === "GET" ? polar.failures > 0 : typeof body?.seats === "number" && polar.failSeats > 0;
+  const failing = method === "GET" && polar.failing.has(id);
+  const fails = failing || (method === "GET" ? polar.failures > 0 : typeof body?.seats === "number" && polar.failSeats > 0);
   if (fails) {
     if (method === "GET") {
-      polar.failures--;
+      if (!failing) polar.failures--;
       return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
     }
     polar.failSeats--;
@@ -190,6 +192,10 @@ function answerSubscription(res, method, id, body) {
   if (decline) return answer(res, 402, { error: decline, detail: "The stand-in charges no card on demand" });
   const updated = updateSubscription(found, body);
   polar.subscriptions.set(id, updated);
+  if (polar.lostAnswers > 0) {
+    polar.lostAnswers--;
+    return res.destroy();
+  }
   return answer(res, 200, updated);
 }
 

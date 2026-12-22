@@ -9,7 +9,7 @@ import { catalogRoutes } from "./routes/catalog.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
-import { billingRoutes, settleSeatHolds } from "./billing.ts";
+import { billingRoutes, followOverdueSubscriptions, settleSeatHolds } from "./billing.ts";
 import { inviteRoutes, projectMemberRoutes, teamRoutes } from "./team.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
@@ -166,10 +166,11 @@ export default {
   // older than a day, the images of deleted screenshots that storage still has (worker/deletion.ts),
   // and daily usage totals and the ids of deleted accounts older than 30 days; while billing is on,
   // counts the words of translations stored without them, a chunk at a time, recounts every account's
-  // words (worker/plans.ts), and settles seat decreases whose answer from Polar was lost
-  // (worker/billing.ts); and forgets billing webhook deliveries older than 30 days. With billing off,
-  // the words tasks write nothing but forget the counting pass's place once. Each task runs on its
-  // own: one that fails is logged and the others still run.
+  // words (worker/plans.ts), settles seat decreases whose answer from Polar was lost, and reads the
+  // subscriptions whose renewal or end Polar never reported (worker/billing.ts); and forgets billing
+  // webhook deliveries older than 30 days. With billing off, the words tasks write nothing but forget
+  // the counting pass's place once. Each task runs on its own: one that fails is logged and the others
+  // still run.
   async scheduled(_controller: ScheduledController, env: Bindings) {
     const billing = billingEnabled(env);
     const tasks: [name: string, run: () => Promise<unknown>][] = [
@@ -182,6 +183,7 @@ export default {
       ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
       ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
       ["seat hold settling", () => settleSeatHolds(env)],
+      ["overdue subscription reading", () => followOverdueSubscriptions(env)],
       ["billing event pruning", () => pruneBillingEvents(env.DB)],
     ];
     for (const [name, run] of tasks) {
