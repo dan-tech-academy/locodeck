@@ -326,11 +326,12 @@ function planSwitch(account: AccountPlan, plan: SubscriptionPlanId, interval: Bi
  * The account's customer in Polar, for a checkout about to open. The account may have been deleted
  * since the request began. Its deletion asks Polar to forget the person once more when the account is
  * gone (worker/account.ts), which covers a customer made before that; one made after it goes here,
- * and no checkout opens.
+ * and no checkout opens. So does one that Polar may have made without its answer coming.
  */
 async function customerFor(env: Bindings, user: UserRow): Promise<string> {
-  const customerId = await ensureCustomer(env, user.id, user.email);
-  if (!(await wasDeleted(env.DB, user.id))) return customerId;
+  const customer = ensureCustomer(env, user.id, user.email);
+  await customer.catch(() => {});
+  if (!(await wasDeleted(env.DB, user.id))) return customer;
   await forgetDeleted(env, user.id, null);
   throw noSuchUser();
 }

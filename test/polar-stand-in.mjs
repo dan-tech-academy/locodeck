@@ -73,8 +73,8 @@ export const polar = {
   // what the next changes billed at once get, one each: PaymentFailed or PaymentActionRequired for a
   // card that cannot be charged, after which nothing has changed, or null for one that is charged
   declines: [],
-  // while above 0, a PATCH /v1/subscriptions/:id makes its change and the answer never comes, one
-  // fewer each time
+  // while above 0, a PATCH /v1/subscriptions/:id or a POST /v1/customers/ makes its change and the
+  // answer never comes, one fewer each time
   lostAnswers: 0,
   since(mark) {
     return this.requests.slice(mark);
@@ -192,11 +192,14 @@ function answerSubscription(res, method, id, body) {
   if (decline) return answer(res, 402, { error: decline, detail: "The stand-in charges no card on demand" });
   const updated = updateSubscription(found, body);
   polar.subscriptions.set(id, updated);
-  if (polar.lostAnswers > 0) {
-    polar.lostAnswers--;
-    return res.destroy();
-  }
-  return answer(res, 200, updated);
+  return answerUnlessLost(res, 200, updated);
+}
+
+// The answer to a change that was made, unless `lostAnswers` keeps it from coming.
+function answerUnlessLost(res, status, body) {
+  if (!(polar.lostAnswers > 0)) return answer(res, status, body);
+  polar.lostAnswers--;
+  res.destroy();
 }
 
 // Ends a subscription now, as Polar does: it stays readable as canceled.
@@ -256,7 +259,7 @@ function createCustomer(res, body) {
   }
   const customer = { id: `cus_${body?.external_id}`, external_id: body?.external_id, email };
   polar.customers.set(customer.external_id, customer);
-  answer(res, 201, customer);
+  answerUnlessLost(res, 201, customer);
 }
 
 function findCustomer(res, externalId) {

@@ -171,16 +171,19 @@ test("an account that opened a checkout and never paid leaves no customer in Pol
 test("a checkout opened while its account is being deleted leaves no customer in Polar", { skip: SKIP }, async () => {
   const buyCredits = (user) => call("POST", "/v1/billing/checkout", { token: user.token, body: { product: "prod_pack_5k" } });
 
-  // Polar makes the customer once the account is gone
-  const before = await newUser("gone-before");
-  const making = polar.hold("POST");
-  const opened = buyCredits(before);
-  await making.arrived;
-  assert.deepEqual(await deleteAccount(before), { status: 200, body: { ok: true } });
-  making.release();
-  const refused = await opened;
-  assert.deepEqual([refused.status, refused.body.error?.code], [401, "unauthorized"], JSON.stringify(refused.body));
-  assert.equal(polar.customers.has(before.id), false, "made after the account went");
+  // Polar makes the customer once the account is gone, and then its answer may be lost too
+  for (const lostAnswers of [0, 1]) {
+    const before = await newUser(`gone-before-${lostAnswers}`);
+    const making = polar.hold("POST");
+    const opened = buyCredits(before);
+    await making.arrived;
+    assert.deepEqual(await deleteAccount(before), { status: 200, body: { ok: true } });
+    polar.lostAnswers = lostAnswers;
+    making.release();
+    const refused = await opened;
+    assert.deepEqual([refused.status, refused.body.error?.code], [401, "unauthorized"], JSON.stringify(refused.body));
+    assert.equal(polar.customers.has(before.id), false, `made after the account went, with ${lostAnswers} answers lost`);
+  }
 
   // Polar makes it after the deletion asked Polar to forget the person and before the account is gone
   const after = await newUser("gone-after");
