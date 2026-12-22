@@ -400,6 +400,61 @@ test("without Polar the pricing page shows the list prices and its own packs, an
   assert.deepEqual(priceList(undefined).plans, []);
 });
 
+test("a year is told by the month with its total, the list prices and Polar's alike", () => {
+  const { priceList, planFigures } = plans;
+  const listed = priceList({ enabled: false, plans: seatPlans.map(({ id }) => ({ id, yearly: null })), credit_packs: [] }).plans;
+  assert.deepEqual(listed.map((p) => p.yearly), bothWays.map((p) => p.yearly), "in the shape the API gives them");
+  for (const [whose, list] of [["listed", listed], ["sold", priceList({ enabled: true, plans: bothWays }).plans]]) {
+    assert.deepEqual(list.map((p) => planFigures(p)), [
+      { amount: "$0", period: "", shut: false },
+      { amount: "$9", period: "a month", shut: false },
+      { amount: "$29", period: "a month", shut: false },
+    ], whose);
+    assert.deepEqual(list.map((p) => planFigures(p, { yearly: true })), [
+      { amount: "$0", period: "", shut: false },
+      { amount: "$6.30", period: "a month, $75.60 a year", shut: false },
+      { amount: "$20.30", period: "a month, $243.60 a year", shut: false },
+    ], whose);
+    assert.deepEqual(list.map((p) => planFigures(p, { yearly: true, people: 3 })), [
+      { amount: "$0", period: "", shut: true },
+      { amount: "$18.90", period: "a month, $226.80 a year", shut: false },
+      { amount: "$32.90", period: "a month, $394.80 a year", shut: false },
+    ], whose);
+  }
+  // sold by the month only: that price, whichever way is pressed
+  assert.deepEqual(planFigures(seatPlans[1], { yearly: true }), { amount: "$9", period: "a month", shut: false });
+  assert.deepEqual(planFigures({ ...seatPlans[1], yearly: null }, { yearly: true, people: 2 }), { amount: "$18", period: "a month", shut: false });
+  // Polar did not answer
+  const silent = { ...bothWays[1], price: null, seat_price: null, yearly: { price: null, seat_price: null } };
+  for (const yearly of [true, false]) assert.deepEqual(planFigures(silent, { yearly }), { amount: "", period: "Price not available", shut: false });
+});
+
+test("what a year takes off comes from the prices shown: the least of the plans sold both ways, never rounded up", () => {
+  const { intervalSwitch, yearlyOff } = plans;
+  const plus = (price, seat = price) => ({ ...seatPlans[1], yearly: { price: usd(price, "year"), seat_price: usd(seat, "year") } });
+  assert.equal(yearlyOff(bothWays), "−30%");
+  assert.equal(yearlyOff(bothWays, { people: 7 }), "−30%");
+  assert.equal(yearlyOff([bothWays[2], plus(9000)]), "−16%", "16.7% is not 17%");
+  assert.equal(yearlyOff([bothWays[1], seatPlans[2]]), "−30%", "a plan sold by the month only has no say");
+  // seats with a discount of their own count for the people the prices are for
+  assert.equal(yearlyOff([plus(7560, 10800)]), "−30%");
+  assert.equal(yearlyOff([plus(7560, 10800)], { people: 2 }), "−15%");
+  for (const [list, why] of [
+    [[], "no plans"],
+    [seatPlans, "sold by the month only"],
+    [[plus(10800)], "twelve months cost the same"],
+    [[plus(12000)], "a year costs more"],
+    [[bothWays[2], plus(10800)], "one of them takes nothing off"],
+    [[{ ...bothWays[1], price: null }], "no monthly price"],
+    [[{ ...bothWays[1], yearly: { price: null, seat_price: null } }], "no yearly price"],
+    [[{ ...bothWays[1], price: { ...usd(900), currency: "eur" } }], "another currency"],
+  ]) assert.equal(yearlyOff(list), "", why);
+
+  const pressed = (interval) => String(intervalSwitch({ interval, off: "−30%" }));
+  assert.match(pressed("year"), /data-interval="month" aria-pressed="false">Monthly<.*data-interval="year" aria-pressed="true">Yearly<span class="off" data-off>−30%</);
+  assert.match(pressed("month"), /data-interval="month" aria-pressed="true">Monthly<.*data-interval="year" aria-pressed="false">Yearly</);
+});
+
 // ---------- teams and seats ----------
 
 const usd = (amount, interval = "month") => ({ amount, currency: "usd", interval });
@@ -408,6 +463,8 @@ const seatPlans = [
   { id: "plus", name: "Plus", price: usd(900), seat_price: usd(900) },
   { id: "pro", name: "Pro", price: usd(2900), seat_price: usd(900) },
 ];
+// the same plans, sold by the year as well
+const bothWays = seatPlans.map((p) => ({ ...p, yearly: { free: null, plus: { price: usd(7560, "year"), seat_price: usd(7560, "year") }, pro: { price: usd(24360, "year"), seat_price: usd(7560, "year") } }[p.id] }));
 
 test("a seat count is a whole number up to the maximum and never below the seats in use", () => {
   const { readSeatCount, MAX_SEATS } = plans;
