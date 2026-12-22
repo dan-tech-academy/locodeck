@@ -207,19 +207,20 @@ async function pause(ms, keepGoing) {
   }
 }
 
-// Fills what is missing in one language, some strings at a time so the page can show it happen.
-// `onStep` hears of each answer and `onWait` of a pause the server asked for, when it begins and when
-// it is over; `keepGoing` is asked before each request. Resolves to how many strings the model had no
-// answer for; the error that stops it (no credits, no model) is thrown.
-export async function fillLanguage(slug, tag, { missing = 100, signal, onStep = () => {}, onWait = () => {}, keepGoing = () => true } = {}) {
+// Fills what is missing in one language, some strings at a time so the page can show it happen; with
+// `only` in that namespace alone. `onStep` hears of each answer and `onWait` of a pause the server
+// asked for, when it begins and when it is over; `keepGoing` is asked before each request. Resolves
+// to how many strings the model had no answer for; the error that stops it (no credits, no model) is
+// thrown.
+export async function fillLanguage(slug, tag, { missing = 100, only = "", signal, onStep = () => {}, onWait = () => {}, keepGoing = () => true } = {}) {
   // a small job moves in small steps; a large one does not call webhooks more often than it must
   const limit = Math.min(100, Math.max(10, Math.ceil(missing / 5)));
   const going = () => keepGoing() && !signal?.aborted;
   const done = new Set();
   let failed = 0;
   while (going()) {
-    const namespace = await namespaceToFill(slug, tag, done, signal);
-    if (namespace === null) break;
+    const namespace = only || (await namespaceToFill(slug, tag, done, signal));
+    if (namespace === null || done.has(namespace)) break;
     done.add(namespace);
     for (let waits = 0; going(); ) {
       let res;
@@ -243,29 +244,37 @@ export async function fillLanguage(slug, tag, { missing = 100, signal, onStep = 
   return failed;
 }
 
-// Fills the gaps of several languages, one after the other. `queue` holds the languages still to do,
-// the first of them at work; `mode` is "run" while it goes on, "stopping" while the last request is
-// still being answered, and "" when there is nothing to do; `waiting` is true during a pause the
-// server asked for. `missing(tag)` counts what a language misses and is null for one that is not in
-// the project any more; `onStep` hears of every answer, `onChange` of every move, `onStuck` of a
-// language that still misses strings after its turn (no text in the base language, or none the model
-// can do), and `onEnd` of the end.
+// Fills the gaps of several languages, one after the other, in one namespace or in all of them.
+// `queue` holds the languages still to do, the first of them at work; `mode` is "run" while it goes
+// on, "stopping" while the last request is still being answered, and "" when there is nothing to do;
+// `waiting` is true during a pause the server asked for. `missing(tag)` counts what a language misses
+// and is null for one that is not in the project any more; `onStep` hears of every answer, `onChange`
+// of every move, `onStuck` of a language that still misses strings after its turn (no text in the
+// base language, or none the model can do) and of the namespace it was filled in, and `onEnd` of the
+// end.
 export function languageFiller({ slug, signal, missing, onStep, onChange, onStuck, onEnd }) {
   const queue = [];
+  const within = new Map();
   let working = false;
   let stopping = false;
   let waiting = false;
-  const run = async (tags) => {
-    queue.push(...tags.filter((t) => !queue.includes(t)));
+  const run = async (tags, namespace = "") => {
+    for (const tag of tags) {
+      if (queue.includes(tag)) continue;
+      queue.push(tag);
+      within.set(tag, namespace);
+    }
     onChange();
     if (working || !queue.length) return;
     working = true;
     let failed = 0;
     while (queue.length) {
       const tag = queue[0];
+      const only = within.get(tag);
       try {
         failed += await fillLanguage(slug, tag, {
           missing: missing(tag) ?? 0,
+          only,
           signal,
           keepGoing: () => !stopping,
           onStep: (res) => missing(tag) !== null && onStep(tag, res),
@@ -274,7 +283,7 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
             onChange();
           },
         });
-        if (!stopping && missing(tag)) onStuck(tag);
+        if (!stopping && missing(tag)) onStuck(tag, only);
       } catch (err) {
         if (signal.aborted || err?.name === "AbortError") return;
         // a language that was removed meanwhile has nothing left to fill

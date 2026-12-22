@@ -36,6 +36,9 @@ const FITS = { all: () => true, missing: (state) => state === "missing", review:
 const STATE_FILTER = { untranslated: "missing", translated: "review", reviewed: "done" };
 const filterOf = (query) => (query.get("missing") === "1" ? "missing" : STATE_FILTER[query.get("state")] || "all");
 
+// where the keyboard goes in a string that has no better place for it: its text
+const FIRST = '[data-nav]:not([data-nav="namespace"])';
+
 const MARKS = { missing: "plus", translated: "check", machine: "sparkle", reviewed: "check-double" };
 const SAY = { missing: "missing", translated: "translated", machine: "translated by AI", reviewed: "approved" };
 
@@ -57,12 +60,15 @@ function marked(text, q) {
 
 export async function render(ctx) {
   const { slug } = ctx.params;
+  // the one namespace that is shown; empty for all of them
+  let ns = (ctx.query.get("namespace") || "").trim();
+  const statsPath = () => `/stats${ns ? `?namespace=${enc(ns)}` : ""}`;
   ctx.setTitle("Strings");
   setHtml(
     ctx.root,
     html`${pageBar({ title: "Strings" })}<div class="texts"><div class="strings" style="--tracks: minmax(0, 4fr) minmax(0, 5fr)" aria-hidden="true">${Array.from({ length: 7 }, () => html`<div class="srow"><div class="src bone"></div><div class="slot"><div class="cell bone"></div></div></div>`)}</div></div>`,
   );
-  const loaded = await openProject(ctx, "/stats");
+  const loaded = await openProject(ctx, statsPath());
   if (!loaded) return;
   const [project] = loaded;
   let stats = loaded[1];
@@ -123,6 +129,9 @@ export async function render(ctx) {
     return tr.state === "reviewed" ? "reviewed" : tr.mt ? "machine" : "translated";
   };
   const keyPath = (row) => projectPath(slug, `/keys/${enc(row.key)}?namespace=${enc(row.namespace)}`);
+  // whether the figures on the page are about this string too
+  const counted = (row) => !ns || row.namespace === ns;
+  const noStrings = () => !stats.total_keys && !ns;
 
   // ---------- the page ----------
 
@@ -132,6 +141,7 @@ export async function render(ctx) {
     <div class="texts">
     <div class="tools">
       <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
+      <span class="tools__ns" data-ns></span>
       <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}">${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
       <button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>
     </div>
@@ -175,9 +185,16 @@ export async function render(ctx) {
       btn.querySelector(".wave").style.setProperty("--level", level);
     }
   };
+  const paintNamespace = () => {
+    const slot = $("[data-ns]");
+    if (slot.dataset.ns === ns) return;
+    slot.dataset.ns = ns;
+    setHtml(slot, ns ? html`<button type="button" class="btn" data-action="namespace-off" aria-pressed="true" aria-label="Only ${ns}, show all"><span class="truncate">${ns}</span>${icon("x")}</button>` : "");
+  };
   // The figures of what is on the page: the water in the languages, the filters and the loud button.
   const paintCounts = () => {
     paintDeck();
+    paintNamespace();
     const langs = (shown.length ? shown : [base.tag]).map(find).map(coverageParts);
     const sum = (of) => langs.reduce((n, c) => n + of(c), 0);
     const counts = { all: stats.total_keys, missing: sum((c) => c.missing), review: sum((c) => c.translated - c.reviewed), done: sum((c) => c.reviewed) };
@@ -202,8 +219,12 @@ export async function render(ctx) {
   const found = (text) => marked(text, q);
   const long = (text) => (text.length > 90 ? " is-long" : "");
 
+  // A project that uses namespaces says at every string which one it is in, and shows that one alone
+  // when it is pressed. Without them, or in the one that is shown, there is nothing to say.
+  let several = false;
+  const nsLabel = (row) => (several && row.namespace !== ns ? row.namespace : "");
   const sourceMarkup = (row, picture) => html`<div class="src__say">
-      <span class="src__key">${row.namespace === "default" ? "" : html`<span class="src__ns">${row.namespace}</span>`}<span>${found(row.key)}</span></span>
+      <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="Show only ${row.namespace}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
       <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span lang="${base.tag}" dir="auto">${withHoles(row.base_text, found)}</span>` : html`<span class="muted">No text yet</span>`}</button>
       ${row.description ? html`<span class="src__note">${row.description}</span>` : ""}
     </div>
@@ -230,7 +251,7 @@ export async function render(ctx) {
     const focused = box.contains(document.activeElement) ? document.activeElement.dataset.nav : "";
     setHtml(box, markup());
     drawn.set(box, now);
-    if (focused) (box.querySelector(`[data-nav="${CSS.escape(focused)}"]`) || box.querySelector("[data-nav]"))?.focus({ preventScroll: true });
+    if (focused) (box.querySelector(`[data-nav="${CSS.escape(focused)}"]`) || box.querySelector(FIRST))?.focus({ preventScroll: true });
   };
   const paintRow = (row) => {
     let line = lines.get(row.key_id);
@@ -241,7 +262,7 @@ export async function render(ctx) {
     const source = line.firstElementChild;
     const editing = open?.row === row ? open.tag : "";
     const picture = editing ? pictures.get(row.key_id) || "" : "";
-    if (editing !== base.tag) draw(source, [row.namespace, row.key, row.base_text, row.description, picture, q], () => sourceMarkup(row, picture));
+    if (editing !== base.tag) draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q], () => sourceMarkup(row, picture));
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
     let last = source;
     for (const tag of shown) {
@@ -261,19 +282,20 @@ export async function render(ctx) {
     return line;
   };
   const paintRows = () => {
-    const keep = new Set();
+    several ||= rows.some((r) => r.namespace !== "default");
+    // what goes is taken out first: then what stays need not move, and keeps the keyboard
+    const keep = new Set(rows.map((r) => r.key_id));
+    for (const line of [...grid.children]) {
+      if (keep.has(line.dataset.id)) continue;
+      line.remove();
+      lines.delete(line.dataset.id);
+    }
     let last = null;
     for (const row of rows) {
       const line = paintRow(row);
-      keep.add(line);
       if (!last && grid.firstElementChild !== line) grid.prepend(line);
       else if (last && last.nextElementSibling !== line) last.after(line);
       last = line;
-    }
-    for (const line of [...grid.children]) {
-      if (keep.has(line)) continue;
-      line.remove();
-      lines.delete(line.dataset.id);
     }
     grid.hidden = !rows.length;
     layout();
@@ -298,7 +320,7 @@ export async function render(ctx) {
   // Nothing to show: no strings at all, none that match, or none left to do.
   const paintNone = () => {
     const slot = $("[data-none]");
-    const empty = !rows.length && !stats.total_keys;
+    const empty = !rows.length && noStrings();
     $(".tools").hidden = empty;
     if (rows.length) setHtml(slot, "");
     else if (empty) {
@@ -338,7 +360,7 @@ export async function render(ctx) {
   const listPath = (limit, from) =>
     projectPath(
       slug,
-      `/translations/matrix?languages=${enc((shown.length ? shown : [base.tag]).join(","))}&limit=${limit}${FILTERS.find((f) => f.id === filter).query}${q ? `&search=${enc(q)}` : ""}${from ? `&cursor=${enc(from)}` : ""}`,
+      `/translations/matrix?languages=${enc((shown.length ? shown : [base.tag]).join(","))}&limit=${limit}${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${from ? `&cursor=${enc(from)}` : ""}`,
     );
   let listing = null;
   ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
@@ -424,10 +446,12 @@ export async function render(ctx) {
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
 
   const refreshStats = async () => {
-    const stuck = new Set(stats.languages.filter((l) => l.stuck).map((l) => l.tag));
+    const of = ns;
     try {
-      const now = await api(projectPath(slug, "/stats"), { signal: ctx.signal });
-      if (ctx.signal.aborted) return;
+      const now = await api(projectPath(slug, statsPath()), { signal: ctx.signal });
+      // figures of a namespace that is not the one shown any more
+      if (ctx.signal.aborted || of !== ns) return;
+      const stuck = new Set(stats.languages.filter((l) => l.stuck).map((l) => l.tag));
       stats = now;
       for (const l of stats.languages) l.stuck = stuck.has(l.tag) && coverageParts(l).missing > 0;
     } catch {
@@ -481,10 +505,12 @@ export async function render(ctx) {
     const move = (field, hits) => {
       l[field] = Math.max(0, (l[field] || 0) + hits(is) - hits(was));
     };
-    move("translated", (s) => s !== "missing");
-    move("reviewed", (s) => s === "reviewed");
-    move("machine", (s) => s === "machine");
-    paintCounts();
+    if (counted(row)) {
+      move("translated", (s) => s !== "missing");
+      move("reviewed", (s) => s === "reviewed");
+      move("machine", (s) => s === "machine");
+      paintCounts();
+    }
     refreshStatsSoon();
     for (const t of tag === base.tag ? shown : [tag]) toCheck.add(t);
     checkSoon();
@@ -559,14 +585,15 @@ export async function render(ctx) {
     missing: (tag) => (find(tag) ? coverageParts(find(tag)).missing : null),
     onChange: () => paintCounts(),
     onStep: (tag, res) => {
+      if (!counted(res)) return;
       const l = find(tag);
       l.translated = (l.translated || 0) + res.translated;
       l.machine = (l.machine || 0) + res.translated;
       paintCounts();
       if (res.translated) load("again");
     },
-    onStuck: (tag) => {
-      find(tag).stuck = true;
+    onStuck: (tag, only) => {
+      if (!only || only === ns) find(tag).stuck = true;
     },
     onEnd: async () => {
       await Promise.all([refreshStats(), load("again")]);
@@ -703,7 +730,7 @@ export async function render(ctx) {
     <label class="field field--block"><span class="field__label">${langName(base)}</span><textarea name="text" rows="1" lang="${base.tag}" dir="auto" placeholder="Buy ticket" maxlength="100000"></textarea></label>
     <button type="submit" class="btn btn--primary btn--lg">${row ? "Save" : "Add"}</button>
     <div class="newrow__more">
-      <label class="mini-field">Namespace<input name="namespace" value="${row?.namespace || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+      <label class="mini-field">Namespace<input name="namespace" value="${row?.namespace || ns || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
       <label class="mini-field mini-field--text">Note<input name="description" value="${row?.description}" placeholder="Where it appears" maxlength="1000" autocomplete="off" /></label>
       ${row ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>Cancel</button>` : ""}
     </div>
@@ -771,7 +798,7 @@ export async function render(ctx) {
     const slot = $("[data-new]");
     const flip = $('[data-action="new"]');
     const close = () => {
-      if (!stats.total_keys) return;
+      if (noStrings()) return;
       slot.replaceChildren();
       flip.setAttribute("aria-expanded", "false");
       flip.focus();
@@ -807,13 +834,13 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     byId.set(row.key_id, row);
     rows.unshift(row);
-    recount(1);
+    recount(row, 1);
     paint();
     lines.get(row.key_id).classList.add("in");
   };
-  // strings were added or deleted
-  const recount = (n) => {
-    stats.total_keys = Math.max(0, stats.total_keys + n);
+  // a string was added or deleted
+  const recount = (row, n) => {
+    if (counted(row)) stats.total_keys = Math.max(0, stats.total_keys + n);
     for (const l of stats.languages) l.total_keys = stats.total_keys;
     invalidateProject(slug);
     refreshStatsSoon();
@@ -840,7 +867,9 @@ export async function render(ctx) {
           await atKey(api(keyPath(row), { method: "PATCH", body }));
           Object.assign(row, { key, namespace, description: description || null });
           markStored(row, "key");
+          several ||= namespace !== "default";
           paintRow(row);
+          if (ns && body.namespace) refreshStatsSoon();
           for (const t of shown) toCheck.add(t);
           checkSoon();
         }
@@ -870,7 +899,7 @@ export async function render(ctx) {
     rows = rows.filter((r) => r !== row);
     byId.delete(row.key_id);
     forgetPicture(row);
-    recount(-1);
+    recount(row, -1);
     paint();
     const next = rows[Math.min(i, rows.length - 1)];
     if (next) focusOn(next, "more");
@@ -901,6 +930,7 @@ export async function render(ctx) {
   const keepAddress = () =>
     setQuery({
       q,
+      namespace: ns,
       missing: filter === "missing" ? "1" : "",
       state: { review: "translated", done: "reviewed" }[filter],
       langs: inAddress ? shown.join(",") || base.tag : "",
@@ -911,6 +941,12 @@ export async function render(ctx) {
     if (!(await settle())) return;
     if (next.q !== undefined) q = next.q;
     if (next.filter !== undefined) filter = next.filter;
+    if (next.ns !== undefined && next.ns !== ns) {
+      ns = next.ns;
+      // what the machine could not do was said of other strings
+      for (const l of stats.languages) l.stuck = false;
+      refreshStats();
+    }
     keepAddress();
     paintCounts();
     // from further down, back to where the list starts
@@ -970,14 +1006,14 @@ export async function render(ctx) {
   let place = null;
   const holdTab = (node = tabbed?.isConnected ? tabbed : null) => {
     if (!node && place) node = lines.get(place.id)?.querySelector(`[data-nav="${CSS.escape(place.nav)}"]`);
-    node ??= grid.querySelector("[data-nav]");
+    node ??= grid.querySelector(FIRST);
     if (tabbed && tabbed !== node) tabbed.tabIndex = -1;
     tabbed = node;
     if (node) node.tabIndex = 0;
   };
   const focusOn = (row, nav) => {
     const line = lines.get(row.key_id);
-    const node = line?.querySelector(`[data-nav="${CSS.escape(nav)}"]`) || line?.querySelector("[data-nav]");
+    const node = line?.querySelector(`[data-nav="${CSS.escape(nav)}"]`) || line?.querySelector(FIRST);
     node?.focus({ preventScroll: true });
     node?.scrollIntoView({ block: "nearest" });
   };
@@ -998,7 +1034,7 @@ export async function render(ctx) {
     const i = here.indexOf(node);
     const inLine = (n) => {
       const other = all[Math.max(0, Math.min(all.length - 1, n))];
-      return other.querySelector(`[data-nav="${CSS.escape(node.dataset.nav)}"]`) || other.querySelector("[data-nav]");
+      return other.querySelector(`[data-nav="${CSS.escape(node.dataset.nav)}"]`) || other.querySelector(FIRST);
     };
     let to = null;
     switch (e.key) {
@@ -1089,7 +1125,14 @@ export async function render(ctx) {
           break;
         case "all":
           search.value = "";
-          show({ q: "", filter: "all" });
+          show({ q: "", filter: "all", ns: "" });
+          break;
+        case "namespace":
+          show({ ns: row.namespace });
+          break;
+        case "namespace-off":
+          show({ ns: "" });
+          search.focus({ preventScroll: true });
           break;
         case "more-rows":
           load("more");
@@ -1098,7 +1141,7 @@ export async function render(ctx) {
           openNew();
           break;
         case "fill-all":
-          filler.run(shown.filter((t) => !find(t).stuck && coverageParts(find(t)).missing));
+          filler.run(shown.filter((t) => !find(t).stuck && coverageParts(find(t)).missing), ns);
           break;
         case "stop":
           filler.stop();
@@ -1122,7 +1165,7 @@ export async function render(ctx) {
   // ---------- the first look ----------
 
   paintCounts();
-  if (ctx.query.get("new") && stats.total_keys) openNew();
+  if (ctx.query.get("new") && !noStrings()) openNew();
   const opens = Boolean(ctx.query.get("open"));
   await load("new");
   if (ctx.signal.aborted) return;
