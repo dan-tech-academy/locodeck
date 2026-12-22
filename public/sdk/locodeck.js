@@ -10,7 +10,7 @@
  *       apiKey: "ldk_prj_...",      // read scope to load, write scope to edit
  *       language: "vi",
  *       namespace: "default",       // optional
- *       edit: true,                 // alt+click any translated text to edit it
+ *       edit: true,                 // Alt + click any translated text to edit it
  *     });
  *     await Locodeck.load();        // fetch + apply to all [data-lk] elements
  *   </script>
@@ -24,6 +24,7 @@
     cfg: null,
     bundle: {},
     editor: null,
+    listening: false,
   };
 
   function cfg() {
@@ -147,22 +148,51 @@
   }
 
   // ---------- in-context editing ----------
+  // While Alt is held every text of the project is tinted; a click on one opens the editor. Its look is
+  // the same on any page: dark, in the page's own font.
+
+  var CSS =
+    ":where(body.lk-armed [data-lk]){border-radius:8px}" +
+    "body.lk-armed [data-lk]{cursor:text;box-shadow:inset 0 0 0 100vmax rgba(54,101,228,.22),0 0 0 4px rgba(54,101,228,.22)}" +
+    "#lk-editor{position:fixed;z-index:2147483647;right:16px;bottom:16px;box-sizing:border-box;width:min(400px,calc(100vw - 32px));" +
+    "display:grid;gap:14px;margin:0;padding:24px 20px 20px;border:0;border-radius:40px;background:#1c2647;color:#f4f3fc;" +
+    "font-family:inherit;font-size:16px;font-weight:500;line-height:1.35;letter-spacing:normal;text-align:start;box-shadow:0 18px 48px rgba(5,7,15,.36)}" +
+    "#lk-editor button,#lk-editor textarea{all:unset;box-sizing:border-box}" +
+    "#lk-editor .lk-top{display:flex;align-items:flex-start;gap:12px;padding-left:8px}" +
+    "#lk-editor .lk-names{flex:1;min-width:0;overflow-wrap:anywhere}" +
+    "#lk-editor .lk-key{color:#b9c0de;font:14px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}" +
+    "#lk-editor .lk-source{margin-top:4px;font-size:19px;font-weight:700;line-height:1.25}" +
+    "#lk-editor .lk-field{display:block;padding:12px 20px 14px;border-radius:26px;background:#303a5c;cursor:text;transition:background-color .2s}" +
+    "#lk-editor .lk-field:focus-within{background:#445181}" +
+    "#lk-editor .lk-label{display:block;color:#d3d8ee;font-size:13px;font-weight:600}" +
+    "#lk-editor textarea{display:block;width:100%;min-height:52px;max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:17px;field-sizing:content}" +
+    "#lk-editor button{display:grid;place-items:center;cursor:pointer;text-align:center;transition:background-color .2s,border-radius .3s}" +
+    "#lk-editor .lk-close{flex:none;width:44px;height:44px;margin:-8px -4px 0 0;border-radius:22px}" +
+    "#lk-editor .lk-close:hover{background:#303a5c}" +
+    "#lk-editor .lk-save{height:60px;border-radius:30px;background:#b5c4ff;color:#002571;font-size:18px;font-weight:700}" +
+    "#lk-editor .lk-save:hover{background:#d0d9ff}" +
+    "#lk-editor .lk-save:active{border-radius:18px}" +
+    "#lk-editor button:focus-visible{outline:3px solid #f4f3fc;outline-offset:3px}" +
+    "#lk-editor .lk-status{padding:0 8px;color:#ffb4ab;font-weight:600;overflow-wrap:anywhere}" +
+    "#lk-editor .lk-status:empty{display:none}" +
+    "@media (prefers-reduced-motion:no-preference){#lk-editor{animation:lk-in .45s cubic-bezier(.38,1.21,.22,1)}" +
+    "@keyframes lk-in{from{opacity:0;transform:translateY(32px) scale(.94)}}}";
 
   function ensureStyle() {
     if (document.getElementById("lk-style")) return;
     var st = document.createElement("style");
     st.id = "lk-style";
-    st.textContent =
-      "body.lk-armed [data-lk]{outline:2px dashed #0a84ff;outline-offset:1px;cursor:text}" +
-      "#lk-editor{position:fixed;z-index:2147483647;right:16px;bottom:16px;width:340px;background:#fff;color:#111;" +
-      "border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.3);padding:14px;font:14px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}" +
-      "#lk-editor .lk-key{font-weight:600;word-break:break-all}" +
-      "#lk-editor textarea{width:100%;box-sizing:border-box;min-height:72px;margin:8px 0;padding:8px;border:1px solid #ddd;border-radius:8px;font:inherit;resize:vertical}" +
-      "#lk-editor button{padding:6px 14px;border:0;border-radius:8px;cursor:pointer;font:inherit}" +
-      "#lk-editor .lk-save{background:#0071e3;color:#fff}" +
-      "#lk-editor .lk-cancel{background:#eee;color:#333;margin-left:6px}" +
-      "#lk-editor .lk-status{margin-top:8px;font-size:12px;color:#666;min-height:14px}";
+    st.textContent = CSS;
     document.head.appendChild(st);
+  }
+
+  // "Tiếng Việt" for vi: a language calls itself what its readers call it
+  function languageName(tag) {
+    try {
+      return new Intl.DisplayNames([tag], { type: "language" }).of(tag) || tag;
+    } catch (e) {
+      return tag;
+    }
   }
 
   function closeEditor() {
@@ -187,19 +217,31 @@
     };
     var box = document.createElement("div");
     box.id = "lk-editor";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", "Edit " + key);
     box.innerHTML =
-      '<div class="lk-key"></div>' +
-      "<textarea></textarea>" +
-      '<div><button class="lk-save">Save</button><button class="lk-cancel">Cancel</button></div>' +
-      '<div class="lk-status"></div>';
+      '<div class="lk-top"><div class="lk-names"><div class="lk-key"></div><div class="lk-source"></div></div>' +
+      '<button type="button" class="lk-close" aria-label="Close"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>' +
+      '<label class="lk-field"><span class="lk-label"></span><textarea dir="auto" spellcheck="false"></textarea></label>' +
+      '<div class="lk-status" role="alert"></div>' +
+      '<button type="button" class="lk-save">Save</button>';
     box.querySelector(".lk-key").textContent = key;
+    box.querySelector(".lk-label").textContent = languageName(snap.language);
     var textarea = box.querySelector("textarea");
-    textarea.value = el.textContent;
+    var save = box.querySelector(".lk-save");
     var status = box.querySelector(".lk-status");
+    textarea.value = el.textContent;
+    textarea.lang = snap.language;
+    // the text the page was written with, when this is a translation of it
+    var source = el.getAttribute("data-lk-fb") || "";
+    if (source !== el.textContent) box.querySelector(".lk-source").textContent = source;
 
-    box.querySelector(".lk-cancel").addEventListener("click", closeEditor);
-    box.querySelector(".lk-save").addEventListener("click", function () {
-      status.textContent = "Saving…";
+    var saving = false;
+    function submit() {
+      if (saving) return;
+      saving = true;
+      save.textContent = "Saving";
+      status.textContent = "";
       api("/v1/projects/" + encodeURIComponent(snap.project) + "/translations", {
         method: "PUT",
         body: {
@@ -212,12 +254,24 @@
         .then(function () {
           state.bundle[key] = textarea.value;
           apply();
-          status.textContent = "Saved";
-          setTimeout(closeEditor, 400);
+          save.textContent = "Saved";
+          setTimeout(function () {
+            if (state.editor === box) closeEditor();
+          }, 400);
         })
         .catch(function (e) {
+          saving = false;
+          save.textContent = "Save";
           status.textContent = String(e.message || e);
         });
+    }
+    save.addEventListener("click", submit);
+    box.querySelector(".lk-close").addEventListener("click", closeEditor);
+    // Enter saves, Shift + Enter starts a new line
+    textarea.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      e.preventDefault();
+      submit();
     });
 
     document.body.appendChild(box);
@@ -225,18 +279,27 @@
     textarea.focus();
   }
 
-  function armEditing() {
+  function listen() {
+    if (state.listening) return;
+    state.listening = true;
+    var arm = function (on) {
+      document.body.classList.toggle("lk-armed", on && state.cfg.edit);
+    };
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Alt") document.body.classList.add("lk-armed");
+      if (e.key === "Alt") arm(true);
       if (e.key === "Escape") closeEditor();
     });
     document.addEventListener("keyup", function (e) {
-      if (e.key === "Alt") document.body.classList.remove("lk-armed");
+      if (e.key === "Alt") arm(false);
+    });
+    // Alt + Tab leaves the page before the key comes up
+    window.addEventListener("blur", function () {
+      arm(false);
     });
     document.addEventListener(
       "click",
       function (e) {
-        if (!e.altKey) return;
+        if (!e.altKey || !state.cfg.edit) return;
         var el = e.target && e.target.closest ? e.target.closest("[data-lk]") : null;
         if (!el) return;
         e.preventDefault();
@@ -261,7 +324,7 @@
       edit: options.edit !== false,
     };
     ensureStyle();
-    if (state.cfg.edit) armEditing();
+    if (state.cfg.edit) listen();
   }
 
   window.Locodeck = {

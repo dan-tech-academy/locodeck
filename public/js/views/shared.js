@@ -316,6 +316,7 @@ export function swapControl(slot, next, markup) {
 
 export function notFoundProject() {
   return emptyState({
+    page: true,
     icon: "search",
     palette: "violet",
     title: "Nothing here",

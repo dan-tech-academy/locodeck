@@ -135,7 +135,7 @@ async function render() {
       setTitle("Page not found");
       setHtml(
         root,
-        emptyState({ icon: "search", palette: "violet", title: "Nothing here", actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>` }),
+        emptyState({ page: true, icon: "search", palette: "violet", title: "Nothing here", actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>` }),
       );
       return;
     }
@@ -151,7 +151,7 @@ async function render() {
     // a paused member is expected, not a failure: the page names the project it explains
     if (isSeatSuspended(e) && match?.params.slug) setTitle("Access paused", match.params.slug);
     else console.warn(e);
-    setHtml(root, errorState(e));
+    setHtml(root, errorState(e, { page: true }));
   } finally {
     firstRender = false;
   }

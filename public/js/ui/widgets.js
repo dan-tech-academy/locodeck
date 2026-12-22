@@ -163,11 +163,12 @@ export function codeBlock(code, { lang = "shell", label = "Copy", tall = code.in
 
 // ---------- nothing here, not loaded, still loading ----------
 
-// A whole page or a panel with nothing to show: one big shape, a few words, the way on.
-export function emptyState({ icon: ic = "", shape = "cookie9", palette = "", title, text = "", actions = "", compact = false }) {
+// A whole page or a panel with nothing to show: one big shape, a few words, the way on. `page` when it
+// is all the page has, so that its title is the page's heading.
+export function emptyState({ icon: ic = "", shape = "cookie9", palette = "", title, text = "", actions = "", compact = false, page = false }) {
   return html`<div class="state${compact ? " state--small" : ""}${palette ? ` l-${palette}` : ""}">
     ${ic ? html`<span class="shape s-${shape}" aria-hidden="true">${icon(ic)}</span>` : ""}
-    <p class="state__title${compact ? "" : " t-display"}">${title}</p>
+    ${page ? html`<h1 class="state__title t-display">${title}</h1>` : html`<p class="state__title${compact ? "" : " t-display"}">${title}</p>`}
     ${text ? html`<p class="state__text">${text}</p>` : ""}
     ${actions ? html`<div class="state__do">${actions}</div>` : ""}
   </div>`;
@@ -183,9 +184,10 @@ export function isSeatSuspended(err) {
 const retryButton = (loud) =>
   html`<button type="button" class="btn btn--lg${loud ? " btn--primary" : ""}" data-action="retry">${icon("refresh-cw")}<span>Try again</span></button>`;
 
-export function errorState(err, { retry = true } = {}) {
+export function errorState(err, { retry = true, page = false } = {}) {
   if (isSeatSuspended(err)) {
     return emptyState({
+      page,
       icon: "lock",
       shape: "cookie12",
       palette: "off",
@@ -196,6 +198,7 @@ export function errorState(err, { retry = true } = {}) {
   }
   const limited = isPlanLimit(err);
   return emptyState({
+    page,
     icon: limited ? "credit-card" : "alert-triangle",
     shape: "sunny",
     palette: limited ? "amber" : "",

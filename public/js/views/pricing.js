@@ -30,7 +30,7 @@ export async function render(ctx) {
     ]);
   } catch (err) {
     if (signal.aborted || err?.name === "AbortError") return;
-    return page(errorState(err));
+    return page(errorState(err, { page: true }));
   }
   if (signal.aborted) return;
 
