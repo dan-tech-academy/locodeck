@@ -148,7 +148,7 @@ export function highlight(code, lang) {
   }
   if (lang === "html") {
     return s
-      .replace(/(\/\/[^\n]*)/g, '<span class="tok-com">$1</span>')
+      .replace(/(\s)(\/\/[^\n]*)/g, '$1<span class="tok-com">$2</span>')
       .replace(/(&quot;[^\n]*?&quot;)/g, '<span class="tok-str">$1</span>')
       .replace(/(&lt;\/?)([a-z]+)/g, '$1<span class="tok-key">$2</span>');
   }

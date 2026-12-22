@@ -627,7 +627,7 @@ commands.logout = async ({ jsonMode }) => {
     if (why) {
       warning =
         `${base} did not confirm that it revoked the login (${why}), so it is only gone from this machine: ` +
-        `revoke it in the dashboard, under Developers, Personal access tokens (${base}/#/developers/tokens)`;
+        `revoke it in the dashboard, under Connect, Tokens (${base}/#/developers/tokens)`;
     }
   }
   saveConfig({});
@@ -1311,11 +1311,11 @@ async function main() {
   const cmd = argv[0];
   const { flags, positional } = parseArgs(argv.slice(1));
   const jsonMode = !!flags.json;
-  if (!cmd || cmd === "help" || flags.help) {
+  if (!cmd || cmd === "help" || cmd === "--help" || flags.help) {
     process.stdout.write(USAGE);
     process.exit(0);
   }
-  if (cmd === "version" || flags.version) {
+  if (cmd === "version" || cmd === "--version" || flags.version) {
     process.stdout.write(VERSION + "\n");
     process.exit(0);
   }

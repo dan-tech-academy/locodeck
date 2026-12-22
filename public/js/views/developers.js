@@ -1,132 +1,43 @@
-// Developers hub: the CLI, MCP for AI agents, the REST API, personal access tokens and
-// OAuth apps connected to the account. Every snippet is built from this instance's origin.
-import { api, authFetch, enc } from "../api.js";
-import { listProjects, lastProject, getProject } from "../session.js";
-import { navigate } from "../router.js";
-import { html, nextId, timeAgo, hostOf, initials, fmtDate } from "../ui/dom.js";
+// Connect: four ways in. An agent sets itself up from one prompt, a terminal from three lines, a page
+// of your app from one script, anything else from one call. Every line is made from this instance's
+// address and the project chosen, so it runs as it stands. Below them: tokens, and what is signed in.
+import { api, authFetch, enc, projectPath } from "../api.js";
+import { getProject, lastProject, listProjects } from "../session.js";
+import { navigate, setPath, setQuery } from "../router.js";
+import { fmtDay, hostOf, html, plural, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { pageHeader, codeBlock, inlineCopy, emptyState, skeletonLines, badge, tabsMarkup, wireTabs } from "../ui/widgets.js";
-import { openDialog, confirmDialog } from "../ui/dialog.js";
-import { toast } from "../ui/toast.js";
-import { origin, mcpUrl, cliInstall, cliQuickstart, cliCi, restCurl, mcpClients, mcpTokenVariants, mcpStdio } from "../snippets.js";
+import { personLook } from "../ui/look.js";
+import { openMenu } from "../ui/menu.js";
+import { toastError } from "../ui/toast.js";
+import { announce, bones, chip, codeBlock, copyText, errorBox, fieldError, highlight, pageBar, setBusy, showErrorBox, sure } from "../ui/widgets.js";
+import { agentSetupPrompt, cliInstall, cliLines, mcpApps, restCurl, sdkSnippet } from "../snippets.js";
+import { watchForStrings } from "./agent-setup.js";
+import { freshSecret, makerForm, owned, ownedTile, scopeIcons } from "./owned.js";
 
-const TABS = [
-  { id: "cli", label: "CLI", icon: "terminal" },
-  { id: "mcp", label: "AI agents", icon: "bot" },
-  { id: "api", label: "REST API", icon: "code" },
-  { id: "tokens", label: "Access tokens", icon: "key" },
-  { id: "apps", label: "Connected apps", icon: "plug" },
+const WAYS = [
+  { id: "agent", path: "", label: "AI agent", icon: "bot" },
+  { id: "cli", path: "/cli", label: "Terminal", icon: "terminal" },
+  { id: "app", path: "/app", label: "In your app", icon: "cursor" },
+  { id: "api", path: "/api", label: "API", icon: "code" },
+];
+// Addresses that the CLI, its installers and older links use: the way they open, and the tile to go to.
+const LINKS = { mcp: ["agent"], tokens: ["agent", "tokens"], apps: ["agent", "signed"] };
+
+const SYSTEMS = [
+  { id: "unix", label: "macOS, Linux" },
+  { id: "windows", label: "Windows" },
+  { id: "file", label: "One file" },
 ];
 
-const COMMANDS = [
-  ["login --token <pat>", "Sign in with a personal access token, or with --email and --password"],
-  ["init --project <slug>", "Link this folder to a project (files go to ./locales unless --dir is set)"],
-  ["pull [--lang vi] [--format json]", "Download translations into locale files"],
-  ["push [--file f --lang vi]", "Upload locale files; safe to run again"],
-  ["translate --lang vi", "Machine translate the missing strings of a language"],
-  ["qa --lang vi", "Report placeholder, brace and whitespace issues"],
-  ["stats", "Completion per language"],
-  ["keys [--q text]", "List or search keys"],
-  ["set <key> --lang vi --text \"...\"", "Write one translation"],
-  ["review <key> approve|reject --lang vi", "Approve a translation or send it back"],
-  ["shot <key> --file image.png", "Attach a screenshot to a key"],
-  ["webhooks list|add|delete|test", "Manage project webhooks"],
-  ["mcp", "Run the MCP server on stdio for local agents"],
-  ["whoami, projects, logout", "Account basics"],
-];
+// rows of the signed-in list before "Show all"
+const MAX_SIGNED = 6;
+// a response longer than this is cut on screen
+const MAX_LINES = 40;
 
-const SCOPE_TEXT = {
-  read: "View projects, keys and translations",
-  write: "Create and edit keys and translations, import files, review",
-  translate: "Run machine translation",
-};
+// Log-ins with a password are kept as tokens with these names.
+const isSession = (t) => t.name === "login" || t.name === "signup";
 
-function doc(title, intro, body, { id = nextId("doc") } = {}) {
-  return html`<section class="doc" aria-labelledby="${id}">
-    <h2 class="doc__title" id="${id}">${title}</h2>
-    ${intro ? html`<p class="doc__intro">${intro}</p>` : ""}
-    ${body}
-  </section>`;
-}
-
-function secretDialog({ title, description, secret, extra = "" }) {
-  return openDialog({
-    title,
-    description,
-    hideCancel: true,
-    submitLabel: "Done",
-    body: html`<div class="stack">
-      <div class="callout callout--warning">${icon("lock")}<div class="callout__body"><span class="callout__title">Copy it now</span><span>It is shown only once. Anyone with it can act as you.</span></div></div>
-      ${inlineCopy(secret, { label: "Copy token" })}
-      ${extra}
-    </div>`,
-  }).result;
-}
-
-// ---------- CLI ----------
-
-async function cliTab(ctx, slot) {
-  const inst = cliInstall();
-  let slug = "my-app";
-  let lang = "vi";
-  try {
-    const projects = await listProjects();
-    const pick = projects.find((p) => p.slug === lastProject()) || projects[0];
-    if (pick) {
-      slug = pick.slug;
-      const p = await getProject(pick.slug);
-      lang = p.languages.find((l) => !l.is_base)?.tag || lang;
-    }
-  } catch {
-    // generic placeholders are fine
-  }
-  if (ctx.signal.aborted) return;
-  const os = tabsMarkup(
-    [
-      { id: "unix", label: "macOS and Linux" },
-      { id: "windows", label: "Windows" },
-      { id: "manual", label: "Manual" },
-    ],
-    /Win/.test(navigator.platform || "") ? "windows" : "unix",
-    { label: "Operating system" },
-  );
-  slot.innerHTML = String(html`
-    ${doc(
-      "Install",
-      html`One file that needs Node.js 18 or newer. The installer puts <code class="inline">locodeck</code> on your PATH, already pointed at ${hostOf(origin())}.`,
-      html`<div class="doc__tabs">${os.list}
-        <div ${os.panelAttrs("unix")}>${codeBlock(inst.unix, { label: "Terminal" })}</div>
-        <div ${os.panelAttrs("windows")}>${codeBlock(inst.windows, { label: "PowerShell", lang: "powershell" })}</div>
-        <div ${os.panelAttrs("manual")}>${codeBlock(inst.manual, { label: "Terminal" })}</div>
-      </div>`,
-    )}
-    ${doc(
-      "Sign in",
-      html`Create a <a href="#/developers/tokens">personal access token</a>, then save it on this machine. The CLI keeps it in <code class="inline">~/.locodeck/config.json</code>.`,
-      codeBlock("locodeck login --token <your-token>\nlocodeck whoami", { label: "Terminal" }),
-    )}
-    ${doc(
-      "Sync a project",
-      html`Run these in your app's folder. <code class="inline">pull</code> writes one file per language; <code class="inline">push</code> uploads your edits and is safe to repeat.`,
-      codeBlock(cliQuickstart(slug, lang), { label: "Terminal" }),
-    )}
-    ${doc(
-      "In CI",
-      html`Use a project API key instead of your own token: read scope for <code class="inline">pull</code>, write scope for <code class="inline">push</code>. Create one in the project's <a href="#/p/${enc(slug)}/settings">settings</a>.`,
-      codeBlock(cliCi(slug), { label: "CI step" }),
-    )}
-    ${doc(
-      "Commands",
-      html`Add <code class="inline">--json</code> to any command for machine-readable output. <code class="inline">locodeck --help</code> lists every flag.`,
-      html`<div class="table-wrap panel"><table class="table table--stack">
-        <thead><tr><th scope="col">Command</th><th scope="col">What it does</th></tr></thead>
-        <tbody>${COMMANDS.map(([c, d]) => html`<tr><td><code class="mono cmd">locodeck ${c}</code></td><td data-label="What it does">${d}</td></tr>`)}</tbody>
-      </table></div>`,
-    )}`);
-  wireTabs(slot, { signal: ctx.signal });
-}
-
-// ---------- MCP ----------
+// ---------- what an agent can do ----------
 
 async function fetchTools(signal) {
   const res = await authFetch("/mcp", {
@@ -136,11 +47,9 @@ async function fetchTools(signal) {
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
   });
   if (!res.ok) throw new Error(`The MCP endpoint answered HTTP ${res.status}.`);
-  const type = res.headers.get("content-type") || "";
   let payload;
-  if (type.includes("text/event-stream")) {
-    const text = await res.text();
-    const line = text
+  if ((res.headers.get("content-type") || "").includes("text/event-stream")) {
+    const line = (await res.text())
       .split("\n")
       .filter((l) => l.startsWith("data:"))
       .map((l) => l.slice(5).trim())
@@ -151,284 +60,441 @@ async function fetchTools(signal) {
   return payload.result?.tools || [];
 }
 
-function toolMarkup(t) {
-  const a = t.annotations || {};
-  const kind = a.readOnlyHint ? badge("Read only", "success") : a.destructiveHint ? badge("Deletes data", "danger") : badge("Changes data", "warning");
-  return html`<li class="tool">
-    <div class="tool__head"><code class="tool__name">${t.name}</code>${kind}</div>
-    ${t.title && t.title !== t.name ? html`<p class="tool__title">${t.title}</p>` : ""}
-    ${t.description ? html`<p class="tool__desc">${t.description}</p>` : ""}
-  </li>`;
+const TOOL_KINDS = [
+  { label: "Reads", icon: "eye", has: (a) => a.readOnlyHint === true },
+  { label: "Changes", icon: "pencil", has: (a) => a.readOnlyHint !== true && a.destructiveHint !== true },
+  { label: "Deletes", icon: "trash", has: (a) => a.readOnlyHint !== true && a.destructiveHint === true },
+];
+const firstSentence = (text) => String(text || "").split(/(?<=\.)\s/)[0];
+
+function toolsMarkup(tools) {
+  return html`${TOOL_KINDS.map((k) => {
+    const list = tools.filter((t) => k.has(t.annotations || {}));
+    if (!list.length) return "";
+    return html`<div class="talk__kind"><h3 class="t-label">${icon(k.icon)}${k.label}</h3><div class="chips">${list.map((t) => html`<span class="chip" data-tip="${firstSentence(t.description)}">${t.title || t.name}</span>`)}</div></div>`;
+  })}`;
 }
 
-async function mcpTab(ctx, slot) {
-  const clients = mcpClients();
-  const ct = tabsMarkup(
-    clients.map((c) => ({ id: c.id, label: c.label })),
-    "claude",
-    { label: "MCP client" },
-  );
-  const tok = mcpTokenVariants();
-  const toolsId = nextId("tools");
-  slot.innerHTML = String(html`
-    ${doc(
-      "Server URL",
-      "Remote MCP over streamable HTTP. Clients sign in with OAuth: you approve access in a locodeck window and can disconnect any time.",
-      html`${inlineCopy(mcpUrl(), { label: "Copy server URL" })}
-        <p class="doc__note">${icon("shield-check")}<span>Agents act as you within the scopes you approve. Review or remove them under <a href="#/developers/apps">Connected apps</a>.</span></p>`,
-    )}
-    ${doc(
-      "Connect your client",
-      "",
-      html`<div class="doc__tabs">${ct.list}
-        ${clients.map(
-          (c) => html`<div ${ct.panelAttrs(c.id)}>
-            <ol class="steps-list">${c.steps.map((s) => html`<li>${s}</li>`)}</ol>
-            ${c.code ? codeBlock(c.code, { label: c.lang === "json" ? "Config" : "Terminal", lang: c.lang || "shell" }) : inlineCopy(mcpUrl(), { label: "Copy server URL" })}
-          </div>`,
-        )}
-      </div>`,
-    )}
-    ${doc(
-      "Tools",
-      "What an agent can do once connected. This list comes live from this instance.",
-      html`<div id="${toolsId}" class="tools" aria-live="polite">${skeletonLines(4)}</div>`,
-    )}
-    ${doc(
-      "Use a token instead of OAuth",
-      html`For headless agents and clients without OAuth. Send a <a href="#/developers/tokens">personal access token</a> or a project API key as a bearer token.`,
-      html`<div class="stack">${codeBlock(tok.claudeCode, { label: "Claude Code" })}${codeBlock(tok.json, { label: "JSON config", lang: "json" })}</div>`,
-    )}
-    ${doc(
-      "Run it locally over stdio",
-      html`The <a href="#/developers/cli">CLI</a> includes an MCP bridge for clients that only start local servers. Leave out <code class="inline">LOCODECK_API_KEY</code> to use the account you signed in with <code class="inline">locodeck login</code>.`,
-      codeBlock(mcpStdio(), { label: "Config", lang: "json" }),
-    )}`);
-  wireTabs(slot, { signal: ctx.signal });
+const chat = html`<p class="bubble bubble--me in">Fill the gaps in Japanese</p>
+  <div class="bubble bubble--it in" style="--n:1">4 strings filled<div class="chips" lang="ja"><span class="chip">通知する</span><span class="chip">停留所一覧</span><span class="chip">空席あり</span><span class="chip">きっぷ</span></div></div>
+  <p class="bubble bubble--me in" style="--n:2">Any slips?</p>
+  <div class="bubble bubble--it in" style="--n:3">1 in Deutsch<div class="chips">${chip("{min} missing", "warn", { icon: "alert-triangle" })}</div></div>`;
 
-  const box = slot.querySelector(`#${toolsId}`);
-  try {
-    const tools = await fetchTools(ctx.signal);
-    if (ctx.signal.aborted) return;
-    box.innerHTML = tools.length
-      ? String(html`<p class="doc__count">${tools.length} tools</p><ul class="tool-list">${tools.map(toolMarkup)}</ul>`)
-      : String(emptyState({ icon: "bot", title: "No tools reported", text: "The MCP endpoint answered without tools.", compact: true }));
-  } catch (err) {
-    if (err?.name === "AbortError" || ctx.signal.aborted) return;
-    box.innerHTML = String(
-      html`<div class="callout callout--warning">${icon("alert-triangle")}<div class="callout__body"><span class="callout__title">The tool list could not load</span><span>${err.message} The server URL above still works for clients.</span></div></div>`,
-    );
-  }
-}
+// ---------- the four ways ----------
 
-// ---------- REST ----------
+const appCode = (app) => html`${codeBlock(app.code, { lang: app.lang })}<p class="t-sub">${app.then}</p>`;
 
-function apiTab(ctx, slot) {
-  const errExample = JSON.stringify({ error: { code: "validation", message: "Missing required field: name", details: { field: "name" } } }, null, 2);
-  slot.innerHTML = String(html`
-    ${doc(
-      "Base URL",
-      "Every endpoint takes and returns JSON under /v1.",
-      html`${inlineCopy(`${origin()}/v1`, { label: "Copy base URL" })}
-        <div class="cluster doc__actions">
-          <a class="btn btn--primary" href="#/api">${icon("book-open")}<span>Browse the API reference</span></a>
-          <a class="btn" href="/v1/openapi.json" target="_blank" rel="noopener">${icon("external-link")}<span>OpenAPI 3.1 JSON</span></a>
-        </div>`,
-    )}
-    ${doc(
-      "Authentication",
-      "Send a bearer token in the Authorization header.",
-      html`<dl class="defs">
-          <div><dt>Personal access token</dt><dd>Acts as you in every project. For scripts and your own tools. <a href="#/developers/tokens">Create one</a>.</dd></div>
-          <div><dt>Project API key <code class="inline">ldk_prj_...</code></dt><dd>One project, limited to the scopes you pick: read, write, translate. For CI, apps and the SDK. Created in project settings.</dd></div>
-        </dl>
-        ${codeBlock(restCurl("/v1/projects"), { label: "Request" })}`,
-    )}
-    ${doc(
-      "Conventions",
-      "",
-      html`<dl class="defs">
-          <div><dt>Errors</dt><dd>A status code plus a JSON envelope. Validation errors name the field.</dd></div>
-          <div><dt>Paging</dt><dd>Long lists return <code class="inline">next_cursor</code>. Pass it back as <code class="inline">?cursor=</code> until it is null.</dd></div>
-          <div><dt>Time</dt><dd>Timestamps are UTC.</dd></div>
-        </dl>
-        ${codeBlock(errExample, { label: "Error response", lang: "json" })}`,
-    )}`);
-}
+const agentWay = (s) => {
+  const app = mcpApps()[s.app];
+  return html`<section class="tile tile--lang l-violet way" aria-labelledby="way-title">
+    <div class="way__say">
+      <h2 class="t-display" id="way-title">Your agent sets it up</h2>
+      <div class="stack">
+        ${s.project
+          ? html`<button type="button" class="btn btn--lang btn--xl btn--wide" data-prompt>${icon(s.asked ? "check" : "copy")}<span>${s.asked ? "Copied, paste it" : "Copy setup prompt"}</span></button>
+            <div data-asked ${s.asked ? "" : html`hidden`}><p class="wait" role="status" data-wait></p><p class="t-sub">It shows you a code. Approve only when the page shows the same one.</p></div>`
+          : html`<a class="btn btn--lang btn--xl btn--wide" href="#/projects/new">${icon("deck")}<span>New project first</span></a>`}
+      </div>
+      <div class="stack">
+        <div class="group group--lang" role="group" aria-label="App">${mcpApps().map((a, i) => html`<button type="button" class="btn" aria-pressed="${String(i === s.app)}" data-app="${i}">${a.label}</button>`)}</div>
+        <div class="stack" data-code>${appCode(app)}</div>
+      </div>
+    </div>
+    <div class="way__show talk">
+      <button type="button" class="chip chip--tap" aria-pressed="${String(s.showTools)}" data-tools>${icon("plug")}<span data-count>${s.tools ? plural(s.tools.length, "tool") : "Tools"}</span></button>
+      <div class="talk__say" data-talk></div>
+    </div>
+  </section>`;
+};
 
-// ---------- tokens ----------
+const cliLine = (n, code, said) =>
+  html`<span class="shape s-cookie12" aria-hidden="true"><span class="num">${n}</span></span><pre class="codebox" tabindex="0"><b>${code}</b><i>${said}</i></pre><button type="button" class="btn btn--icon" data-copy="${code}" aria-label="Copy line ${n}">${icon("copy")}</button>`;
 
-async function tokensTab(ctx, slot) {
-  slot.innerHTML = String(html`${doc(
-    "Personal access tokens",
-    "Tokens act as you in every project: for the CLI, scripts and MCP clients without OAuth. Password sign-ins in a browser or the CLI also appear here as sessions.",
-    html`<div class="doc__actions"><button type="button" class="btn btn--primary" data-action="new-token">${icon("plus")}<span>Create token</span></button></div>
-      <div class="panel"><div data-tokens>${skeletonLines(3)}</div></div>`,
-  )}`);
-  const list = slot.querySelector("[data-tokens]");
-  let tokens = [];
-  const isSession = (t) => t.name === "login" || t.name === "signup";
-  const paint = () => {
-    list.innerHTML = tokens.length
-      ? String(html`<div class="table-wrap"><table class="table table--stack">
-          <thead><tr><th scope="col">Name</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col" class="cell-actions"><span class="sr-only">Actions</span></th></tr></thead>
-          <tbody>${tokens.map(
-            (t) => html`<tr>
-              <td><span class="cluster">${isSession(t) ? html`<span>${t.name === "login" ? "Password sign-in" : "Sign-up session"}</span>${badge("Session")}` : html`<span class="strong">${t.name}</span>`}</span></td>
-              <td data-label="Created">${timeAgo(t.created_at)}</td>
-              <td data-label="Last used">${timeAgo(t.last_used_at, "Never")}</td>
-              <td class="cell-actions"><button type="button" class="btn btn--ghost btn--sm" data-action="revoke-token" data-id="${t.id}">Revoke</button></td>
-            </tr>`,
-          )}</tbody></table></div>`)
-      : String(emptyState({ icon: "key", title: "No tokens", text: "Create one for the CLI or a script.", compact: true }));
+const cliWay = (s) => {
+  const lines = cliLines(s.facts, s.os);
+  const line = (n, code, said) => html`<li class="in" style="--n:${n - 1}">${cliLine(n, code, said)}</li>`;
+  return html`<section class="tile tile--ink way way--one" aria-labelledby="way-title">
+    <div class="way__head"><h2 class="t-display" id="way-title">Three lines</h2><div class="group group--ink" role="group" aria-label="System">${SYSTEMS.map((o) => html`<button type="button" class="btn" aria-pressed="${String(o.id === s.os)}" data-os="${o.id}">${o.label}</button>`)}</div></div>
+    <ol class="lines">${line(1, cliInstall()[s.os], "needs Node.js 18")}${line(2, lines.login, "opens a page here, you press Allow")}${line(3, lines[s.cmd].code, lines[s.cmd].said)}</ol>
+    <div class="chips way__cmds" role="group" aria-label="Third line">${Object.keys(lines)
+      .filter((id) => id !== "login")
+      .map((id) => html`<button type="button" class="chip chip--tap mono" aria-pressed="${String(id === s.cmd)}" data-cmd="${id}">${id}</button>`)}</div>
+  </section>`;
+};
+
+const appWay = (s) => {
+  const f = s.facts;
+  return html`<section class="tile tile--lang l-coral way" aria-labelledby="way-title">
+    <div class="way__say">
+      <h2 class="t-display" id="way-title">Edit on the page</h2>
+      <div class="stack">${codeBlock(sdkSnippet(f.slug, f.lang, f.key, f.text, f.namespace), { lang: "html" })}
+        ${s.project ? html`<div class="row"><a class="btn btn--block btn--lg" href="#/p/${enc(f.slug)}/settings">${icon("key")}<span>Get a key</span></a></div>` : ""}</div>
+    </div>
+    <div class="way__show page2" role="group" aria-label="Example page">
+      <p class="page2__keys"><kbd>Alt</kbd>${icon("plus")}<span class="shape s-circle">${icon("cursor", { label: "click" })}</span></p>
+      <div class="mini" lang="vi"><b class="t-title">Chuyến tới</b><button type="button" class="mini__str${s.word ? " is-set" : ""}" data-edit>${s.word || "Remind me"}</button>
+        ${s.editing ? html`<form class="mini__edit in" data-demo><div class="field"><label for="demo-text" lang="en">Remind me</label><input id="demo-text" name="text" value="${s.word || "Nhắc tôi"}" autocomplete="off" maxlength="60" /></div><button type="submit" class="btn btn--primary btn--icon btn--lg" aria-label="Save">${icon("check")}</button></form>` : ""}</div>
+    </div>
+  </section>`;
+};
+
+const apiWay = (s) => html`<section class="tile tile--lang l-sky way" aria-labelledby="way-title">
+  <div class="way__say">
+    <h2 class="t-display" id="way-title">One call</h2>
+    <div class="stack">${codeBlock(restCurl(s.facts.call))}
+      <div class="row"><button type="button" class="btn btn--lang btn--lg" data-send>${icon("send")}<span>Send</span></button><a class="btn btn--block btn--lg" href="#/api">${icon("code")}<span>All calls</span></a></div></div>
+  </div>
+  <pre class="codebox way__show" tabindex="0" aria-label="Answer" aria-live="polite" data-answer>${s.answer || "{ }"}</pre>
+</section>`;
+
+const WAY = { agent: agentWay, cli: cliWay, app: appWay, api: apiWay };
+
+// ---------- the page ----------
+
+// What the lines are filled with: the project chosen, the language that is furthest along and a
+// string it has. Without a project they name an example.
+async function factsOf(project, signal) {
+  if (!project) return { slug: "my-app", lang: "vi", key: "home.title", text: "Welcome", namespace: "default", call: "/v1/projects" };
+  const base = project.languages.find((l) => l.is_base)?.tag || "en";
+  const [stats, first] = await Promise.all([
+    api(projectPath(project.slug, "/stats"), { signal }).catch(() => null),
+    api(projectPath(project.slug, `/translations/matrix?limit=1&languages=${enc(base)}`), { signal }).then((r) => r.data[0], () => null),
+  ]);
+  const others = (stats?.languages || project.languages).filter((l) => l.tag !== base).sort((a, b) => (b.translated || 0) - (a.translated || 0));
+  const lang = others[0]?.tag || base;
+  return {
+    slug: project.slug,
+    lang,
+    key: first?.key || "home.title",
+    text: first?.base_text || "Welcome",
+    namespace: first?.namespace || "default",
+    // a language without a text yet would answer {}
+    call: `/v1/projects/${enc(project.slug)}/export?language=${enc(others[0]?.translated ? lang : base)}&format=flat-json`,
   };
-  const load = async () => {
-    const res = await api("/v1/auth/tokens", { signal: ctx.signal });
-    if (ctx.signal.aborted || !res) return;
-    tokens = res.data;
-    paint();
-  };
-  slot.addEventListener(
-    "click",
-    async (e) => {
-      const t = e.target.closest("[data-action]");
-      if (!t) return;
-      if (t.dataset.action === "new-token") {
-        const id = nextId("tname");
-        const res = await openDialog({
-          title: "Create personal access token",
-          description: "It can do anything you can do, in every project.",
-          submitLabel: "Create token",
-          submitBusyLabel: "Creating",
-          body: html`<div class="field"><label class="field__label" for="${id}">Name</label><input class="input" id="${id}" name="name" placeholder="laptop-cli" maxlength="100" autocomplete="off" /><p class="field__help">Where you will use it, so you can recognise it later.</p></div>`,
-          onSubmit: async (fd) => {
-            const name = String(fd.get("name") || "").trim();
-            if (!name) {
-              const err = new Error("Give the token a name.");
-              err.details = { field: "name" };
-              throw err;
-            }
-            return api("/v1/auth/tokens", { method: "POST", body: { name } });
-          },
-        }).result;
-        if (!res || res === true) return;
-        await load().catch(() => {});
-        await secretDialog({
-          title: "Token created",
-          description: "Use it with the CLI, the API or an MCP client.",
-          secret: res.token,
-          extra: codeBlock(`locodeck login --token ${res.token}`, { label: "CLI" }),
-        });
-      } else if (t.dataset.action === "revoke-token") {
-        const tok = tokens.find((x) => x.id === t.dataset.id);
-        if (!tok) return;
-        const ok = await confirmDialog({
-          title: isSession(tok) ? "Revoke this session?" : `Revoke ${tok.name}?`,
-          message: isSession(tok)
-            ? "The browser or CLI that uses it is signed out. If it is this browser, you will need to log in again."
-            : "Anything using this token stops working immediately.",
-          confirmLabel: "Revoke",
-          busyLabel: "Revoking",
-          danger: true,
-          onConfirm: () => api(`/v1/auth/tokens/${enc(tok.id)}`, { method: "DELETE" }),
-        });
-        if (ok) {
-          toast("Token revoked");
-          load().catch(() => {});
-        }
-      }
-    },
-    { signal: ctx.signal },
-  );
-  await load();
 }
-
-// ---------- connected apps ----------
-
-async function appsTab(ctx, slot) {
-  slot.innerHTML = String(html`${doc(
-    "Connected apps",
-    "AI agents and tools you approved with OAuth. They act as you, limited to the scopes listed.",
-    html`<div data-apps>${skeletonLines(3)}</div>`,
-  )}`);
-  const box = slot.querySelector("[data-apps]");
-  let grants = [];
-  const paint = () => {
-    box.innerHTML = grants.length
-      ? String(html`<ul class="app-list">${grants.map((g) => {
-          const site = g.client_uri ? hostOf(g.client_uri) : /^https?:/.test(g.client_id) ? hostOf(g.client_id) : "";
-          return html`<li class="app-row">
-            <span class="app-avatar" aria-hidden="true">${initials(g.client_name || site || "App")}</span>
-            <div class="app-row__main">
-              <div class="app-row__title"><span class="strong">${g.client_name || site || "Unnamed app"}</span>${site ? html`<span class="mono muted">${site}</span>` : ""}</div>
-              <div class="cluster">${(g.scopes || []).map((s) => html`<span class="badge badge--mono" data-tip="${SCOPE_TEXT[s] || s}">${s}</span>`)}</div>
-              <p class="app-row__meta">Connected ${fmtDate(g.created_at)} · last used ${timeAgo(g.last_used_at, "never")}</p>
-            </div>
-            <button type="button" class="btn btn--danger-outline btn--sm" data-action="disconnect" data-id="${g.id}">Disconnect</button>
-          </li>`;
-        })}</ul>`)
-      : String(
-          emptyState({
-            icon: "plug",
-            title: "No connected apps",
-            text: "Connect Claude, ChatGPT, Cursor or another MCP client to work with your translations.",
-            actions: html`<a class="btn btn--primary" href="#/developers/mcp">${icon("bot")}<span>Connect an agent</span></a>`,
-          }),
-        );
-  };
-  const load = async () => {
-    const res = await api("/v1/oauth/grants", { signal: ctx.signal });
-    if (ctx.signal.aborted || !res) return;
-    grants = res.data || [];
-    paint();
-  };
-  box.addEventListener(
-    "click",
-    async (e) => {
-      const t = e.target.closest('[data-action="disconnect"]');
-      if (!t) return;
-      const g = grants.find((x) => x.id === t.dataset.id);
-      if (!g) return;
-      const ok = await confirmDialog({
-        title: `Disconnect ${g.client_name || "this app"}?`,
-        message: "Its access ends now. To use it again, connect it and approve access once more.",
-        confirmLabel: "Disconnect",
-        busyLabel: "Disconnecting",
-        danger: true,
-        onConfirm: () => api(`/v1/oauth/grants/${enc(g.id)}`, { method: "DELETE" }),
-      });
-      if (ok) {
-        toast("App disconnected", { detail: g.client_name || "" });
-        load().catch(() => {});
-      }
-    },
-    { signal: ctx.signal },
-  );
-  await load();
-}
-
-// ---------- view ----------
 
 export async function render(ctx) {
-  const tab = ctx.params.tab || "cli";
-  const current = TABS.find((t) => t.id === tab);
-  if (!current) {
+  const { signal } = ctx;
+  const tab = ctx.params.tab || "";
+  const link = LINKS[tab];
+  const start = link ? link[0] : WAYS.find((w) => w.path === (tab && `/${tab}`))?.id;
+  if (!start) {
     navigate("#/developers", { replace: true });
     return;
   }
-  ctx.setTitle(current.label, "Developers");
-  ctx.setCrumbs([{ label: "Developers", href: "#/developers" }, { label: current.label }]);
-  ctx.root.innerHTML = String(html`<div class="page page--narrow">
-    ${pageHeader({ title: "Developers", description: "Connect locodeck to your terminal, CI, AI agents and scripts." })}
-    <nav class="tabs page-tabs" aria-label="Developer tools">${TABS.map(
-      (t) => html`<a class="tab" href="#/developers/${t.id}" ${t.id === tab ? html`aria-current="page"` : ""}>${icon(t.icon)}<span>${t.label}</span></a>`,
-    )}</nav>
-    <div class="docs" data-slot></div>
-  </div>`);
-  const slot = ctx.root.querySelector("[data-slot]");
-  if (tab === "cli") await cliTab(ctx, slot);
-  else if (tab === "mcp") await mcpTab(ctx, slot);
-  else if (tab === "api") apiTab(ctx, slot);
-  else if (tab === "tokens") await tokensTab(ctx, slot);
-  else if (tab === "apps") await appsTab(ctx, slot);
+  ctx.setTitle("Connect");
+  setHtml(
+    ctx.root,
+    html`<div data-bar>${pageBar({ title: "Connect" })}</div>
+      <div data-way><section class="tile way bone"></section></div>
+      <div class="two">${ownedTile({ id: "tokens", title: "Tokens" })}
+        <section class="tile list" data-signed aria-labelledby="signed-title"><div class="list__top"><h2 class="t-head" id="signed-title">Signed in</h2></div><div data-list>${bones(2)}</div></section></div>`,
+  );
+  const at = (sel) => ctx.root.querySelector(sel);
+
+  const s = {
+    way: start,
+    project: null,
+    facts: null,
+    app: 0,
+    asked: null,
+    tools: null,
+    showTools: false,
+    os: /Win/.test(navigator.platform || "") ? "windows" : "unix",
+    cmd: "pull",
+    word: "",
+    editing: true,
+    answer: "",
+  };
+
+  // ---------- the way in ----------
+
+  const paintTalk = () => {
+    const box = at("[data-talk]");
+    if (!box) return;
+    setHtml(box, !s.showTools ? chat : s.tools ? toolsMarkup(s.tools) : s.toolsError ? html`${errorBox({ box: true })}` : bones(3));
+    if (s.showTools && s.toolsError) showErrorBox(box.querySelector(".oops"), s.toolsError);
+  };
+  const loadTools = () => {
+    if (s.tools || s.toolsLoading) return;
+    s.toolsLoading = true;
+    s.toolsError = null;
+    fetchTools(signal)
+      .then(
+        (tools) => {
+          s.tools = tools;
+          const count = at("[data-tools] [data-count]");
+          if (count) count.textContent = plural(tools.length, "tool");
+        },
+        (err) => {
+          s.toolsError = err;
+        },
+      )
+      .finally(() => {
+        s.toolsLoading = false;
+        if (!signal.aborted && s.showTools) paintTalk();
+      });
+  };
+  const listen = () => {
+    const line = at("[data-wait]");
+    if (line && s.asked) watchForStrings(line, { slug: s.project.slug, signal, from: s.asked.from });
+  };
+  const paintWay = () => {
+    setHtml(at("[data-way]"), WAY[s.way](s));
+    if (s.way !== "agent") return;
+    paintTalk();
+    loadTools();
+    listen();
+  };
+  const paintBar = () => {
+    setHtml(
+      at("[data-bar]"),
+      pageBar({
+        title: "Connect",
+        actions: html`${projects.length > 1 ? html`<button type="button" class="btn btn--block btn--lg connect__project" data-projects aria-haspopup="menu" aria-expanded="false" aria-label="Project: ${s.project.name}"><span class="truncate">${s.project.name}</span>${icon("chevron-down")}</button>` : ""}
+          <div class="group connect__ways" role="group" aria-label="Way to connect">${WAYS.map((w) => html`<button type="button" class="btn btn--lg" aria-pressed="${String(w.id === s.way)}" data-go="${w.id}">${icon(w.icon)}<span>${w.label}</span></button>`)}</div>`,
+      }),
+    );
+  };
+
+  // someone whose seat is suspended cannot open the project, so its lines would not work either
+  const projects = (await listProjects()).filter((p) => !p.suspended);
+  if (signal.aborted) return;
+  const choose = async (slug) => {
+    const project = slug ? await getProject(slug, { force: true }) : null;
+    const facts = await factsOf(project, signal);
+    if (signal.aborted) return;
+    Object.assign(s, { project, facts, asked: null, answer: "" });
+    paintBar();
+    paintWay();
+  };
+  const wanted = [ctx.query.get("project"), lastProject(), projects[0]?.slug].find((slug) => projects.some((p) => p.slug === slug));
+
+  ctx.root.addEventListener(
+    "click",
+    async (e) => {
+      const btn = e.target.closest("button");
+      if (!btn || btn.disabled) return;
+      const d = btn.dataset;
+      if (d.go) {
+        s.way = d.go;
+        setPath(`/developers${WAYS.find((w) => w.id === d.go).path}`);
+        for (const b of ctx.root.querySelectorAll("[data-go]")) b.setAttribute("aria-pressed", String(b === btn));
+        paintWay();
+      } else if (btn.matches("[data-projects]")) {
+        openMenu(btn, {
+          label: "Project",
+          align: "end",
+          search: projects.length > 8,
+          searchPlaceholder: "Find a project",
+          items: projects.map((p) => ({
+            label: p.name,
+            current: p.slug === s.project.slug,
+            onSelect: () => {
+              setQuery({ project: p.slug });
+              choose(p.slug).then(
+                () => !signal.aborted && at("[data-projects]")?.focus(),
+                (err) => !signal.aborted && toastError(err, "Didn’t open"),
+              );
+            },
+          })),
+        });
+      } else if (d.app) {
+        s.app = Number(d.app);
+        for (const b of ctx.root.querySelectorAll("[data-app]")) b.setAttribute("aria-pressed", String(b === btn));
+        setHtml(at("[data-code]"), appCode(mcpApps()[s.app]));
+      } else if (btn.matches("[data-tools]")) {
+        s.showTools = !s.showTools;
+        btn.setAttribute("aria-pressed", String(s.showTools));
+        if (s.showTools) loadTools();
+        paintTalk();
+      } else if (btn.matches("[data-prompt]")) {
+        if (!(await copyText(agentSetupPrompt({ project: s.project })))) return toastError(new Error("The browser refused. Allow the clipboard for this page."), "Not copied");
+        if (s.asked) return announce("Copied, paste it");
+        s.asked = { from: s.project.key_count };
+        setHtml(btn, html`${icon("check")}<span>Copied, paste it</span>`);
+        at("[data-asked]").hidden = false;
+        listen();
+        announce("Copied, paste it");
+      } else if (d.os) {
+        s.os = d.os;
+        paintWay();
+        at(`[data-os="${s.os}"]`).focus({ preventScroll: true });
+      } else if (d.cmd) {
+        s.cmd = d.cmd;
+        for (const b of ctx.root.querySelectorAll("[data-cmd]")) b.setAttribute("aria-pressed", String(b === btn));
+        const { code, said } = cliLines(s.facts, s.os)[s.cmd];
+        setHtml(at(".lines li:last-child"), cliLine(3, code, said));
+      } else if (btn.matches("[data-edit]")) {
+        s.editing = !s.editing;
+        paintWay();
+        (at("#demo-text") || at("[data-edit]")).focus();
+      } else if (btn.matches("[data-send]")) send(btn);
+    },
+    { signal },
+  );
+  ctx.root.addEventListener(
+    "submit",
+    (e) => {
+      if (!e.target.matches("[data-demo]")) return;
+      e.preventDefault();
+      s.word = e.target.elements.text.value.trim() || "Nhắc tôi";
+      s.editing = false;
+      paintWay();
+      at("[data-edit]").focus();
+      announce("Saved on the example page");
+    },
+    { signal },
+  );
+
+  // Runs the call for real, as the person signed in here.
+  const send = async (btn) => {
+    setBusy(btn, true, "Sending");
+    const began = performance.now();
+    let text;
+    let code = 0;
+    try {
+      const res = await authFetch(s.facts.call, { signal });
+      code = res.status;
+      text = await res.text();
+      try {
+        text = JSON.stringify(JSON.parse(text), null, 2);
+      } catch {
+        // shown as it came
+      }
+    } catch (err) {
+      if (signal.aborted) return;
+      text = err.message;
+    }
+    if (signal.aborted) return;
+    setBusy(btn, false);
+    const lines = text.split("\n");
+    const cut = lines.length > MAX_LINES ? `${lines.slice(0, MAX_LINES).join("\n")}\n…` : text;
+    s.answer = html`<span class="way__code${code >= 200 && code < 300 ? "" : " is-bad"}">${code || "No answer"}</span> <i>${Math.round(performance.now() - began)} ms</i>\n<code>${raw(highlight(cut, "json"))}</code>`;
+    const box = at("[data-answer]");
+    if (box) setHtml(box, s.answer);
+  };
+
+  // ---------- tokens, and what is signed in ----------
+
+  const signed = { sessions: null, grants: null, all: false };
+  const signedList = at("[data-signed] [data-list]");
+  const sessionName = (t) => (t.current ? "This browser" : t.name === "signup" ? "Sign-up" : "Log-in");
+  const used = (at) => (at ? html`Used ${timeAgo(at)}` : "Never used");
+  const paintSigned = () => {
+    if (!signed.sessions || !signed.grants) return;
+    const apps = signed.grants.map((g) => ({
+      id: `app:${g.id}`,
+      name: g.client_name || hostOf(g.client_uri || g.client_id) || "Unnamed app",
+      look: personLook(g.client_id),
+      glyph: "bot",
+      line: used(g.last_used_at),
+      scopes: g.scopes || [],
+      at: g.last_used_at || g.created_at,
+      word: "Disconnect",
+    }));
+    const sessions = signed.sessions.map((t) => ({
+      id: `session:${t.id}`,
+      name: sessionName(t),
+      look: { palette: "peri", shape: "cookie9" },
+      glyph: "globe",
+      line: t.current ? `Since ${fmtDay(t.created_at)}` : html`Since ${fmtDay(t.created_at)}, used ${timeAgo(t.last_used_at, "never")}`,
+      here: t.current,
+      at: t.last_used_at || t.created_at,
+      word: "Sign out",
+    }));
+    sessions.sort((a, b) => Number(Boolean(b.here)) - Number(Boolean(a.here)) || String(b.at).localeCompare(String(a.at)));
+    const rows = [...apps, ...sessions];
+    const shown = signed.all ? rows : rows.slice(0, Math.max(MAX_SIGNED, apps.length + 1));
+    setHtml(
+      signedList,
+      html`<ul>${shown.map(
+        (r) => html`<li data-id="${r.id}"><span class="shape s-${r.look.shape} l-${r.look.palette}" aria-hidden="true">${icon(r.glyph)}</span><span class="grow"><b class="truncate">${r.name}</b><span class="t-label">${r.line}</span></span>${r.scopes ? scopeIcons(r.scopes) : ""}${r.here ? chip("This one", "good") : html`<button type="button" class="btn btn--text" data-end aria-label="${r.word} ${r.name}"><span data-word>${r.word}</span></button>`}</li>`,
+      )}</ul>${shown.length < rows.length ? html`<button type="button" class="btn" data-all>${`Show all ${rows.length}`}</button>` : ""}`,
+    );
+  };
+  const failSigned = (err) => {
+    if (signal.aborted || err?.name === "AbortError") return;
+    setHtml(signedList, html`${errorBox({ box: true })}<p><button type="button" class="btn" data-again>${icon("refresh-cw")}<span>Try again</span></button></p>`);
+    showErrorBox(signedList.querySelector(".oops"), err);
+  };
+  const loadSigned = () =>
+    Promise.all([
+      api("/v1/oauth/grants", { signal }).then((res) => {
+        signed.grants = res.data || [];
+      }),
+      // its error shows in the tile of tokens; here only the log-ins are missing
+      signed.sessions || tokens.load().then(() => {
+        if (!signed.sessions) throw new Error("The log-ins did not load.");
+      }),
+    ]).then(() => !signal.aborted && paintSigned(), failSigned);
+
+  const tokens = owned(at('[data-owned="tokens"]'), {
+    signal,
+    path: "/v1/auth/tokens",
+    only: (t) => !isSession(t),
+    form: () =>
+      makerForm({
+        fields: html`<div class="field field--block"><label for="token-name">Name</label><input id="token-name" name="name" placeholder="Laptop" maxlength="100" autocomplete="off" /></div>`,
+        submit: "Make token",
+      }),
+    body: (fd) => {
+      const name = String(fd.get("name") || "").trim();
+      if (!name) throw fieldError("name", "Name it after where it goes");
+      if (isSession({ name })) throw fieldError("name", "That name is taken by log-ins");
+      return { name };
+    },
+    fresh: (made) => html`${freshSecret(made.token, { label: "Copy token", note: "It can do everything you can, in every project." })}${codeBlock(`locodeck login --token ${made.token}`, { label: "Copy the log-in line" })}`,
+    row: (t) => html`<li data-id="${t.id}"><span class="shape s-cookie6 l-amber" aria-hidden="true">${icon("key")}</span><span class="grow"><b class="truncate">${t.name}</b><span class="t-label">${used(t.last_used_at)}</span></span><button type="button" class="btn btn--text" data-drop aria-label="Revoke ${t.name}"><span data-word>Revoke</span></button></li>`,
+    empty: "For scripts and other tools. A token is you, everywhere.",
+    what: (t) => t.name,
+    onPaint: (items) => {
+      signed.sessions = items.filter(isSession);
+      paintSigned();
+    },
+  });
+
+  signedList.addEventListener(
+    "click",
+    async (e) => {
+      if (e.target.closest("[data-all]")) {
+        const next = signedList.querySelectorAll("li").length;
+        signed.all = true;
+        paintSigned();
+        signedList.querySelectorAll("li")[next]?.querySelector("button")?.focus({ preventScroll: true });
+        return;
+      }
+      if (e.target.closest("[data-again]")) {
+        setHtml(signedList, bones(2));
+        loadSigned();
+        return;
+      }
+      const btn = e.target.closest("[data-end]");
+      if (!btn) return;
+      const [kind, id] = btn.closest("[data-id]").dataset.id.split(/:(.*)/s);
+      const name = btn.closest("li").querySelector("b").textContent;
+      if (!sure(btn, `${btn.textContent.trim()} ${name}`)) return;
+      setBusy(btn, true);
+      try {
+        if (kind === "app") {
+          await api(`/v1/oauth/grants/${enc(id)}`, { method: "DELETE" });
+          signed.grants = signed.grants.filter((g) => g.id !== id);
+          if (!signal.aborted) paintSigned();
+        } else await tokens.remove(id);
+        if (!signal.aborted) announce(`${name} is signed out`);
+      } catch (err) {
+        if (signal.aborted) return;
+        setBusy(btn, false);
+        toastError(err, `Still signed in: ${name}`);
+      }
+    },
+    { signal },
+  );
+
+  const lists = loadSigned();
+  await choose(wanted);
+  if (!link?.[1] || signal.aborted) return;
+  // from the CLI: straight to the tile it names, once it has its rows
+  await lists;
+  if (!signal.aborted) at(link[1] === "tokens" ? '[data-owned="tokens"]' : "[data-signed]").scrollIntoView({ block: "start" });
 }

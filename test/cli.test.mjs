@@ -78,6 +78,15 @@ test("cli login with token + whoami + projects", async () => {
   assert.equal(projects.data[0].slug, "cli-demo");
 });
 
+test("cli --help and --version answer without a command, as help and version do", async () => {
+  for (const [flag, command] of [["--help", "help"], ["--version", "version"]]) {
+    const asked = cli([flag], state.dir);
+    assert.equal(asked.status, 0, asked.stderr);
+    assert.equal(asked.stdout, cli([command], state.dir).stdout);
+    assert.ok(asked.stdout.trim());
+  }
+});
+
 test("cli init writes link file", async () => {
   const link = cliJson(["init", "--project", "cli-demo"], state.dir);
   assert.equal(link.project, "cli-demo");
@@ -1133,7 +1142,7 @@ test("logout says when the instance did not confirm that it revoked the login", 
     assert.equal(
       text.stderr,
       `warning: ${failingBase} did not confirm that it revoked the login (HTTP 500), so it is only gone from this machine: ` +
-        `revoke it in the dashboard, under Developers, Personal access tokens (${failingBase}/#/developers/tokens)\n`,
+        `revoke it in the dashboard, under Connect, Tokens (${failingBase}/#/developers/tokens)\n`,
     );
     assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")), {});
   } finally {

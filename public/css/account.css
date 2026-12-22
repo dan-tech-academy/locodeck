@@ -68,6 +68,58 @@
 .alarm .shape .icon { width: 36px; height: 36px; }
 .alarm h2 { flex: 1 1 260px; }
 
+/* ---------- connect ---------- */
+
+.connect__project { max-width: 260px; }
+.connect__project .icon { width: 18px; height: 18px; }
+.way { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 28px; min-height: 640px; }
+.way.bone { min-height: 640px; }
+.way--one { grid-template-columns: minmax(0, 1fr); align-content: space-between; }
+.way__say { display: grid; grid-template-columns: minmax(0, 1fr); align-content: space-between; gap: 24px; }
+.way__say > .stack:last-child { gap: 12px; }
+.way__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+.way__show { min-width: 0; padding: 28px; border-radius: 36px; background: color-mix(in oklab, var(--block) 62%, transparent); }
+.way pre.way__show { max-height: 640px; background: var(--ink); font-size: 1.0625rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.way__code { display: inline-block; margin-bottom: 16px; padding: 4px 14px; border-radius: 14px; background: var(--code-strong); color: #04251b; font-weight: 700; }
+.way__code.is-bad { background: #ffb4ab; color: #690005; }
+[data-asked] { display: grid; gap: 4px; padding-inline-start: 4px; }
+
+/* what to say to an agent, and what it can do */
+.talk { display: flex; flex-direction: column; gap: 12px; }
+.talk > .chip { align-self: flex-start; background: color-mix(in oklab, var(--l-wave) 40%, transparent); color: var(--l-on); }
+.talk > .chip:hover { background: color-mix(in oklab, var(--l-wave) 62%, transparent); }
+.talk > .chip[aria-pressed="true"] { background: var(--l-strong); color: var(--l-on-strong); }
+.talk__say { display: grid; grid-template-columns: minmax(0, 1fr); align-content: end; gap: 12px; flex: 1; }
+.talk .bubble--me { background: var(--l-strong); color: var(--l-on-strong); }
+.talk .bubble--it { background: var(--block); color: var(--on-surface); }
+.talk .bubble .chips { margin-top: 12px; }
+.talk .chip:not(.chip--warn, .chip--tap) { background: var(--l-bg); color: var(--l-on); }
+.talk__kind { display: grid; gap: 10px; }
+.talk__kind + .talk__kind { margin-top: 8px; }
+.talk__kind h3 { display: flex; align-items: center; gap: 8px; }
+.talk__kind .icon { width: 18px; height: 18px; }
+
+/* the terminal, line by line */
+.lines { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.lines li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 20px; padding: 22px 26px; border-radius: 40px; background: var(--ink-fill); }
+.lines .shape { --size: 72px; background: var(--code-strong); color: #04251b; font-size: 1.625rem; }
+.lines .codebox { display: grid; gap: 4px; padding: 0; border-radius: 12px; background: none; font-size: 1.1875rem; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lines .btn--icon { background: var(--ink); color: var(--on-ink); }
+.way__cmds .chip { background: var(--ink-fill); color: var(--on-ink); }
+.way__cmds .chip[aria-pressed="true"] { background: var(--code-strong); color: #04251b; }
+
+/* a page of theirs, edited in place */
+.page2 { display: grid; align-content: space-between; gap: 24px; }
+.page2__keys { display: flex; align-items: center; gap: 14px; }
+.page2__keys kbd { padding: 18px 28px; border-radius: 22px; background: var(--block); color: var(--on-surface); font: inherit; font-size: 1.375rem; font-weight: 720; }
+.page2__keys .shape { --size: 72px; background: var(--l-strong); color: var(--l-on-strong); }
+.page2__keys .shape .icon { width: 32px; height: 32px; }
+.mini { display: grid; gap: 14px; padding: 24px; border-radius: 36px; background: var(--block); color: var(--on-surface); }
+.mini__str { appearance: none; height: 72px; border: 0; border-radius: 36px; background: var(--attention-container); color: var(--on-attention-container); font: inherit; font-size: 1.25rem; font-weight: 700; cursor: pointer; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade); }
+.mini__str:hover { border-radius: 22px; }
+.mini__str.is-set { background: var(--l-strong); color: var(--l-on-strong); }
+.mini__edit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
+
 /* ---------- smaller screens ---------- */
 
 @media (max-width: 920px) {
@@ -76,6 +128,10 @@
   .bill > .gauge, .bill > .gauge + .gauge { grid-column: span 6; min-height: 300px; }
   .bill__price { margin-block: 20px; }
   .bill__seats .faces { margin-top: 20px; }
+  .way { grid-template-columns: minmax(0, 1fr); min-height: 0; padding: 28px; }
+  .way pre.way__show { max-height: 420px; }
+  .lines li { padding: 16px 18px; border-radius: 32px; }
+  .lines .shape { --size: 56px; font-size: 1.25rem; }
 }
 
 @media (max-width: 660px) {
@@ -95,6 +151,18 @@
   .faces--big .shape { --size: 56px; }
   .faces--big .icon { width: 24px; height: 24px; }
   .buys { --packs: 0.62; gap: 8px; }
+  .connect__project { max-width: 100%; }
+  .connect__ways { flex-wrap: nowrap; width: 100%; }
+  .connect__ways .btn { flex: 1 1 auto; min-width: 0; padding-inline: 10px; font-size: 1rem; }
+  .connect__ways .icon { display: none; }
+  .way { padding: 22px; gap: 20px; }
+  .way__show { padding: 20px; border-radius: 28px; }
+  .way .bubble { max-width: 94%; font-size: 1.0625rem; }
+  .way .row .btn--lg { padding-inline: 20px; }
+  .lines li { grid-template-columns: auto minmax(0, 1fr); gap: 10px 14px; }
+  .lines .codebox { grid-column: 1 / -1; grid-row: 2; font-size: 1rem; }
+  .lines .btn--icon { justify-self: end; }
+  .page2__keys kbd { padding: 14px 22px; }
   .alarm { padding: 20px; }
   .alarm .btn { width: 100%; }
 }

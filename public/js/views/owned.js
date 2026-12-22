@@ -83,15 +83,17 @@ export function wireMaker(form, { signal, busy, send, onDone }) {
 // Brings a tile to life. `path` is where its things live in the API: GET lists them, POST with what
 // `body(FormData)` returns makes one, DELETE below it takes one away. `form()` is the form, `fresh`
 // what is shown once for one just made, `row` an <li data-id>, `empty` the line for none, and `what`
-// the name for a screen reader. `onPaint` runs after every drawing of the list.
-export function owned(tile, { signal, path, form, body, busy = "Making", fresh, row, empty, what, onPaint = () => {} }) {
+// the name for a screen reader. `only` picks what the tile lists out of what the API sends; `onPaint`
+// runs after every drawing of the list, with everything.
+export function owned(tile, { signal, path, form, body, busy = "Making", fresh, row, empty, what, only = () => true, onPaint = () => {} }) {
   const $ = (sel) => tile.querySelector(sel);
   const [make, once, list, opener] = [$("[data-make]"), $("[data-fresh]"), $("[data-list]"), $("[data-new]")];
   let items = [];
   let freshId = "";
 
   const paint = () => {
-    setHtml(list, items.length ? html`<ul>${items.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
+    const listed = items.filter(only);
+    setHtml(list, listed.length ? html`<ul>${listed.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
     onPaint(items);
   };
   const load = async () => {

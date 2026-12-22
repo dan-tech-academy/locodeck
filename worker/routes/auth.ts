@@ -108,8 +108,8 @@ authRoutes.get("/tokens", async (c) => {
   const rows = await c.env.DB
     .prepare("SELECT id, name, created_at, last_used_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC")
     .bind(actor.userId)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<{ id: string; name: string; created_at: string; last_used_at: string | null }>();
+  return json({ data: (rows.results ?? []).map((t) => ({ ...t, current: t.id === actor.tokenId })) });
 });
 
 authRoutes.post("/tokens", async (c) => {

@@ -755,12 +755,13 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Token: {
     type: "object",
-    required: ["id", "name", "created_at", "last_used_at"],
+    required: ["id", "name", "created_at", "last_used_at", "current"],
     properties: {
       id: UUID,
       name: { type: "string", description: "Label. Tokens issued by signup and login are named signup and login." },
       created_at: TIMESTAMP,
       last_used_at: { ...NULLABLE_TIMESTAMP, description: "Time of the last request made with the token; null if unused." },
+      current: { type: "boolean", description: "Whether this request was made with the token. Deleting it signs the caller out." },
     },
   },
   TokenCreateRequest: {
@@ -3063,8 +3064,8 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("The user's PATs.", listOf("Token"), {
           data: [
-            { id: TOKEN_ID, name: "ci", created_at: T2, last_used_at: T3 },
-            { id: "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4e6a59", name: "signup", created_at: T1, last_used_at: null },
+            { id: TOKEN_ID, name: "ci", created_at: T2, last_used_at: null, current: false },
+            { id: "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4e6a59", name: "signup", created_at: T1, last_used_at: T3, current: true },
           ],
         }),
       },

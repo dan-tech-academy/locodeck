@@ -211,6 +211,20 @@ test("an account gets a link at most every 2 minutes and 5 a day; asking more an
   assert.equal(emailsTo(user.email).length, 2);
 });
 
+test("the list of tokens marks the one that asks, and only that one", async () => {
+  const user = await newUser("tokens");
+  const script = expectStatus(await post("/v1/auth/tokens", { name: "script" }, user.token), 201);
+  const session = expectStatus(await logIn(user, PASSWORD), 200).token;
+  const seenBy = async (token) => {
+    const { data } = expectStatus(await get("/v1/auth/tokens", token), 200);
+    assert.deepEqual(data.map((t) => t.name).sort(), ["login", "script", "signup"]);
+    return data.filter((t) => t.current).map((t) => t.name);
+  };
+  assert.deepEqual(await seenBy(user.token), ["signup"]);
+  assert.deepEqual(await seenBy(script.token), ["script"]);
+  assert.deepEqual(await seenBy(session), ["login"]);
+});
+
 test("a reset link sets the password once, signs in and ends every other access to the account", { skip: SKIP }, async () => {
   const user = await newUser("reset");
   const project = await newProject(user, "reset");

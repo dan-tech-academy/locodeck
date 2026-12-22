@@ -60,6 +60,14 @@ export function setQuery(values) {
   history.replaceState(history.state, "", `#${path}${qs ? `?${qs}` : ""}`);
 }
 
+// Rewrite the path of the current address, its query kept, without re-rendering: for a view that
+// switches a part of itself in place.
+export function setPath(path) {
+  const { query } = parseHash();
+  const qs = query.toString();
+  history.replaceState(history.state, "", `#${path}${qs ? `?${qs}` : ""}`);
+}
+
 export function currentHash() {
   return location.hash || "#/";
 }

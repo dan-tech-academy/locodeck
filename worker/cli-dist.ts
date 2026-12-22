@@ -104,7 +104,7 @@ case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;
   *) echo "Add it to your PATH:  export PATH=\\"$INSTALL_DIR:\\$PATH\\"" ;;
 esac
-echo "Next: locodeck login --token <token>   (create one at $ORIGIN/#/developers)"
+echo "Next: locodeck login --token <token>   (create one at $ORIGIN/#/developers/tokens)"
 `;
 }
 
@@ -133,6 +133,6 @@ if (-not (($userPath -split ";") -contains $Dir)) {
   Write-Host "Added $Dir to your user PATH. Open a new terminal to use it."
 }
 Write-Host "Installed locodeck to $Dir"
-Write-Host "Next: locodeck login --token <token>   (create one at $Origin/#/developers)"
+Write-Host "Next: locodeck login --token <token>   (create one at $Origin/#/developers/tokens)"
 `;
 }

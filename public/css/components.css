@@ -488,6 +488,7 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
   /* what a row can do goes below its name when both do not fit on one line */
   .list li { flex-wrap: wrap; gap: 8px 12px; padding: 12px 8px 12px 12px; }
   .list li > :is(.grow, .hook__main) { flex: 1 1 170px; }
+  .list li:has(> .chip:last-child) > .grow { flex-basis: 120px; }
   .list li > .btn { margin-inline-start: auto; }
   .list li > .btn + .btn { margin-inline-start: 0; }
   .maker__end { gap: 12px 8px; }
