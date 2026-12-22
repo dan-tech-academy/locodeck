@@ -311,6 +311,7 @@ button.mate { cursor: pointer; }
 /* out of the project: pale, round and a little smaller, and one press brings them back */
 .mate[aria-pressed="false"] .shape { --s: var(--shape-circle); background: var(--block); color: var(--on-surface-variant); scale: 0.82; }
 button.mate:hover .shape { scale: 1.06; }
+.mate.is-armed .shape { --s: var(--shape-sunny); background: var(--error-container); color: var(--on-error-container); }
 button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
 .set__people { display: flex; align-items: center; gap: 32px; }
 

@@ -153,20 +153,22 @@ export async function render(ctx) {
   s.open = entries.find((e) => e.id === asked) || (asked || wanted ? null : entries.find((e) => e.id === FIRST) || null);
   s.group = s.open?.group || groups.find(([name]) => name === wanted)?.[0] || groups[0][0];
 
-  // What a field starts with: the project at hand where the call is about one, else the document's example.
-  const start = (p) => {
-    const mine = facts && { slug: facts.slug, language: facts.lang, tag: facts.lang, languages: facts.lang, key: facts.key }[p.name];
+  // What a field starts with. A call that only reads is about the project at hand; one that changes
+  // something keeps the document's example, so that a line copied from here does no harm.
+  const start = (call, p) => {
+    const mine = facts && call.method === "get" && { slug: facts.slug, language: facts.lang, tag: facts.lang, languages: facts.lang, key: facts.key }[p.name];
     return mine || p.value;
   };
   const formOf = (call) => {
     if (!s.forms.has(call.id)) {
       s.forms.set(call.id, {
-        values: Object.fromEntries(call.params.map((p) => [p.name, start(p)])),
+        values: Object.fromEntries(call.params.map((p) => [p.name, start(call, p)])),
         shown: new Set(call.params.filter((p) => p.in === "query" && p.shown).map((p) => p.name)),
         look: call.params.find((p) => p.choices.length && p.shown)?.name || "",
         body: call.body?.example || "",
         code: call.answers[0]?.code || "",
         live: null,
+        sent: 0,
       });
     }
     return s.forms.get(call.id);
@@ -322,6 +324,8 @@ export async function render(ctx) {
     const hole = slotsOf(call, form.shown).find((p) => p.required && !form.values[p.name]);
     if (hole) return at(`[data-slot="${hole.name}"]`).focus();
     const btn = at("[data-send]");
+    // sent again before it was answered: the newest answer is the one to show
+    const mine = ++form.sent;
     setBusy(btn, true, "Sending");
     const began = performance.now();
     const live = { code: 0, said: "", text: "", image: "" };
@@ -344,11 +348,11 @@ export async function render(ctx) {
       if (signal.aborted) return;
       live.said = err.message;
     }
-    if (signal.aborted) return;
+    if (signal.aborted || mine !== form.sent) return revoke({ live });
     revoke(form);
     form.live = live;
     form.code = "live";
-    if (s.open !== call || !btn.isConnected) return;
+    if (s.open !== call) return;
     setBusy(btn, false);
     paintAnswer();
     if (s.more) paintDetails();
@@ -382,7 +386,7 @@ export async function render(ctx) {
       else if (d.add) {
         s.form.shown.add(d.add);
         s.form.look = d.add;
-        if (!s.form.values[d.add]) s.form.values[d.add] = start(s.open.params.find((p) => p.name === d.add));
+        if (!s.form.values[d.add]) s.form.values[d.add] = start(s.open, s.open.params.find((p) => p.name === d.add));
         paintUrl();
         paintOptions();
         paintAbout();
@@ -450,7 +454,7 @@ export async function render(ctx) {
     (e) => {
       if (e.key === "Enter" && e.target.dataset?.slot && s.open.method === "get") {
         e.preventDefault();
-        send();
+        if (!e.repeat) send();
       }
     },
     { signal },

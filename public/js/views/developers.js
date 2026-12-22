@@ -239,13 +239,23 @@ export async function render(ctx) {
   // someone whose seat is suspended cannot open the project, so its lines would not work either
   const projects = (await listProjects()).filter((p) => !p.suspended);
   if (signal.aborted) return;
+  // The project picked last is the one that shows, however late an earlier one arrives. True once it
+  // is on the page.
+  let picks = 0;
   const choose = async (slug) => {
-    const project = slug ? await getProject(slug, { force: true }) : null;
-    const facts = await exampleFacts(project, signal);
-    if (signal.aborted) return;
-    Object.assign(s, { project, facts, asked: null, answer: "" });
+    const mine = ++picks;
+    try {
+      const project = slug ? await getProject(slug, { force: true }) : null;
+      const facts = await exampleFacts(project, signal);
+      if (signal.aborted || mine !== picks) return false;
+      Object.assign(s, { project, facts, asked: null, answer: "" });
+    } catch (err) {
+      if (mine === picks) throw err;
+      return false;
+    }
     paintBar();
     paintWay();
+    return true;
   };
   const wanted = [ctx.query.get("project"), lastProject(), projects[0]?.slug].find((slug) => projects.some((p) => p.slug === slug));
 
@@ -272,7 +282,7 @@ export async function render(ctx) {
             onSelect: () => {
               setQuery({ project: p.slug });
               choose(p.slug).then(
-                () => !signal.aborted && at("[data-projects]")?.focus(),
+                (shown) => shown && at("[data-projects]").focus(),
                 (err) => !signal.aborted && toastError(err, "Didn’t open"),
               );
             },

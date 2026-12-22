@@ -191,6 +191,8 @@ export function authForm(container, { mode = "login", title, onSuccess, onName =
         const res = await api(`/v1/auth/${isNew ? "signup" : "login"}`, { method: "POST", body });
         clearSession();
         setToken(res.token);
+        // the next person on this computer starts with an empty form
+        typed.email = "";
         onSuccess?.(res);
       } catch (err) {
         if (signal?.aborted) return;

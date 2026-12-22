@@ -55,7 +55,7 @@ export async function render(ctx) {
 
   page(html`
     <section class="price__head">
-      <h1 class="t-hero">Free, then <span class="num nowrap"><span data-from>${from()}</span>.</span></h1>
+      <h1 class="t-hero">${from() ? html`Free, then <span class="num nowrap"><span data-from>${from()}</span>.</span>` : "Free to start."}</h1>
       <div class="row">
         ${selling
           ? ""
@@ -82,7 +82,7 @@ export async function render(ctx) {
 
   const paint = () => {
     const mark = root.querySelector("[data-from]");
-    mark.textContent = from();
+    if (mark) mark.textContent = from();
     for (const plan of plans) {
       const card = root.querySelector(`[data-plan="${plan.id}"]`);
       const { amount, period, shut } = planFigures(plan, { people, yearly });

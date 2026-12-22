@@ -144,10 +144,14 @@ export function openMenu(trigger, { items, align = "start", search = false, sear
         list[list.length - 1]?.focus();
       } else if (e.key === "Enter" && e.target === searchInput) {
         e.preventDefault();
-        if (list[0]) activate(list[0]);
-      } else if ((e.key === " " || e.key === "Enter") && e.target.classList?.contains("menu__item") && e.target.tagName !== "A") {
-        e.preventDefault();
-        activate(e.target);
+        if (!list[0] || e.repeat) return;
+        if (list[0].tagName === "A") list[0].click();
+        else activate(list[0]);
+      } else if ((e.key === " " || e.key === "Enter") && e.target.classList?.contains("menu__item")) {
+        const isLink = e.target.tagName === "A";
+        // a key held down is one press, and a link is the browser's to open
+        if (e.repeat || !isLink) e.preventDefault();
+        if (!e.repeat && !isLink) activate(e.target);
       } else if (e.key.length === 1 && e.target !== searchInput && /\S/.test(e.key)) {
         clearTimeout(typedTimer);
         typed += e.key.toLowerCase();

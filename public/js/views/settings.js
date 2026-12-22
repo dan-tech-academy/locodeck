@@ -10,7 +10,7 @@ import { personShape, wave } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
+import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBusy, showErrorBox, sure, switchButton } from "../ui/widgets.js";
 import { creatorLabel, isMemberProject, personLabel } from "../team.js";
 import { SCOPES, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
 import { openProject } from "./shared.js";
@@ -273,7 +273,7 @@ function hooksTile(ctx, slug) {
 function mate(p, { you, flips }) {
   const name = personLabel(p);
   const note = p.role === "owner" ? "Owner" : p.suspended ? "No seat" : "";
-  const face = html`${personShape({ id: p.user_id, name: p.name, email: p.email })}<span class="truncate">${you ? "You" : name}</span>${note ? html`<small>${note}</small>` : ""}`;
+  const face = html`${personShape({ id: p.user_id, name: p.name, email: p.email })}<span class="truncate" data-word>${you ? "You" : name}</span>${note ? html`<small>${note}</small>` : ""}`;
   return flips && p.role !== "owner"
     ? html`<button type="button" class="mate" aria-pressed="${String(p.inside)}" data-person="${p.user_id}" data-tip="${p.email || name}">${face}</button>`
     : html`<span class="mate">${face}</span>`;
@@ -401,8 +401,9 @@ export async function render(ctx) {
 
   // ---------- people ----------
 
-  // The owner sees the whole team, those outside this project too, and lets each one in or out with a
-  // press. Someone let out of their last project stays on the team, so the next press lets them back in.
+  // The owner sees the whole team, those outside this project too, and lets each one in with a press
+  // and out with a second one: the keys and webhooks they made here stop with them. Someone let out of
+  // their last project stays on the team, so the next press lets them back in.
   const crew = $("[data-crew]");
   let people = [];
   const loadPeople = async () => {
@@ -427,6 +428,7 @@ export async function render(ctx) {
     if (!p || btn.hasAttribute("aria-busy")) return;
     const name = personLabel(p);
     const next = !p.inside;
+    if (!next && !sure(btn, name, "Take out?")) return;
     btn.setAttribute("aria-pressed", String(next));
     btn.setAttribute("aria-busy", "true");
     try {
@@ -438,7 +440,8 @@ export async function render(ctx) {
       }
       p.inside = next;
       if (signal.aborted) return;
-      announce(next ? `${name} is in this project` : `${name} is out of this project`);
+      if (next) announce(`${name} is in this project`);
+      else toast(`${name} is out`, { type: "info", detail: "Still has a seat on your team." });
       // their keys and webhooks stop or start working with them
       keys.load();
       hooks.load();

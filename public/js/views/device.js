@@ -4,7 +4,7 @@
 // then approves or refuses. The key itself goes to the terminal that asked, never to this page.
 import { api, getToken, enc } from "../api.js";
 import { navigate } from "../router.js";
-import { getMe, logout } from "../session.js";
+import { getMe, listProjects, logout } from "../session.js";
 import { answerStage, askMe, askPage } from "../ui/ask.js";
 import { html, fmtRelative } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -115,13 +115,21 @@ export async function render(ctx) {
     });
   const showDenied = () => answer("Kept out.", "Nothing was shared.", { actions: projects });
 
-  const showNoAccess = (req, me) =>
-    answer("Not one of your projects.", html`<strong>${req.requested_project}</strong> can be opened by its owner, or by someone who works in it.`, {
+  const showNoAccess = async (req, me) => {
+    // the API tells no one whether a project exists, so it says the same to someone who is paused there
+    const mine = await listProjects({ force: true }).catch(() => []);
+    if (ctx.signal.aborted) return;
+    const paused = mine.some((p) => p.slug === req.requested_project && p.suspended);
+    const message = paused
+      ? html`<strong>${req.requested_project}</strong> opens again when its owner has a seat for you.`
+      : html`<strong>${req.requested_project}</strong> can be opened by its owner, or by someone who works in it.`;
+    answer(paused ? "You are paused there." : "Not one of your projects.", message, {
       last: "Waiting for the decision...",
       slug: req.requested_project,
       actions: html`<button type="button" class="btn btn--lang btn--xl" data-action="switch">Use another account</button>${projects}`,
       foot: askMe(me, { switchable: false }),
     });
+  };
 
   const showRequest = (req, me) => {
     const project = req.project;

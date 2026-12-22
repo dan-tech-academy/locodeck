@@ -75,12 +75,14 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
   const oops = $(".oops");
   const approveBtn = $('[data-do="approve"]');
   const saveBtn = $('[type="submit"]');
+  const closeBtn = $('[data-do="close"]');
   const fillBtn = $('[data-do="fill"]');
   area.value = held.text || "";
   // the text to translate stands where the translation will
   if (!isBase && row.base_text) area.placeholder = row.base_text;
 
-  const changed = () => area.value !== (held.text || "");
+  // a text field writes every line break as \n, so those of a file are no edit
+  const changed = () => area.value !== (held.text || "").replace(/\r\n?/g, "\n");
 
   // What the buttons say follows the text: the loud one is the next step.
   const sync = () => {
@@ -112,6 +114,10 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     approveBtn.classList.toggle("btn--lang", !changed() && waitsForReview(held));
     saveBtn.disabled = !changed();
     saveBtn.classList.toggle("btn--lang", changed());
+    // closing this way drops what was typed
+    const close = changed() ? "Cancel" : "Close";
+    closeBtn.setAttribute("aria-label", close);
+    closeBtn.dataset.tip = `${close} (Esc)`;
   };
 
   const fail = (err) => {

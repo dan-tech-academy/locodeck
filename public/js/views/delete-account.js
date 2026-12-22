@@ -29,7 +29,8 @@ export async function render(ctx) {
   const owned = ownedProjects(projects);
   const [billing, ...details] = await Promise.all([config.billing ? getBilling().catch(() => null) : null, ...owned.map((p) => getProject(p.slug).catch(() => null))]);
   if (ctx.signal.aborted) return;
-  const strings = details.reduce((n, p) => n + (Number(p?.key_count) || 0), 0);
+  // a number only when every project was read
+  const strings = details.every(Boolean) ? details.reduce((n, p) => n + p.key_count, 0) : 0;
   const people = team?.members?.length || 0;
   const plan = paidPlan(billing);
   const guest = projects.some(isMemberProject);
