@@ -12,7 +12,7 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, errorBox, fieldError, pageBar, setBusy, sure } from "../ui/widgets.js";
 import { BILLING_HREF, SEAT_PLANS, isUnlimited, ownSeatPrice, planName, priceLabel } from "../plans.js";
 import { inviteLink, ownedProjects, personLabel, twinId } from "../team.js";
-import { seatChange, seatsAfterConflict } from "./billing.js";
+import { accountAfterConflict, seatChange } from "./billing.js";
 import { wireMaker } from "./owned.js";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -265,10 +265,17 @@ export async function render(ctx) {
       await api("/v1/billing/seats", { method: "POST", body });
     } catch (err) {
       if (signal.aborted) return;
-      // seats bought elsewhere meanwhile: the next press counts from what Polar says now
-      const moved = seatsAfterConflict(account, err);
-      if (moved) account = moved;
+      // The account is not what the button counted from and named a price for: it shows what one more
+      // seat costs now, for another press.
+      const now = await accountAfterConflict(account, err);
+      if (signal.aborted) return;
       setBusy(btn, false);
+      if (now) {
+        account = now;
+        team.seats.allowed = account.seats?.allowed ?? team.seats.allowed;
+        paint();
+        ctx.root.querySelector("[data-add-seat]")?.focus({ preventScroll: true });
+      }
       toastError(err, "No seat added");
       return;
     }

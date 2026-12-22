@@ -602,6 +602,86 @@ test("a change from the month to the year bills a year now, and one back to the 
   assert.equal(view.subscription.current_period_end, next.current_period_end);
 });
 
+test("a plan confirmed for one outcome is refused when it would now have another, with nothing changed, charged or opened", { skip: SKIP }, async () => {
+  await startPolar();
+  const u = await newUser("confirmed");
+  const id = `sub_${u.id}`;
+  const send = (body) => post("/v1/billing/checkout", body, { token: u.token });
+  const bad = async (body, field) => {
+    const res = await send(body);
+    assert.deepEqual([res.status, res.body.error?.code, res.body.error?.details?.field], [400, "validation", field], JSON.stringify(res.body));
+  };
+  let mark = polar.requests.length;
+  for (const expected of ["", "later", "year", 1, null, true]) await bad({ product: "plus", expected }, "expected");
+  await bad({ product: "prod_pack_5k", expected: "checkout" }, "expected");
+  assert.deepEqual(requests(mark), [], "Polar is not asked");
+
+  // `stored` is the subscription the account shows and `live` the one Polar has, null for none; the
+  // page behind the press was older than both
+  const read = `GET /v1/subscriptions/${id}`;
+  const on = (product_id, period = PERIOD) => subscription(u, { product_id, ...period, modified_at: iso(Date.now()) });
+  for (const [why, { stored, live = stored, product, interval, expected, now, asked }] of Object.entries({
+    // paid by the month, on a page that still shows Free and its payment page: the card would pay a year
+    "just paid": { stored: on("prod_plus"), product: "plus", interval: "year", expected: "checkout", now: "now", asked: [read] },
+    // the page showed Pro, so that Plus was to wait for the renewal
+    "moved to Plus": { stored: on("prod_plus"), product: "plus", interval: "year", expected: "next_period", now: "now", asked: [read] },
+    // the page showed the month
+    "moved to the year": { stored: on("prod_plus_yearly", YEAR), product: "pro", interval: "month", expected: "now", now: "next_period", asked: [] },
+    "moved to the year in Polar": { stored: on("prod_plus"), live: on("prod_plus_yearly", YEAR), product: "pro", interval: "month", expected: "now", now: "next_period", asked: [read] },
+  })) {
+    await webhook("subscription.updated", stored);
+    polar.subscriptions.set(id, live);
+    mark = polar.requests.length;
+    const res = await send({ product, interval, expected });
+    assert.equal(res.status, 409, `${why}: ${JSON.stringify(res.body)}`);
+    assert.deepEqual([res.body.error.code, res.body.error.details], ["conflict", { effective: now }], why);
+    assert.equal(res.body.error.message, "The plan has changed since this was confirmed, so nothing was charged. Check it and confirm again.");
+    assert.deepEqual(requests(mark), asked, why);
+    // confirmed for what it does, it goes through
+    const again = await send({ product, interval, expected: now });
+    assert.deepEqual([again.status, again.body], [200, { changed: true, effective: now }], why);
+  }
+
+  // the subscription has ended since: no payment page opens for what was to be a switch
+  const ended = { ...on("prod_plus"), status: "canceled", ended_at: iso(Date.now()) };
+  await webhook("subscription.revoked", ended);
+  mark = polar.requests.length;
+  const res = await send({ product: "pro", interval: "month", expected: "now" });
+  assert.deepEqual([res.status, res.body.error?.details], [409, { effective: "checkout" }], JSON.stringify(res.body));
+  assert.deepEqual(requests(mark), []);
+  assert.match((await send({ product: "pro", interval: "month", expected: "checkout" })).body.url, /^https?:/);
+});
+
+test("a switch billed now is refused when the subscription has other seats than its price was confirmed for", { skip: SKIP }, async () => {
+  await startPolar();
+  const u = await newUser("priced-seats");
+  const id = `sub_${u.id}`;
+  const send = (body) => post("/v1/billing/checkout", body, { token: u.token });
+  let mark = polar.requests.length;
+  for (const body of [...["", "2", -1, 1.5, null].map((seats) => ({ product: "plus", seats })), { product: "prod_pack_5k", seats: 0 }]) {
+    const res = await send(body);
+    assert.deepEqual([res.status, res.body.error?.code, res.body.error?.details?.field], [400, "validation", "seats"], JSON.stringify([body, res.body]));
+  }
+  assert.deepEqual(requests(mark), [], "Polar is not asked");
+
+  // the page shows two member seats; five more were bought since, and Polar has not reported them
+  await webhook("subscription.active", subscription(u, { seats: 3 }));
+  polar.subscriptions.set(id, subscription(u, { seats: 8, modified_at: iso(Date.now()) }));
+  const year = { product: "plus", interval: "year", expected: "now" };
+  mark = polar.requests.length;
+  let res = await send({ ...year, seats: 2 });
+  assert.deepEqual([res.status, res.body.error?.code, res.body.error?.details], [409, "conflict", { purchased: 7 }], JSON.stringify(res.body));
+  assert.equal(res.body.error.message, "The subscription has 7 seats in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.");
+  assert.deepEqual(requests(mark), [`GET /v1/subscriptions/${id}`], "nothing is sent to Polar");
+  assert.equal((await billing(u)).seats.purchased, 7, "the account shows the count to confirm from");
+  res = await send({ ...year, seats: 7 });
+  assert.deepEqual([res.status, res.body], [200, { changed: true, effective: "now" }]);
+  await webhook("subscription.updated", polar.subscriptions.get(id));
+
+  // what waits for the renewal bills nothing now, whatever the count
+  assert.deepEqual((await send({ product: "plus", interval: "month", expected: "next_period", seats: 2 })).body, { changed: true, effective: "next_period" });
+});
+
 test("a plan chosen without an interval is paid the way the account pays now, as Polar has it", { skip: SKIP }, async () => {
   await startPolar();
   const u = await newUser("keeps");

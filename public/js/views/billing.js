@@ -132,6 +132,18 @@ function nextPlan(account) {
 export const appliesNow = (account, plan, interval) =>
   planRank(plan) >= planRank(account.plan?.id) && !(paidBy(account) === "year" && interval === "month");
 
+// What a press on a plan's button does, as this page knows the account: the question the button asks
+// first, none when Polar's payment page opens, and the request. The request names that outcome
+// (`expected`) and, when the card is charged, the seats the price was for, so when the account has
+// changed since and the press would do something else, the server refuses it.
+export function planOrder(account, product, interval) {
+  const order = (ask, expected, priced) => ({ ask, body: { product, interval, expected, ...priced } });
+  if (!isLive(account)) return order("", "checkout");
+  if (appliesNow(account, product, interval)) return order("Charge the card now?", "now", { seats: boughtSeats(account) });
+  const end = fmtDay(account.subscription?.current_period_end);
+  return order(end ? `From ${end}?` : "From the next renewal?", "next_period");
+}
+
 // "22 Dec 2027": a day of another year is written short, so that it stays in one line with what it says
 const shortDay = (at) => fmtDay(at).replace(/^(\d+ \p{L}{3})\p{L}* (\d{4})$/u, "$1 $2");
 
@@ -208,16 +220,17 @@ export function seatFormState(account, plans, raw) {
 
 // A change to `seats` member seats as the owner confirms it: whether it adds seats, how many it adds
 // or removes, and the request that makes it. The request names the member seats the confirmation
-// counted from (`expected`), so the server refuses it, rather than bill another difference, when
-// Polar's count has changed since.
+// counted from (`expected`) and the plan it priced them by, so the server refuses it, rather than bill
+// another difference or another price, when Polar has something else by now.
 export function seatChange(account, seats) {
   const purchased = boughtSeats(account);
-  return { more: seats > purchased, diff: Math.abs(seats - purchased), body: { seats, expected: purchased } };
+  const priced = isLive(account) ? { plan: account.plan?.id, interval: paidBy(account) } : {};
+  return { more: seats > purchased, diff: Math.abs(seats - purchased), body: { seats, expected: purchased, ...priced } };
 }
 
-// After a seat change the server refused because Polar's count changed since it was confirmed (409
-// with details.purchased): the account with that count, for the owner to confirm again from. Null
-// for any other error.
+// After a seat change the server refused because Polar has other seats, or another plan, than it was
+// confirmed for (409 with details.purchased): the account with Polar's count, for the owner to confirm
+// again from. Null for any other error.
 export function seatsAfterConflict(account, err) {
   const purchased = err?.status === 409 ? err.details?.purchased : undefined;
   if (!Number.isSafeInteger(purchased) || purchased < 0) return null;
@@ -225,6 +238,14 @@ export function seatsAfterConflict(account, err) {
   // the seats allowed follow the seats bought where they did: on Plus and Pro, the plans that sell them
   const allowed = seats.allowed === seats.purchased ? purchased : seats.allowed;
   return { ...account, seats: { ...seats, purchased, allowed } };
+}
+
+// The account as it is now, after the server refused a change (409), which it does when the account is
+// not what the change was confirmed for. Null for any other error.
+export async function accountAfterConflict(account, err) {
+  if (err?.status !== 409) return null;
+  const now = await getBilling({ force: true }).catch(() => account);
+  return seatsAfterConflict(now, err) || now;
 }
 
 // One chair for each seat: taken, free, or about to be bought. With none, what one costs.
@@ -471,7 +492,23 @@ export async function render(ctx) {
     return false;
   }
 
-  // `order` is what the API takes: a plan and how it is paid, or a credit pack.
+  // After a refusal the page may be older than the account: another tab, or a payment Polar had not
+  // reported yet. It then shows the plan the account has, and the person decides again. True when it did.
+  async function catchUp(err) {
+    const now = await accountAfterConflict(account, err);
+    if (!now || signal.aborted) return false;
+    const moved = billingChanged(account, now) || boughtSeats(account) !== boughtSeats(now);
+    account = now;
+    if (!moved) return false;
+    // what the page may have been waiting for is here
+    waits++;
+    [note, seatValue, look] = [null, null, account.plan?.id];
+    interval = account.plan?.interval || interval;
+    paint();
+    return true;
+  }
+
+  // `order` is what the API takes: a plan, how it is paid and what that is to do, or a credit pack.
   const checkout = async (btn, order, busy, failure) => {
     setBusy(btn, true, busy);
     try {
@@ -481,19 +518,19 @@ export async function render(ctx) {
       if (await afterCheckout(res, order)) return;
     } catch (err) {
       if (signal.aborted) return;
-      toastError(err, failure);
+      const moved = await catchUp(err);
+      if (signal.aborted) return;
+      toastError(err, failure());
+      if (moved) showPlan(look);
     }
     if (btn.isConnected) setBusy(btn, false);
   };
 
   // A live subscription changes with this press alone, so the button asks first, with what happens.
   const choosePlan = (btn, product, pays) => {
-    const live = isLive(account);
-    if (live) {
-      const end = fmtDay(account.subscription?.current_period_end);
-      if (!sure(btn, "", appliesNow(account, product, pays) ? "Charge the card now?" : end ? `From ${end}?` : "From the next renewal?")) return;
-    }
-    checkout(btn, { product, interval: pays }, live ? "Switching" : "Opening checkout", `Still on ${nameOf(account.plan?.id)}`);
+    const { ask, body } = planOrder(account, product, pays);
+    if (ask && !sure(btn, "", ask)) return;
+    checkout(btn, body, ask ? "Switching" : "Opening checkout", () => `Still on ${nameOf(account.plan?.id)}`);
   };
 
   const openPortal = async (btn) => {
@@ -553,9 +590,9 @@ export async function render(ctx) {
   };
 
   // Adding seats charges the saved payment method now for the rest of the period, so the button asks
-  // first; a refusal (409) stays in the tile. When the seats changed in Polar since the page loaded,
-  // the server refuses the change with Polar's count, which the tile then shows, so the owner
-  // confirms again from it.
+  // first; a refusal (409) stays in the tile. When the seats, the plan or how it is paid changed since
+  // the page loaded, the server refuses the change, and the page shows what the account has now, so the
+  // owner confirms again from it.
   async function updateSeats(submit) {
     const state = seatFormState(account, plans, at(`#${seatInputId}`).value);
     if (state.error || state.unchanged || state.seats === null) {
@@ -564,6 +601,8 @@ export async function render(ctx) {
       return;
     }
     const { more, diff, body } = seatChange(account, state.seats);
+    // from the field too, so that Enter held down there is no answer either
+    submit.focus({ preventScroll: true });
     if (!sure(submit, "", more ? "Charge the card now?" : "Sure?")) return;
     setBusy(submit, true, more ? "Adding" : "Removing");
     try {
@@ -575,18 +614,16 @@ export async function render(ctx) {
       toast(`${plural(diff, "seat")} ${more ? "added" : "removed"}`);
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
-      const moved = seatsAfterConflict(account, err);
-      if (moved) {
-        account = moved;
-        seatValue = null;
-      }
+      await catchUp(err);
+      if (signal.aborted) return;
       setBusy(submit, false);
       paintSeats(err);
-      at(`#${seatInputId}`)?.focus();
-      if (!moved) return;
+      const field = at(`#${seatInputId}`);
+      if (field) field.focus();
+      else toastError(err, "Seats didn’t change");
+      return;
     }
-    // other pages read the cached account; it is fetched again in the background, which also brings the
-    // stored count level with Polar's
+    // other pages read the cached account, so it is fetched again in the background
     getBilling({ force: true }).catch(() => {});
   }
 
@@ -604,7 +641,7 @@ export async function render(ctx) {
         paintLook();
       } else if (step) stepSeats(Number(step));
       else if (action === "plan") choosePlan(btn, product, pays);
-      else if (action === "pack") checkout(btn, { product }, "", "Checkout didn’t open");
+      else if (action === "pack") checkout(btn, { product }, "", () => "Checkout didn’t open");
       else if (action === "portal") openPortal(btn);
       else if (action === "check") note?.again?.();
     },

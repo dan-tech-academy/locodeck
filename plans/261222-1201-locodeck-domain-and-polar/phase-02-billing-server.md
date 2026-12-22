@@ -45,6 +45,7 @@ The first four are null without a subscription and after one ended. A row from b
 
 - `GET /v1/billing/plans`: every plan gains `yearly`, `{ price, seat_price }` in the shape of the monthly pair, or null when the plan is not sold by the year (Free, billing off, no yearly product). Its prices are null when Polar cannot be reached.
 - `POST /v1/billing/checkout` takes `interval`, `month` or `year`. Without one a plan is paid the way the account pays now, or by the month. 400 `validation` with `field: "interval"` for another value, for a plan not sold that way, and with a credit pack.
+- What is charged is what was confirmed. `POST /v1/billing/checkout` takes `expected`, what the page said a press does (`checkout`, `now` or `next_period`), and `seats`, the member seats the price was for; `POST /v1/billing/seats` takes `plan` and `interval`, what the price of a seat was for, next to its `expected` count. When the account or Polar has something else by now, the answer is 409 `conflict` with what it has, nothing is sent to Polar, and the page shows the account as it is now. All of them are optional.
 - `GET /v1/billing`: `plan.interval` is how the plan is paid now, null for a plan without a live subscription. `subscription.interval` is how it is paid from the next renewal, null once it ended. `subscription.current_period_end` is the paid period's end; `credits.period_start` and `credits.period_end` are the credit month's.
 - A product stands for a plan and an interval. The interval paid now is the subscription's `recurring_interval` when that is month or year, else its product's; the next one is that of the scheduled product.
 
@@ -67,7 +68,9 @@ An account can be deleted while a checkout of it is opening. The deletion asks P
 - A yearly subscription: its state sets the paid period and the first credit month; later states of the same period give no credits again; a month later the first request refills once, also with two requests at a time; after the paid period's end nothing refills until Polar renews; a scheduled switch to monthly shows and then applies; the end of the subscription clears it all.
 - Month to year on the same plan, both plans, all switches of the table above with the body sent to Polar, all refusals.
 - A row from before the migration with a live subscription.
-- Customers: made once and reused, found when it exists, two checkouts at once, refusal, Polar unreachable. The stand-in keeps customers and refuses as Polar does.
+- Customers: made once and reused, found when it exists, two checkouts at once, refusal, Polar unreachable, an account deleted meanwhile. The stand-in keeps customers and refuses as Polar does.
+- States read before a change and applied after it, with and without `modified_at`.
+- A plan or seats confirmed on a page older than the account: refused, nothing sent to Polar.
 - `GET /v1/billing/plans` with and without yearly products, and with billing off.
 - The stand-in follows Polar: `modified_at` does not move for a scheduled change, an interval change starts a new period, a change at once removes a scheduled one.
 - The API document describes every field and the README's API table matches.

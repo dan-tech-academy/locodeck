@@ -465,8 +465,9 @@ test("the button of a plan fits how it is paid, by the month or by the year", ()
   for (const interval of ["month", "year"]) said(given, pro, interval, "Your plan");
 });
 
-test("a change is charged at once for a plan as large or larger that is not paid for a shorter time", () => {
-  const { appliesNow } = billing;
+test("a change is charged at once for a plan as large or larger that is not paid for a shorter time, and only after a question", () => {
+  const { appliesNow, planOrder } = billing;
+  const current_period_end = "2027-01-22T00:00:00Z";
   for (const [id, interval, to, pays, now] of [
     ["plus", "month", "pro", "month", true],
     ["plus", "month", "plus", "year", true],
@@ -481,8 +482,49 @@ test("a change is charged at once for a plan as large or larger that is not paid
     ["plus", "year", "plus", "month", false],
     ["plus", "year", "pro", "month", false],
   ]) {
-    assert.equal(appliesNow({ plan: { id, interval }, subscription: { status: "active" } }, to, pays), now, `${id} by the ${interval} to ${to} by the ${pays}`);
+    const why = `${id} by the ${interval} to ${to} by the ${pays}`;
+    const account = { plan: { id, interval }, subscription: { status: "active", current_period_end }, seats: { purchased: 2 } };
+    assert.equal(appliesNow(account, to, pays), now, why);
+    // the request says what the question did, and for how many seats when the card is charged
+    assert.deepEqual(planOrder(account, to, pays), now
+      ? { ask: "Charge the card now?", body: { product: to, interval: pays, expected: "now", seats: 2 } }
+      : { ask: `From ${fmtDay(current_period_end)}?`, body: { product: to, interval: pays, expected: "next_period" } }, why);
   }
+  // no day to name
+  assert.equal(planOrder({ plan: { id: "pro", interval: "month" }, subscription: { status: "past_due" } }, "plus", "month").ask, "From the next renewal?");
+
+  // without a live subscription Polar's page opens, which the request says too: a page older than the
+  // account asks no question, and must not switch what it does not know of
+  const opens = { ask: "", body: { product: "plus", interval: "year", expected: "checkout" } };
+  assert.deepEqual(planOrder({ plan: { id: "free", interval: null }, subscription: null }, "plus", "year"), opens);
+  assert.deepEqual(planOrder({ plan: { id: "free", interval: null }, subscription: { status: "canceled" } }, "plus", "year"), opens);
+  assert.deepEqual(planOrder({ plan: { id: "pro", interval: null }, subscription: null }, "plus", "year"), opens, "a plan that was given");
+});
+
+test("after a refusal the page takes the account as it is now, with the seats Polar has", async (t) => {
+  const { accountAfterConflict } = billing;
+  const account = { plan: { id: "free", interval: null }, subscription: null, seats: { allowed: 0, used: 0, purchased: 0, for_sale: false } };
+  const plus = { plan: { id: "plus", interval: "month" }, subscription: { status: "active" }, seats: { allowed: 2, used: 0, purchased: 2, for_sale: true } };
+  let answer = plus;
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  const asked = t.mock.method(globalThis, "fetch", async () => {
+    if (!answer) throw new TypeError("offline");
+    return Response.json(answer);
+  });
+  const moved = apiError("The plan has changed since this was confirmed", "conflict", 409, { effective: "now" });
+  assert.deepEqual(await accountAfterConflict(account, moved), plus);
+  // the count the server read from Polar is newer than the one stored
+  const seats = apiError("The subscription has 5 seats in Polar", "conflict", 409, { purchased: 5 });
+  assert.deepEqual((await accountAfterConflict(account, seats)).seats, { allowed: 5, used: 0, purchased: 5, for_sale: true });
+  // the account cannot be read: what the page knows stays, with that count
+  answer = null;
+  assert.equal(await accountAfterConflict(plus, moved), plus);
+  assert.deepEqual((await accountAfterConflict(plus, seats)).seats.purchased, 5);
+  // only a refusal says the page may be old
+  asked.mock.resetCalls();
+  for (const err of [apiError("Polar did not answer", "billing_unavailable", 502), new Error("odd"), null]) assert.equal(await accountAfterConflict(plus, err), null);
+  assert.equal(asked.mock.callCount(), 0);
 });
 
 test("the plan page starts with the way to pay chosen on Pricing, else the account's own, else the year", async () => {
@@ -896,9 +938,12 @@ test("seats show and add at the price of the way the account pays", () => {
 
 test("a seat change sends the count it was confirmed from, and a refusal with Polar's count brings the card to it", () => {
   const account = { plan: { id: "plus" }, subscription: { status: "active" }, seats: { allowed: 5, used: 1, purchased: 5, for_sale: true } };
-  assert.deepEqual(seatChange(account, 4), { more: false, diff: 1, body: { seats: 4, expected: 5 } });
-  assert.deepEqual(seatChange(account, 7), { more: true, diff: 2, body: { seats: 7, expected: 5 } });
-  assert.deepEqual(seatChange({ plan: { id: "plus" } }, 2), { more: true, diff: 2, body: { seats: 2, expected: 0 } });
+  // the count and the plan the price was shown for go along; a plan without an interval pays by the month
+  const on = { plan: "plus", interval: "month" };
+  assert.deepEqual(seatChange(account, 4), { more: false, diff: 1, body: { seats: 4, expected: 5, ...on } });
+  assert.deepEqual(seatChange(account, 7), { more: true, diff: 2, body: { seats: 7, expected: 5, ...on } });
+  assert.deepEqual(seatChange({ ...account, plan: { id: "pro", interval: "year" } }, 7).body, { seats: 7, expected: 5, plan: "pro", interval: "year" });
+  assert.deepEqual(seatChange({ plan: { id: "plus" } }, 2), { more: true, diff: 2, body: { seats: 2, expected: 0 } }, "nothing is being paid");
 
   const message = "The subscription has 2 seats in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.";
   const moved = apiError(message, "conflict", 409, { purchased: 2 });

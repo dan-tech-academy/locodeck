@@ -55,10 +55,12 @@ export async function render(ctx) {
     const paid = costs(plan);
     const loud = "btn btn--lang btn--lg btn--wide";
     if (!selling) return html`<a class="${loud}" href="${signedIn ? "#/projects" : "#/signup"}">${signedIn ? "Projects" : "Start free"}</a>`;
-    if (plan.id === current) return html`<a class="${loud}" href="${BILLING_HREF}">Your plan</a>`;
     if (!paid && !signedIn) return html`<a class="${loud}" href="#/signup">Start free</a>`;
+    // the way to pay that is pressed goes along, also to the plan the account has: the page leads to
+    // paying for that one the other way too
     const interval = paid && sellsYears ? (yearly ? "year" : "month") : "";
-    return html`<a class="${loud}" href="${planHref(plan, { interval, signedIn })}">Choose ${plan.name || planName(plan.id)}</a>`;
+    const word = plan.id === current ? "Your plan" : `Choose ${plan.name || planName(plan.id)}`;
+    return html`<a class="${loud}" href="${planHref(plan, { interval, signedIn })}">${word}</a>`;
   };
   const sellsSeats = plans.some((p) => p.seat_price);
 

@@ -162,7 +162,7 @@ const UNPRICED: Offer = { price: null, seat_price: null };
 // Plan credits left this period; null when the plan's monthly credits are unlimited.
 const planLeft = (account: AccountPlan) => (account.limits.monthly_credits === null ? null : Math.max(0, account.plan_credits));
 
-const isSubscriptionPlan = (plan: string): plan is SubscriptionPlanId => plan === "plus" || plan === "pro";
+const isSubscriptionPlan = (plan: unknown): plan is SubscriptionPlanId => plan === "plus" || plan === "pro";
 
 const liveSubscription = (account: AccountPlan) =>
   account.subscription_id !== null && LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? "");
@@ -280,6 +280,12 @@ const RANK: Record<SubscriptionPlanId, number> = { plus: 1, pro: 2 };
 // `now`: the switch applies at once and Polar bills the difference; otherwise at the next renewal.
 type PlanSwitch = { subscriptionId: string; now: boolean };
 
+// What choosing a plan does: a payment page opens, the subscription changes and is billed now, or it
+// changes at the next renewal.
+const OUTCOMES = ["checkout", "now", "next_period"] as const;
+type Outcome = (typeof OUTCOMES)[number];
+const isOutcome = (value: unknown): value is Outcome => OUTCOMES.includes(value as Outcome);
+
 /**
  * How the account's subscription switches in place to `plan` paid by `interval`. It switches now when
  * the account loses nothing it has: to a plan of the same or a higher rank, paid the same way or by
@@ -338,12 +344,24 @@ billingRoutes.post("/checkout", async (c) => {
       field: "product",
     });
   }
-  const interval = body.interval;
-  if (pack && interval !== undefined) {
-    throw err(400, "validation", "A credit pack is paid once, so it takes no interval", { field: "interval" });
+  const { interval, expected, seats } = body;
+  const ofPlans = pack && ["interval", "expected", "seats"].find((field) => body[field] !== undefined);
+  if (ofPlans) {
+    throw err(400, "validation", `A credit pack is paid once, so it takes no ${ofPlans}`, { field: ofPlans });
   }
   if (interval !== undefined && !isBillingInterval(interval)) {
     throw err(400, "validation", "interval must be month or year", { field: "interval" });
+  }
+  if (expected !== undefined && !isOutcome(expected)) {
+    throw err(400, "validation", "expected must be checkout, now or next_period: what the plan was confirmed to do", { field: "expected" });
+  }
+  if (seats !== undefined && !isSeatsBought(seats)) {
+    throw err(
+      400,
+      "validation",
+      "seats must be a whole number of 0 or more: the seats for the people you invite that the price was confirmed for",
+      { field: "seats" },
+    );
   }
   const user = await sessionUser(c, actor);
   const origin = originOf(c);
@@ -367,11 +385,25 @@ billingRoutes.post("/checkout", async (c) => {
       before = await liveSubscriptionState(c.env, config, decision.change.subscriptionId);
       decision = decide(await getAccountPlan(c.env.DB, c.env, actor.userId));
     }
+    // The person may have confirmed it on a page older than the account, and one that promises a
+    // payment page does not ask before a charge.
+    const outcome: Outcome = !decision.change ? "checkout" : decision.change.now ? "now" : "next_period";
+    if (expected !== undefined && expected !== outcome) {
+      throw err(
+        409,
+        "conflict",
+        "The plan has changed since this was confirmed, so nothing was charged. Check it and confirm again.",
+        { effective: outcome },
+      );
+    }
     if (decision.change) {
       const { subscriptionId, now } = decision.change;
+      const purchased = now && before ? seatsBought(subscriptionSeats(before)) : 0;
+      // only a switch billed now has a price to confirm, and it is one for these seats
+      if (now && seats !== undefined && seats !== purchased) throw otherSeats(purchased);
       const switched = await switchSubscription(c.env, subscriptionId, decision.productId, now ? "invoice" : "next_period");
-      if (now && before) await keepSeats(c.env, subscriptionId, seatsBought(subscriptionSeats(before)), switched);
-      return json({ changed: true, effective: now ? "now" : "next_period" });
+      if (now) await keepSeats(c.env, subscriptionId, purchased, switched);
+      return json({ changed: true, effective: outcome });
     }
     productId = decision.productId;
   }
@@ -443,18 +475,33 @@ const MAX_SEATS = 1000;
 const isSeatCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= MAX_SEATS;
 
+// A count of seats Polar has, which its portal may have set above MAX_SEATS, so it has no cap: an owner
+// with more seats than that can still confirm a change down to it.
+const isSeatsBought = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 const seatsLabel = (seats: number) => (seats === 1 ? "1 seat" : `${seats} seats`);
+
+// A change that was confirmed for another count of seats than the subscription has in Polar.
+const otherSeats = (purchased: number) =>
+  err(
+    409,
+    "conflict",
+    `The subscription has ${seatsLabel(purchased)} in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.`,
+    { purchased },
+  );
 
 /**
  * Sets the member seats of the account's subscription: `seats` people besides the owner, whose own
  * seat is the subscription's first. Polar bills seats added now and credits seats removed on the
  * next invoice. The change is decided from the subscription as Polar has it now, and the
  * subscription Polar reports after the change applies at once, as the webhook that follows it would
- * apply it, so the answer shows the new count. `expected`, when sent, is the member seats the caller
- * saw when it confirmed the change: when Polar has another count now (seats changed in Polar's
- * portal since, or a decrease whose answer was lost and that Polar did not apply), the change is refused with that count and nothing is sent to Polar, so what is
- * billed or credited is always the difference that was confirmed. Seats cannot go below the people
- * holding them (team members and pending invites): lowering them stores the new count first, in a
+ * apply it, so the answer shows the new count. `expected`, `plan` and `interval`, when sent, are the
+ * member seats, the plan and how it is paid that the caller saw when it confirmed the change. When
+ * Polar has another count now (seats changed in Polar's portal since, or a decrease whose answer was
+ * lost and that Polar did not apply), or the subscription is on another plan or paid another way, the
+ * change is refused with what it has now and nothing is sent to Polar: what is billed or credited is
+ * always the difference that was confirmed, at the price it was confirmed at. Seats cannot go below the
+ * people holding them (team members and pending invites): lowering them stores the new count first, in a
  * statement that counts those people, so an invite sent meanwhile cannot take a seat that is going
  * away. Until Polar reports the change, a state of the subscription no newer than the one read
  * first (a webhook or a read from before Polar applied it) cannot put the previous count back. When
@@ -472,16 +519,21 @@ billingRoutes.post("/seats", async (c) => {
       field: "seats",
     });
   }
-  // `expected` is a count Polar has, which the portal may have set above MAX_SEATS, so it has no cap:
-  // an owner with more seats than that can still confirm a change down to it
   const expected = body.expected;
-  if (expected !== undefined && !(typeof expected === "number" && Number.isSafeInteger(expected) && expected >= 0)) {
+  if (expected !== undefined && !isSeatsBought(expected)) {
     throw err(
       400,
       "validation",
       "expected must be a whole number of 0 or more: the seats for the people you invite that the change was confirmed from",
       { field: "expected" },
     );
+  }
+  const { plan, interval } = body;
+  if (plan !== undefined && !isSubscriptionPlan(plan)) {
+    throw err(400, "validation", "plan must be plus or pro: the plan the change was confirmed on", { field: "plan" });
+  }
+  if (interval !== undefined && !isBillingInterval(interval)) {
+    throw err(400, "validation", "interval must be month or year: how the plan was paid when the change was confirmed", { field: "interval" });
   }
   const db = c.env.DB;
   const holding = (used: number) =>
@@ -504,14 +556,16 @@ billingRoutes.post("/seats", async (c) => {
   const notForSale = seatsNotForSale(account);
   if (notForSale) throw err(409, "conflict", notForSale);
   const purchased = seatsBought(subscriptionSeats(live));
-  if (expected !== undefined && expected !== purchased) {
+  const paid = paidInterval(account);
+  if ((plan !== undefined && plan !== account.plan) || (interval !== undefined && interval !== paid)) {
     throw err(
       409,
       "conflict",
-      `The subscription has ${seatsLabel(purchased)} in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.`,
-      { purchased },
+      `The subscription is now ${PLANS[account.plan].name}, paid by the ${paid}, not what this change was confirmed for. Check the price and confirm again.`,
+      { plan: account.plan, interval: paid, purchased },
     );
   }
+  if (expected !== undefined && expected !== purchased) throw otherSeats(purchased);
   if (seats === purchased) throw err(409, "conflict", `The subscription already has ${seatsLabel(seats)} for the people you invite.`);
 
   let updated: Record<string, unknown>;

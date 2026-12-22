@@ -231,6 +231,7 @@
   .seat__form { padding: 22px; }
   .bill > .gauge, .bill > .gauge + .gauge { grid-column: 1 / -1; min-height: 260px; }
   .bill__now .group .btn { flex: 1; }
+  .bill__now [data-intervals] .btn { flex: 1 1 auto; }
   .bill__mine { padding-inline: 12px; font-size: 1rem; }
   .bill__packs .list__top { flex-wrap: wrap; }
   .faces--big .shape { --size: 56px; }

@@ -766,6 +766,41 @@ test("a seat decrease Polar did not answer holds the lower count until Polar rep
   assert.deepEqual(await state(), [0, null], "ended");
 });
 
+test("a seat change confirmed for another plan, or another way to pay it, is refused before anything is billed", { skip: SKIP }, async () => {
+  const owner = await newUser("confirmed-for");
+  const id = `sub_${owner.id}`;
+  const change = (body) => post("/v1/billing/seats", body, owner.token);
+  await onPlus(owner, 3);
+  let mark = polar.requests.length;
+  for (const [field, values] of [["plan", ["free", "", 1, null]], ["interval", ["week", "", 12, null]]]) {
+    for (const value of values) {
+      const error = expectError(await change({ seats: 3, [field]: value }), 400, "validation", `${field}: ${JSON.stringify(value)}`);
+      assert.equal(error.details.field, field);
+    }
+  }
+  assert.equal(polar.requests.length, mark, "Polar is not asked");
+
+  // the page shows Plus by the month, and the plan has changed since, before its webhook came
+  const page = { seats: 3, expected: 2, plan: "plus", interval: "month" };
+  for (const [product_id, now, name] of [
+    ["prod_plus_yearly", { plan: "plus", interval: "year" }, "Plus, paid by the year"],
+    ["prod_pro", { plan: "pro", interval: "month" }, "Pro, paid by the month"],
+  ]) {
+    polar.subscriptions.set(id, subscription(owner, { product_id, seats: 3, modified_at: new Date().toISOString() }));
+    mark = polar.requests.length;
+    const error = expectError(await change(page), 409, "conflict", product_id);
+    assert.deepEqual(error.details, { ...now, purchased: 2 });
+    assert.equal(error.message, `The subscription is now ${name}, not what this change was confirmed for. Check the price and confirm again.`);
+    assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"], "nothing is sent to Polar");
+    // the account shows what the change can be confirmed for
+    const { plan, seats } = await billing(owner);
+    assert.deepEqual([plan.id, plan.interval, seats.purchased], [now.plan, now.interval, 2]);
+  }
+  mark = polar.requests.length;
+  assert.deepEqual(expectStatus(await change({ ...page, plan: "pro" }), 200).seats, { allowed: 3, used: 0, purchased: 3 });
+  assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 4]]);
+});
+
 test("a seat decrease holds against a state with the same modified_at; a refusal after it, or another subscription, ends the hold", { skip: SKIP }, async () => {
   const owner = await newUser("hold-version");
   const id = `sub_${owner.id}`;
