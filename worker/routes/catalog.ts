@@ -85,9 +85,9 @@ function showsText(search: string, tags: string[]): [condition: string, params: 
   const folds = new Map<string, string>();
   // the search in small letters too, for a sigma at the end of a Greek word, which has a form of its own
   for (const letter of search + search.toLowerCase()) {
-    for (const form of [letter, letter.toUpperCase()]) {
-      const foldable = form > "\x7f" && [...form].length === 1 && form !== small(letter);
-      if (foldable && folds.size < SEARCH_FOLDS) folds.set(form, small(letter));
+    // a capital can be several letters: that of the Armenian և is ԵՒ
+    for (const form of [letter, ...letter.toUpperCase()]) {
+      if (form > "\x7f" && form !== small(form) && folds.size < SEARCH_FOLDS) folds.set(form, small(form));
     }
   }
   const chars = (text: string) => `char(${[...text].map((ch) => ch.codePointAt(0)).join(", ")})`;

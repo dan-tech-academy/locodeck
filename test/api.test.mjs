@@ -1024,7 +1024,7 @@ test("translations matrix: search finds a text in the key name, the base text or
   const texts = {
     en: { "bus.next": "Next stop", "home.title": "Find your 100% electric bus", [longKey]: "Declined" },
     vi: { "bus.next": "Điểm dừng tới", "home.title": "Tìm xe đi Đông Âu và Bắc Âu" },
-    ru: { "home.title": "Привет, Санкт-Петербург", letters },
+    ru: { "home.title": "Привет, Санкт-Петербург", letters, hello: "բարև".toUpperCase(), may: "μαΐου".toUpperCase() },
   };
   for (const [language, data] of Object.entries(texts)) {
     const res = await api(`/v1/projects/${slug}/import`, { method: "POST", token: state.token, body: { language, format: "flat-json", data } });
@@ -1044,6 +1044,7 @@ test("translations matrix: search finds a text in the key name, the base text or
   assert.deepEqual(await find("санкт-петербург", "ru"), ["home.title"], "capitals in the middle of a text");
   assert.deepEqual(await find("dong au"), [], "an accent is part of its letter");
   for (const text of ["ΟΔΟΣ ΟΔΟΣ", "οδος οδος"]) assert.deepEqual(await find(text, "ru"), ["letters"], "the two small forms of a sigma");
+  for (const [text, key] of [["բարև", "hello"], ["Բարև", "hello"], ["μαΐου", "may"]]) assert.deepEqual(await find(text, "ru"), [key], "a letter whose capital is several");
   assert.deepEqual(await find(letters, "vi,ru", { missing: "1", state: "untranslated", q: "letter", namespace: "default" }), ["letters"], "more letters than one search folds");
   assert.deepEqual(await find("привет", "vi"), [], "only the requested languages");
   assert.deepEqual(await find("%"), ["home.title"], "no wildcards");
