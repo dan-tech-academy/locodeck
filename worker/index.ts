@@ -17,6 +17,7 @@ import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
 import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
+import { PAGES, movedTo } from "./site.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
@@ -131,6 +132,16 @@ app.route("/v1/billing", billingRoutes);
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
 
 app.route("/", oauthProtocolRoutes);
+// A page asked for at an address this instance had before moves to the one it has now (worker/site.ts).
+for (const page of PAGES) {
+  app.get(page, async (c, next) => {
+    const to = movedTo(c.env, new URL(c.req.url));
+    if (!to) return next();
+    const res = c.redirect(to, 301);
+    res.headers.set("cache-control", "public, max-age=3600");
+    return res;
+  });
+}
 // The short link `locodeck login` shows for approving a sign-in in the browser (worker/device.ts):
 // the dashboard page is /#/device, which a person would have to type with the hash.
 app.get("/device", (c) => {

@@ -541,6 +541,23 @@ When you upgrade an existing instance, run step 3 again before `npx wrangler dep
 
 `wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses, password reset links older than a day, images of deleted screenshots that R2 did not delete at once, and daily usage totals and ids of deleted accounts older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them. Its `vars` hold the daily limits (`MT_DAILY_CHAR_LIMIT`, `ACCOUNT_DAILY_WRITE_LIMIT`, `DAILY_WRITE_LIMIT`, `RESET_EMAIL_DAILY_LIMIT`); on the Workers Free plan, lower the write budgets as [Rate limits and costs](#rate-limits-and-costs) describes.
 
+### Give it its own address
+
+A new instance answers at a `workers.dev` address. To use a domain of yours, such as `locodeck.example.com`, attach it in the Cloudflare dashboard: open the Worker under Workers & Pages, then Settings > Domains & Routes > Add > Custom Domain. The domain has to be active in the same Cloudflare account. Cloudflare makes its DNS record and certificate.
+
+Do not put the domain in `wrangler.jsonc`. Once that file has a route, `npx wrangler deploy` turns the `workers.dev` address off, and every program that still uses it stops working.
+
+The instance then answers at both addresses. To move people to the new one, store two settings. Each command asks for its value:
+
+```bash
+npx wrangler secret put SITE_URL         # the address people open: https://locodeck.example.com
+npx wrangler secret put SITE_OLD_HOSTS   # the hosts it had before, separated by commas: locodeck.example.workers.dev
+```
+
+Pages move: the dashboard, `/demo`, `/device`, `/pricing`, `/terms` and `/privacy`. Whoever opens one at an old host gets the same page at the new address, and links into the dashboard keep working. Everything programs use keeps answering where they ask: the REST API, MCP and the sign-in of connected apps, the installers, the CLI and the SDK. People log in again at the new address, because a browser keeps a login for one address only.
+
+Like `SITE_OPERATOR` below, the two are secrets only to keep them out of `wrangler.jsonc`. To go back, run `npx wrangler secret delete SITE_OLD_HOSTS`. Browsers remember a move for up to an hour.
+
 ### Turn on bot protection at sign-up
 
 Sign-up can require a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check, which makes creating accounts in bulk much harder. It is off until both parts below are set; with only one of them, sign-up stays open without a check.
