@@ -28,15 +28,18 @@ function whoMade(h, me) {
 }
 
 // An entry whose text did not change is a review. What the newest one decided is what holds now; of
-// an older one only that there was one is known.
-function historyItem(h, { newest, reviewed, tag, me }) {
-  const review = h.old_text !== null && h.old_text === h.new_text;
+// an older one only that there was one is known. The text before a change stands in the entry below
+// it, so it is in this one only when none of the `older` ones shows it.
+const isReview = (h) => h.old_text !== null && h.old_text === h.new_text;
+function historyItem(h, { older, newest, reviewed, tag, me }) {
+  const review = isReview(h);
+  const before = !review && h.old_text && !older.some((o) => !isReview(o) && o.new_text === h.old_text) ? html`<del lang="${tag}" dir="auto">${h.old_text}</del>${icon("arrow-right")}` : "";
   const what = review
     ? { icon: "check-double", say: !newest ? "Review changed" : reviewed ? "Approved" : "Approval taken back" }
     : h.new_text === ""
       ? { icon: "minus", say: "Emptied" }
       : { icon: h.actor_type === "machine" ? "sparkle" : "pencil" };
-  return html`<li>${icon(what.icon)}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span></li>`;
+  return html`<li>${icon(what.icon)}${before}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span></li>`;
 }
 
 // ---------- the editor ----------
@@ -53,7 +56,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
   const canFill = Boolean(fill) && Boolean(row.base_text);
   const box = el(html`<form class="cell cell--open ${langClass(tag)}" novalidate tabindex="-1" aria-label="${said}, ${row.key}">
     <div class="cell__head">
-      <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}
+      <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate" data-when></span>
       <span class="grow"></span>
       <button type="button" class="btn btn--text btn--icon btn--sm" data-do="history" aria-pressed="false" aria-label="History" data-tip="History">${icon("history")}</button>
       <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="Close" data-tip="Close (Esc)">${icon("x")}</button>
@@ -107,6 +110,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     slot.hidden = !others.length;
     setHtml(slot, html`${others.map((s) => chip(slipText(s), "warn", { icon: "alert-triangle" }))}`);
     if (fillBtn) fillBtn.hidden = Boolean(text);
+    setHtml($("[data-when]"), held.updated_at ? timeAgo(held.updated_at) : "");
     approveBtn.hidden = Boolean(held.unknown);
     approveBtn.disabled = !text;
     approveBtn.setAttribute("aria-pressed", String(approved));
@@ -192,7 +196,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     try {
       const res = await api(projectPath(slug, `/translations/history?key=${enc(row.key)}&namespace=${enc(row.namespace)}&language=${enc(tag)}`), { signal });
       const context = { reviewed: held.state === "reviewed", tag, me };
-      setHtml(slot, res.data.length ? html`<ol class="hist">${res.data.map((h, i) => historyItem(h, { ...context, newest: i === 0 }))}</ol>` : html`<p class="hist__none">No changes yet</p>`);
+      setHtml(slot, res.data.length ? html`<ol class="hist">${res.data.map((h, i) => historyItem(h, { ...context, older: res.data.slice(i + 1), newest: i === 0 }))}</ol>` : html`<p class="hist__none">No changes yet</p>`);
     } catch (err) {
       if (err?.name === "AbortError") return;
       setHtml(slot, errorBox({ box: true }));
@@ -302,7 +306,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
       look()
         .then((now) => {
           if (over || busy) return;
-          held = { ...held, state: now.state, mt: now.mt, unknown: false };
+          held = { ...held, state: now.state, mt: now.mt, updated_at: now.updated_at, unknown: false };
           sync();
         })
         .catch(() => {});

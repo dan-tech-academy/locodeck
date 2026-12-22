@@ -1,6 +1,6 @@
 // Pictures of where a string appears, so whoever translates it sees it in its place.
 import { api, apiBlobUrl, apiUpload, enc, projectPath } from "../api.js";
-import { fmtBytes, html, setHtml } from "../ui/dom.js";
+import { fmtBytes, html, setHtml, timeAgo } from "../ui/dom.js";
 import { openDialog } from "../ui/dialog.js";
 import { icon } from "../ui/icons.js";
 import { setBusy, sure } from "../ui/widgets.js";
@@ -19,8 +19,9 @@ export async function firstPicture(slug, row, signal) {
 }
 
 const picture = (p) => html`<li class="shot" data-id="${p.id}">
-  <button type="button" class="shot__view" data-view aria-pressed="false" aria-label="${p.filename}, larger"><span class="bone"></span></button>
-  <button type="button" class="btn btn--sm shot__drop" data-drop aria-label="Delete ${p.filename}">${icon("trash")}<span></span></button>
+  <div class="shot__frame"><button type="button" class="shot__view" data-view aria-pressed="false" aria-label="${p.filename}, larger"><span class="bone"></span></button>
+    <button type="button" class="btn btn--sm shot__drop" data-drop aria-label="Delete ${p.filename}">${icon("trash")}<span></span></button></div>
+  <p class="shot__about"><b class="truncate">${p.filename}</b><span class="t-label">${fmtBytes(p.size)}, ${timeAgo(p.created_at)}</span></p>
 </li>`;
 
 // Shows a string's pictures, and takes new ones and lets go of old ones there. `onChange` runs once

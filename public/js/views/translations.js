@@ -140,7 +140,7 @@ export async function render(ctx) {
     html`${pageBar({ title: "Strings", actions: html`<div class="deck deck--s" data-deck role="group" aria-label="Languages shown"></div><span data-all></span>` })}
     <div class="texts">
     <div class="tools">
-      <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
+      <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
       <span class="tools__ns" data-ns></span>
       <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}">${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
       <button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>
@@ -348,10 +348,17 @@ export async function render(ctx) {
     ending.unobserve(slot);
     if (cursor) ending.observe(slot);
   };
+  // How many strings the search found, next to what was typed. A screen reader is told by announce().
+  const paintHits = () => {
+    const slot = $("[data-hits]");
+    slot.hidden = !q;
+    slot.textContent = `${fmtNumber(rows.length)}${cursor ? "+" : ""}`;
+  };
   const paint = () => {
     paintRows();
     paintNone();
     paintMore();
+    paintHits();
     paintCounts();
   };
 
@@ -519,7 +526,7 @@ export async function render(ctx) {
   const store = async (row, tag, text) => {
     const was = stateOf(row, tag);
     await api(projectPath(slug, "/translations"), { method: "PUT", body: { namespace: row.namespace, key: row.key, language: tag, text } });
-    const now = { text, state: text ? "translated" : "untranslated", mt: 0 };
+    const now = { text, state: text ? "translated" : "untranslated", mt: 0, updated_at: new Date().toISOString() };
     markStored(row, tag);
     if (tag === base.tag) {
       row.base_text = text;
@@ -556,8 +563,9 @@ export async function render(ctx) {
   const decide = async (row, tag, approve) => {
     const was = stateOf(row, tag);
     const { state } = await api(projectPath(slug, "/translations/review"), { method: "POST", body: { namespace: row.namespace, key: row.key, language: tag, action: approve ? "approve" : "reject" } });
-    if (tag === base.tag) return { text: row.base_text, state, mt: 0 };
-    row.translations[tag] = { ...row.translations[tag], state };
+    const updated_at = new Date().toISOString();
+    if (tag === base.tag) return { text: row.base_text, state, mt: 0, updated_at };
+    row.translations[tag] = { ...row.translations[tag], state, updated_at };
     markStored(row, tag);
     changed(row, tag, was);
     return row.translations[tag];
