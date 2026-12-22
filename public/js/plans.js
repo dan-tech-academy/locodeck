@@ -74,12 +74,12 @@ export function seatSummary(seats) {
 // not below the seats people and pending invites hold, which the API refuses too.
 export function readSeatCount(raw, { used = 0 } = {}) {
   const n = parseWholeNumber(raw);
-  if (Number.isNaN(n) || n > MAX_SEATS) return { seats: null, error: `Enter a whole number of seats from 0 to ${fmtNumber(MAX_SEATS)}.` };
+  if (Number.isNaN(n) || n > MAX_SEATS) return { seats: null, error: `Enter a number from 0 to ${fmtNumber(MAX_SEATS)}.` };
   const held = Math.max(Number(used) || 0, 0);
   if (n < held) {
     return {
       seats: n,
-      error: `${plural(held, "seat")} ${held === 1 ? "is" : "are"} in use. Remove someone or cancel a pending invite on the Team page before lowering seats to ${fmtNumber(n)}.`,
+      error: `${plural(held, "seat")} ${held === 1 ? "is" : "are"} taken. Free one on the Team page first.`,
     };
   }
   return { seats: n, error: "" };
@@ -163,6 +163,9 @@ export function creditsLeft(credits) {
   const plan = credits?.plan === undefined ? credits?.plan_left : credits.plan;
   return plan === null || plan === undefined ? null : plan + (credits.purchased || 0);
 }
+
+// "5k" for 5,000 credits, on the shape of a credit pack.
+export const packLabel = (n) => (n >= 1000 && n % 1000 === 0 ? `${fmtNumber(n / 1000)}k` : fmtNumber(n));
 
 // The API sends null for an unlimited figure.
 export function isUnlimited(value) {

@@ -252,6 +252,9 @@ export function showFormError(form, box, err) {
   field.focus();
 }
 
+// What a form finds wrong before it asks the API, in the shape of the API's own validation errors.
+export const fieldError = (field, message) => Object.assign(new Error(message), { details: { field } });
+
 // Lines that swim while something loads.
 export function bones(n = 3) {
   return html`<div class="bones" role="status" aria-label="Loading">${Array.from({ length: n }, () => raw("<i></i>"))}</div>`;

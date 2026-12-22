@@ -143,7 +143,7 @@ function seatsNotForSale(account: AccountPlan): string | null {
     return "Seats are bought with a Plus or Pro subscription, which this account does not have. Upgrade first.";
   }
   if (account.cancel_at_period_end) {
-    return "The subscription ends at the end of this period. Resume it under Manage subscription first, then change seats.";
+    return "The subscription ends at the end of this period. Keep it on the Plan page first, then change seats.";
   }
   return null;
 }
@@ -256,7 +256,7 @@ function planSwitch(account: AccountPlan, plan: SubscriptionPlanId): PlanSwitch 
     throw err(
       409,
       "conflict",
-      "The subscription ends at the end of this period. Resume it under Manage subscription first, then change the plan.",
+      "The subscription ends at the end of this period. Keep it on the Plan page first, then change the plan.",
     );
   }
   return { subscriptionId, upgrade: current === null || RANK[plan] > RANK[current] };

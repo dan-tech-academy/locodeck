@@ -120,6 +120,15 @@ export function fmtDate(s) {
   return d ? df.format(d) : "";
 }
 
+// "21 January", with the year only for a day more than eleven months away.
+const dayf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
+const dayYearf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
+export function fmtDay(s) {
+  const d = parseDate(s);
+  if (!d) return "";
+  return (Math.abs(d.getTime() - Date.now()) < 330 * 86400e3 ? dayf : dayYearf).format(d);
+}
+
 const rtf = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
 export function fmtRelative(s) {
   const d = parseDate(s);

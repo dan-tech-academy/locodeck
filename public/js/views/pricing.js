@@ -6,11 +6,10 @@ import { githubButton, siteFoot, siteTop } from "../site.js";
 import { html, on, fmtNumber } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { announce, bones, errorState } from "../ui/widgets.js";
-import { BILLING_HREF, PLAN_SHUT, YEARLY_OFF, planCard, planFaces, planFigures, planName, priceLabel, priceList } from "../plans.js";
+import { BILLING_HREF, PLAN_SHUT, YEARLY_OFF, packLabel, planCard, planFaces, planFigures, planName, priceLabel, priceList } from "../plans.js";
 
 const MAX_PEOPLE = 20;
 const PACK_LOOKS = [["lime", 128], ["mint", 176], ["amber", 236]];
-const short = (n) => (n >= 1000 && n % 1000 === 0 ? `${fmtNumber(n / 1000)}k` : fmtNumber(n));
 
 export async function render(ctx) {
   ctx.setTitle("Pricing");
@@ -75,7 +74,7 @@ export async function render(ctx) {
           </div>
           <ul class="packs">${packs.map((p, i) => {
             const [color, size] = PACK_LOOKS[Math.min(i, PACK_LOOKS.length - 1)];
-            return html`<li class="l-${color}" style="--size:${size}px"><span class="shape s-cookie12" aria-hidden="true"><span class="num">${short(p.credits)}</span></span><span class="sr-only">${fmtNumber(p.credits)} credits</span><b class="t-head num">${priceLabel(p.price) || "?"}</b></li>`;
+            return html`<li class="l-${color}" style="--size:${size}px"><span class="shape s-cookie12" aria-hidden="true"><span class="num">${packLabel(p.credits)}</span></span><span class="sr-only">${fmtNumber(p.credits)} credits</span><b class="t-head num">${priceLabel(p.price) || "?"}</b></li>`;
           })}</ul>
         </section>`
       : ""}

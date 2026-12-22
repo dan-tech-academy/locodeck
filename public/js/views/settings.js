@@ -10,7 +10,7 @@ import { personShape, wave } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, bones, chip, copyButton, errorBox, pageBar, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
+import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
 import { creatorLabel, isMemberProject, personLabel } from "../team.js";
 import { SCOPES, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
 import { openProject } from "./shared.js";
@@ -27,8 +27,6 @@ const EVENTS = [
 // deliveries drawn in a webhook's row, and webhooks whose deliveries are read side by side
 const BEATS = 12;
 const AT_ONCE = 6;
-
-const need = (field, message) => Object.assign(new Error(message), { details: { field } });
 
 // The body the form of an existing webhook sends: the URL only when the field differs from the one it
 // loaded. A PATCH with another URL makes whoever sends it the webhook's creator, so saving only the
@@ -62,7 +60,7 @@ function keysTile(ctx, slug) {
     form: keyForm,
     body: (fd) => {
       const scopes = fd.getAll("scope").map(String);
-      if (!scopes.length) throw need("scope", "Let it read, write or translate.");
+      if (!scopes.length) throw fieldError("scope", "Let it read, write or translate.");
       return { name: String(fd.get("name") || "").trim() || "key", scopes: scopes.join(",") };
     },
     fresh: (k) => freshSecret(k.key, { label: "Copy key", note: html`<code class="inline">LOCODECK_API_KEY</code> for the CLI, <code class="inline">apiKey</code> for the SDK.` }),
@@ -100,8 +98,8 @@ function hookForm(hook = null) {
 function hookBody(fd) {
   const url = String(fd.get("url") || "").trim();
   const events = fd.getAll("event").map(String);
-  if (!/^https?:\/\//i.test(url)) throw need("url", "Start it with https://");
-  if (!events.length) throw need("event", "Choose when to send.");
+  if (!/^https?:\/\//i.test(url)) throw fieldError("url", "Start it with https://");
+  if (!events.length) throw fieldError("event", "Choose when to send.");
   return { url, events };
 }
 

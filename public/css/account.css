@@ -1,0 +1,100 @@
+/* The account's own pages: team, plan, connect and the API calls. */
+
+/* ---------- team: a seat is a place to sit ---------- */
+
+.seats { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--gap); }
+.seat { display: flex; flex-direction: column; gap: 18px; min-width: 0; min-height: 440px; padding: 26px; border-radius: 48px; background: var(--l-bg); color: var(--l-on); }
+.seat__top { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: auto; }
+.seat__top .shape { --size: 128px; font-size: 2.5rem; letter-spacing: -0.04em; }
+.seat__top .btn { margin: -4px -8px 0 0; }
+.seat__who { min-width: 0; }
+.seat__who h2 { overflow-wrap: anywhere; }
+.seat__who .chip { vertical-align: 0.12em; }
+/* nobody sits here until the link is used */
+.seat--waiting { background: var(--block); color: var(--on-surface); }
+.seat--waiting .seat__top .shape { background: var(--l-bg); color: var(--l-on); }
+.seat--free { padding: 0; background: var(--fill); color: var(--on-surface); }
+.seat__open { appearance: none; display: grid; flex: 1; justify-items: center; align-content: center; gap: 8px; padding: 26px; border: 0; border-radius: 48px; background: none; color: inherit; font: inherit; font-weight: 560; text-align: center; text-decoration: none; cursor: pointer; transition: background-color 0.2s var(--fade), border-radius 0.35s var(--spring); }
+.seat__open .shape { --size: 128px; margin-bottom: 8px; background: var(--fill-highest); color: var(--on-surface); transition: clip-path 0.55s var(--spring), background-color 0.2s var(--fade), color 0.2s var(--fade); }
+.seat__open .icon { width: 52px; height: 52px; }
+.seat__open:hover { border-radius: 36px; background: var(--fill-high); }
+.seat__open:hover .shape { --s: var(--shape-cookie9); background: var(--primary); color: var(--on-primary); }
+.seat__form { display: flex; flex: 1; flex-direction: column; gap: 14px; padding: 26px; }
+.seat__form .list__top { margin: -8px -8px 0 0; }
+.seat__form > .field { margin-bottom: auto; }
+
+/* ---------- plan ---------- */
+
+.bill { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--gap); }
+.bill > .tile { display: flex; flex-direction: column; grid-column: span 7; gap: 16px; min-width: 0; min-height: 392px; padding: 28px; }
+.bill > :is(.bill__now, .bill__seats) { grid-column: span 5; }
+.bill > .gauge { grid-column: span 4; }
+.bill > .gauge + .gauge { grid-column: span 3; }
+.bill__price { display: grid; gap: 6px; margin-block: auto; }
+.bill__price .num { font-size: clamp(4rem, 7vw, 6.5rem); font-weight: 830; letter-spacing: -0.06em; line-height: 1; }
+.bill__price .num:empty { display: none; }
+.bill__price small { font-size: 1.125rem; font-weight: 640; }
+.bill__mine { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 64px; padding: 8px 20px; border-radius: 32px; background: var(--l-wave); font-size: 1.125rem; font-weight: 680; line-height: 1.25; }
+.bill__mine .icon { flex: none; width: 22px; height: 22px; }
+.bill__note:empty { display: none; }
+.bill__note .wait { flex-wrap: wrap; padding: 12px 24px; border-radius: 36px; background: var(--block); color: var(--on-surface); font-size: 1.125rem; }
+
+.gauge { container-type: inline-size; }
+.bill > .gauge { gap: 4px; }
+.gauge__n { margin-top: auto; font-size: min(4.75rem, 25cqi); font-weight: 830; letter-spacing: -0.06em; line-height: 1; }
+.gauge > [data-act]:not(:empty) { margin-top: 14px; }
+
+.bill > :is(.bill__seats, .bill__packs) { min-height: 312px; }
+.bill__seats .list__top, .bill__packs .list__top { min-height: 44px; margin-bottom: auto; }
+.bill__seat { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.bill__seat > .oops { flex: 1 1 100%; }
+.chip--go { text-decoration: none; }
+.faces--big { flex-wrap: wrap; align-items: center; row-gap: 6px; }
+.faces--big .shape { --size: 76px; }
+.faces--big .icon { width: 32px; height: 32px; }
+.faces--big .is-free { background: var(--l-wave); color: var(--l-on); }
+.faces--big .is-new { background: color-mix(in oklab, var(--block) 70%, transparent); color: var(--l-on); }
+.faces--big > b { margin-inline-start: 12px; }
+
+.buys { display: flex; align-items: center; justify-content: space-around; gap: 16px; }
+.buy { appearance: none; display: grid; justify-items: center; gap: 10px; padding: 0; border: 0; border-radius: 40px; background: none; color: inherit; cursor: pointer; }
+.buy .shape { --size: inherit; background: var(--l-wave); color: var(--l-on); font-size: calc(var(--size) * 0.24); font-weight: 800; letter-spacing: -0.04em; transition: clip-path 0.55s var(--spring), scale 0.35s var(--spring-fast); }
+.buy:hover .shape { --s: var(--shape-circle); scale: 1.04; }
+.buy > .spinner { align-self: center; }
+
+/* what the account has to hear first */
+.alarm { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; padding: 22px 28px; }
+.alarm .shape { --size: 88px; background: var(--l-strong, var(--error)); color: var(--l-on-strong, var(--on-error)); }
+.alarm .shape .icon { width: 36px; height: 36px; }
+.alarm h2 { flex: 1 1 260px; }
+
+/* ---------- smaller screens ---------- */
+
+@media (max-width: 920px) {
+  .seat { border-radius: 40px; }
+  .bill > .tile, .bill > :is(.bill__now, .bill__seats) { grid-column: 1 / -1; min-height: 0; padding: 24px; }
+  .bill > .gauge, .bill > .gauge + .gauge { grid-column: span 6; min-height: 300px; }
+  .bill__price { margin-block: 20px; }
+  .bill__seats .faces { margin-top: 20px; }
+}
+
+@media (max-width: 660px) {
+  .seats { grid-template-columns: minmax(0, 1fr); }
+  .seat { min-height: 0; padding: 22px; }
+  .seat__top { margin-bottom: 12px; }
+  .seat__top .shape { --size: 96px; font-size: 1.875rem; }
+  .seat--free { padding: 0; }
+  .seat__open { min-height: 220px; }
+  .seat__form { padding: 22px; }
+  .bill > .gauge, .bill > .gauge + .gauge { grid-column: 1 / -1; min-height: 260px; }
+  .bill__now .group { flex-wrap: nowrap; }
+  .bill__now .group .btn { flex: 1; min-width: 0; padding-inline: 12px; }
+  .bill__price .num { font-size: 4rem; }
+  .bill__mine { padding-inline: 12px; font-size: 1rem; }
+  .bill__packs .list__top { flex-wrap: wrap; }
+  .faces--big .shape { --size: 56px; }
+  .faces--big .icon { width: 24px; height: 24px; }
+  .buys { --packs: 0.62; gap: 8px; }
+  .alarm { padding: 20px; }
+  .alarm .btn { width: 100%; }
+}

@@ -206,7 +206,7 @@ test("the seats Polar reports apply: the subscription's seats less the owner's",
   // a subscription set to end sells no seats until it is resumed
   await onPlus(owner, 3, { cancel_at_period_end: true });
   assert.deepEqual(await seats(), { allowed: 2, used: 0, purchased: 2, for_sale: false });
-  assert.match(expectError(await buySeats(owner, 3), 409, "conflict").message, /Resume it under Manage subscription/);
+  assert.match(expectError(await buySeats(owner, 3), 409, "conflict").message, /Keep it on the Plan page first/);
   // an ended one has none
   await webhook("subscription.revoked", subscription(owner, { seats: 3, status: "canceled", ended_at: new Date().toISOString() }));
   assert.deepEqual(await seats(), { allowed: 0, used: 0, purchased: 0, for_sale: false });

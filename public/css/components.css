@@ -204,7 +204,7 @@
 
 /* beside a page's title */
 .chip--big { min-height: 48px; padding: 0 20px 0 16px; border-radius: 24px; font-size: 1rem; }
-.chip--big:not([class*="chip--good"]) { background: var(--block); }
+.chip--big:not(.chip--good, .chip--warn) { background: var(--block); }
 .chip--big:has(> .shape:first-child) { padding-inline-start: 8px; }
 .chip--big .shape { --size: 36px; }
 
