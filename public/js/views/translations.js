@@ -791,8 +791,10 @@ export async function render(ctx) {
         }
         if (text) await storeSource(row, text);
         half = null;
-        for (const name of ["key", "text", "description"]) form.elements[name].value = "";
-        form.elements.key.focus({ preventScroll: true });
+        // what was typed for the next one meanwhile stays
+        const sent = Object.entries({ key, text, description }).filter(([name, value]) => form.elements[name].value.trim() === value.trim());
+        for (const [name] of sent) form.elements[name].value = "";
+        if (sent.length === 3) form.elements.key.focus({ preventScroll: true });
         announce(`${key} added`);
       },
     });
