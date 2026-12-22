@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
@@ -414,6 +414,40 @@ test("the registered redirect URI comes back unchanged, with the outcome appende
   const flow = await approvedCode({ clientId: reg.body.client_id, redirectUri });
   assert.ok(flow.redirectTo.startsWith(`${redirectUri}&code=ldk_oac_`), flow.redirectTo);
   assert.equal(new URL(flow.redirectTo).searchParams.get("iss"), BASE);
+});
+
+test("iss names the address the sign-in began at, whichever address the consent page is open at", async () => {
+  // an app that reached the instance at an address it had before; node:http can name that host
+  const askAtOldHost = (path) =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest(`${BASE}${path}`, { headers: { host: "old.locodeck.example.com" } });
+      req.once("error", reject);
+      req.once("response", async (res) => {
+        let text = "";
+        for await (const chunk of res) text += chunk;
+        resolve({ status: res.statusCode, location: res.headers.location, text });
+      });
+      req.end();
+    });
+  const { issuer } = JSON.parse((await askAtOldHost("/.well-known/oauth-authorization-server")).text);
+  assert.equal(issuer, "http://old.locodeck.example.com");
+
+  const reg = await register({ client_name: "Set up earlier", redirect_uris: ["https://app.example/cb"], token_endpoint_auth_method: "none" });
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: reg.body.client_id,
+    code_challenge: pkce().challenge,
+    code_challenge_method: "S256",
+    resource: `${issuer}/mcp`,
+  });
+  for (const decision of ["approve", "deny"]) {
+    const step = await askAtOldHost(`/oauth/authorize?${query}`);
+    assert.equal(step.status, 302, step.text);
+    const requestId = step.location.split("/").pop();
+    const decided = await api(`/v1/oauth/requests/${requestId}/${decision}`, { method: "POST", token: state.token });
+    assert.equal(decided.status, 200);
+    assert.equal(new URL(decided.body.redirect_to).searchParams.get("iss"), issuer, decision);
+  }
 });
 
 test("token endpoint: PKCE, single-use codes, redirect binding", async () => {

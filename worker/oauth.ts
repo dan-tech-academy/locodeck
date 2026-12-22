@@ -975,6 +975,10 @@ async function pendingRequest(db: D1Database, id: string): Promise<{ req: Reques
 
 const alreadyDecided = () => err(404, "not_found", "This authorization request was already decided");
 
+// The issuer the app read in this server's metadata and compares the answer with (RFC 9207): the
+// address its sign-in began at. The consent page is open at another one when the instance has moved.
+const issuerOf = (req: RequestRow) => new URL(req.resource).origin;
+
 oauthApiRoutes.get("/requests/:id", async (c) => {
   requireSessionUser(c.get("actor"));
   const { req, client } = await pendingRequest(c.env.DB, c.req.param("id"));
@@ -1022,8 +1026,7 @@ oauthApiRoutes.post("/requests/:id/approve", async (c) => {
   if (!results[1].meta.changes) {
     throw results[4].results?.length ? alreadyDecided() : err(401, "unauthorized", "Missing or invalid credentials");
   }
-  const origin = new URL(c.req.url).origin;
-  return json({ redirect_to: redirectWith(req.redirect_uri, { code, state: req.state, iss: origin }) });
+  return json({ redirect_to: redirectWith(req.redirect_uri, { code, state: req.state, iss: issuerOf(req) }) });
 });
 
 oauthApiRoutes.post("/requests/:id/deny", async (c) => {
@@ -1031,13 +1034,12 @@ oauthApiRoutes.post("/requests/:id/deny", async (c) => {
   const { req } = await pendingRequest(c.env.DB, c.req.param("id"));
   const claimed = await c.env.DB.prepare("DELETE FROM oauth_requests WHERE id = ?").bind(req.id).run();
   if (!claimed.meta.changes) throw alreadyDecided();
-  const origin = new URL(c.req.url).origin;
   return json({
     redirect_to: redirectWith(req.redirect_uri, {
       error: "access_denied",
       error_description: "The user declined access",
       state: req.state,
-      iss: origin,
+      iss: issuerOf(req),
     }),
   });
 });
