@@ -402,6 +402,7 @@ export async function render(ctx) {
       cursor = "";
       paintRows();
       paintMore();
+      $("[data-hits]").hidden = true;
       setHtml($("[data-none]"), errorState(err));
       return;
     }
