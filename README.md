@@ -83,7 +83,9 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 
 ## Quick start
 
-Live instance: **https://locodeck.dan-tran.workers.dev**
+Live instance: **https://locodeck.dantech.app**
+
+Its old `workers.dev` address keeps answering the CLI, the API and MCP, and sends people who open it to this one.
 
 1. Open the URL, create an account, then a project: its name, the language it is written in (`en`) and the ones it should learn (`vi`, `ja`, …).
 2. Drop your base file on **Files**, or type strings by hand on **Strings**.
@@ -96,10 +98,10 @@ Live instance: **https://locodeck.dan-tran.workers.dev**
 One script tag, no build step on either side. Mark text with `data-lk`, the SDK swaps in the current translation, and translators edit it right on the running app:
 
 ```html
-<script src="https://locodeck.dan-tran.workers.dev/sdk/locodeck.js"></script>
+<script src="https://locodeck.dantech.app/sdk/locodeck.js"></script>
 <script>
   Locodeck.init({
-    baseUrl: "https://locodeck.dan-tran.workers.dev",
+    baseUrl: "https://locodeck.dantech.app",
     project: "my-app",
     apiKey: "ldk_prj_…",   // read scope to load, write scope to edit
     language: "vi",
@@ -124,12 +126,12 @@ Install it from the instance you use. The downloaded copy talks to that instance
 
 ```bash
 # macOS, Linux, WSL: installs to ~/.local/bin/locodeck (set LOCODECK_INSTALL_DIR to change)
-curl -fsSL https://locodeck.dan-tran.workers.dev/install.sh | sh
+curl -fsSL https://locodeck.dantech.app/install.sh | sh
 ```
 
 ```powershell
 # Windows PowerShell: installs to ~\.locodeck\bin and adds it to your PATH
-irm https://locodeck.dan-tran.workers.dev/install.ps1 | iex
+irm https://locodeck.dantech.app/install.ps1 | iex
 ```
 
 From a checkout of this repository, `node cli/bin/locodeck.mjs` runs the same CLI.
@@ -215,20 +217,20 @@ Every instance is a remote MCP server at `https://<instance>/mcp` (Streamable HT
 
 Connect with OAuth: give the client the URL and approve the request on the locodeck consent screen. The client registers itself (dynamic client registration or a client ID metadata document), and you choose nothing but the account to sign in with.
 
-- claude.ai or Claude Desktop: add a custom connector with the URL `https://locodeck.dan-tran.workers.dev/mcp`.
+- claude.ai or Claude Desktop: add a custom connector with the URL `https://locodeck.dantech.app/mcp`.
 - ChatGPT: create a connector in developer mode with the same URL.
-- Claude Code: `claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/mcp`, then run `/mcp` to sign in.
-- Cursor (`~/.cursor/mcp.json`): `{ "mcpServers": { "locodeck": { "url": "https://locodeck.dan-tran.workers.dev/mcp" } } }`
-- VS Code (`.vscode/mcp.json`): `{ "servers": { "locodeck": { "type": "http", "url": "https://locodeck.dan-tran.workers.dev/mcp" } } }`
+- Claude Code: `claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp`, then run `/mcp` to sign in.
+- Cursor (`~/.cursor/mcp.json`): `{ "mcpServers": { "locodeck": { "url": "https://locodeck.dantech.app/mcp" } } }`
+- VS Code (`.vscode/mcp.json`): `{ "servers": { "locodeck": { "type": "http", "url": "https://locodeck.dantech.app/mcp" } } }`
 
 Or connect with a static token: send `Authorization: Bearer <token>` with a personal access token (`ldk_pat_…`, full access) or a project API key (`ldk_prj_…`, one project, limited to its scopes). With a project key the `project` argument is optional.
 
 ```bash
-claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/mcp \
+claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp \
   --header "Authorization: Bearer ldk_prj_…"
 ```
 
-Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with `LOCODECK_API_KEY`, the project key saved for `--project`, or your saved login. With a saved key the configuration holds no secret, and `--base-url` keeps it on the instance the key belongs to: `claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dan-tran.workers.dev`.
+Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with `LOCODECK_API_KEY`, the project key saved for `--project`, or your saved login. With a saved key the configuration holds no secret, and `--base-url` keeps it on the instance the key belongs to: `claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dantech.app`.
 
 ```json
 {

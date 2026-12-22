@@ -6,7 +6,7 @@ import { join, basename, extname } from "node:path";
 
 const VERSION = "0.2.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
-const DEFAULT_BASE_URL = "https://locodeck.dan-tran.workers.dev";
+const DEFAULT_BASE_URL = "https://locodeck.dantech.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 const LINK_FILE = ".locodeck.json";
