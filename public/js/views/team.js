@@ -252,6 +252,7 @@ export async function render(ctx) {
       return;
     }
     setHtml(btn, html`${icon("check")}<span>Copied, send it</span>`);
+    btn.setAttribute("aria-label", `Copied, send it to ${invite.email}`);
     announce("Copied, send it");
   };
 
