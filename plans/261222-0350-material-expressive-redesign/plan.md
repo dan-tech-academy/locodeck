@@ -1,6 +1,6 @@
 # Redesign: public pages and dashboard in Material 3 Expressive, with password reset and account deletion
 
-Status: built on branch `claude/peaceful-gauss-waai4l` on 2026-12-22, all tests pass. Not deployed, no pull request: both wait for the owner.
+Status: built on branch `claude/peaceful-gauss-waai4l` on 2026-12-22, all tests pass. In review as https://github.com/dan-tech-academy/locodeck/pull/29, not deployed.
 
 ## Outcome
 
