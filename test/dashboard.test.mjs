@@ -117,6 +117,15 @@ test("the lines for the terminal name the project, and a string's name that a sh
   // the key that login saves may not translate, so that line brings a token
   assert.match(lines.translate.code, / --token ldk_pat_\.\.\.$/);
   for (const key of ["a; rm -rf ~", "$(id)", "it's", "--all", ""]) assert.match(cliLines({ slug: "my-app", key }).set.code, /^locodeck set home\.title /, key);
+  // two namespaces can hold the same key: a line about one string says which it means, unless it is the default one
+  for (const [cmd, rest] of [["set", 'set title --lang vi --namespace checkout --text "..."'], ["review", "review title approve --lang vi --namespace checkout"], ["shot", "shot title --namespace checkout --file screen.png"]]) {
+    assert.equal(cliLines({ slug: "my-app", lang: "vi", key: "title", namespace: "checkout" })[cmd].code, `locodeck ${rest} --project my-app`);
+    assert.doesNotMatch(cliLines({ slug: "my-app", key: "title", namespace: "default" })[cmd].code, /--namespace/, cmd);
+    for (const namespace of ["a; rm -rf ~", "$(id)", "it's", "--all"]) {
+      const { code } = cliLines({ slug: "my-app", key: "title", namespace })[cmd];
+      assert.ok(code.includes(" home.title ") && !code.includes("--namespace"), `${cmd}, ${namespace}`);
+    }
+  }
   // the one file is run with node, and PowerShell sets a variable its own way
   assert.equal(cliLines({ slug: "my-app" }, "file").pull.code, "node locodeck.mjs pull --project my-app");
   assert.equal(cliLines({ slug: "my-app" }, "windows").ci.code, '$env:LOCODECK_API_KEY="ldk_prj_..."; locodeck pull --project my-app');

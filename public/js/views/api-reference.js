@@ -157,14 +157,16 @@ export async function render(ctx) {
   // What a field starts with. A call that only reads is about the project at hand; one that changes
   // something keeps the document's example, so that a line copied from here does no harm.
   const start = (call, p) => {
-    const mine = facts && call.method === "get" && { slug: facts.slug, language: facts.lang, tag: facts.lang, languages: facts.lang, key: facts.key }[p.name];
+    // a key is found in its namespace; without a key, every namespace is meant
+    const namespace = call.params.some((q) => q.name === "key") ? facts?.namespace : "";
+    const mine = facts && call.method === "get" && { slug: facts.slug, language: facts.lang, tag: facts.lang, languages: facts.lang, key: facts.key, namespace }[p.name];
     return mine || p.value;
   };
   const formOf = (call) => {
     if (!s.forms.has(call.id)) {
       s.forms.set(call.id, {
         values: Object.fromEntries(call.params.map((p) => [p.name, start(call, p)])),
-        shown: new Set(call.params.filter((p) => p.in === "query" && p.shown).map((p) => p.name)),
+        shown: new Set(call.params.filter((p) => p.in === "query" && (p.shown || start(call, p) !== p.value)).map((p) => p.name)),
         look: call.params.find((p) => p.choices.length && p.shown)?.name || "",
         body: call.body?.example || "",
         code: call.answers[0]?.code || "",
