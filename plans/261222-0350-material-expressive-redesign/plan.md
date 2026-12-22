@@ -1,6 +1,6 @@
 # Redesign: public pages and dashboard in Material 3 Expressive, with password reset and account deletion
 
-Status: in progress on branch `claude/peaceful-gauss-waai4l`. Not deployed, no pull request.
+Status: built on branch `claude/peaceful-gauss-waai4l` on 2026-12-22, all tests pass. Not deployed, no pull request: both wait for the owner.
 
 ## Outcome
 
@@ -44,4 +44,5 @@ The clickable design the owner approved on 2026-12-22 runs as the real app: a la
 - [x] Projects, new project, project page with its languages, files, agent setup
 - [x] Strings, project settings
 - [x] Team, connect, plan, API calls
-- [ ] Tests, checks on the running app, docs, screenshots
+- [x] Tests, checks on the running app, docs, screenshots
+- [ ] The owner fills in the open facts, then deploy
