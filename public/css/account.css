@@ -53,7 +53,7 @@
 .faces--big .shape { --size: 76px; }
 .faces--big .icon { width: 32px; height: 32px; }
 .faces--big .is-free { background: var(--l-wave); color: var(--l-on); }
-.faces--big .is-new { background: color-mix(in oklab, var(--block) 70%, transparent); color: var(--l-on); }
+.faces--big .is-new { background: color-mix(in srgb, var(--block) 70%, transparent); color: var(--l-on); }
 .faces--big > b { margin-inline-start: 12px; }
 
 .buys { display: flex; align-items: center; justify-content: space-around; gap: 16px; }
@@ -78,7 +78,7 @@
 .way__say { display: grid; grid-template-columns: minmax(0, 1fr); align-content: space-between; gap: 24px; }
 .way__say > .stack:last-child { gap: 12px; }
 .way__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
-.way__show { min-width: 0; padding: 28px; border-radius: 36px; background: color-mix(in oklab, var(--block) 62%, transparent); }
+.way__show { min-width: 0; padding: 28px; border-radius: 36px; background: color-mix(in srgb, var(--block) 62%, transparent); }
 .way pre.way__show { max-height: 640px; background: var(--ink); font-size: 1.0625rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .way__code { display: inline-block; margin-bottom: 16px; padding: 4px 14px; border-radius: 14px; background: var(--code-strong); color: #04251b; font-weight: 700; }
 .way__code.is-bad { background: #ffb4ab; color: #690005; }
@@ -86,8 +86,8 @@
 
 /* what to say to an agent, and what it can do */
 .talk { display: flex; flex-direction: column; gap: 12px; }
-.talk > .chip { align-self: flex-start; background: color-mix(in oklab, var(--l-wave) 40%, transparent); color: var(--l-on); }
-.talk > .chip:hover { background: color-mix(in oklab, var(--l-wave) 62%, transparent); }
+.talk > .chip { align-self: flex-start; background: color-mix(in srgb, var(--l-wave) 40%, transparent); color: var(--l-on); }
+.talk > .chip:hover { background: color-mix(in srgb, var(--l-wave) 62%, transparent); }
 .talk > .chip[aria-pressed="true"] { background: var(--l-strong); color: var(--l-on-strong); }
 .talk__say { display: grid; grid-template-columns: minmax(0, 1fr); align-content: end; gap: 12px; flex: 1; }
 .talk .bubble--me { background: var(--l-strong); color: var(--l-on-strong); }
@@ -137,7 +137,7 @@
 }
 
 .call { display: flex; align-items: center; gap: 18px; min-height: 72px; padding: 12px 26px 12px 14px; border-radius: 36px; background: var(--block); color: var(--on-surface); text-decoration: none; transition: border-radius 0.35s var(--spring), background-color 0.2s var(--fade); }
-.call:hover { border-radius: 24px; background: color-mix(in oklab, var(--block), var(--on-surface) 6%); }
+.call:hover { border-radius: 24px; background: color-mix(in srgb, var(--block), var(--on-surface) 6%); }
 .call b { font-size: 1.125rem; font-weight: 700; letter-spacing: -0.015em; }
 .call code { margin-inline-start: auto; color: var(--on-surface-variant); font-family: var(--code); font-size: 0.875rem; font-variation-settings: normal; overflow-wrap: anywhere; }
 .verb { display: inline-grid; flex: none; place-items: center; min-width: 92px; height: 44px; padding: 0 16px; border-radius: 22px; background: var(--l-wave); color: var(--l-on); font-size: 0.9375rem; font-weight: 760; }
@@ -145,7 +145,7 @@
 
 .call--open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; background: var(--l-bg); color: var(--l-on); }
 .call--open .verb { background: var(--l-strong); color: var(--l-on-strong); }
-.call--open .chip:not(.chip--warn, .chip--ink) { background: color-mix(in oklab, var(--l-wave) 62%, var(--l-bg)); color: inherit; }
+.call--open .chip:not(.chip--warn, .chip--ink) { background: color-mix(in srgb, var(--l-wave) 62%, var(--l-bg)); color: inherit; }
 .call--open .group--lang .btn:not([aria-pressed="true"]) { background: var(--block); color: var(--on-surface); }
 .call__head { display: flex; align-items: center; gap: 18px; }
 .call__head h2 { flex: 1; min-width: 0; }
@@ -166,7 +166,7 @@
 .call__pair.is-two { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); }
 .call__body { display: block; }
 .call__body textarea { display: block; field-sizing: content; width: 100%; min-height: 100%; margin: 0; padding: 0; border: 0; outline: 0; resize: none; background: transparent; color: inherit; font: inherit; }
-.call__body:focus-within { background: color-mix(in oklab, var(--ink), var(--on-ink) 12%); }
+.call__body:focus-within { background: color-mix(in srgb, var(--ink), var(--on-ink) 12%); }
 .call__body p { font-family: var(--font); }
 .call__body p + .chips { margin-top: 14px; }
 .call__back { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; }
@@ -187,7 +187,7 @@
 .md li::before { content: ""; position: absolute; top: 0.55em; left: 2px; width: 9px; height: 9px; border-radius: 3px; background: currentColor; opacity: 0.55; }
 .md .t-title:not(:first-child) { margin-top: 10px; }
 .flds { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.flds li { margin-inline-start: calc(var(--depth) * 22px); padding: 14px 20px; border-radius: 20px; background: color-mix(in oklab, var(--block) 58%, transparent); }
+.flds li { margin-inline-start: calc(var(--depth) * 22px); padding: 14px 20px; border-radius: 20px; background: color-mix(in srgb, var(--block) 58%, transparent); }
 .flds__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
 .flds__head code { font-family: var(--code); font-variation-settings: normal; font-weight: 700; overflow-wrap: anywhere; }
 .flds p:not(.flds__head) { max-width: 74ch; margin-top: 4px; line-height: 1.5; }

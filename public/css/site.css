@@ -50,12 +50,12 @@
 .str { appearance: none; position: relative; margin: -4px -10px; padding: 4px 10px; border: 0; border-radius: 14px; background: transparent; color: inherit; font: inherit; letter-spacing: inherit; line-height: inherit; text-align: start; cursor: pointer; transition: background-color 0.2s var(--fade), border-radius 0.35s var(--spring-fast), color 0.2s var(--fade); }
 /* easy to hit with a thumb */
 .str::after { content: ""; position: absolute; inset: -9px -6px; }
-.str:hover { background: color-mix(in oklab, var(--l-strong) 18%, transparent); }
-.phone__acts .str:hover { border-radius: 20px; background: color-mix(in oklab, var(--l-strong), var(--l-on) 22%); }
+.str:hover { background: color-mix(in srgb, var(--l-strong) 18%, transparent); }
+.phone__acts .str:hover { border-radius: 20px; background: color-mix(in srgb, var(--l-strong), var(--l-on) 22%); }
 .phone__acts .str:active { border-radius: 18px; }
 .phone__acts .str + .str:hover { background: var(--l-wave); }
 .str.is-missing, .phone__acts .str.is-missing { background: var(--attention-container); color: var(--on-attention-container); }
-.str.is-missing:hover, .phone__acts .str.is-missing:hover { background: color-mix(in oklab, var(--attention-container), var(--on-attention-container) 14%); }
+.str.is-missing:hover, .phone__acts .str.is-missing:hover { background: color-mix(in srgb, var(--attention-container), var(--on-attention-container) 14%); }
 .str.is-new { animation: pop 0.5s var(--spring-fast); }
 
 .sheet { position: absolute; inset: auto 10px 10px; display: grid; gap: 16px; padding: 26px 22px 22px; border-radius: 42px; background: var(--ink); color: var(--on-ink); visibility: hidden; transform: translateY(calc(100% + 24px)); transition: transform 0.5s var(--spring), visibility 0s 0.5s; }
@@ -96,7 +96,7 @@
 .catch { background: var(--attention-container); color: var(--on-attention-container); transition: background-color 0.4s var(--fade), color 0.4s var(--fade); }
 .catch.is-ok { background: var(--tertiary-container); color: var(--on-tertiary-container); }
 .catch__demo { display: grid; gap: 12px; width: 100%; }
-.catch__demo > p { padding: 22px 26px; border-radius: var(--r-l); background: color-mix(in oklab, var(--block) 62%, transparent); font-size: 1.75rem; font-weight: 720; letter-spacing: -0.03em; line-height: 1.2; }
+.catch__demo > p { padding: 22px 26px; border-radius: var(--r-l); background: color-mix(in srgb, var(--block) 62%, transparent); font-size: 1.75rem; font-weight: 720; letter-spacing: -0.03em; line-height: 1.2; }
 .catch__demo > p:last-of-type { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-inline-end: 18px; background: var(--block); color: var(--on-surface); }
 .catch__demo .chip { letter-spacing: 0; }
 .catch.is-ok .hole { animation: pop 0.5s var(--spring-fast); }
@@ -163,7 +163,7 @@
 
 .who { display: flex; flex-direction: column; gap: 28px; min-height: 720px; padding-block: 44px; }
 .data { display: flex; flex-wrap: wrap; gap: 10px; margin-block: auto; }
-.datum { display: inline-flex; align-items: center; gap: 14px; height: 76px; padding: 0 28px; border-radius: 20px; background: color-mix(in oklab, var(--block) 46%, transparent); font-size: 1.375rem; font-weight: 680; letter-spacing: -0.02em; transition: border-radius 0.45s var(--spring-fast), background-color 0.3s var(--fade), color 0.3s var(--fade); }
+.datum { display: inline-flex; align-items: center; gap: 14px; height: 76px; padding: 0 28px; border-radius: 20px; background: color-mix(in srgb, var(--block) 46%, transparent); font-size: 1.375rem; font-weight: 680; letter-spacing: -0.02em; transition: border-radius 0.45s var(--spring-fast), background-color 0.3s var(--fade), color 0.3s var(--fade); }
 .datum .icon:last-of-type { width: 22px; height: 22px; }
 .datum.is-seen { border-radius: 38px; background: var(--l-strong); color: var(--l-on-strong); }
 
@@ -196,7 +196,7 @@
 .hi { display: flex; align-items: center; gap: 22px; min-height: 112px; overflow: hidden; padding: 0 32px 0 22px; border-radius: 52px; background: var(--l-bg); color: var(--l-on); font-size: clamp(1.75rem, 3.1vw, 2.9rem); font-weight: 790; letter-spacing: -0.045em; line-height: 1.1; }
 .hi > .shape { --size: 88px; font-size: 1.5rem; letter-spacing: 0; }
 .hi > :last-child { min-width: 0; overflow-wrap: anywhere; }
-.hi .hole { background: color-mix(in oklab, var(--l-wave) 74%, transparent); color: inherit; }
+.hi .hole { background: color-mix(in srgb, var(--l-wave) 74%, transparent); color: inherit; }
 .hi .is-real { color: var(--l-strong); }
 
 /* ---------- pages that ask one question ---------- */

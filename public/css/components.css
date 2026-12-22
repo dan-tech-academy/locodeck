@@ -27,31 +27,31 @@
   cursor: pointer;
   transition: border-radius 0.35s var(--spring-fast), background-color 0.15s var(--fade), color 0.15s var(--fade), transform 0.35s var(--spring-fast);
 }
-.btn:hover { background: color-mix(in oklab, var(--secondary-container), var(--on-secondary-container) 10%); }
+.btn:hover { background: color-mix(in srgb, var(--secondary-container), var(--on-secondary-container) 10%); }
 .btn:active { border-radius: calc(var(--h) * 0.22); transform: scale(0.97); }
 .btn .icon { width: 1.35em; height: 1.35em; flex: none; }
 
 .btn--primary { background: var(--primary); color: var(--on-primary); }
 .btn--primary:hover { background: var(--primary-hover); }
 .btn--text { background: transparent; color: inherit; }
-.btn--text:hover { background: color-mix(in oklab, currentColor 10%, transparent); }
+.btn--text:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
 .btn--block { background: var(--block); color: var(--on-surface); }
-.btn--block:hover { background: color-mix(in oklab, var(--block), var(--on-surface) 7%); }
+.btn--block:hover { background: color-mix(in srgb, var(--block), var(--on-surface) 7%); }
 .btn--ink { background: var(--ink-fill); color: var(--on-ink); }
-.btn--ink:hover { background: color-mix(in oklab, var(--ink-fill), var(--on-ink) 16%); }
+.btn--ink:hover { background: color-mix(in srgb, var(--ink-fill), var(--on-ink) 16%); }
 .btn--lang { background: var(--l-strong); color: var(--l-on-strong); }
-.btn--lang:hover { background: color-mix(in oklab, var(--l-strong), var(--l-on) 22%); }
+.btn--lang:hover { background: color-mix(in srgb, var(--l-strong), var(--l-on) 22%); }
 /* on a colored ground: a veil of the page's own white */
-.btn--veil { background: color-mix(in oklab, var(--block) 70%, transparent); color: inherit; }
-.btn--veil:hover { background: color-mix(in oklab, var(--block) 90%, transparent); }
+.btn--veil { background: color-mix(in srgb, var(--block) 70%, transparent); color: inherit; }
+.btn--veil:hover { background: color-mix(in srgb, var(--block) 90%, transparent); }
 .btn--warn { background: var(--attention-container); color: var(--on-attention-container); }
-.btn--warn:hover { background: color-mix(in oklab, var(--attention-container), var(--on-attention-container) 12%); }
+.btn--warn:hover { background: color-mix(in srgb, var(--attention-container), var(--on-attention-container) 12%); }
 .btn--danger { background: var(--error); color: var(--on-error); }
-.btn--danger:hover { background: color-mix(in oklab, var(--error), var(--on-surface) 16%); }
+.btn--danger:hover { background: color-mix(in srgb, var(--error), var(--on-surface) 16%); }
 
 /* a destructive button that only opens the question, and one that was pressed once and asks "Sure?" */
 .btn--bad, .btn.is-armed, .btn.is-armed:hover { background: var(--error-container); color: var(--on-error-container); }
-.btn--bad:hover { background: color-mix(in oklab, var(--error-container), var(--on-error-container) 10%); }
+.btn--bad:hover { background: color-mix(in srgb, var(--error-container), var(--on-error-container) 10%); }
 
 .btn--sm { --h: 40px; font-size: 0.9375rem; }
 .btn--lg { --h: 64px; font-size: 1.1875rem; }
@@ -69,11 +69,11 @@
 .group .btn:last-child { border-start-end-radius: calc(var(--h) / 2); border-end-end-radius: calc(var(--h) / 2); }
 .group .btn:is([aria-pressed="true"], [aria-current]) { border-radius: calc(var(--h) / 2); background: var(--primary); color: var(--on-primary); }
 .group .count { font-weight: 700; opacity: 0.88; }
-.group--lang .btn { background: color-mix(in oklab, var(--block) 66%, transparent); color: var(--l-on); }
-.group--lang .btn:hover { background: color-mix(in oklab, var(--block) 88%, transparent); }
+.group--lang .btn { background: color-mix(in srgb, var(--block) 66%, transparent); color: var(--l-on); }
+.group--lang .btn:hover { background: color-mix(in srgb, var(--block) 88%, transparent); }
 .group--lang .btn:is([aria-pressed="true"], [aria-current]) { background: var(--l-strong); color: var(--l-on-strong); }
 .group--ink .btn { background: var(--ink-fill); color: var(--on-ink); }
-.group--ink .btn:hover { background: color-mix(in oklab, var(--ink-fill), var(--on-ink) 16%); }
+.group--ink .btn:hover { background: color-mix(in srgb, var(--ink-fill), var(--on-ink) 16%); }
 
 /* waiting: a small shape that keeps changing */
 .spinner {
@@ -129,7 +129,7 @@
 .field:focus-within > :is(label, .field__label) { color: inherit; }
 /* on a fill or a color the field is the brightest thing */
 .field--block { background: var(--block); }
-.field--block:hover { background: color-mix(in oklab, var(--block), var(--on-surface) 4%); }
+.field--block:hover { background: color-mix(in srgb, var(--block), var(--on-surface) 4%); }
 .field--block:focus-within { background: var(--primary-container); }
 .field.is-bad, .field:has([aria-invalid="true"]) { background: var(--error-container); color: var(--on-error-container); }
 .field.is-bad > :is(label, .field__label), .field:has([aria-invalid="true"]) > :is(label, .field__label) { color: inherit; }
@@ -199,11 +199,11 @@
 
 /* a chip to turn on and off: a button with aria-pressed, or a label around a hidden checkbox */
 .chip--tap { appearance: none; min-height: 44px; padding: 0 18px; border: 0; border-radius: 14px; background: var(--fill-highest); cursor: pointer; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade), color 0.2s var(--fade); }
-.chip--tap:hover { background: color-mix(in oklab, var(--fill-highest), var(--on-surface) 8%); }
+.chip--tap:hover { background: color-mix(in srgb, var(--fill-highest), var(--on-surface) 8%); }
 .chip--tap:is([aria-pressed="true"], :has(input:checked)) { border-radius: 22px; background: var(--primary); color: var(--on-primary); }
 .chip--tap:has(input:focus-visible) { outline: 3px solid var(--primary); outline-offset: 3px; }
 .chip--tap:has(input:disabled) { opacity: 0.45; cursor: not-allowed; }
-[class*="l-"] > .chips--lang .chip--tap, .chips--lang .chip--tap { background: color-mix(in oklab, var(--l-wave) 34%, transparent); color: inherit; }
+[class*="l-"] > .chips--lang .chip--tap, .chips--lang .chip--tap { background: color-mix(in srgb, var(--l-wave) 34%, transparent); color: inherit; }
 .chips--lang .chip--tap:is([aria-pressed="true"], :has(input:checked)) { background: var(--l-wave); color: var(--l-on); }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 
@@ -275,7 +275,7 @@
 .lang .shape { --size: 84px; background: var(--block); }
 button.lang:hover .shape { --s: var(--shape-circle); }
 .lang:is([aria-pressed="true"], [aria-checked="true"], :has(input:checked)) .shape { background: var(--l-strong); color: var(--l-on-strong); }
-.lang:is([aria-pressed="true"], [aria-checked="true"]) .wave { color: color-mix(in oklab, var(--l-strong), var(--l-wave) 34%); }
+.lang:is([aria-pressed="true"], [aria-checked="true"]) .wave { color: color-mix(in srgb, var(--l-strong), var(--l-wave) 34%); }
 .lang:has(input:focus-visible) { outline: 3px solid var(--primary); outline-offset: 3px; }
 .deck--s { gap: 4px; }
 .deck--s .lang .shape { --size: 56px; }
@@ -289,7 +289,7 @@ button.lang:hover .shape { --s: var(--shape-circle); }
 .tile--bad { background: var(--error-container); color: var(--on-error-container); }
 .tile--lang { background: var(--l-bg); color: var(--l-on); transition: background-color 0.4s var(--fade), color 0.4s var(--fade), border-radius 0.45s var(--spring); }
 .tile > :not(.wave, .sr-only) { position: relative; }
-.tile .muted { color: color-mix(in oklab, currentColor 78%, transparent); }
+.tile .muted { color: color-mix(in srgb, currentColor 78%, transparent); }
 
 .codebox { position: relative; margin: 0; padding: 24px 28px; border-radius: var(--r-l); background: var(--ink); color: var(--on-ink); font-family: var(--code); font-size: 0.9375rem; font-variation-settings: normal; font-weight: 400; letter-spacing: 0; line-height: 1.75; overflow-wrap: anywhere; white-space: pre-wrap; }
 .codebox code { font: inherit; }
@@ -308,7 +308,7 @@ button.lang:hover .shape { --s: var(--shape-circle); }
 .copy-btn[data-copied] { background: var(--code-strong); color: #04251b; }
 
 /* a word of code inside a sentence */
-code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix(in oklab, currentColor 9%, transparent); font-family: var(--code); font-size: 0.9em; font-variation-settings: normal; overflow-wrap: anywhere; }
+code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix(in srgb, currentColor 9%, transparent); font-family: var(--code); font-size: 0.9em; font-variation-settings: normal; overflow-wrap: anywhere; }
 
 /* ---------- rows of things you own: keys, tokens, webhooks, people ---------- */
 
