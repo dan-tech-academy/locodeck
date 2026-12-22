@@ -87,12 +87,13 @@ test("deleting an account with a live subscription ends it in Polar, with the cu
     assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 1, deleted: 0 });
   }
 
-  // Polar ends the subscription with its customer, in one call: a second one could fail with the plan gone already
+  // Polar ends the subscription with its customer, in one call: a second one could fail with the plan
+  // gone already. The customer is deleted once more when the account is gone, for a checkout begun meanwhile.
   let mark = polar.requests.length;
   polar.failRevocations = 1;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
   polar.failRevocations = 0;
-  assert.deepEqual(deletions(mark), [customer(user)]);
+  assert.deepEqual(deletions(mark), [customer(user), customer(user)]);
   assert.equal(polar.subscriptions.get(`sub_${user.id}`).status, "canceled");
   assert.equal(await signedIn(user), false);
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
@@ -121,7 +122,7 @@ test("a subscription ends with the account also when Polar has its customer with
 
   const mark = polar.requests.length;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
-  assert.deepEqual(deletions(mark), [customer(user), revocation(id)]);
+  assert.deepEqual(deletions(mark), [customer(user), revocation(id), customer(user)]);
   assert.equal(polar.subscriptions.get(id).status, "canceled");
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
 });
@@ -163,15 +164,45 @@ test("an account that opened a checkout and never paid leaves no customer in Pol
   assert.equal(rowsOf(user).credits, 0);
   const mark = polar.requests.length;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
-  assert.deepEqual(deletions(mark), [customer(user)]);
+  assert.deepEqual(deletions(mark), [customer(user), customer(user)]);
   assert.equal(polar.customers.has(user.id), false);
+});
+
+test("a checkout opened while its account is being deleted leaves no customer in Polar", { skip: SKIP }, async () => {
+  const buyCredits = (user) => call("POST", "/v1/billing/checkout", { token: user.token, body: { product: "prod_pack_5k" } });
+
+  // Polar makes the customer once the account is gone
+  const before = await newUser("gone-before");
+  const making = polar.hold("POST");
+  const opened = buyCredits(before);
+  await making.arrived;
+  assert.deepEqual(await deleteAccount(before), { status: 200, body: { ok: true } });
+  making.release();
+  const refused = await opened;
+  assert.deepEqual([refused.status, refused.body.error?.code], [401, "unauthorized"], JSON.stringify(refused.body));
+  assert.equal(polar.customers.has(before.id), false, "made after the account went");
+
+  // Polar makes it after the deletion asked Polar to forget the person and before the account is gone
+  const after = await newUser("gone-after");
+  await webhook("subscription.active", subscription(after, { customer: { id: `cus_before_${after.id}`, external_id: null } }));
+  const forgetting = polar.hold("DELETE");
+  const ending = polar.hold("DELETE");
+  const deleted = deleteAccount(after);
+  await forgetting.arrived;
+  forgetting.release();
+  await ending.arrived;
+  assert.equal((await buyCredits(after)).status, 200);
+  assert.equal(polar.customers.get(after.id)?.email, after.email);
+  ending.release();
+  assert.deepEqual(await deleted, { status: 200, body: { ok: true } });
+  assert.equal(polar.customers.has(after.id), false, "made while the account was going");
 });
 
 test("an account that never paid is deleted too, and Polar knows no such customer", { skip: SKIP }, async () => {
   const user = await newUser("free");
   const mark = polar.requests.length;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
-  assert.deepEqual(deletions(mark), [customer(user)]);
+  assert.deepEqual(deletions(mark), [customer(user), customer(user)]);
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
 });
 

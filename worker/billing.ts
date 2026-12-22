@@ -16,7 +16,7 @@
 
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { wasDeleted } from "./account.ts";
+import { forgetDeleted, wasDeleted } from "./account.ts";
 import { requireSessionUser, requireUser } from "./auth.ts";
 import { chargeRequest } from "./limits.ts";
 import {
@@ -53,7 +53,7 @@ import {
 } from "./polar.ts";
 import type { Price } from "./polar.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { err, json, jsonObject, uuid } from "./util.ts";
+import { err, inBackground, json, jsonObject, nowIso, uuid } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 type Ctx = Context<Env>;
@@ -128,9 +128,11 @@ const originOf = (c: Ctx) => new URL(c.req.url).origin;
 
 type UserRow = { id: string; email: string; name: string };
 
+const noSuchUser = () => err(401, "unauthorized", "Missing or invalid credentials");
+
 async function sessionUser(c: Ctx, actor: { userId: string }): Promise<UserRow> {
   const user = await c.env.DB.prepare("SELECT id, email, name FROM users WHERE id = ?").bind(actor.userId).first<UserRow>();
-  if (!user) throw err(401, "unauthorized", "Missing or invalid credentials");
+  if (!user) throw noSuchUser();
   return user;
 }
 
@@ -311,6 +313,19 @@ function planSwitch(account: AccountPlan, plan: SubscriptionPlanId, interval: Bi
   return { subscriptionId, now: !smaller && !shorter };
 }
 
+/**
+ * The account's customer in Polar, for a checkout about to open. The account may have been deleted
+ * since the request began. Its deletion asks Polar to forget the person once more when the account is
+ * gone (worker/account.ts), which covers a customer made before that; one made after it goes here,
+ * and no checkout opens.
+ */
+async function customerFor(env: Bindings, user: UserRow): Promise<string> {
+  const customerId = await ensureCustomer(env, user.id, user.email);
+  if (!(await wasDeleted(env.DB, user.id))) return customerId;
+  await forgetDeleted(env, user.id, null);
+  throw noSuchUser();
+}
+
 billingRoutes.post("/checkout", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const config = requireBilling(c.env);
@@ -361,9 +376,12 @@ billingRoutes.post("/checkout", async (c) => {
     productId = decision.productId;
   }
 
+  const customer = customerFor(c.env, user);
+  // to its end, also when the person closes the page meanwhile
+  inBackground(c, customer.catch(() => {}));
   const url = await createCheckout(c.env, {
     productId,
-    customerId: await ensureCustomer(c.env, user.id, user.email),
+    customerId: await customer,
     userId: user.id,
     successUrl: `${origin}/#/billing?checkout={CHECKOUT_ID}`,
     returnUrl: `${origin}/#/billing`,

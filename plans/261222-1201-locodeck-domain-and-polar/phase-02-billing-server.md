@@ -56,6 +56,8 @@ All four are null without a subscription and after one ended. A row from before 
 
 Every account has its own customer in Polar, made before its first checkout, so the payment page opens with the account's email and nobody types it. Before a checkout the server asks for the customer by the account's ID and makes one with that ID and the email when there is none. It sends no name: the privacy policy lists what Polar sees. If Polar refuses, it is asked once more, since another checkout of the same account may have made the customer meanwhile. When there is still none, the answer is 409 `conflict` with one message for both causes (the address belongs to another customer there, or takes no mail), and no checkout is made. The checkout names the customer by `customer_id` and keeps `metadata.user_id`.
 
+An account can be deleted while a checkout of it is opening. The deletion asks Polar to forget the customer once more when the account is gone, and a checkout that made its customer looks whether the account is still there: if not, it deletes the customer and answers 401.
+
 ## Tests
 
 - `creditMonth`: every month of a year from 22 December and from 31 January, a leap day, a paid month with a later anchor day, a rest of 14 and of 16 days, before the start, after the end, nulls.

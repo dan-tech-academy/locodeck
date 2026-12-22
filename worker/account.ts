@@ -87,12 +87,22 @@ async function deleteEverything(env: Bindings, userId: string, ended: string | n
     db.prepare("INSERT INTO deleted_accounts (id, deleted_at) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING").bind(userId, nowIso()),
     db.prepare("DELETE FROM users WHERE id = ?1").bind(userId),
   ]);
-  // A checkout that was paid in between. The account is gone by now, so a failure is only logged. One
+  // A checkout begun before the account went may have left a customer in Polar since it was asked, and
+  // a subscription, if it was paid. One that makes its customer from here on forgets it again, and one
   // paid from here on ends when Polar reports it (billing.ts).
   const live = liveSubscription((plan.results as StoredSubscription[] | undefined)?.[0]);
-  if (live === null || live === ended) return;
-  await endCustomer(env, userId, live).catch(() => {
-    console.error(JSON.stringify({ level: "error", message: "a subscription of a deleted account may still charge: end it in Polar", subscription_id: live }));
+  const late = live === ended ? null : live;
+  if (late !== null || billingEnabled(env)) await forgetDeleted(env, userId, late);
+}
+
+// Ends what Polar still has of an account that is gone: its customer, and a subscription if one is
+// named. Nobody is there to try again, so a failure is only logged, with what is left to do in Polar.
+export async function forgetDeleted(env: Bindings, userId: string, subscriptionId: string | null): Promise<void> {
+  await endCustomer(env, userId, subscriptionId).catch(() => {
+    const left = subscriptionId === null
+      ? { message: "Polar may still have the customer of a deleted account: delete it there", external_customer_id: userId }
+      : { message: "a subscription of a deleted account may still charge: end it in Polar", subscription_id: subscriptionId };
+    console.error(JSON.stringify({ level: "error", ...left }));
   });
 }
 
