@@ -1,4 +1,7 @@
-/* Reset, typography and utilities. Values come from tokens.css. */
+/*
+ * Reset, type and the helpers every page uses. Size and weight carry the hierarchy: there is one
+ * typeface, and nothing is set apart by a line.
+ */
 *,
 *::before,
 *::after {
@@ -6,210 +9,107 @@
 }
 
 html {
+  background: var(--surface);
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  scroll-padding-top: calc(var(--topbar-h) + var(--space-4));
 }
 
 body {
   margin: 0;
-  min-height: 100dvh;
-  font: var(--weight-regular) var(--text-base) / var(--leading-normal) var(--font-sans);
-  color: var(--text);
-  background: var(--bg);
+  background: var(--surface);
+  color: var(--on-surface);
+  font-family: var(--font);
+  font-size: 1rem;
+  font-weight: 450;
+  font-variation-settings: "ROND" 100;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  font-feature-settings: "cv11", "ss03";
 }
 
-body:has(dialog[open]) {
-  overflow: hidden;
-}
-
-h1,
-h2,
-h3,
-h4 {
+:where(h1, h2, h3, h4, p, ul, ol, dl, dd, pre, figure, fieldset, legend) {
   margin: 0;
-  font-weight: var(--weight-semibold);
-  line-height: var(--leading-tight);
-  letter-spacing: var(--tracking-tight);
-  text-wrap: balance;
-}
-
-p,
-ul,
-ol,
-dl,
-dd,
-figure {
-  margin: 0;
-}
-
-p {
-  text-wrap: pretty;
-}
-
-ul,
-ol {
   padding: 0;
+  font-size: inherit;
+  font-weight: inherit;
 }
 
-a {
-  color: var(--accent-text);
-  text-decoration: none;
-  border-radius: var(--radius-sm);
-}
+:where(ul, ol) { list-style: none; }
+:where(fieldset) { min-width: 0; border: 0; }
+:where(button, input, textarea, select) { font: inherit; color: inherit; letter-spacing: inherit; }
+:where(a) { color: inherit; text-decoration: none; }
+:where(img, svg) { display: block; max-width: 100%; }
+[hidden] { display: none !important; }
 
-a:hover {
-  text-decoration: underline;
-  text-underline-offset: var(--space-half);
-}
+/* Only the keyboard shows where it is; a tap or a click needs no ring. */
+:focus { outline: none; }
+:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
+/* a title that takes the focus so it is read out is no control */
+:is(h1, h2)[tabindex="-1"]:focus-visible { outline: none; }
+::selection { background: var(--l-wave, var(--primary-container)); }
+::placeholder { color: var(--on-surface-variant); opacity: 1; }
 
-code,
-kbd,
-pre,
-samp {
-  font-family: var(--font-mono);
-  font-size: var(--text-code);
-}
+/* ---------- type ---------- */
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
-  letter-spacing: inherit;
-}
+.t-hero { font-size: clamp(3.4rem, 8.5vw, 7.9rem); line-height: 0.95; font-weight: 800; letter-spacing: -0.05em; text-wrap: balance; }
+.t-display { font-size: clamp(2.6rem, 5.2vw, 5rem); line-height: 1; font-weight: 800; letter-spacing: -0.045em; text-wrap: balance; }
+.t-head { font-size: clamp(1.9rem, 3vw, 2.75rem); line-height: 1.05; font-weight: 780; letter-spacing: -0.035em; text-wrap: balance; }
+.t-title { font-size: 1.5rem; line-height: 1.2; font-weight: 720; letter-spacing: -0.02em; }
+.t-sub { font-size: 1.125rem; line-height: 1.4; font-weight: 600; letter-spacing: -0.01em; }
+.t-label { font-size: 0.875rem; line-height: 1.35; font-weight: 600; }
+.muted { color: var(--on-surface-variant); }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--code); font-variation-settings: normal; letter-spacing: 0; }
+.nowrap { white-space: nowrap; }
+.truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
 
-button {
-  cursor: pointer;
-}
+/* ---------- layout helpers ---------- */
 
-img,
-svg {
-  display: block;
-  max-width: 100%;
-}
-
-svg.icon {
-  display: inline-block;
-  flex: none;
-  vertical-align: middle;
-}
-
-table {
-  border-collapse: collapse;
-  border-spacing: 0;
-}
-
-:focus-visible {
-  outline: var(--ring) solid var(--focus-ring);
-  outline-offset: var(--ring);
-}
-
-::selection {
-  background: var(--selection);
-}
-
-/* [hidden] must beat component display rules; this is the one sanctioned override. */
-[hidden] {
-  display: none !important;
-}
+.row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.row--tight { gap: 8px; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 16px; }
+.grow { flex: 1 1 0; min-width: 0; }
 
 .sr-only {
   position: absolute;
-  width: var(--line);
-  height: var(--line);
-  padding: 0;
-  margin: calc(-1 * var(--line));
+  width: 1px;
+  height: 1px;
   overflow: hidden;
-  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
-  border: 0;
 }
 
 .skip-link {
   position: fixed;
-  top: var(--space-2);
-  left: var(--space-2);
-  z-index: var(--z-tooltip);
-  padding: var(--space-2) var(--space-3);
-  background: var(--surface-raised);
-  color: var(--text);
-  border: var(--line) solid var(--border);
-  border-radius: var(--radius-md);
-  transform: translateY(-200%);
-}
-
-.skip-link:focus-visible {
-  transform: none;
-}
-
-.mono {
-  font-family: var(--font-mono);
-  font-size: var(--text-code);
-}
-
-.num {
-  font-variant-numeric: tabular-nums;
-}
-
-.muted {
-  color: var(--text-muted);
-}
-
-.subtle {
-  color: var(--text-subtle);
-}
-
-.strong {
-  font-weight: var(--weight-medium);
-  color: var(--text);
-}
-
-.truncate {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
-
-.stack {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-}
-
-.cluster {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.spacer {
-  flex: 1 1 auto;
-}
-
-.link-button {
-  padding: 0;
+  z-index: var(--z-tip);
+  top: 12px;
+  left: 12px;
+  height: 48px;
+  padding: 0 24px;
   border: 0;
-  background: none;
-  color: var(--accent-text);
-  font: inherit;
-  border-radius: var(--radius-sm);
+  border-radius: 24px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font-weight: 650;
+  transform: translateY(-80px);
+}
+.skip-link:focus { transform: none; }
+
+.noscript { padding: var(--pad); font-size: 1.25rem; font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }
 
-.link-button:hover {
-  text-decoration: underline;
-  text-underline-offset: var(--space-half);
-}
-
-mark {
-  background: var(--accent-soft);
-  color: inherit;
-  border-radius: var(--radius-sm);
-  box-shadow: 0 0 0 var(--space-half) var(--accent-soft);
+/* With the system's forced colors tone cannot separate things, so a transparent outline turns into a line there. */
+@media (forced-colors: active) {
+  .btn, .field, .search, .tile, .chip, .menu, .dlg, .toast, .switch, .codebox { outline: 1px solid transparent; }
 }

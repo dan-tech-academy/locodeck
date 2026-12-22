@@ -1,209 +1,174 @@
-// Dialogs and helpers shared by several views.
-import { api, projectPath } from "../api.js";
-import { navigate } from "../router.js";
-import { getProject, invalidateProject, invalidateProjects, baseLanguage } from "../session.js";
-import { html, raw, nextId, slugify, plural, fmtNumber } from "../ui/dom.js";
+// What several project views share: names of languages, the languages to pick from, checks in words,
+// filling with machine translation, and loading the project a page is about.
+import { api, projectPath, enc } from "../api.js";
+import { getProject, ensureListed, invalidateProject } from "../session.js";
+import { fmtNumber, fold, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { openDialog } from "../ui/dialog.js";
-import { selectMarkup, mountSelect } from "../ui/menu.js";
+import { langShape } from "../ui/look.js";
 import { toast } from "../ui/toast.js";
+import { coverageParts, emptyState } from "../ui/widgets.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
 
-// ---------- languages ----------
+// ---------- names ----------
 
-const COMMON_TAGS = [
-  "en", "en-GB", "ar", "bg", "bn", "ca", "cs", "da", "de", "el", "es", "es-419", "et", "fa", "fi", "fil", "fr", "fr-CA",
-  "he", "hi", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "nb", "nl", "pl", "pt", "pt-BR", "ro", "ru", "sk",
-  "sl", "sr", "sv", "sw", "ta", "th", "tr", "uk", "ur", "vi", "zh-Hans", "zh-Hant",
-];
+const inEnglish = names("en");
 
-let displayNames = null;
-try {
-  displayNames = new Intl.DisplayNames(["en"], { type: "language" });
-} catch {
-  displayNames = null;
+function names(locale) {
+  try {
+    return new Intl.DisplayNames([locale], { type: "language" });
+  } catch {
+    return null;
+  }
 }
 
+// "Vietnamese" for vi; the tag itself when it stands for no known language.
 export function languageName(tag) {
   try {
-    return displayNames?.of(tag) || tag;
+    return inEnglish?.of(tag) || tag;
   } catch {
     return tag;
   }
 }
 
+// "Tiếng Việt" for vi: the name as its own readers write it. Without data for the language the
+// browser would answer in another one, so that falls back to English.
+export function nativeName(tag) {
+  try {
+    if (!Intl.DisplayNames.supportedLocalesOf([tag]).length) return languageName(tag);
+    const name = names(tag)?.of(tag);
+    return name && !sameAsTag(name, tag) ? name.replace(/^\p{Ll}/u, (c) => c.toLocaleUpperCase(tag)) : languageName(tag);
+  } catch {
+    return languageName(tag);
+  }
+}
+
 export const sameAsTag = (name, tag) => String(name ?? "").trim().toLowerCase() === String(tag ?? "").toLowerCase();
 
-// The name to show for a language. A project's base language is stored with its tag as the
-// name, so a name equal to the tag counts as no name and the standard name stands in. Unknown
-// tags have no standard name, and then the tag itself is the name.
+// The name to show for a language. A project's base language is stored with its tag as the name, so
+// a name equal to the tag counts as no name and the language's own name stands in. An unknown tag has
+// none, and then the tag is the name.
 export function langName(l) {
   const stored = String(l?.name ?? "").trim();
-  return stored && !sameAsTag(stored, l?.tag) ? stored : languageName(l?.tag);
+  return stored && !sameAsTag(stored, l?.tag) ? stored : nativeName(l?.tag);
 }
 
-// "English (en)" as text, or just "en" when the name would repeat the tag.
-export function langNameAndTag(l) {
-  const name = langName(l);
-  return sameAsTag(name, l?.tag) ? l?.tag : `${name} (${l?.tag})`;
-}
+// ---------- languages to pick from ----------
 
-// "English en" as markup with the tag in monospace, or the tag alone when the name repeats it.
-export function langTagged(l, tagClass = "mono muted") {
-  const name = langName(l);
-  return sameAsTag(name, l?.tag) ? html`<span class="${tagClass}">${l?.tag}</span>` : html`${name} <span class="${tagClass}">${l?.tag}</span>`;
-}
+// The ones people add first come first.
+const COMMON_TAGS = [
+  "vi", "ja", "es", "de", "fr", "ko", "pt-BR", "id", "th", "it", "zh-Hans", "en", "zh-Hant", "pt", "ru", "ar", "hi", "tr",
+  "pl", "nl", "uk", "sv", "da", "nb", "fi", "cs", "el", "he", "hu", "ro", "bg", "bn", "ca", "es-419", "et", "fa", "fil",
+  "fr-CA", "en-GB", "hr", "lt", "lv", "ms", "sk", "sl", "sr", "sw", "ta", "ur",
+];
 
 export const TAG_RE = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
-const OTHER = "__other__";
 
-// Searchable language select with an "Other tag" escape hatch. Returns a controller.
-export function languagePicker(container, { exclude = [], value = "", label = "Language", help = "" } = {}) {
-  const id = nextId("lang");
-  const tags = COMMON_TAGS.filter((t) => !exclude.includes(t));
-  container.innerHTML = String(html`<div class="field">
-      <span class="field__label" id="${id}-label">${label}</span>
-      ${selectMarkup({ id, block: true, placeholder: "Choose a language" })}
-      ${help ? html`<p class="field__help">${help}</p>` : ""}
-    </div>
-    <div class="field-row" data-custom hidden>
-      <div class="field">
-        <label class="field__label" for="${id}-tag">Language tag</label>
-        <input class="input input--mono" id="${id}-tag" name="tag" placeholder="e.g. pt-BR" autocomplete="off" spellcheck="false" autocapitalize="off" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="${id}-name">Display name</label>
-        <input class="input" id="${id}-name" name="lname" placeholder="Portuguese" autocomplete="off" />
-      </div>
-    </div>`);
-  const btn = container.querySelector(`#${id}`);
-  btn.setAttribute("aria-labelledby", `${id}-label ${id}`);
-  const custom = container.querySelector("[data-custom]");
-  const tagInput = custom.querySelector("[name=tag]");
-  const nameInput = custom.querySelector("[name=lname]");
-  const options = [
-    ...tags.map((t) => ({ value: t, label: `${languageName(t)}`, description: t, keywords: t, selectedLabel: `${languageName(t)} (${t})` })),
-    { value: OTHER, label: "Other language tag", description: "Any BCP 47 tag" },
-  ];
-  const sel = mountSelect(btn, {
-    options,
-    value: value && tags.includes(value) ? value : value ? OTHER : null,
-    search: true,
-    label,
-    onChange: (v) => {
-      custom.hidden = v !== OTHER;
-      if (v === OTHER) tagInput.focus();
-    },
-  });
-  if (value && !tags.includes(value)) {
-    custom.hidden = false;
-    tagInput.value = value;
+const offer = (tag) => ({ tag, name: nativeName(tag), english: languageName(tag) });
+
+// The languages the browser is set to, which are the likeliest ones someone here writes in.
+export function ownLanguages() {
+  const own = typeof navigator === "undefined" ? [] : navigator.languages || [];
+  return [...new Set(own.map((t) => String(t).split("-")[0].toLowerCase()))].filter((t) => TAG_RE.test(t) && COMMON_TAGS.some((c) => c.split("-")[0] === t));
+}
+
+// Languages that match what was typed, in English, in the language itself or by tag. A project can
+// hold any tag, so one that is on no list is offered too (`typed`): at once when it names a known
+// language, else only when nothing listed matches.
+export function languageOffers(q = "", { exclude = [], limit = 0, first = [] } = {}) {
+  const taken = new Set(exclude.map((t) => t.toLowerCase()));
+  const text = fold(q.trim());
+  const found = [...new Set([...first, ...COMMON_TAGS])]
+    .filter((t) => !taken.has(t.toLowerCase()))
+    .map(offer)
+    .filter((o) => !text || fold(`${o.name} ${o.english} ${o.tag}`).includes(text));
+  const typed = TAG_RE.test(text) ? canonicalTag(q.trim()) : "";
+  if (typed && !taken.has(typed.toLowerCase()) && !found.some((o) => o.tag === typed) && (!found.length || languageName(typed) !== typed)) {
+    found.push({ ...offer(typed), typed: true });
   }
-  tagInput.addEventListener("input", () => {
-    const t = tagInput.value.trim();
-    if (!nameInput.dataset.touched) nameInput.value = TAG_RE.test(t) ? languageName(t) : "";
-  });
-  nameInput.addEventListener("input", () => {
-    nameInput.dataset.touched = "1";
+  // the exact tag wins over names that happen to hold its letters
+  found.sort((a, b) => (b.tag.toLowerCase() === text) - (a.tag.toLowerCase() === text));
+  return limit ? found.slice(0, limit) : found;
+}
+
+function canonicalTag(tag) {
+  try {
+    return Intl.getCanonicalLocales(tag)[0];
+  } catch {
+    return "";
+  }
+}
+
+// A menu of every language, for openMenu(). With `picked` its items are switched on and off.
+export function languageMenu({ exclude = [], first = [], picked = null, onPick }) {
+  const item = (o) => ({
+    label: o.name,
+    description: sameAsTag(o.english, o.name) ? "" : o.english,
+    keywords: o.tag,
+    lead: langShape(o.tag),
+    ...(picked ? { type: "checkbox", checked: picked.includes(o.tag) } : {}),
+    onSelect: (on) => onPick(o, on),
   });
   return {
-    focus: () => btn.focus(),
-    read() {
-      const v = sel.value;
-      if (!v) {
-        const e = new Error("Choose a language.");
-        throw e;
-      }
-      if (v !== OTHER) return { tag: v, name: languageName(v) };
-      const tag = tagInput.value.trim();
-      if (!TAG_RE.test(tag)) {
-        const e = new Error("Enter a valid language tag, such as vi, pt-BR or zh-Hant.");
-        e.details = { field: "tag" };
-        throw e;
-      }
-      return { tag, name: nameInput.value.trim() || languageName(tag) };
+    items: languageOffers("", { exclude, first }).map(item),
+    search: true,
+    searchPlaceholder: "Name or tag",
+    other: (text) => {
+      const typed = languageOffers(text, { exclude, first }).find((o) => o.typed);
+      return typed ? item(typed) : null;
     },
   };
 }
 
-// ---------- projects ----------
+// ---------- texts ----------
 
-export function createProjectDialog() {
-  const nameId = nextId("pname");
-  const slugId = nextId("pslug");
-  const d = openDialog({
-    title: "New project",
-    description: "A project holds the keys and translations of one app or site.",
-    submitLabel: "Create project",
-    submitBusyLabel: "Creating",
-    body: html`<div class="field">
-        <label class="field__label" for="${nameId}">Name</label>
-        <input class="input" id="${nameId}" name="name" required maxlength="200" placeholder="Bus Finder" autocomplete="off" />
-      </div>
-      <div class="field">
-        <label class="field__label" for="${slugId}">Slug</label>
-        <input class="input input--mono" id="${slugId}" name="slug" maxlength="64" placeholder="bus-finder" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="${slugId}-help" />
-        <p class="field__help" id="${slugId}-help">Used in URLs, the CLI and the API. Lowercase letters, digits and hyphens.</p>
-      </div>
-      <div class="field" data-base></div>`,
-    onSubmit: async (fd) => {
-      const name = String(fd.get("name") || "").trim();
-      if (!name) {
-        const e = new Error("Give the project a name.");
-        e.details = { field: "name" };
-        throw e;
-      }
-      const slug = String(fd.get("slug") || "").trim() || slugify(name);
-      const { tag } = picker.read();
-      const res = await api("/v1/projects", { method: "POST", body: { name, slug, base_language: tag } });
-      invalidateProjects();
-      toast("Project created", { detail: `${res.name} is ready. Add a language or import strings next.` });
-      navigate(`#/p/${encodeURIComponent(res.slug)}`);
-      return res;
-    },
-  });
-  const nameInput = d.el.querySelector(`#${nameId}`);
-  const slugInput = d.el.querySelector(`#${slugId}`);
-  nameInput.addEventListener("input", () => {
-    if (!slugInput.dataset.touched) slugInput.value = slugify(nameInput.value);
-  });
-  slugInput.addEventListener("input", () => {
-    slugInput.dataset.touched = slugInput.value ? "1" : "";
-  });
-  const picker = languagePicker(d.el.querySelector("[data-base]"), {
-    value: "en",
-    label: "Base language",
-    help: "The source language. Translators and machine translation start from it.",
-  });
-  return d;
+// A text with its {placeholders} drawn as the holes they are. `draw` can turn the parts of it into
+// markup of their own, such as what a search found.
+export function withHoles(text, draw = (part) => part) {
+  return String(text ?? "")
+    .split(/(\{\s*[\w.-]+\s*\})/g)
+    .map((part, i) => (i % 2 ? html`<span class="hole">${draw(part)}</span>` : html`${draw(part)}`));
 }
 
-// ---------- add language ----------
-
-export async function addLanguageDialog(slug) {
-  const project = await getProject(slug);
-  const existing = project.languages.map((l) => l.tag);
-  const d = openDialog({
-    title: "Add language",
-    description: `Add a target language to ${project.name}.`,
-    submitLabel: "Add language",
-    submitBusyLabel: "Adding",
-    body: html`<div data-picker></div>`,
-    onSubmit: async () => {
-      const { tag, name } = picker.read();
-      if (existing.includes(tag)) throw new Error(`${tag} is already in this project.`);
-      const res = await api(projectPath(slug, "/languages"), { method: "POST", body: { tag, name } });
-      invalidateProject(slug);
-      toast(`${name} added`, { detail: "Its column is ready in the editor." });
-      return res;
-    },
-  });
-  const picker = languagePicker(d.el.querySelector("[data-picker]"), { exclude: existing });
-  picker.focus();
-  return d.result;
+export function placeholdersOf(text) {
+  const found = new Set();
+  for (const m of String(text || "").matchAll(/\{\s*([\w.]+)\s*\}/g)) found.add(`{${m[1]}}`);
+  return [...found];
 }
 
-// ---------- machine translation ----------
+// What a check found, in two or three words (GET /qa).
+export function slipText(issue) {
+  const d = String(issue?.detail || "");
+  switch (issue?.code) {
+    case "missing_placeholder":
+      return `${d} missing`;
+    case "extra_placeholder":
+      return `${d} extra`;
+    case "brace_mismatch":
+      return "Braces don’t match";
+    case "trailing_space_mismatch":
+      return /missing/i.test(d) ? "Space missing at the end" : "Space at the end";
+    case "length_outlier": {
+      const m = d.match(/(\d+) chars vs source (\d+)/);
+      return m ? (Number(m[1]) > Number(m[2]) ? "Much longer" : "Much shorter") : "Odd length";
+    }
+    default:
+      return d || String(issue?.code || "");
+  }
+}
+
+// Everything the checks find in what a language has so far. A string without a translation is work to
+// do, not a slip, so those are left out.
+export async function findSlips(slug, tag, signal) {
+  const found = [];
+  for (let cursor = ""; cursor !== null; ) {
+    const page = await api(projectPath(slug, `/qa?language=${enc(tag)}&missing=0&limit=200${cursor ? `&cursor=${enc(cursor)}` : ""}`), { signal });
+    found.push(...page.data);
+    cursor = page.next_cursor;
+  }
+  return found;
+}
+
+// ---------- filling with machine translation ----------
 
 export function mtErrorMessage(err) {
   if (isPlanLimit(err)) return { title: planLimitTitle(err), detail: err.message };
@@ -213,124 +178,247 @@ export function mtErrorMessage(err) {
       ? ` That is ${new Date(resumes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} your time.`
       : "";
     // details.scope marks the daily write budget, which pauses every change, not only this one
-    const title = err.details?.scope ? "Daily change budget used up" : "Daily machine translation limit reached";
-    return { title, detail: `${err.message}${local}` };
+    return { title: err.details?.scope ? "Enough changes for today" : "Enough AI for today", detail: `${err.message}${local}` };
   }
-  if (err?.code === "rate_limited") return { title: "Too many requests", detail: err.message };
+  if (err?.code === "rate_limited") return { title: "Too fast", detail: err.message };
   if (err?.code === "mt_unavailable" || err?.status === 503 || err?.status === 502) {
-    return {
-      title: "Machine translation is unavailable",
-      detail: "Workers AI is not configured on this instance, or it did not respond. Your strings are unchanged.",
-    };
+    return { title: "AI is not answering", detail: "Your strings are unchanged." };
   }
   if (err?.status === 403) return { title: "Not allowed", detail: err.message };
-  return { title: "Machine translation failed", detail: err?.message || "Unknown error" };
+  return { title: "Didn’t fill", detail: err?.message || "Unknown error" };
 }
 
-// Fills missing translations language by language, looping the API until done.
-export async function machineTranslateDialog(slug, { preselect = [] } = {}) {
-  const [project, stats] = await Promise.all([getProject(slug, { force: true }), api(projectPath(slug, "/stats"))]);
-  const base = baseLanguage(project);
-  const targets = stats.languages.filter((l) => !l.is_base);
-  if (!targets.length) {
-    toast("Add a target language first", { type: "info", detail: "Machine translation fills languages other than the base language." });
+// The model works through one namespace at a time, so this finds the first one, not among `done`,
+// with a string to fill: one that is missing here and has a text in the base language.
+async function namespaceToFill(slug, tag, done, signal) {
+  for (let cursor = ""; ; ) {
+    const page = await api(projectPath(slug, `/translations/matrix?languages=${enc(tag)}&missing=1&limit=200${cursor ? `&cursor=${enc(cursor)}` : ""}`), { signal });
+    const row = page.data.find((r) => r.base_text && !done.has(r.namespace));
+    if (row) return row.namespace;
+    if (!page.next_cursor) return null;
+    cursor = page.next_cursor;
+  }
+}
+
+// Waits in short steps, so that stopping does not have to wait it out.
+async function pause(ms, keepGoing) {
+  for (const until = Date.now() + ms; keepGoing() && Date.now() < until; ) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(250, until - Date.now())));
+  }
+}
+
+// Fills what is missing in one language, some strings at a time so the page can show it happen; with
+// `only` in that namespace alone. `onStep` hears of each answer and `onWait` of a pause the server
+// asked for, when it begins and when it is over; `keepGoing` is asked before each request. Resolves
+// to how many strings the model had no answer for; the error that stops it (no credits, no model) is
+// thrown.
+export async function fillLanguage(slug, tag, { missing = 100, only = "", signal, onStep = () => {}, onWait = () => {}, keepGoing = () => true } = {}) {
+  // a small job moves in small steps; a large one does not call webhooks more often than it must
+  const limit = Math.min(100, Math.max(10, Math.ceil(missing / 5)));
+  const going = () => keepGoing() && !signal?.aborted;
+  const done = new Set();
+  let failed = 0;
+  while (going()) {
+    const namespace = only || (await namespaceToFill(slug, tag, done, signal));
+    if (namespace === null || done.has(namespace)) break;
+    done.add(namespace);
+    for (let waits = 0; going(); ) {
+      let res;
+      try {
+        res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit }, signal });
+        waits = 0;
+      } catch (err) {
+        // a short rate limit (seconds) is waited out; the daily cap and other errors stop the run
+        const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
+        if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
+        onWait(true);
+        await pause(wait * 1000, going);
+        onWait(false);
+        continue;
+      }
+      failed += res.failed_keys?.length || 0;
+      onStep(res);
+      if (!res.remaining_missing || !res.translated) break;
+    }
+  }
+  return failed;
+}
+
+// Fills the gaps of several languages, one after the other, in one namespace or in all of them.
+// `queue` holds the languages still to do, the first of them at work; `mode` is "run" while it goes
+// on, "stopping" while the last request is still being answered, and "" when there is nothing to do;
+// `waiting` is true during a pause the server asked for. `missing(tag)` counts what a language misses
+// and is null for one that is not in the project any more; `onStep` hears of every answer, `onChange`
+// of every move, `onStuck` of a language that still misses strings after its turn (no text in the
+// base language, or none the model can do) and of the namespace it was filled in, and `onEnd` of the
+// end.
+export function languageFiller({ slug, signal, missing, onStep, onChange, onStuck, onEnd }) {
+  const queue = [];
+  const within = new Map();
+  let working = false;
+  let stopping = false;
+  let waiting = false;
+  const run = async (tags, namespace = "") => {
+    for (const tag of tags) {
+      if (queue.includes(tag)) continue;
+      queue.push(tag);
+      within.set(tag, namespace);
+    }
+    onChange();
+    if (working || !queue.length) return;
+    working = true;
+    let failed = 0;
+    while (queue.length) {
+      const tag = queue[0];
+      const only = within.get(tag);
+      try {
+        failed += await fillLanguage(slug, tag, {
+          missing: missing(tag) ?? 0,
+          only,
+          signal,
+          keepGoing: () => !stopping,
+          onStep: (res) => missing(tag) !== null && onStep(tag, res),
+          onWait: (on) => {
+            waiting = on;
+            onChange();
+          },
+        });
+        if (!stopping && missing(tag)) onStuck(tag, only);
+      } catch (err) {
+        if (signal.aborted || err?.name === "AbortError") return;
+        // a language that was removed meanwhile has nothing left to fill
+        if (missing(tag) !== null) {
+          const m = mtErrorMessage(err);
+          toast(m.title, { type: "error", detail: m.detail, error: err });
+          // what stopped this one would stop the others too
+          queue.length = 1;
+        }
+      }
+      if (signal.aborted) return;
+      queue.shift();
+      stopping = false;
+      onChange();
+    }
+    working = false;
+    if (failed) toast(`${fmtNumber(failed)} ${failed === 1 ? "string stays" : "strings stay"} missing`, { type: "info", detail: "The AI had no answer for them." });
+    invalidateProject(slug);
+    await onEnd();
+  };
+  return {
+    queue,
+    run,
+    get mode() {
+      if (!queue.length) return "";
+      return stopping ? "stopping" : "run";
+    },
+    get waiting() {
+      return waiting;
+    },
+    // The request on its way is still answered; no other one is made. A language asked for after this
+    // is filled as usual.
+    stop() {
+      if (!queue.length) return;
+      stopping = true;
+      queue.length = 1;
+      onChange();
+    },
+  };
+}
+
+// The loud button that fills every gap of `langs` (the figures of GET /stats): what it does now, and
+// how it looks. A language marked `stuck` has gaps the machine cannot fill. `mode` is the filler's.
+export function fillAllState(langs, mode = "") {
+  if (mode) return { mode, text: mode === "stopping" ? "Stopping" : "Stop" };
+  const missing = langs.reduce((n, l) => n + (l.stuck ? 0 : coverageParts(l).missing), 0);
+  if (missing) return { mode: "fill", text: `Fill ${fmtNumber(missing)} missing` };
+  return langs.some((l) => coverageParts(l).missing) ? { mode: "none", text: "" } : { mode: "done", text: "Nothing missing" };
+}
+
+export function fillAllMarkup(next) {
+  const text = html`<span data-text>${next.text}</span>`;
+  if (next.mode === "fill") return html`<button type="button" class="btn btn--primary btn--lg" data-action="fill-all">${icon("sparkle")}${text}</button>`;
+  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  if (next.mode === "stopping") return html`<button type="button" class="btn btn--lg" aria-disabled="true" aria-busy="true"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  return next.mode === "done" ? html`<p class="chip chip--big chip--good">${icon("check")}${text}</p>` : text;
+}
+
+// A control that says how far something is. While `mode` stays the same only its text changes; another
+// mode replaces it, and takes the focus along when the old one had it.
+export function swapControl(slot, next, markup) {
+  if (slot.dataset.next === next.mode) {
+    const text = slot.querySelector("[data-text]");
+    if (text && text.textContent !== next.text) text.textContent = next.text;
+    return;
+  }
+  const focused = slot.contains(document.activeElement);
+  slot.dataset.next = next.mode;
+  setHtml(slot, markup(next));
+  if (focused) slot.querySelector("a, button")?.focus({ preventScroll: true });
+}
+
+// ---------- the project of a page ----------
+
+export function notFoundProject() {
+  return emptyState({
+    page: true,
+    icon: "search",
+    palette: "violet",
+    title: "Nothing here",
+    text: "It is gone, or not shared with you.",
+    actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>`,
+  });
+}
+
+// The project in the page's address and whatever else it needs (paths below the project), asked for
+// side by side. Null once the page is left, or after showing that there is no such project.
+export async function openProject(ctx, ...paths) {
+  const { slug } = ctx.params;
+  try {
+    const [project, rest] = await Promise.all([
+      getProject(slug, { force: true }),
+      ensureListed(slug).then(() => Promise.all(paths.map((p) => api(projectPath(slug, p), { signal: ctx.signal })))),
+    ]);
+    return ctx.signal.aborted ? null : [project, ...rest];
+  } catch (e) {
+    if (e?.status !== 404) throw e;
+    if (!ctx.signal.aborted) {
+      ctx.setTitle("Nothing here");
+      setHtml(ctx.root, notFoundProject());
+    }
     return null;
   }
-  const missingOf = (l) => Math.max((l.total_keys || 0) - (l.translated || 0), 0);
-  const nsId = nextId("ns");
-  const checked = (l) => (preselect.length ? preselect.includes(l.tag) : missingOf(l) > 0);
-  const d = openDialog({
-    title: "Machine translate",
-    description: `Fill missing translations from ${langNameAndTag(base)} with Workers AI. Results are marked as machine translated until someone reviews them.`,
-    submitLabel: "Translate missing",
-    submitBusyLabel: "Translating",
-    body: html`<fieldset class="fieldset">
-        <legend class="field__label">Languages</legend>
-        <div class="check-list">
-          ${targets.map(
-            (l) => html`<label class="check-row">
-              <input type="checkbox" class="checkbox" name="lang" value="${l.tag}" ${checked(l) ? raw("checked") : ""} />
-              <span class="check-row__text">
-                <span class="check-row__title">${langTagged(l)}</span>
-                <span class="check-row__desc">${missingOf(l) ? `${plural(missingOf(l), "missing string")}` : "Nothing missing"}</span>
-              </span>
-            </label>`,
-          )}
-        </div>
-      </fieldset>
-      <div class="field">
-        <label class="field__label" for="${nsId}">Namespace</label>
-        <input class="input input--mono" id="${nsId}" name="namespace" value="default" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="${nsId}-help" />
-        <p class="field__help" id="${nsId}-help">Machine translation runs one namespace at a time.</p>
-      </div>
-      <p class="mt-progress muted" role="status" aria-live="polite"></p>`,
-    onSubmit: async (fd, ctl) => {
-      const langs = fd.getAll("lang").map(String);
-      if (!langs.length) throw new Error("Choose at least one language.");
-      const namespace = String(fd.get("namespace") || "").trim() || "default";
-      const progress = ctl.el.querySelector(".mt-progress");
-      const done = {};
-      let failed = 0;
-      try {
-        for (const tag of langs) {
-          done[tag] = 0;
-          for (let waits = 0; ; ) {
-            progress.textContent = `Translating ${tag}: ${fmtNumber(done[tag])} done so far`;
-            let res;
-            try {
-              res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit: 100 } });
-              waits = 0;
-            } catch (err) {
-              // a short rate limit (seconds) is waited out; the daily cap and other errors stop the run
-              const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
-              if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
-              progress.textContent = `Translating ${tag}: ${fmtNumber(done[tag])} done so far, waiting ${wait} s for the rate limit`;
-              await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-              continue;
-            }
-            done[tag] += res.translated;
-            failed += res.failed_keys?.length || 0;
-            if (res.remaining_missing === 0 || res.translated === 0) break;
-          }
-        }
-      } catch (err) {
-        const total = Object.values(done).reduce((a, b) => a + b, 0);
-        const m = mtErrorMessage(err);
-        ctl.close({ error: err, done });
-        toast(m.title, { type: "error", detail: total ? `${plural(total, "string")} translated before it stopped. ${m.detail}` : m.detail, error: err });
-        return { error: err, done };
-      }
-      const total = Object.values(done).reduce((a, b) => a + b, 0);
-      const per = Object.entries(done)
-        .map(([t, n]) => `${t} ${fmtNumber(n)}`)
-        .join(", ");
-      toast(total ? `Translated ${plural(total, "string")}` : "Nothing to translate", {
-        type: total ? "success" : "info",
-        detail: total ? `${per}${failed ? `. ${plural(failed, "key")} failed and stay missing.` : ""}` : "Every selected language is complete in this namespace.",
-      });
-      invalidateProject(slug);
-      return { done };
-    },
-  });
-  return d.result;
 }
 
-// ---------- misc ----------
-
-export function crumbsFor(project, page) {
-  const list = [{ label: "Projects", href: "#/projects" }];
-  if (project) list.push({ label: project.name, href: `#/p/${encodeURIComponent(project.slug)}` });
-  if (page) list.push({ label: page });
-  return list;
+// The address of the strings page with some of its filters set. `open` opens the string whose key is
+// `q`, in the namespace it names.
+export function stringsHref(slug, params = {}) {
+  const qs = Object.entries(params)
+    .filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false)
+    .map(([k, v]) => `${k}=${enc(v === true ? "1" : v)}`)
+    .join("&");
+  return `#/p/${enc(slug)}/translations${qs ? `?${qs}` : ""}`;
 }
 
-export function notFoundProject(slug) {
-  return html`<div class="page">
-    <div class="empty">
-      ${icon("folder")}
-      <p class="empty__title">Project not found</p>
-      <p class="empty__text">There is no project <code class="inline">${slug}</code> in your account. It may have been deleted or renamed.</p>
-      <div class="empty__actions"><a class="btn btn--primary" href="#/projects">All projects</a></div>
-    </div>
-  </div>`;
+// ---------- examples ----------
+
+// What the lines on Connect and the calls of the API page are filled with: the project chosen, the
+// language that is furthest along and a string it has. Without a project they name an example.
+export async function exampleFacts(project, signal) {
+  if (!project) return { slug: "my-app", lang: "vi", key: "home.title", text: "Welcome", namespace: "default", call: "/v1/projects" };
+  const base = project.languages.find((l) => l.is_base)?.tag || "en";
+  const [stats, first] = await Promise.all([
+    api(projectPath(project.slug, "/stats"), { signal }).catch(() => null),
+    api(projectPath(project.slug, `/translations/matrix?limit=1&languages=${enc(base)}`), { signal }).then((r) => r.data[0], () => null),
+  ]);
+  const others = (stats?.languages || project.languages).filter((l) => l.tag !== base).sort((a, b) => (b.translated || 0) - (a.translated || 0));
+  const lang = others[0]?.tag || base;
+  return {
+    slug: project.slug,
+    lang,
+    key: first?.key || "home.title",
+    text: first?.base_text || "Welcome",
+    namespace: first?.namespace || "default",
+    // a language without a text yet would answer {}
+    call: `/v1/projects/${enc(project.slug)}/export?language=${enc(others[0]?.translated ? lang : base)}&format=flat-json`,
+  };
 }

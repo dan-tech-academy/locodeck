@@ -1,17 +1,25 @@
 import { Hono } from "hono";
-import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
+import { checkPassword, hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
+import { resetMailer } from "../password-reset.ts";
 import { accountPlanInsert, billingEnabled } from "../plans.ts";
+import { siteOf } from "../site.ts";
 import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { EMAIL_RE, err, json, reqString, optString, uuid } from "../util.ts";
 
 export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
-// What a sign-up form needs to know: the Turnstile site key when sign-ups need a browser check, and
-// whether the instance sells plans, so the dashboard links its pricing and billing pages.
+// What the pages before sign-in need to know: the Turnstile site key when sign-ups need a browser
+// check, whether the instance sells plans, whether it can email a password reset link, and who runs
+// it, for the public pages (null on an instance without them).
 authRoutes.get("/config", (c) =>
-  json({ turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null, billing: billingEnabled(c.env) }),
+  json({
+    turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null,
+    billing: billingEnabled(c.env),
+    password_reset: resetMailer(c.env) !== null,
+    site: siteOf(c.env),
+  }),
 );
 
 authRoutes.post("/signup", async (c) => {
@@ -20,8 +28,7 @@ authRoutes.post("/signup", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const email = reqString(body, "email", 254).toLowerCase();
   if (!EMAIL_RE.test(email)) throw err(400, "validation", "Invalid email address");
-  const password = reqString(body, "password", 1024);
-  if (password.length < 8) throw err(400, "validation", "Password must be at least 8 characters");
+  const password = checkPassword(body);
   const name = optString(body, "name", 100) || email.split("@")[0];
 
   // With Turnstile configured, the browser check comes before anything is looked up or stored.
@@ -53,7 +60,7 @@ authRoutes.post("/signup", async (c) => {
   const user = c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)").bind(id, email, name, pwHash);
   await c.env.DB.batch(billingEnabled(c.env) ? [user, accountPlanInsert(c.env.DB, id)] : [user]);
 
-  const pat = await createPat(c.env.DB, id, "signup");
+  const pat = await createPat(c.env.DB, id, "signup", { passwordHash: pwHash });
   return json({ user: { id, email, name }, token: pat.token }, 201);
 });
 
@@ -73,7 +80,7 @@ authRoutes.post("/login", async (c) => {
   const ok = await verifyPassword(password, user.password_hash);
   if (!ok) throw err(401, "unauthorized", "Invalid email or password");
 
-  const pat = await createPat(c.env.DB, user.id, "login");
+  const pat = await createPat(c.env.DB, user.id, "login", { passwordHash: user.password_hash });
   return json({ user: { id: user.id, email: user.email, name: user.name }, token: pat.token });
 });
 
@@ -101,15 +108,15 @@ authRoutes.get("/tokens", async (c) => {
   const rows = await c.env.DB
     .prepare("SELECT id, name, created_at, last_used_at FROM tokens WHERE user_id = ? ORDER BY created_at DESC")
     .bind(actor.userId)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<{ id: string; name: string; created_at: string; last_used_at: string | null }>();
+  return json({ data: (rows.results ?? []).map((t) => ({ ...t, current: t.id === actor.tokenId })) });
 });
 
 authRoutes.post("/tokens", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100) || "token";
-  const pat = await createPat(c.env.DB, actor.userId, name);
+  const pat = await createPat(c.env.DB, actor.userId, name, { tokenId: actor.tokenId });
   return json({ id: pat.id, token: pat.token }, 201);
 });
 

@@ -1,0 +1,131 @@
+// Pictures of where a string appears, so whoever translates it sees it in its place.
+import { api, apiBlobUrl, apiUpload, enc, projectPath } from "../api.js";
+import { fmtBytes, html, setHtml, timeAgo } from "../ui/dom.js";
+import { openDialog } from "../ui/dialog.js";
+import { icon } from "../ui/icons.js";
+import { setBusy, sure } from "../ui/widgets.js";
+
+const TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+const MAX_BYTES = 5 * 1024 * 1024;
+
+const listPath = (slug, row, rest = "") => projectPath(slug, `/keys/${enc(row.key)}/screenshots?namespace=${enc(row.namespace)}${rest}`);
+const picturePath = (slug, id) => projectPath(slug, `/screenshots/${enc(id)}`);
+
+// The address of a string's first picture for an <img>, or "" when it has none. The caller lets it go
+// again with URL.revokeObjectURL().
+export async function firstPicture(slug, row, signal) {
+  const { data } = await api(listPath(slug, row), { signal });
+  return data.length ? apiBlobUrl(picturePath(slug, data[0].id), { signal }) : "";
+}
+
+const picture = (p) => html`<li class="shot" data-id="${p.id}">
+  <div class="shot__frame"><button type="button" class="shot__view" data-view aria-pressed="false" aria-label="${p.filename}, larger"><span class="bone"></span></button>
+    <button type="button" class="btn btn--sm shot__drop" data-drop aria-label="Delete ${p.filename}">${icon("trash")}<span></span></button></div>
+  <p class="shot__about"><b class="truncate">${p.filename}</b><span class="t-label">${fmtBytes(p.size)}, ${timeAgo(p.created_at)}</span></p>
+</li>`;
+
+// Shows a string's pictures, and takes new ones and lets go of old ones there. `onChange` runs once
+// it closes, when there are other pictures than before.
+export function picturesDialog({ slug, row, onChange = () => {} }) {
+  const urls = new Set();
+  let changed = false;
+  const d = openDialog({
+    title: "Pictures",
+    description: row.key,
+    size: "lg",
+    hideCancel: true,
+    initialFocus: "input",
+    body: html`<ul class="shots" aria-label="Pictures of ${row.key}">
+      <li class="shot shot--add"><label><input type="file" class="sr-only" accept="${TYPES.join(",")}" /><span class="shape s-cookie12" aria-hidden="true">${icon("image")}</span><b class="t-title">Add</b></label></li>
+    </ul>`,
+  });
+  const list = d.body.querySelector(".shots");
+  const adder = list.querySelector(".shot--add");
+  const input = adder.querySelector("input");
+  const label = adder.querySelector("b");
+
+  const load = async () => {
+    const { data } = await api(listPath(slug, row), { signal: d.signal });
+    for (const old of list.querySelectorAll("[data-id]")) if (!data.some((p) => p.id === old.dataset.id)) old.remove();
+    const added = data.filter((p) => !list.querySelector(`[data-id="${CSS.escape(p.id)}"]`));
+    adder.insertAdjacentHTML("beforebegin", String(html`${added.map(picture)}`));
+    await Promise.all(
+      added.map(async (p) => {
+        const slot = list.querySelector(`[data-id="${CSS.escape(p.id)}"] [data-view]`);
+        try {
+          const url = await apiBlobUrl(picturePath(slug, p.id), { signal: d.signal });
+          urls.add(url);
+          setHtml(slot, html`<img src="${url}" alt="${p.filename}" />`);
+        } catch (err) {
+          if (err?.name !== "AbortError") setHtml(slot, icon("image"));
+        }
+      }),
+    );
+  };
+  const guard = async (fn) => {
+    d.setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      if (err?.name !== "AbortError") d.setError(err);
+    }
+  };
+  const add = (file) =>
+    guard(async () => {
+      if (!TYPES.includes(file.type)) throw new Error("A picture is a PNG, JPEG, WebP or GIF.");
+      if (file.size > MAX_BYTES) throw new Error(`${fmtBytes(file.size)} is too large. A picture can have 5 MB.`);
+      input.disabled = true;
+      adder.setAttribute("aria-busy", "true");
+      label.textContent = "Adding";
+      try {
+        await apiUpload(listPath(slug, row, `&filename=${enc(file.name)}`), await file.arrayBuffer(), file.type, { signal: d.signal });
+        changed = true;
+        await load();
+      } finally {
+        input.disabled = false;
+        input.value = "";
+        adder.removeAttribute("aria-busy");
+        label.textContent = "Add";
+      }
+    });
+
+  input.addEventListener("change", () => input.files[0] && add(input.files[0]));
+  const over = (on) => (e) => {
+    e.preventDefault();
+    adder.classList.toggle("is-over", on);
+  };
+  for (const type of ["dragenter", "dragover"]) d.el.addEventListener(type, over(true));
+  d.el.addEventListener("dragleave", over(false));
+  d.el.addEventListener("drop", (e) => {
+    over(false)(e);
+    const [file] = e.dataTransfer?.files || [];
+    if (file && !input.disabled) add(file);
+  });
+  list.addEventListener("click", (e) => {
+    const view = e.target.closest("[data-view]");
+    const drop = e.target.closest("[data-drop]");
+    if (view) {
+      const large = view.getAttribute("aria-pressed") !== "true";
+      view.setAttribute("aria-pressed", String(large));
+      view.closest(".shot").classList.toggle("is-large", large);
+    } else if (drop && sure(drop)) {
+      const item = drop.closest(".shot");
+      guard(async () => {
+        setBusy(drop, true);
+        try {
+          await api(picturePath(slug, item.dataset.id), { method: "DELETE" });
+        } finally {
+          setBusy(drop, false);
+        }
+        changed = true;
+        item.remove();
+        input.focus();
+      });
+    }
+  });
+  d.signal.addEventListener("abort", () => {
+    for (const url of urls) URL.revokeObjectURL(url);
+    if (changed) onChange();
+  });
+  guard(load);
+}

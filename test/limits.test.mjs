@@ -8,17 +8,16 @@
 // translation counter, which would make their translate calls fail.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { STATE, d1 } from "./local-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
-// set by test/run.mjs: the local database of the test server, read and changed with wrangler d1 execute
-const STATE = process.env.LOCODECK_TEST_STATE;
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
 const RUN = randomBytes(4).toString("hex");
@@ -73,16 +72,6 @@ async function freshWindow(periodSeconds, neededSeconds) {
   if (left < neededSeconds * 1000) await delay(left + 50);
 }
 
-// Runs SQL on the test server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync(
-    "npx",
-    ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 
 const utcDay = () => new Date().toISOString().slice(0, 10);
 const mtUsed = () => d1(`SELECT used FROM usage_daily WHERE day = '${utcDay()}' AND metric = 'mt_chars'`)[0]?.used ?? 0;
@@ -124,6 +113,58 @@ test("sign-in attempts and sign-ups are limited per client address", async () =>
   assert.match(sixth.body.error.message, /Too many sign-ups from your network/);
   // sign-ins from that address have an allowance of their own
   assert.equal((await attempt(user.password, from)).status, 200);
+});
+
+test("password reset links are limited per client address, and tries at deleting an account count as sign-in attempts", async () => {
+  const user = await newUser("reset");
+  await freshWindow(60, 15);
+  const ip = address();
+  const forgot = (from) => post("/v1/auth/password/forgot", { email: `limits-nobody-${RUN}@example.com` }, { ip: from });
+  for (let i = 1; i <= 5; i++) assert.equal((await forgot(ip)).status, 200, `request ${i}`);
+  const limited = await forgot(ip);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.error.code, "rate_limited");
+  assert.match(limited.body.error.message, /Too many password reset requests from your network/);
+  assert.equal((await forgot(address())).status, 200);
+
+  // someone with a stolen token cannot use it to guess the password
+  const remove = (password) => call("DELETE", "/v1/me", { token: user.token, body: { password }, ip });
+  for (let i = 1; i <= 10; i++) assert.equal((await remove("wrong-password")).status, 403, `try ${i}`);
+  assert.equal((await remove(user.password)).status, 429);
+  assert.equal((await get("/v1/me", { token: user.token })).status, 200);
+});
+
+test("the instance sends so many reset links in 24 hours; past that it answers as usual and sends nothing", { skip: NEEDS_STATE }, async () => {
+  // the links sent are other people's, so the account that asks is not at its own limit
+  const others = await newUser("reset-cap-others");
+  const user = await newUser("reset-cap");
+  const LIMIT = 100; // RESET_EMAIL_DAILY_LIMIT in wrangler.jsonc
+  const sent = (n, ago) => `
+    INSERT INTO password_resets (token_hash, user_id, created_at, expires_at)
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})
+    SELECT 'limits-${ago}-' || i, id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${ago} hours'), '2000-01-01T00:00:00.000Z' FROM n, users WHERE email = '${others.email}'`;
+  const links = () => d1(`SELECT COUNT(*) AS n FROM password_resets r JOIN users u ON u.id = r.user_id WHERE u.email = '${user.email}'`)[0].n;
+  const mark = d1("SELECT COUNT(*) AS n FROM password_resets")[0].n;
+  // yesterday's links do not count
+  d1(`${sent(LIMIT, 25)}; ${sent(LIMIT - mark, 3)}`);
+  try {
+    // An answer that told the limit is reached would tell whose address has an account: someone who
+    // had used up all links but one could ask for an address and see whether that took the last.
+    for (const email of [user.email, `limits-nobody-${RUN}@example.com`]) {
+      const res = await post("/v1/auth/password/forgot", { email });
+      assert.deepEqual([res.status, res.body], [200, { ok: true }]);
+    }
+    await delay(500);
+    assert.equal(links(), 0);
+
+    // with one less sent today, the same request gets its link
+    d1("DELETE FROM password_resets WHERE token_hash = 'limits-3-1'");
+    assert.equal((await post("/v1/auth/password/forgot", { email: user.email })).status, 200);
+    for (let i = 0; i < 20 && links() === 0; i++) await delay(100);
+    assert.equal(links(), 1);
+  } finally {
+    d1("DELETE FROM password_resets WHERE token_hash LIKE 'limits-%'");
+  }
 });
 
 test("sign-in requests for browser approval are limited per client address, code checks per account", async () => {
@@ -729,8 +770,10 @@ test("writes stop at the instance's daily budget, for every account", { skip: NE
     assert.equal(res.body.error.code, "quota_exceeded");
     assert.equal(res.body.error.details.scope, "instance");
     assert.match(res.body.error.message, /^This instance has used its daily budget of 1,000,000 database rows written\./);
-    // signing in still works, so people can read; sign-ups wait, as a new account could not write
+    // signing in and resetting a password still work, so people can read; sign-ups wait, as a new
+    // account could not write
     assert.equal((await post("/v1/auth/login", { email: u.email, password: u.password })).status, 200);
+    assert.equal((await post("/v1/auth/password/forgot", { email: u.email })).status, 200);
     const signup = await post("/v1/auth/signup", { email: `limits-paused-${RUN}@example.com`, password: "password123" });
     assert.equal(signup.status, 429);
     assert.equal(signup.body.error.code, "quota_exceeded");

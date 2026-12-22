@@ -34,7 +34,7 @@ import {
 } from "./plans.ts";
 import type { PlanId } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { EMAIL_RE, err, json, nowIso, randomSecret, sameSecret, uuid } from "./util.ts";
+import { EMAIL_RE, err, json, jsonObject, nowIso, randomSecret, sameSecret, uuid } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 type Ctx = Context<Env>;
@@ -52,15 +52,6 @@ const rowsOf = <T>(result: D1Result | undefined): T[] => (result?.results ?? [])
 const originOf = (c: Ctx) => new URL(c.req.url).origin;
 // The link the owner sends: the dashboard's invite page with the invite's secret, which accepting needs.
 const inviteUrl = (origin: string, id: string, token: string) => `${origin}/#/invites/${id}?t=${token}`;
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
-// A JSON object body; anything else reads as an empty object, so the field checks name what is missing.
-async function jsonObject(c: Ctx): Promise<Record<string, unknown>> {
-  const body: unknown = await c.req.json().catch(() => null);
-  return isObject(body) ? body : {};
-}
 
 async function userEmail(db: D1Database, userId: string): Promise<string> {
   const user = await db.prepare("SELECT email FROM users WHERE id = ?").bind(userId).first<{ email: string }>();

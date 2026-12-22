@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
+import { cliLines } from "../public/js/snippets.js";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
@@ -76,6 +77,15 @@ test("cli login with token + whoami + projects", async () => {
   const projects = cliJson(["projects"], state.dir);
   assert.equal(projects.data.length, 1);
   assert.equal(projects.data[0].slug, "cli-demo");
+});
+
+test("cli --help and --version answer without a command, as help and version do", async () => {
+  for (const [flag, command] of [["--help", "help"], ["--version", "version"]]) {
+    const asked = cli([flag], state.dir);
+    assert.equal(asked.status, 0, asked.stderr);
+    assert.equal(asked.stdout, cli([command], state.dir).stdout);
+    assert.ok(asked.stdout.trim());
+  }
 });
 
 test("cli init writes link file", async () => {
@@ -178,6 +188,32 @@ test("cli shot upload + shots list", async () => {
 
   const badFile = cli(["shot", "home.start", "--file", "locales/en.json"], state.dir);
   assert.equal(badFile.status, 2);
+});
+
+test("a line copied from the Connect page reaches the string it is about, whatever the folder is linked to", async () => {
+  const slug = "cli-lines";
+  assert.equal((await api("/v1/projects", { method: "POST", token: state.token, body: { name: "CLI Lines", slug } })).status, 201);
+  assert.equal((await api(`/v1/projects/${slug}/languages`, { method: "POST", token: state.token, body: { tag: "vi" } })).status, 201);
+  // the same keys in every namespace, so that a line which leaves something open would still find a string
+  const data = { "button.title": "Buy", "home.title": "Home", "Where to?": "Where to?" };
+  for (const namespace of ["default", "web", "Checkout screen"]) {
+    assert.equal((await api(`/v1/projects/${slug}/import`, { method: "POST", token: state.token, body: { language: "en", namespace, format: "flat-json", data } })).status, 200);
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), "locodeck-lines-"));
+  cliJson(["init", "--project", slug, "--namespace", "Checkout screen"], dir);
+  const type = (line) => spawnSync("sh", ["-c", `locodeck() { node "$CLI" "$@"; }\n${line}`], { cwd: dir, env: { ...process.env, LOCODECK_BASE_URL: BASE, HOME, CLI }, encoding: "utf8" });
+  const strings = [["default", "button.title"], ["web", "Where to?"], ["Checkout screen", "button.title"]];
+  for (const [namespace, key] of strings) {
+    const lines = cliLines({ slug, lang: "vi", key, namespace });
+    for (const line of [lines.set.code.replace("...", `Mua, ${namespace}`), lines.review.code]) {
+      const res = type(line);
+      assert.equal(res.status, 0, `${line}: ${res.stderr}`);
+    }
+  }
+  const { body } = await api(`/v1/projects/${slug}/translations/matrix?languages=vi&limit=200`, { token: state.token });
+  const translated = body.data.filter((r) => r.translations.vi).map((r) => [r.namespace, r.key, r.translations.vi.text, r.translations.vi.state]);
+  assert.deepEqual(translated.sort(), strings.map(([namespace, key]) => [namespace, key, `Mua, ${namespace}`, "reviewed"]).sort());
 });
 
 test("cli xliff pull/push roundtrip", async () => {
@@ -1133,7 +1169,7 @@ test("logout says when the instance did not confirm that it revoked the login", 
     assert.equal(
       text.stderr,
       `warning: ${failingBase} did not confirm that it revoked the login (HTTP 500), so it is only gone from this machine: ` +
-        `revoke it in the dashboard, under Developers, Personal access tokens (${failingBase}/#/developers/tokens)\n`,
+        `revoke it in the dashboard, under Connect, Tokens (${failingBase}/#/developers/tokens)\n`,
     );
     assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")), {});
   } finally {

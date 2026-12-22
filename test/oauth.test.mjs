@@ -2,14 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
+import { STATE, d1 } from "./local-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
-// set by test/run.mjs: the local database of the test server, for aging rows with wrangler d1 execute
-const STATE = process.env.LOCODECK_TEST_STATE;
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const MCP_URL = new URL("/mcp", BASE);
 const PING = { jsonrpc: "2.0", id: 1, method: "ping" };
@@ -74,15 +72,6 @@ async function form(path, params, headers = {}) {
   });
   const text = await res.text();
   return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null };
-}
-
-// Runs SQL on the test server's local database, which the running server sees at once.
-function sql(command) {
-  const res = spawnSync("npx", ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--command", command], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  assert.equal(res.status, 0, res.stderr || res.stdout);
 }
 
 const LONG_AGO = "2000-01-01T00:00:00.000Z";
@@ -551,7 +540,7 @@ test("a spent refresh token presented after the grace period ends that sign-in",
   assert.equal(second.status, 200);
   const other = await exchange(clientId, await approvedCode({ clientId, redirectUri: "http://127.0.0.1/cb" }));
 
-  sql(
+  d1(
     `UPDATE oauth_tokens SET rotated_at = '${LONG_AGO}' WHERE rotated_at IS NOT NULL
        AND grant_id IN (SELECT id FROM oauth_grants WHERE client_id = '${clientId}')`,
   );
@@ -568,7 +557,7 @@ test("the scheduled cleanup removes clients nobody uses", { skip: NEEDS_STATE },
   const idle = await register({ client_name: "Idle", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
   const used = await register({ client_name: "Used", redirect_uris: ["http://127.0.0.1/cb"], token_endpoint_auth_method: "none" });
   const signedIn = await exchange(used.body.client_id, await approvedCode({ clientId: used.body.client_id, redirectUri: "http://127.0.0.1/cb" }));
-  sql(`UPDATE oauth_clients SET last_used_at = '${LONG_AGO}' WHERE id IN ('${idle.body.client_id}', '${used.body.client_id}')`);
+  d1(`UPDATE oauth_clients SET last_used_at = '${LONG_AGO}' WHERE id IN ('${idle.body.client_id}', '${used.body.client_id}')`);
 
   const run = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
   assert.equal(run.status, 200);
@@ -653,7 +642,7 @@ test("history names the connected app that made a change, even after the app is 
 
   // the name was recorded with each change, so it outlives the app's registration
   if (STATE) {
-    sql(`DELETE FROM oauth_clients WHERE id = '${clientId}'`);
+    d1(`DELETE FROM oauth_clients WHERE id = '${clientId}'`);
     assert.deepEqual((await history("de")).map((h) => [h.actor_type, h.actor_name, h.new_text]), edits);
   }
 });

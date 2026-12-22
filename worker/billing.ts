@@ -13,6 +13,7 @@
 
 import { Hono } from "hono";
 import type { Context } from "hono";
+import { wasDeleted } from "./account.ts";
 import { requireSessionUser, requireUser } from "./auth.ts";
 import { chargeRequest } from "./limits.ts";
 import {
@@ -34,6 +35,7 @@ import {
   createCheckout,
   createPortalSession,
   creditPacks,
+  endCustomer,
   getSubscription,
   planPrice,
   polarRefused,
@@ -46,7 +48,7 @@ import {
 } from "./polar.ts";
 import type { Price, ProductPrices } from "./polar.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { err, json, uuid } from "./util.ts";
+import { err, json, jsonObject, uuid } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 type Ctx = Context<Env>;
@@ -95,12 +97,6 @@ const dateOrNull = (value: unknown): string | null => {
   return s !== null && !Number.isNaN(Date.parse(s)) ? s : null;
 };
 
-// A JSON object body; anything else reads as an empty object, so the field checks name what is missing.
-async function jsonObject(c: Ctx): Promise<Record<string, unknown>> {
-  const body: unknown = await c.req.json().catch(() => null);
-  return isObject(body) ? body : {};
-}
-
 const originOf = (c: Ctx) => new URL(c.req.url).origin;
 
 type UserRow = { id: string; email: string; name: string };
@@ -146,7 +142,7 @@ function seatsNotForSale(account: AccountPlan): string | null {
     return "Seats are bought with a Plus or Pro subscription, which this account does not have. Upgrade first.";
   }
   if (account.cancel_at_period_end) {
-    return "The subscription ends at the end of this period. Resume it under Manage subscription first, then change seats.";
+    return "The subscription ends at the end of this period. Keep it on the Plan page first, then change seats.";
   }
   return null;
 }
@@ -259,7 +255,7 @@ function planSwitch(account: AccountPlan, plan: SubscriptionPlanId): PlanSwitch 
     throw err(
       409,
       "conflict",
-      "The subscription ends at the end of this period. Resume it under Manage subscription first, then change the plan.",
+      "The subscription ends at the end of this period. Keep it on the Plan page first, then change the plan.",
     );
   }
   return { subscriptionId, upgrade: current === null || RANK[plan] > RANK[current] };
@@ -331,7 +327,7 @@ async function liveSubscriptionState(env: Bindings, config: BillingConfig, subsc
  * product, so when the subscription it reports has fewer seats than the owner's plus the member
  * seats it had just before the switch (`bought`), the seats are set again, billed now. A subscription without seats (a product not
  * sold per seat) cannot take them, which is logged. When setting them fails, the switch has still
- * happened: the answer says so, and the seats can be set again on the Billing page.
+ * happened: the answer says so, and the seats can be set again on the Plan page.
  */
 async function keepSeats(env: Bindings, subscriptionId: string, bought: number, switched: Record<string, unknown>): Promise<void> {
   if (bought <= 0) return;
@@ -353,7 +349,7 @@ async function keepSeats(env: Bindings, subscriptionId: string, bought: number, 
     throw err(
       502,
       "billing_unavailable",
-      `The plan changed, but Polar did not keep the subscription's ${bought} member seats. Set them again on the Billing page.`,
+      `The plan changed, but Polar did not keep the subscription's ${bought} member seats. Set them again on the Plan page.`,
     );
   }
 }
@@ -531,16 +527,43 @@ async function rawBody(req: Request, max: number): Promise<Uint8Array | null> {
   return body;
 }
 
-// The locodeck user a subscription or an order is about: the customer's external ID, which checkout
-// sets to the user, else the user_id checkout put in the metadata. Null for a user this instance
-// does not have.
-async function eventUser(db: D1Database, data: Record<string, unknown>): Promise<string | null> {
+// The ID of the locodeck user a subscription or an order is about: the user_id checkout put in its
+// metadata, else the customer's external ID. Checkout names the user as the customer too, but Polar
+// keeps one customer per email address, and one it had before keeps the external ID it had: that of
+// another account, or none.
+function eventUserId(data: Record<string, unknown>): string | null {
   const customer = isObject(data.customer) ? data.customer : {};
   const metadata = isObject(data.metadata) ? data.metadata : {};
-  const id = str(customer.external_id) ?? str(metadata.user_id);
-  if (id === null || id.length > 100) return null;
+  const id = str(metadata.user_id) ?? str(customer.external_id);
+  return id === null || id.length > 100 ? null : id;
+}
+
+// That user, or null for one this instance does not have.
+async function eventUser(db: D1Database, data: Record<string, unknown>): Promise<string | null> {
+  const id = eventUserId(data);
+  if (id === null) return null;
   const user = await db.prepare("SELECT id FROM users WHERE id = ?").bind(id).first<{ id: string }>();
   return user ? id : null;
+}
+
+/**
+ * A payment for an account deleted on this instance (worker/account.ts): a checkout it had open was
+ * paid afterwards. The customer the payment left in Polar goes, and the subscription, if that is what
+ * was bought, ends: nobody keeps paying for an account that is gone. A failure fails the delivery, and
+ * Polar's retry tries again. A user this instance never had is left alone: they may belong to another
+ * instance that sells through the same Polar organization.
+ */
+async function endPaymentOfDeleted(env: Bindings, data: Record<string, unknown>, subscriptionId: string | null): Promise<void> {
+  const userId = eventUserId(data);
+  if (userId === null || !(await wasDeleted(env.DB, userId))) return;
+  await endCustomer(env, userId, subscriptionId);
+  console.warn(
+    JSON.stringify({
+      level: "warn",
+      message: "an account that had been deleted was paid for; nothing more will be charged. Refund the payment in Polar if the person asks.",
+      ...(subscriptionId === null ? { order_id: str(data.id) } : { subscription_id: subscriptionId }),
+    }),
+  );
 }
 
 const productIdOf = (data: Record<string, unknown>) => str(data.product_id) ?? (isObject(data.product) ? str(data.product.id) : null);
@@ -605,7 +628,10 @@ async function applySubscriptionState(
   const plan = planOfProduct(config, productIdOf(subscription));
   if (!plan && !ended && !revoked) return;
   const userId = await eventUser(env.DB, subscription);
-  if (!userId) return;
+  if (!userId) {
+    if (!ended && !revoked) await endPaymentOfDeleted(env, subscription, subscriptionId);
+    return;
+  }
   const pending = isObject(subscription.pending_update) ? subscription.pending_update : null;
   await applySubscription(env.DB, env, userId, {
     plan,
@@ -704,7 +730,7 @@ async function applyOrderPaid(env: Bindings, config: BillingConfig, data: Record
   const orderId = str(data.id);
   if (!credits || !orderId) return;
   const userId = await eventUser(env.DB, data);
-  if (!userId) return;
+  if (!userId) return endPaymentOfDeleted(env, data, null);
   const db = env.DB;
   const id = uuid();
   const now = new Date();

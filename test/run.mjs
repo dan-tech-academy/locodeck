@@ -1,11 +1,14 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const PORT = Number(process.env.LOCODECK_TEST_PORT || 8788);
 const BASE = `http://127.0.0.1:${PORT}`;
 // tests get their own local state so a run never wipes the dev server's database
 const STATE = process.env.LOCODECK_TEST_STATE || ".wrangler/test-state";
+// This server can send password reset links: wrangler dev writes each email to a file instead, and
+// logs its path. It has no public pages, as an instance people host for themselves.
+const VARS = { EMAIL_FROM: "no-reply@locodeck.example.com" };
 
 // A second server runs with billing on (account plans, worker/plans.ts), on its own port and state,
 // with vars that configure Polar: its API points at a stand-in the billing and seats suites serve on
@@ -24,6 +27,9 @@ const BILLING_VARS = {
   POLAR_PRODUCT_PLUS: "prod_plus",
   POLAR_PRODUCT_PRO: "prod_pro",
   POLAR_CREDIT_PACKS: "prod_pack_5k:5000,prod_pack_25k:25000,prod_pack_100k:100000",
+  // the public pages of an instance that says who runs it; it sends no email
+  SITE_OPERATOR: "Ana Example",
+  SITE_CONTACT: "hello@locodeck.example.com",
 };
 
 const servers = new Set();
@@ -38,8 +44,10 @@ process.on("SIGINT", () => {
 
 // Fresh local D1 state with the migrations applied, then `wrangler dev` on it. --test-scheduled
 // exposes /__scheduled, so tests can run the cron handler. wrangler dev takes each var as
-// --var NAME:VALUE, split at the first colon, so values may hold colons themselves.
+// --var NAME:VALUE, split at the first colon, so values may hold colons themselves. Its output goes
+// to a file next to the state, where a suite can read it while this process waits for the suite.
 function startServer({ port, state, vars = {} }) {
+  const logFile = `${state}.log`;
   rmSync(state, { recursive: true, force: true });
   const mig = spawnSync("npx", ["wrangler", "d1", "migrations", "apply", "locodeck", "--local", "--persist-to", state], {
     stdio: "inherit",
@@ -50,17 +58,17 @@ function startServer({ port, state, vars = {} }) {
     process.exit(1);
   }
   const varArgs = Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]);
+  const output = openSync(logFile, "w");
   const dev = spawn("npx", ["wrangler", "dev", "--local", "--port", String(port), "--persist-to", state, "--test-scheduled", ...varArgs], {
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", output, output],
     detached: true,
   });
-  let log = "";
-  dev.stdout.on("data", (d) => (log += d));
-  dev.stderr.on("data", (d) => (log += d));
+  closeSync(output);
   const exited = new Promise((resolve) => dev.once("exit", resolve));
   const server = {
     base: `http://127.0.0.1:${port}`,
-    log: () => log,
+    logFile,
+    log: () => readFileSync(logFile, "utf8"),
     // the whole process group: npx, wrangler and workerd
     stop() {
       if (!servers.delete(server)) return exited;
@@ -100,7 +108,7 @@ function runSuites(names, env) {
 // waits for a stopped server to exit, at most a few seconds
 const stopped = (server) => Promise.race([server.stop(), delay(10_000)]);
 
-const dev = startServer({ port: PORT, state: STATE });
+const dev = startServer({ port: PORT, state: STATE, vars: VARS });
 await waitReady(dev);
 console.log("dev server ready, running tests");
 
@@ -109,24 +117,25 @@ console.log("dev server ready, running tests");
 // alongside. The writes suite adds triggers to the database; it runs last, alone, so no other
 // suite's writes meet them. The core, dashboard and turnstile suites need no server; they run with
 // the first group.
-const runs = [["api", "cli", "core", "dashboard", "device", "mcp", "oauth", "openapi", "team", "turnstile"], ["limits"], ["writes"]];
+const runs = [["account", "api", "cli", "core", "dashboard", "device", "mcp", "oauth", "openapi", "team", "turnstile"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
-  // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row
-  const result = runSuites(names, { LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE });
+  // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and
+  // the log lets them find the emails the server would have sent
+  const result = runSuites(names, { LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE, LOCODECK_TEST_LOG: dev.logFile });
   status ||= result;
 }
 await stopped(dev);
 
 // The plans suite sets accounts' plans and balances in the database and runs the hourly cron,
 // which recounts every account's words; the billing and seats suites change plans and seats through
-// Polar's webhooks, each serving the Polar stand-in on the same port. Each runs alone, so none sees
-// another's changes midway. The billing suite's first test needs Polar unreachable with no price
+// Polar's webhooks, each serving the Polar stand-in on the same port, and so does the suite that
+// deletes accounts that pay. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
 const billing = startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS });
 await waitReady(billing);
 console.log("billing dev server ready, running tests");
-const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"]];
+const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"], ["account-billing"]];
 for (const names of billingRuns) {
   const result = runSuites(names, {
     LOCODECK_TEST_BASE: BILLING_BASE,

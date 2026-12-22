@@ -37,6 +37,9 @@ type SchemaName =
   | "AuthConfig"
   | "SignupRequest"
   | "LoginRequest"
+  | "PasswordForgotRequest"
+  | "PasswordResetRequest"
+  | "AccountDeleteRequest"
   | "AuthSession"
   | "DeviceLoginStartRequest"
   | "DeviceLoginStarted"
@@ -155,6 +158,7 @@ type ParameterName =
   | "NamespaceFilter"
   | "NamespaceSelector"
   | "KeySearch"
+  | "TextSearch"
   | "Limit"
   | "Cursor"
   | "MissingOnly"
@@ -173,6 +177,9 @@ type ResponseName =
   | "ReadOnlyInstance"
   | "DeviceLoginExpired"
   | "DeviceLoginDenied"
+  | "AccountDeleteForbidden"
+  | "PasswordResetExpired"
+  | "PasswordResetUnavailable"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable"
@@ -307,7 +314,7 @@ const CREATED_BY: JsonObject = {
   ...nullable({ type: "object", required: ["id", "name"], properties: { id: UUID, name: { type: "string" } } }),
   description: text(
     "The member of the owner's team who created it; null when the owner did, or when it is older than",
-    "creators being recorded.",
+    "creators being recorded. Once that person has deleted their account, the name is Deleted account.",
   ),
 };
 const pausedProperty = (what: string, effect: string): JsonObject => ({
@@ -351,6 +358,7 @@ const EXAMPLE_CLIENT_ID = "https://agent.example.com/oauth/client.json";
 const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
 const INVITE_TOKEN = "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
+const RESET_TOKEN = "Hq7wE2rT9yU4iO1pA6sD3fG8hJ5kL0zXcV2bN7mQwEr";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
 
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
@@ -381,8 +389,9 @@ const tags: Json[] = [
   {
     name: "Auth",
     description: text(
-      "Accounts: sign up, log in, log out and read the current user. A CLI or an AI agent can also get a project",
-      "API key by a sign-in that the project's owner approves in the browser.",
+      "Accounts: sign up, log in, log out, reset a lost password, read the current user and delete the account.",
+      "A CLI or an AI agent can also get a project API key by a sign-in that the project's owner approves in the",
+      "browser.",
     ),
   },
   { name: "Tokens", description: "User personal access tokens (PATs) for scripts, CI and agents that act as the user." },
@@ -405,7 +414,7 @@ const tags: Json[] = [
     name: "OAuth",
     description: text(
       "Consent and connected-app management behind the OAuth authorization server that protects the MCP endpoint.",
-      "Used by the dashboard consent screen and Developers page.",
+      "Used by the dashboard consent screen and its Connect page.",
     ),
   },
   {
@@ -442,8 +451,8 @@ const schemas: Record<SchemaName, JsonObject> = {
             type: "string",
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, seat_suspended, not_found,",
-              "conflict, plan_limit, billing_disabled, billing_unavailable, mt_unavailable, storage_unavailable or",
-              "internal.",
+              "conflict, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
+              "mt_unavailable, storage_unavailable or internal.",
             ),
             examples: ["validation"],
           },
@@ -523,7 +532,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AuthConfig: {
     type: "object",
-    required: ["turnstile_site_key", "billing"],
+    required: ["turnstile_site_key", "billing", "password_reset", "site"],
     properties: {
       turnstile_site_key: {
         type: ["string", "null"],
@@ -539,6 +548,25 @@ const schemas: Record<SchemaName, JsonObject> = {
           "the billing operations work; when false there are no plan limits.",
         ),
       },
+      password_reset: {
+        type: "boolean",
+        description: "Whether this instance can email a link that sets a new password (POST /v1/auth/password/forgot).",
+      },
+      site: {
+        ...nullable({
+          type: "object",
+          required: ["operator", "contact", "country"],
+          properties: {
+            operator: { type: "string", description: "The person or company the terms of this instance are with." },
+            contact: { type: ["string", "null"], description: "Where people write to them; null when it is not set." },
+            country: { type: ["string", "null"], description: "The country whose law applies; null when it is not set." },
+          },
+        }),
+        description: text(
+          "Who runs this instance, for its public pages (landing page, pricing, terms and privacy policy). Null on",
+          "an instance without them, which opens on its sign-in page.",
+        ),
+      },
     },
   },
   LoginRequest: {
@@ -547,6 +575,28 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       email: { type: "string", maxLength: 254, description: "Account email, matched case-insensitively." },
       password: { type: "string", minLength: 1, maxLength: 1024, writeOnly: true },
+    },
+  },
+  PasswordForgotRequest: {
+    type: "object",
+    required: ["email"],
+    properties: {
+      email: { type: "string", format: "email", maxLength: 254, description: "Account email, matched case-insensitively." },
+    },
+  },
+  PasswordResetRequest: {
+    type: "object",
+    required: ["token", "password"],
+    properties: {
+      token: { type: "string", maxLength: 200, writeOnly: true, description: "The token parameter of the emailed link." },
+      password: { type: "string", minLength: 8, maxLength: 1024, writeOnly: true, description: "The new password." },
+    },
+  },
+  AccountDeleteRequest: {
+    type: "object",
+    required: ["password"],
+    properties: {
+      password: { type: "string", minLength: 1, maxLength: 1024, writeOnly: true, description: "The account's password." },
     },
   },
   AuthSession: {
@@ -705,12 +755,13 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Token: {
     type: "object",
-    required: ["id", "name", "created_at", "last_used_at"],
+    required: ["id", "name", "created_at", "last_used_at", "current"],
     properties: {
       id: UUID,
       name: { type: "string", description: "Label. Tokens issued by signup and login are named signup and login." },
       created_at: TIMESTAMP,
       last_used_at: { ...NULLABLE_TIMESTAMP, description: "Time of the last request made with the token; null if unused." },
+      current: { type: "boolean", description: "Whether this request was made with the token. Deleting it signs the caller out." },
     },
   },
   TokenCreateRequest: {
@@ -1267,7 +1318,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   HistoryEntry: {
     type: "object",
-    required: ["old_text", "new_text", "actor_type", "actor_name", "created_at"],
+    required: ["old_text", "new_text", "actor_type", "actor_name", "user", "created_at"],
     properties: {
       old_text: { type: ["string", "null"], description: "Text before the change; null for the first write." },
       new_text: { type: "string", description: "Text after the change. Equals old_text for review decisions." },
@@ -1284,6 +1335,13 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: text(
           "For oauth_app, the app's name when it made the change, as the app registered it (not verified);",
           "kept after the app is disconnected. null for every other actor_type.",
+        ),
+      },
+      user: {
+        ...nullable({ type: "object", required: ["id", "name"], properties: { id: UUID, name: { type: "string" } } }),
+        description: text(
+          "For user, the person who made the change; once they have deleted their account, the name is Deleted",
+          "account. null for every other actor_type, and for all of them when a project API key asks.",
         ),
       },
       created_at: TIMESTAMP,
@@ -1329,10 +1387,14 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   QAReport: {
     type: "object",
-    required: ["language", "data"],
+    required: ["language", "data", "next_cursor"],
     properties: {
       language: { type: "string", description: "Tag of the checked language." },
       data: { ...arrayOf(schemaRef("QAKeyReport")), description: "Only keys with at least one issue." },
+      next_cursor: {
+        type: ["string", "null"],
+        description: "Cursor for the keys after the last one checked; null once every key was checked.",
+      },
     },
   },
 
@@ -2215,9 +2277,20 @@ const parameters: Record<ParameterName, JsonObject> = {
     name: "q",
     in: "query",
     required: false,
-    description: "Only keys whose name contains this text (SQL LIKE, so % and _ act as wildcards).",
+    description: "Only keys whose name contains this text (SQL LIKE, so % and _ act as wildcards; a text over 48 bytes is compared as it is).",
     schema: { type: "string" },
     example: "home.",
+  },
+  TextSearch: {
+    name: "search",
+    in: "query",
+    required: false,
+    description: text(
+      "Only keys that show this text: in the key name, the base-language text or a translation into one of the",
+      "requested languages. Case is ignored, and there are no wildcards.",
+    ),
+    schema: { type: "string", maxLength: 500 },
+    example: "bus",
   },
   Limit: {
     name: "limit",
@@ -2441,6 +2514,39 @@ const responses: Record<ResponseName, JsonObject> = {
       ),
     }),
   },
+  AccountDeleteForbidden: {
+    description: text(
+      "Nothing was deleted (code forbidden): the password is not the account's (details.field is password), or",
+      "the caller is an app connected through OAuth.",
+    ),
+    content: errorContent({
+      wrongPassword: errorExample("Wrong password", "forbidden", "That is not your password", { field: "password" }),
+      connectedApp: errorExample(
+        "Connected app on a session-only operation",
+        "forbidden",
+        "This action needs a signed-in session, not a connected app",
+      ),
+    }),
+  },
+  PasswordResetExpired: {
+    description: text(
+      "The link no longer works (code expired): it is older than an hour, it or a later link of the account was",
+      "used, or its token is unknown. The password stays as it was.",
+    ),
+    content: errorContent({
+      expired: errorExample("Old or used link", "expired", "This link has expired or was already used. Ask for a new one."),
+    }),
+  },
+  PasswordResetUnavailable: {
+    description: "This instance is not set up to send email (code email_unavailable), so it sends no reset links.",
+    content: errorContent({
+      noEmail: errorExample(
+        "No email on this instance",
+        "email_unavailable",
+        "This instance sends no email, so it cannot reset passwords. Ask whoever runs it.",
+      ),
+    }),
+  },
   DeviceLoginExpired: {
     description: text(
       "The sign-in request expired, its key was already collected, or the device code is unknown (code expired).",
@@ -2497,7 +2603,7 @@ const responses: Record<ResponseName, JsonObject> = {
       "details.limit is words (the words stored in all of the account's projects), credits (AI credits for",
       "machine translation), api_keys (API keys in one project) or seats (people on the account's team and",
       "pending invites, one seat each). details also holds the plan, what is used, what the plan allows (null is",
-      "unlimited), what the request needed and upgrade_url, the dashboard's billing page. Nothing was written.",
+      "unlimited), what the request needed and upgrade_url, the dashboard's Plan page. Nothing was written.",
       "Make room (delete or shorten translations, revoke a key, cancel an invite), buy credits or seats, or",
       "upgrade the plan, then send the request again. See Plans in the API description.",
     ),
@@ -2523,19 +2629,19 @@ const responses: Record<ResponseName, JsonObject> = {
       seats: errorExample(
         "No free seat",
         "plan_limit",
-        "All 2 seats are in use: each person on the team and each pending invite holds one. Add a seat on the Billing page or cancel a pending invite.",
+        "All 2 seats are in use: each person on the team and each pending invite holds one. Add a seat on the Plan page or cancel a pending invite.",
         { limit: "seats", plan: "plus", used: 2, allowed: 2, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
       seatsOnFree: errorExample(
         "Inviting on Free",
         "plan_limit",
-        "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. Upgrade on the Billing page, then add a seat for each person.",
+        "Inviting people needs the Plus or Pro plan: each person on a team holds a seat, which those plans sell. Upgrade on the Plan page, then add a seat for each person.",
         { limit: "seats", plan: "free", used: 0, allowed: 0, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
       noSeatsYet: errorExample(
         "Inviting on Plus or Pro before buying a seat",
         "plan_limit",
-        "The Plus plan has no seats yet: each person on a team and each pending invite holds one. Add a seat on the Billing page to invite someone.",
+        "The Plus plan has no seats yet: each person on a team and each pending invite holds one. Add a seat on the Plan page to invite someone.",
         { limit: "seats", plan: "plus", used: 0, allowed: 0, needed: 1, upgrade_url: "https://locodeck.example.com/#/billing" },
       ),
     }),
@@ -2656,19 +2762,45 @@ const paths: JsonObject = {
         ),
       },
     }),
+    delete: operation({
+      operationId: "deleteAccount",
+      tag: "Auth",
+      summary: "Delete the account",
+      description: text(
+        "Deletes the signed-in account for good, once its password confirms it: every project it owns with all",
+        "keys, translations, screenshots, API keys and webhooks in them, its team and invites, its place in other",
+        "people's projects, and all of its tokens and connected apps. People who worked in its projects lose them",
+        "at once. On an instance with plans, the subscription ends now and nothing is refunded; when Polar cannot",
+        "end it, the answer is 502 and nothing is deleted. In other people's projects the account's translations",
+        "stay, and the API keys and webhooks it created there stay paused until the owner deletes them. The email",
+        "address is free to sign up again. Every try counts against the sign-in limit of the client address.",
+        "Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("AccountDeleteRequest", { password: "correct-horse-42" }),
+      errors: [400],
+      responses: OK_RESPONSE,
+      extraResponses: { "403": responseRef("AccountDeleteForbidden"), "502": responseRef("BillingUnavailable") },
+    }),
   },
   "/v1/auth/config": {
     get: operation({
       operationId: "getAuthConfig",
       tag: "Auth",
-      summary: "Get sign-up settings",
+      summary: "Get sign-in settings",
       description: text(
-        "Tells a sign-up form whether this instance asks for a Cloudflare Turnstile browser check at sign-up, and",
-        "with which site key, and whether the instance sells plans (billing). No side effects.",
+        "Tells the pages before sign-in whether this instance asks for a Cloudflare Turnstile browser check at",
+        "sign-up, and with which site key, whether it sells plans (billing), whether it can email a password reset",
+        "link, and who runs it. No side effects.",
       ),
       access: PUBLIC,
       responses: {
-        "200": jsonResponse("Sign-up settings.", schemaRef("AuthConfig"), { turnstile_site_key: null, billing: false }),
+        "200": jsonResponse("Sign-in settings.", schemaRef("AuthConfig"), {
+          turnstile_site_key: null,
+          billing: false,
+          password_reset: true,
+          site: null,
+        }),
       },
     }),
   },
@@ -2710,6 +2842,45 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("Logged in.", schemaRef("AuthSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT }),
       },
+    }),
+  },
+  "/v1/auth/password/forgot": {
+    post: operation({
+      operationId: "requestPasswordReset",
+      tag: "Auth",
+      summary: "Email a password reset link",
+      description: text(
+        "Emails the account with this address a link that sets a new password. The link works once, for an hour.",
+        "The answer is the same whether an account has the address or not, and so is the time it takes. An account",
+        "gets a link at most every 2 minutes and 5 a day; more requests answer the same and send nothing.",
+        "So does the instance once it has sent all the links it may in 24 hours. The limit of the client address is",
+        "5 requests a minute.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("PasswordForgotRequest", { email: "ana@example.com" }),
+      errors: [400],
+      responses: OK_RESPONSE,
+      extraResponses: { "503": responseRef("PasswordResetUnavailable") },
+    }),
+  },
+  "/v1/auth/password/reset": {
+    post: operation({
+      operationId: "resetPassword",
+      tag: "Auth",
+      summary: "Set a new password with a reset link",
+      description: text(
+        "Sets the account's password with the token of an emailed link and signs in, returning a new user PAT",
+        "(named login). It uses up the link and every other link sent to the account, and ends all other access to",
+        "it: every sign-in and personal token gets 401 from now on, and connected apps have to be connected again.",
+        "Project API keys keep working.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("PasswordResetRequest", { token: RESET_TOKEN, password: "correct-horse-43" }),
+      errors: [400],
+      responses: {
+        "200": jsonResponse("Password set, signed in.", schemaRef("AuthSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT }),
+      },
+      extraResponses: { "410": responseRef("PasswordResetExpired") },
     }),
   },
   "/v1/auth/logout": {
@@ -2893,8 +3064,8 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("The user's PATs.", listOf("Token"), {
           data: [
-            { id: TOKEN_ID, name: "ci", created_at: T2, last_used_at: T3 },
-            { id: "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4e6a59", name: "signup", created_at: T1, last_used_at: null },
+            { id: TOKEN_ID, name: "ci", created_at: T2, last_used_at: null, current: false },
+            { id: "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4e6a59", name: "signup", created_at: T1, last_used_at: T3, current: true },
           ],
         }),
       },
@@ -3492,6 +3663,7 @@ const paths: JsonObject = {
         },
         parameterRef("NamespaceFilter"),
         parameterRef("KeySearch"),
+        parameterRef("TextSearch"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
         parameterRef("Limit"),
@@ -3536,12 +3708,25 @@ const paths: JsonObject = {
       description: text(
         "Compares each non-empty base-language text with its translation in the requested language and returns",
         "the keys that have issues (see QAIssue for the checks). Returns at most limit keys, scanning up to",
-        "5 times limit keys that have base text, ordered by namespace and key name; there is no cursor.",
+        "5 times limit keys that have base text, ordered by namespace and key name. A page can therefore be",
+        "short or empty while next_cursor says that more keys are left to check.",
         "The language must not be the base language (400); a project without a base language returns 409.",
         "No side effects.",
       ),
       access: projectKey("read"),
-      parameters: [parameterRef("LanguageQuery"), parameterRef("NamespaceFilter"), parameterRef("Limit")],
+      parameters: [
+        parameterRef("LanguageQuery"),
+        parameterRef("NamespaceFilter"),
+        {
+          name: "missing",
+          in: "query",
+          required: false,
+          description: "Set to 0 to leave out keys whose translation is empty or absent. Other values are ignored.",
+          schema: { type: "string", enum: ["0"] },
+        },
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
       errors: [400, 404, 409],
       responses: {
         "200": jsonResponse("Keys with QA issues.", schemaRef("QAReport"), {
@@ -3560,6 +3745,7 @@ const paths: JsonObject = {
               issues: [{ code: "empty_target", detail: "Source has text but target is empty" }],
             },
           ],
+          next_cursor: null,
         }),
       },
     }),
@@ -3616,8 +3802,8 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("Changes, newest first.", listOf("HistoryEntry"), {
           data: [
-            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "oauth_app", actor_name: "Claude", created_at: T3 },
-            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", actor_name: null, created_at: T2 },
+            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "oauth_app", actor_name: "Claude", user: null, created_at: T3 },
+            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", actor_name: null, user: null, created_at: T2 },
           ],
         }),
       },
@@ -3794,6 +3980,7 @@ const paths: JsonObject = {
         "translated, and the completion percent. No side effects.",
       ),
       access: projectKey("read"),
+      parameters: [parameterRef("NamespaceFilter")],
       errors: [404],
       responses: {
         "200": jsonResponse("Progress per language.", schemaRef("Stats"), {
@@ -4815,7 +5002,8 @@ function describeApi(origin: string): string {
       "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
-      "(410) when collecting a sign-in approved in the browser, `billing_disabled` (404) and",
+      "(410) when collecting a sign-in approved in the browser, `expired` (410) and `email_unavailable` (503)",
+      "for a password reset, `billing_disabled` (404) and",
       "`billing_unavailable` (502) for billing, and `internal` (500).",
     ),
     "## Rate limits",
@@ -4825,8 +5013,9 @@ function describeApi(origin: string): string {
       "Reads with a project API key count per client address too, so each visitor of a page that loads",
       "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
       "adds 1 unit per 20 keys and translations it created or changed, machine translation 1 per 2 strings and a",
-      "screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a minute per client address, sign-up and",
-      "starting a sign-in approved in the browser to 5. A signed-in account can check 10 sign-in codes a minute.",
+      "screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a minute per client address, and so are",
+      "setting a new password and deleting an account; sign-up, asking for a password reset link and starting a",
+      "sign-in approved in the browser to 5. A signed-in account can check 10 sign-in codes a minute.",
     ),
     text(
       "Over the limit, a call gets 429 `rate_limited` with `Retry-After` (seconds, also in `details.retry_after`):",
@@ -4891,7 +5080,8 @@ function describeApi(origin: string): string {
       "and is `paused` otherwise (its requests get 401, or 403 `seat_suspended` while the seat is suspended;",
       "nothing is delivered to a paused webhook). Nothing is deleted, and it works again once they have",
       "access again. Those the owner created always work. A CLI sign-in a member approved gives no key once",
-      "they have lost access (403 `access_denied`).",
+      "they have lost access (403 `access_denied`). The same holds for a member who deletes their account, whose",
+      "`created_by` then reads `Deleted account`.",
     ),
     text(
       "On an instance with plans, each person on a team and each pending invite holds one seat of the owner's",

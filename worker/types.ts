@@ -4,6 +4,11 @@ import type { WriteMeter } from "./limits.ts";
 // Workers Rate Limiting binding (ratelimits in wrangler.jsonc)
 export type RateLimiter = { limit(options: { key: string; delta?: number }): Promise<{ success: boolean }> };
 
+// Cloudflare Email Sending binding (send_email in wrangler.jsonc), as worker/email.ts uses it
+export type EmailSender = {
+  send(message: { to: string; from: { email: string; name: string }; subject: string; text: string; html: string }): Promise<{ messageId: string }>;
+};
+
 export type Bindings = {
   DB: D1Database;
   ASSETS: Fetcher;
@@ -19,6 +24,17 @@ export type Bindings = {
   // most D1 rows the REST API and MCP may write per UTC day, for each account and for the instance
   ACCOUNT_DAILY_WRITE_LIMIT?: string | number;
   DAILY_WRITE_LIMIT?: string | number;
+  // Password reset by email (worker/email.ts, worker/password-reset.ts): on when the binding and the
+  // address the links are sent from are both set
+  EMAIL?: EmailSender;
+  EMAIL_FROM?: string;
+  // most reset links the instance sends in 24 hours; 0 turns password reset off
+  RESET_EMAIL_DAILY_LIMIT?: string | number;
+  // Who runs this instance (worker/site.ts): with an operator, visitors get the public pages, whose
+  // terms and privacy policy stand in the operator's name
+  SITE_OPERATOR?: string;
+  SITE_CONTACT?: string;
+  SITE_COUNTRY?: string;
   // Turnstile at sign-up (worker/turnstile.ts): on when the site key var and the secret are both set
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;

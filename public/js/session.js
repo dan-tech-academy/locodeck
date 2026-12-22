@@ -3,6 +3,8 @@
 import { api, setToken, projectPath, ApiError } from "./api.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
+const SHOWN_KEY = "locodeck_shown_languages";
+const PAYING_KEY = "locodeck_paying";
 const PROJECT_TTL = 30_000;
 
 let mePromise = null;
@@ -33,15 +35,23 @@ export function getMe() {
   return mePromise;
 }
 
-// Instance settings for the dashboard: the Turnstile site key for sign-up (or null) and whether
-// billing is on. Asked once per page load; a failed request reads as neither and is asked again
-// next time, so a passing network error never hides billing for the rest of the visit.
+// Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
+// is on, whether a lost password can be reset by email, and who runs the instance (site), without
+// which there are no public pages. Asked once per page load; a failed request reads as none of them
+// and is asked again next time, so a passing network error never hides anything for the whole visit.
+const authConfig = (c) => ({
+  turnstile_site_key: c?.turnstile_site_key || null,
+  billing: c?.billing === true,
+  password_reset: c?.password_reset === true,
+  site: c?.site || null,
+});
+
 export function getAuthConfig() {
   configPromise ??= api("/v1/auth/config")
-    .then((c) => ({ turnstile_site_key: c?.turnstile_site_key || null, billing: c?.billing === true }))
+    .then(authConfig)
     .catch(() => {
       configPromise = null;
-      return { turnstile_site_key: null, billing: false };
+      return authConfig(null);
     });
   return configPromise;
 }
@@ -58,6 +68,22 @@ export function getBilling({ force = false, signal } = {}) {
     billingPromise = request;
   }
   return billingPromise;
+}
+
+// What the account was when the browser left for Polar's payment page. The payment can reach the API
+// before the browser is back; next to this it still shows as one. Reading it takes it away.
+export function keepPaying(marks) {
+  sessionStorage.setItem(PAYING_KEY, JSON.stringify(marks));
+}
+
+export function takePaying() {
+  const kept = sessionStorage.getItem(PAYING_KEY);
+  sessionStorage.removeItem(PAYING_KEY);
+  try {
+    return JSON.parse(kept);
+  } catch {
+    return null;
+  }
 }
 
 export function listProjects({ force = false } = {}) {
@@ -124,11 +150,36 @@ export function setLastProject(slug) {
   else localStorage.removeItem(LAST_PROJECT_KEY);
 }
 
+// The languages someone chose to see in a project's strings, so the page opens as they left it.
+function shownByProject() {
+  try {
+    return JSON.parse(localStorage.getItem(SHOWN_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function shownLanguages(slug) {
+  const tags = shownByProject()[slug];
+  return Array.isArray(tags) ? tags : null;
+}
+
+export function setShownLanguages(slug, tags) {
+  localStorage.setItem(SHOWN_KEY, JSON.stringify({ ...shownByProject(), [slug]: tags }));
+}
+
+// What this browser knows of someone's projects, which the next person to sign in here has no use for.
+export function forgetPlaces() {
+  localStorage.removeItem(LAST_PROJECT_KEY);
+  localStorage.removeItem(SHOWN_KEY);
+}
+
 export function clearSession() {
   mePromise = null;
   projectsPromise = null;
   billingPromise = null;
   projectCache.clear();
+  sessionStorage.removeItem(PAYING_KEY);
   emit();
 }
 
@@ -139,6 +190,6 @@ export async function logout() {
     // the token may already be invalid; signing out locally is enough
   }
   setToken("");
-  setLastProject("");
+  forgetPlaces();
   clearSession();
 }

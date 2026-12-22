@@ -21,6 +21,13 @@ export function roleLabel(project) {
   return owner ? `Member, owned by ${owner}` : "Member";
 }
 
+// The ID of a project whose name another one in the list has too, which is what tells the two apart;
+// empty for every other project.
+export function twinId(project, projects) {
+  const name = (p) => String(p?.name ?? "").trim().toLowerCase();
+  return projects.some((p) => p.slug !== project.slug && name(p) === name(project)) ? project.slug : "";
+}
+
 // A person as a list shows them: their name, or their email when they have no name.
 export function personLabel(person) {
   return String(person?.name ?? "").trim() || String(person?.email ?? "").trim() || "Someone";

@@ -68,12 +68,21 @@ screenshotRoutes.post("/:slug/keys/:key/screenshots", async (c) => {
     created_at: "",
   };
   await bucket.put(r2Key(row), body, { httpMetadata: { contentType } });
-  await c.env.DB
-    .prepare(
-      "INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size) VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(id, project.id, keyRow.id, filename, contentType, body.byteLength)
-    .run();
+  // The key may have gone while the image was being stored, alone or with its project or its owner's
+  // account. An image without its row would stay in storage for good, so it goes too.
+  try {
+    const stored = await c.env.DB
+      .prepare(
+        `INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE EXISTS (SELECT 1 FROM keys WHERE id = ?3)`,
+      )
+      .bind(id, project.id, keyRow.id, filename, contentType, body.byteLength)
+      .run();
+    if (!stored.meta.changes) throw err(404, "not_found", "Key not found");
+  } catch (e) {
+    await bucket.delete(r2Key(row)).catch(() => {});
+    throw e;
+  }
   // stored bytes count against the caller's rate limit allowance
   await chargeWork(c, workUnits.stored(body.byteLength));
   return json({ id, key: keyRow.key, namespace, filename, content_type: contentType, size: body.byteLength }, 201);

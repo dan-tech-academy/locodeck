@@ -29,6 +29,16 @@ export function json(data: unknown, status = 200): Response {
   });
 }
 
+// Lets work go on after the answer is sent, or when the client has gone: Cloudflare may stop a request
+// at either. Work that can fail handles its own failure.
+export function inBackground(c: { readonly executionCtx: { waitUntil(work: Promise<unknown>): void } }, work: Promise<unknown>): void {
+  try {
+    c.executionCtx.waitUntil(work);
+  } catch {
+    /* no execution context (in-process callers): the work still runs, unawaited */
+  }
+}
+
 export function uuid(): string {
   return crypto.randomUUID();
 }
@@ -91,6 +101,13 @@ export function decodeKeyCursor(cursor: string): [string, string] {
     // not base64 or not JSON: same answer as a well-formed but wrong cursor
   }
   throw err(400, "validation", "Invalid cursor");
+}
+
+// The JSON object a request sends; any other body reads as an empty object, so the field checks name
+// what is missing.
+export async function jsonObject(c: { req: { json(): Promise<unknown> } }): Promise<Record<string, unknown>> {
+  const body: unknown = await c.req.json().catch(() => null);
+  return body !== null && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
 }
 
 export function reqString(obj: Record<string, unknown>, field: string, max = 1000): string {

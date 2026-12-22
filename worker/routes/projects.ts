@@ -10,6 +10,7 @@ import {
   requireOwner,
   type CreatorRow,
 } from "../core.ts";
+import { deleteNotedImages, deleteProjects } from "../deletion.ts";
 import {
   apiKeyLimit,
   apiKeysExceeded,
@@ -22,7 +23,7 @@ import {
   type MemberSeat,
 } from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
+import { err, inBackground, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
 
 export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -167,41 +168,13 @@ projectRoutes.delete("/:slug", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   requireOwner(project, "delete it");
-  if (c.env.SCREENSHOTS) {
-    const shots = await c.env.DB
-      .prepare("SELECT id, key_id FROM screenshots WHERE project_id = ?")
-      .bind(project.id)
-      .all<{ id: string; key_id: string }>();
-    for (const s of shots.results ?? []) {
-      await c.env.SCREENSHOTS.delete(`${project.id}/${s.key_id}/${s.id}`);
-    }
-  }
-  // explicit cascades in dependency order (D1 does not enforce FK actions)
+  const scope = { projectId: project.id };
   await c.env.DB.batch([
     // the words of the project's translations come off the owner's total in the same transaction
-    ...releaseWords(c.env.DB, wordsAccount(c.env, project, new URL(c.req.url).origin), { projectId: project.id }),
-    c.env.DB
-      .prepare(
-        "DELETE FROM translation_history WHERE translation_id IN (SELECT t.id FROM translations t JOIN keys k ON k.id = t.key_id WHERE k.project_id = ?)",
-      )
-      .bind(project.id),
-    c.env.DB
-      .prepare("DELETE FROM translations WHERE key_id IN (SELECT id FROM keys WHERE project_id = ?)")
-      .bind(project.id),
-    c.env.DB.prepare("DELETE FROM screenshots WHERE project_id = ?").bind(project.id),
-    c.env.DB.prepare("DELETE FROM keys WHERE project_id = ?").bind(project.id),
-    c.env.DB.prepare("DELETE FROM languages WHERE project_id = ?").bind(project.id),
-    c.env.DB.prepare("DELETE FROM api_keys WHERE project_id = ?").bind(project.id),
-    c.env.DB.prepare("DELETE FROM device_logins WHERE project_id = ? OR project_slug = ?").bind(project.id, project.slug),
-    c.env.DB
-      .prepare("DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT id FROM webhooks WHERE project_id = ?)")
-      .bind(project.id),
-    c.env.DB.prepare("DELETE FROM webhooks WHERE project_id = ?").bind(project.id),
-    // the project's members keep their seats on the owner's team; only their place in it goes
-    c.env.DB.prepare("DELETE FROM project_members WHERE project_id = ?").bind(project.id),
-    c.env.DB.prepare("DELETE FROM team_invite_projects WHERE project_id = ?").bind(project.id),
-    c.env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(project.id),
+    ...releaseWords(c.env.DB, wordsAccount(c.env, project, new URL(c.req.url).origin), scope),
+    ...deleteProjects(c.env.DB, scope),
   ]);
+  inBackground(c, deleteNotedImages(c.env));
   return json({ ok: true });
 });
 

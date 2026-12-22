@@ -26,6 +26,9 @@
       "bucket_name": "locodeck-screenshots"
     }
   ],
+  // Password reset links (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
+  // as the README's "Turn on password reset by email" describes.
+  "send_email": [{ "name": "EMAIL" }],
   // Rate limits (worker/limits.ts). Free to use; counted per Cloudflare location, approximately.
   "ratelimits": [
     // per client address, on the anonymous OAuth endpoints that store data or fetch URLs
@@ -35,7 +38,7 @@
       "namespace_id": "7411",
       "simple": { "limit": 30, "period": 60 }
     },
-    // per client address: sign-in attempts cost 1 unit, sign-ups 2
+    // per client address: sign-in attempts cost 1 unit, sign-ups and password reset links 2
     {
       "name": "AUTH_RATE_LIMITER",
       "namespace_id": "7412",
@@ -60,9 +63,15 @@
     // stops every D1 database of the Cloudflare account at 100,000 rows a day: set both lower there,
     // as the README's "Rate limits and costs" describes.
     "ACCOUNT_DAILY_WRITE_LIMIT": "200000",
-    "DAILY_WRITE_LIMIT": "1000000"
+    "DAILY_WRITE_LIMIT": "1000000",
+    // most password reset links the instance may email in 24 hours; 0 turns password reset off
+    "RESET_EMAIL_DAILY_LIMIT": "100"
     // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
     // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see the README
+    //
+    // Who runs the instance (SITE_OPERATOR, SITE_CONTACT and SITE_COUNTRY, worker/site.ts) and the
+    // address its email comes from (EMAIL_FROM) are stored with `wrangler secret put` too: they are
+    // not secret, but they name you, and this file is shared
   },
   // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
   "triggers": {

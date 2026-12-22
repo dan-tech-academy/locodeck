@@ -1,17 +1,25 @@
 // Dashboard helpers that need no browser: language detection for imported files, the code
-// snippets the dashboard shows, the plan, price and plan-limit helpers of the billing pages, and
-// the team and seat helpers. They run in Node directly, without the test server.
+// snippets the dashboard shows, the plan, price and plan-limit helpers of the pricing and plan pages,
+// the team and seat helpers, and what the page of API calls reads out of an OpenAPI document. They run
+// in Node directly, without the test server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
-const { sdkSnippet, agentSetupPrompt } = await import("../public/js/snippets.js");
+const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
 const { detectLanguage } = await import("../public/js/views/io.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
-const { portalButton, seatsPanel, seatFormState, seatChange, seatsAfterConflict } = await import("../public/js/views/billing.js");
+const billing = await import("../public/js/views/billing.js");
+const { portalButton, seatsPanel, seatFormState, seatChange, seatsAfterConflict } = billing;
+const openapi = await import("../public/js/openapi.js");
+const { fmtDay } = await import("../public/js/ui/dom.js");
 
 // the API error envelope as api.js turns it into an error: { status, code, details }
 function apiError(message, code, status, details) {
@@ -104,6 +112,58 @@ test("the agent setup prompt holds no key, pins the sign-in, the link and the MC
   assert.match(prompt, /Gettext plural entries/);
 });
 
+// What the CLI gets when this line is typed into a shell, or null when the shell runs nothing.
+const EMPTY = mkdtempSync(join(tmpdir(), "locodeck-typed-"));
+function typed(line) {
+  const { status, stdout } = spawnSync("sh", ["-c", `locodeck() { printf '%s\\n' "$@"; }\n${line}`], { cwd: EMPTY, encoding: "utf8" });
+  return status === 0 ? stdout.split("\n").slice(0, -1) : null;
+}
+
+test("the lines for the terminal name the project, and those about one string its key and namespace", () => {
+  const lines = cliLines({ slug: "my-app", lang: "vi", key: "home.title" });
+  assert.equal(lines.login, "locodeck login --project my-app --wait");
+  assert.equal(lines.pull.code, "locodeck pull --project my-app");
+  assert.equal(lines.set.code, 'locodeck set home.title --lang vi --text "..." --namespace default --project my-app');
+  // the key that login saves may not translate, so that line brings a token
+  assert.match(lines.translate.code, / --token ldk_pat_\.\.\.$/);
+
+  // two namespaces can hold the same key, and a linked folder has a namespace of its own: the line says which is meant
+  const about = (key, namespace) => ({
+    set: ["set", key, "--lang", "vi", "--text", "...", "--namespace", namespace, "--project", "my-app"],
+    review: ["review", key, "approve", "--lang", "vi", "--namespace", namespace, "--project", "my-app"],
+    shot: ["shot", key, "--file", "screen.png", "--namespace", namespace, "--project", "my-app"],
+  });
+  for (const [key, namespace] of [["title", "default"], ["button.title", "Checkout screen"], ["Where to?", "web"], ["Don't go", "it’s"], ["Đặt vé (1)", "màn hình"]]) {
+    for (const [cmd, words] of Object.entries(about(key, namespace))) assert.deepEqual(typed(cliLines({ slug: "my-app", lang: "vi", key, namespace })[cmd].code), words);
+  }
+  // a name that quotes do not carry through every shell is left to fill in, and that line runs nothing as it is
+  for (const name of ["a; rm -rf ~", "$(id)", "$HOME", "`id`", 'say "hi"', "say “hi”", "Hi!there", "100%", "a&b", "a\\b", "a\nb", "--all", " a", ""]) {
+    for (const [facts, gap] of [[{ key: name }, "set <key> --lang vi"], [{ key: "title", namespace: name }, "--namespace <namespace> --project"]]) {
+      for (const cmd of ["set", "review", "shot"]) assert.equal(typed(cliLines({ slug: "my-app", ...facts })[cmd].code), null, `${cmd}, ${JSON.stringify(facts)}`);
+      assert.ok(cliLines({ slug: "my-app", ...facts }).set.code.includes(gap), JSON.stringify(facts));
+    }
+  }
+  // the one file is run with node, and PowerShell sets a variable its own way
+  assert.equal(cliLines({ slug: "my-app" }, "file").pull.code, "node locodeck.mjs pull --project my-app");
+  assert.equal(cliLines({ slug: "my-app" }, "windows").ci.code, '$env:LOCODECK_API_KEY="ldk_prj_..."; locodeck pull --project my-app');
+  assert.equal(cliLines({ slug: "my-app" }).ci.code, "LOCODECK_API_KEY=ldk_prj_... locodeck pull --project my-app");
+});
+
+test("every app gets the MCP server of this instance, in the form it reads", () => {
+  const apps = mcpApps();
+  assert.ok(apps.find((a) => a.id === "token").also, "Claude Code takes a token too");
+  assert.equal(new Set(apps.map((a) => a.id)).size, apps.length);
+  for (const app of apps) {
+    assert.ok(app.label && app.then, app.id);
+    if (app.lang === "json") {
+      const server = Object.values(JSON.parse(app.code))[0].locodeck;
+      assert.ok(server.command ? server.command === "locodeck" : server.url === "https://locodeck.test/mcp", app.id);
+    } else assert.ok(app.code.includes("https://locodeck.test/mcp"), app.id);
+    if (app.also) assert.match(app.also, /^claude mcp add --transport http locodeck https:\/\/locodeck\.test\/mcp \\\n {2}--header "Authorization: Bearer <token>"$/, app.id);
+  }
+  assert.equal(restCurl("/v1/projects/a/export?language=vi&format=csv").split(" \\\n")[0], 'curl "https://locodeck.test/v1/projects/a/export?language=vi&format=csv"', "a shell would cut an address with & in two");
+});
+
 test("prices read from the currency's smallest unit and drop decimals only when whole", () => {
   const { formatMoney, priceParts, priceLabel } = plans;
   assert.equal(formatMoney(900, "usd"), "$9");
@@ -128,7 +188,7 @@ test("prices read from the currency's smallest unit and drop decimals only when 
 });
 
 test("unlimited figures read as Unlimited, and usage stays between 0 and 100 percent", () => {
-  const { limitLabel, isUnlimited, usagePercent, usageTone, usageBar } = plans;
+  const { limitLabel, isUnlimited, usagePercent } = plans;
   assert.equal(limitLabel(null), "Unlimited");
   assert.equal(limitLabel(20000), "20,000");
   assert.equal(limitLabel(1), "1");
@@ -143,16 +203,32 @@ test("unlimited figures read as Unlimited, and usage stays between 0 and 100 per
   assert.equal(usagePercent(0, 0), 100, "a limit of nothing is full");
   assert.equal(usagePercent(5000, null), null);
   assert.equal(usagePercent(5000, undefined), null);
+});
 
-  assert.equal(usageTone(50), "");
-  assert.equal(usageTone(80), "warning");
-  assert.equal(usageTone(100), "danger");
-  assert.equal(usageTone(null), "");
-  assert.equal(String(usageBar(null, "unlimited")), "", "an unlimited figure gets no bar");
-  const bar = String(usageBar(87.1, "87% of the words limit used"));
-  assert.match(bar, /cov__seg--warning/);
-  assert.match(bar, /width:87\.10%/);
-  assert.match(bar, /aria-label="87% of the words limit used"/);
+test("the words gauge measures what the account holds against the plan being looked at", () => {
+  const { wordsGauge } = billing;
+  const account = { usage: { words: 17420 } };
+  assert.deepEqual(wordsGauge(account, { words: 20000 }), { level: 87.1, n: "17,420", line: "of 20,000 in all languages", full: false });
+  assert.deepEqual(wordsGauge({ usage: { words: 20000 } }, { words: 20000 }), { level: 100, n: "20,000", line: "Full until you delete some", full: true });
+  assert.deepEqual(wordsGauge(account, { words: 10000 }), { level: 100, n: "17,420", line: "over 10,000 until you delete some", full: true });
+  assert.equal(wordsGauge(account, { words: null }).line, "no limit");
+  assert.equal(wordsGauge(account, { words: null }).full, false);
+  assert.equal(wordsGauge({}, { words: 20000 }).n, "0");
+});
+
+test("the credits gauge shows what is left of the account's own, bought ones apart, and what another plan gives", () => {
+  const { creditsGauge } = billing;
+  const end = new Date(Date.now() + 9 * 86400e3).toISOString();
+  const day = fmtDay(end);
+  assert.match(day, /^\d+ \w+$/, "a day of this year needs no year");
+  const account = { plan: { id: "plus" }, credits: { plan_left: 400, plan_allowance: 1000, purchased: 0, period_end: end } };
+  const plus = { id: "plus", monthly_credits: 1000 };
+  assert.deepEqual(creditsGauge(account, plus), { level: 40, n: "400", line: `left until ${day}`, empty: false });
+  const packs = { ...account, credits: { ...account.credits, purchased: 5000 } };
+  assert.deepEqual(creditsGauge(packs, plus), { level: 90, n: "5,400", line: `400 until ${day}, 5,000 to keep`, empty: false });
+  assert.deepEqual(creditsGauge({ ...account, credits: { ...account.credits, plan_left: 0 } }, plus), { level: 0, n: "0", line: `1,000 more on ${day}`, empty: true });
+  assert.deepEqual(creditsGauge(account, { id: "pro", monthly_credits: 10000 }), { level: 100, n: "10,000", line: "a month", empty: false });
+  assert.equal(creditsGauge({ plan: { id: "plus" }, credits: { plan_left: null, plan_allowance: null } }, plus).n, "No limit");
 });
 
 test("a plan_limit error is known by its code and offers the way to the billing page", () => {
@@ -170,12 +246,12 @@ test("a plan_limit error is known by its code and offers the way to the billing 
   assert.equal(planLimitTitle({ code: "plan_limit", details: { limit: "api_keys" } }), "API key limit reached");
   assert.equal(planLimitTitle({ code: "plan_limit" }), "Plan limit reached");
 
-  // callouts and dialog errors: title, message and the Upgrade action
+  // boxes and dialogs: the message and the Upgrade action
   const callout = String(errorDetail(limited));
-  assert.match(callout, /Word limit reached/);
+  assert.match(callout, /This change would store more words than the Free plan allows\./);
   assert.match(callout, /<a class="btn btn--primary btn--sm" href="#\/billing">Upgrade<\/a>/);
   // a field error keeps to one line with a link
-  assert.match(String(errorDetail(limited, { inline: true })), /allows\. <a href="#\/billing">Upgrade<\/a>$/);
+  assert.match(String(errorDetail(limited, { inline: true })), /allows\. <a class="link" href="#\/billing">Upgrade<\/a>$/);
   // other errors and plain messages stay as they were, escaped
   assert.equal(String(errorDetail(apiError("Bad <input>", "validation", 400))), "Bad &lt;input&gt;");
   assert.equal(String(errorDetail("Choose at least one scope.")), "Choose at least one scope.");
@@ -235,32 +311,84 @@ test("the billing page offers the customer portal whenever the API says the acco
   assert.equal(String(portalButton({ portal: false, subscription: null })), "");
   assert.equal(String(portalButton({ subscription: null })), "", "no button without the API's word for it");
   const subscribed = String(portalButton({ portal: true, subscription: live }));
-  assert.match(subscribed, /<button type="button" class="btn" data-action="portal">/);
-  assert.match(subscribed, /<span>Manage subscription<\/span>/);
+  assert.match(subscribed, /<button type="button" class="[^"]*" data-action="portal">/);
+  assert.match(subscribed, /<span>Invoices, card, cancel<\/span>/);
   // credit packs bought without a subscription, or after it ended: the portal keeps their invoices
   for (const subscription of [null, { ...live, status: "canceled" }]) {
     const packs = String(portalButton({ portal: true, subscription }));
     assert.match(packs, /data-action="portal"/, JSON.stringify(subscription));
-    assert.match(packs, /<span>Invoices and payments<\/span>/);
+    assert.match(packs, /<span>Invoices<\/span>/);
   }
 });
 
 test("a plan card shows the live price and Unlimited limits, and escapes what the API names", () => {
   const { planCard } = plans;
   const pro = String(planCard({ id: "pro", name: "Pro", price: { amount: 2900, currency: "usd", interval: "month" }, words: null, monthly_credits: 10000, api_keys_per_project: null }));
-  assert.match(pro, /<span class="plan__amount">\$29<\/span><span class="plan__period">a month<\/span>/);
-  assert.match(pro, /<dt>Words stored<\/dt><dd>Unlimited<\/dd>/);
-  assert.match(pro, /<dt>AI credits a month<\/dt><dd>10,000<\/dd>/);
-  assert.match(pro, /Every feature included/);
-  assert.ok(!pro.includes("Current plan"));
-  assert.match(String(planCard({ id: "pro", name: "Pro" }, { level: 3 })), /<h3 class="plan__name"/);
+  assert.match(pro, /<span class="plan__amount" data-amount>\$29<\/span><span class="plan__period" data-period>a month<\/span>/);
+  assert.match(pro, /<b>Unlimited<\/b><span>words<\/span>/);
+  assert.match(pro, /<b>10,000<\/b><span>AI credits a month<\/span>/);
+  assert.match(pro, /<b>Unlimited<\/b><span>API keys<\/span>/);
+  assert.ok(!pro.includes("Your plan"));
 
-  const current = String(planCard({ id: "plus", name: "Plus <b>", price: null, words: 100000 }, { current: true }));
-  assert.match(current, /plan--current/);
-  assert.match(current, /Current plan/);
+  const current = String(planCard({ id: "plus", name: "Plus <b>", price: null, words: 100000, api_keys_per_project: 1 }, { current: true, cta: "Go" }));
+  assert.match(current, /Your plan/);
   assert.match(current, /Plus &lt;b&gt;/);
   assert.match(current, /Price not available/);
-  assert.ok(!String(planCard({ id: "plus", name: "Plus" }, { current: true, badge: false })).includes("Current plan"));
+  assert.match(current, /<b>1<\/b><span>API key per project<\/span>/);
+  assert.match(current, /data-do>Go</);
+});
+
+test("the plan page says first what needs a hand: a card Polar could not charge, then a plan that ends", () => {
+  const { standing } = billing;
+  const end = new Date(Date.now() + 20 * 86400e3).toISOString();
+  const plus = { plan: { id: "plus", name: "Plus" } };
+  assert.equal(standing({ ...plus, subscription: null }), null);
+  assert.equal(standing({ ...plus, subscription: { status: "active" } }), null);
+  assert.deepEqual(standing({ ...plus, subscription: { status: "past_due", cancel_at_period_end: true, current_period_end: end } }), { bad: true, title: "Card declined", act: "Fix card" });
+  assert.deepEqual(standing({ ...plus, subscription: { status: "active", cancel_at_period_end: true, current_period_end: end } }), { bad: false, title: `Plus ends ${fmtDay(end)}`, act: "Keep Plus" });
+});
+
+test("the button of a plan fits where the subscription is going", () => {
+  const { planDo } = billing;
+  const end = new Date(Date.now() + 20 * 86400e3).toISOString();
+  const [free, plus, pro] = seatPlans;
+  const sub = { status: "active", plan: "plus", cancel_at_period_end: false, current_period_end: end };
+  const on = (patch) => ({ plan: { id: "plus" }, portal: true, subscription: { ...sub, ...patch } });
+  const say = (account, plan) => String(planDo(account, plan));
+
+  assert.match(say({ plan: { id: "free" }, portal: false, subscription: null }, free), /Your plan</);
+  assert.match(say({ plan: { id: "free" }, portal: false, subscription: null }, plus), /data-action="plan" data-product="plus"><span data-word>Switch to Plus</);
+  assert.ok(say(on(), plus).includes(`Your plan, renews ${fmtDay(end)}`));
+  assert.match(say(on(), pro), /data-product="pro"><span data-word>Switch to Pro</);
+  assert.match(say(on(), free), /data-action="portal"><span data-word>Cancel Plus</);
+  // a switch down that waits for the end of the period
+  const down = { plan: { id: "pro" }, portal: true, subscription: { ...sub, plan: "plus" } };
+  assert.ok(say(down, pro).includes(`Your plan until ${fmtDay(end)}`));
+  assert.ok(say(down, plus).includes(`Yours from ${fmtDay(end)}`));
+  assert.ok(!say(down, plus).includes("<button"));
+  // set to end: kept first, in Polar's portal, before another plan can be taken
+  const ending = on({ cancel_at_period_end: true });
+  assert.ok(say(ending, free).includes(`Yours from ${fmtDay(end)}`));
+  assert.match(say(ending, pro), /data-action="portal"><span data-word>Keep Plus first</);
+  assert.equal(say({ ...on(), portal: false }, free), "", "nowhere to cancel, no button");
+});
+
+test("without Polar the pricing page shows the list prices and its own packs, and with Polar only what it sells", () => {
+  const { priceList, planFigures, packLabel } = plans;
+  const limits = [{ id: "free", words: 20000 }, { id: "plus", words: 100000 }, { id: "pro", words: null }];
+  const off = priceList({ enabled: false, plans: limits, credit_packs: [] });
+  assert.equal(off.selling, false);
+  assert.deepEqual(off.plans.map((p) => planFigures(p).amount), ["$0", "$9", "$29"]);
+  assert.equal(off.plans[1].words, 100000, "the limits stay the API's");
+  assert.deepEqual(off.packs.map((p) => packLabel(p.credits)), ["5k", "25k", "100k"]);
+  assert.equal(packLabel(1500), "1,500");
+  // a year costs 30% less, and the card says what is paid at once
+  assert.deepEqual(planFigures(off.plans[1], { yearly: true }), { amount: "$6.30", period: "a month, $75.60 a year", shut: false });
+  assert.equal(planFigures(off.plans[0], { yearly: true }).amount, "$0");
+
+  const sold = { enabled: true, plans: [{ id: "plus", price: usd(1200), seat_price: null }], credit_packs: [{ id: "x", credits: 10, price: usd(100, null) }] };
+  assert.deepEqual(priceList(sold), { selling: true, plans: sold.plans, packs: sold.credit_packs });
+  assert.deepEqual(priceList(undefined).plans, []);
 });
 
 // ---------- teams and seats ----------
@@ -272,18 +400,6 @@ const seatPlans = [
   { id: "pro", name: "Pro", price: usd(2900), seat_price: usd(900) },
 ];
 
-test("the seats line reads in use of allowed, and Unlimited without a limit", () => {
-  const { seatSummary } = plans;
-  assert.equal(seatSummary({ allowed: 3, used: 2 }), "2 of 3 seats in use");
-  assert.equal(seatSummary({ allowed: 1, used: 1 }), "1 of 1 seat in use");
-  assert.equal(seatSummary({ allowed: 0, used: 0 }), "No seats", "Free sells none");
-  assert.equal(seatSummary({ allowed: 0, used: 2 }), "No seats, 2 in use", "after a downgrade");
-  assert.equal(seatSummary({ allowed: 1200, used: 1000 }), "1,000 of 1,200 seats in use");
-  // billing off
-  assert.equal(seatSummary({ allowed: null, used: 5 }), "Unlimited seats");
-  assert.equal(seatSummary({ used: 2 }), "2 seats in use", "a missing allowance is not unlimited");
-});
-
 test("a seat count is a whole number up to the maximum and never below the seats in use", () => {
   const { readSeatCount, MAX_SEATS } = plans;
   assert.deepEqual(readSeatCount("3", { used: 2 }), { seats: 3, error: "" });
@@ -293,42 +409,50 @@ test("a seat count is a whole number up to the maximum and never below the seats
   for (const bad of ["", "abc", "-1", "2.5", "1001"]) {
     const r = readSeatCount(bad);
     assert.equal(r.seats, null, bad);
-    assert.match(r.error, /whole number of seats from 0 to 1,000/, bad);
+    assert.equal(r.error, "Enter a number from 0 to 1,000.", bad);
   }
   const low = readSeatCount("1", { used: 2 });
   assert.equal(low.seats, 1);
-  assert.match(low.error, /^2 seats are in use\. Remove someone or cancel a pending invite on the Team page before lowering seats to 1\.$/);
-  assert.match(readSeatCount("0", { used: 1 }).error, /^1 seat is in use\./);
+  assert.equal(low.error, "2 seats are taken. Free one on the Team page first.");
+  assert.match(readSeatCount("0", { used: 1 }).error, /^1 seat is taken\./);
 });
 
 test("the monthly price adds the plan, which holds the owner's seat, and each member seat", () => {
-  const { seatTotal, seatChargeLabel } = plans;
+  const { seatTotal, planFigures } = plans;
+  const { planPrice } = billing;
+  const [free, plus, pro] = seatPlans;
   assert.deepEqual(seatTotal(usd(900), usd(900), 3), { plan: 900, seats: 2700, total: 3600, currency: "usd", interval: "month" });
-  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), 3), "Plus $9 + 3 seats $27 = $36 a month");
-  assert.equal(seatChargeLabel("Pro", usd(2900), usd(900), 1), "Pro $29 + 1 seat $9 = $38 a month");
-  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), 0), "Plus $9 + 0 seats $0 = $9 a month");
-  // prices that cannot be added up give no line rather than a wrong one
-  assert.equal(seatChargeLabel("Plus", usd(900), null, 3), "");
-  assert.equal(seatChargeLabel("Plus", usd(900), { amount: 900, currency: "eur", interval: "month" }, 3), "");
-  assert.equal(seatChargeLabel("Plus", usd(900), usd(900, "year"), 3), "");
-  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), -1), "");
-  assert.equal(seatChargeLabel("Plus", usd(900), usd(900), 1.5), "");
+  assert.deepEqual(planPrice(plus, 3), { amount: "$36", line: "a month with 3 seats" });
+  assert.deepEqual(planPrice(pro, 1), { amount: "$38", line: "a month with 1 seat" });
+  assert.deepEqual(planPrice(plus, 0), { amount: "$9", line: "a month for one person" });
+  // the pricing page counts people, the owner first
+  assert.equal(planFigures(plus, { people: 4 }).amount, "$36");
+  assert.equal(planFigures(plus, { people: 1 }).amount, "$9");
+  // prices that cannot be added up give no sum rather than a wrong one
+  assert.equal(seatTotal(usd(900), null, 3), null);
+  assert.equal(seatTotal(usd(900), { amount: 900, currency: "eur", interval: "month" }, 3), null);
+  assert.equal(seatTotal(usd(900), usd(900, "year"), 3), null);
+  assert.equal(seatTotal(usd(900), usd(900), -1), null);
+  assert.equal(seatTotal(usd(900), usd(900), 1.5), null);
+  assert.deepEqual(planPrice({ id: "plus", price: null }, 2), { amount: "", line: "Price not available" });
+  // Free sells no seats, whatever the count
+  assert.deepEqual(planPrice(free, 3), { amount: "$0", line: "for one person" });
 });
 
-test("Plus and Pro cards say what each invited person costs, and other plans say nothing", () => {
-  const { seatPriceLabel, planCard } = plans;
-  assert.equal(seatPriceLabel(usd(900)), "+ $9 per seat a month for each person you invite");
-  assert.equal(seatPriceLabel({ amount: 950, currency: "usd", interval: null }), "+ $9.50 per seat for each person you invite");
-  assert.equal(seatPriceLabel(null), "");
-  const plus = String(planCard(seatPlans[1]));
-  assert.match(plus, /<p class="plan__seats">\+ \$9 per seat a month for each person you invite<\/p>/);
-  assert.match(plus, /<span class="plan__amount">\$9<\/span>/);
-  assert.ok(!String(planCard(seatPlans[0])).includes("plan__seats"), "Free sells no seats");
+test("a card for more than one person carries the price of all of them, and Free says it is for one", () => {
+  const { planCard } = plans;
+  const team = String(planCard(seatPlans[1], { people: 3, cta: "Go" }));
+  assert.match(team, /data-amount>\$27</);
+  assert.match(team, /data-do>Go</);
+  const alone = String(planCard(seatPlans[0], { people: 3, cta: "Go" }));
+  assert.match(alone, /class="plan [^"]*is-shut"/);
+  assert.match(alone, /One person only/);
+  assert.ok(!alone.includes(">Go<"), "nothing to press on a plan that does not fit");
 });
 
 test("a seats refusal offers seats on Plus and Pro and an upgrade on Free", () => {
   const { planLimitTitle, planLimitActionLabel } = plans;
-  const full = apiError("All 3 seats are in use. Add a seat on the Billing page or cancel a pending invite.", "plan_limit", 402, {
+  const full = apiError("All 3 seats are in use. Add a seat on the Plan page or cancel a pending invite.", "plan_limit", 402, {
     limit: "seats",
     plan: "plus",
     used: 3,
@@ -342,11 +466,10 @@ test("a seats refusal offers seats on Plus and Pro and an upgrade on Free", () =
   assert.equal(planLimitActionLabel(free), "Upgrade");
   assert.equal(planLimitActionLabel({ code: "plan_limit", details: { limit: "words", plan: "plus" } }), "Upgrade");
   const callout = String(errorDetail(full));
-  assert.match(callout, /No seat available/);
   assert.match(callout, /All 3 seats are in use\./);
   assert.match(callout, /<a class="btn btn--primary btn--sm" href="#\/billing">Add seats<\/a>/);
   assert.match(String(errorDetail(free)), /href="#\/billing">Upgrade<\/a>/);
-  assert.match(String(errorDetail(full, { inline: true })), /<a href="#\/billing">Add seats<\/a>$/);
+  assert.match(String(errorDetail(full, { inline: true })), /<a class="link" href="#\/billing">Add seats<\/a>$/);
   assert.match(String(errorState(full)), /href="#\/billing">Add seats</);
 });
 
@@ -360,11 +483,11 @@ test("a paused project shows the server's explanation and the way back, not a ge
   assert.ok(!isSeatSuspended(apiError("Only the project's owner can rename it", "forbidden", 403)));
   assert.ok(!isSeatSuspended(null));
   const state = String(errorState(paused));
-  assert.match(state, /<p class="empty__title">Access paused<\/p>/);
+  assert.match(state, /<p class="state__title[^"]*">Access paused<\/p>/);
   assert.match(state, /its owner&#39;s plan has fewer seats than people on the team\. Ask the owner to add a seat\./);
   assert.match(state, /href="#\/projects">Go to projects</);
   assert.match(state, /data-action="retry"/);
-  assert.ok(!state.includes("This page could not load"));
+  assert.ok(!state.includes("Didn’t load"));
   assert.ok(!state.includes("#/billing"), "a member cannot add seats to the owner's plan");
 });
 
@@ -386,6 +509,32 @@ test("projects say whether the user owns them or works in them for their owner",
   assert.equal(inviteTitle({ owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "a" }, { slug: "b" }] }), "Dan invited you to 2 projects");
   assert.equal(inviteTitle({ owner: { name: "", email: "dan@example.test" }, projects: [{ slug: "a" }] }), "dan@example.test invited you to 1 project");
   assert.equal(inviteTitle({ owner: { name: "Dan" }, projects: [] }), "Dan invited you to their team");
+});
+
+test("projects that share a name are told apart by their ID", () => {
+  const list = [{ slug: "web", name: "Website" }, { slug: "web-2", name: " website" }, { slug: "app", name: "App" }];
+  assert.deepEqual(list.map((p) => team.twinId(p, list)), ["web", "web-2", ""]);
+  assert.equal(team.twinId(list[0], [list[0]]), "", "a project is no twin of itself");
+});
+
+test("keys, tokens and log-ins say since when they are there and whether anything uses them", async () => {
+  const { ageLine } = await import("../public/js/views/owned.js");
+  const text = (markup) => String(markup).replace(/<[^>]+>/g, "");
+  const now = new Date().toISOString();
+  const day = fmtDay(now);
+  assert.equal(text(ageLine({ created_at: now })), `Since ${day}, never used`);
+  assert.equal(text(ageLine({ created_at: now, last_used_at: now })), `Since ${day}, used just now`);
+  assert.equal(text(ageLine({ created_at: now }, "claude.ai")), `claude.ai, since ${day}, never used`);
+  // a day a month away is written the same way as the day it was made
+  const old = new Date(Date.now() - 60 * 86400e3).toISOString();
+  assert.equal(text(ageLine({ created_at: old, last_used_at: old })), `Since ${fmtDay(old)}, used ${fmtDay(old)}`);
+});
+
+test("a webhook says what it hears about in the words of its form", async () => {
+  const { heard } = await import("../public/js/views/settings.js");
+  assert.equal(heard(["translation.updated"]), "Text changes");
+  assert.equal(heard(["translate.completed", "key.created", "translation.updated"]), "Text changes, key added, AI done");
+  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "import.completed", "translate.completed"]), "Every change");
 });
 
 test("an invite link carries its secret, which the invite page reads and keeps through signing in", async () => {
@@ -421,23 +570,24 @@ test("a key or webhook a member created names them, and a paused one says why it
   assert.equal(pausedReason({ created_by: null }, "key"), "Requests with it are refused while the person who created it has no access to this project.");
 });
 
-test("a key or webhook whose creator has no access is on hold, a word the Active switch of webhooks does not use", async () => {
-  const { createdCell } = await import("../public/js/views/settings.js");
+test("a key or webhook whose creator has no access is on hold, a word the switch of webhooks does not use", async () => {
+  const { createdCell } = await import("../public/js/views/owned.js");
   const byAna = { created_by: { id: "u2", name: "Ana" }, paused: true };
   for (const [what, reason] of [
     ["key", "Requests with it are refused while Ana has no access to this project."],
     ["webhook", "Nothing is delivered to it while Ana has no access to this project."],
   ]) {
     const cell = String(createdCell("ci", byAna, what));
-    assert.match(cell, /<span class="badge badge--warning">On hold<\/span>/, what);
-    assert.ok(cell.includes(`<span class="cell-stack__sub">${reason}</span>`), what);
+    assert.match(cell, /<span class="chip chip--warn">On hold<\/span>/, what);
+    assert.ok(cell.includes(`<span class="t-label">${reason}</span>`), what);
     assert.ok(!/paused/i.test(cell), what);
   }
   const working = String(createdCell("ci", { created_by: { id: "u2", name: "Ana" }, paused: false }, "webhook", "Added today"));
-  assert.equal(working, '<span class="cell-stack"><span>ci</span><span class="cell-stack__sub">Added today · Created by Ana</span></span>');
+  assert.equal(working, '<span class="grow"><b>ci</b><span class="t-label">Added today, created by Ana</span></span>');
+  assert.equal(String(createdCell("ci", { created_by: null, paused: false }, "key")), '<span class="grow"><b>ci</b></span>');
 });
 
-test("saving a webhook's events in the Edit dialog sends its URL only when the field was changed", async () => {
+test("saving a webhook's events sends its URL only when the field was changed", async () => {
   const { webhookPatch } = await import("../public/js/views/settings.js");
   const events = ["key.created", "key.deleted"];
   const hook = { id: "w1", url: "https://hooks.example.test/a" };
@@ -447,13 +597,12 @@ test("saving a webhook's events in the Edit dialog sends its URL only when the f
   assert.deepEqual(webhookPatch(hook, "https://hooks.example.test/b", events), { url: "https://hooks.example.test/b", events });
 });
 
-test("an invite opened from its link can be accepted; opened without it, only declined, with how to accept", async () => {
+test("an invite opened from its link can be accepted; opened without it, only declined, with how to join", async () => {
   const { inviteRow } = await import("../public/js/views/invites.js");
   const invite = { id: "inv1", owner: { name: "Dan", email: "dan@example.test" }, projects: [{ slug: "app", name: "App" }], created_at: "2026-12-20T00:00:00Z" };
   const linked = String(inviteRow(invite, { wanted: "inv1", token: "secret" }));
   assert.match(linked, /data-action="accept" data-id="inv1"/);
   assert.match(linked, /data-action="decline" data-id="inv1"/);
-  assert.match(linked, /aria-current="true"/);
   assert.ok(!linked.includes("data-needs-link"));
 
   for (const [options, what] of [
@@ -464,7 +613,7 @@ test("an invite opened from its link can be accepted; opened without it, only de
     const row = String(inviteRow(invite, options));
     assert.ok(!row.includes('data-action="accept"'), what);
     assert.match(row, /data-action="decline" data-id="inv1"/, what);
-    assert.match(row, /To accept, open the invite link Dan sent you\./, what);
+    assert.match(row, /data-needs-link>To join, open the link Dan sent you\./, what);
     assert.match(row, /Dan invited you to 1 project/, what);
     assert.match(row, /App/, what);
   }
@@ -472,56 +621,50 @@ test("an invite opened from its link can be accepted; opened without it, only de
   assert.match(String(inviteRow({ ...invite, owner: { name: "<b>Eve</b>" } })), /&lt;b&gt;Eve&lt;\/b&gt; sent you/);
 });
 
-test("the billing page's seats card fits each plan", () => {
-  const free = String(seatsPanel({ plan: { id: "free" }, seats: { allowed: 0, used: 0, purchased: 0, for_sale: false } }, seatPlans));
-  assert.match(free, /Inviting people into your projects needs the Plus or Pro plan\. Each person you invite then holds a seat, at \$9 a month\./);
-  assert.match(free, /data-action="show-plans"/);
+test("the plan page's seats tile fits each plan", () => {
+  const seatless = { plan: { id: "free" }, seats: { allowed: 0, used: 0, purchased: 0, for_sale: false } };
+  const free = String(seatsPanel(seatless, seatPlans));
+  assert.match(free, /\$9 a month each, with Plus/);
+  assert.match(free, /data-look="plus">See Plus</);
   assert.ok(!free.includes("data-seats-form"));
-  // after a downgrade the people already on the team are suspended
-  assert.match(String(seatsPanel({ plan: { id: "free" }, seats: { allowed: 0, used: 2, purchased: 0, for_sale: false } }, seatPlans)), /No seats, 2 in use.*The people on your team stay suspended until then; nothing is deleted\./s);
+  // after a downgrade the people already on the team wait for a seat
+  const waiting = String(seatsPanel({ ...seatless, seats: { ...seatless.seats, used: 2 } }, seatPlans));
+  assert.match(waiting, /No seat for 2 people until you switch\. Nothing is lost\./);
 
   const account = { plan: { id: "plus" }, subscription: { status: "active" }, seats: { allowed: 3, used: 2, purchased: 3, for_sale: true } };
   const plus = String(seatsPanel(account, seatPlans, { inputId: "seat-x" }));
-  assert.match(plus, /2 of 3 seats in use/);
-  assert.match(plus, /\$9 per seat a month\. Each person you invite holds a seat, and so does a pending invite\./);
-  assert.match(plus, /<input class="input stepper__input" id="seat-x" name="seats" value="3"/);
-  assert.match(plus, /<label class="field__label" for="seat-x">/);
-  assert.match(plus, /data-update-seats disabled>Update seats</, "nothing to send while the count is unchanged");
-  assert.match(plus, /Next charge: Plus \$9 \+ 3 seats \$27 = \$36 a month\./);
+  assert.match(plus, /aria-label="2 of 3 seats taken"/);
+  assert.match(plus, /<input id="seat-x" name="seats" value="3"[^>]* aria-label="Seats"/);
+  assert.match(plus, /data-update-seats hidden>/, "nothing to send while the count is unchanged");
   assert.match(plus, /aria-label="One seat fewer"/);
   assert.match(plus, /aria-label="One seat more"/);
-  assert.match(plus, /data-seats-error hidden/);
+  assert.match(plus, /data-seats-error hidden>/);
 
   const more = String(seatsPanel(account, seatPlans, { inputId: "seat-x", value: "5" }));
-  assert.match(more, /data-update-seats >Update seats</);
-  assert.match(more, /Next charge: Plus \$9 \+ 5 seats \$45 = \$54 a month\./);
+  assert.match(more, /data-update-seats ><span data-word>Add 2, \$18 a month</);
 
   const refused = String(seatsPanel(account, seatPlans, { error: apiError("Polar refused the change", "conflict", 409) }));
   assert.match(refused, /data-seats-error >/);
   assert.match(refused, /Polar refused the change/);
 
   const ending = String(seatsPanel({ ...account, subscription: { status: "active", cancel_at_period_end: true }, seats: { ...account.seats, for_sale: false } }, seatPlans));
-  assert.match(ending, /Seats cannot change while the subscription is set to end\./);
+  assert.match(ending, /Keep Plus to change them/);
+  assert.match(ending, /aria-label="2 of 3 seats taken"/);
   assert.ok(!ending.includes("data-seats-form"));
 
-  assert.equal(String(seatsPanel({ plan: { id: "plus" } }, seatPlans)), "", "an account without seats shows no card");
+  assert.equal(String(seatsPanel({ plan: { id: "plus" } }, seatPlans)), "", "an account without seats shows no tile");
 });
 
-test("the seat stepper's value leads to a price, a reason it cannot be sent, or no change", () => {
+test("the seat stepper's value leads to what the button does, a reason it cannot be sent, or no change", () => {
   const account = { plan: { id: "pro" }, seats: { allowed: 3, used: 2, purchased: 3, for_sale: true } };
-  const same = seatFormState(account, seatPlans, "3");
-  assert.equal(same.unchanged, true);
-  assert.equal(same.charge, "Next charge: Pro $29 + 3 seats $27 = $56 a month.");
-  const fewer = seatFormState(account, seatPlans, "2");
-  assert.deepEqual([fewer.seats, fewer.error, fewer.unchanged], [2, "", false]);
-  assert.equal(fewer.price, "Pro $29 + 2 seats $18 = $47 a month");
-  const tooFew = seatFormState(account, seatPlans, "1");
-  assert.match(tooFew.error, /2 seats are in use/);
+  assert.deepEqual(seatFormState(account, seatPlans, "3"), { seats: 3, error: "", unchanged: true, label: "" });
+  assert.deepEqual(seatFormState(account, seatPlans, "2"), { seats: 2, error: "", unchanged: false, label: "Remove 1" });
+  assert.deepEqual(seatFormState(account, seatPlans, "4"), { seats: 4, error: "", unchanged: false, label: "Add 1, $9 a month" });
+  assert.match(seatFormState(account, seatPlans, "1").error, /2 seats are taken/);
   const typo = seatFormState(account, seatPlans, "x");
   assert.equal(typo.seats, null);
-  assert.match(typo.error, /whole number/);
-  assert.equal(typo.charge, "Next charge: Pro $29 + 3 seats $27 = $56 a month.", "the price stays on the count the account has");
-  assert.equal(seatFormState({ ...account, plan: { id: "pro" } }, [], "3").charge, "", "no prices, no line");
+  assert.match(typo.error, /Enter a number/);
+  assert.equal(seatFormState(account, [], "4").label, "Add 1", "no prices, no sum");
 });
 
 test("a seat change sends the count it was confirmed from, and a refusal with Polar's count brings the card to it", () => {
@@ -535,14 +678,14 @@ test("a seat change sends the count it was confirmed from, and a refusal with Po
   const next = seatsAfterConflict(account, moved);
   assert.deepEqual(next.seats, { allowed: 2, used: 1, purchased: 2, for_sale: true });
   assert.equal(account.seats.purchased, 5, "the account it started from stays as it was");
-  // the stepper, the price line and the summary show Polar's count, with the server's message
+  // the stepper, the chairs and the price show Polar's count, with the server's message
   const card = String(seatsPanel(next, seatPlans, { inputId: "seat-x", error: moved }));
-  assert.match(card, /<input class="input stepper__input" id="seat-x" name="seats" value="2"/);
-  assert.match(card, /Next charge: Plus \$9 \+ 2 seats \$18 = \$27 a month\./);
-  assert.match(card, /1 of 2 seats in use/);
-  assert.match(card, /data-update-seats disabled>Update seats</, "the owner picks a count again before confirming");
+  assert.match(card, /<input id="seat-x" name="seats" value="2"/);
+  assert.match(card, /aria-label="1 of 2 seats taken"/);
+  assert.match(card, /data-update-seats hidden>/, "the owner picks a count again before confirming");
   assert.match(card, /data-seats-error >/);
   assert.ok(card.includes(message), card);
+  assert.deepEqual(billing.planPrice(seatPlans[1], next.seats.purchased), { amount: "$27", line: "a month with 2 seats" });
 
   // other refusals keep today's handling
   for (const [err, why] of [
@@ -557,9 +700,127 @@ test("a seat change sends the count it was confirmed from, and a refusal with Po
   }
 });
 
-test("the team, invites, projects and settings views load in Node and render through their entry point", async () => {
-  for (const name of ["team", "invites", "projects", "settings"]) {
-    const mod = await import(`../public/js/views/${name}.js`);
-    assert.equal(typeof mod.render, "function", name);
+// ---------- the page of API calls ----------
+
+const document = {
+  openapi: "3.1.0",
+  info: { description: "All of it.\n\n## Errors\n\nOne envelope.\n\n## Rate limits\n\nWait `retry_after`.\n" },
+  tags: [{ name: "Files" }, { name: "Empty" }, { name: "Keys" }],
+  paths: {
+    "/v1/{slug}/keys": {
+      parameters: [{ $ref: "#/components/parameters/Slug" }],
+      post: {
+        operationId: "createKey",
+        summary: "Create a key",
+        tags: ["Keys"],
+        requestBody: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/NewKey" } } } },
+        responses: { 201: { description: "Made.", content: { "application/json": { schema: { $ref: "#/components/schemas/Key" } } } } },
+      },
+    },
+    "/v1/{slug}/export": {
+      parameters: [{ $ref: "#/components/parameters/Slug" }],
+      get: {
+        operationId: "exportFile",
+        summary: "Export",
+        tags: ["Files"],
+        "x-credentials": ["user_pat", "project_api_key"],
+        "x-required-scope": ["read"],
+        parameters: [
+          { name: "language", in: "query", required: true, schema: { type: "string" }, example: "vi" },
+          { name: "format", in: "query", schema: { type: "string", enum: ["json", "csv"], default: "json" } },
+          { name: "q", in: "query", schema: { type: "string", maxLength: 40 } },
+        ],
+        responses: {
+          200: {
+            description: "The file.",
+            content: { "application/json": { example: { "home.title": "Tìm" } }, "text/csv": { schema: { type: "string" }, example: "key,text\n" } },
+          },
+          404: { $ref: "#/components/responses/NotFound" },
+        },
+      },
+    },
+    "/v1/health": { get: { operationId: "getHealth", summary: "Health", security: [], responses: { 200: { description: "Up." } } } },
+  },
+  webhooks: { changed: { post: { operationId: "onChange", summary: "Something changed", tags: ["Files"], requestBody: { content: { "application/json": { example: { event: "x" } } } }, responses: { 200: { description: "Any." } } } } },
+  components: {
+    parameters: { Slug: { name: "slug", in: "path", required: true, description: "Project slug.", schema: { type: "string" }, example: "demo-app" } },
+    responses: { NotFound: { description: "No such project.", content: { "application/json": { example: { error: { code: "not_found" } } } } } },
+    schemas: {
+      NewKey: { type: "object", required: ["key"], properties: { key: { type: "string", example: "home.title" }, tags: { type: "array", items: { type: "string", enum: ["a"] } } } },
+      Key: { type: "object", properties: { id: { type: "string", format: "uuid" }, parent: { oneOf: [{ $ref: "#/components/schemas/Key" }, { type: "null" }] }, texts: { type: "object", additionalProperties: { type: "string" } } } },
+    },
+  },
+};
+
+test("the calls of a document come with what they take and answer, in the order of its groups", () => {
+  const { callsOf, groupsOf, sectionsOf } = openapi;
+  const calls = callsOf(document);
+  assert.deepEqual(calls.map((c) => c.id), ["createKey", "exportFile", "getHealth", "onChange"]);
+  assert.deepEqual(groupsOf(document, calls).map(([name, list]) => [name, list.map((c) => c.id)]), [["Files", ["exportFile", "onChange"]], ["Keys", ["createKey"]], ["Other", ["getHealth"]]]);
+  const [create, file, health, event] = calls;
+  assert.deepEqual(file.params.map((p) => [p.name, p.in, p.value, p.shown, p.choices]), [
+    ["slug", "path", "demo-app", true, []],
+    ["language", "query", "vi", true, []],
+    ["format", "query", "json", true, ["json", "csv"]],
+    ["q", "query", "", false, []],
+  ]);
+  assert.deepEqual([file.tokens, file.scopes], [["user_pat", "project_api_key"], ["read"]]);
+  assert.deepEqual([health.tokens, create.tokens], [[], ["user_pat"]], "a call without security needs no token");
+  assert.deepEqual(file.answers.map((a) => [a.code, a.text]), [["200", "The file."], ["404", "No such project."]]);
+  assert.deepEqual(JSON.parse(create.body.example), { key: "home.title", tags: ["a"] });
+  assert.deepEqual([event.event, event.path], [true, "changed"]);
+  assert.deepEqual(sectionsOf(document.info.description).map((s) => s.title), ["Overview", "Errors", "Rate limits"]);
+});
+
+test("the address of a call holds what was typed, encoded, and leaves out what is empty", () => {
+  const { callsOf, urlOf, curlOf } = openapi;
+  const [create, file, health] = callsOf(document);
+  const shown = new Set(["language", "format", "q"]);
+  assert.equal(urlOf(file, shown, { slug: "my-app", language: "vi", format: "csv", q: "" }), "/v1/my-app/export?language=vi&format=csv");
+  assert.equal(urlOf(file, shown, { slug: "a/b c", language: "it's", format: "", q: "x&y" }), "/v1/a%2Fb%20c/export?language=it%27s&q=x%26y");
+  assert.equal(urlOf(file, new Set(["format"]), { slug: "", language: "vi", format: "json" }), "/v1/{slug}/export?format=json", "a hole stays to be filled");
+  assert.equal(urlOf(health, new Set(), {}), "/v1/health");
+
+  const at = { origin: "https://locodeck.test" };
+  assert.equal(curlOf(health, { ...at, url: "/v1/health" }), 'curl "https://locodeck.test/v1/health"');
+  assert.equal(curlOf(file, { ...at, url: "/v1/a/export?language=vi&format=csv" }), 'curl "https://locodeck.test/v1/a/export?language=vi&format=csv" \\\n  -H "Authorization: Bearer $LOCODECK_TOKEN"');
+  // a body with a quote in it stays one word for the shell
+  assert.equal(
+    curlOf(create, { ...at, url: "/v1/a/keys", body: `{"key":"it's $HOME"}` }).split("\n").at(-1),
+    `  -d '{"key":"it'\\''s $HOME"}'`,
+  );
+});
+
+test("an example answer follows the format that was picked", () => {
+  const { answerExample, callsOf, makeDeref } = openapi;
+  const deref = makeDeref(document);
+  const file = callsOf(document, deref)[1];
+  const [good, missing] = file.answers;
+  assert.deepEqual(JSON.parse(answerExample(file, good, { format: "json" }, deref)), { "home.title": "Tìm" });
+  assert.equal(answerExample(file, good, { format: "csv" }, deref), "key,text\n");
+  assert.match(answerExample(file, missing, { format: "csv" }, deref), /not_found/, "an error has one form");
+});
+
+test("the fields of a schema are listed once, with their limits in words, even when it holds itself", () => {
+  const { fieldsOf, limitsOf, makeDeref, typeLabel } = openapi;
+  const deref = makeDeref(document);
+  const rows = fieldsOf({ $ref: "#/components/schemas/Key" }, deref);
+  assert.ok(rows.length < 40, "a schema that holds itself ends");
+  assert.deepEqual(rows.filter((r) => r.depth === 0).map((r) => [r.name, typeLabel(r.schema, deref)]), [["id", "string (uuid)"], ["parent", "object or null"], ["texts", "object"]]);
+  assert.ok(rows.some((r) => r.name === "{key}"), "an object with any keys says so");
+  assert.deepEqual(fieldsOf({ $ref: "#/components/schemas/NewKey" }, deref).map((r) => [r.name, r.required]), [["key", true], ["tags", false]]);
+  assert.deepEqual(limitsOf({ type: "integer", minimum: 1, maximum: 200, default: 50 }, deref), ["Default `50`", "1 to 200"]);
+  assert.deepEqual(limitsOf({ type: "string", enum: ["json", "csv"] }, deref), ["One of `json`, `csv`"]);
+  assert.deepEqual(limitsOf({ type: "string", enum: ["1"] }, deref), ["Only `1`"]);
+});
+
+test("every view loads in Node and has an entry point", async () => {
+  const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
+  assert.ok(names.length > 15, names.join());
+  // parts that views share have none of their own
+  const parts = ["agent-setup.js", "bring.js", "legal.js", "owned.js", "shared.js", "string-editor.js", "string-pictures.js"];
+  for (const name of names) {
+    const mod = await import(`../public/js/views/${name}`);
+    if (!parts.includes(name)) assert.ok(Object.keys(mod).some((k) => /^render/.test(k)), name);
   }
 });

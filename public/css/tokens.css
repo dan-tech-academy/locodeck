@@ -1,303 +1,272 @@
 /*
- * locodeck design tokens.
- * Every color, size, space, radius, shadow and duration in the dashboard comes from
- * this file. Light theme by default, dark theme through prefers-color-scheme.
- * Neutrals are tinted toward the accent hue (265, indigo-blue); the accent is reserved
- * for primary action, selection, focus and progress. State colors are fixed everywhere:
- * translated = blue, reviewed = green, machine = violet, missing = amber, error = red.
+ * Design tokens: Material 3 Expressive roles built from locodeck blue (#3665e4).
+ * Tone, space and shape separate things; nothing in the dashboard draws a border or a rule.
+ * Every color is a light-dark() pair, so one color-scheme value switches the whole page: the
+ * system decides, unless data-theme on <html> pins one (js/theme.js).
  */
+@font-face {
+  font-family: "Google Sans Flex";
+  font-weight: 1 1000;
+  font-display: swap;
+  src: url("/fonts/google-sans-flex-vietnamese.woff2") format("woff2");
+  unicode-range: U+0102-0103, U+0110-0111, U+0128-0129, U+0168-0169, U+01A0-01A1, U+01AF-01B0, U+0300-0301, U+0303-0304, U+0308-0309, U+0323, U+0329, U+1EA0-1EF9, U+20AB;
+}
+
+@font-face {
+  font-family: "Google Sans Flex";
+  font-weight: 1 1000;
+  font-display: swap;
+  src: url("/fonts/google-sans-flex-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Google Sans Flex";
+  font-weight: 1 1000;
+  font-display: swap;
+  src: url("/fonts/google-sans-flex-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   color-scheme: light dark;
-  --hue: 265;
 
-  /* Surfaces */
-  --bg: oklch(98.3% 0.0035 var(--hue));
-  --bg-sidebar: oklch(96.8% 0.006 var(--hue));
-  --surface: oklch(99.7% 0.0015 var(--hue));
-  --surface-raised: oklch(99.7% 0.0015 var(--hue));
-  --surface-sunken: oklch(96.5% 0.006 var(--hue));
-  --surface-hover: oklch(96.4% 0.007 var(--hue));
-  --surface-active: oklch(94.4% 0.009 var(--hue));
-  --backdrop: oklch(22% 0.02 var(--hue) / 0.38);
+  /* One typeface. Code uses the system's monospace. */
+  --font: "Google Sans Flex", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --code: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* Lines */
-  --border-subtle: oklch(93.8% 0.006 var(--hue));
-  --border: oklch(90.6% 0.009 var(--hue));
-  --border-strong: oklch(84% 0.012 var(--hue));
-  --border-hover: oklch(77% 0.014 var(--hue));
-  /* form control edges (inputs, selects, checkboxes, the off switch): 3:1 against surfaces */
-  --border-control: oklch(65.5% 0.014 var(--hue));
-  --border-control-hover: oklch(55% 0.016 var(--hue));
+  /* Main action, selection, focus */
+  --primary: light-dark(#0056e9, #b5c4ff);
+  --on-primary: light-dark(#ffffff, #002571);
+  --primary-hover: light-dark(#0049ca, #d0d9ff);
+  --primary-container: light-dark(#bccaff, #0d42b0);
+  --on-primary-container: light-dark(#002167, #e3e7ff);
+
+  /* Quiet buttons */
+  --secondary-container: light-dark(#dfe4ff, #343f60);
+  --on-secondary-container: light-dark(#162c68, #dfe4ff);
+
+  /* Done and good */
+  --tertiary: light-dark(#00664a, #70daaf);
+  --tertiary-container: light-dark(#8af4c7, #00513a);
+  --on-tertiary-container: light-dark(#003323, #a3fad3);
+
+  /* Missing and careful */
+  --attention: light-dark(#a85800, #ffb875);
+  --attention-container: light-dark(#ffcea3, #723f00);
+  --on-attention-container: light-dark(#4b2800, #ffe0c2);
+
+  /* Wrong and destructive */
+  --error: light-dark(#c1211f, #ffb4ab);
+  --on-error: light-dark(#ffffff, #600004);
+  --error-container: light-dark(#ffdad6, #84241e);
+  --on-error-container: light-dark(#870d0e, #ffdeda);
+
+  /* Page, tiles and fills, from back to front */
+  --surface: light-dark(#f1f0f9, #13151f);
+  --block: light-dark(#fffdff, #1e212d);
+  --fill: light-dark(#e5e7f8, #2a2e3d);
+  --fill-high: light-dark(#dadced, #34394a);
+  --fill-highest: light-dark(#cfd1e1, #3f4457);
 
   /* Text */
-  --text: oklch(23% 0.016 var(--hue));
-  --text-muted: oklch(46% 0.018 var(--hue));
-  --text-subtle: oklch(52% 0.016 var(--hue));
-  --text-on-accent: oklch(99% 0.004 var(--hue));
+  --on-surface: light-dark(#1a1f30, #ebeaf1);
+  --on-surface-variant: light-dark(#55596a, #b3b5c5);
 
-  /* Accent */
-  --accent: oklch(55% 0.2 var(--hue));
-  --accent-hover: oklch(50.5% 0.2 var(--hue));
-  --accent-active: oklch(47% 0.19 var(--hue));
-  --accent-text: oklch(50% 0.2 var(--hue));
-  --accent-soft: oklch(95% 0.025 var(--hue));
-  --accent-soft-hover: oklch(92.6% 0.035 var(--hue));
-  --accent-border: oklch(78% 0.09 var(--hue));
-  --focus-ring: oklch(58% 0.2 var(--hue));
-  --selection: oklch(89% 0.055 var(--hue));
+  /* Toasts and the sheet: the other theme's surface */
+  --inverse-surface: light-dark(#1c2647, #e8e7f2);
+  --inverse-on-surface: light-dark(#f4f3fc, #1f2332);
+  --inverse-variant: light-dark(#b9c0de, #5a5e6f);
+  --inverse-fill: light-dark(#303a5c, #d7d9ea);
 
-  /* Translation states: dot / text / soft background */
-  --st-translated: oklch(58% 0.13 238);
-  --st-translated-text: oklch(45% 0.12 238);
-  --st-translated-soft: oklch(95.4% 0.022 238);
-  --st-reviewed: oklch(57% 0.14 152);
-  --st-reviewed-text: oklch(44% 0.12 152);
-  --st-reviewed-soft: oklch(95.4% 0.032 152);
-  --st-machine: oklch(56% 0.19 300);
-  --st-machine-text: oklch(46% 0.18 300);
-  --st-machine-soft: oklch(95.6% 0.028 300);
-  --st-missing: oklch(66% 0.15 62);
-  --st-missing-text: oklch(49% 0.12 60);
-  --st-missing-soft: oklch(96.2% 0.04 82);
-  --missing-wash: oklch(98% 0.018 82);
-  --st-error: oklch(55% 0.2 25);
-  --st-error-text: oklch(48% 0.19 25);
-  --st-error-soft: oklch(95.8% 0.024 25);
-  --error-wash: oklch(98.2% 0.012 25);
+  /* Ink: code and terminals, dark in both themes */
+  --ink: light-dark(#1c2647, #05070f);
+  --on-ink: light-dark(#f4f3fc, #e6e8f6);
+  --ink-variant: light-dark(#b9c0de, #a9adc4);
+  --ink-fill: light-dark(#303a5c, #232838);
+  --code-strong: #8df0cd;
+  --code-name: #ffd08a;
+  --code-bad: #ffb4ab;
 
-  /* Semantic aliases */
-  --danger: var(--st-error);
-  --danger-hover: oklch(50% 0.2 25);
-  --danger-solid: var(--danger);
-  --danger-solid-hover: var(--danger-hover);
-  --danger-text: var(--st-error-text);
-  --danger-soft: var(--st-error-soft);
-  --danger-border: oklch(82% 0.08 25);
-  --success-text: var(--st-reviewed-text);
-  --success-soft: var(--st-reviewed-soft);
-  --warning-text: var(--st-missing-text);
-  --warning-soft: var(--st-missing-soft);
-  --progress-reviewed: var(--st-reviewed);
-  --progress-translated: var(--accent);
-  --progress-track: oklch(92.4% 0.01 var(--hue));
+  --scrim: light-dark(rgb(8 12 34 / 0.42), rgb(0 2 14 / 0.62));
 
-  /* Code */
-  --syn-key: oklch(48% 0.16 var(--hue));
-  --syn-string: oklch(46% 0.11 152);
-  --syn-number: oklch(47% 0.16 300);
-  --syn-comment: var(--text-subtle);
+  /* The eight language palettes: a pale ground, the wave on it, a loud fill, and text for each */
+  --coral-bg: light-dark(#ffe5e0, #4f241b);
+  --coral-wave: light-dark(#ffc0b3, #912d1a);
+  --coral-strong: light-dark(#ba1d00, #ffbcae);
+  --coral-on: light-dark(#4b0a02, #ffe9e5);
+  --coral-on-strong: light-dark(#ffffff, #480801);
+  --amber-bg: light-dark(#ffe8c9, #432c00);
+  --amber-wave: light-dark(#ffc567, #6c4900);
+  --amber-strong: light-dark(#7f5600, #ffc15a);
+  --amber-on: light-dark(#332000, #ffebd2);
+  --amber-on-strong: light-dark(#ffffff, #301e00);
+  --lime-bg: light-dark(#e1f49c, #2a3400);
+  --lime-wave: light-dark(#bddb48, #465600);
+  --lime-strong: light-dark(#536500, #bad945);
+  --lime-on: light-dark(#1f2700, #eaf3c2);
+  --lime-on-strong: light-dark(#ffffff, #1d2500);
+  --mint-bg: light-dark(#bdf8db, #023827);
+  --mint-wave: light-dark(#6ce4b5, #005c42);
+  --mint-strong: light-dark(#006c4e, #69e1b2);
+  --mint-on: light-dark(#002a1c, #cff7e2);
+  --mint-on-strong: light-dark(#ffffff, #00281a);
+  --sky-bg: light-dark(#d2f0ff, #123442);
+  --sky-wave: light-dark(#84daff, #005770);
+  --sky-strong: light-dark(#006683, #7fd7fd);
+  --sky-on: light-dark(#002735, #d9f2ff);
+  --sky-on-strong: light-dark(#ffffff, #002532);
+  --peri-bg: light-dark(#e8eaff, #2a2f47);
+  --peri-wave: light-dark(#c3ccff, #3b4c8e);
+  --peri-strong: light-dark(#004af1, #bfc9ff);
+  --peri-on: light-dark(#001a67, #ececff);
+  --peri-on-strong: light-dark(#ffffff, #001962);
+  --violet-bg: light-dark(#f6e5ff, #3b294a);
+  --violet-wave: light-dark(#e4c2ff, #683b8f);
+  --violet-strong: light-dark(#8822d7, #e3beff);
+  --violet-on: light-dark(#360a59, #f8e9ff);
+  --violet-on-strong: light-dark(#ffffff, #340757);
+  --pink-bg: light-dark(#ffe4ed, #492537);
+  --pink-wave: light-dark(#ffbcd9, #892d60);
+  --pink-strong: light-dark(#b40679, #ffb8d7);
+  --pink-on: light-dark(#4a042f, #ffe8ef);
+  --pink-on-strong: light-dark(#ffffff, #47022d);
 
-  /* Type: one UI family plus monospace, ratio 1.2 on a 14px base, fixed rem */
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
-  --text-xs: 0.75rem; /* 12: meta, badges, column headers */
-  --text-code: 0.8125rem; /* 13: monospace companion of the 14 step (mono runs larger) */
-  --text-base: 0.875rem; /* 14: body, cells, controls */
-  --text-md: 1rem; /* 16: card titles, mobile inputs */
-  --text-lg: 1.25rem; /* 20: page titles */
-  --text-xl: 1.5rem; /* 24: focused-layout headings */
-  --leading-tight: 1.25;
-  --leading-snug: 1.4;
-  --leading-normal: 1.5;
-  --weight-regular: 400;
-  --weight-medium: 500;
-  --weight-semibold: 600;
-  --tracking-tight: -0.011em;
-  --tracking-caps: 0.04em;
+  /* Corners */
+  --r-s: 12px;
+  --r-m: 20px;
+  --r-l: 28px;
+  --r-xl: 40px;
+  --r-xxl: 48px;
 
-  /* Space: 4pt scale. Related items 1-3, groups 4-6, regions 7-9 */
-  --space-half: 2px;
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-5: 20px;
-  --space-6: 24px;
-  --space-7: 32px;
-  --space-8: 40px;
-  --space-9: 48px;
-  --space-10: 64px;
+  /* Space */
+  --pad: 48px;
+  --gap: 14px;
 
-  /* Shape */
-  --line: 1px;
-  --ring: 2px;
-  --halo: 3px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 8px;
-  --radius-xl: 12px;
-  --radius-full: 999px;
-  --shadow-popover: 0 1px 2px oklch(20% 0.02 var(--hue) / 0.06), 0 6px 16px oklch(20% 0.02 var(--hue) / 0.1);
-  --shadow-overlay: 0 1px 2px oklch(20% 0.02 var(--hue) / 0.06), 0 12px 32px oklch(20% 0.02 var(--hue) / 0.16);
+  /* Springs for shape and place, a plain fade for color */
+  --spring: cubic-bezier(0.38, 1.21, 0.22, 1);
+  --spring-fast: cubic-bezier(0.42, 1.67, 0.21, 0.9);
+  --spring-slow: cubic-bezier(0.39, 1.29, 0.35, 0.98);
+  --fade: cubic-bezier(0.34, 0.8, 0.34, 1);
 
-  /* Sizes */
-  --control-h-xs: 24px;
-  --control-h-sm: 28px;
-  --control-h: 32px;
-  --control-h-lg: 40px;
-  --icon-sm: 14px;
-  --icon: 16px;
-  --icon-lg: 20px;
-  --state-glyph: 12px;
-  --brand-mark: 22px;
-  --avatar: 28px;
-  --badge-h: 20px;
-  --kbd-h: 18px;
-  --bar-h-sm: 4px;
-  --bar-h: 6px;
-  --switch-w: 32px;
-  --switch-h: 18px;
-  --switch-thumb: 14px;
-  --sidebar-w: 240px;
-  --topbar-h: 52px;
-  --content-max: 1200px;
-  --content-narrow: 880px;
-  --focus-w: 400px;
-  --gutter: var(--space-7);
-  /* four languages fit beside the sidebar at 1440px without scrolling sideways */
-  --grid-key-w: 248px;
-  --grid-col-min: 232px;
-  --grid-row-min: 40px;
-  --dialog-sm: 420px;
-  --dialog-md: 520px;
-  --dialog-lg: 760px;
-  --menu-min: 200px;
-  --menu-max-h: 320px;
-  --toast-w: 360px;
-  --tip-max: 280px;
-  --apinav-w: 272px;
-  --ref-side-w: 420px;
-  --side-w: 320px;
-  --card-min: 300px;
-  --lang-tag-w: 56px;
-  --bar-min-w: 96px;
-  --dropzone-h: 148px;
-  --dropzone-h-sm: 96px;
-  --thumb-w: 132px;
-  --thumb-h: 84px;
-  --check-min: 190px;
-  --menu-max-w: 400px;
-  --dialog-max-h: 880px;
-  --hit: 44px;
-  --avatar-lg: 44px;
-  --measure: 72ch;
-  --editor-input-max: 50vh;
-  --search-w: 320px;
-  --skel-title-w: 15rem;
-  /* pricing: four plan cards side by side on a wide screen, one per row on a phone */
-  --pricing-w: 1040px;
-  --plan-min: 220px;
-  --pack-min: 168px;
-
-  /* Motion: state changes only */
-  --dur-fast: 100ms;
-  --dur: 160ms;
-  --dur-slow: 220ms;
-  --ease-out: cubic-bezier(0.25, 1, 0.5, 1);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --spin: 700ms;
-  --dur-flash: 1200ms;
+  /* Shadows only lift what floats above the page */
+  --lift: 0 16px 48px rgb(8 12 34 / 0.22);
+  --lift-s: 0 10px 28px rgb(8 12 34 / 0.2);
 
   /* Layers */
-  --z-sticky: 2;
-  --z-sticky-corner: 3;
-  --z-topbar: 10;
-  --z-drawer: 30;
-  --z-dropdown: 40;
+  --z-rail: 8;
+  --z-menu: 40;
   --z-toast: 60;
-  --z-tooltip: 70;
+  --z-tip: 70;
+
+  /* The wave's crest, and the same wave drawn as a line */
+  --wave-tile: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 20' preserveAspectRatio='none'%3E%3Cpath d='M0 9Q30 -7 60 9T120 9V21H0Z'/%3E%3C/svg%3E");
+  --wave-line: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 16' preserveAspectRatio='none'%3E%3Cpath d='M-10 8Q0 -2 10 8T30 8T50 8' fill='none' stroke='%23000' stroke-width='6'/%3E%3C/svg%3E");
+
+  /* Shapes. All have the same number of points, so any one can morph into any other. */
+  --shape-circle: polygon(50% 0%, 53.3% 0.1%, 56.5% 0.4%, 59.8% 1%, 62.9% 1.7%, 66.1% 2.6%, 69.1% 3.8%, 72.1% 5.2%, 75% 6.7%, 77.8% 8.4%, 80.4% 10.3%, 83% 12.4%, 85.4% 14.6%, 87.6% 17%, 89.7% 19.6%, 91.6% 22.2%, 93.3% 25%, 94.8% 27.9%, 96.2% 30.9%, 97.3% 33.9%, 98.3% 37.1%, 99% 40.3%, 99.6% 43.5%, 99.9% 46.7%, 100% 50%, 99.9% 53.3%, 99.6% 56.5%, 99% 59.8%, 98.3% 62.9%, 97.3% 66.1%, 96.2% 69.1%, 94.8% 72.1%, 93.3% 75%, 91.6% 77.8%, 89.7% 80.4%, 87.6% 83%, 85.4% 85.4%, 83% 87.6%, 80.4% 89.7%, 77.8% 91.6%, 75% 93.3%, 72.1% 94.8%, 69.1% 96.2%, 66.1% 97.3%, 62.9% 98.3%, 59.8% 99%, 56.5% 99.6%, 53.3% 99.9%, 50% 100%, 46.7% 99.9%, 43.5% 99.6%, 40.3% 99%, 37.1% 98.3%, 33.9% 97.3%, 30.9% 96.2%, 27.9% 94.8%, 25% 93.3%, 22.2% 91.6%, 19.6% 89.7%, 17% 87.6%, 14.6% 85.4%, 12.4% 83%, 10.3% 80.4%, 8.4% 77.8%, 6.7% 75%, 5.2% 72.1%, 3.8% 69.1%, 2.6% 66.1%, 1.7% 62.9%, 1% 59.8%, 0.4% 56.5%, 0.1% 53.3%, 0% 50%, 0.1% 46.7%, 0.4% 43.5%, 1% 40.3%, 1.7% 37.1%, 2.6% 33.9%, 3.8% 30.9%, 5.2% 27.9%, 6.7% 25%, 8.4% 22.2%, 10.3% 19.6%, 12.4% 17%, 14.6% 14.6%, 17% 12.4%, 19.6% 10.3%, 22.2% 8.4%, 25% 6.7%, 27.9% 5.2%, 30.9% 3.8%, 33.9% 2.6%, 37.1% 1.7%, 40.3% 1%, 43.5% 0.4%, 46.7% 0.1%);
+  --shape-cookie4: polygon(50% 1.5%, 53.2% 1.3%, 56.5% 0.9%, 59.9% 0.4%, 63.4% 0.1%, 67% 0%, 70.6% 0.3%, 74.2% 0.9%, 77.8% 1.9%, 81.2% 3.3%, 84.5% 5%, 87.5% 7.2%, 90.3% 9.7%, 92.8% 12.4%, 95% 15.5%, 96.7% 18.8%, 98.1% 22.2%, 99.1% 25.8%, 99.7% 29.4%, 100% 33%, 99.9% 36.6%, 99.6% 40.1%, 99.1% 43.5%, 98.7% 46.8%, 98.5% 50%, 98.7% 53.2%, 99.1% 56.5%, 99.6% 59.9%, 99.9% 63.4%, 100% 67%, 99.7% 70.6%, 99.1% 74.2%, 98.1% 77.8%, 96.7% 81.2%, 95% 84.5%, 92.8% 87.5%, 90.3% 90.3%, 87.5% 92.8%, 84.5% 95%, 81.2% 96.7%, 77.8% 98.1%, 74.2% 99.1%, 70.6% 99.7%, 67% 100%, 63.4% 99.9%, 59.9% 99.6%, 56.5% 99.1%, 53.2% 98.7%, 50% 98.5%, 46.8% 98.7%, 43.5% 99.1%, 40.1% 99.6%, 36.6% 99.9%, 33% 100%, 29.4% 99.7%, 25.8% 99.1%, 22.2% 98.1%, 18.8% 96.7%, 15.5% 95%, 12.4% 92.8%, 9.7% 90.3%, 7.2% 87.5%, 5% 84.5%, 3.3% 81.2%, 1.9% 77.8%, 0.9% 74.2%, 0.3% 70.6%, 0% 67%, 0.1% 63.4%, 0.4% 59.9%, 0.9% 56.5%, 1.3% 53.2%, 1.5% 50%, 1.3% 46.8%, 0.9% 43.5%, 0.4% 40.1%, 0.1% 36.6%, 0% 33%, 0.3% 29.4%, 0.9% 25.8%, 1.9% 22.2%, 3.3% 18.8%, 5% 15.5%, 7.2% 12.4%, 9.7% 9.7%, 12.4% 7.2%, 15.5% 5%, 18.8% 3.3%, 22.2% 1.9%, 25.8% 0.9%, 29.4% 0.3%, 33% 0%, 36.6% 0.1%, 40.1% 0.4%, 43.5% 0.9%, 46.8% 1.3%);
+  --shape-cookie6: polygon(50% 0%, 53.3% 0.3%, 56.4% 1.1%, 59.5% 2.5%, 62.3% 4.2%, 64.8% 6.4%, 67.1% 8.7%, 69.3% 11%, 71.5% 12.8%, 74.2% 13.8%, 77.2% 14.5%, 80.4% 15.3%, 83.5% 16.5%, 86.5% 18%, 89.1% 20%, 91.4% 22.3%, 93.3% 25%, 94.7% 28%, 95.6% 31.1%, 95.9% 34.4%, 95.8% 37.7%, 95.2% 41%, 94.3% 44.2%, 93.4% 47.1%, 93% 50%, 93.4% 52.9%, 94.3% 55.8%, 95.2% 59%, 95.8% 62.3%, 95.9% 65.6%, 95.6% 68.9%, 94.7% 72%, 93.3% 75%, 91.4% 77.7%, 89.1% 80%, 86.5% 82%, 83.5% 83.5%, 80.4% 84.7%, 77.2% 85.5%, 74.2% 86.2%, 71.5% 87.2%, 69.3% 89%, 67.1% 91.3%, 64.8% 93.6%, 62.3% 95.8%, 59.5% 97.5%, 56.4% 98.9%, 53.3% 99.7%, 50% 100%, 46.7% 99.7%, 43.6% 98.9%, 40.5% 97.5%, 37.7% 95.8%, 35.2% 93.6%, 32.9% 91.3%, 30.8% 89%, 28.5% 87.2%, 25.8% 86.2%, 22.8% 85.5%, 19.6% 84.7%, 16.5% 83.5%, 13.6% 82%, 10.9% 80%, 8.6% 77.7%, 6.7% 75%, 5.3% 72%, 4.4% 68.9%, 4.1% 65.6%, 4.2% 62.3%, 4.8% 59%, 5.7% 55.8%, 6.6% 52.9%, 7% 50%, 6.6% 47.1%, 5.7% 44.2%, 4.8% 41%, 4.2% 37.7%, 4.1% 34.4%, 4.4% 31.1%, 5.3% 28%, 6.7% 25%, 8.6% 22.3%, 10.9% 20%, 13.6% 18%, 16.5% 16.5%, 19.6% 15.3%, 22.8% 14.5%, 25.8% 13.8%, 28.5% 12.8%, 30.8% 11%, 32.9% 8.7%, 35.2% 6.4%, 37.7% 4.2%, 40.5% 2.5%, 43.6% 1.1%, 46.7% 0.3%);
+  --shape-cookie7: polygon(50% 0.8%, 53.3% 1.1%, 56.5% 2%, 59.6% 3.5%, 62.4% 5.5%, 64.9% 7.7%, 67.3% 9.9%, 69.8% 11.5%, 72.8% 12.2%, 76% 12.7%, 79.3% 13.4%, 82.6% 14.5%, 85.5% 16.1%, 88.2% 18.2%, 90.3% 20.7%, 92% 23.6%, 93.1% 26.8%, 93.7% 30.1%, 93.8% 33.5%, 93.6% 36.8%, 93.4% 40%, 94% 42.9%, 95.5% 45.7%, 97.1% 48.6%, 98.6% 51.6%, 99.6% 54.9%, 100% 58.2%, 99.8% 61.6%, 99% 64.8%, 97.7% 67.8%, 95.8% 70.6%, 93.4% 73%, 90.7% 75.2%, 88% 77%, 85.5% 78.9%, 83.9% 81.4%, 82.7% 84.3%, 81.4% 87.5%, 79.8% 90.5%, 77.7% 93.2%, 75.3% 95.5%, 72.5% 97.3%, 69.4% 98.5%, 66.1% 99.1%, 62.7% 99.2%, 59.4% 98.8%, 56.1% 97.9%, 53% 96.9%, 50% 96.4%, 47% 96.9%, 43.9% 97.9%, 40.6% 98.8%, 37.3% 99.2%, 33.9% 99.1%, 30.6% 98.5%, 27.5% 97.3%, 24.7% 95.5%, 22.3% 93.2%, 20.2% 90.5%, 18.6% 87.5%, 17.3% 84.3%, 16.1% 81.4%, 14.4% 78.9%, 12% 77%, 9.3% 75.2%, 6.6% 73%, 4.2% 70.6%, 2.3% 67.8%, 0.9% 64.8%, 0.2% 61.6%, 0% 58.2%, 0.4% 54.9%, 1.4% 51.6%, 2.9% 48.6%, 4.5% 45.7%, 6% 42.9%, 6.6% 40%, 6.4% 36.8%, 6.2% 33.5%, 6.3% 30.1%, 6.9% 26.8%, 8% 23.6%, 9.7% 20.7%, 11.8% 18.2%, 14.5% 16.1%, 17.4% 14.5%, 20.6% 13.4%, 24% 12.7%, 27.2% 12.2%, 30.2% 11.5%, 32.7% 9.9%, 35.1% 7.7%, 37.6% 5.5%, 40.4% 3.5%, 43.5% 2%, 46.7% 1.1%);
+  --shape-cookie9: polygon(50% 0.5%, 53.3% 0.9%, 56.5% 2.1%, 59.4% 3.8%, 62.1% 6%, 64.7% 7.9%, 67.6% 8.7%, 70.9% 8.7%, 74.3% 9%, 77.7% 9.7%, 80.7% 11.1%, 83.3% 13.1%, 85.4% 15.7%, 86.9% 18.7%, 87.9% 22.1%, 88.5% 25.4%, 89.4% 28.4%, 91.5% 30.6%, 94.1% 32.8%, 96.5% 35.3%, 98.3% 38.1%, 99.6% 41.3%, 100% 44.5%, 99.7% 47.9%, 98.7% 51.1%, 97.1% 54.2%, 95.5% 57.1%, 94.7% 60%, 95.2% 63.2%, 95.7% 66.6%, 95.7% 70%, 95.1% 73.3%, 93.8% 76.4%, 91.8% 79%, 89.2% 81.2%, 86.3% 82.9%, 83% 84.2%, 80.1% 85.4%, 77.9% 87.5%, 76.2% 90.4%, 74.3% 93.3%, 72% 95.8%, 69.3% 97.7%, 66.2% 99%, 63% 99.5%, 59.6% 99.2%, 56.2% 98.4%, 53% 97.3%, 50% 96.6%, 47% 97.3%, 43.8% 98.4%, 40.4% 99.2%, 37% 99.5%, 33.8% 99%, 30.7% 97.7%, 28% 95.8%, 25.7% 93.3%, 23.8% 90.4%, 22.1% 87.5%, 19.9% 85.4%, 16.9% 84.2%, 13.8% 82.9%, 10.8% 81.2%, 8.2% 79%, 6.2% 76.4%, 4.9% 73.3%, 4.3% 70%, 4.3% 66.6%, 4.8% 63.2%, 5.3% 60%, 4.5% 57.1%, 2.9% 54.2%, 1.3% 51.1%, 0.3% 47.9%, 0% 44.5%, 0.4% 41.3%, 1.6% 38.1%, 3.5% 35.3%, 5.9% 32.8%, 8.5% 30.6%, 10.6% 28.4%, 11.5% 25.4%, 12.1% 22.1%, 13.1% 18.7%, 14.6% 15.7%, 16.7% 13.1%, 19.3% 11.1%, 22.3% 9.7%, 25.7% 9%, 29.1% 8.7%, 32.4% 8.7%, 35.3% 7.9%, 37.9% 6%, 40.6% 3.8%, 43.5% 2.1%, 46.7% 0.9%);
+  --shape-cookie12: polygon(50% 0%, 53.2% 0.5%, 56.3% 1.9%, 59.2% 3.9%, 61.9% 5.6%, 65.1% 5.5%, 68.6% 5.2%, 71.9% 5.5%, 75% 6.7%, 77.6% 8.8%, 79.5% 11.5%, 81% 14.7%, 82.5% 17.5%, 85.3% 19%, 88.5% 20.5%, 91.3% 22.4%, 93.3% 25%, 94.5% 28.1%, 94.8% 31.4%, 94.5% 34.9%, 94.4% 38.1%, 96.1% 40.8%, 98.1% 43.7%, 99.5% 46.8%, 100% 50%, 99.5% 53.2%, 98.1% 56.3%, 96.1% 59.2%, 94.4% 61.9%, 94.5% 65.1%, 94.8% 68.6%, 94.5% 71.9%, 93.3% 75%, 91.3% 77.6%, 88.5% 79.5%, 85.3% 81%, 82.5% 82.5%, 81% 85.3%, 79.5% 88.5%, 77.6% 91.3%, 75% 93.3%, 71.9% 94.5%, 68.6% 94.8%, 65.1% 94.5%, 61.9% 94.4%, 59.2% 96.1%, 56.3% 98.1%, 53.2% 99.5%, 50% 100%, 46.8% 99.5%, 43.7% 98.1%, 40.8% 96.1%, 38.1% 94.4%, 34.9% 94.5%, 31.4% 94.8%, 28.1% 94.5%, 25% 93.3%, 22.4% 91.3%, 20.5% 88.5%, 19% 85.3%, 17.5% 82.5%, 14.7% 81%, 11.5% 79.5%, 8.8% 77.6%, 6.7% 75%, 5.5% 71.9%, 5.2% 68.6%, 5.5% 65.1%, 5.6% 61.9%, 3.9% 59.2%, 1.9% 56.3%, 0.5% 53.2%, 0% 50%, 0.5% 46.8%, 1.9% 43.7%, 3.9% 40.8%, 5.6% 38.1%, 5.5% 34.9%, 5.2% 31.4%, 5.5% 28.1%, 6.7% 25%, 8.8% 22.4%, 11.5% 20.5%, 14.7% 19%, 17.5% 17.5%, 19% 14.7%, 20.5% 11.5%, 22.4% 8.8%, 25% 6.7%, 28.1% 5.5%, 31.4% 5.2%, 34.9% 5.5%, 38.1% 5.6%, 40.8% 3.9%, 43.7% 1.9%, 46.8% 0.5%);
+  --shape-clover: polygon(50% 9.6%, 52.7% 8.9%, 55.6% 7.3%, 58.9% 5.3%, 62.5% 3.4%, 66.4% 1.7%, 70.5% 0.6%, 74.7% 0%, 78.8% 0.1%, 82.9% 0.8%, 86.8% 2.1%, 90.3% 4.1%, 93.3% 6.7%, 95.9% 9.7%, 97.9% 13.3%, 99.3% 17.1%, 100% 21.2%, 100% 25.3%, 99.4% 29.5%, 98.3% 33.6%, 96.6% 37.5%, 94.7% 41.1%, 92.7% 44.4%, 91.1% 47.3%, 90.5% 50%, 91.1% 52.7%, 92.7% 55.6%, 94.7% 58.9%, 96.6% 62.5%, 98.3% 66.4%, 99.4% 70.5%, 100% 74.7%, 100% 78.8%, 99.3% 82.9%, 97.9% 86.8%, 95.9% 90.3%, 93.3% 93.3%, 90.3% 95.9%, 86.8% 97.9%, 82.9% 99.3%, 78.8% 100%, 74.7% 100%, 70.5% 99.4%, 66.4% 98.3%, 62.5% 96.6%, 58.9% 94.7%, 55.6% 92.7%, 52.7% 91.1%, 50% 90.5%, 47.3% 91.1%, 44.4% 92.7%, 41.1% 94.7%, 37.5% 96.6%, 33.6% 98.3%, 29.5% 99.4%, 25.3% 100%, 21.2% 100%, 17.1% 99.3%, 13.3% 97.9%, 9.7% 95.9%, 6.7% 93.3%, 4.1% 90.3%, 2.1% 86.8%, 0.8% 82.9%, 0.1% 78.8%, 0% 74.7%, 0.6% 70.5%, 1.7% 66.4%, 3.4% 62.5%, 5.3% 58.9%, 7.3% 55.6%, 8.9% 52.7%, 9.6% 50%, 8.9% 47.3%, 7.3% 44.4%, 5.3% 41.1%, 3.4% 37.5%, 1.7% 33.6%, 0.6% 29.5%, 0% 25.3%, 0.1% 21.2%, 0.8% 17.1%, 2.1% 13.3%, 4.1% 9.7%, 6.7% 6.7%, 9.7% 4.1%, 13.3% 2.1%, 17.1% 0.8%, 21.2% 0.1%, 25.3% 0%, 29.5% 0.6%, 33.6% 1.7%, 37.5% 3.4%, 41.1% 5.3%, 44.4% 7.3%, 47.3% 8.9%);
+  --shape-flower: polygon(50% 7.4%, 52.9% 6.1%, 56.1% 3.8%, 59.6% 1.7%, 63.3% 0.3%, 67% 0%, 70.4% 0.8%, 73.3% 2.6%, 75.7% 5.5%, 77.4% 9%, 78.4% 13%, 79% 16.9%, 80.1% 19.9%, 83% 21%, 87% 21.6%, 91% 22.6%, 94.5% 24.3%, 97.4% 26.6%, 99.2% 29.6%, 100% 33%, 99.7% 36.7%, 98.3% 40.4%, 96.2% 43.9%, 93.9% 47.1%, 92.6% 50%, 93.9% 52.9%, 96.2% 56.1%, 98.3% 59.6%, 99.7% 63.3%, 100% 67%, 99.2% 70.4%, 97.4% 73.3%, 94.5% 75.7%, 91% 77.4%, 87% 78.4%, 83% 79%, 80.1% 80.1%, 79% 83%, 78.4% 87%, 77.4% 91%, 75.7% 94.5%, 73.3% 97.4%, 70.4% 99.2%, 67% 100%, 63.3% 99.7%, 59.6% 98.3%, 56.1% 96.2%, 52.9% 93.9%, 50% 92.6%, 47.1% 93.9%, 43.9% 96.2%, 40.4% 98.3%, 36.7% 99.7%, 33% 100%, 29.6% 99.2%, 26.6% 97.4%, 24.3% 94.5%, 22.6% 91%, 21.6% 87%, 21% 83%, 19.9% 80.1%, 16.9% 79%, 13% 78.4%, 9% 77.4%, 5.5% 75.7%, 2.6% 73.3%, 0.8% 70.4%, 0% 67%, 0.3% 63.3%, 1.7% 59.6%, 3.8% 56.1%, 6.1% 52.9%, 7.4% 50%, 6.1% 47.1%, 3.8% 43.9%, 1.7% 40.4%, 0.3% 36.7%, 0% 33%, 0.8% 29.6%, 2.6% 26.6%, 5.5% 24.3%, 9% 22.6%, 13% 21.6%, 16.9% 21%, 19.9% 19.9%, 21% 16.9%, 21.6% 13%, 22.6% 9%, 24.3% 5.5%, 26.6% 2.6%, 29.6% 0.8%, 33% 0%, 36.7% 0.3%, 40.4% 1.7%, 43.9% 3.8%, 47.1% 6.1%);
+  --shape-sunny: polygon(50% 0%, 53.2% 0.8%, 56.2% 2.7%, 59% 4.9%, 61.6% 6.9%, 64.1% 8.5%, 66.6% 9.8%, 69.4% 10.7%, 72.3% 11.3%, 75.6% 11.7%, 79% 12.2%, 82.5% 13%, 85.4% 14.6%, 87% 17.5%, 87.8% 21%, 88.3% 24.4%, 88.7% 27.7%, 89.3% 30.6%, 90.2% 33.4%, 91.5% 35.9%, 93.1% 38.4%, 95.1% 41%, 97.3% 43.8%, 99.2% 46.8%, 100% 50%, 99.2% 53.2%, 97.3% 56.2%, 95.1% 59%, 93.1% 61.6%, 91.5% 64.1%, 90.2% 66.6%, 89.3% 69.4%, 88.7% 72.3%, 88.3% 75.6%, 87.8% 79%, 87% 82.5%, 85.4% 85.4%, 82.5% 87%, 79% 87.8%, 75.6% 88.3%, 72.3% 88.7%, 69.4% 89.3%, 66.6% 90.2%, 64.1% 91.5%, 61.6% 93.1%, 59% 95.1%, 56.2% 97.3%, 53.2% 99.2%, 50% 100%, 46.8% 99.2%, 43.8% 97.3%, 41% 95.1%, 38.4% 93.1%, 35.9% 91.5%, 33.4% 90.2%, 30.6% 89.3%, 27.7% 88.7%, 24.4% 88.3%, 21% 87.8%, 17.5% 87%, 14.6% 85.4%, 13% 82.5%, 12.2% 79%, 11.7% 75.6%, 11.3% 72.3%, 10.7% 69.4%, 9.8% 66.6%, 8.5% 64.1%, 6.9% 61.6%, 4.9% 59%, 2.7% 56.2%, 0.8% 53.2%, 0% 50%, 0.8% 46.8%, 2.7% 43.8%, 4.9% 41%, 6.9% 38.4%, 8.5% 35.9%, 9.8% 33.4%, 10.7% 30.6%, 11.3% 27.7%, 11.7% 24.4%, 12.2% 21%, 13% 17.5%, 14.6% 14.6%, 17.5% 13%, 21% 12.2%, 24.4% 11.7%, 27.7% 11.3%, 30.6% 10.7%, 33.4% 9.8%, 35.9% 8.5%, 38.4% 6.9%, 41% 4.9%, 43.8% 2.7%, 46.8% 0.8%);
+  --shape-burst: polygon(50% 0%, 53.2% 1.8%, 55.9% 5%, 58.4% 7.7%, 61% 9.1%, 63.9% 9.1%, 67.4% 8.1%, 71.3% 6.7%, 75% 6.7%, 76.8% 9.9%, 77.6% 14%, 78.5% 17.6%, 80% 20%, 82.5% 21.5%, 86% 22.4%, 90.1% 23.2%, 93.3% 25%, 93.3% 28.6%, 91.9% 32.6%, 90.9% 36.1%, 90.9% 39%, 92.3% 41.6%, 95% 44.1%, 98.2% 46.8%, 100% 50%, 98.2% 53.2%, 95% 55.9%, 92.3% 58.4%, 90.9% 61%, 90.9% 63.9%, 91.9% 67.4%, 93.3% 71.3%, 93.3% 75%, 90.1% 76.8%, 86% 77.6%, 82.5% 78.5%, 80% 80%, 78.5% 82.5%, 77.6% 86%, 76.8% 90.1%, 75% 93.3%, 71.3% 93.3%, 67.4% 91.9%, 63.9% 90.9%, 61% 90.9%, 58.4% 92.3%, 55.9% 95%, 53.2% 98.2%, 50% 100%, 46.8% 98.2%, 44.1% 95%, 41.6% 92.3%, 39% 90.9%, 36.1% 90.9%, 32.6% 91.9%, 28.6% 93.3%, 25% 93.3%, 23.2% 90.1%, 22.4% 86%, 21.5% 82.5%, 20% 80%, 17.6% 78.5%, 14% 77.6%, 9.9% 76.8%, 6.7% 75%, 6.7% 71.3%, 8.1% 67.4%, 9.1% 63.9%, 9.1% 61%, 7.7% 58.4%, 5% 55.9%, 1.8% 53.2%, 0% 50%, 1.8% 46.8%, 5% 44.1%, 7.7% 41.6%, 9.1% 39%, 9.1% 36.1%, 8.1% 32.6%, 6.7% 28.6%, 6.7% 25%, 9.9% 23.2%, 14% 22.4%, 17.6% 21.5%, 20% 20%, 21.5% 17.6%, 22.4% 14%, 23.2% 9.9%, 25% 6.7%, 28.6% 6.7%, 32.6% 8.1%, 36.1% 9.1%, 39% 9.1%, 41.6% 7.7%, 44.1% 5%, 46.8% 1.8%);
+  --shape-pentagon: polygon(50% 1.3%, 53% 1.3%, 56.1% 1.2%, 59.3% 1.2%, 62.5% 1.1%, 65.8% 1.1%, 69.1% 1.6%, 72.3% 2.5%, 75.4% 3.7%, 78.4% 5.3%, 81.1% 7.2%, 83.6% 9.5%, 85.8% 12%, 87.7% 14.7%, 89.2% 17.7%, 90.3% 20.8%, 91.3% 23.9%, 92.2% 27%, 93.1% 29.9%, 94% 32.8%, 95% 35.7%, 96% 38.6%, 97% 41.6%, 98% 44.6%, 99.1% 47.8%, 99.7% 51%, 100% 54.4%, 99.8% 57.7%, 99.3% 61%, 98.4% 64.2%, 97.1% 67.3%, 95.5% 70.2%, 93.5% 72.9%, 91.2% 75.3%, 88.6% 77.4%, 85.9% 79.3%, 83.3% 81.1%, 80.8% 82.9%, 78.3% 84.7%, 75.9% 86.5%, 73.4% 88.3%, 70.9% 90.2%, 68.3% 92.1%, 65.7% 94.1%, 62.9% 95.8%, 59.8% 97.1%, 56.6% 98.1%, 53.3% 98.7%, 50% 98.9%, 46.7% 98.7%, 43.4% 98.1%, 40.2% 97.1%, 37.1% 95.8%, 34.3% 94.1%, 31.6% 92.1%, 29.1% 90.2%, 26.6% 88.3%, 24.1% 86.5%, 21.7% 84.7%, 19.2% 82.9%, 16.7% 81.1%, 14.1% 79.3%, 11.4% 77.4%, 8.8% 75.3%, 6.5% 72.9%, 4.5% 70.2%, 2.9% 67.3%, 1.6% 64.2%, 0.7% 61%, 0.1% 57.7%, 0% 54.4%, 0.3% 51%, 0.9% 47.8%, 2% 44.6%, 3% 41.6%, 4% 38.6%, 5% 35.7%, 6% 32.8%, 6.9% 29.9%, 7.8% 27%, 8.7% 23.9%, 9.7% 20.8%, 10.8% 17.7%, 12.3% 14.7%, 14.2% 12%, 16.4% 9.5%, 18.9% 7.2%, 21.6% 5.3%, 24.6% 3.7%, 27.6% 2.5%, 30.9% 1.6%, 34.2% 1.1%, 37.5% 1.1%, 40.7% 1.2%, 43.9% 1.2%, 47% 1.3%);
+  --shape-gem: polygon(50% 0%, 53.3% 0.2%, 56.5% 0.7%, 59.6% 1.6%, 62.6% 2.9%, 65.5% 4.5%, 68.2% 6.1%, 70.9% 7.7%, 73.6% 9.2%, 76.2% 10.7%, 78.9% 12.3%, 81.7% 13.8%, 84.5% 15.5%, 87.1% 17.5%, 89.4% 19.7%, 91.5% 22.3%, 93.3% 25%, 94.8% 27.9%, 95.9% 31%, 96.7% 34.1%, 97.1% 37.4%, 97.2% 40.6%, 97.1% 43.8%, 97.1% 46.9%, 97.1% 50%, 97.1% 53.1%, 97.1% 56.2%, 97.2% 59.4%, 97.1% 62.6%, 96.7% 65.9%, 95.9% 69%, 94.8% 72.1%, 93.3% 75%, 91.5% 77.7%, 89.4% 80.3%, 87.1% 82.5%, 84.5% 84.5%, 81.7% 86.2%, 78.9% 87.7%, 76.2% 89.3%, 73.6% 90.8%, 70.9% 92.3%, 68.2% 93.9%, 65.5% 95.5%, 62.6% 97.1%, 59.6% 98.4%, 56.5% 99.3%, 53.3% 99.8%, 50% 100%, 46.7% 99.8%, 43.5% 99.3%, 40.4% 98.4%, 37.4% 97.1%, 34.5% 95.5%, 31.8% 93.9%, 29.1% 92.3%, 26.4% 90.8%, 23.8% 89.3%, 21.1% 87.7%, 18.3% 86.2%, 15.5% 84.5%, 12.9% 82.5%, 10.6% 80.3%, 8.5% 77.7%, 6.7% 75%, 5.2% 72.1%, 4.1% 69%, 3.3% 65.9%, 2.9% 62.6%, 2.8% 59.4%, 2.9% 56.2%, 2.9% 53.1%, 2.9% 50%, 2.9% 46.9%, 2.9% 43.8%, 2.8% 40.6%, 2.9% 37.4%, 3.3% 34.1%, 4.1% 31%, 5.2% 27.9%, 6.7% 25%, 8.5% 22.3%, 10.6% 19.7%, 12.9% 17.5%, 15.5% 15.5%, 18.3% 13.8%, 21.1% 12.3%, 23.8% 10.7%, 26.4% 9.2%, 29.1% 7.7%, 31.8% 6.1%, 34.5% 4.5%, 37.4% 2.9%, 40.4% 1.6%, 43.5% 0.7%, 46.7% 0.2%);
+  --shape-square: polygon(50% 0%, 53.3% 0%, 56.6% 0%, 60% 0%, 63.4% 0%, 67% 0%, 70.7% 0%, 74.7% 0%, 78.8% 0.1%, 82.8% 0.8%, 86.7% 2.2%, 90.1% 4.3%, 93.2% 6.8%, 95.7% 9.9%, 97.8% 13.3%, 99.2% 17.1%, 99.9% 21.2%, 100% 25.3%, 100% 29.3%, 100% 33%, 100% 36.6%, 100% 40%, 100% 43.4%, 100% 46.7%, 100% 50%, 100% 53.3%, 100% 56.6%, 100% 60%, 100% 63.4%, 100% 67%, 100% 70.7%, 100% 74.7%, 99.9% 78.8%, 99.2% 82.8%, 97.8% 86.7%, 95.7% 90.1%, 93.2% 93.2%, 90.1% 95.7%, 86.7% 97.8%, 82.8% 99.2%, 78.8% 99.9%, 74.7% 100%, 70.7% 100%, 67% 100%, 63.4% 100%, 60% 100%, 56.6% 100%, 53.3% 100%, 50% 100%, 46.7% 100%, 43.4% 100%, 40% 100%, 36.6% 100%, 33% 100%, 29.3% 100%, 25.3% 100%, 21.2% 99.9%, 17.1% 99.2%, 13.3% 97.8%, 9.9% 95.7%, 6.8% 93.2%, 4.3% 90.1%, 2.2% 86.7%, 0.8% 82.8%, 0.1% 78.8%, 0% 74.7%, 0% 70.7%, 0% 67%, 0% 63.4%, 0% 60%, 0% 56.6%, 0% 53.3%, 0% 50%, 0% 46.7%, 0% 43.4%, 0% 40%, 0% 36.6%, 0% 33%, 0% 29.3%, 0% 25.3%, 0.1% 21.2%, 0.8% 17.1%, 2.2% 13.3%, 4.3% 9.9%, 6.8% 6.8%, 9.9% 4.3%, 13.3% 2.2%, 17.1% 0.8%, 21.2% 0.1%, 25.3% 0%, 29.3% 0%, 33% 0%, 36.6% 0%, 40% 0%, 43.4% 0%, 46.7% 0%);
+  --shape-arch: polygon(50% 0%, 53.3% 0.1%, 56.5% 0.4%, 59.8% 1%, 62.9% 1.7%, 66.1% 2.6%, 69.1% 3.8%, 72.1% 5.2%, 75% 6.7%, 77.8% 8.4%, 80.4% 10.3%, 83% 12.4%, 85.4% 14.6%, 87.6% 17%, 89.7% 19.6%, 91.6% 22.2%, 93.3% 25%, 94.8% 27.9%, 96.2% 30.9%, 97.3% 33.9%, 98.3% 37.1%, 99% 40.3%, 99.6% 43.5%, 99.9% 46.7%, 100% 50%, 100% 53.3%, 100% 56.6%, 100% 60%, 100% 63.4%, 100% 67%, 100% 70.7%, 100% 74.7%, 100% 78.9%, 99.9% 83.3%, 98.9% 87.5%, 97% 91.2%, 94.4% 94.4%, 91.2% 97%, 87.5% 98.9%, 83.3% 99.9%, 78.9% 100%, 74.7% 100%, 70.7% 100%, 67% 100%, 63.4% 100%, 60% 100%, 56.6% 100%, 53.3% 100%, 50% 100%, 46.7% 100%, 43.4% 100%, 40% 100%, 36.6% 100%, 33% 100%, 29.3% 100%, 25.3% 100%, 21.1% 100%, 16.7% 99.9%, 12.5% 98.9%, 8.8% 97%, 5.6% 94.4%, 3% 91.2%, 1.1% 87.5%, 0.1% 83.3%, 0% 78.9%, 0% 74.7%, 0% 70.7%, 0% 67%, 0% 63.4%, 0% 60%, 0% 56.6%, 0% 53.3%, 0% 50%, 0.1% 46.7%, 0.4% 43.5%, 1% 40.3%, 1.7% 37.1%, 2.6% 33.9%, 3.8% 30.9%, 5.2% 27.9%, 6.7% 25%, 8.4% 22.2%, 10.3% 19.6%, 12.4% 17%, 14.6% 14.6%, 17% 12.4%, 19.6% 10.3%, 22.2% 8.4%, 25% 6.7%, 27.9% 5.2%, 30.9% 3.8%, 33.9% 2.6%, 37.1% 1.7%, 40.3% 1%, 43.5% 0.4%, 46.7% 0.1%);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: oklch(17.4% 0.008 var(--hue));
-    --bg-sidebar: oklch(15.6% 0.008 var(--hue));
-    --surface: oklch(20.2% 0.009 var(--hue));
-    --surface-raised: oklch(22.8% 0.01 var(--hue));
-    --surface-sunken: oklch(15.4% 0.008 var(--hue));
-    --surface-hover: oklch(24% 0.011 var(--hue));
-    --surface-active: oklch(27.5% 0.012 var(--hue));
-    --backdrop: oklch(8% 0.01 var(--hue) / 0.6);
-
-    --border-subtle: oklch(25.2% 0.01 var(--hue));
-    --border: oklch(29.5% 0.012 var(--hue));
-    --border-strong: oklch(37.5% 0.014 var(--hue));
-    --border-hover: oklch(45% 0.016 var(--hue));
-    --border-control: oklch(52% 0.016 var(--hue));
-    --border-control-hover: oklch(62% 0.018 var(--hue));
-
-    --text: oklch(94.5% 0.006 var(--hue));
-    --text-muted: oklch(74% 0.013 var(--hue));
-    --text-subtle: oklch(66% 0.015 var(--hue));
-    --text-on-accent: oklch(99% 0.004 var(--hue));
-
-    --accent: oklch(55% 0.2 var(--hue));
-    /* white text stays at 4.5:1, so hover darkens in dark mode too */
-    --accent-hover: oklch(50.5% 0.2 var(--hue));
-    --accent-active: oklch(47% 0.19 var(--hue));
-    --accent-text: oklch(77% 0.12 var(--hue));
-    --accent-soft: oklch(29% 0.06 var(--hue));
-    --accent-soft-hover: oklch(33% 0.075 var(--hue));
-    --accent-border: oklch(48% 0.13 var(--hue));
-    --focus-ring: oklch(70% 0.15 var(--hue));
-    --selection: oklch(38% 0.09 var(--hue));
-
-    --st-translated: oklch(70% 0.12 238);
-    --st-translated-text: oklch(80% 0.09 238);
-    --st-translated-soft: oklch(28% 0.045 238);
-    --st-reviewed: oklch(72% 0.15 152);
-    --st-reviewed-text: oklch(81% 0.12 152);
-    --st-reviewed-soft: oklch(28% 0.05 152);
-    --st-machine: oklch(71% 0.15 300);
-    --st-machine-text: oklch(81% 0.1 300);
-    --st-machine-soft: oklch(29% 0.06 300);
-    --st-missing: oklch(78% 0.14 72);
-    --st-missing-text: oklch(84% 0.11 78);
-    --st-missing-soft: oklch(30% 0.05 72);
-    --missing-wash: oklch(21.6% 0.022 72);
-    --st-error: oklch(67% 0.18 25);
-    --st-error-text: oklch(79% 0.12 25);
-    --st-error-soft: oklch(29% 0.06 25);
-    --error-wash: oklch(22% 0.03 25);
-
-    --danger-hover: oklch(60% 0.19 25);
-    --danger-solid: oklch(54% 0.2 25);
-    --danger-solid-hover: oklch(49% 0.19 25);
-    --danger-border: oklch(45% 0.12 25);
-    --progress-track: oklch(30% 0.012 var(--hue));
-    --progress-translated: oklch(63% 0.17 var(--hue));
-
-    --syn-key: oklch(78% 0.11 var(--hue));
-    --syn-string: oklch(80% 0.12 152);
-    --syn-number: oklch(80% 0.11 300);
-
-    --shadow-popover: 0 1px 2px oklch(0% 0 0 / 0.4), 0 8px 20px oklch(0% 0 0 / 0.45);
-    --shadow-overlay: 0 1px 2px oklch(0% 0 0 / 0.4), 0 16px 40px oklch(0% 0 0 / 0.55);
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --dur-fast: 0ms;
-    --dur: 0ms;
-    --dur-slow: 0ms;
-    --dur-flash: 0ms;
-    --spin: 1400ms;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
-/* Touch screens: controls grow to a 44px target. */
-@media (pointer: coarse) {
-  :root {
-    --control-h-xs: 36px;
-    --control-h-sm: 36px;
-    --control-h: 44px;
-    --control-h-lg: 48px;
-  }
+/* A language's palette (js/ui/look.js picks it). Everything inside reads --l-*. */
+.l-coral {
+  --l-bg: var(--coral-bg);
+  --l-wave: var(--coral-wave);
+  --l-strong: var(--coral-strong);
+  --l-on: var(--coral-on);
+  --l-on-strong: var(--coral-on-strong);
 }
 
-@media (max-width: 720px) {
+.l-amber {
+  --l-bg: var(--amber-bg);
+  --l-wave: var(--amber-wave);
+  --l-strong: var(--amber-strong);
+  --l-on: var(--amber-on);
+  --l-on-strong: var(--amber-on-strong);
+}
+
+.l-lime {
+  --l-bg: var(--lime-bg);
+  --l-wave: var(--lime-wave);
+  --l-strong: var(--lime-strong);
+  --l-on: var(--lime-on);
+  --l-on-strong: var(--lime-on-strong);
+}
+
+.l-mint {
+  --l-bg: var(--mint-bg);
+  --l-wave: var(--mint-wave);
+  --l-strong: var(--mint-strong);
+  --l-on: var(--mint-on);
+  --l-on-strong: var(--mint-on-strong);
+}
+
+.l-sky {
+  --l-bg: var(--sky-bg);
+  --l-wave: var(--sky-wave);
+  --l-strong: var(--sky-strong);
+  --l-on: var(--sky-on);
+  --l-on-strong: var(--sky-on-strong);
+}
+
+.l-peri {
+  --l-bg: var(--peri-bg);
+  --l-wave: var(--peri-wave);
+  --l-strong: var(--peri-strong);
+  --l-on: var(--peri-on);
+  --l-on-strong: var(--peri-on-strong);
+}
+
+.l-violet {
+  --l-bg: var(--violet-bg);
+  --l-wave: var(--violet-wave);
+  --l-strong: var(--violet-strong);
+  --l-on: var(--violet-on);
+  --l-on-strong: var(--violet-on-strong);
+}
+
+.l-pink {
+  --l-bg: var(--pink-bg);
+  --l-wave: var(--pink-wave);
+  --l-strong: var(--pink-strong);
+  --l-on: var(--pink-on);
+  --l-on-strong: var(--pink-on-strong);
+}
+
+/* No language, or something switched off */
+.l-off {
+  --l-bg: var(--fill);
+  --l-wave: var(--fill-highest);
+  --l-strong: var(--on-surface);
+  --l-on: var(--on-surface);
+  --l-on-strong: var(--surface);
+}
+
+@media (max-width: 920px) {
   :root {
-    --gutter: var(--space-4);
+    --pad: 24px;
+    --gap: 10px;
+    --r-xl: 32px;
+    --r-xxl: 36px;
   }
 }

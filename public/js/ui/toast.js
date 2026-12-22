@@ -1,4 +1,4 @@
-// Toasts: bottom-right (full width on mobile), at most three, pause on hover or focus.
+// Toasts: bottom right (above the toolbar on phones), at most three, pause on hover or focus.
 import { html, el } from "./dom.js";
 import { icon } from "./icons.js";
 import { navigate } from "../router.js";
@@ -19,7 +19,7 @@ function host() {
   return container;
 }
 
-const ICONS = { success: "check-circle", error: "alert-circle", info: "info" };
+const ICONS = { success: "check", error: "alert-triangle", info: "info" };
 
 // `error` is the API error a toast reports, if any: a plan_limit error gets the way to Billing.
 export function toast(title, { type = "success", detail = "", action = null, duration, error = null } = {}) {
@@ -33,8 +33,8 @@ export function toast(title, { type = "success", detail = "", action = null, dur
       ${detail ? html`<div class="toast__detail">${detail}</div>` : ""}
     </div>
     <div class="toast__actions">
-      ${action ? html`<button type="button" class="btn btn--ghost btn--xs" data-toast-action>${action.label}</button>` : ""}
-      <button type="button" class="btn btn--ghost btn--icon btn--xs" data-toast-close aria-label="Dismiss notification">${icon("x")}</button>
+      ${action ? html`<button type="button" class="btn btn--text btn--sm" data-toast-action>${action.label}</button>` : ""}
+      <button type="button" class="btn btn--text btn--icon btn--sm" data-toast-close aria-label="Dismiss">${icon("x")}</button>
     </div>
   </div>`);
 

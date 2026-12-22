@@ -60,6 +60,16 @@ export function setQuery(values) {
   history.replaceState(history.state, "", `#${path}${qs ? `?${qs}` : ""}`);
 }
 
+// Rewrite the path of the current address without re-rendering, for a view that switches a part of
+// itself in place. The query stays unless another one is given. With `push` the address before stays
+// in the history, and going back to it renders it.
+export function setPath(path, { query = parseHash().query, push = false } = {}) {
+  const qs = new URLSearchParams(query).toString();
+  const hash = `#${path}${qs ? `?${qs}` : ""}`;
+  if (push) history.pushState(null, "", hash);
+  else history.replaceState(history.state, "", hash);
+}
+
 export function currentHash() {
   return location.hash || "#/";
 }
@@ -73,6 +83,6 @@ export function startRouter(fn) {
 // Only same-app hash routes are valid post-login destinations.
 export function safeNext(next) {
   if (!next || !next.startsWith("#/")) return "";
-  if (/^#\/(login|signup)\b/.test(next)) return "";
+  if (/^#\/(login|signup|forgot|reset)\b/.test(next)) return "";
   return next;
 }

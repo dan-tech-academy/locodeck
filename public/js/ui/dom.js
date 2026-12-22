@@ -49,7 +49,6 @@ export function el(markup) {
 }
 
 export const $ = (root, sel) => root.querySelector(sel);
-export const $$ = (root, sel) => [...root.querySelectorAll(sel)];
 
 // Delegated event: handler(event, matchedElement). Bound with the view's abort signal.
 export function on(root, type, selector, handler, opts = {}) {
@@ -79,18 +78,13 @@ export function nextId(prefix = "id") {
   return `${prefix}-${uid}`;
 }
 
-export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-export const modKey = isMac ? "⌘" : "Ctrl";
+export const modKey = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
 
 // ---------- formatting ----------
 
 const nf = new Intl.NumberFormat("en-US");
 export function fmtNumber(n) {
   return nf.format(Number(n) || 0);
-}
-
-export function fmtPercent(n) {
-  return `${Math.round(Number(n) || 0)}%`;
 }
 
 export function fmtBytes(n) {
@@ -108,18 +102,18 @@ export function parseDate(s) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-const dtf = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" });
-const df = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
-export function fmtDateTime(s) {
+// "21 January 2026 at 16:05"
+const dtf = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeStyle: "short" });
+// "21 January", with the year only for a day more than eleven months away.
+const dayf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
+const dayYearf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
+export function fmtDay(s) {
   const d = parseDate(s);
-  return d ? dtf.format(d) : "";
+  if (!d) return "";
+  return (Math.abs(d.getTime() - Date.now()) < 330 * 86400e3 ? dayf : dayYearf).format(d);
 }
 
-export function fmtDate(s) {
-  const d = parseDate(s);
-  return d ? df.format(d) : "";
-}
-
+// "2 hours ago", "yesterday", and the day itself once it is a month away.
 const rtf = new Intl.RelativeTimeFormat("en-US", { numeric: "auto" });
 export function fmtRelative(s) {
   const d = parseDate(s);
@@ -130,13 +124,13 @@ export function fmtRelative(s) {
   if (abs < 3600) return rtf.format(Math.round(sec / 60), "minute");
   if (abs < 86400) return rtf.format(Math.round(sec / 3600), "hour");
   if (abs < 86400 * 30) return rtf.format(Math.round(sec / 86400), "day");
-  return df.format(d);
+  return fmtDay(s);
 }
 
 // <time> element with a relative label and the exact timestamp as a tooltip.
 export function timeAgo(s, fallback = "Never") {
   const d = parseDate(s);
-  if (!d) return html`<span class="subtle">${fallback}</span>`;
+  if (!d) return html`<span class="muted">${fallback}</span>`;
   return html`<time datetime="${d.toISOString()}" data-tip="${dtf.format(d)}">${fmtRelative(s)}</time>`;
 }
 
@@ -160,6 +154,15 @@ export function hostOf(url) {
 
 export function plural(n, one, many = `${one}s`) {
   return `${fmtNumber(n)} ${Number(n) === 1 ? one : many}`;
+}
+
+// How texts are compared in a search: without case or accents, so "tieng" finds Tiếng Việt.
+export function fold(s) {
+  return String(s ?? "")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/đ/g, "d");
 }
 
 export function slugify(s) {

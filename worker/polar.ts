@@ -1,8 +1,8 @@
 // The Polar API (https://polar.sh/docs/api-reference), as billing (worker/billing.ts) uses it:
 // product prices (fixed and per seat), checkouts, a subscription's current state, plan switches and
-// seat counts, customer portal sessions, and the signature on the webhooks Polar sends. Polar is the
-// merchant of record: payments, invoices and taxes happen on its side, and this instance learns of
-// them from webhooks.
+// seat counts, customer portal sessions, ending what a deleted account pays for, and the signature on
+// the webhooks Polar sends. Polar is the merchant of record: payments, invoices and taxes happen on
+// its side, and this instance learns of them from webhooks.
 //
 // Every failure to reach Polar, or an answer it refuses with, becomes 502 billing_unavailable with a
 // short message; only a subscription Polar does not have reads as none, and polarRefused tells a
@@ -39,9 +39,9 @@ export function polarBaseUrl(env: Bindings): string {
 }
 
 /**
- * POLAR_CREDIT_PACKS: `productId:credits` entries separated by commas, in the order the billing page
+ * POLAR_CREDIT_PACKS: `productId:credits` entries separated by commas, in the order the Plan page
  * shows them. An entry that does not parse is left out and logged, so a typo hides that one pack
- * rather than the billing page.
+ * rather than the Plan page.
  */
 export function creditPacks(value: string | undefined): Map<string, number> {
   const packs = new Map<string, number>();
@@ -101,13 +101,14 @@ async function polarErrorName(res: Response): Promise<string | null> {
 
 // One request to Polar's API. Its logs hold the method, the path and Polar's status and error name,
 // never the token or a body. With `missing: "null"`, an answer of 404 (Polar has no such resource)
-// is null instead of an error. `timeoutMs` replaces the usual 10 seconds.
+// is null instead of an error, and so is a refusal Polar names `already`: what the request asks for
+// is so already. `timeoutMs` replaces the usual 10 seconds.
 async function polarRequest(
   env: Bindings,
   method: string,
   path: string,
   body?: unknown,
-  options: { missing?: "error" | "null"; timeoutMs?: number } = {},
+  options: { missing?: "error" | "null"; already?: string; timeoutMs?: number } = {},
 ): Promise<unknown> {
   const token = env.POLAR_ACCESS_TOKEN?.trim();
   if (!token) throw unavailable("Billing is not configured on this instance");
@@ -134,12 +135,15 @@ async function polarRequest(
   }
   if (!res.ok) {
     const name = await polarErrorName(res);
+    if (name !== null && name === options.already) return null;
     logFailure("Polar refused a request", { method, path, status: res.status, error: name });
     throw new PolarStatusError(
       res.status,
       `Polar, the payment provider, refused the request (HTTP ${res.status}${name ? `, ${name}` : ""}). Try again later, or ask whoever runs this instance.`,
     );
   }
+  // done, with nothing to read
+  if (res.status === 204) return undefined;
   try {
     return await res.json();
   } catch {
@@ -294,8 +298,8 @@ export async function createCheckout(env: Bindings, request: CheckoutRequest): P
     success_url: request.successUrl,
     return_url: request.returnUrl,
     ...(request.customerIp ? { customer_ip_address: request.customerIp } : {}),
-    // copied to the subscription or order, so a webhook still names the user if the customer has
-    // no external ID
+    // copied to the subscription or order, so a webhook names the user whatever external ID the
+    // customer has (eventUserId in worker/billing.ts)
     metadata: { user_id: request.userId },
   });
   return addressIn(env, answer, "url", "/v1/checkouts/");
@@ -373,6 +377,28 @@ export async function createPortalSession(env: Bindings, userId: string, returnU
     return_url: returnUrl,
   });
   return addressIn(env, answer, "customer_portal_url", "/v1/customer-sessions/");
+}
+
+// ---------- a deleted account ----------
+
+// Deletes the user's Polar customer, if there is one: Polar cancels every subscription of theirs at
+// once, with no refund, and replaces their email with a hash of it, their name too unless they gave a
+// tax ID, and clears their billing address. The records of what was paid stay with Polar, which has
+// to keep them as the seller.
+//
+// The subscription needs a call of its own only when it is another customer's: Polar keeps one
+// customer per email address, and one it had before a checkout keeps the account id it had, or none.
+// So Polar is asked first whose it is. In either case what ends the subscription is the last call, so
+// one that fails leaves the plan as it was, and all of it can be done again.
+export async function endCustomer(env: Bindings, userId: string, subscriptionId: string | null): Promise<void> {
+  const subscription = subscriptionId === null ? null : await getSubscription(env, subscriptionId);
+  await polarRequest(env, "DELETE", `/v1/customers/external/${encodeURIComponent(userId)}?anonymize=true`, undefined, { missing: "null" });
+  if (subscriptionId === null || subscription === null) return;
+  if (isObject(subscription.customer) && subscription.customer.external_id === userId) return;
+  await polarRequest(env, "DELETE", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, undefined, {
+    missing: "null",
+    already: "AlreadyCanceledSubscription",
+  });
 }
 
 // ---------- webhook signatures ----------

@@ -1,5 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { deleteAccountHandler, pruneDeletedAccounts } from "./account.ts";
+import { deleteNotedImages } from "./deletion.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -13,6 +15,7 @@ import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
+import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords } from "./plans.ts";
@@ -109,8 +112,10 @@ app.onError((e, c) => {
 app.get("/v1/health", (c) => json({ ok: true, version: VERSION }));
 app.get("/v1/openapi.json", (c) => json(openApiDocument(new URL(c.req.url).origin)));
 app.get("/v1/me", meHandler);
+app.delete("/v1/me", deleteAccountHandler);
 
 app.route("/v1/auth/device", deviceRoutes);
+app.route("/v1/auth/password", passwordRoutes);
 app.route("/v1/auth", authRoutes);
 app.route("/v1/oauth", oauthApiRoutes);
 app.route("/v1/projects", projectRoutes);
@@ -132,6 +137,8 @@ app.get("/device", (c) => {
   const code = new URL(c.req.url).searchParams.get("code");
   return c.redirect(code ? `/#/device?code=${encodeURIComponent(code)}` : "/#/device", 302);
 });
+// The public pages under the addresses people type and link to (worker/site.ts).
+for (const page of ["/pricing", "/terms", "/privacy"]) app.get(page, (c) => c.redirect(`/#${page}`, 302));
 app.all("/mcp", (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
 app.route("/", cliDistRoutes);
 
@@ -144,18 +151,22 @@ app.all("*", async (c) => {
 export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
-  // grants with nothing left and clients nobody uses, expired sign-in requests, and daily usage
-  // totals older than 30 days; while billing is on, counts the words of translations stored without
-  // them, a chunk at a time, recounts every account's words (worker/plans.ts), and settles seat
-  // decreases whose answer from Polar was lost (worker/billing.ts); and forgets billing webhook
-  // deliveries older than 30 days. With billing off, the words tasks write nothing
-  // but forget the counting pass's place once. Each task runs on its own: one that fails is logged
-  // and the others still run.
+  // grants with nothing left and clients nobody uses, expired sign-in requests, password reset links
+  // older than a day, the images of deleted screenshots that storage still has (worker/deletion.ts),
+  // and daily usage totals and the ids of deleted accounts older than 30 days; while billing is on,
+  // counts the words of translations stored without them, a chunk at a time, recounts every account's
+  // words (worker/plans.ts), and settles seat decreases whose answer from Polar was lost
+  // (worker/billing.ts); and forgets billing webhook deliveries older than 30 days. With billing off,
+  // the words tasks write nothing but forget the counting pass's place once. Each task runs on its
+  // own: one that fails is logged and the others still run.
   async scheduled(_controller: ScheduledController, env: Bindings) {
     const billing = billingEnabled(env);
     const tasks: [name: string, run: () => Promise<unknown>][] = [
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
+      ["password reset cleanup", () => cleanupPasswordResets(env.DB)],
+      ["deleted account pruning", () => pruneDeletedAccounts(env.DB)],
+      ["deleted image cleanup", () => deleteNotedImages(env)],
       ["usage pruning", () => pruneUsage(env.DB)],
       ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
       ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],

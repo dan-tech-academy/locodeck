@@ -12,10 +12,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { STATE, d1 } from "./local-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8789";
-// set by test/run.mjs: the local database of the billing test server
-const STATE = process.env.LOCODECK_TEST_STATE;
 const NEEDS_STATE = !STATE && "needs the local database of the billing test server (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
@@ -43,16 +42,6 @@ const del = (path, opts) => call("DELETE", path, opts);
 const mcp = (token, message) => call("POST", "/mcp", { token, body: message, headers: { accept: "application/json, text/event-stream" } });
 const tool = (token, name, args) => mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
 
-// Runs SQL on the billing server's local database and returns the rows of every statement.
-function d1(command) {
-  const res = spawnSync(
-    "npx",
-    ["wrangler", "d1", "execute", "locodeck", "--local", "--persist-to", STATE, "--json", "--command", command],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-  );
-  assert.equal(res.status, 0, res.stderr || res.stdout);
-  return JSON.parse(res.stdout).flatMap((r) => r.results ?? []);
-}
 const literal = (value) => (value === null ? "NULL" : typeof value === "number" ? String(value) : `'${String(value).replace(/'/g, "''")}'`);
 
 async function newUser(name) {

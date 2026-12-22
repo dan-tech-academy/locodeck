@@ -8,8 +8,10 @@ import {
   writeCells,
   countOutcomes,
   actorLabel,
+  DELETED_ACCOUNT,
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
+import { deleteNotedImages, noteKeyImages } from "../deletion.ts";
 import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
@@ -28,6 +30,7 @@ import {
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
+  inBackground,
   json,
   reqString,
   optString,
@@ -52,6 +55,53 @@ function actor(c: { get: (k: string) => unknown }) {
 
 // The origin the dashboard is served from, for the upgrade link of a plan_limit error.
 const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
+
+// D1 refuses a LIKE pattern over 50 bytes. A longer search compares the text as it is, so its % and _
+// stand for themselves.
+const LIKE_PATTERN_MAX_BYTES = 50;
+
+function keyContains(column: string, q: string): [condition: string, param: string] {
+  const pattern = `%${q}%`;
+  return new TextEncoder().encode(pattern).length <= LIKE_PATTERN_MAX_BYTES
+    ? [`${column} LIKE ?`, pattern]
+    : [`instr(lower(${column}), lower(?)) > 0`, q];
+}
+
+const SEARCH_MAX_LENGTH = 500;
+
+// How many letters a search folds at most: each nests the expression two levels deeper, and D1 takes
+// 100 levels.
+const SEARCH_FOLDS = 32;
+
+/**
+ * The condition of a search: the text is in the key's name, its base-language text or one of its
+ * translations into `tags`, whatever the case of the letters. SQLite's lower() knows the letters of
+ * ASCII only, so every other letter of the search is folded by itself: its capital becomes the small
+ * letter, both in the search and in what is searched. Past SEARCH_FOLDS of them, the rest are
+ * compared as typed.
+ */
+function showsText(search: string, tags: string[]): [condition: string, params: string[]] {
+  const small = (letter: string) => letter.toLowerCase().toUpperCase().toLowerCase();
+  const folds = new Map<string, string>();
+  // the search in small letters too, for a sigma at the end of a Greek word, which has a form of its own
+  for (const letter of search + search.toLowerCase()) {
+    // a capital can be several letters: that of the Armenian և is ԵՒ
+    for (const form of [letter, ...letter.toUpperCase()]) {
+      if (form > "\x7f" && form !== small(form) && folds.size < SEARCH_FOLDS) folds.set(form, small(form));
+    }
+  }
+  const chars = (text: string) => `char(${[...text].map((ch) => ch.codePointAt(0)).join(", ")})`;
+  const has = (column: string) => {
+    const folded = [...folds].reduce((sql, [from, to]) => `replace(${sql}, ${chars(from)}, ${chars(to)})`, `lower(${column})`);
+    return `instr(${folded}, ?) > 0`;
+  };
+  const text = foldAscii(Array.from(search, (letter) => folds.get(letter) ?? letter).join(""));
+  return [
+    `(${has("k.key")} OR EXISTS (SELECT 1 FROM translations st JOIN languages sl ON sl.id = st.language_id
+      WHERE st.key_id = k.id AND (sl.is_base = 1 OR sl.tag IN (${tags.map(() => "?").join(", ")})) AND ${has("st.text")}))`,
+    [text, ...tags, text],
+  ];
+}
 
 function validState(state: string): string {
   if (state === "untranslated" || state === "translated" || state === "reviewed") return state;
@@ -156,8 +206,9 @@ catalogRoutes.get("/:slug/keys", async (c) => {
     params.push(namespace);
   }
   if (q) {
-    conds.push("key LIKE ?");
-    params.push(`%${q}%`);
+    const [cond, param] = keyContains("key", q);
+    conds.push(cond);
+    params.push(param);
   }
   if (cursor) {
     conds.push("(namespace, key) > (?, ?)");
@@ -241,18 +292,10 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
   if (!row) throw err(404, "not_found", "Key not found");
-  if (c.env.SCREENSHOTS) {
-    const shots = await c.env.DB
-      .prepare("SELECT id FROM screenshots WHERE key_id = ?")
-      .bind(row.id)
-      .all<{ id: string }>();
-    for (const s of shots.results ?? []) {
-      await c.env.SCREENSHOTS.delete(`${project.id}/${row.id}/${s.id}`);
-    }
-  }
   await c.env.DB.batch([
     // the words of the key's translations come off the owner's total in the same transaction
     ...releaseWords(c.env.DB, wordsAccount(c.env, project, originOf(c)), { keyId: row.id }),
+    noteKeyImages(c.env.DB, row.id),
     c.env.DB
       .prepare(
         "DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id = ?)",
@@ -262,6 +305,7 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
     c.env.DB.prepare("DELETE FROM screenshots WHERE key_id = ?").bind(row.id),
     c.env.DB.prepare("DELETE FROM keys WHERE id = ?").bind(row.id),
   ]);
+  inBackground(c, deleteNotedImages(c.env));
   fireWebhooks(c.executionCtx, c.env, project, "key.deleted", { key: row.key, namespace });
   return json({ ok: true });
 });
@@ -290,8 +334,9 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     params.push(namespace);
   }
   if (q) {
-    conds.push("k.key LIKE ?");
-    params.push(`%${q}%`);
+    const [cond, param] = keyContains("k.key", q);
+    conds.push(cond);
+    params.push(param);
   }
   if (cursor) {
     conds.push("(k.namespace, k.key) > (?, ?)");
@@ -338,7 +383,8 @@ catalogRoutes.get("/:slug/translations", async (c) => {
 
 // Multi-language matrix view: one row per key, per-language entries as JSON.
 // Filters apply across the selected languages: missing = any language empty,
-// state = any language in that state (untranslated also covers keys with no row).
+// state = any language in that state (untranslated also covers keys with no row),
+// search = the text in the key name, the base text or any language.
 catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -369,6 +415,10 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const limit = limitParam(url);
   const namespace = url.searchParams.get("namespace");
   const q = url.searchParams.get("q");
+  const search = url.searchParams.get("search");
+  if (search && search.length > SEARCH_MAX_LENGTH) {
+    throw err(400, "validation", `search must be at most ${SEARCH_MAX_LENGTH} characters`);
+  }
   const cursor = url.searchParams.get("cursor");
   const missingOnly = url.searchParams.get("missing") === "1";
   const stateFilter = url.searchParams.get("state");
@@ -386,8 +436,14 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     params.push(namespace);
   }
   if (q) {
-    conds.push("k.key LIKE ?");
-    params.push(`%${q}%`);
+    const [cond, param] = keyContains("k.key", q);
+    conds.push(cond);
+    params.push(param);
+  }
+  if (search) {
+    const [cond, texts] = showsText(search, tags);
+    conds.push(cond);
+    params.push(...texts);
   }
   if (cursor) {
     conds.push("(k.namespace, k.key) > (?, ?)");
@@ -466,6 +522,14 @@ catalogRoutes.get("/:slug/qa", async (c) => {
     conds.push("k.namespace = ?");
     params.push(namespace);
   }
+  // a gap is a finding too, and a language with many of them would leave no room for the others
+  if (url.searchParams.get("missing") === "0") conds.push("tt.text <> ''");
+  const cursor = url.searchParams.get("cursor");
+  if (cursor) {
+    conds.push("(k.namespace, k.key) > (?, ?)");
+    params.push(...decodeKeyCursor(cursor));
+  }
+  const scan = limit * 5;
   const rows = await c.env.DB
     .prepare(
       `SELECT k.key, k.namespace, bt.text AS source_text, tt.text AS target_text
@@ -474,18 +538,23 @@ catalogRoutes.get("/:slug/qa", async (c) => {
        LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
        WHERE ${conds.join(" AND ")} ORDER BY k.namespace, k.key LIMIT ?`,
     )
-    .bind(base.id, target.id, ...params, String(limit * 5))
+    .bind(base.id, target.id, ...params, String(scan + 1))
     .all<{ key: string; namespace: string; source_text: string; target_text: string | null }>();
 
+  const list = rows.results ?? [];
   const issues = [];
-  for (const r of rows.results ?? []) {
+  let read = 0;
+  while (read < Math.min(list.length, scan) && issues.length < limit) {
+    const r = list[read++];
     const found = qaPair(r.source_text, r.target_text ?? "");
-    if (found.length > 0) {
-      issues.push({ key: r.key, namespace: r.namespace, language: target.tag, issues: found });
-      if (issues.length >= limit) break;
-    }
+    if (found.length > 0) issues.push({ key: r.key, namespace: r.namespace, language: target.tag, issues: found });
   }
-  return json({ language: target.tag, data: issues });
+  const last = list[read - 1];
+  return json({
+    language: target.tag,
+    data: issues,
+    next_cursor: read < list.length ? encodeKeyCursor(last.namespace, last.key) : null,
+  });
 });
 
 catalogRoutes.put("/:slug/translations", async (c) => {
@@ -893,13 +962,22 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   if (!keyRow) throw err(404, "not_found", "Key not found");
   const rows = await c.env.DB
     .prepare(
-      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at
+      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at, h.actor_id, u.name AS user_name
        FROM translation_history h
        JOIN translations t ON t.id = h.translation_id
+       LEFT JOIN users u ON h.actor_type = 'user' AND u.id = h.actor_id
        WHERE t.key_id = ? AND t.language_id = ?
        ORDER BY h.created_at DESC LIMIT 50`,
     )
     .bind(keyRow.id, lang.id)
-    .all();
-  return json({ data: rows.results ?? [] });
+    .all<Record<string, string | null>>();
+  // Project keys can stand in a public page, so only people who work in the project see the names of
+  // the others, as in its member list.
+  const named = a.type === "user";
+  return json({
+    data: (rows.results ?? []).map(({ actor_id, user_name, ...entry }) => ({
+      ...entry,
+      user: named && entry.actor_type === "user" && actor_id ? { id: actor_id, name: user_name ?? DELETED_ACCOUNT } : null,
+    })),
+  });
 });

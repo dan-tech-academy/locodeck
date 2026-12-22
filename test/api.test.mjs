@@ -506,6 +506,18 @@ test("namespaces isolated", async () => {
   );
   const obj = JSON.parse(expNs.text);
   assert.deepEqual(obj, { "e.404": "Not found" });
+
+  // the figures are those of the whole project, or of one namespace
+  const figures = async (query = "") => {
+    const { body } = await api(`/v1/projects/demo-app/stats${query}`, { token: state.token });
+    return Object.fromEntries([["keys", body.total_keys], ...body.languages.map((l) => [l.tag, [l.total_keys, l.translated, l.percent]])]);
+  };
+  const [all, usual] = [await figures(), await figures("?namespace=default")];
+  assert.deepEqual(await figures("?namespace=errors"), { keys: 1, en: [1, 1, 100], vi: [1, 0, 0] });
+  assert.equal(usual.keys, all.keys - 1);
+  assert.equal(usual.en[1], all.en[1] - 1);
+  assert.equal(usual.vi[1], all.vi[1]);
+  assert.deepEqual(await figures("?namespace=nothing"), { keys: 0, en: [0, 0, 100], vi: [0, 0, 100] });
 });
 
 test("unknown endpoint 404 envelope", async () => {
@@ -1000,6 +1012,55 @@ test("translations matrix: multi-language rows, filters", async () => {
   assert.equal(noLang.status, 400);
 });
 
+test("translations matrix: search finds a text in the key name, the base text or a requested language", async () => {
+  const slug = "search-demo";
+  const made = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Search demo", slug } });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  for (const tag of ["vi", "ru"]) {
+    assert.equal((await api(`/v1/projects/${slug}/languages`, { method: "POST", token: state.token, body: { tag } })).status, 201);
+  }
+  const longKey = "checkout.payment.errors.card_declined_insufficient_funds";
+  const letters = "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ абвгдежзийклмнопрстуфхцчшщъыьэюя ăâđêôơư ΟΔΟΣ οδος";
+  const texts = {
+    en: { "bus.next": "Next stop", "home.title": "Find your 100% electric bus", [longKey]: "Declined" },
+    vi: { "bus.next": "Điểm dừng tới", "home.title": "Tìm xe đi Đông Âu và Bắc Âu" },
+    ru: { "home.title": "Привет, Санкт-Петербург", letters, hello: "բարև".toUpperCase(), may: "μαΐου".toUpperCase() },
+  };
+  for (const [language, data] of Object.entries(texts)) {
+    const res = await api(`/v1/projects/${slug}/import`, { method: "POST", token: state.token, body: { language, format: "flat-json", data } });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+  }
+  const keys = async (query, path = "/translations/matrix") => {
+    const res = await api(`/v1/projects/${slug}${path}?${new URLSearchParams(query)}`, { token: state.token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data.map((r) => r.key);
+  };
+  const find = (search, languages = "vi", more = {}) => keys({ languages, search, ...more });
+
+  assert.deepEqual(await find("BUS"), ["bus.next", "home.title"], "key names and base texts, whatever the case of the letters");
+  assert.deepEqual(await find("điểm"), ["bus.next"], "a sentence that starts with a letter outside ASCII");
+  assert.deepEqual(await find("ПРИВЕТ", "ru"), ["home.title"]);
+  for (const text of ["đông âu", "Đông âu", "ĐÔNG ÂU", "đÔNG Âu", "xe đi đông âu và bắc âu"]) assert.deepEqual(await find(text), ["home.title"], text);
+  assert.deepEqual(await find("санкт-петербург", "ru"), ["home.title"], "capitals in the middle of a text");
+  assert.deepEqual(await find("dong au"), [], "an accent is part of its letter");
+  for (const text of ["ΟΔΟΣ ΟΔΟΣ", "οδος οδος"]) assert.deepEqual(await find(text, "ru"), ["letters"], "the two small forms of a sigma");
+  for (const [text, key] of [["բարև", "hello"], ["Բարև", "hello"], ["μαΐου", "may"]]) assert.deepEqual(await find(text, "ru"), [key], "a letter whose capital is several");
+  assert.deepEqual(await find(letters, "vi,ru", { missing: "1", state: "untranslated", q: "letter", namespace: "default" }), ["letters"], "more letters than one search folds");
+  assert.deepEqual(await find("привет", "vi"), [], "only the requested languages");
+  assert.deepEqual(await find("%"), ["home.title"], "no wildcards");
+  assert.deepEqual(await find("bus_next"), []);
+  assert.deepEqual(await find("bus", "vi,ru", { missing: "1" }), ["bus.next"], "together with a filter");
+  assert.deepEqual(await find("e", "vi", { limit: "1" }), ["bus.next"], "page by page");
+  assert.equal((await api(`/v1/projects/${slug}/translations/matrix?languages=vi&search=${"a".repeat(501)}`, { token: state.token })).status, 400);
+
+  // a key name longer than a LIKE pattern may be is found all the same, wherever key names are searched
+  for (const path of ["/keys", "/translations", "/translations/matrix"]) {
+    assert.deepEqual(await keys({ language: "vi", languages: "vi", q: longKey.toUpperCase() }, path), [longKey], path);
+    assert.deepEqual(await keys({ language: "vi", languages: "vi", q: "bus_next" }, path), ["bus.next"], path);
+  }
+  assert.equal((await api(`/v1/projects/${slug}`, { method: "DELETE", token: state.token })).status, 200);
+});
+
 test("ICU validation on write paths", async () => {
   await api("/v1/projects/demo-app/keys", { method: "POST", token: state.token, body: { key: "qa.icucheck" } });
 
@@ -1053,6 +1114,32 @@ test("QA endpoint flags placeholder mismatches", async () => {
   const codes = row.issues.map((i) => i.code);
   assert.ok(codes.includes("missing_placeholder"));
   assert.ok(row.issues.some((i) => i.detail === "{minutes}"));
+
+  // gaps are findings as well, unless they are left out
+  await api("/v1/projects/demo-app/keys", { method: "POST", token: state.token, body: { key: "qa.gap" } });
+  await api("/v1/projects/demo-app/translations", {
+    method: "PUT",
+    token: state.token,
+    body: { key: "qa.gap", language: "en", text: "Nothing here yet" },
+  });
+  const keysOf = async (query) => {
+    const keys = [];
+    for (let cursor = ""; cursor !== null; ) {
+      const page = await api(`/v1/projects/demo-app/qa?language=vi${query}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, { token: state.token });
+      assert.equal(page.status, 200);
+      keys.push(...page.body.data.map((r) => r.key));
+      cursor = page.body.next_cursor;
+    }
+    return keys;
+  };
+  const all = await keysOf("");
+  assert.ok(all.includes("qa.gap"));
+  const written = await keysOf("&missing=0");
+  assert.ok(written.includes("qa.placeholders"));
+  assert.ok(!written.includes("qa.gap"));
+  // page by page, however small, every key is checked once
+  assert.deepEqual(await keysOf("&limit=1"), all);
+  assert.deepEqual(await keysOf("&limit=1&missing=0"), written);
 
   const noLang = await api("/v1/projects/demo-app/qa", { token: state.token });
   assert.equal(noLang.status, 400);
@@ -1381,10 +1468,10 @@ test("imports far beyond 100 entries, and lists of 100 keys, stay within D1's pa
   assert.equal((await api("/v1/projects/bulk-import", { method: "DELETE", token: state.token })).status, 200);
 });
 
-test("sign-up settings: no browser check unless the instance turns Turnstile on", async () => {
+test("sign-in settings: no browser check unless the instance turns Turnstile on, no operator unless it names one", async () => {
   const config = await api("/v1/auth/config");
   assert.equal(config.status, 200);
-  assert.deepEqual(config.body, { turnstile_site_key: null, billing: false });
+  assert.deepEqual(config.body, { turnstile_site_key: null, billing: false, password_reset: true, site: null });
   // without Turnstile, a token sent anyway is ignored
   const signup = await api("/v1/auth/signup", {
     method: "POST",
