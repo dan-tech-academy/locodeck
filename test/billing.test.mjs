@@ -1014,6 +1014,51 @@ test("a state Polar modified before the one the account holds, applied after it,
   ]);
 });
 
+test("a state read from Polar before the one the account holds changes nothing, however late it is applied", { skip: SKIP }, async () => {
+  await startPolar();
+  const u = await newUser("read-order");
+  const id = `sub_${u.id}`;
+  const reported = () => webhook("subscription.updated", polar.subscriptions.get(id));
+  // A delivery that reads the subscription as it is now, and gets Polar's answer only after `meanwhile`.
+  async function overtakenBy(meanwhile) {
+    const then = polar.subscriptions.get(id);
+    const held = polar.hold("GET");
+    const slow = reported();
+    await held.arrived;
+    await meanwhile();
+    const now = polar.subscriptions.get(id);
+    polar.subscriptions.set(id, then);
+    held.release();
+    await slow;
+    polar.subscriptions.set(id, now);
+  }
+  const shown = async () => {
+    const { plan, subscription: sub } = await billing(u);
+    return [plan.id, plan.interval, sub.plan, sub.interval, sub.current_period_end];
+  };
+
+  // read by the month, before the switch to the year: a subscription that never changed until then
+  await webhook("subscription.active", subscription(u));
+  await overtakenBy(async () => {
+    assert.deepEqual((await choose(u, "plus", "year")).body, { changed: true, effective: "now" });
+    await reported();
+  });
+  const end = polar.subscriptions.get(id).current_period_end;
+  assert.deepEqual(await shown(), ["plus", "year", "plus", "year", end]);
+
+  // of two changes scheduled one after the other, which leave modified_at as it was, the last one waits
+  assert.deepEqual((await choose(u, "plus", "month")).body, { changed: true, effective: "next_period" });
+  await overtakenBy(async () => {
+    assert.deepEqual((await choose(u, "pro", "month")).body, { changed: true, effective: "next_period" });
+    await reported();
+  });
+  assert.deepEqual(await shown(), ["plus", "year", "pro", "month", end]);
+  // so the first one can be asked for again
+  assert.deepEqual((await choose(u, "plus", "month")).body, { changed: true, effective: "next_period" });
+  await reported();
+  assert.deepEqual(await shown(), ["plus", "year", "plus", "month", end]);
+});
+
 test("a revocation ends the plan even while Polar still reports the subscription active", { skip: SKIP }, async () => {
   const u = await newUser("revoked-live");
   const live = subscription(u);

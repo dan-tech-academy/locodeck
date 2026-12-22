@@ -9,6 +9,7 @@ Checked in Polar's sandbox on 2026-12-22 with API version 2026-10:
 - `proration_behavior: "next_period"` schedules the change in `pending_update` (`product_id`, `applies_at`). Scheduling or clearing one sends `subscription.updated` but leaves `modified_at` as it was. A second scheduled change replaces the first, and a change that applies at once removes it. At the renewal the scheduled product applies with its own interval, and the seats stay.
 - A subscription set to end refuses a product change with 403 `AlreadyCanceledSubscription`, and keeps its scheduled change when it is resumed.
 - `GET /v1/customers/external/{id}` answers 404 for an unknown account. `POST /v1/customers/` answers 422 when the external ID or the email (in any case) already belongs to a customer, or when the email's domain takes no mail. After a customer is deleted, the same external ID and email can be used again.
+- `modified_at` is null until a subscription changes for the first time; `created_at` is always there.
 - A checkout made with `customer_id` opens with that customer's email, locked.
 - Polar sends the buyer back to `success_url` with `customer_session_token` added to its query, in front of the `#…` part, which it keeps.
 
@@ -18,15 +19,16 @@ Checked in Polar's sandbox on 2026-12-22 with API version 2026-10:
 
 ## Data (`migrations/0015_yearly_plans.sql`)
 
-Four nullable columns on `account_plans`, no backfill:
+Five nullable columns on `account_plans`, no backfill:
 
 | Column | Holds |
 |---|---|
 | `billing_start`, `billing_end` | the period the subscription has been paid for |
 | `billing_interval` | how it is paid now: `month` or `year` |
 | `subscription_interval` | how it is paid from the next renewal, as `subscription_plan` is the plan from then |
+| `subscription_asked_at` | when Polar was asked for the state stored here |
 
-All four are null without a subscription and after one ended. A row from before the migration has a live subscription and nulls until Polar's next word about it: it reads as paid by the month, and its paid period as the credit period.
+The first four are null without a subscription and after one ended. A row from before the migration has a live subscription and nulls until Polar's next word about it: it reads as paid by the month, and its paid period as the credit period.
 
 `period_start` and `period_end` keep their meaning, the credit period, which every reservation and refund of credits depends on.
 
@@ -35,7 +37,8 @@ All four are null without a subscription and after one ended. A row from before 
 - `creditMonth(start, end, now)` gives the month of the paid period that `now` falls in. Month n runs from `start` plus n months to `start` plus n + 1 months, each counted from the original start and held to the month's last day (31 January, 28 February, 31 March).
 - A rest shorter than 15 days belongs to the month before it, so a subscription paid by the month always has one credit month, exactly its paid period, also when Polar's anchor day makes that a few days longer than a calendar month.
 - Before the start it is the first month, after the end the last one, so a state from an older period never starts a new month. A null start or end passes through, as today.
-- `applySubscription` keeps its rules and gets the credit month's bounds where it had the billing period's: a later month gives the full allowance, the same one gives nothing twice. It also stores the four columns; a state that starts earlier than the stored paid period of the same subscription leaves `billing_start` and `billing_end`.
+- `applySubscription` keeps its rules and gets the credit month's bounds where it had the billing period's: a later month gives the full allowance, the same one gives nothing twice. It also stores the five columns.
+- Of two states of the same subscription the one Polar changed later is newer. A scheduled change leaves `modified_at` as it was, so between equal ones the state that was asked for later is newer. An older state changes nothing, also when its answer comes last.
 - `getAccountPlan` starts the next credit month of a live subscription by itself when the month is over and the paid period is not. After the paid period's end it waits for Polar, as today. The update holds only for the row it read (the old `period_end` and the plan), so two requests renew once and a plan changed meanwhile is not given another plan's allowance.
 
 ## API

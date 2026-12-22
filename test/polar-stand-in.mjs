@@ -366,6 +366,7 @@ export const subscription = (user, fields = {}) => ({
   ...PERIOD,
   cancel_at_period_end: false,
   ended_at: null,
+  created_at: PERIOD.current_period_start,
   modified_at: null,
   pending_update: null,
   customer: { id: `cus_${user.id}`, external_id: user.id },

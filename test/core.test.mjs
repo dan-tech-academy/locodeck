@@ -732,6 +732,48 @@ test("a subscription state older than the one the account holds changes nothing;
   assert.deepEqual([account.plan, account.subscription_id, modified()], ["plus", "sub_2", "2026-12-01T00:00:00.000Z"]);
 });
 
+test("of two states of a subscription that Polar last changed at the same time, the one asked for later stays", { skip: NO_SQLITE }, async () => {
+  const at = (minute) => `2026-12-19T10:${String(minute).padStart(2, "0")}:00Z`;
+  const YEAR = { interval: "year", periodStart: "2026-12-19T10:00:00Z", periodEnd: "2027-12-19T10:00:00Z" };
+  // a paid year, which Polar's answers change only in what it renews to
+  for (const modifiedAt of [null, at(1)]) {
+    const db = database();
+    planRow(db);
+    const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState({ ...YEAR, modifiedAt, ...fields }), NOW);
+    const why = `modified_at ${modifiedAt}`;
+    const next = (account) => [account.subscription_plan, account.subscription_interval];
+    let account = await apply({ nextPlan: "pro", nextInterval: "month", askedAt: at(20) });
+    assert.deepEqual(next(account), ["pro", "month"], why);
+    account = await apply({ nextInterval: "month", askedAt: at(19) });
+    assert.deepEqual(next(account), ["pro", "month"], `${why}, asked for earlier`);
+    account = await apply({ nextInterval: "month", askedAt: at(20) });
+    assert.deepEqual(next(account), ["plus", "month"], `${why}, asked for at the same time`);
+    account = await apply({ askedAt: at(21) });
+    assert.deepEqual(next(account), ["plus", "year"], `${why}, asked for later`);
+    assert.equal(stored(db).subscription_asked_at, "2026-12-19T10:21:00.000Z");
+    // its end goes by the same order
+    account = await apply({ status: "canceled", ended: true, askedAt: at(20) });
+    assert.deepEqual([account.plan, account.subscription_status], ["plus", "active"], why);
+    account = await apply({ status: "canceled", ended: true, askedAt: at(22) });
+    assert.deepEqual([account.plan, account.subscription_status], ["free", "canceled"], why);
+  }
+
+  // a later change is newer though Polar was asked for it earlier, as for the answer to the change
+  // itself, and it applies whole, also with a period that starts earlier
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  await apply({ ...YEAR, modifiedAt: at(1), askedAt: at(20) });
+  let account = await apply({ interval: "month", periodStart: "2026-12-18T10:00:00Z", periodEnd: "2027-01-18T10:00:00Z", modifiedAt: at(2), askedAt: at(10) });
+  assert.deepEqual([account.billing_interval, account.billing_end], ["month", "2027-01-18T10:00:00.000Z"]);
+  // from then on it is the one the next is compared with
+  account = await apply({ interval: "month", nextPlan: "pro", periodStart: "2026-12-18T10:00:00Z", periodEnd: "2027-01-18T10:00:00Z", modifiedAt: at(2), askedAt: at(11) });
+  assert.equal(account.subscription_plan, "pro");
+  // the time of asking says nothing between two subscriptions
+  account = await apply({ subscriptionId: "sub_2", askedAt: at(3) });
+  assert.deepEqual([account.subscription_id, account.subscription_plan], ["sub_2", "plus"]);
+});
+
 test("unpaid ends a live plan for good, so a past_due state applied after it changes nothing", { skip: NO_SQLITE }, async () => {
   const db = database();
   planRow(db);

@@ -884,6 +884,8 @@ test("an upgrade is decided again from the subscription as Polar has it now, bef
   // a change made in Polar's portal, whose webhook has not come yet
   const changedInPortal = (fields) =>
     polar.subscriptions.set(id, { ...polar.subscriptions.get(id), ...fields, modified_at: new Date().toISOString() });
+  // taken back there, which is a change as well
+  const takenBack = () => onPlus(owner, 3, { modified_at: new Date().toISOString() });
 
   // set to end: 409, and the plan is not switched
   await onPlus(owner, 3);
@@ -895,14 +897,14 @@ test("an upgrade is decided again from the subscription as Polar has it now, bef
   assert.equal(polar.subscriptions.get(id).product_id, "prod_plus");
 
   // switched to Pro already: 409
-  await onPlus(owner, 3);
+  await takenBack();
   changedInPortal({ product_id: "prod_pro" });
   mark = polar.requests.length;
   assert.equal(expectError(await checkout(owner), 409, "conflict").message, "This account is already on Pro, paid by the month.");
   assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
 
   // ended: there is nothing to switch, so Pro is bought with a checkout, as once the webhook came
-  await onPlus(owner, 3);
+  await takenBack();
   changedInPortal({ status: "canceled", ended_at: new Date().toISOString() });
   mark = polar.requests.length;
   assert.match(expectStatus(await checkout(owner), 200).url, /^https:\/\/polar\.test\/checkout\//);

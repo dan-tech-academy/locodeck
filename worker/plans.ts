@@ -758,10 +758,13 @@ export type SubscriptionUpdate = {
   periodEnd: string | null;
   // true when the subscription no longer gives access (revoked or ended): the account goes back to Free
   ended: boolean;
-  // Polar's modified_at of this state: when the subscription last changed. A state of the stored
+  // When the subscription last changed in Polar, as of this state. A state of the stored
   // subscription that changed before the stored one is older and changes nothing. Null or absent
-  // for a state without one, which applies by the other rules alone.
+  // when that is not known.
   modifiedAt?: string | null;
+  // When Polar was asked for this state. It tells states apart that modified_at does not: a change
+  // scheduled for the next period leaves modified_at as it was.
+  askedAt?: string | null;
   // true when Polar reported the subscription revoked (subscription.revoked). Revocation is final in
   // Polar, so it ends the account's subscription even when the state read still looks live, as a
   // read from before the revocation would; a subscription the account does not hold changes nothing
@@ -799,12 +802,15 @@ const RANK_SQL = `CASE plan ${Object.entries(PLAN_RANK)
   .map(([id, rank]) => `WHEN '${id}' THEN ${rank}`)
   .join(" ")} ELSE 0 END`;
 
-// Whether a state of subscription `id` modified at `modified` is no older than the row's: true for
-// another subscription, a state without modified_at and a row without one. Equal times pass, so the
-// same state applies again (without its credits twice).
-const notOlder = (id: string, modified: string) =>
-  `(subscription_id IS NOT ${id} OR ${modified} IS NULL OR subscription_modified_at IS NULL
-    OR julianday(${modified}) >= julianday(subscription_modified_at))`;
+// Whether a state of subscription `id` is no older than the row's, which is true for another
+// subscription. The one Polar changed later (`modified`) is newer. Where that does not tell them
+// apart, being the same or missing, the one asked for later (`asked`) is; and where that is unknown,
+// one from an earlier paid period (`start`) is older. The same state is not older than itself, so it
+// applies again (without its credits twice).
+const notOlder = (id: string, modified: string, asked: string, start = "NULL") =>
+  `(subscription_id IS NOT ${id} OR CASE
+    WHEN julianday(${modified}) <> julianday(subscription_modified_at) THEN julianday(${modified}) > julianday(subscription_modified_at)
+    ELSE COALESCE(julianday(${asked}) >= julianday(subscription_asked_at), julianday(${start}) >= julianday(billing_start), 1) END)`;
 // How long a seat decrease in flight holds (seats_pending, set by POST /v1/billing/seats): longer
 // than any read of Polar that started before Polar applied the decrease takes to arrive, as the
 // change times out after 10 seconds and a read after 5. A state no newer than the one the decrease
@@ -816,15 +822,15 @@ export const SEAT_DECREASE_HOLD_MINUTES = 2;
 // Whether a state of subscription `id` modified at `modified`, applied at `now`, is held to the
 // seat decrease in flight: the decrease is for this subscription, started less than
 // SEAT_DECREASE_HOLD_MINUTES ago, and the state is no newer than the stored one, which is the one
-// the decrease started from (a newer state settles the decrease and clears it). Polar's modified_at
-// is null until a subscription first changes, so a state without one is no newer than any, and a
-// state with one is newer than a row without one: Polar's answer to the decrease itself has one.
+// the decrease started from (a newer state settles the decrease and clears it). A state that does not
+// say when it changed is no newer than any, and one that does is newer than a row that does not know:
+// Polar's answer to the decrease itself says so.
 const holdsDecrease = (id: string, modified: string, now: string) =>
   `(seats_pending IS NOT NULL AND subscription_id = ${id}
     AND julianday(${now}) < julianday(seats_pending_at) + ${SEAT_DECREASE_HOLD_MINUTES} / 1440.0
     AND (${modified} IS NULL OR (subscription_modified_at IS NOT NULL
       AND julianday(${modified}) <= julianday(subscription_modified_at))))`;
-// The modified_at to store with a state: the later of the stored and the new one for the same
+// The time of change to store with a state: the later of the stored and the new one for the same
 // subscription, the new one for another.
 const latestModified = (id: string, modified: string) =>
   `CASE WHEN subscription_id IS NOT ${id} THEN ${modified}
@@ -843,13 +849,11 @@ const latestModified = (id: string, modified: string) =>
  * stored subscription fields include the plan it renews on and how it is paid from then, so the
  * account shows a switch Polar scheduled for the next period while the plan stays until then.
  *
- * The paid period goes with the state, whole or not at all, except that a state of the stored
- * subscription never moves it to one that started earlier: such a state comes from an older period.
- * A subscription that ended has none.
+ * The paid period goes with the state. One that names no period leaves the stored subscription's as
+ * it is, and a subscription that ended has none.
  *
  * Deliveries read states that may reach this function in another order than Polar changed them in:
- * - A state of the stored subscription whose modified_at is older than the stored one changes
- *   nothing (a state without modified_at applies by the other rules alone).
+ * - A state of the stored subscription that is older than the stored one changes nothing (notOlder).
  * - A subscription that ended for good (canceled, incomplete_expired, unpaid) is never live again,
  *   so a live state of it applied afterwards changes nothing.
  * - A revocation (update.revoked) ends the stored subscription whatever the state read says and
@@ -888,6 +892,7 @@ export async function applySubscription(
   const periodStart = isoTime(update.periodStart, "periodStart");
   const periodEnd = isoTime(update.periodEnd, "periodEnd");
   const modifiedAt = isoTime(update.modifiedAt ?? null, "modifiedAt");
+  const askedAt = isoTime(update.askedAt ?? null, "askedAt");
   const holdStartedAt = update.holdStartedAt ?? null;
   // creates the row when the account has none, and renews a credit period that has ended
   await getAccountPlan(db, env, userId, now);
@@ -909,11 +914,12 @@ export async function applySubscription(
            period_end = CASE WHEN ${ends} THEN ?3 ELSE period_end END,
            plan_credits = CASE WHEN ${ends} THEN ?4 ELSE plan_credits END,
            subscription_id = ?1, subscription_status = ?5, subscription_plan = ?6,
-           subscription_modified_at = ${latestModified("?1", "?9")}, cancel_at_period_end = 0, updated_at = ?7,
+           subscription_modified_at = ${latestModified("?1", "?9")}, subscription_asked_at = ?13,
+           cancel_at_period_end = 0, updated_at = ?7,
            billing_start = NULL, billing_end = NULL, billing_interval = NULL, subscription_interval = NULL,
            seats_purchased = 0, seats_pending = NULL, seats_pending_at = NULL
          WHERE user_id = ?8 AND (subscription_id = ?1 OR (subscription_id IS NULL AND ?10 = 1))
-           AND (?11 = 1 OR ${notOlder("?1", "?9")})
+           AND (?11 = 1 OR ${notOlder("?1", "?9", "?13")})
            AND (?12 IS NULL OR (subscription_id = ?1 AND seats_pending_at = ?12))`,
       )
       .bind(
@@ -929,6 +935,7 @@ export async function applySubscription(
         update.ended ? 1 : 0,
         revoked ? 1 : 0,
         holdStartedAt,
+        askedAt,
       )
       .run();
     return getAccountPlan(db, env, userId, now);
@@ -940,7 +947,7 @@ export async function applySubscription(
   const month = creditMonth(periodStart, periodEnd, now);
   const newPeriod = "julianday(?2) > julianday(period_start)";
   const paid = periodStart !== null && periodEnd !== null;
-  const paidSince = "(subscription_id IS NOT ?6 OR (?15 IS NOT NULL AND (billing_start IS NULL OR julianday(?15) >= julianday(billing_start))))";
+  const namesPaid = "(subscription_id IS NOT ?6 OR ?15 IS NOT NULL)";
   const interval = update.interval ?? null;
   const upgrade = `?3 > ${RANK_SQL}`;
   // every SET reads the row as it was, so the hold is decided once for all three seat columns
@@ -951,16 +958,17 @@ export async function applySubscription(
          plan_credits = CASE WHEN ${newPeriod} OR ${upgrade} THEN ?4 ELSE min(plan_credits, ?4) END,
          period_start = CASE WHEN ${newPeriod} THEN ?2 ELSE period_start END,
          period_end = CASE WHEN ?5 IS NOT NULL AND julianday(?2) >= julianday(period_start) THEN ?5 ELSE period_end END,
-         billing_start = CASE WHEN ${paidSince} THEN ?15 ELSE billing_start END,
-         billing_end = CASE WHEN ${paidSince} THEN ?16 ELSE billing_end END,
+         billing_start = CASE WHEN ${namesPaid} THEN ?15 ELSE billing_start END,
+         billing_end = CASE WHEN ${namesPaid} THEN ?16 ELSE billing_end END,
          billing_interval = ?17, subscription_interval = ?18,
          subscription_id = ?6, subscription_status = ?7, subscription_plan = ?8,
-         subscription_modified_at = ${latestModified("?6", "?12")}, cancel_at_period_end = ?9, updated_at = ?10,
+         subscription_modified_at = ${latestModified("?6", "?12")}, subscription_asked_at = ?19,
+         cancel_at_period_end = ?9, updated_at = ?10,
          seats_purchased = CASE WHEN ${held} THEN min(?13, seats_pending) ELSE ?13 END,
          seats_pending = CASE WHEN ${held} THEN seats_pending END,
          seats_pending_at = CASE WHEN ${held} THEN seats_pending_at END
        WHERE user_id = ?11 AND (subscription_id IS NOT ?6 OR COALESCE(subscription_status, '') NOT IN ${FINAL_SQL})
-         AND ${notOlder("?6", "?12")}
+         AND ${notOlder("?6", "?12", "?19", "?15")}
          AND (?14 IS NULL OR (subscription_id = ?6 AND seats_pending_at = ?14))`,
     )
     .bind(
@@ -982,6 +990,7 @@ export async function applySubscription(
       paid ? periodEnd : null,
       interval,
       update.nextInterval ?? interval,
+      askedAt,
     )
     .run();
   return getAccountPlan(db, env, userId, now);

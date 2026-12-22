@@ -397,11 +397,12 @@ billingRoutes.post("/checkout", async (c) => {
  * be asked or has no such subscription.
  */
 async function liveSubscriptionState(env: Bindings, config: BillingConfig, subscriptionId: string): Promise<Record<string, unknown>> {
+  const askedAt = nowIso();
   const live = await getSubscription(env, subscriptionId);
   if (!live) {
     throw err(502, "billing_unavailable", "Polar, the payment provider, did not find this account's subscription. Try again in a minute.");
   }
-  await applySubscriptionState(env, config, "subscription.updated", { ...live, id: subscriptionId });
+  await applySubscriptionState(env, config, "subscription.updated", { ...live, id: subscriptionId }, askedAt);
   return live;
 }
 
@@ -514,6 +515,7 @@ billingRoutes.post("/seats", async (c) => {
   if (seats === purchased) throw err(409, "conflict", `The subscription already has ${seatsLabel(seats)} for the people you invite.`);
 
   let updated: Record<string, unknown>;
+  const since = nowIso();
   if (seats > purchased) {
     updated = await setSubscriptionSeats(c.env, subscriptionId, seats + 1, "invoice");
   } else {
@@ -521,7 +523,6 @@ billingRoutes.post("/seats", async (c) => {
     // the one just read, which its answer to the change is, a state no newer cannot put the previous
     // count back (applySubscription). A webhook delivered meanwhile reads Polar before it applies the
     // change, so without the hold it would.
-    const since = new Date().toISOString();
     const lowered = await db
       .prepare(
         `UPDATE account_plans SET seats_purchased = ?2, seats_pending = ?2, seats_pending_at = ?3
@@ -551,7 +552,7 @@ billingRoutes.post("/seats", async (c) => {
       throw e;
     }
   }
-  await applySubscriptionState(c.env, config, "subscription.updated", { ...updated, id: subscriptionId });
+  await applySubscriptionState(c.env, config, "subscription.updated", { ...updated, id: subscriptionId }, since);
   const after = await getAccountPlan(db, c.env, actor.userId);
   return json({ seats: { allowed: seatsAllowed(after), used: await countSeatsUsed(db, actor.userId), purchased: after.seats_purchased } });
 });
@@ -654,8 +655,9 @@ const productIdOf = (data: Record<string, unknown>) => str(data.product_id) ?? (
  * A subscription event says only that the subscription changed: its state comes from Polar now,
  * since Polar delivers events in no particular order and retries failed ones for hours, so the
  * payload may be older than what the account already shows. Two deliveries may still read states on
- * either side of a change and apply them in the other order, so the state's modified_at goes along:
- * a state older than the one the account holds changes nothing (applySubscription).
+ * either side of a change and apply them in the other order, so the state's modified_at goes along,
+ * and the time Polar was asked for it: a state older than the one the account holds changes nothing
+ * (applySubscription).
  *
  * A subscription Polar does not have changes nothing, and is logged. The state names the plan its
  * product sells and how it is paid, what a scheduled switch makes of both, its status and the period
@@ -669,6 +671,7 @@ const productIdOf = (data: Record<string, unknown>) => str(data.product_id) ?? (
 async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type: string, data: Record<string, unknown>): Promise<void> {
   const subscriptionId = str(data.id);
   if (!subscriptionId || subscriptionId.length > 100) return;
+  const askedAt = nowIso();
   const subscription = await getSubscription(env, subscriptionId);
   if (!subscription) {
     // Most likely POLAR_ACCESS_TOKEN belongs to another organization than the webhook endpoint.
@@ -682,7 +685,7 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
     );
     return;
   }
-  await applySubscriptionState(env, config, type, { ...subscription, id: subscriptionId });
+  await applySubscriptionState(env, config, type, { ...subscription, id: subscriptionId }, askedAt);
 }
 
 /**
@@ -690,14 +693,15 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
  * change the instance asked for (seats), which then shows at once instead of when the webhook that
  * follows arrives. `type` is the event that reported it; only subscription.revoked changes how it
  * applies. The state carries the subscription's seats, whose member seats the account then has.
- * `holdStartedAt` makes it apply only while that seat decrease's hold is still stored
- * (SubscriptionUpdate in worker/plans.ts).
+ * `askedAt` is when the request it answers was sent. `holdStartedAt` makes it apply only while that
+ * seat decrease's hold is still stored (SubscriptionUpdate in worker/plans.ts).
  */
 async function applySubscriptionState(
   env: Bindings,
   config: BillingConfig,
   type: string,
   subscription: Record<string, unknown>,
+  askedAt: string,
   holdStartedAt: string | null = null,
 ): Promise<void> {
   const subscriptionId = str(subscription.id);
@@ -728,7 +732,9 @@ async function applySubscriptionState(
     periodStart: dateOrNull(subscription.current_period_start),
     periodEnd: dateOrNull(subscription.current_period_end),
     ended,
-    modifiedAt: dateOrNull(subscription.modified_at),
+    // Polar gives no modified_at to a subscription that never changed since it was made
+    modifiedAt: dateOrNull(subscription.modified_at) ?? dateOrNull(subscription.created_at),
+    askedAt,
     revoked,
     seats: subscriptionSeats(subscription),
     holdStartedAt,
@@ -763,6 +769,7 @@ export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<
     .all<{ user_id: string; subscription_id: string; seats_pending_at: string }>();
   for (const row of rows.results ?? []) {
     let live: Record<string, unknown> | null;
+    const askedAt = nowIso();
     try {
       live = await getSubscription(env, row.subscription_id);
     } catch (e) {
@@ -777,7 +784,7 @@ export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<
       continue;
     }
     if (live) {
-      await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id }, row.seats_pending_at);
+      await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id }, askedAt, row.seats_pending_at);
     }
     // the same hold, when the state did not end it
     await env.DB.prepare(
