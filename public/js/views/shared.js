@@ -389,7 +389,8 @@ export async function openProject(ctx, ...paths) {
   }
 }
 
-// The address of the strings page with some of its filters set.
+// The address of the strings page with some of its filters set. `open` opens the string whose key is
+// `q`, in the namespace it names.
 export function stringsHref(slug, params = {}) {
   const qs = Object.entries(params)
     .filter(([, v]) => v !== "" && v !== null && v !== undefined && v !== false)

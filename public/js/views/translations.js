@@ -450,6 +450,25 @@ export async function render(ctx) {
     if (now) merge(now, askedAt);
     return now || null;
   };
+  // The string of that name. More strings than the first page holds can show the same text, so one that
+  // is not there is looked for by itself and stands first.
+  const stringNamed = async (key, namespace) => {
+    const it = (r) => r.key === key && r.namespace === namespace;
+    if (rows.some(it)) return rows.find(it);
+    for (let from = ""; from !== null; ) {
+      const askedAt = Date.now();
+      const page = await api(projectPath(slug, `/translations/matrix?languages=${enc((shown.length ? shown : [base.tag]).join(","))}&namespace=${enc(namespace)}&q=${enc(key)}&limit=200${from ? `&cursor=${enc(from)}` : ""}`), { signal: ctx.signal });
+      const now = page.data.find(it);
+      if (now) {
+        const row = merge(now, askedAt);
+        rows.unshift(row);
+        paint();
+        return row;
+      }
+      from = page.next_cursor;
+    }
+    return null;
+  };
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
 
@@ -1182,13 +1201,15 @@ export async function render(ctx) {
 
   paintCounts();
   if (ctx.query.get("new") && !noStrings()) openNew();
-  const opens = Boolean(ctx.query.get("open"));
+  // a link that opens a string has its key as the search, and its namespace here
+  const namespace = ctx.query.get("open");
   await load("new");
   if (ctx.signal.aborted) return;
   if (ctx.query.get("new")) $("[data-new] form")?.elements.key.focus({ preventScroll: true });
-  if (opens && rows.length) {
-    const row = rows.find((r) => r.key === q) || rows[0];
-    openCell(row, shown.find((t) => FITS[filter](stateOf(row, t))) || shown[0] || base.tag);
+  if (namespace) {
+    const row = await stringNamed(q, namespace).catch(() => null);
+    if (ctx.signal.aborted) return;
+    if (row) openCell(row, shown.find((t) => FITS[filter](stateOf(row, t))) || shown[0] || base.tag);
   }
   keepAddress();
   if (shown.length) loadSlips(shown);

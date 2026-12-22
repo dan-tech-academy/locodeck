@@ -118,7 +118,7 @@ function slipTile(slug, base, found) {
   const { lang, row, item } = found[0];
   const tags = new Set(found.map((f) => f.lang.tag));
   const where = tags.size === 1 ? langName(lang) : `${tags.size} languages`;
-  return html`<a class="tile tile--warn slip in" href="${stringsHref(slug, { langs: lang.tag, q: item.key, open: true })}">
+  return html`<a class="tile tile--warn slip in" href="${stringsHref(slug, { langs: lang.tag, q: item.key, open: item.namespace })}">
     <h2 class="t-head">${found.length === 1 ? "1 slip" : `${fmtNumber(found.length)} slips`} in ${where}</h2>
     <div class="slip__demo"><p lang="${base.tag}"><span>${withHoles(row?.base_text ?? item.key)}</span></p><p lang="${lang.tag}"><span>${withHoles(row?.translations?.[lang.tag]?.text ?? "")}</span>${chip(slipText(item.issues[0]), "warn", { icon: "alert-triangle" })}</p></div>
   </a>`;
