@@ -5,14 +5,15 @@
 //
 // With plans, Polar goes first: it ends the subscription at once and removes the customer's personal
 // details, and nothing is refunded. If Polar cannot do that now, nothing is deleted, so nobody keeps
-// paying for an account that is gone.
+// paying for an account that is gone. Once begun, a deletion goes on when the person closes the page.
 //
 // What stays belongs to someone else. In other people's projects the translations remain, and the API
 // keys and webhooks the person made there stay on hold, as when a member leaves (creatorAccess in
 // worker/core.ts), until the project's owner deletes them or points a webhook elsewhere. They and the
 // history hold the account's random id, which leads to no name any more. For 30 days that id stays in
 // deleted_accounts, for a checkout paid after the account went (worker/billing.ts), and in the daily
-// usage totals.
+// usage totals. An invite someone else sent to the address stays theirs until it is answered or
+// cancelled.
 
 import type { Context } from "hono";
 import { requireSessionUser, verifyPassword } from "./auth.ts";
@@ -20,9 +21,9 @@ import { deleteProjects, deleteScreenshotObjects, screenshotsOf } from "./deleti
 import type { StoredScreenshot } from "./deletion.ts";
 import { limitAuthAttempt } from "./limits.ts";
 import { LIVE_SUBSCRIPTION_STATUSES, billingEnabled } from "./plans.ts";
-import { deleteCustomer } from "./polar.ts";
+import { endCustomer } from "./polar.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { err, json, jsonObject, nowIso, reqString } from "./util.ts";
+import { err, inBackground, json, jsonObject, nowIso, reqString } from "./util.ts";
 
 type Ctx = Context<{ Bindings: Bindings; Variables: Variables }>;
 
@@ -40,34 +41,40 @@ export async function deleteAccountHandler(c: Ctx): Promise<Response> {
   if (!(await verifyPassword(password, user.password_hash))) {
     throw err(403, "forbidden", "That is not your password", { field: "password" });
   }
-  await endPayments(c.env, user.id);
-  await deleteEverything(c.env, user.id);
+  // Cloudflare may stop a request whose client is gone, and this one must not stop halfway.
+  const deletion = endPayments(c.env, user.id).then((ended) => deleteEverything(c.env, user.id, ended));
+  inBackground(c, deletion.catch(() => {}));
+  await deletion;
   return json({ ok: true });
 }
 
+type StoredSubscription = { subscription_id: string | null; subscription_status: string | null };
+const subscriptionOf = (db: D1Database, userId: string) =>
+  db.prepare("SELECT subscription_id, subscription_status FROM account_plans WHERE user_id = ?").bind(userId);
+// the subscription that keeps charging, if there is one
+const liveSubscription = (row: StoredSubscription | null | undefined): string | null =>
+  row && LIVE_SUBSCRIPTION_STATUSES.has(row.subscription_status ?? "") ? row.subscription_id : null;
+
 // Polar is asked whenever plans are sold, also for an account on Free: a checkout may have been paid
 // a moment ago, and a credit pack leaves a customer without a subscription. With billing turned off
-// since, it is asked only about a subscription that was live, which must not keep charging.
-async function endPayments(env: Bindings, userId: string): Promise<void> {
-  if (!billingEnabled(env)) {
-    const account = await env.DB
-      .prepare("SELECT subscription_status FROM account_plans WHERE user_id = ? AND subscription_id IS NOT NULL")
-      .bind(userId)
-      .first<{ subscription_status: string | null }>();
-    if (!account || !LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? "")) return;
-  }
-  await deleteCustomer(env, userId);
+// since, it is asked only about a subscription that was live, which must not keep charging. Returns
+// the subscription that ended here.
+async function endPayments(env: Bindings, userId: string): Promise<string | null> {
+  const live = liveSubscription(await subscriptionOf(env.DB, userId).first<StoredSubscription>());
+  if (live !== null || billingEnabled(env)) await endCustomer(env, userId, live);
+  return live;
 }
 
-async function deleteEverything(env: Bindings, userId: string): Promise<void> {
+async function deleteEverything(env: Bindings, userId: string, ended: string | null): Promise<void> {
   const db = env.DB;
   const owned = { ownerId: userId };
   // The images go first: if storage fails, the account is still there to try again with.
   const before = await screenshotsOf(db, owned).all<StoredScreenshot>();
   await deleteScreenshotObjects(env, before.results ?? []);
   const grants = "(SELECT id FROM oauth_grants WHERE user_id = ?1)";
-  const [left] = await db.batch<StoredScreenshot>([
+  const [shots, plan] = await db.batch<unknown>([
     screenshotsOf(db, owned),
+    subscriptionOf(db, userId),
     ...deleteProjects(db, owned),
     ...[
       "DELETE FROM team_invite_projects WHERE invite_id IN (SELECT id FROM team_invites WHERE owner_id = ?1)",
@@ -86,12 +93,18 @@ async function deleteEverything(env: Bindings, userId: string): Promise<void> {
     db.prepare("INSERT INTO deleted_accounts (id, deleted_at) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING").bind(userId, nowIso()),
     db.prepare("DELETE FROM users WHERE id = ?1").bind(userId),
   ]);
-  // An image someone added in between. The account is gone by now, so a failure is only logged.
+  // What came in between: an image someone added, a checkout that was paid. The account is gone by
+  // now, so a failure is only logged. One paid from here on ends when Polar reports it (billing.ts).
   const removed = new Set((before.results ?? []).map((s) => s.id));
-  const late = (left.results ?? []).filter((s) => !removed.has(s.id));
+  const late = ((shots.results ?? []) as StoredScreenshot[]).filter((s) => !removed.has(s.id));
   await deleteScreenshotObjects(env, late).catch(() => {
     const objects = late.map((s) => `${s.project_id}/${s.key_id}/${s.id}`);
     console.error(JSON.stringify({ level: "error", message: "screenshots of a deleted account are still in storage", objects }));
+  });
+  const live = liveSubscription((plan.results as StoredSubscription[] | undefined)?.[0]);
+  if (live === null || live === ended) return;
+  await endCustomer(env, userId, live).catch(() => {
+    console.error(JSON.stringify({ level: "error", message: "a subscription of a deleted account may still charge: end it in Polar", subscription_id: live }));
   });
 }
 

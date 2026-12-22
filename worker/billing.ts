@@ -35,13 +35,12 @@ import {
   createCheckout,
   createPortalSession,
   creditPacks,
-  deleteCustomer,
+  endCustomer,
   getSubscription,
   planPrice,
   polarRefused,
   productPrice,
   productPrices,
-  revokeSubscription,
   setSubscriptionSeats,
   subscriptionSeats,
   switchSubscription,
@@ -528,12 +527,14 @@ async function rawBody(req: Request, max: number): Promise<Uint8Array | null> {
   return body;
 }
 
-// The ID of the locodeck user a subscription or an order is about: the customer's external ID, which
-// checkout sets to the user, else the user_id checkout put in the metadata.
+// The ID of the locodeck user a subscription or an order is about: the user_id checkout put in its
+// metadata, else the customer's external ID. Checkout names the user as the customer too, but Polar
+// keeps one customer per email address, and one it had before keeps the external ID it had: that of
+// another account, or none.
 function eventUserId(data: Record<string, unknown>): string | null {
   const customer = isObject(data.customer) ? data.customer : {};
   const metadata = isObject(data.metadata) ? data.metadata : {};
-  const id = str(customer.external_id) ?? str(metadata.user_id);
+  const id = str(metadata.user_id) ?? str(customer.external_id);
   return id === null || id.length > 100 ? null : id;
 }
 
@@ -547,18 +548,15 @@ async function eventUser(db: D1Database, data: Record<string, unknown>): Promise
 
 /**
  * A payment for an account deleted on this instance (worker/account.ts): a checkout it had open was
- * paid afterwards. The customer the payment left in Polar goes, which ends what they subscribed to,
- * and the subscription, if that is what was bought, ends on its own too, in case Polar no longer
- * knows its customer by the account: nobody keeps paying for an account that is gone. A failure
- * fails the delivery, and Polar's retry tries again; the subscription goes last, since the retry
- * leaves one that has ended alone. A user this instance never had is left alone: they may belong to
- * another instance that sells through the same Polar organization.
+ * paid afterwards. The customer the payment left in Polar goes, and the subscription, if that is what
+ * was bought, ends: nobody keeps paying for an account that is gone. A failure fails the delivery, and
+ * Polar's retry tries again. A user this instance never had is left alone: they may belong to another
+ * instance that sells through the same Polar organization.
  */
 async function endPaymentOfDeleted(env: Bindings, data: Record<string, unknown>, subscriptionId: string | null): Promise<void> {
   const userId = eventUserId(data);
   if (userId === null || !(await wasDeleted(env.DB, userId))) return;
-  await deleteCustomer(env, userId);
-  if (subscriptionId !== null) await revokeSubscription(env, subscriptionId);
+  await endCustomer(env, userId, subscriptionId);
   console.warn(
     JSON.stringify({
       level: "warn",

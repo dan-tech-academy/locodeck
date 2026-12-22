@@ -298,8 +298,8 @@ export async function createCheckout(env: Bindings, request: CheckoutRequest): P
     success_url: request.successUrl,
     return_url: request.returnUrl,
     ...(request.customerIp ? { customer_ip_address: request.customerIp } : {}),
-    // copied to the subscription or order, so a webhook still names the user if the customer has
-    // no external ID
+    // copied to the subscription or order, so a webhook names the user whatever external ID the
+    // customer has (eventUserId in worker/billing.ts)
     metadata: { user_id: request.userId },
   });
   return addressIn(env, answer, "url", "/v1/checkouts/");
@@ -382,14 +382,16 @@ export async function createPortalSession(env: Bindings, userId: string, returnU
 // ---------- a deleted account ----------
 
 // Deletes the user's Polar customer, if there is one: Polar cancels every subscription of theirs at
-// once, with no refund, and replaces their name, email and billing address with anonymous values.
-// The records of what was paid stay with Polar, which has to keep them as the seller.
-export async function deleteCustomer(env: Bindings, userId: string): Promise<void> {
+// once, with no refund, and replaces their email with a hash of it, their name too unless they gave a
+// tax ID, and clears their billing address. The records of what was paid stay with Polar, which has
+// to keep them as the seller.
+//
+// Then ends the subscription, unless it has ended already. Polar may have its customer without the
+// account's id: it keeps one customer per email address, and one it had before a checkout keeps the
+// id it had. The subscription goes last, so that a call which failed halfway can be made again.
+export async function endCustomer(env: Bindings, userId: string, subscriptionId: string | null): Promise<void> {
   await polarRequest(env, "DELETE", `/v1/customers/external/${encodeURIComponent(userId)}?anonymize=true`, undefined, { missing: "null" });
-}
-
-// Ends a subscription at once, with no refund, unless it has ended already.
-export async function revokeSubscription(env: Bindings, subscriptionId: string): Promise<void> {
+  if (subscriptionId === null) return;
   await polarRequest(env, "DELETE", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, undefined, {
     missing: "null",
     already: "AlreadyCanceledSubscription",

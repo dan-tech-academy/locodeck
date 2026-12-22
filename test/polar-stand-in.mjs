@@ -59,7 +59,9 @@ export const polar = {
   failSeatsStatus: 500,
   // while above 0, DELETE /v1/customers/external/:id answers 500, one fewer each time
   failCustomers: 0,
-  // requests to a subscription held until a test releases them (see hold)
+  // while above 0, DELETE /v1/subscriptions/:id answers 500, one fewer each time
+  failRevocations: 0,
+  // requests to a subscription or a customer held until a test releases them (see hold)
   holds: [],
   // what a switch to another product does to a subscription's seats: "keep" them, or "reset" them to
   // the product's minimum of one, as Polar might when the new product prices seats on its own
@@ -67,7 +69,7 @@ export const polar = {
   since(mark) {
     return this.requests.slice(mark);
   },
-  // Holds the next request with `method` to a subscription until `release()` is called: `arrived`
+  // Holds the next request with `method` to a subscription or a customer until `release()` is called: `arrived`
   // resolves once it has come in, so a test can act while the instance waits on Polar. Release it
   // within a few seconds, before the instance gives up waiting.
   hold(method) {
@@ -126,18 +128,24 @@ const standIn = createServer((req, res) => {
       polar.checkouts++;
       return answer(res, 201, { id: `chk_${polar.checkouts}`, url: `https://polar.test/checkout/chk_${polar.checkouts}` });
     }
-    const subscription = /^\/v1\/subscriptions\/([^/]+)$/.exec(path);
-    if (subscription && (req.method === "GET" || req.method === "PATCH")) {
-      const id = decodeURIComponent(subscription[1]);
+    const answerWhenReleased = (reply) => {
       const held = polar.holds.findIndex((h) => h.method === req.method);
-      if (held < 0) return answerSubscription(res, req.method, id, body);
+      if (held < 0) return reply();
       const [hold] = polar.holds.splice(held, 1);
       hold.arrive();
-      return void hold.released.then(() => answerSubscription(res, req.method, id, body));
+      hold.released.then(reply);
+    };
+    const subscription = /^\/v1\/subscriptions\/([^/]+)$/.exec(path);
+    if (subscription && (req.method === "GET" || req.method === "PATCH")) {
+      return answerWhenReleased(() => answerSubscription(res, req.method, decodeURIComponent(subscription[1]), body));
     }
-    if (subscription && req.method === "DELETE") return revokeSubscription(res, decodeURIComponent(subscription[1]));
+    if (subscription && req.method === "DELETE") {
+      return answerWhenReleased(() => revokeSubscription(res, decodeURIComponent(subscription[1])));
+    }
     const customer = /^\/v1\/customers\/external\/([^/]+)$/.exec(path);
-    if (customer && req.method === "DELETE") return deleteCustomer(res, decodeURIComponent(customer[1]));
+    if (customer && req.method === "DELETE") {
+      return answerWhenReleased(() => deleteCustomer(res, decodeURIComponent(customer[1])));
+    }
     if (req.method === "POST" && path === "/v1/customer-sessions/") {
       return answer(res, 201, { token: "polar_cst_test", customer_portal_url: `https://polar.test/portal?customer=${body?.external_customer_id}` });
     }
@@ -175,6 +183,10 @@ function endSubscription(id) {
 
 // DELETE /v1/subscriptions/{id} revokes a subscription, once.
 function revokeSubscription(res, id) {
+  if (polar.failRevocations > 0) {
+    polar.failRevocations--;
+    return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+  }
   const found = polar.subscriptions.get(id);
   if (!found) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
   if (found.ended_at) return answer(res, 403, { error: "AlreadyCanceledSubscription", detail: "Already canceled" });

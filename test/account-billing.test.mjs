@@ -4,6 +4,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { STATE, d1 } from "./local-d1.mjs";
 import { BASE, SECRET, deliver, polar, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
 
@@ -11,9 +12,10 @@ const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database
 const RUN = randomBytes(4).toString("hex");
 const PASSWORD = "password123";
 
-async function call(method, path, { token, body } = {}) {
+async function call(method, path, { token, body, signal } = {}) {
   const res = await fetch(`${BASE}${path}`, {
     method,
+    signal,
     headers: {
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
       ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -38,6 +40,7 @@ const rowsOf = (user) =>
 // what the instance asked Polar to delete since `mark`
 const deletions = (mark) => polar.since(mark).filter((r) => r.method === "DELETE").map((r) => `${r.path}${r.query.anonymize ? `?anonymize=${r.query.anonymize}` : ""}`);
 const customer = (user) => `/v1/customers/external/${user.id}?anonymize=true`;
+const revocation = (id) => `/v1/subscriptions/${id}`;
 
 before(async () => {
   if (!SKIP) await startPolar();
@@ -82,7 +85,7 @@ test("deleting an account with a live subscription ends it in Polar, with the cu
 
   mark = polar.requests.length;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
-  assert.deepEqual(deletions(mark), [customer(user)]);
+  assert.deepEqual(deletions(mark), [customer(user), revocation(`sub_${user.id}`)]);
   assert.equal(polar.subscriptions.get(`sub_${user.id}`).status, "canceled");
   assert.equal(await signedIn(user), false);
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
@@ -94,6 +97,54 @@ test("deleting an account with a live subscription ends it in Polar, with the cu
   }
   assert.deepEqual(deletions(mark), []);
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
+});
+
+test("a subscription ends with the account also when Polar has its customer without the account's id", { skip: SKIP }, async () => {
+  // Polar has one customer per email address. A checkout paid with the address of one it already had
+  // goes to that customer, whose external ID stays as it was.
+  const user = await newUser("known-before");
+  const id = `sub_${user.id}`;
+  await webhook("subscription.active", subscription(user, { customer: { id: `cus_before_${user.id}`, external_id: null } }));
+  assert.equal(d1(`SELECT plan FROM account_plans WHERE user_id = '${user.id}'`)[0].plan, "plus");
+
+  // while Polar cannot end it, the account stays
+  polar.failRevocations = 1;
+  assert.equal((await deleteAccount(user)).status, 502);
+  assert.equal(polar.subscriptions.get(id).status, "active");
+  assert.equal(await signedIn(user), true);
+
+  assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
+  assert.equal(polar.subscriptions.get(id).status, "canceled");
+  assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
+});
+
+test("a subscription that arrives while its account is being deleted ends too", { skip: SKIP }, async () => {
+  const user = await newUser("meanwhile");
+  const id = `sub_${user.id}`;
+  const held = polar.hold("DELETE");
+  const deleted = deleteAccount(user);
+  await held.arrived;
+  await webhook("subscription.active", subscription(user, { customer: { id: `cus_before_${user.id}`, external_id: null } }));
+  held.release();
+  assert.deepEqual(await deleted, { status: 200, body: { ok: true } });
+  assert.equal(polar.subscriptions.get(id).status, "canceled");
+  assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
+});
+
+test("a deletion goes through when the person closes the page before it is done", { skip: SKIP }, async () => {
+  const user = await newUser("impatient");
+  await webhook("subscription.active", subscription(user));
+  const held = polar.hold("DELETE");
+  const page = new AbortController();
+  const deleted = call("DELETE", "/v1/me", { token: user.token, body: { password: PASSWORD }, signal: page.signal });
+  await held.arrived;
+  page.abort();
+  await assert.rejects(deleted, { name: "AbortError" });
+  await delay(300);
+  held.release();
+  for (let i = 0; i < 50 && (await signedIn(user)); i++) await delay(100);
+  assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
+  assert.equal(polar.subscriptions.get(`sub_${user.id}`).status, "canceled");
 });
 
 test("an account that never paid is deleted too, and Polar knows no such customer", { skip: SKIP }, async () => {
