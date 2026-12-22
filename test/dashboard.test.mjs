@@ -181,8 +181,8 @@ test("the words gauge measures what the account holds against the plan being loo
   const { wordsGauge } = billing;
   const account = { usage: { words: 17420 } };
   assert.deepEqual(wordsGauge(account, { words: 20000 }), { level: 87.1, n: "17,420", line: "of 20,000 in all languages", full: false });
-  assert.deepEqual(wordsGauge({ usage: { words: 20000 } }, { words: 20000 }), { level: 100, n: "20,000", line: "Full", full: true });
-  assert.deepEqual(wordsGauge(account, { words: 10000 }), { level: 100, n: "17,420", line: "over 10,000", full: true });
+  assert.deepEqual(wordsGauge({ usage: { words: 20000 } }, { words: 20000 }), { level: 100, n: "20,000", line: "Full until you delete some", full: true });
+  assert.deepEqual(wordsGauge(account, { words: 10000 }), { level: 100, n: "17,420", line: "over 10,000 until you delete some", full: true });
   assert.equal(wordsGauge(account, { words: null }).line, "no limit");
   assert.equal(wordsGauge(account, { words: null }).full, false);
   assert.equal(wordsGauge({}, { words: 20000 }).n, "0");

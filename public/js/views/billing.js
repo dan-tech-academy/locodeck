@@ -127,7 +127,7 @@ export function wordsGauge(account, plan) {
   const n = fmtNumber(words);
   if (isUnlimited(plan.words)) return { level: 4, n, line: "no limit", full: false };
   const limit = Number(plan.words) || 0;
-  const line = words > limit ? `over ${fmtNumber(limit)}` : words === limit ? "Full" : `of ${fmtNumber(limit)} in all languages`;
+  const line = words < limit ? `of ${fmtNumber(limit)} in all languages` : `${words > limit ? `over ${fmtNumber(limit)}` : "Full"} until you delete some`;
   return { level: usagePercent(words, limit), n, line, full: words >= limit };
 }
 
