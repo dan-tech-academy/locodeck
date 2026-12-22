@@ -30,7 +30,7 @@ After the consent page the app gets `iss` back, which has to equal the issuer it
 
 ## Tests
 
-- New suite `test/site.test.mjs` against the plain test server, listed in the first group of `test/run.mjs`. That server already has `SITE_URL` `https://locodeck.example.com` and `SITE_OLD_HOSTS` `old.locodeck.example.com`; `node:http` can send that `Host`.
+- New suite `test/site.test.mjs` against the plain test server, listed in the first group of `runs` in `test/run.mjs`. That server already has `SITE_URL` `https://locodeck.example.com` and `SITE_OLD_HOSTS` `old.locodeck.example.com`; `node:http` can send that `Host`.
 - Every page path moves with its query, for `GET` and `HEAD`; another method does not move; the API, MCP, metadata, installers, SDK and a style sheet on the old host answer as on any host.
 - Another host, a host that only ends in an old one, and the new address itself do not move. The unit cases of the decision (bad `SITE_URL`, spaces and case in the list, the new host in the list) call `worker/site.ts` directly.
 - Every `public/*.html` is in both the page list and `run_worker_first`, so a page added later cannot be forgotten.

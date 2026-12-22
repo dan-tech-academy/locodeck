@@ -41,7 +41,7 @@ All four are null without a subscription and after one ended. A row from before 
 ## API
 
 - `GET /v1/billing/plans`: every plan gains `yearly`, `{ price, seat_price }` in the shape of the monthly pair, or null when the plan is not sold by the year (Free, billing off, no yearly product). Its prices are null when Polar cannot be reached.
-- `POST /v1/billing/checkout` takes `interval`, `month` (default) or `year`. 400 `validation` with `field: "interval"` for another value, for a plan not sold that way, and with a credit pack.
+- `POST /v1/billing/checkout` takes `interval`, `month` or `year`. Without one a plan is paid the way the account pays now, or by the month. 400 `validation` with `field: "interval"` for another value, for a plan not sold that way, and with a credit pack.
 - `GET /v1/billing`: `plan.interval` is how the plan is paid now, null for a plan without a live subscription. `subscription.interval` is how it is paid from the next renewal, null once it ended. `subscription.current_period_end` is the paid period's end; `credits.period_start` and `credits.period_end` are the credit month's.
 - A product stands for a plan and an interval. The interval paid now is the subscription's `recurring_interval` when that is month or year, else its product's; the next one is that of the scheduled product.
 
