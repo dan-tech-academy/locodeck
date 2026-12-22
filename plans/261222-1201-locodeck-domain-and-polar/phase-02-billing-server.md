@@ -66,7 +66,7 @@ The first four are null without a subscription and after one ended. A row from b
 ## Notices from Polar
 
 - An event says only that something changed, and the state comes from Polar's API. When that state is older than the one in the event, or Polar has no subscription that was only just made, the delivery gets 502 and Polar sends it again. An event older than 10 minutes takes the state as it is, so nothing fails for long. A revocation does not wait for the read.
-- An event can be lost for good, as when the instance is down for hours. Every hour a task reads up to ten live subscriptions whose paid period ended more than an hour ago, and applies them: a renewal then gives its credits, and an end puts the account on Free. When Polar does not have the subscription, the account keeps its plan and the log says so.
+- An event can be lost for good, as when the instance is down for hours. Every hour a task reads up to ten live subscriptions from Polar and applies them: those whose paid period ended more than an hour ago, and any other that was not read for a week. A renewal then gives its credits, and an end puts the account on Free. When Polar does not have the subscription, or its product is not one the instance sells, the account keeps its plan and the log says so.
 
 ## One Polar customer per account
 

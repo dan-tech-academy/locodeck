@@ -314,7 +314,7 @@ export function signature(id, timestamp, body, form = "standard", secret = SECRE
 
 // A delivery of an event. A subscription event first makes its payload Polar's current state, as
 // when Polar sends it right after the change; `late` leaves Polar's state as it is, as when a
-// delivery arrives after later changes (Polar does not deliver in order, and retries for hours).
+// delivery arrives after later changes (Polar does not deliver in order, and sends failed ones again).
 export async function deliver({
   type,
   data,

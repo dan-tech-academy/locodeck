@@ -1356,7 +1356,9 @@ test("a delivery that fails is not recorded, and Polar's retry of it applies the
   assert.equal(recorded(gone.id), 1);
 });
 
-test("the hourly task asks Polar about a subscription whose paid period ended over an hour ago without a word", { skip: SKIP }, async (t) => {
+test("the hourly task asks Polar about a subscription whose paid period ended over an hour ago without a word, and about any other once a week", { skip: SKIP }, async (t) => {
+  // it reads ten in a run, in no order, so none of an earlier test may wait for it too
+  d1("UPDATE account_plans SET subscription_status = NULL");
   const ago = (hours) => iso(Date.now() - hours * 3_600_000);
   // an account whose paid period ended so long ago, as its last event left it
   async function overdue(name, hours, fields = {}) {
@@ -1367,7 +1369,11 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
     return { ...u, sub };
   }
   const yearly = { product_id: "prod_plus_yearly", ...YEAR };
-  const [renewedInPolar, ended, monthly, recent, unknown, failing, waiting] = [
+  const [early, lately, unsold, renewedInPolar, ended, monthly, recent, unknown, failing, waiting] = [
+    // in the middle of the paid year
+    await overdue("missed-early-end", -4000, yearly),
+    await overdue("asked-lately", -4000, yearly),
+    await overdue("not-for-sale", 5, yearly),
     await overdue("missed-renewal", 2, yearly),
     await overdue("missed-end", 300, yearly),
     await overdue("missed-month", 30),
@@ -1380,11 +1386,16 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   setAccount(monthly, { billing_start: null, billing_end: null, billing_interval: null, subscription_interval: null });
   // last used some months before the end
   setAccount(waiting, { period_start: ago(2200), period_end: ago(1500) });
+  setAccount(early, { subscription_asked_at: ago(7 * 24 + 1) });
+  setAccount(lately, { subscription_asked_at: ago(7 * 24 - 1) });
 
   const has = (u, fields) => polar.subscriptions.set(u.sub.id, { ...u.sub, modified_at: iso(Date.now()), ...fields });
   const year = periodFrom(ago(2), "year");
   has(renewedInPolar, year);
   has(ended, { status: "canceled", ended_at: ago(300) });
+  has(early, { status: "canceled", ended_at: ago(100) });
+  has(lately, { status: "canceled", ended_at: ago(100) });
+  has(unsold, { ...year, product_id: "prod_no_longer_sold" });
   has(monthly, periodFrom(ago(30), "month"));
   has(recent, periodFrom(ago(0.5), "year"));
   polar.subscriptions.delete(unknown.sub.id);
@@ -1392,7 +1403,7 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   has(waiting, { current_period_start: ago(9000), current_period_end: ago(5) });
 
   // the runs of the task, and which of these subscriptions they asked Polar about
-  const names = new Map([renewedInPolar, ended, monthly, recent, unknown, failing, waiting].map((u) => [`/v1/subscriptions/${u.sub.id}`, u.email.split("-").slice(1, -1).join("-")]));
+  const names = new Map([early, lately, unsold, renewedInPolar, ended, monthly, recent, unknown, failing, waiting].map((u) => [`/v1/subscriptions/${u.sub.id}`, u.email.split("-").slice(1, -1).join("-")]));
   async function hourly() {
     const mark = polar.requests.length;
     assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
@@ -1400,22 +1411,23 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   }
   polar.failing.add(failing.sub.id);
   t.after(() => polar.failing.clear());
-  assert.deepEqual(await hourly(), ["missed-end", "missed-failing", "missed-gone", "missed-month", "missed-renewal", "not-renewed"]);
+  assert.deepEqual(await hourly(), ["missed-early-end", "missed-end", "missed-failing", "missed-gone", "missed-month", "missed-renewal", "not-for-sale", "not-renewed"]);
 
   const shown = async (u) => {
     const { plan, credits, subscription: sub } = await billing(u);
     return [plan.id, credits.plan_left, sub.status, sub.current_period_end];
   };
   assert.deepEqual(await shown(renewedInPolar), ["plus", 1000, "active", year.current_period_end]);
-  assert.deepEqual(await shown(ended), ["free", 100, "canceled", null]);
+  for (const u of [ended, early]) assert.deepEqual(await shown(u), ["free", 100, "canceled", null]);
   assert.deepEqual((await shown(monthly)).slice(0, 3), ["plus", 1000, "active"]);
-  // not asked about yet, unknown to Polar, one it could not answer for, and one it has not renewed yet,
-  // whose last month starts no more once the year is over: as they were
-  for (const u of [recent, unknown, failing, waiting]) assert.deepEqual((await shown(u)).slice(0, 3), ["plus", 4, "active"]);
+  // not asked about yet, unknown to Polar, one it could not answer for, one the instance no longer
+  // sells, and one Polar has not renewed yet, whose last month starts no more once the year is over: as
+  // they were
+  for (const u of [recent, unknown, failing, unsold, waiting]) assert.deepEqual((await shown(u)).slice(0, 3), ["plus", 4, "active"]);
 
   // the next run asks only about those Polar had no answer or no renewal for
   polar.failing.clear();
-  assert.deepEqual(await hourly(), ["missed-failing", "missed-gone", "not-renewed"]);
+  assert.deepEqual(await hourly(), ["missed-failing", "missed-gone", "not-for-sale", "not-renewed"]);
   assert.deepEqual(await shown(failing), ["plus", 1000, "active", year.current_period_end]);
 });
 

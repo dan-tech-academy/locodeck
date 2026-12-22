@@ -348,7 +348,7 @@ export async function createCheckout(env: Bindings, request: CheckoutRequest): P
 /**
  * A subscription as Polar has it now (GET /v1/subscriptions/{id}), or null when Polar has no such
  * subscription. Billing applies this state rather than a webhook's payload, which may be older than
- * what Polar sent since: Polar does not deliver webhooks in order, and retries failed ones for hours.
+ * what Polar sent since: Polar does not deliver webhooks in order, and sends failed ones again later.
  * Any other failure, an answer that takes over 5 seconds included, throws 502 billing_unavailable,
  * so the delivery fails and Polar retries it.
  */

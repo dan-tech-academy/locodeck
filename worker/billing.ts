@@ -699,7 +699,7 @@ function isBehind(read: Record<string, unknown> | null, event: Record<string, un
 
 /**
  * A subscription event says only that the subscription changed: its state comes from Polar now,
- * since Polar delivers events in no particular order and retries failed ones for hours, so the
+ * since Polar delivers events in no particular order and sends failed ones again later, so the
  * payload may be older than what the account already shows. Two deliveries may still read states on
  * either side of a change and apply them in the other order, so the state's modified_at goes along,
  * and the time Polar was asked for it: a state older than the one the account holds changes nothing
@@ -857,13 +857,18 @@ export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<
 // The overdue subscriptions the hourly task reads in one run; more wait for the next.
 const OVERDUE_PER_RUN = 10;
 
+// How long a live subscription goes without being read from Polar.
+const ASK_AGAIN_DAYS = 7;
+
 /**
  * Follows the subscriptions whose paid period ended over an hour ago without a word from Polar: the
  * event about their renewal or their end was lost, as when Polar stopped sending to an endpoint that
- * kept failing. Run hourly (worker/index.ts). Each is read from Polar and applied as that event would
- * be, so a renewal gives its credits and an end puts the account on Free. One that Polar cannot be
- * asked about now, does not have or has not renewed yet stays as it is and overdue; the order is
- * random, so such ones never keep the others waiting. Does nothing while billing is off.
+ * kept failing. Any other live one is read once a week, since one paid by the year may end long before
+ * its period does. Run hourly (worker/index.ts). Each is read from Polar and applied as that event
+ * would be, so a renewal gives its credits and an end puts the account on Free. One that Polar cannot
+ * be asked about now, does not have or has not renewed yet, or whose product the instance does not
+ * sell, stays as it is and overdue; the order is random, so such ones never keep the others waiting.
+ * Does nothing while billing is off.
  */
 export async function followOverdueSubscriptions(env: Bindings, now = new Date()): Promise<void> {
   const config = billingConfig(env);
@@ -871,24 +876,29 @@ export async function followOverdueSubscriptions(env: Bindings, now = new Date()
   const rows = await env.DB.prepare(
     `SELECT subscription_id FROM account_plans
      WHERE subscription_id IS NOT NULL AND subscription_status IN ${LIVE_SQL}
-       AND julianday(?1) > julianday(COALESCE(billing_end, period_end)) + 1 / 24.0
+       AND (julianday(?1) > julianday(COALESCE(billing_end, period_end)) + 1 / 24.0
+         OR subscription_asked_at IS NULL OR julianday(?1) > julianday(subscription_asked_at) + ${ASK_AGAIN_DAYS})
      ORDER BY random() LIMIT ${OVERDUE_PER_RUN}`,
   )
     .bind(now.toISOString())
     .all<{ subscription_id: string }>();
   for (const { subscription_id: id } of rows.results ?? []) {
     const askedAt = nowIso();
-    const live = await askHourly(env, id, "a paid period ended without a word from Polar");
-    if (live) await applySubscriptionState(env, config, "subscription.updated", { ...live, id }, askedAt);
-    else if (live === null) {
-      console.warn(
-        JSON.stringify({
-          level: "warn",
-          message: "a paid period ended, and Polar has no such subscription (HTTP 404); the account keeps its plan. Check that POLAR_ACCESS_TOKEN belongs to the organization that sold it.",
-          subscription_id: id,
-        }),
-      );
+    const live = await askHourly(env, id, "a subscription is due to be read again");
+    if (live === undefined) continue;
+    if (live) {
+      await applySubscriptionState(env, config, "subscription.updated", { ...live, id }, askedAt);
+      if (soldAs(config, productIdOf(live)) || !LIVE_SUBSCRIPTION_STATUSES.has(str(live.status) ?? "")) continue;
     }
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: live
+          ? "the product of an account's subscription is not one this instance sells, so its renewals give no credits. Set the product again for as long as anybody pays for it."
+          : "Polar has no such subscription (HTTP 404); the account keeps its plan. Check that POLAR_ACCESS_TOKEN belongs to the organization that sold it.",
+        subscription_id: id,
+      }),
+    );
   }
 }
 
