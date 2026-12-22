@@ -96,6 +96,9 @@
 .talk .bubble--it { background: var(--block); color: var(--on-surface); }
 .talk .bubble .chips { margin-top: 12px; }
 .talk .chip:not(.chip--warn, .chip--tap) { background: var(--l-bg); color: var(--l-on); }
+.talk__say .chip--tap { background: var(--l-bg); color: var(--l-on); }
+.talk__say .chip--tap:hover { background: color-mix(in srgb, var(--l-wave) 62%, var(--l-bg)); }
+.talk__say .chip--tap[aria-pressed="true"] { background: var(--l-strong); color: var(--l-on-strong); }
 .talk__kind { display: grid; gap: 10px; }
 .talk__kind + .talk__kind { margin-top: 8px; }
 .talk__kind h3 { display: flex; align-items: center; gap: 8px; }
@@ -133,6 +136,7 @@
 .calls__tags .btn:last-child { border-end-start-radius: 24px; border-end-end-radius: 24px; }
 .calls__tags .btn[aria-pressed="true"] { border-radius: 24px; background: var(--primary); color: var(--on-primary); }
 .calls__tags .count { font-weight: 700; opacity: 0.88; }
+.calls__about { max-width: 74ch; padding: 4px 14px 14px; color: var(--on-surface-variant); line-height: 1.5; }
 .calls__list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 @media (min-width: 921px) and (min-height: 940px) {
   .calls__tags { position: sticky; top: 16px; }

@@ -75,7 +75,8 @@ export function restCurl(path = "/v1/projects") {
   return `curl "${origin()}${path}" \\\n  -H "Authorization: Bearer $LOCODECK_TOKEN"`;
 }
 
-// How each AI app takes the MCP server: what to paste, and what to do with it.
+// How each AI app takes the MCP server: what to paste, and what to do with it. `also` is the same for
+// an app that takes a command instead.
 export function mcpApps() {
   const url = mcpUrl();
   const json = (root, server) => JSON.stringify({ [root]: { locodeck: server } }, null, 2);
@@ -86,7 +87,7 @@ export function mcpApps() {
     { id: "vscode", label: "VS Code", code: json("servers", { type: "http", url }), lang: "json", then: "Into .vscode/mcp.json, then start it from the editor." },
     { id: "claude", label: "Claude", code: url, lang: "shell", then: "In Claude: Settings, Connectors, Add custom connector." },
     { id: "chatgpt", label: "ChatGPT", code: url, lang: "shell", then: "In ChatGPT: Settings, Apps and Connectors, with Developer mode on. Sign in with OAuth." },
-    { id: "token", label: "With a token", code: json("mcpServers", { url, headers: { Authorization: "Bearer <token>" } }), lang: "json", then: "For apps that cannot sign in. A token from below, or a project’s API key." },
+    { id: "token", label: "With a token", code: json("mcpServers", { url, headers: { Authorization: "Bearer <token>" } }), lang: "json", also: `claude mcp add --transport http locodeck ${url} \\\n  --header "Authorization: Bearer <token>"`, then: "For apps that cannot sign in. A token from below, or a project’s API key." },
     {
       id: "stdio",
       label: "On this machine",

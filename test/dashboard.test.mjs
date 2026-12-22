@@ -125,6 +125,7 @@ test("the lines for the terminal name the project, and a string's name that a sh
 
 test("every app gets the MCP server of this instance, in the form it reads", () => {
   const apps = mcpApps();
+  assert.ok(apps.find((a) => a.id === "token").also, "Claude Code takes a token too");
   assert.equal(new Set(apps.map((a) => a.id)).size, apps.length);
   for (const app of apps) {
     assert.ok(app.label && app.then, app.id);
@@ -132,6 +133,7 @@ test("every app gets the MCP server of this instance, in the form it reads", () 
       const server = Object.values(JSON.parse(app.code))[0].locodeck;
       assert.ok(server.command ? server.command === "locodeck" : server.url === "https://locodeck.test/mcp", app.id);
     } else assert.ok(app.code.includes("https://locodeck.test/mcp"), app.id);
+    if (app.also) assert.match(app.also, /^claude mcp add --transport http locodeck https:\/\/locodeck\.test\/mcp \\\n {2}--header "Authorization: Bearer <token>"$/, app.id);
   }
   assert.equal(restCurl("/v1/projects/a/export?language=vi&format=csv").split(" \\\n")[0], 'curl "https://locodeck.test/v1/projects/a/export?language=vi&format=csv"', "a shell would cut an address with & in two");
 });

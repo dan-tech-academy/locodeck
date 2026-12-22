@@ -113,7 +113,7 @@ const callEntry = (call, more) =>
       ${call.body
         ? call.body.json
           ? html`<label class="codebox call__body"><span class="sr-only">Body</span><textarea data-body rows="${Math.max(4, call.body.example.split("\n").length)}" spellcheck="false" ${call.event ? html`readonly` : ""}></textarea></label>`
-          : html`<div class="codebox call__body"><p>A file, sent as it is</p><p class="chips">${call.body.types.map((t) => chip(t.split("/")[1], "ink"))}</p></div>`
+          : html`<div class="codebox call__body"><p>${call.body.text ? raw(inline(call.body.text)) : "A file, sent as it is"}</p><p class="chips">${call.body.types.map((t) => chip(t.split("/")[1], "ink"))}</p></div>`
         : ""}
       <div class="codebox call__back" data-answer></div>
     </div>
@@ -144,6 +144,7 @@ export async function render(ctx) {
   const calls = callsOf(spec, deref);
   const prose = sectionsOf(spec.info?.description).map((part) => ({ id: `about-${part.title.toLowerCase().replace(/\W+/g, "-")}`, name: part.title, text: part.text, group: BASICS, prose: true }));
   const groups = [...(prose.length ? [[BASICS, prose]] : []), ...groupsOf(spec, calls)];
+  const aboutGroup = new Map((spec.tags || []).map((t) => [t.name, t.description || ""]));
   const entries = groups.flatMap(([, list]) => list);
   const hay = new Map(entries.map((e) => [e, `${e.method || ""} ${e.path || ""} ${e.name} ${e.id} ${e.group}`.toLowerCase()]));
   const asked = ctx.params.operationId || "";
@@ -185,7 +186,7 @@ export async function render(ctx) {
       </header>
       <div class="calls">
         <div class="calls__tags" role="group" aria-label="Groups">${groups.map(([name, list]) => html`<button type="button" class="btn" data-group="${name}">${name}<span class="count num">${list.length}</span></button>`)}</div>
-        <div><p class="sr-only" role="status" data-found></p><ul class="calls__list" data-list></ul></div>
+        <div><p class="sr-only" role="status" data-found></p><p class="calls__about" data-group-about hidden></p><ul class="calls__list" data-list></ul></div>
       </div>`,
   );
   const at = (sel) => root.querySelector(sel);
@@ -253,7 +254,7 @@ export async function render(ctx) {
     const schema = answer?.content[0]?.media.schema;
     setHtml(
       box,
-      html`${proseOf(call) ? html`<div class="md">${markdown(proseOf(call))}</div>` : ""}
+      html`<div class="md">${markdown(proseOf(call))}<p>${call.event ? "Event" : "Operation"} <code class="inline">${call.id}</code></p></div>
         ${fields("Address", call.params.filter((p) => p.in === "path" || p.in === "query"), deref)}
         ${fields("Headers", call.params.filter((p) => p.in === "header"), deref)}
         ${call.body?.schema ? fields("Body", fieldsOf(call.body.schema, deref), deref) : ""}
@@ -286,6 +287,9 @@ export async function render(ctx) {
     const rows = s.q ? found() : groups.find(([name]) => name === s.group)[1];
     for (const b of root.querySelectorAll("[data-group]")) b.setAttribute("aria-pressed", String(!s.q && b.dataset.group === s.group));
     at("[data-found]").textContent = s.q ? plural(rows.length, "match", "matches") : "";
+    const about = s.q ? "" : aboutGroup.get(s.group) || "";
+    at("[data-group-about]").hidden = !about;
+    setHtml(at("[data-group-about]"), raw(inline(about)));
     if (!rows.length) setHtml(list, html`<li>${emptyState({ icon: "search", shape: "cookie12", palette: "sky", title: "No match", compact: true })}</li>`);
     else setHtml(list, html`${rows.map((e) => html`<li data-id="${e.id}">${entryMarkup(e)}</li>`)}`);
     if (s.open?.params && rows.includes(s.open)) paintCall();

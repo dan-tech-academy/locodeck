@@ -4,7 +4,7 @@
 import { api, authFetch, enc } from "../api.js";
 import { getProject, lastProject, listProjects } from "../session.js";
 import { navigate, setPath, setQuery } from "../router.js";
-import { fmtDay, hostOf, html, plural, raw, setHtml } from "../ui/dom.js";
+import { esc, fmtDay, hostOf, html, plural, raw, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { personLook } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -68,12 +68,15 @@ const TOOL_KINDS = [
   { label: "Deletes", icon: "trash", has: (a) => a.readOnlyHint !== true && a.destructiveHint === true },
 ];
 const firstSentence = (text) => String(text || "").split(/(?<=\.)\s/)[0];
+const withCode = (text) => raw(esc(text).replace(/`([^`]+)`/g, '<code class="inline">$1</code>'));
 
+// Every tool is a chip under what it is allowed to do; pressed, it says the name an agent calls it by
+// and what it does in full.
 function toolsMarkup(tools) {
   return html`${TOOL_KINDS.map((k) => {
     const list = tools.filter((t) => k.has(t.annotations || {}));
     if (!list.length) return "";
-    return html`<div class="talk__kind"><h3 class="t-label">${icon(k.icon)}${k.label}</h3><div class="chips">${list.map((t) => html`<span class="chip" data-tip="${firstSentence(t.description)}">${t.title || t.name}</span>`)}</div></div>`;
+    return html`<div class="talk__kind"><h3 class="t-label">${icon(k.icon)}${k.label}</h3><div class="chips">${list.map((t) => html`<button type="button" class="chip chip--tap" aria-pressed="false" data-tool="${t.name}" data-tip="${firstSentence(t.description)}">${t.title || t.name}</button>`)}</div><p class="bubble bubble--it" role="status" data-tool-about hidden></p></div>`;
   })}`;
 }
 
@@ -84,7 +87,7 @@ const chat = html`<p class="bubble bubble--me in">Fill the gaps in Japanese</p>
 
 // ---------- the four ways ----------
 
-const appCode = (app) => html`${codeBlock(app.code, { lang: app.lang })}<p class="t-sub">${app.then}</p>`;
+const appCode = (app) => html`${codeBlock(app.code, { lang: app.lang })}${app.also ? codeBlock(app.also, { label: "Copy the command" }) : ""}<p class="t-sub">${app.then}</p>`;
 
 const agentWay = (s) => {
   const app = mcpApps()[s.app];
@@ -300,6 +303,15 @@ export async function render(ctx) {
         btn.setAttribute("aria-pressed", String(s.showTools));
         if (s.showTools) loadTools();
         paintTalk();
+      } else if (d.tool) {
+        const on = btn.getAttribute("aria-pressed") !== "true";
+        const { name, description } = s.tools.find((t) => t.name === d.tool);
+        for (const b of ctx.root.querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", String(on && b === btn));
+        for (const about of ctx.root.querySelectorAll("[data-tool-about]")) {
+          const here = on && about.parentElement.contains(btn);
+          about.hidden = !here;
+          setHtml(about, here ? html`<code class="inline">${name}</code> ${withCode(description)}` : "");
+        }
       } else if (btn.matches("[data-prompt]")) {
         if (!(await copyText(agentSetupPrompt({ project: s.project })))) return toastError(new Error("The browser refused. Allow the clipboard for this page."), "Not copied");
         if (s.asked) return announce("Copied, paste it");
