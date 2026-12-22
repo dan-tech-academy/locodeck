@@ -13,6 +13,8 @@ Checked in Polar's sandbox on 2026-12-22 with API version 2026-10:
 - Polar's API reads subscriptions and customers from a copy of its database, as its source shows, and that copy can be about half a second behind. Its events do not wait for the copy: in the sandbox some came 0.1 seconds after the change.
 - A change that is billed at once charges the card inside the request, which took 1.4 to 3 seconds in the sandbox.
 - An event that is not answered with a 2xx within 10 seconds is sent again, 10 times in all. After 10 events in a row that failed for good Polar turns the endpoint off. Redelivering one by hand sends the same `webhook-id`.
+- The same product or seat count sent again bills nothing.
+- An archived product refuses new checkouts of it and switches to it with 422 "Product is archived." Its subscriptions still renew, take seats and can be cancelled, and a change to it that was scheduled before still applies at the renewal.
 - A checkout made with `customer_id` opens with that customer's email, locked.
 - Polar sends the buyer back to `success_url` with `customer_session_token` added to its query, in front of the `#…` part, which it keeps.
 
