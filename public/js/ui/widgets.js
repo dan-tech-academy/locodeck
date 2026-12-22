@@ -1,5 +1,5 @@
 // Small reusable widgets rendered as markup: copy buttons, code, empty and error states, chips,
-// switches, tabs, and buttons that ask "Sure?". Global behaviour (copy, tooltips) is installed once
+// switches, and buttons that ask "Sure?". Global behaviour (copy, tooltips) is installed once
 // through installGlobalUi().
 import { html, raw, esc, nextId } from "./dom.js";
 import { icon } from "./icons.js";
@@ -292,61 +292,6 @@ export function pageBar({ title, before = "", actions = "" }) {
 
 export function switchButton({ checked = false, label, id = nextId("sw"), size = "", cls = "", attrs = "" }) {
   return html`<button type="button" role="switch" class="switch${size ? ` switch--${size}` : ""}${cls ? ` ${cls}` : ""}" id="${id}" aria-checked="${checked ? "true" : "false"}" aria-label="${label}" ${raw(attrs)}></button>`;
-}
-
-// In-page tabs, drawn as connected buttons: [role=tablist] > [role=tab][aria-controls], and panels
-// that take panelAttrs(id).
-export function tabsMarkup(items, active, { label = "Sections", idPrefix = nextId("tabs"), cls = "" } = {}) {
-  return {
-    list: html`<div class="group${cls ? ` ${cls}` : ""}" role="tablist" aria-label="${label}">${items.map(
-      (t) =>
-        html`<button type="button" role="tab" class="btn" id="${idPrefix}-${t.id}-tab" aria-controls="${idPrefix}-${t.id}" aria-selected="${t.id === active ? "true" : "false"}" tabindex="${t.id === active ? "0" : "-1"}" data-tab="${t.id}">${t.icon ? icon(t.icon) : ""}<span>${t.label}</span></button>`,
-    )}</div>`,
-    panelAttrs: (id) =>
-      raw(`id="${idPrefix}-${id}" role="tabpanel" aria-labelledby="${idPrefix}-${id}-tab" tabindex="0"${id === active ? "" : " hidden"}`),
-  };
-}
-
-export function wireTabs(root, { signal, onChange } = {}) {
-  const select = (tab, focus) => {
-    const list = tab.closest('[role="tablist"]');
-    for (const t of list.querySelectorAll('[role="tab"]')) {
-      const on = t === tab;
-      t.setAttribute("aria-selected", on ? "true" : "false");
-      t.tabIndex = on ? 0 : -1;
-      const panel = document.getElementById(t.getAttribute("aria-controls"));
-      if (panel) panel.hidden = !on;
-    }
-    if (focus) tab.focus();
-    onChange?.(tab.dataset.tab);
-  };
-  root.addEventListener(
-    "click",
-    (e) => {
-      const tab = e.target.closest?.('[role="tab"]');
-      if (tab && root.contains(tab)) select(tab, false);
-    },
-    { signal },
-  );
-  root.addEventListener(
-    "keydown",
-    (e) => {
-      const tab = e.target.closest?.('[role="tab"]');
-      if (!tab || !root.contains(tab)) return;
-      const tabs = [...tab.closest('[role="tablist"]').querySelectorAll('[role="tab"]')];
-      const i = tabs.indexOf(tab);
-      let next = null;
-      if (e.key === "ArrowRight") next = tabs[(i + 1) % tabs.length];
-      else if (e.key === "ArrowLeft") next = tabs[(i - 1 + tabs.length) % tabs.length];
-      else if (e.key === "Home") next = tabs[0];
-      else if (e.key === "End") next = tabs[tabs.length - 1];
-      if (next) {
-        e.preventDefault();
-        select(next, true);
-      }
-    },
-    { signal },
-  );
 }
 
 // ---------- global behaviour: copy buttons and tooltips ----------

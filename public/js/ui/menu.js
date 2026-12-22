@@ -1,4 +1,4 @@
-// Dropdown menus and listbox selects. Menus render position: fixed inside the nearest
+// Dropdown menus. They render position: fixed inside the nearest
 // open <dialog> (so they stay in the top layer and never get clipped) or the body.
 import { html, el, fold, nextId } from "./dom.js";
 import { icon } from "./icons.js";
@@ -10,47 +10,39 @@ export function closeMenu() {
   active?.close({ restoreFocus: false });
 }
 
-// An item is { label, description, icon or lead (markup), meta, href, external, onSelect, current,
-// disabled }, with `danger` for a destructive one, which asks "Sure?" before it runs unless it opens
-// a dialog of its own (`danger: "asks"`). `ask` is a question of its own, on any item that should not
-// run at the first press. Other types: separator, header, checkbox.
-function itemMarkup(item, i, role) {
+// An item is { label, description, icon or lead (markup), meta, href, external, onSelect, current },
+// with `danger` for a destructive one, which asks "Sure?" before it runs unless it opens a dialog of
+// its own (`danger: "asks"`). `ask` is a question of its own, on any item that should not run at the
+// first press. Other types: separator, header, checkbox.
+function itemMarkup(item, i) {
   if (item.type === "separator") return html`<div class="menu__sep" role="separator"></div>`;
   if (item.type === "header") {
     return html`<div class="menu__header">${item.label ? html`<span>${item.label}</span>` : ""}${item.description ? html`<span class="menu__desc">${item.description}</span>` : ""}</div>`;
   }
-  const isOption = role === "listbox";
-  const itemRole = isOption ? "option" : item.type === "checkbox" ? "menuitemcheckbox" : "menuitem";
-  const stateAttr = isOption
-    ? html`aria-selected="${item.checked ? "true" : "false"}"`
-    : item.type === "checkbox"
-      ? html`aria-checked="${item.checked ? "true" : "false"}"`
-      : item.current
-        ? html`aria-current="true"`
-        : "";
+  const checkbox = item.type === "checkbox";
+  const role = checkbox ? "menuitemcheckbox" : "menuitem";
+  const state = checkbox ? html`aria-checked="${item.checked ? "true" : "false"}"` : item.current ? html`aria-current="true"` : "";
   const lead = item.lead || (item.icon ? icon(item.icon) : "");
-  const text = html`<span class="menu__text"><span data-word class="${item.mono ? "mono" : ""}">${item.label}</span>${item.description ? html`<span class="menu__desc">${item.description}</span>` : ""}</span>`;
-  const trail = isOption || item.type === "checkbox" ? html`<span class="menu__check">${icon("check")}</span>` : item.meta ? html`<span class="menu__meta">${item.meta}</span>` : "";
+  const text = html`<span class="menu__text"><span data-word>${item.label}</span>${item.description ? html`<span class="menu__desc">${item.description}</span>` : ""}</span>`;
+  const trail = checkbox ? html`<span class="menu__check">${icon("check")}</span>` : item.meta ? html`<span class="menu__meta">${item.meta}</span>` : "";
   const cls = `menu__item${item.danger ? " menu__item--danger" : ""}`;
-  if (item.href && !item.disabled) {
-    return html`<a class="${cls}" role="${itemRole}" href="${item.href}" data-index="${i}" tabindex="-1" ${stateAttr} ${item.external ? html`target="_blank" rel="noopener"` : ""}>${lead}${text}${trail}</a>`;
+  if (item.href) {
+    return html`<a class="${cls}" role="${role}" href="${item.href}" data-index="${i}" tabindex="-1" ${state} ${item.external ? html`target="_blank" rel="noopener"` : ""}>${lead}${text}${trail}</a>`;
   }
-  return html`<button type="button" class="${cls}" role="${itemRole}" data-index="${i}" tabindex="-1" ${stateAttr} ${item.disabled ? html`aria-disabled="true"` : ""}>${lead}${text}${trail}</button>`;
+  return html`<button type="button" class="${cls}" role="${role}" data-index="${i}" tabindex="-1" ${state}>${lead}${text}${trail}</button>`;
 }
 
-// focusOnClose: where focus returns when the menu closes; the trigger unless given (a grid cell
-// passes itself so arrow keys keep working after the menu closes). `other` makes one more item out of
-// what was typed in the search, or null: other(text) returns { label, description, lead, onSelect }.
-export function openMenu(trigger, { items, role = "menu", align = "start", minWidth = 0, search = false, searchPlaceholder = "Search", label = "", onClose = null, focusOnClose = null, other = null } = {}) {
+// `other` makes one more item out of what was typed in the search, or null: other(text) returns
+// { label, description, lead, onSelect }.
+export function openMenu(trigger, { items, align = "start", search = false, searchPlaceholder = "Search", label = "", onClose = null, other = null } = {}) {
   closeMenu();
   const id = nextId("menu");
   const host = trigger.closest("dialog[open]") || document.body;
-  const menu = el(html`<div class="menu" id="${id}" role="${role}" ${label ? html`aria-label="${label}"` : ""} tabindex="-1">
+  const menu = el(html`<div class="menu" id="${id}" role="menu" ${label ? html`aria-label="${label}"` : ""} tabindex="-1">
     ${search ? html`<div class="menu__search"><input type="search" placeholder="${searchPlaceholder}" aria-label="${searchPlaceholder}" autocomplete="off" spellcheck="false" /></div>` : ""}
-    <div class="menu__scroll">${items.map((it, i) => itemMarkup(it, i, role))}</div>
+    <div class="menu__scroll">${items.map((it, i) => itemMarkup(it, i))}</div>
     <div class="menu__empty" role="status" hidden>No match</div>
   </div>`);
-  if (minWidth) menu.style.minWidth = `${Math.round(minWidth)}px`;
   host.appendChild(menu);
   trigger.setAttribute("aria-expanded", "true");
   trigger.setAttribute("aria-controls", id);
@@ -87,8 +79,7 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
       trigger.setAttribute("aria-expanded", "false");
       trigger.removeAttribute("aria-controls");
       if (active === state) active = null;
-      const back = focusOnClose?.isConnected ? focusOnClose : trigger;
-      if (restoreFocus && back.isConnected) back.focus({ preventScroll: true });
+      if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
       onClose?.();
     },
   };
@@ -96,13 +87,13 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
 
   const activate = (btn) => {
     const item = items[Number(btn.dataset.index)];
-    if (!item || item.disabled) return;
+    if (!item) return;
     if (item.type === "checkbox") {
       const next = !item.checked;
       const allowed = item.onSelect?.(next);
       if (allowed === false) return;
       item.checked = next;
-      btn.setAttribute(role === "listbox" ? "aria-selected" : "aria-checked", next ? "true" : "false");
+      btn.setAttribute("aria-checked", next ? "true" : "false");
       return;
     }
     if ((item.ask || item.danger === true) && !sure(btn, "", item.ask || "Sure?")) return;
@@ -183,7 +174,7 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
         const made = q && other ? other(text) : null;
         if (made) {
           items.push(made);
-          menu.querySelector(".menu__scroll").appendChild(el(itemMarkup(made, known, role)));
+          menu.querySelector(".menu__scroll").appendChild(el(itemMarkup(made, known)));
         }
         for (const b of menu.querySelectorAll(".menu__item")) {
           const item = items[Number(b.dataset.index)];
@@ -218,74 +209,7 @@ export function openMenu(trigger, { items, role = "menu", align = "start", minWi
   window.addEventListener("resize", follow, { signal: ac.signal });
   window.addEventListener("scroll", follow, { capture: true, passive: true, signal: ac.signal });
 
-  const first = searchInput || menu.querySelector('.menu__item:is([aria-selected="true"], [aria-current])') || focusable()[0] || menu;
+  const first = searchInput || menu.querySelector('.menu__item[aria-current]') || focusable()[0] || menu;
   first.focus({ preventScroll: true });
   return state;
-}
-
-// A select: a button that shows the choice and opens a listbox. In a form it is a field with its
-// label inside; `bare` makes it a plain button for a toolbar, where the label is only read out.
-export function selectMarkup({ id = nextId("sel"), name = "", label = "", placeholder = "Choose", bare = false, cls = "" } = {}) {
-  const value = html`<span class="select__value">${placeholder}</span>${icon("chevron-down")}`;
-  const attrs = html`id="${id}" aria-haspopup="listbox" aria-expanded="false" data-select="${name}"`;
-  const hidden = name ? html`<input type="hidden" name="${name}" />` : "";
-  if (bare) return html`<button type="button" class="btn select${cls ? ` ${cls}` : ""}" ${attrs} aria-label="${label}">${value}</button>${hidden}`;
-  return html`<button type="button" class="field field--pick select${cls ? ` ${cls}` : ""}" ${attrs}><span class="field__label">${label}</span>${value}</button>${hidden}`;
-}
-
-export function mountSelect(button, { options, value = null, onChange = null, search = null, placeholder = "Choose", label = "" }) {
-  let current = value;
-  let opts = options;
-  const valueEl = button.querySelector(".select__value");
-  const hidden = button.nextElementSibling?.matches('input[type="hidden"]') ? button.nextElementSibling : null;
-  const render = () => {
-    const opt = opts.find((o) => o.value === current);
-    valueEl.textContent = opt ? opt.selectedLabel || opt.label : placeholder;
-    if (hidden) hidden.value = current ?? "";
-  };
-  const open = () => {
-    if (button.disabled) return;
-    openMenu(button, {
-      role: "listbox",
-      label: label || button.getAttribute("aria-label") || button.querySelector(".field__label")?.textContent || "",
-      minWidth: button.offsetWidth,
-      search: search ?? opts.length > 8,
-      items: opts.map((o) => ({
-        label: o.label,
-        description: o.description,
-        mono: o.mono,
-        lead: o.lead,
-        keywords: o.keywords,
-        checked: o.value === current,
-        onSelect: () => {
-          const changed = current !== o.value;
-          current = o.value;
-          render();
-          if (changed) onChange?.(current);
-        },
-      })),
-    });
-  };
-  button.addEventListener("click", open);
-  button.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      open();
-    }
-  });
-  render();
-  return {
-    get value() {
-      return current;
-    },
-    set value(v) {
-      current = v;
-      render();
-    },
-    setOptions(next, v = current) {
-      opts = next;
-      current = v;
-      render();
-    },
-  };
 }

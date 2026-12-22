@@ -49,7 +49,6 @@ export function el(markup) {
 }
 
 export const $ = (root, sel) => root.querySelector(sel);
-export const $$ = (root, sel) => [...root.querySelectorAll(sel)];
 
 // Delegated event: handler(event, matchedElement). Bound with the view's abort signal.
 export function on(root, type, selector, handler, opts = {}) {
@@ -79,18 +78,13 @@ export function nextId(prefix = "id") {
   return `${prefix}-${uid}`;
 }
 
-export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-export const modKey = isMac ? "⌘" : "Ctrl";
+export const modKey = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
 
 // ---------- formatting ----------
 
 const nf = new Intl.NumberFormat("en-US");
 export function fmtNumber(n) {
   return nf.format(Number(n) || 0);
-}
-
-export function fmtPercent(n) {
-  return `${Math.round(Number(n) || 0)}%`;
 }
 
 export function fmtBytes(n) {
@@ -110,16 +104,6 @@ export function parseDate(s) {
 
 const dtf = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "short" });
 const df = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" });
-export function fmtDateTime(s) {
-  const d = parseDate(s);
-  return d ? dtf.format(d) : "";
-}
-
-export function fmtDate(s) {
-  const d = parseDate(s);
-  return d ? df.format(d) : "";
-}
-
 // "21 January", with the year only for a day more than eleven months away.
 const dayf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
 const dayYearf = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
