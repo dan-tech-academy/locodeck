@@ -1,0 +1,185 @@
+// A tile that lists what someone made: keys, webhooks, tokens. "New" opens a form inside the tile,
+// what the API shows only once stays on top until the page is left, and "Revoke" asks once.
+import { api, enc } from "../api.js";
+import { html, setHtml } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
+import { toastError } from "../ui/toast.js";
+import { bones, chip, codeBlock, errorBox, setBusy, showErrorBox, showFormError, sure } from "../ui/widgets.js";
+import { creatorLabel, pausedReason } from "../team.js";
+
+export const SCOPES = [
+  { id: "read", label: "Read", icon: "eye" },
+  { id: "write", label: "Write", icon: "pencil" },
+  { id: "translate", label: "Translate", icon: "sparkle" },
+];
+
+// Chips to turn on and off, each one a checkbox called `name`. An option is { id, label, icon, tip }.
+export function choices(name, label, options, on) {
+  return html`<div class="chips" role="group" aria-label="${label}">${options.map(
+    (o) => html`<label class="chip chip--tap" ${o.tip ? html`data-tip="${o.tip}"` : ""}><input class="sr-only" type="checkbox" name="${name}" value="${o.id}" ${on.includes(o.id) ? html`checked` : ""} />${o.icon ? icon(o.icon) : ""}<span>${o.label}</span></label>`,
+  )}</div>`;
+}
+
+// What a key may do, as icons that stand in columns below each other.
+export function scopeIcons(scopes) {
+  const can = SCOPES.filter((s) => scopes.includes(s.id));
+  return html`<span class="can" role="img" aria-label="Can ${can.map((s) => s.label.toLowerCase()).join(", ")}">${SCOPES.map((s) => html`<span class="${can.includes(s) ? "" : "is-off"}" data-tip="${s.label}">${icon(s.icon)}</span>`)}</span>`;
+}
+
+// The middle of a key's or webhook's row: its name, what `added` says about it, who made it when a
+// member did, and why it is on hold when that person has no access to the project now (`paused` in
+// the API). "On hold", not "Paused": a webhook that is switched off is the one people call paused.
+export function createdCell(label, item, what, added = "") {
+  const by = creatorLabel(item);
+  const line = added && by ? html`${added}, ${by[0].toLowerCase()}${by.slice(1)}` : added || by;
+  return html`<span class="grow"><b>${label}${item.paused ? html` ${chip("On hold", "warn")}` : ""}</b>${line ? html`<span class="t-label">${line}</span>` : ""}${item.paused ? html`<span class="t-label">${pausedReason(item, what)}</span>` : ""}</span>`;
+}
+
+export function ownedTile({ id, title, cls = "" }) {
+  return html`<section class="tile list${cls ? ` ${cls}` : ""}" data-owned="${id}" aria-labelledby="${id}-title">
+    <div class="list__top"><h2 class="t-head" id="${id}-title">${title}</h2><button type="button" class="btn btn--lg" data-new aria-expanded="false" aria-describedby="${id}-title">${icon("plus")}<span>New</span></button></div>
+    <div data-make hidden></div>
+    <div data-fresh hidden></div>
+    <div data-list>${bones(2)}</div>
+  </section>`;
+}
+
+// The form a tile opens. `end` stands before the button, on the same line.
+export function makerForm({ fields, end = "", submit, cancel = "" }) {
+  return html`<form class="maker in" novalidate>${fields}${errorBox({ box: true })}
+    <div class="maker__end">${end}<span class="grow"></span>${cancel ? html`<button type="button" class="btn btn--text btn--lg" data-cancel>${cancel}</button>` : ""}<button type="submit" class="btn btn--primary btn--lg"><span>${submit}</span></button></div>
+  </form>`;
+}
+
+// A secret that is on screen once, and never again.
+export function freshSecret(secret, { label, note, code = secret }) {
+  return html`<div class="fresh in">${codeBlock(code, { lang: "", label })}<p class="t-label">Shown once. ${note}</p></div>`;
+}
+
+// Runs a form in place: `send(FormData)` does the work, and an error stays with the form.
+export function wireMaker(form, { signal, busy, send, onDone }) {
+  const submit = form.querySelector('[type="submit"]');
+  const oops = form.querySelector(".oops");
+  form.addEventListener(
+    "submit",
+    async (e) => {
+      e.preventDefault();
+      if (submit.dataset.busy) return;
+      showFormError(form, oops, null);
+      setBusy(submit, true, busy);
+      try {
+        const made = await send(new FormData(form));
+        if (!signal.aborted) onDone(made);
+      } catch (err) {
+        if (signal.aborted) return;
+        setBusy(submit, false);
+        showFormError(form, oops, err);
+      }
+    },
+    { signal },
+  );
+}
+
+// Brings a tile to life. `path` is where its things live in the API: GET lists them, POST with what
+// `body(FormData)` returns makes one, DELETE below it takes one away. `form()` is the form, `fresh`
+// what is shown once for one just made, `row` an <li data-id>, `empty` the line for none, and `what`
+// the name for a screen reader. `onPaint` runs after every drawing of the list.
+export function owned(tile, { signal, path, form, body, busy = "Making", fresh, row, empty, what, onPaint = () => {} }) {
+  const $ = (sel) => tile.querySelector(sel);
+  const [make, once, list, opener] = [$("[data-make]"), $("[data-fresh]"), $("[data-list]"), $("[data-new]")];
+  let items = [];
+  let freshId = "";
+
+  const paint = () => {
+    setHtml(list, items.length ? html`<ul>${items.map(row)}</ul>` : html`<p class="t-sub list__none">${empty}</p>`);
+    onPaint(items);
+  };
+  const load = async () => {
+    try {
+      const res = await api(path, { signal });
+      if (signal.aborted) return;
+      items = res.data || [];
+      paint();
+    } catch (err) {
+      if (signal.aborted || err?.name === "AbortError") return;
+      setHtml(list, html`${errorBox({ box: true })}<p><button type="button" class="btn" data-again>${icon("refresh-cw")}<span>Try again</span></button></p>`);
+      showErrorBox(list.querySelector(".oops"), err);
+    }
+  };
+
+  const shut = () => {
+    make.hidden = true;
+    make.replaceChildren();
+    opener.setAttribute("aria-expanded", "false");
+    setHtml(opener, html`${icon("plus")}<span>New</span>`);
+  };
+  const open = () => {
+    setHtml(make, form());
+    make.hidden = false;
+    opener.setAttribute("aria-expanded", "true");
+    setHtml(opener, html`${icon("x")}<span>Close</span>`);
+    const f = make.querySelector("form");
+    wireMaker(f, {
+      signal,
+      busy,
+      send: async (fd) => api(path, { method: "POST", body: body(fd) }),
+      onDone: async (made) => {
+        shut();
+        freshId = String(made.id);
+        setHtml(once, fresh(made));
+        once.hidden = false;
+        once.querySelector("[data-copy]").focus();
+        await load();
+      },
+    });
+    f.querySelector("input").focus();
+  };
+  opener.addEventListener("click", () => (make.hidden ? open() : shut()), { signal });
+  make.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key !== "Escape") return;
+      shut();
+      opener.focus();
+    },
+    { signal },
+  );
+
+  // Takes one away, and with it the secret still on screen that stopped working.
+  const remove = async (id) => {
+    await api(`${path}/${enc(id)}`, { method: "DELETE" });
+    if (id === freshId) {
+      once.hidden = true;
+      once.replaceChildren();
+    }
+    items = items.filter((i) => String(i.id) !== id);
+    if (!signal.aborted) paint();
+  };
+  list.addEventListener(
+    "click",
+    async (e) => {
+      if (e.target.closest("[data-again]")) {
+        setHtml(list, bones(2));
+        load();
+        return;
+      }
+      const btn = e.target.closest("[data-drop]");
+      if (!btn) return;
+      const id = btn.closest("[data-id]").dataset.id;
+      const item = items.find((i) => String(i.id) === id);
+      if (!item || !sure(btn, `${btn.textContent.trim()} ${what(item)}`)) return;
+      setBusy(btn, true);
+      try {
+        await remove(id);
+        opener.focus({ preventScroll: true });
+      } catch (err) {
+        if (signal.aborted) return;
+        setBusy(btn, false);
+        toastError(err, `Still there: ${what(item)}`);
+      }
+    },
+    { signal },
+  );
+
+  return { load, paint, remove, items: () => items };
+}

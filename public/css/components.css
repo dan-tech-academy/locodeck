@@ -51,8 +51,9 @@
 .btn--danger { background: var(--error); color: var(--on-error); }
 .btn--danger:hover { background: color-mix(in oklab, var(--error), var(--on-surface) 16%); }
 
-/* a destructive button that was pressed once and asks "Sure?" */
-.btn.is-armed, .btn.is-armed:hover { background: var(--error-container); color: var(--on-error-container); }
+/* a destructive button that only opens the question, and one that was pressed once and asks "Sure?" */
+.btn--bad, .btn.is-armed, .btn.is-armed:hover { background: var(--error-container); color: var(--on-error-container); }
+.btn--bad:hover { background: color-mix(in oklab, var(--error-container), var(--on-error-container) 10%); }
 
 .btn--sm { --h: 40px; font-size: 0.9375rem; }
 .btn--lg { --h: 64px; font-size: 1.1875rem; }
@@ -341,6 +342,20 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
 /* the button keeps its width when it asks "Sure?", so the row does not jump */
 .list li .btn:not(.btn--icon) { min-width: 108px; }
 
+/* the form in the list that makes one, and what is shown once after it */
+.maker { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 14px; border-radius: 36px; background: var(--fill); }
+.maker__end { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; }
+.maker__end .chips { flex: 1 1 260px; }
+.maker__end .grow { flex: 0; }
+.fresh { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.fresh > p { padding: 0 12px; }
+.list__none { padding: 6px 4px 2px; }
+[data-make]:not([hidden]) ~ [data-list] > .list__none { display: none; }
+.list li > .chip { flex: none; }
+.can { display: flex; flex: none; gap: 12px; padding: 0 6px; }
+.can .icon { display: block; width: 20px; height: 20px; }
+.can .is-off { visibility: hidden; }
+
 /* ---------- people: a shape with their initials ---------- */
 
 .faces { display: flex; }
@@ -470,7 +485,15 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
   .dlg__foot .btn { flex: 1 1 auto; }
   .toasts { right: 10px; left: 10px; justify-items: stretch; }
   .toast { max-width: none; }
-  .list li { flex-wrap: wrap; gap: 12px; padding: 12px 8px 12px 12px; }
+  /* what a row can do goes below its name when both do not fit on one line */
+  .list li { flex-wrap: wrap; gap: 8px 12px; padding: 12px 8px 12px 12px; }
+  .list li > :is(.grow, .hook__main) { flex: 1 1 170px; }
+  .list li > .btn { margin-inline-start: auto; }
+  .list li > .btn + .btn { margin-inline-start: 0; }
+  .maker__end { gap: 12px 8px; }
+  .maker__end .chips { flex: 1 1 100%; }
+  .maker__end .grow { display: none; }
+  .maker__end .btn { flex: 1; }
   .list li .btn:not(.btn--icon) { min-width: 88px; }
   .list li .btn--text { padding: 0 12px; }
   .list li .shape { --size: 48px; }

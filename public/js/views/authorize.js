@@ -8,14 +8,13 @@ import { html, hostOf, nextId } from "../ui/dom.js";
 import { icon, logoMark } from "../ui/icons.js";
 import { bones, chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
 import { authForm, modeSwitch } from "./auth.js";
+import { SCOPES } from "./owned.js";
 
-const SCOPES = {
-  read: { label: "Read", icon: "eye" },
-  write: { label: "Write", icon: "pencil" },
-  translate: { label: "Translate", icon: "sparkle" },
-};
 export const scopeChips = (scopes) =>
-  (scopes?.length ? scopes : ["read"]).map((s) => chip(SCOPES[s]?.label || s, "lang", { icon: SCOPES[s]?.icon || "check" }));
+  (scopes?.length ? scopes : ["read"]).map((id) => {
+    const scope = SCOPES.find((s) => s.id === id);
+    return chip(scope?.label || id, "lang", { icon: scope?.icon || "check" });
+  });
 
 // Never decide inside a frame: another site could overlay or trick the buttons.
 export function framedPage() {

@@ -278,6 +278,61 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
 .shot.is-large .shot__view { height: auto; min-height: 320px; max-height: 66vh; cursor: zoom-out; }
 .shot.is-large img { max-height: calc(66vh - 20px); }
 
+/* ---------- settings ---------- */
+
+.set { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--gap); }
+.set > * { grid-column: span 6; min-width: 0; }
+.set > .set__people, .set > .set__end { grid-column: 1 / -1; }
+
+/* Save comes up inside the field, so nothing moves */
+.set__name { --fs: clamp(2.4rem, 4.4vw, 4rem); --box: calc(var(--fs) * 1.86); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr auto; min-height: 276px; }
+.set > .set__name { grid-column: span 7; }
+.set__name > .t-title { align-self: start; }
+.set__name > .t-display { grid-row: 2; align-self: end; font-size: var(--fs); overflow-wrap: anywhere; }
+.set__name > input { appearance: none; width: 100%; height: var(--box); padding: 0 0.5em 0.06em; border: 0; border-radius: 36px; background: var(--fill); outline: 0; transition: background-color 0.2s var(--fade); }
+.set__name > input:hover { background: var(--fill-high); }
+.set__name > input:focus { background: var(--primary-container); color: var(--on-primary-container); }
+.set__name > .btn { --h: calc(var(--box) - 24px); grid-row: 2; align-self: end; justify-self: end; margin: 12px; font-size: 1.1875rem; }
+.set__name:has(> .btn:not([hidden])) > input { padding-right: 3.6em; }
+
+.set > .set__auto { grid-column: span 5; }
+.set__auto { display: grid; align-content: space-between; gap: 40px; min-height: 276px; }
+/* off, there is no water at all */
+.set__auto.l-off { --l-wave: var(--l-bg); }
+.set__auto.l-off .switch { background: var(--fill-highest); }
+
+.crew { display: flex; flex: 1; flex-wrap: wrap; gap: 16px 10px; min-width: 0; }
+.mate { appearance: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: start; gap: 6px; width: 104px; padding: 0; border: 0; background: none; color: inherit; font-size: 0.9375rem; font-weight: 640; line-height: 1.25; }
+.mate .truncate { max-width: 100%; }
+.mate small { font-size: 0.8125rem; font-weight: 520; }
+.mate .shape { --size: 88px; font-size: 1.625rem; transition: clip-path 0.55s var(--spring), background-color 0.2s var(--fade), color 0.2s var(--fade), scale 0.35s var(--spring-fast); }
+button.mate { cursor: pointer; }
+/* out of the project: pale, round and a little smaller, and one press brings them back */
+.mate[aria-pressed="false"] .shape { --s: var(--shape-circle); background: var(--block); color: var(--on-surface-variant); scale: 0.82; }
+button.mate:hover .shape { scale: 1.06; }
+button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
+.set__people { display: flex; align-items: center; gap: 32px; }
+
+.set__end { display: grid; justify-items: start; padding: 14px 32px; }
+.set__out { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; width: 100%; }
+.set__out > :is(.field, .chips) { flex: 1 1 340px; }
+.set__out > .oops { flex: 1 1 100%; }
+
+/* a webhook: where it sends, and how the last deliveries went */
+.hook__main { display: grid; flex: 1; gap: 6px; min-width: 0; }
+.hook__main b { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.hook__open { appearance: none; position: relative; overflow: hidden; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: start; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.hook__open:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+.beats { display: flex; align-items: center; gap: 4px; min-height: 18px; }
+.beats i { width: 12px; height: 18px; border-radius: 6px; background: var(--tertiary); animation: pop 0.4s var(--spring-fast); }
+.beats .is-bad { height: 12px; background: var(--attention); }
+.list li.is-open { display: block; padding: 0; }
+.log { display: grid; gap: 8px; }
+.log li { display: flex; align-items: center; gap: 14px; padding: 12px 16px; border-radius: 26px; background: var(--fill); }
+.log .chip { flex: none; }
+.log .grow { display: grid; gap: 2px; min-width: 0; }
+.log b { font-size: 0.9375rem; overflow-wrap: anywhere; }
+
 /* ---------- smaller screens ---------- */
 
 @media (min-width: 921px) and (max-width: 1240px) {
@@ -320,6 +375,14 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
   .drop__pad b { font-size: 2.5rem; }
   .out .codebox { height: 320px; padding: 20px; border-radius: 28px; font-size: 0.8125rem; }
   .tally dd { font-size: 3rem; }
+  .set > *, .set > .set__name, .set > .set__auto { grid-column: 1 / -1; }
+  .set__name, .set__auto { min-height: 0; }
+  .set__name { gap: 20px; }
+  .set__auto { gap: 56px; }
+  .set__people { flex-wrap: wrap; gap: 24px; }
+  .crew { flex: 1 1 100%; }
+  .set__end { padding: 10px 24px; }
+  .set__out > .btn { flex: 1; }
 }
 
 @media (max-width: 599px) {
@@ -350,6 +413,9 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
   .shots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .shot > label, .shot__view { height: 160px; border-radius: 28px; }
   .bring .tile > .shape { --size: 88px; }
+  .crew { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .mate { width: auto; }
+  .mate .shape { --size: 76px; }
   .out .group { display: flex; width: 100%; gap: 4px; }
   .out .group .btn { flex: 1 1 auto; padding: 0 8px; font-size: 0.875rem; }
 }
