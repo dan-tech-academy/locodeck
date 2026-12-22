@@ -584,7 +584,7 @@ Someone who is not signed in lands on log in, which suits an instance that is on
 ```bash
 npx wrangler secret put SITE_OPERATOR   # the person or company that runs it, as the terms name them
 npx wrangler secret put SITE_CONTACT    # the email address people can write to
-npx wrangler secret put SITE_COUNTRY    # the country whose law the terms follow
+npx wrangler secret put SITE_COUNTRY    # the country whose law applies, on both pages
 ```
 
 They are secrets only to keep them out of `wrangler.jsonc`, which everyone who hosts a copy starts from: the pages show them, and so does `GET /v1/auth/config`. `SITE_OPERATOR` turns the pages on, and the pages mark the place of the other two until they are set. Remove it with `npx wrangler secret delete SITE_OPERATOR` to go back.

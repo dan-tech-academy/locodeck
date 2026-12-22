@@ -1107,6 +1107,16 @@ test("the fields of a schema are listed once, with their limits in words, even w
   assert.deepEqual(limitsOf({ type: "string", enum: ["1"] }, deref), ["Only `1`"]);
 });
 
+test("Terms and Privacy name who runs the instance, how to reach them and whose law applies", async () => {
+  const { privacy, terms } = await import("../public/js/views/legal.js");
+  const site = { operator: "Ana Example", contact: "ana@example.com", country: "Portugal" };
+  for (const page of [terms, privacy]) {
+    assert.ok(String(page(site)).includes('Ana Example<br><a class="link" href="mailto:ana@example.com">ana@example.com</a><br>Law of Portugal'), page.name);
+    // a setting that is missing leaves its place marked
+    assert.ok(String(page({ ...site, country: null })).includes('Law of <mark class="todo">country</mark>'), page.name);
+  }
+});
+
 test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());
