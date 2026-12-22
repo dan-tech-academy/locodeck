@@ -70,7 +70,7 @@ function privacy(site) {
       })}
       ${clause({ span: 5, palette: "lime", shape: mark("clover", "download"), title: "Take it with you.", body: html`<p>Export every language, any time. Delete your account from its menu. What you wrote in other people’s projects stays, without your name. For anything else, write to ${contactOf(site)}.</p>` })}
       ${clause({ palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
-      ${clause({ palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, the last project you opened and the theme you picked.</p>` })}
+      ${clause({ palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, and the last project and languages you opened.</p>` })}
       ${clause({ title: "Who runs this?", body: html`<p>${fact(site.operator, "full name")}<br>${contactOf(site)}<br>${UPDATED}</p>` })}
     </div>`;
 }
