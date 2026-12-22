@@ -68,6 +68,9 @@ export const polar = {
   failRevocations: 0,
   // requests to a subscription or a customer held until a test releases them (see hold)
   holds: [],
+  // what the next changes billed at once get, one each: PaymentFailed or PaymentActionRequired for a
+  // card that cannot be charged, after which nothing has changed, or null for one that is charged
+  declines: [],
   // what a switch to another product does to a subscription's seats: "keep" them, or "reset" them to
   // the product's minimum of one, as Polar might when the new product prices seats on its own
   seatsOnSwitch: "keep",
@@ -183,6 +186,8 @@ function answerSubscription(res, method, id, body) {
   if (found.cancel_at_period_end && typeof body?.product_id === "string") {
     return answer(res, 403, { error: "AlreadyCanceledSubscription", detail: "This subscription is already canceled or will be at the end of the period." });
   }
+  const decline = body?.proration_behavior === "invoice" ? polar.declines.shift() : null;
+  if (decline) return answer(res, 402, { error: decline, detail: "The stand-in charges no card on demand" });
   const updated = updateSubscription(found, body);
   polar.subscriptions.set(id, updated);
   return answer(res, 200, updated);

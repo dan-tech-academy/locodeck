@@ -647,6 +647,29 @@ test("a live subscription Polar has not reported since the paid period is stored
   assert.deepEqual(polar.since(mark).at(-1).body, { product_id: "prod_plus_yearly", proration_behavior: "invoice" });
 });
 
+test("a switch whose card cannot be charged changes nothing and says so; with another card it goes through", { skip: SKIP }, async () => {
+  await startPolar();
+  const u = await newUser("declined");
+  const id = `sub_${u.id}`;
+  await webhook("subscription.active", subscription(u, { seats: 3 }));
+  const before = [await billing(u), polar.subscriptions.get(id)];
+  for (const [error, product, interval, productId] of [
+    ["PaymentFailed", "plus", "year", "prod_plus_yearly"],
+    ["PaymentActionRequired", "pro", "month", "prod_pro"],
+  ]) {
+    polar.declines = [error];
+    const refused = await choose(u, product, interval);
+    assert.equal(refused.status, 409, `${error}: ${JSON.stringify(refused.body)}`);
+    assert.deepEqual(refused.body.error, { code: "conflict", message: "The card could not be charged, so nothing changed. Choose another card, then try again." });
+    assert.deepEqual(polar.declines, []);
+    assert.deepEqual([await billing(u), polar.subscriptions.get(id)], before, error);
+
+    assert.deepEqual((await choose(u, product, interval)).body, { changed: true, effective: "now" }, error);
+    assert.equal(polar.subscriptions.get(id).product_id, productId);
+    polar.subscriptions.set(id, before[1]);
+  }
+});
+
 test("the customer portal opens for an account Polar knows, and GET /v1/billing says which accounts those are", { skip: SKIP }, async () => {
   await startPolar();
   const stranger = await newUser("portal-none");

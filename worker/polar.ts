@@ -5,8 +5,9 @@
 // invoices and taxes happen on its side, and this instance learns of them from webhooks.
 //
 // Every failure to reach Polar, or an answer it refuses with, becomes 502 billing_unavailable with a
-// short message, but for an email address Polar takes no customer with, which is a 409
-// (ensureCustomer). Only a subscription or a customer Polar does not have reads as none, and
+// short message, but for two refusals the person can do something about, which are a 409: an email
+// address Polar takes no customer with (ensureCustomer), and a card it could not charge
+// (updateSubscription). Only a subscription or a customer Polar does not have reads as none, and
 // polarRefused tells a refusal, after which nothing changed in Polar, from a failure whose outcome is
 // unknown. Neither the access token nor the webhook secret is ever logged or sent back.
 
@@ -366,10 +367,22 @@ export async function getSubscription(env: Bindings, subscriptionId: string): Pr
 // prorated difference goes on the next invoice, as a credit for seats removed.
 export type Proration = "invoice" | "next_period" | "prorate";
 
-// PATCH /v1/subscriptions/{id}: the subscription as Polar has it after the change.
-async function updateSubscription(env: Bindings, subscriptionId: string, change: Record<string, unknown>): Promise<Record<string, unknown>> {
+// PATCH /v1/subscriptions/{id}: the subscription as Polar has it after the change. A change billed at
+// once that Polar cannot charge the card for (402: the payment failed, or the bank wants the buyer to
+// confirm it) has changed nothing there. That is for the person to put right with another card, so it
+// is a 409 that says so.
+async function updateSubscription(
+  env: Bindings,
+  subscriptionId: string,
+  change: { proration_behavior: Proration } & ({ product_id: string } | { seats: number }),
+): Promise<Record<string, unknown>> {
   const path = `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`;
-  const answer = await polarRequest(env, "PATCH", path, change);
+  const answer = await polarRequest(env, "PATCH", path, change).catch((e: unknown) => {
+    if (change.proration_behavior === "invoice" && e instanceof PolarStatusError && e.polarStatus === 402) {
+      throw new ApiError(409, "conflict", "The card could not be charged, so nothing changed. Choose another card, then try again.");
+    }
+    throw e;
+  });
   if (!isObject(answer)) {
     logFailure("Polar's answer is not a subscription", { path });
     throw unavailable("Polar, the payment provider, sent an answer that could not be read. Try again in a minute.");

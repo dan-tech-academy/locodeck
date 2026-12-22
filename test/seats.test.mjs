@@ -167,6 +167,35 @@ test("buying seats sends Polar the count with the owner's seat, billed now; remo
   assert.equal(polar.subscriptions.get(id).seats, 1);
 });
 
+test("seats the card cannot be charged for are not added, and the answer says so; with another card they are", { skip: SKIP }, async () => {
+  const owner = await newUser("declined");
+  const id = `sub_${owner.id}`;
+  await onPlus(owner, 3);
+  const state = async () => [(await billing(owner)).seats, seatsPending(owner), polar.subscriptions.get(id)];
+  const declined = async (seats, error) => {
+    const before = await state();
+    polar.declines = [error];
+    // the answer names no count: one there would say that Polar has another than the one confirmed
+    assert.deepEqual(
+      expectError(await buySeats(owner, seats), 409, "conflict"),
+      { code: "conflict", message: "The card could not be charged, so nothing changed. Choose another card, then try again." },
+      error,
+    );
+    assert.deepEqual(polar.declines, [], "Polar tried the card");
+    assert.deepEqual(await state(), before, error);
+  };
+  await declined(4, "PaymentFailed");
+  await declined(4, "PaymentActionRequired");
+  assert.deepEqual(expectStatus(await buySeats(owner, 4), 200).seats, { allowed: 4, used: 0, purchased: 4 });
+
+  // the lower count a decrease without an answer holds the account to stays held
+  polar.failSeats = 1;
+  expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+  assert.deepEqual([(await billing(owner)).seats.purchased, seatsPending(owner)], [1, 1]);
+  await declined(5, "PaymentActionRequired");
+  assert.deepEqual(expectStatus(await buySeats(owner, 5), 200).seats, { allowed: 5, used: 0, purchased: 5 });
+});
+
 test("seats cannot go below the people holding them, pending invites included", { skip: SKIP }, async () => {
   const owner = await newUser("holders");
   const slug = await newProject(owner, "holders");
@@ -518,13 +547,15 @@ test("seats follow the subscription as Polar has it now; lowering them is undone
 
   try {
     // Polar refuses fewer seats (HTTP 4xx), which were stored first: they come back
-    polar.failSeats = 1;
-    polar.failSeatsStatus = 422;
-    mark = polar.requests.length;
-    expectError(await buySeats(owner, 1), 502, "billing_unavailable");
-    assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
-    assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
-    assert.equal(seatsPending(owner), null, "the refused decrease holds nothing");
+    for (const status of [422, 402]) {
+      polar.failSeats = 1;
+      polar.failSeatsStatus = status;
+      mark = polar.requests.length;
+      expectError(await buySeats(owner, 1), 502, "billing_unavailable");
+      assert.deepEqual(polar.since(mark).map((r) => [r.method, r.body?.seats ?? null]), [["GET", null], ["PATCH", 2]]);
+      assert.deepEqual([await purchased(), polar.subscriptions.get(id).seats], [4, 5]);
+      assert.equal(seatsPending(owner), null, "the refused decrease holds nothing");
+    }
 
     // Polar's answer leaves unknown whether it lowered them (HTTP 5xx): the lower count stays, the
     // stricter one for invites, until Polar reports a newer state or the hold ends
@@ -831,16 +862,18 @@ test("an upgrade keeps the seats Polar has just before the switch, and says so w
       ],
     );
 
-    // the switch happened, but setting the seats again failed: 502 says so
-    const other = await newUser("upgrade-fails");
-    await onPlus(other, 3);
-    polar.failSeats = 1;
-    const failed = expectError(await checkout(other), 502, "billing_unavailable");
-    assert.equal(failed.message, "The plan changed, but Polar did not keep the subscription's 2 member seats. Set them again on the Plan page.");
-    assert.deepEqual([polar.subscriptions.get(`sub_${other.id}`).product_id, polar.subscriptions.get(`sub_${other.id}`).seats], ["prod_pro", 1]);
+    // the switch happened, but setting the seats again failed: 502 says so, also when it is the card
+    // that could not be charged a second time
+    for (const [name, failure] of [["upgrade-fails", { failSeats: 1 }], ["upgrade-declined", { declines: [null, "PaymentFailed"] }]]) {
+      const other = await newUser(name);
+      await onPlus(other, 3);
+      Object.assign(polar, failure);
+      const failed = expectError(await checkout(other), 502, "billing_unavailable");
+      assert.equal(failed.message, "The plan changed, but Polar did not keep the subscription's 2 member seats. Set them again on the Plan page.");
+      assert.deepEqual([polar.subscriptions.get(`sub_${other.id}`).product_id, polar.subscriptions.get(`sub_${other.id}`).seats], ["prod_pro", 1]);
+    }
   } finally {
-    polar.seatsOnSwitch = "keep";
-    polar.failSeats = 0;
+    Object.assign(polar, { seatsOnSwitch: "keep", failSeats: 0, declines: [] });
   }
 });
 
