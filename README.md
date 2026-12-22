@@ -136,6 +136,8 @@ irm https://locodeck.dantech.app/install.ps1 | iex
 
 From a checkout of this repository, `node cli/bin/locodeck.mjs` runs the same CLI.
 
+A copy installed from an address that the instance had before keeps working. To move to the new address, install it again, run `locodeck logout`, log in, and run `locodeck init --project <slug> --base-url https://locodeck.dantech.app` in each linked folder. In CI, set `LOCODECK_BASE_URL` to the new address.
+
 ```bash
 # authenticate (user PAT)
 locodeck login --email you@example.com --password '…'
@@ -557,6 +559,8 @@ npx wrangler secret put SITE_OLD_HOSTS   # the hosts it had before, separated by
 ```
 
 Pages move: the dashboard, `/demo`, `/device`, `/pricing`, `/terms` and `/privacy`. Whoever opens one at an old host gets the same page at the new address, and links into the dashboard keep working. Everything programs use keeps answering where they ask: the REST API, MCP and the sign-in of connected apps, the installers, the CLI and the SDK. People log in again at the new address, because a browser keeps a login for one address only.
+
+If sign-up asks for the [Turnstile check](#turn-on-bot-protection-at-sign-up), add the new hostname to the widget first, and to `TURNSTILE_HOSTNAMES` if you set it. The check does not run on a hostname that the widget does not know, and then nobody can sign up.
 
 Like `SITE_OPERATOR` below, the two are secrets only to keep them out of `wrangler.jsonc`. To go back, run `npx wrangler secret delete SITE_OLD_HOSTS`. Browsers remember a move for up to an hour.
 

@@ -4403,7 +4403,7 @@ const paths: JsonObject = {
       description: text(
         "Grants the client the requested scopes for the signed-in user and returns redirect_to: the client's",
         "redirect URI with an authorization code (valid for 5 minutes), the app's state when it sent one, and iss",
-        "(this instance's origin, RFC 9207). Navigate the browser there to finish the flow. A request can be decided",
+        "(the address the sign-in began at, RFC 9207). Navigate the browser there to finish the flow. A request can be decided",
         "once: approve and deny consume it, and later calls return 404. Approving an app the user already connected",
         "records the new scopes on the existing grant; sign-ins made earlier keep the scopes they were given. No",
         "request body. Apps connected through OAuth cannot call this operation.",
