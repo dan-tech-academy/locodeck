@@ -3,6 +3,7 @@
 import { api, setToken, projectPath, ApiError } from "./api.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
+const SHOWN_KEY = "locodeck_shown_languages";
 const PROJECT_TTL = 30_000;
 
 let mePromise = null;
@@ -132,6 +133,30 @@ export function setLastProject(slug) {
   else localStorage.removeItem(LAST_PROJECT_KEY);
 }
 
+// The languages someone chose to see in a project's strings, so the page opens as they left it.
+function shownByProject() {
+  try {
+    return JSON.parse(localStorage.getItem(SHOWN_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+export function shownLanguages(slug) {
+  const tags = shownByProject()[slug];
+  return Array.isArray(tags) ? tags : null;
+}
+
+export function setShownLanguages(slug, tags) {
+  localStorage.setItem(SHOWN_KEY, JSON.stringify({ ...shownByProject(), [slug]: tags }));
+}
+
+// What this browser knows of someone's projects, which the next person to sign in here has no use for.
+export function forgetPlaces() {
+  localStorage.removeItem(LAST_PROJECT_KEY);
+  localStorage.removeItem(SHOWN_KEY);
+}
+
 export function clearSession() {
   mePromise = null;
   projectsPromise = null;
@@ -147,6 +172,6 @@ export async function logout() {
     // the token may already be invalid; signing out locally is enough
   }
   setToken("");
-  setLastProject("");
+  forgetPlaces();
   clearSession();
 }

@@ -1,6 +1,6 @@
 // Delete the account: what goes, then the password, then once more "Sure?". Nothing comes back.
 import { api, enc } from "../api.js";
-import { clearSession, getAuthConfig, getBilling, getMe, getProject, listProjects } from "../session.js";
+import { clearSession, forgetPlaces, getAuthConfig, getBilling, getMe, getProject, listProjects } from "../session.js";
 import { setToken } from "../api.js";
 import { navigate } from "../router.js";
 import { isMemberProject, ownedProjects } from "../team.js";
@@ -83,6 +83,7 @@ export async function render(ctx) {
       setBusy(submit, true, "Deleting");
       try {
         await api("/v1/me", { method: "DELETE", body: { password: password.value } });
+        forgetPlaces();
         clearSession();
         setToken("");
         toast("Your account is gone", { type: "info" });

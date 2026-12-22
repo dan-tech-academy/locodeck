@@ -2,22 +2,22 @@
 // filling, reviewing, naming, adding and removing languages all happen here. A project without
 // strings asks for the first ones instead: from a file, from an agent, or typed.
 import { api, projectPath, enc } from "../api.js";
-import { navigate } from "../router.js";
 import { baseLanguage, getAuthConfig, getBilling, invalidateProject, listProjects } from "../session.js";
 import { el, fmtNumber, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { openDialog } from "../ui/dialog.js";
-import { toast, toastError } from "../ui/toast.js";
+import { toastError } from "../ui/toast.js";
 import { chip, codeBlock, coverageParts, errorBox, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
 import { BILLING_HREF, creditsLeft } from "../plans.js";
 import { isMemberProject, roleLabel } from "../team.js";
-import { fillLanguage, langName, languageName, languageOffers, mtErrorMessage, openProject, ownLanguages, sameAsTag, slipText, slipsOf, stringsHref, withHoles } from "./shared.js";
-import { agentSetupDialog } from "./agent-setup.js";
-import { handOver } from "./io.js";
+import { fillAllMarkup, fillAllState, findSlips, langName, languageFiller, languageName, languageOffers, openProject, ownLanguages, slipText, stringsHref, swapControl, withHoles } from "./shared.js";
+import { bring, wireBring } from "./bring.js";
 
 const OFFERS = 4;
+// languages checked for slips side by side
+const AT_ONCE = 8;
 
 const spinner = html`<span class="spinner" aria-hidden="true"></span>`;
 
@@ -115,7 +115,7 @@ function slipTile(slug, base, found) {
   const { lang, row, item } = found[0];
   const tags = new Set(found.map((f) => f.lang.tag));
   const where = tags.size === 1 ? langName(lang) : `${tags.size} languages`;
-  return html`<a class="tile tile--warn slip in" href="${stringsHref(slug, { langs: lang.tag, q: item.key })}">
+  return html`<a class="tile tile--warn slip in" href="${stringsHref(slug, { langs: lang.tag, q: item.key, open: true })}">
     <h2 class="t-head">${found.length === 1 ? "1 slip" : `${fmtNumber(found.length)} slips`} in ${where}</h2>
     <div class="slip__demo"><p lang="${base.tag}"><span>${withHoles(row?.base_text ?? item.key)}</span></p><p lang="${lang.tag}"><span>${withHoles(row?.translations?.[lang.tag]?.text ?? "")}</span>${chip(slipText(item.issues[0]), "warn", { icon: "alert-triangle" })}</p></div>
   </a>`;
@@ -124,16 +124,6 @@ function slipTile(slug, base, found) {
 function shipTile(slug) {
   return html`<section class="tile tile--ink ship"><h2 class="t-head">Ship it.</h2>${codeBlock("locodeck pull", { label: "Copy the command" })}
     <div class="row row--tight"><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/io">${icon("download")}<span>Files</span></a><a class="btn btn--text btn--lg" href="#/developers">${icon("plug")}<span>Connect</span></a></div>
-  </section>`;
-}
-
-// ---------- a project without strings ----------
-
-function bring(slug) {
-  return html`<section class="bring" aria-label="Bring your words">
-    <a class="tile tile--lang l-peri in" style="--n: 0" href="#/p/${enc(slug)}/io" data-drop><span class="shape shape--strong s-arch" aria-hidden="true">${icon("upload")}</span><h2 class="t-head">Drop a file</h2><p class="chips">${["JSON", "CSV", "PO", "XLIFF"].map((f) => chip(f))}</p></a>
-    <button type="button" class="tile tile--lang l-violet in" style="--n: 1" data-action="agent"><span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("bot")}</span><h2 class="t-head">Ask your agent</h2><p class="bubble bubble--me">Put my app in locodeck.</p></button>
-    <a class="tile tile--lang l-lime in" style="--n: 2" href="${stringsHref(slug, { new: true })}"><span class="shape shape--strong s-clover" aria-hidden="true">${icon("pencil")}</span><h2 class="t-head">Type one</h2><p class="bring__type">Good morning<i></i></p></a>
   </section>`;
 }
 
@@ -152,12 +142,26 @@ export async function render(ctx) {
 
   // ---------- filling ----------
 
-  // languages waiting to be filled, the first of them on it now
-  const queue = [];
-  let stopped = false;
   let credits = null;
   const $ = (sel) => ctx.root.querySelector(sel);
-  const toFill = () => targets().filter((l) => !l.stuck && coverageParts(l).missing);
+  const filler = languageFiller({
+    slug,
+    signal: ctx.signal,
+    missing: (tag) => coverageParts(find(tag)).missing,
+    onChange: () => sync(),
+    onStep: (tag, res) => {
+      const l = find(tag);
+      l.translated = (l.translated || 0) + res.translated;
+      l.machine = (l.machine || 0) + res.translated;
+      if (res.credits) credits = creditsLeft(res.credits);
+      sync();
+    },
+    onStuck: (tag) => {
+      find(tag).stuck = true;
+    },
+    onEnd: () => refresh(),
+  });
+  const { queue } = filler;
 
   // Brings the figures of what is on the page up to date in place, so the water moves and the
   // keyboard stays where it is.
@@ -168,76 +172,12 @@ export async function render(ctx) {
       const { level } = coverageParts(l);
       box.querySelector(".wave").style.setProperty("--level", level);
       box.querySelector("[data-pct]").textContent = level;
-      swap(box.querySelector("[data-next]"), nextOf(l, queue[0] === l.tag ? "on" : queue.includes(l.tag) ? "next" : ""), (next) => nextMarkup(slug, l, next));
+      swapControl(box.querySelector("[data-next]"), nextOf(l, queue[0] === l.tag ? "on" : queue.includes(l.tag) ? "next" : ""), (next) => nextMarkup(slug, l, next));
     }
     const slot = $("[data-all]");
-    if (slot) swap(slot, allNext(), allMarkup);
+    if (slot) swapControl(slot, fillAllState(targets(), queue.length > 0), fillAllMarkup);
     const left = $("[data-credits]");
     if (left && credits !== null) left.textContent = fmtNumber(credits);
-  };
-  // A step that only counts down changes its text; another step replaces the control, and takes the
-  // focus along when the old one had it.
-  const swap = (slot, next, markup) => {
-    if (slot.dataset.next === next.mode) {
-      const text = slot.querySelector("[data-text]");
-      if (text.textContent !== next.text) text.textContent = next.text;
-      return;
-    }
-    const focused = slot.contains(document.activeElement);
-    slot.dataset.next = next.mode;
-    setHtml(slot, markup(next));
-    if (focused) slot.querySelector("a, button")?.focus({ preventScroll: true });
-  };
-  const allNext = () => {
-    if (queue.length) return { mode: "run", text: "Stop" };
-    const missing = toFill().reduce((n, l) => n + coverageParts(l).missing, 0);
-    if (missing) return { mode: "fill", text: `Fill ${fmtNumber(missing)} missing` };
-    return targets().some((l) => coverageParts(l).missing) ? { mode: "none", text: "" } : { mode: "done", text: "Nothing missing" };
-  };
-  const allMarkup = (next) => {
-    const text = html`<span data-text>${next.text}</span>`;
-    if (next.mode === "fill") return html`<button type="button" class="btn btn--primary btn--lg" data-action="fill-all">${icon("sparkle")}${text}</button>`;
-    if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop">${spinner}${text}</button>`;
-    return next.mode === "done" ? html`<p class="chip chip--big chip--good">${icon("check")}${text}</p>` : text;
-  };
-
-  const fill = async (tags) => {
-    const running = queue.length > 0;
-    queue.push(...tags.filter((t) => !queue.includes(t)));
-    sync();
-    if (running) return;
-    stopped = false;
-    let failed = 0;
-    while (queue.length && !stopped && !ctx.signal.aborted) {
-      const l = find(queue[0]);
-      try {
-        const done = await fillLanguage(slug, l.tag, {
-          missing: coverageParts(l).missing,
-          signal: ctx.signal,
-          keepGoing: () => !stopped,
-          onStep: (res) => {
-            l.translated = (l.translated || 0) + res.translated;
-            l.machine = (l.machine || 0) + res.translated;
-            if (res.credits) credits = creditsLeft(res.credits);
-            sync();
-          },
-        });
-        failed += done.failed;
-        // what still misses has no text in the base language, or none the model can do
-        if (!stopped && coverageParts(l).missing) l.stuck = true;
-      } catch (err) {
-        if (ctx.signal.aborted || err?.name === "AbortError") return;
-        const m = mtErrorMessage(err);
-        toast(m.title, { type: "error", detail: m.detail, error: err });
-        stopped = true;
-      }
-      queue.shift();
-    }
-    queue.length = 0;
-    if (ctx.signal.aborted) return;
-    if (failed) toast(`${fmtNumber(failed)} ${failed === 1 ? "string stays" : "strings stay"} missing`, { type: "info", detail: "The AI had no answer for them." });
-    invalidateProject(slug);
-    await refresh();
   };
 
   // The figures as the server has them now; what is on the page only moves to them.
@@ -401,8 +341,12 @@ export async function render(ctx) {
     slot.hidden = !langs.length;
     if (!langs.length) return;
     try {
-      const reports = await Promise.all(langs.slice(0, 12).map((l) => api(projectPath(slug, `/qa?language=${enc(l.tag)}&limit=200`), { signal: ctx.signal }).then((r) => r.data.map((item) => ({ lang: l, item: { ...item, issues: slipsOf(item.issues) } })))));
-      const found = reports.flat().filter((f) => f.item.issues.length);
+      const found = [];
+      for (let i = 0; i < langs.length; i += AT_ONCE) {
+        const some = langs.slice(i, i + AT_ONCE);
+        const reports = await Promise.all(some.map((l) => findSlips(slug, l.tag, ctx.signal)));
+        some.forEach((lang, n) => found.push(...reports[n].map((item) => ({ lang, item }))));
+      }
       if (found.length) {
         const { lang, item } = found[0];
         const page = await api(projectPath(slug, `/translations/matrix?languages=${enc(lang.tag)}&namespace=${enc(item.namespace)}&q=${enc(item.key)}&limit=200`), { signal: ctx.signal });
@@ -439,16 +383,16 @@ export async function render(ctx) {
           before: html`${written}${langs.map((l) => html`<button type="button" class="pip in" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${langName(l)}" data-tip="${langName(l)}">${langShape(l.tag, { size: 56 })}</button>`)}<button type="button" class="pip" data-action="add" data-tip="Add language" aria-label="Add language"><span class="shape s-cookie12 pip__add" style="--size: 56px" aria-hidden="true">${icon("plus")}</span></button>`,
         })}<div data-add hidden></div>${bring(slug)}`,
       );
-      wireDrop();
+      wireBring(ctx.root, slug, { onKeys: () => ctx.rerender() });
       return;
     }
-    const next = allNext();
+    const next = fillAllState(langs, false);
     setHtml(
       ctx.root,
       html`${pageBar({
         title: title(project),
         before: written,
-        actions: html`<span data-credits-slot hidden></span>${langs.length ? html`<span data-all data-next="${next.mode}">${allMarkup(next)}</span>` : ""}`,
+        actions: html`<span data-credits-slot hidden></span>${langs.length ? html`<span data-all data-next="${next.mode}">${fillAllMarkup(next)}</span>` : ""}`,
       })}
       <section class="tubes${langs.length > 6 ? " tubes--many" : ""}" aria-label="Languages">${langs.map((l, i) => tube(slug, l, i))}${addTile()}</section>
       <section class="two">${langs.length ? html`<div data-slips><div class="tile bone slip"></div></div>` : ""}${shipTile(slug)}</section>`,
@@ -456,25 +400,6 @@ export async function render(ctx) {
     if (!langs.length || ctx.query.get("add")) openPick(Boolean(ctx.query.get("add")));
     paintSlips();
     paintCredits();
-  };
-
-  // A file dropped on the tile goes straight to the files page.
-  const wireDrop = () => {
-    const tile = $("[data-drop]");
-    const over = (on) => (e) => {
-      e.preventDefault();
-      tile.classList.toggle("is-over", on);
-    };
-    tile.addEventListener("dragenter", over(true));
-    tile.addEventListener("dragover", over(true));
-    tile.addEventListener("dragleave", over(false));
-    tile.addEventListener("drop", (e) => {
-      over(false)(e);
-      const [file] = e.dataTransfer?.files || [];
-      if (!file) return;
-      handOver(file);
-      navigate(tile.getAttribute("href"));
-    });
   };
 
   ctx.root.addEventListener(
@@ -494,13 +419,13 @@ export async function render(ctx) {
           langMenu(btn, l);
           break;
         case "fill":
-          fill([l.tag]);
+          filler.run([l.tag]);
           break;
         case "fill-all":
-          fill(toFill().map((x) => x.tag));
+          filler.run(targets().filter((x) => !x.stuck && coverageParts(x).missing).map((x) => x.tag));
           break;
         case "stop":
-          stopped = true;
+          filler.stop();
           setBusy(btn, true, "Stopping");
           break;
         case "add":
@@ -511,9 +436,6 @@ export async function render(ctx) {
           break;
         case "pick":
           add(btn);
-          break;
-        case "agent":
-          agentSetupDialog(slug, { onKeys: () => ctx.rerender() });
           break;
         default:
       }

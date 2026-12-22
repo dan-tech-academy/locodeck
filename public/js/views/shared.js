@@ -1,10 +1,12 @@
 // What several project views share: names of languages, the languages to pick from, checks in words,
 // filling with machine translation, and loading the project a page is about.
 import { api, projectPath, enc } from "../api.js";
-import { getProject, ensureListed } from "../session.js";
-import { fold, html, setHtml } from "../ui/dom.js";
+import { getProject, ensureListed, invalidateProject } from "../session.js";
+import { fmtNumber, fold, html, setHtml } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
 import { langShape } from "../ui/look.js";
-import { emptyState } from "../ui/widgets.js";
+import { toast } from "../ui/toast.js";
+import { coverageParts, emptyState } from "../ui/widgets.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
 
 // ---------- names ----------
@@ -119,11 +121,12 @@ export function languageMenu({ exclude = [], first = [], picked = null, onPick }
 
 // ---------- texts ----------
 
-// A text with its {placeholders} drawn as the holes they are.
-export function withHoles(text) {
+// A text with its {placeholders} drawn as the holes they are. `draw` can turn the parts of it into
+// markup of their own, such as what a search found.
+export function withHoles(text, draw = (part) => part) {
   return String(text ?? "")
     .split(/(\{\s*[\w.-]+\s*\})/g)
-    .map((part, i) => (i % 2 ? html`<span class="hole">${part}</span>` : html`${part}`));
+    .map((part, i) => (i % 2 ? html`<span class="hole">${draw(part)}</span>` : html`${draw(part)}`));
 }
 
 export function placeholdersOf(text) {
@@ -153,8 +156,17 @@ export function slipText(issue) {
   }
 }
 
-// A key without a translation is work to do, not a slip.
-export const slipsOf = (issues) => (Array.isArray(issues) ? issues : []).filter((i) => i.code !== "empty_target");
+// Everything the checks find in what a language has so far. A string without a translation is work to
+// do, not a slip, so those are left out.
+export async function findSlips(slug, tag, signal) {
+  const found = [];
+  for (let cursor = ""; cursor !== null; ) {
+    const page = await api(projectPath(slug, `/qa?language=${enc(tag)}&missing=0&limit=200${cursor ? `&cursor=${enc(cursor)}` : ""}`), { signal });
+    found.push(...page.data);
+    cursor = page.next_cursor;
+  }
+  return found;
+}
 
 // ---------- filling with machine translation ----------
 
@@ -225,6 +237,79 @@ export async function fillLanguage(slug, tag, { missing = 100, signal, onStep = 
     throw err;
   }
   return { translated, failed };
+}
+
+// Fills the gaps of several languages, one after the other. `queue` holds the languages still to do,
+// the first of them at work. `missing(tag)` counts what a language misses; `onStep` hears of every
+// answer, `onChange` of every move in the queue, `onStuck` of a language that still misses strings
+// after its turn (no text in the base language, or none the model can do), and `onEnd` of the end.
+export function languageFiller({ slug, signal, missing, onStep, onChange, onStuck, onEnd }) {
+  const queue = [];
+  let stopped = false;
+  const run = async (tags) => {
+    const running = queue.length > 0;
+    queue.push(...tags.filter((t) => !queue.includes(t)));
+    onChange();
+    if (running) return;
+    stopped = false;
+    let failed = 0;
+    while (queue.length && !stopped && !signal.aborted) {
+      const tag = queue[0];
+      try {
+        const done = await fillLanguage(slug, tag, { missing: missing(tag), signal, keepGoing: () => !stopped, onStep: (res) => onStep(tag, res) });
+        failed += done.failed;
+        if (!stopped && missing(tag)) onStuck(tag);
+      } catch (err) {
+        if (signal.aborted || err?.name === "AbortError") return;
+        const m = mtErrorMessage(err);
+        toast(m.title, { type: "error", detail: m.detail, error: err });
+        stopped = true;
+      }
+      queue.shift();
+    }
+    queue.length = 0;
+    if (signal.aborted) return;
+    if (failed) toast(`${fmtNumber(failed)} ${failed === 1 ? "string stays" : "strings stay"} missing`, { type: "info", detail: "The AI had no answer for them." });
+    invalidateProject(slug);
+    await onEnd();
+  };
+  return {
+    queue,
+    run,
+    stop() {
+      stopped = true;
+    },
+  };
+}
+
+// The loud button that fills every gap of `langs` (the figures of GET /stats): what it does now, and
+// how it looks. A language marked `stuck` has gaps the machine cannot fill.
+export function fillAllState(langs, running) {
+  if (running) return { mode: "run", text: "Stop" };
+  const missing = langs.reduce((n, l) => n + (l.stuck ? 0 : coverageParts(l).missing), 0);
+  if (missing) return { mode: "fill", text: `Fill ${fmtNumber(missing)} missing` };
+  return langs.some((l) => coverageParts(l).missing) ? { mode: "none", text: "" } : { mode: "done", text: "Nothing missing" };
+}
+
+export function fillAllMarkup(next) {
+  const text = html`<span data-text>${next.text}</span>`;
+  if (next.mode === "fill") return html`<button type="button" class="btn btn--primary btn--lg" data-action="fill-all">${icon("sparkle")}${text}</button>`;
+  if (next.mode === "run") return html`<button type="button" class="btn btn--lg" data-action="stop"><span class="spinner" aria-hidden="true"></span>${text}</button>`;
+  return next.mode === "done" ? html`<p class="chip chip--big chip--good">${icon("check")}${text}</p>` : text;
+}
+
+// A control that says how far something is. While `mode` stays the same only its text changes; another
+// mode replaces it, and takes the focus along when the old one had it.
+export function swapControl(slot, next, markup) {
+  if (slot.dataset.next === next.mode) {
+    const text = slot.querySelector("[data-text]");
+    if (text.textContent !== next.text) text.textContent = next.text;
+    return;
+  }
+  const focused = slot.contains(document.activeElement);
+  slot.dataset.next = next.mode;
+  setHtml(slot, markup(next));
+  if (focused) slot.querySelector("a, button")?.focus({ preventScroll: true });
 }
 
 // ---------- the project of a page ----------
