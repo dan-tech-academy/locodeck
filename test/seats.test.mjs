@@ -865,7 +865,7 @@ test("an upgrade is decided again from the subscription as Polar has it now, bef
   await onPlus(owner, 3);
   changedInPortal({ product_id: "prod_pro" });
   mark = polar.requests.length;
-  assert.equal(expectError(await checkout(owner), 409, "conflict").message, "This account is already on Pro.");
+  assert.equal(expectError(await checkout(owner), 409, "conflict").message, "This account is already on Pro, paid by the month.");
   assert.deepEqual(polar.since(mark).map((r) => r.method), ["GET"]);
 
   // ended: there is nothing to switch, so Pro is bought with a checkout, as once the webhook came
@@ -873,6 +873,9 @@ test("an upgrade is decided again from the subscription as Polar has it now, bef
   changedInPortal({ status: "canceled", ended_at: new Date().toISOString() });
   mark = polar.requests.length;
   assert.match(expectStatus(await checkout(owner), 200).url, /^https:\/\/polar\.test\/checkout\//);
-  assert.deepEqual(polar.since(mark).map((r) => `${r.method} ${r.path}`), [`GET /v1/subscriptions/${id}`, "POST /v1/checkouts/"]);
+  assert.deepEqual(
+    polar.since(mark).map((r) => `${r.method} ${r.path}`),
+    [`GET /v1/subscriptions/${id}`, `GET /v1/customers/external/${owner.id}`, "POST /v1/checkouts/"],
+  );
   assert.equal((await billing(owner)).plan.id, "free");
 });

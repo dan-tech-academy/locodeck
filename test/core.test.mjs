@@ -1090,8 +1090,12 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
 const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  const [{ Hono }, { transferRoutes }] = await Promise.all([import("hono"), import("../worker/routes/transfer.ts")]);
-  routeModules = { Hono, transferRoutes };
+  const [{ Hono }, { transferRoutes }, { billingRoutes }] = await Promise.all([
+    import("hono"),
+    import("../worker/routes/transfer.ts"),
+    import("../worker/billing.ts"),
+  ]);
+  routeModules = { Hono, transferRoutes, billingRoutes };
 }
 
 // Workers AI as the route calls it: the answer for a source text, `vi: <text>` unless `answers`
@@ -1144,21 +1148,25 @@ function translatable(db, columns = {}) {
   planRow(db, { plan_credits: 4, purchased_credits: 10, words_used: 6, ...columns });
 }
 
-// Calls the route as user-1, with Workers AI played by `ai`. Errors answer as worker/index.ts
-// answers them.
-async function translate(db, ai, body = { language: "vi" }) {
-  const { Hono, transferRoutes } = routeModules;
-  const app = new Hono();
+// The routes mounted at `path`, called as user-1. Errors answer as worker/index.ts answers them.
+function mounted(path, routes) {
+  const app = new routeModules.Hono();
   app.use("*", async (c, next) => {
     c.set("actor", { type: "user", userId: "user-1", tokenId: "token-1" });
     await next();
   });
-  app.route("/v1/projects", transferRoutes);
+  app.route(path, routes);
   app.onError((e, c) =>
     typeof e.status === "number"
       ? c.json({ error: { code: e.code, message: e.message, details: e.details } }, e.status)
       : c.json({ error: { code: "internal", message: "Internal error" } }, 500),
   );
+  return app;
+}
+
+// Calls the route with Workers AI played by `ai`.
+async function translate(db, ai, body = { language: "vi" }) {
+  const app = mounted("/v1/projects", routeModules.transferRoutes);
   const background = [];
   const res = await app.request(
     "/v1/projects/core/translate",
@@ -1235,6 +1243,104 @@ test("machine translation keeps the credits of the strings it stored, gives back
   assert.equal(failed.body.error.code, "plan_limit");
   assert.deepEqual(machineCells(full), {});
   assert.deepEqual(balances(full), { plan_credits: 4, purchased_credits: 10 });
+});
+
+// ---------- the billing routes, with Polar's answers written out ----------
+
+// Calls the billing routes on an instance with the settings `env`. `answers` are Polar's, as
+// "<method> <path>": [status, body], and `asked` lists its requests with the body of each.
+function selling(t, env, answers) {
+  const app = mounted("/v1/billing", routeModules.billingRoutes);
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+    const request = `${method} ${new URL(url).pathname}`;
+    asked.push([request, body === undefined ? null : JSON.parse(body)]);
+    const [status, answer] = answers[request] ?? [404, { error: "ResourceNotFound" }];
+    return Response.json(answer, { status });
+  });
+  const send = async (method, path, body) => {
+    const headers = { "content-type": "application/json" };
+    const res = await app.request(`/v1/billing${path}`, { method, headers, body: body && JSON.stringify(body) }, env);
+    return { status: res.status, body: await res.json() };
+  };
+  return { asked, send };
+}
+
+test("a plan without a yearly product is sold by the month only", { skip: NO_ROUTE }, async (t) => {
+  const db = database();
+  const monthly = (amount) => ({ recurring_interval: "month", prices: [{ amount_type: "fixed", price_amount: amount, price_currency: "usd" }] });
+  const { asked, send } = selling(
+    t,
+    { ...BILLING, POLAR_PRODUCT_PRO_YEARLY: "  ", DB: db },
+    {
+      "GET /v1/products/prod_plus": [200, monthly(900)],
+      "GET /v1/products/prod_pro": [200, monthly(2900)],
+      "GET /v1/customers/external/user-1": [200, { id: "cus_1" }],
+      "POST /v1/checkouts/": [201, { url: "https://polar.test/checkout/1" }],
+      "PATCH /v1/subscriptions/sub_1": [200, { id: "sub_1" }],
+    },
+  );
+  const { plans } = (await send("GET", "/plans")).body;
+  assert.deepEqual(
+    plans.map((p) => [p.id, p.price?.amount, p.yearly]),
+    [["free", 0, null], ["plus", 900, null], ["pro", 2900, null]],
+  );
+  assert.deepEqual(asked.map(([request]) => request), ["GET /v1/products/prod_plus", "GET /v1/products/prod_pro"]);
+  asked.length = 0;
+
+  const notSold = async (body, name) => {
+    const res = await send("POST", "/checkout", body);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.deepEqual(res.body.error, {
+      code: "validation",
+      message: `${name} is not sold by the year on this instance: interval must be month`,
+      details: { field: "interval" },
+    });
+  };
+  await notSold({ product: "plus", interval: "year" }, "Plus");
+  await notSold({ product: "pro", interval: "year" }, "Pro");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(await send("POST", "/checkout", { product: "pro" }), { status: 200, body: { url: "https://polar.test/checkout/1" } });
+  assert.deepEqual(asked.at(-1)[1].products, ["prod_pro"]);
+  asked.length = 0;
+
+  // an account that pays by the year since the plan was sold so has to say the month
+  await applySubscription(db, BILLING, "user-1", subscriptionState({ ...PAID_YEAR, plan: "pro" }), NOW);
+  await notSold({ product: "plus" }, "Plus");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(await send("POST", "/checkout", { product: "plus", interval: "month" }), { status: 200, body: { changed: true, effective: "next_period" } });
+  assert.deepEqual(asked, [["PATCH /v1/subscriptions/sub_1", { product_id: "prod_plus", proration_behavior: "next_period" }]]);
+});
+
+test("an instance without billing names its plans and sells none", { skip: NO_ROUTE }, async (t) => {
+  const { asked, send } = selling(t, { DB: database() }, {});
+  const { status, body } = await send("GET", "/plans");
+  assert.equal(status, 200);
+  assert.deepEqual([body.enabled, body.credit_packs], [false, []]);
+  assert.deepEqual(
+    body.plans.map((p) => [p.id, p.price, p.seat_price, p.yearly]),
+    [["free", null, null, null], ["plus", null, null, null], ["pro", null, null, null]],
+  );
+  assert.deepEqual(asked, []);
+});
+
+test("an answer of Polar's that names no customer opens no checkout", { skip: NO_ROUTE }, async (t) => {
+  const customer = "GET /v1/customers/external/user-1";
+  const answers = {};
+  const { asked, send } = selling(t, { ...BILLING, DB: database() }, answers);
+  t.mock.method(console, "error", () => {});
+  for (const polar of [
+    { [customer]: [200, {}] },
+    { [customer]: [200, { id: "" }] },
+    { [customer]: [200, ["cus_1"]] },
+    { "POST /v1/customers/": [201, { id: 5 }] },
+  ]) {
+    Object.assign(answers, { [customer]: undefined, "POST /v1/customers/": undefined }, polar);
+    asked.length = 0;
+    const res = await send("POST", "/checkout", { product: "plus" });
+    assert.deepEqual([res.status, res.body.error.code], [502, "billing_unavailable"], JSON.stringify(polar));
+    assert.ok(!asked.some(([request]) => request === "POST /v1/checkouts/"));
+  }
 });
 
 // ---------- the test server, with billing off ----------

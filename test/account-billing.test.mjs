@@ -107,8 +107,7 @@ test("deleting an account with a live subscription ends it in Polar, with the cu
 });
 
 test("a subscription ends with the account also when Polar has its customer without the account's id", { skip: SKIP }, async () => {
-  // Polar has one customer per email address. A checkout paid with the address of one it already had
-  // goes to that customer, whose external ID stays as it was.
+  // the subscription then names the account in its metadata only
   const user = await newUser("known-before");
   const id = `sub_${user.id}`;
   await webhook("subscription.active", subscription(user, { customer: { id: `cus_before_${user.id}`, external_id: null } }));
@@ -154,6 +153,18 @@ test("a deletion goes through when the person closes the page before it is done"
   for (let i = 0; i < 50 && (await signedIn(user)); i++) await delay(100);
   assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
   assert.equal(polar.subscriptions.get(`sub_${user.id}`).status, "canceled");
+});
+
+test("an account that opened a checkout and never paid leaves no customer in Polar", { skip: SKIP }, async () => {
+  const user = await newUser("looked");
+  const opened = await call("POST", "/v1/billing/checkout", { token: user.token, body: { product: "plus" } });
+  assert.equal(opened.status, 200, JSON.stringify(opened.body));
+  assert.deepEqual(polar.customers.get(user.id), { id: `cus_${user.id}`, external_id: user.id, email: user.email });
+  assert.equal(rowsOf(user).credits, 0);
+  const mark = polar.requests.length;
+  assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
+  assert.deepEqual(deletions(mark), [customer(user)]);
+  assert.equal(polar.customers.has(user.id), false);
 });
 
 test("an account that never paid is deleted too, and Polar knows no such customer", { skip: SKIP }, async () => {
