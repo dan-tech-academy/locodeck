@@ -1,5 +1,5 @@
 // What the suites that run against the billing test server share (test/billing.test.mjs,
-// test/seats.test.mjs): a stand-in for Polar's API, signed webhook deliveries, Polar's subscription
+// test/seats.test.mjs, test/account-billing.test.mjs): a stand-in for Polar's API, signed webhook deliveries, Polar's subscription
 // shape, and SQL on the server's local database. test/run.mjs starts that server with Polar's API
 // pointed at LOCODECK_TEST_POLAR_PORT and gives it the webhook secret in
 // LOCODECK_TEST_POLAR_WEBHOOK_SECRET; the suites run one after the other, each serving the stand-in
@@ -46,7 +46,7 @@ export const PRODUCTS = {
 // ---------- the stand-in ----------
 
 export const polar = {
-  // every request: { method, path, headers, body }
+  // every request: { method, path, query, headers, body }
   requests: [],
   checkouts: 0,
   // the subscriptions GET /v1/subscriptions/:id answers with, by ID: Polar's current state, which a
@@ -58,6 +58,8 @@ export const polar = {
   // failSeatsStatus: 500 leaves unknown whether Polar applied the change, a 4xx is a refusal
   failSeats: 0,
   failSeatsStatus: 500,
+  // while above 0, DELETE /v1/customers/external/:id answers 500, one fewer each time
+  failCustomers: 0,
   // requests to a subscription held until a test releases them (see hold)
   holds: [],
   // what a switch to another product does to a subscription's seats: "keep" them, or "reset" them to
@@ -106,14 +108,14 @@ const standIn = createServer((req, res) => {
   let raw = "";
   req.on("data", (chunk) => (raw += chunk));
   req.on("end", () => {
-    const path = new URL(req.url, "http://polar.test").pathname;
+    const { pathname: path, searchParams } = new URL(req.url, "http://polar.test");
     let body = null;
     try {
       body = raw ? JSON.parse(raw) : null;
     } catch {
       body = raw;
     }
-    polar.requests.push({ method: req.method, path, headers: req.headers, body });
+    polar.requests.push({ method: req.method, path, query: Object.fromEntries(searchParams), headers: req.headers, body });
     const product = /^\/v1\/products\/([^/]+)$/.exec(path);
     if (req.method === "GET" && product) {
       const id = decodeURIComponent(product[1]);
@@ -134,6 +136,9 @@ const standIn = createServer((req, res) => {
       hold.arrive();
       return void hold.released.then(() => answerSubscription(res, req.method, id, body));
     }
+    if (subscription && req.method === "DELETE") return revokeSubscription(res, decodeURIComponent(subscription[1]));
+    const customer = /^\/v1\/customers\/external\/([^/]+)$/.exec(path);
+    if (customer && req.method === "DELETE") return deleteCustomer(res, decodeURIComponent(customer[1]));
     if (req.method === "POST" && path === "/v1/customer-sessions/") {
       return answer(res, 201, { token: "polar_cst_test", customer_portal_url: `https://polar.test/portal?customer=${body?.external_customer_id}` });
     }
@@ -159,6 +164,40 @@ function answerSubscription(res, method, id, body) {
   const updated = updateSubscription(found, body);
   polar.subscriptions.set(id, updated);
   return answer(res, 200, updated);
+}
+
+// Ends a subscription now, as Polar does: it stays readable as canceled.
+function endSubscription(id) {
+  const now = new Date().toISOString();
+  const ended = { ...polar.subscriptions.get(id), status: "canceled", ended_at: now, modified_at: now };
+  polar.subscriptions.set(id, ended);
+  return ended;
+}
+
+// DELETE /v1/subscriptions/{id} revokes a subscription, once.
+function revokeSubscription(res, id) {
+  const found = polar.subscriptions.get(id);
+  if (!found) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
+  if (found.ended_at) return answer(res, 403, { error: "AlreadyCanceledSubscription", detail: "Already canceled" });
+  return answer(res, 200, endSubscription(id));
+}
+
+// DELETE /v1/customers/external/{external_id} ends every live subscription of the customer. The
+// stand-in knows a customer by a subscription; anyone else is not found.
+function deleteCustomer(res, externalId) {
+  if (polar.failCustomers > 0) {
+    polar.failCustomers--;
+    return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+  }
+  const theirs = [...polar.subscriptions].filter(([, s]) => s.customer?.external_id === externalId);
+  if (theirs.length === 0) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
+  for (const [id, s] of theirs) {
+    if (!s.ended_at) endSubscription(id);
+    // the customer is gone, so its external ID names nobody any more
+    polar.subscriptions.set(id, { ...polar.subscriptions.get(id), customer: { ...s.customer, external_id: null } });
+  }
+  res.writeHead(204);
+  res.end();
 }
 
 let listening = false;

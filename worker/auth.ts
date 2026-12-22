@@ -2,7 +2,7 @@ import { CREATOR_COLUMNS_SQL, SEAT_SUSPENDED_MESSAGE, creatorAccess, creatorJoin
 import type { CreatorAccess, CreatorRow } from "./core.ts";
 import { billingEnabled } from "./plans.ts";
 import type { Bindings } from "./types.ts";
-import { ApiError, err, randomToken, sha256hex } from "./util.ts";
+import { ApiError, err, randomToken, reqString, sha256hex } from "./util.ts";
 
 // workerd caps PBKDF2 at 100k iterations
 const PBKDF2_ITERATIONS = 100_000;
@@ -53,6 +53,13 @@ export async function verifyPassword(password: string, stored: string): Promise<
   const expected = b64decode(parts[3]);
   const bits = new Uint8Array(await pbkdf2(password, salt, iterations));
   return timingSafeEqual(bits, expected);
+}
+
+// The new password in a sign-up or a password reset.
+export function checkPassword(body: Record<string, unknown>): string {
+  const password = reqString(body, "password", 1024);
+  if (password.length < 8) throw err(400, "validation", "Password must be at least 8 characters", { field: "password" });
+  return password;
 }
 
 // A user actor with `scopes` is delegated: it comes from an OAuth access token granted to a

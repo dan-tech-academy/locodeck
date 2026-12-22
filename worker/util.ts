@@ -93,6 +93,13 @@ export function decodeKeyCursor(cursor: string): [string, string] {
   throw err(400, "validation", "Invalid cursor");
 }
 
+// The JSON object a request sends; any other body reads as an empty object, so the field checks name
+// what is missing.
+export async function jsonObject(c: { req: { json(): Promise<unknown> } }): Promise<Record<string, unknown>> {
+  const body: unknown = await c.req.json().catch(() => null);
+  return body !== null && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+}
+
 export function reqString(obj: Record<string, unknown>, field: string, max = 1000): string {
   const v = obj[field];
   if (typeof v !== "string" || v.length === 0) {

@@ -1,0 +1,49 @@
+// Email the instance sends, through Cloudflare Email Sending
+// (https://developers.cloudflare.com/email-service/). It is off until the instance has both the
+// EMAIL binding (send_email in wrangler.jsonc) and EMAIL_FROM, an address on a domain that is set up
+// for sending in the same Cloudflare account. Password reset links are the only email there is.
+
+import type { Bindings, EmailSender } from "./types.ts";
+import { EMAIL_RE } from "./util.ts";
+
+const SENDER_NAME = "locodeck";
+
+export type Mailer = { sender: EmailSender; from: { email: string; name: string } };
+export type Email = { subject: string; text: string; html: string };
+
+export function mailer(env: Bindings): Mailer | null {
+  const email = String(env.EMAIL_FROM ?? "").trim();
+  if (!env.EMAIL || !EMAIL_RE.test(email)) return null;
+  return { sender: env.EMAIL, from: { email, name: SENDER_NAME } };
+}
+
+// Sends one email. A failure throws the binding's error, whose `code` (such as
+// E_SENDER_DOMAIN_NOT_AVAILABLE) says what is wrong.
+export async function sendEmail(mail: Mailer, to: string, email: Email): Promise<void> {
+  await mail.sender.send({ to, from: mail.from, ...email });
+}
+
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+
+// The reset link. It names no one: an account's name is whatever the person who signed up typed, and
+// they may have signed up with someone else's address.
+export function resetEmail(url: string): Email {
+  const subject = "Choose a new locodeck password";
+  const note = "The link works once, for one hour. Not you? Ignore this email and nothing changes.";
+  return {
+    subject,
+    text: `Choose a new password for your locodeck account:\n\n${url}\n\n${note}\n`,
+    html: `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${subject}</title></head>
+<body style="margin:0;padding:32px 20px;background:#f1f0f9;color:#1a1f30;font:16px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif">
+<div style="max-width:440px;margin:0 auto;padding:36px 32px;background:#ffffff;border-radius:32px">
+<h1 style="margin:0 0 24px;font-size:28px;line-height:1.15">Choose a new password</h1>
+<p style="margin:0 0 28px"><a href="${escapeHtml(url)}" style="display:inline-block;padding:16px 28px;background:#0056e9;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px">Set password</a></p>
+<p style="margin:0;color:#55596a">${note}</p>
+</div>
+</body>
+</html>
+`,
+  };
+}

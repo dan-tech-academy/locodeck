@@ -92,13 +92,14 @@ export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, ${memberSeatS
 export type CreatorRow = MemberSeat & { created_by: string | null; owner_id: string; creator_member: string | null };
 
 // Who created a key or webhook, as a list shows it: the member, or null for the owner and for one
-// from before creators were recorded. `creator_name` is the users row's name, joined by created_by.
+// from before creators were recorded. `creator_name` is the users row's name, joined by created_by;
+// a member who has deleted their account since has none.
 export function creatorView(row: { created_by: string | null; owner_id: string; creator_name: string | null }): {
   id: string;
   name: string;
 } | null {
-  if (row.created_by === null || row.created_by === row.owner_id || row.creator_name === null) return null;
-  return { id: row.created_by, name: row.creator_name };
+  if (row.created_by === null || row.created_by === row.owner_id) return null;
+  return { id: row.created_by, name: row.creator_name ?? "Deleted account" };
 }
 
 // Whether a key or webhook works now, from a CreatorRow; `enforced` is whether billing is on.

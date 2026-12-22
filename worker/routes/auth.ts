@@ -1,17 +1,25 @@
 import { Hono } from "hono";
-import { hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
+import { checkPassword, hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
+import { resetMailer } from "../password-reset.ts";
 import { accountPlanInsert, billingEnabled } from "../plans.ts";
+import { siteOf } from "../site.ts";
 import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { EMAIL_RE, err, json, reqString, optString, uuid } from "../util.ts";
 
 export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
-// What a sign-up form needs to know: the Turnstile site key when sign-ups need a browser check, and
-// whether the instance sells plans, so the dashboard links its pricing and billing pages.
+// What the pages before sign-in need to know: the Turnstile site key when sign-ups need a browser
+// check, whether the instance sells plans, whether it can email a password reset link, and who runs
+// it, for the public pages (null on an instance without them).
 authRoutes.get("/config", (c) =>
-  json({ turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null, billing: billingEnabled(c.env) }),
+  json({
+    turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null,
+    billing: billingEnabled(c.env),
+    password_reset: resetMailer(c.env) !== null,
+    site: siteOf(c.env),
+  }),
 );
 
 authRoutes.post("/signup", async (c) => {
@@ -20,8 +28,7 @@ authRoutes.post("/signup", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const email = reqString(body, "email", 254).toLowerCase();
   if (!EMAIL_RE.test(email)) throw err(400, "validation", "Invalid email address");
-  const password = reqString(body, "password", 1024);
-  if (password.length < 8) throw err(400, "validation", "Password must be at least 8 characters");
+  const password = checkPassword(body);
   const name = optString(body, "name", 100) || email.split("@")[0];
 
   // With Turnstile configured, the browser check comes before anything is looked up or stored.

@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { deleteAccountHandler, pruneDeletedAccounts } from "./account.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -13,6 +14,7 @@ import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
+import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords } from "./plans.ts";
@@ -109,8 +111,10 @@ app.onError((e, c) => {
 app.get("/v1/health", (c) => json({ ok: true, version: VERSION }));
 app.get("/v1/openapi.json", (c) => json(openApiDocument(new URL(c.req.url).origin)));
 app.get("/v1/me", meHandler);
+app.delete("/v1/me", deleteAccountHandler);
 
 app.route("/v1/auth/device", deviceRoutes);
+app.route("/v1/auth/password", passwordRoutes);
 app.route("/v1/auth", authRoutes);
 app.route("/v1/oauth", oauthApiRoutes);
 app.route("/v1/projects", projectRoutes);
@@ -144,8 +148,9 @@ app.all("*", async (c) => {
 export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
-  // grants with nothing left and clients nobody uses, expired sign-in requests, and daily usage
-  // totals older than 30 days; while billing is on, counts the words of translations stored without
+  // grants with nothing left and clients nobody uses, expired sign-in requests, password reset links
+  // older than a day, and daily usage totals and the ids of deleted accounts older than 30 days;
+  // while billing is on, counts the words of translations stored without
   // them, a chunk at a time, recounts every account's words (worker/plans.ts), and settles seat
   // decreases whose answer from Polar was lost (worker/billing.ts); and forgets billing webhook
   // deliveries older than 30 days. With billing off, the words tasks write nothing
@@ -156,6 +161,8 @@ export default {
     const tasks: [name: string, run: () => Promise<unknown>][] = [
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
+      ["password reset cleanup", () => cleanupPasswordResets(env.DB)],
+      ["deleted account pruning", () => pruneDeletedAccounts(env.DB)],
       ["usage pruning", () => pruneUsage(env.DB)],
       ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
       ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],

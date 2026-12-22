@@ -126,6 +126,50 @@ test("sign-in attempts and sign-ups are limited per client address", async () =>
   assert.equal((await attempt(user.password, from)).status, 200);
 });
 
+test("password reset links are limited per client address, and tries at deleting an account count as sign-in attempts", async () => {
+  const user = await newUser("reset");
+  await freshWindow(60, 15);
+  const ip = address();
+  const forgot = (from) => post("/v1/auth/password/forgot", { email: `limits-nobody-${RUN}@example.com` }, { ip: from });
+  for (let i = 1; i <= 5; i++) assert.equal((await forgot(ip)).status, 200, `request ${i}`);
+  const limited = await forgot(ip);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.error.code, "rate_limited");
+  assert.match(limited.body.error.message, /Too many password reset requests from your network/);
+  assert.equal((await forgot(address())).status, 200);
+
+  // someone with a stolen token cannot use it to guess the password
+  const remove = (password) => call("DELETE", "/v1/me", { token: user.token, body: { password }, ip });
+  for (let i = 1; i <= 10; i++) assert.equal((await remove("wrong-password")).status, 403, `try ${i}`);
+  assert.equal((await remove(user.password)).status, 429);
+  assert.equal((await get("/v1/me", { token: user.token })).status, 200);
+});
+
+test("the instance sends so many reset links in 24 hours, and says so alike for every address", { skip: NEEDS_STATE }, async () => {
+  const user = await newUser("reset-cap");
+  const LIMIT = 100; // RESET_EMAIL_DAILY_LIMIT in wrangler.jsonc
+  const sent = (n, ago) => `
+    INSERT INTO password_resets (token_hash, user_id, created_at, expires_at)
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})
+    SELECT 'limits-${ago}-' || i, id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${ago} hours'), '2000-01-01T00:00:00.000Z' FROM n, users WHERE email = '${user.email}'`;
+  const mark = d1("SELECT COUNT(*) AS n FROM password_resets")[0].n;
+  // yesterday's links do not count
+  d1(`${sent(LIMIT, 25)}; ${sent(LIMIT - mark - 1, 3)}`);
+  try {
+    assert.equal((await post("/v1/auth/password/forgot", { email: `limits-nobody-${RUN}@example.com` })).status, 200);
+    d1(sent(1, 4));
+    for (const email of [user.email, `limits-nobody-${RUN}@example.com`]) {
+      const refused = await post("/v1/auth/password/forgot", { email });
+      assert.equal(refused.status, 429);
+      assert.equal(refused.headers.get("retry-after"), "3600");
+      assert.equal(refused.body.error.code, "quota_exceeded");
+      assert.equal(refused.body.error.details.limit, LIMIT);
+    }
+  } finally {
+    d1("DELETE FROM password_resets WHERE token_hash LIKE 'limits-%'");
+  }
+});
+
 test("sign-in requests for browser approval are limited per client address, code checks per account", async () => {
   const owner = await newUser("device");
   const slug = await newProject(owner.token, "device");
@@ -729,8 +773,10 @@ test("writes stop at the instance's daily budget, for every account", { skip: NE
     assert.equal(res.body.error.code, "quota_exceeded");
     assert.equal(res.body.error.details.scope, "instance");
     assert.match(res.body.error.message, /^This instance has used its daily budget of 1,000,000 database rows written\./);
-    // signing in still works, so people can read; sign-ups wait, as a new account could not write
+    // signing in and resetting a password still work, so people can read; sign-ups wait, as a new
+    // account could not write
     assert.equal((await post("/v1/auth/login", { email: u.email, password: u.password })).status, 200);
+    assert.equal((await post("/v1/auth/password/forgot", { email: u.email })).status, 200);
     const signup = await post("/v1/auth/signup", { email: `limits-paused-${RUN}@example.com`, password: "password123" });
     assert.equal(signup.status, 429);
     assert.equal(signup.body.error.code, "quota_exceeded");
