@@ -1,6 +1,6 @@
 # Public pages that search engines and AI assistants can read
 
-Status: in progress on `claude/peaceful-gauss-waai4l`.
+Status: built, tested and reviewed. The deploy and the listings outside follow the merge.
 
 ## Outcome
 

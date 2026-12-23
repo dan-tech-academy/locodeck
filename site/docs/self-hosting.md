@@ -104,7 +104,7 @@ npx wrangler secret put SITE_COUNTRY    # the country whose law applies, on both
 
 `SITE_OPERATOR` turns the pages on. Until the other two are set, the pages mark the gap. All three are shown to everyone, on the pages and in `GET /v1/auth/config`. They and the two settings above are secrets only to keep them out of `wrangler.jsonc`, which everyone who hosts a copy starts from. To hide the pages again, run `npx wrangler secret delete SITE_OPERATOR`.
 
-Their texts name the prices of the hosted locodeck. If you sell plans at others, change them in `public/js/views/` and `site/`.
+Their texts name the prices of the hosted locodeck. If you sell plans at others, change them in `public/js/views/`, `worker/pages/app-pages.ts` and `site/`.
 
 > The terms and the privacy policy describe the hosted instance: what it stores and for how long, that Polar sells the plans, and that nothing is refunded. Read `public/js/views/legal.js` and change what is not true of yours before you turn the pages on. They are not legal advice.
 
