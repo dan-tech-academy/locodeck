@@ -72,7 +72,7 @@ export function appPageDocument(path: string, owner: Owner, config: AuthConfig, 
   }
   if (path === "/pricing") data.push(software(owner, ENTRIES["/"].description, offersOf(catalog)), faqPage(owner, path, PRICING_FAQ));
 
-  const whole = catalog && (!catalog.enabled || (catalog.plans.every((plan) => plan.price) && catalog.credit_packs.every((pack) => pack.price)));
+  const whole = catalog && (!catalog.enabled || (catalog.plans.every((plan) => plan.price && (!plan.yearly || plan.yearly.price)) && catalog.credit_packs.every((pack) => pack.price)));
   return appDocument({ ...entry, data }, owner, {
     main: path === "/" ? landingPage() : path === "/pricing" ? pricingPage({ catalog }) : legalPage(path, owner.site, config),
     served: { config, ...(whole ? { catalog } : {}) },
@@ -107,19 +107,19 @@ Every page of the site is listed at ${origin}/llms.txt
 export function pricingMarkdown(catalog: PlanCatalog, { origin }: Owner): string {
   const { plans, packs } = priceList(catalog);
   const figure = (value: number | null) => (value === null ? "Unlimited" : value.toLocaleString("en-US"));
-  const label = (price: PlanPrice | undefined) => priceLabel(price) || "-";
-  // every plan has a price by the month, though Polar may not have given it now
-  const monthly = (price: PlanPrice) => priceLabel(price) || "not known right now";
+  // what one way of paying costs: a dash where it is not sold, words where Polar did not say it now
+  const cost = (sold: { price: PlanPrice; seat_price: PlanPrice } | null, part: "price" | "seat_price") =>
+    sold && !sold.price ? "not known right now" : priceLabel(sold?.[part]) || "-";
   const rows: [string, (plan: PlanRow) => string][] = [
-    ["By the month", (p) => monthly(p.price)],
-    ["Each person invited, by the month", (p) => label(p.seat_price)],
-    ["By the year", (p) => label(p.yearly?.price)],
-    ["Each person invited, by the year", (p) => label(p.yearly?.seat_price)],
+    ["By the month", (p) => cost(p, "price")],
+    ["Each person invited, by the month", (p) => cost(p, "seat_price")],
+    ["By the year", (p) => cost(p.yearly, "price")],
+    ["Each person invited, by the year", (p) => cost(p.yearly, "seat_price")],
     ["Words", (p) => figure(p.words)],
     ["AI credits a month", (p) => figure(p.monthly_credits)],
     ["API keys per project", (p) => figure(p.api_keys_per_project)],
   ];
-  const sold = packs.map((p: { credits: number; price: PlanPrice }) => `${figure(p.credits)} credits for ${label(p.price)}`).join(", ");
+  const sold = packs.map((p: { credits: number; price: PlanPrice }) => `${figure(p.credits)} credits for ${priceLabel(p.price) || "a price not known right now"}`).join(", ");
   return `# ${ENTRIES["/pricing"].title}
 
 > ${ENTRIES["/pricing"].description}

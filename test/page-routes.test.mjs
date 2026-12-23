@@ -12,6 +12,7 @@ registerHooks({
   load: (url, context, next) => (/\.(html|md)$/.test(url) ? { format: "module", shortCircuit: true, source: `export default ${JSON.stringify(readFileSync(new URL(url), "utf8"))}` } : next(url, context)),
 });
 const { pageRoutes, prefersMarkdown } = await import("../worker/pages/routes.ts");
+const { productPrices } = await import("../worker/polar.ts");
 const { decimalAmount } = await import("../public/js/plans.js");
 
 const NOW = "https://locodeck.example.com";
@@ -66,42 +67,72 @@ test("an amount is written the way its currency is", () => {
 
 // ---------- a payment provider that keeps the page waiting ----------
 
+// A stand-in that answers for a product by the day its name says: "slow" ones wait until let go.
 const held = [];
 let answers = false;
-const product = { recurring_interval: "month", prices: [{ amount_type: "fixed", price_amount: 900, price_currency: "usd", is_archived: false }] };
 const polar = createServer((req, res) => {
-  const reply = () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: req.url, ...product }));
-  if (answers) reply();
-  else held.push(reply);
+  const year = req.url.includes("year");
+  const prices = [{ amount_type: "seat_based", price_currency: "usd", is_archived: false, seat_tiers: { tiers: [{ min_seats: 1, max_seats: null, price_per_seat: year ? 7560 : 900 }] } }];
+  const reply = () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: req.url, recurring_interval: year ? "year" : "month", prices }));
+  if (answers || !req.url.includes("slow")) reply();
+  else held.push({ reply, drop: () => req.socket.destroy() });
 });
 before(() => new Promise((resolve) => polar.listen(0, "127.0.0.1", resolve)));
 after(() => polar.close());
 
+const selling = (products) => ({
+  SITE_OPERATOR: "Ana Example",
+  POLAR_ACCESS_TOKEN: "test-token",
+  POLAR_WEBHOOK_SECRET: "whsec_dGVzdA==",
+  POLAR_API_URL: `http://127.0.0.1:${polar.address().port}`,
+  ...products,
+});
+// what the page hands to the browser, which asks for a catalog that is not there
+const served = (text) => JSON.parse(/<script type="application\/json" id="served">(.*?)<\/script>/s.exec(text)[1]);
+
 test("the prices page does not wait long for Polar, and has the prices once they came", async () => {
-  const env = {
-    SITE_OPERATOR: "Ana Example",
-    POLAR_ACCESS_TOKEN: "test-token",
-    POLAR_WEBHOOK_SECRET: "whsec_dGVzdA==",
-    POLAR_API_URL: `http://127.0.0.1:${polar.address().port}`,
-    POLAR_PRODUCT_PLUS: "slow_plus",
-    POLAR_PRODUCT_PRO: "slow_pro",
-  };
+  const env = selling({ POLAR_PRODUCT_PLUS: "slow_plus", POLAR_PRODUCT_PRO: "slow_pro" });
   const start = performance.now();
   const [page, markdown] = await Promise.all([get("/pricing", env), get("/pricing.md", env)]);
-  assert.ok(performance.now() - start < 4000, "both are sent without the prices");
+  assert.ok(performance.now() - start < 2500, "both are sent without the prices");
   assert.deepEqual([page.status, markdown.status], [200, 200]);
   assert.match(page.text, /Price not available/);
   assert.match(markdown.text, /\| By the month \| \$0 \| not known right now \| not known right now \|/);
-  // the browser asks for what is not there
-  const served = (text) => JSON.parse(/<script type="application\/json" id="served">(.*?)<\/script>/s.exec(text)[1]);
   assert.equal(served(page.text).catalog, undefined);
 
   // the questions go on behind the page, and the next one has their answers
   assert.ok(page.asked.length > 0);
   answers = true;
-  for (const reply of held) reply();
+  for (const { reply } of held.splice(0)) reply();
   await Promise.all([...page.asked, ...markdown.asked]);
   const next = await get("/pricing", env);
   assert.doesNotMatch(next.text, /Price not available/);
   assert.equal(served(next.text).catalog.plans[1].price.amount, 900);
+  answers = false;
+});
+
+test("a yearly price that is missing is asked for too, and not taken for a plan without one", async () => {
+  const env = selling({ POLAR_PRODUCT_PLUS: "plus", POLAR_PRODUCT_PRO: "pro", POLAR_PRODUCT_PLUS_YEARLY: "plus_year", POLAR_PRODUCT_PRO_YEARLY: "slow_pro_year" });
+  const [page, markdown] = await Promise.all([get("/pricing", env), get("/pricing.md", env)]);
+  assert.equal(served(page.text).catalog, undefined);
+  const row = (name) => new RegExp(`^\\| ${name} \\| (.*) \\|$`, "m").exec(markdown.text)[1].split(" | ");
+  assert.deepEqual(row("By the month"), ["$0", "$9 a month", "$9 a month"]);
+  assert.deepEqual(row("Each person invited, by the month"), ["-", "$9 a month", "$9 a month"]);
+  assert.deepEqual(row("By the year"), ["-", "$75.60 a year", "not known right now"]);
+  assert.deepEqual(row("Each person invited, by the year"), ["-", "$75.60 a year", "not known right now"]);
+  for (const { reply } of held.splice(0)) reply();
+  await Promise.all([...page.asked, ...markdown.asked]);
+  assert.equal(served((await get("/pricing", env)).text).catalog.plans[2].yearly.price.amount, 7560);
+});
+
+test("a question that fails late does not take away the price another one got", async () => {
+  const env = selling({});
+  const late = productPrices(env, "slow_twice").catch((e) => e.code);
+  while (!held.length) await new Promise((resolve) => setTimeout(resolve, 5));
+  answers = true;
+  assert.equal((await productPrices(env, "slow_twice")).seat.amount, 900);
+  held.pop().drop();
+  assert.equal(await late, "billing_unavailable");
+  assert.equal((await productPrices(env, "slow_twice")).seat.amount, 900);
+  answers = false;
 });

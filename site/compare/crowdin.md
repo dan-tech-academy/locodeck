@@ -41,7 +41,7 @@ Pick Crowdin when many translators, a community or outside agencies work on your
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |
 | Compliance | No certificates, no single sign-on | ISO/IEC 27001 and HIPAA; SAML on Business |
 
-The 100,000 words include the base language, as locodeck counts. Crowdin leaves it out: in up to 5 languages that is 80,000 words at most, which Pro holds for $89. From 6 languages it takes the step to 100,000.
+The 100,000 words include the base language, as locodeck counts. Crowdin leaves it out: in up to 5 languages, the base one included, that is 80,000 words at most, which Pro holds for $89. With more languages it takes the step to 100,000.
 
 By the year, locodeck costs $378 for 5 people and $1,512 for 20. Crowdin Pro costs $900, or $1,090 from 6 languages.
 
@@ -64,7 +64,7 @@ Crowdin gives translations back in the format of the source files, so what you d
 
 ### Is locodeck cheaper than Crowdin?
 
-For 100,000 words paid by the month, yes up to 9 people, and up to 11 if you have 6 languages or more. For larger teams Crowdin Pro costs less, because translators are free.
+For 100,000 words paid by the month, yes up to 9 people, and up to 11 if you have 6 languages or more, the base one included. For larger teams Crowdin Pro costs the same or less, because translators are free.
 
 ### Can an open source project use either for free?
 

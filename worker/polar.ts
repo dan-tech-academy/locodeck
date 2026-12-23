@@ -257,7 +257,9 @@ export async function productPrices(env: Bindings, productId: string, now = Date
     return prices;
   } catch (e) {
     const failure = e instanceof ApiError ? e : unavailable("Polar, the payment provider, could not be reached. Try again in a minute.");
-    priceCache.set(key, { expires: now + PRICE_FAILURE_TTL_MS, failure });
+    // a question asked beside this one may have had its answer meanwhile, which stays
+    const other = priceCache.get(key);
+    if (!other || "failure" in other || other.expires <= now) priceCache.set(key, { expires: now + PRICE_FAILURE_TTL_MS, failure });
     throw failure;
   }
 }

@@ -116,7 +116,7 @@ export const HOME_FAQ = [
   { question: "Does it work with Claude Code and Cursor?", answer: "Yes. locodeck is a remote MCP server. Add its address, sign in, and your agent reads, writes and checks translations." },
   { question: "What does it cost?", answer: "Free for one person up to 20,000 words, with every feature. Plus is $9 a month for 100,000 words, and Pro is $29 a month without a word limit." },
   { question: "Which files can it read?", answer: "JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings and .xcstrings, and Flutter .arb. It writes them back too." },
-  { question: "How is it different from Tolgee?", answer: "locodeck's plans differ in words, people and API keys, not in features. Tolgee has a glossary, more context for its AI translation and more integrations." },
+  { question: "How is it different from Tolgee?", answer: "locodeck's plans differ in words, AI credits, people and API keys, not in features. Tolgee has a glossary, more context for its AI translation and more integrations." },
 ];
 
 const group = (label, attr, items, chosen, size = "") =>

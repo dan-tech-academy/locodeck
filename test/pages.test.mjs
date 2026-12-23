@@ -108,6 +108,14 @@ test("the MCP Registry gets the hosted server, and IndexNow a key that is served
   assert.equal(read(`public/${keys[0]}`), keys[0].replace(".txt", ""));
 });
 
+test("a page is read when it is asked for, and what is wrong in it is told with its file", () => {
+  const broken = library((file) => (file === "docs/cli.md" ? `${read(`site/${file}`)}\n\n<b>markup</b>\n` : read(`site/${file}`)));
+  const page = broken.at("/docs/cli");
+  assert.equal(page.label, site.at("/docs/cli").label);
+  assert.throws(() => page.sections, /site\/docs\/cli\.md: /);
+  assert.throws(() => library((file) => (file === "docs/cli.md" ? "no front matter" : read(`site/${file}`))), /site\/docs\/cli\.md: /);
+});
+
 // ---------- the Markdown these pages use ----------
 
 const text = (inline) => ({ type: "text", inline });

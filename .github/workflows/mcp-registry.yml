@@ -21,7 +21,7 @@ jobs:
       VERSION: v1.8.28
     steps:
       - name: Get server.json as this commit has it
-        run: curl --fail --silent --show-error --output server.json "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/server.json"
+        run: curl --fail --retry 3 --silent --show-error --output server.json "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/server.json"
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       - name: Get mcp-publisher and check who built it
         run: |

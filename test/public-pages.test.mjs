@@ -236,8 +236,9 @@ const browser = SKIP ? null : await launch();
 after(() => browser?.close());
 const NO_BROWSER = SKIP || (!browser && "needs Playwright and its Chromium (npm install --no-save playwright && npx playwright install chromium)");
 
-async function open(path, options = {}) {
+async function open(path, options = {}, early = null) {
   const context = await browser.newContext({ reducedMotion: "reduce", ...options });
+  if (early) await context.addInitScript(early);
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const wrong = [];
@@ -255,9 +256,15 @@ const TOUCH = {
 
 test("the app takes over the pages it was sent without changing them", { skip: NO_BROWSER }, async () => {
   for (const path of APP_PAGES) {
-    const { context, page, wrong } = await open(path);
-    // the title is the app's to set, so an own mark shows whether it drew the page anew
-    await page.evaluate(() => (document.querySelector("#served-page h1").dataset.sent = ""));
+    const { context, page, wrong } = await open(path, {}, () => {
+      // marks the heading as it arrives, before any script of the page: one the app draws has no mark
+      new MutationObserver((_, watch) => {
+        const heading = document.querySelector("#served-page h1");
+        if (!heading) return;
+        heading.dataset.sent = "";
+        watch.disconnect();
+      }).observe(document, { childList: true, subtree: true });
+    });
     await page.waitForLoadState("networkidle");
     assert.equal(await page.locator("#served-page h1[data-sent]").count(), 1, `${path} was drawn again`);
     const now = await page.evaluate(() => ({ title: document.title, h1: [...document.querySelectorAll("h1")].map((h) => h.textContent.trim()), served: !!document.getElementById("served-page") }));
@@ -299,6 +306,18 @@ test("the pages read without JavaScript, and none is wider than a phone", { skip
     const [content, view] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth]);
     assert.ok(content <= view, `${path} is ${content} wide on a screen of ${view}`);
   }
+  await context.close();
+});
+
+test("the docs menu stands beside the text on a wide screen and below it on a narrow one", { skip: NO_BROWSER }, async () => {
+  const { context, page } = await open("/docs/cli", { viewport: { width: 1280, height: 860 } });
+  const places = async () => {
+    const [menu, text] = [await page.locator(".docs__nav").boundingBox(), await page.locator(".docs__page").boundingBox()];
+    return { beside: menu.x + menu.width <= text.x && menu.y === text.y, below: menu.y >= text.y + text.height };
+  };
+  assert.deepEqual(await places(), { beside: true, below: false });
+  await page.setViewportSize({ width: 820, height: 1100 });
+  assert.deepEqual(await places(), { beside: false, below: true });
   await context.close();
 });
 
