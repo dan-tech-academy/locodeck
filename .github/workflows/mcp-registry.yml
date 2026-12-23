@@ -1,0 +1,42 @@
+# Lists the hosted MCP server in the MCP Registry (https://registry.modelcontextprotocol.io) from server.json,
+# whenever that file changes. A change needs a new version there: the registry keeps each one as it was.
+name: MCP Registry
+
+on:
+  push:
+    branches: [main]
+    paths: [server.json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # says to the registry which repository this is, so no key is stored
+
+concurrency: mcp-registry
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: v1.8.28
+    steps:
+      - uses: actions/checkout@v5
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - name: Get mcp-publisher and check who built it
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          from="https://github.com/modelcontextprotocol/registry/releases/download/$VERSION"
+          for file in "$archive" "$archive.sigstore.json"; do
+            curl --fail --location --silent --show-error --output "$RUNNER_TEMP/$file" "$from/$file"
+          done
+          cosign verify-blob \
+            --bundle "$RUNNER_TEMP/$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$VERSION" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$RUNNER_TEMP/$archive"
+          tar xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" mcp-publisher
+      - run: |
+          "$RUNNER_TEMP/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-publisher" publish
