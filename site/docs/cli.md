@@ -263,7 +263,7 @@ When the instance answers 429 `rate_limited`, the CLI waits as long as it is tol
 The hosted instance used to live at `locodeck.dantech.app`, and before that at a `workers.dev` address. Both still answer the CLI, the API and MCP, so an old copy keeps working. To move to the new one:
 
 1. Install the CLI again.
-2. In CI, set `LOCODECK_BASE_URL` to the new address.
-3. In each linked folder, change `base_url` in `.locodeck.json` to `https://locodeck.app`, and commit the file.
+2. In CI, and in your shell if you set it there, set `LOCODECK_BASE_URL` to `https://locodeck.app`.
+3. In each linked folder, change `base_url` in `.locodeck.json` to `https://locodeck.app`, and commit the file. Everyone else who uses the folder has to log in again then.
 4. Run `locodeck logout`, then log in. Logging out forgets the saved project keys too, so log in again for each project you had one for. If you no longer have a key's text, make a new key.
-5. If an agent starts `locodeck mcp`, change `--base-url` or `LOCODECK_BASE_URL` in its settings to the new address.
+5. If an agent starts `locodeck mcp`, change `--base-url` or `LOCODECK_BASE_URL` in its settings to the new address. Then restart the agent.
