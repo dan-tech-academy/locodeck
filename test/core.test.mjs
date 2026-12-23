@@ -20,10 +20,12 @@ import {
   forgetWordsCursor,
   getAccountPlan,
   recountWords,
+  wordsPerRun,
   refundCredits,
   reserveCredits,
   wordsAccount,
 } from "../worker/plans.ts";
+import { checkWebhookUrl } from "../worker/webhook-url.ts";
 
 const sqlite = await import("node:sqlite").catch(() => null);
 const NO_SQLITE = !sqlite && "this Node has no node:sqlite";
@@ -1068,6 +1070,12 @@ test("migration 0013 moves Enterprise accounts to Free, or to Pro while a subscr
   assert.deepEqual([account.plan, account.plan_credits, account.period_start], ["plus", 1000, renewal]);
 });
 
+test("a run of the hourly cron counts a share of the rows the instance may write a day", () => {
+  // the default budget, the one README has for the Workers Free plan, and the ends
+  const cases = [[undefined, 20_000], ["1000000", 20_000], ["50000", 1000], ["0", 1000], ["100000000", 100_000]];
+  for (const [budget, rows] of cases) assert.equal(wordsPerRun({ DAILY_WRITE_LIMIT: budget }), rows, String(budget));
+});
+
 test("the hourly cron counts uncounted words in one pass, a chunk a run, and recounts each account's total", { skip: NO_SQLITE }, async () => {
   const db = database();
   planRow(db);
@@ -1112,6 +1120,23 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
   db.sqlite.exec("UPDATE billing_state SET value = 'junk'; UPDATE translations SET words = NULL WHERE text = ''");
   assert.deepEqual({ ...(await countUncountedWords(db, 10)) }, { read: 5, counted: 1, complete: true });
   assert.equal(cellWords(db)["d:lang-en"], 0);
+
+  // a run goes over as many batches as fit in its rows, each stored with its place before the next
+  const again = () => db.sqlite.exec("DELETE FROM billing_state; UPDATE translations SET words = NULL");
+  again();
+  assert.deepEqual({ ...(await countUncountedWords(db, 5, 2)) }, { read: 4, counted: 4, complete: false });
+  assert.equal(cursor(), String(rowids[3]));
+  assert.deepEqual({ ...(await countUncountedWords(db, 5, 2)) }, { read: 1, counted: 1, complete: true });
+  again();
+  assert.deepEqual({ ...(await countUncountedWords(db, 100, 2)) }, { read: 5, counted: 5, complete: true });
+  // one that is cut short leaves what it stored, and the next goes on from there
+  again();
+  db.sqlite.exec(`CREATE TRIGGER cut_short BEFORE UPDATE OF words ON translations WHEN OLD.rowid = ${rowids[2]} BEGIN SELECT RAISE(ABORT, 'cut short'); END`);
+  await assert.rejects(countUncountedWords(db, 100, 2), /cut short/);
+  assert.equal(cursor(), String(rowids[1]));
+  db.sqlite.exec("DROP TRIGGER cut_short");
+  assert.deepEqual({ ...(await countUncountedWords(db, 100, 2)) }, { read: 3, counted: 3, complete: true });
+  db.sqlite.exec("UPDATE translations SET words = 42 WHERE text = 'Go'");
 
   // an account that signed up while billing was off has no plan row: the recount adds a Free one,
   // with this month's credits, and leaves the rows that exist as they are
@@ -1452,4 +1477,55 @@ test("with billing off, writes count no words and the hourly cron writes nothing
     assert.deepEqual(d1("SELECT name, value FROM billing_state"), []);
     assert.deepEqual(words(), { "w.a": null, "w.b": null });
   }
+});
+
+// ---------- where a webhook may point ----------
+
+// the message a webhook URL with this host is refused with, or null
+function refusal(host, allowPrivate = false) {
+  try {
+    checkWebhookUrl(`http://${host}/hook`, allowPrivate);
+    return null;
+  } catch (e) {
+    assert.deepEqual([e.status, e.code, e.details], [400, "validation", { field: "url" }], host);
+    return e.message;
+  }
+}
+
+test("a webhook URL that leads into a private network is refused, however the address is written", () => {
+  const hosts = [
+    ["localhost", "LOCALHOST", "localhost.", "app.localhost", "app.localhost."],
+    // IPv4, in the forms the URL parser takes for the same address too
+    ["0.0.0.0", "0.1.2.3", "127.0.0.1", "127.0.0.1.", "127.1", "2130706433", "0x7f000001", "0177.0.0.1", "127.255.255.255"],
+    ["10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "100.64.0.1", "100.127.255.255"],
+    ["192.0.0.1", "192.0.2.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.1", "240.0.0.1", "255.255.255.255"],
+    // IPv6: unspecified, loopback, unique local, the old site-local, multicast, discard, documentation, Teredo
+    ["[::]", "[::1]", "[0:0:0:0:0:0:0:1]", "[fc00::1]", "[fd00::1]", "[fdff:ffff::1]", "[fec0::1]", "[ff02::1]", "[100::1]"],
+    ["[2001:db8::1]", "[3fff::1]", "[2001::1]", "[64:ff9b:1::1]", "[::ffff:0:7f00:1]"],
+    // an IPv4 address inside an IPv6 one
+    ["[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "[::ffff:10.0.0.1]", "[::ffff:192.168.1.1]", "[::ffff:100.64.0.1]", "[::ffff:0.0.0.0]"],
+    ["[::127.0.0.1]", "[::10.0.0.1]", "[64:ff9b::10.0.0.1]", "[2002:7f00:1::1]", "[2002:c0a8:101::1]"],
+  ].flat();
+  for (const host of hosts) {
+    assert.equal(refusal(host), "webhook url must be a public host", host);
+    assert.equal(refusal(host, true), null, `${host} on a local instance`);
+  }
+});
+
+test("a webhook URL to a link-local address is refused on a local instance too", () => {
+  for (const host of ["169.254.169.254", "169.254.0.1", "2852039166", "[fe80::1]", "[febf::1]", "[::ffff:169.254.169.254]", "[::ffff:a9fe:a9fe]", "[::169.254.169.254]", "[64:ff9b::169.254.169.254]", "[2002:a9fe:a9fe::1]"]) {
+    for (const local of [false, true]) assert.equal(refusal(host, local), "webhook url must not target link-local addresses", host);
+  }
+});
+
+test("a webhook URL to a public address or name is taken, next to the ranges that are refused as well", () => {
+  const hosts = [
+    ["example.com", "10.example.com", "127.0.0.1.example.com", "localhost.example.com", "notlocalhost", "fd00.example.com"],
+    ["1.1.1.1", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "126.255.255.255", "128.0.0.0", "169.253.255.255", "169.255.0.0"],
+    ["172.15.255.255", "172.32.0.0", "192.0.1.0", "192.167.255.255", "192.169.0.0", "198.17.255.255", "198.20.0.0", "223.255.255.255"],
+    ["[2606:4700:4700::1111]", "[2a00:1450:4001:82b::200e]", "[2001:200::1]", "[2001:4860:4860::8888]", "[2001:db7::1]", "[2001:db9::1]", "[3ffe::1]"],
+    ["[::ffff:1.1.1.1]", "[64:ff9b::1.1.1.1]", "[2002:101:101::1]"],
+  ].flat();
+  for (const host of hosts) assert.equal(refusal(host), null, host);
+  assert.equal(checkWebhookUrl(" HTTPS://Example.com ", false), "https://example.com/");
 });

@@ -133,12 +133,12 @@
 /* a plan that has no room for this many people */
 .plan.is-shut { --l-bg: var(--fill); --l-wave: var(--fill-high); --l-strong: var(--on-surface-variant); --l-on: var(--on-surface-variant); --l-on-strong: var(--block); }
 
-.credits { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 48px; }
+.credits { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 48px; }
 .credits__say { display: grid; gap: 36px; }
 .equation { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
 .equation .shape { --size: 76px; font-size: 1.75rem; }
 .equation .chip { min-height: 52px; padding: 0 24px; border-radius: 26px; font-size: 1.25rem; font-weight: 700; }
-.packs { display: flex; align-items: flex-end; gap: 28px; }
+.packs { --between: 28px; display: flex; align-items: flex-end; }
 .packs li { display: grid; justify-items: center; gap: 14px; }
 .packs .shape { --size: inherit; font-size: calc(var(--size) * 0.24); }
 
@@ -305,8 +305,7 @@
   .people { justify-content: center; width: 100%; }
   .plans, .credits { grid-template-columns: minmax(0, 1fr); }
   .plan { min-height: 500px; padding: 28px; }
-  .packs { justify-content: space-between; gap: 10px; }
-  .packs .shape { width: calc(var(--size) * 0.56); height: calc(var(--size) * 0.56); font-size: calc(var(--size) * 0.135); }
+  .packs { --scale: 0.56; --between: 10px; justify-content: space-between; }
   .equation { flex-wrap: nowrap; gap: 8px; }
   .equation .shape { --size: 60px; font-size: 1.375rem; }
   .equation .chip { min-height: 44px; padding: 0 16px; font-size: 1.0625rem; white-space: nowrap; }

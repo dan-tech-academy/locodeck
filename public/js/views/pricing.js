@@ -6,10 +6,11 @@ import { githubButton, siteFoot, siteTop } from "../site.js";
 import { html, on, fmtNumber } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { announce, bones, errorState } from "../ui/widgets.js";
-import { BILLING_HREF, PLAN_SHUT, intervalSwitch, packLabel, planCard, planFaces, planFigures, planName, priceLabel, priceList, yearlyOff } from "../plans.js";
+import { BILLING_HREF, PLAN_SHUT, intervalSwitch, packLabel, packRow, planCard, planFaces, planFigures, planName, priceLabel, priceList, yearlyOff } from "../plans.js";
 
 const MAX_PEOPLE = 20;
-const PACK_LOOKS = [["lime", 128], ["mint", 176], ["amber", 236]];
+const PACK_COLORS = ["lime", "mint", "amber"];
+const PACK_SIZES = [128, 176, 236];
 
 // Where the button of a plan that is sold leads: the Plan page with the plan and how to pay it chosen,
 // for a visitor by way of signing up.
@@ -42,6 +43,7 @@ export async function render(ctx) {
   if (signal.aborted) return;
 
   const { selling, plans, packs } = priceList(catalog);
+  const packSizes = packRow(packs, PACK_SIZES);
   // a token the API turned down was cleared meanwhile, so the page reads as signed out
   const signedIn = Boolean(getToken());
   const current = selling && signedIn ? account?.plan?.id || "" : "";
@@ -81,9 +83,9 @@ export async function render(ctx) {
             <h2 class="t-display">Out of credits?</h2>
             <p class="equation"><span class="sr-only">1 credit translates 1 word into 1 language.</span><span class="shape s-cookie12 l-amber" aria-hidden="true"><span>1</span></span><span aria-hidden="true">${icon("arrow-right")}</span><span class="chip chip--lang l-sky" aria-hidden="true">bus</span><span aria-hidden="true">${icon("arrow-right")}</span><span class="chip chip--lang l-coral" lang="vi" aria-hidden="true">xe buýt</span></p>
           </div>
-          <ul class="packs">${packs.map((p, i) => {
-            const [color, size] = PACK_LOOKS[Math.min(i, PACK_LOOKS.length - 1)];
-            return html`<li class="l-${color}" style="--size:${size}px"><span class="shape s-cookie12" aria-hidden="true"><span class="num">${packLabel(p.credits)}</span></span><span class="sr-only">${fmtNumber(p.credits)} credits</span><b class="t-head num">${priceLabel(p.price) || "?"}</b></li>`;
+          <ul class="packs fitrow" style="${packSizes.row}">${packs.map((p, i) => {
+            const color = PACK_COLORS[Math.min(i, PACK_COLORS.length - 1)];
+            return html`<li class="l-${color}" style="${packSizes.each[i]}"><span class="shape s-cookie12" aria-hidden="true"><span class="num">${packLabel(p.credits)}</span></span><span class="sr-only">${fmtNumber(p.credits)} credits</span><b class="t-head num">${priceLabel(p.price) || "?"}</b></li>`;
           })}</ul>
         </section>`
       : ""}

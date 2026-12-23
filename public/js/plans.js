@@ -174,6 +174,13 @@ export function creditsLeft(credits) {
   return plan === null || plan === undefined ? null : plan + (credits.purchased || 0);
 }
 
+// The widths a row of credit packs is drawn at, as the custom properties .fitrow (components.css)
+// reads: `sizes` in px by a pack's place, the last one for every pack after it.
+export function packRow(packs, sizes) {
+  const px = packs.map((_, i) => sizes[Math.min(i, sizes.length - 1)]);
+  return { row: `--n:${px.length};--all:${px.reduce((sum, w) => sum + w, 0)}`, each: px.map((w) => `--px:${w}`) };
+}
+
 // "5k" for 5,000 credits, on the shape of a credit pack.
 export const packLabel = (n) => (n >= 1000 && n % 1000 === 0 ? `${fmtNumber(n / 1000)}k` : fmtNumber(n));
 

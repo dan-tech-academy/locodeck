@@ -409,6 +409,13 @@ export async function newestOrders(env: Bindings, productIds: string[], statuses
 // prorated difference goes on the next invoice, as a credit for seats removed.
 export type Proration = "invoice" | "next_period" | "prorate";
 
+// What a PATCH of a subscription asks for: another product, another count of seats, or that the change
+// Polar has scheduled for the next period is called off, which bills nothing.
+type SubscriptionChange =
+  | { product_id: string; proration_behavior: Proration }
+  | { seats: number; proration_behavior: Proration }
+  | { pending_update: null };
+
 // A change billed at once that Polar did not answer in a way that tells whether it went through. It
 // may have, so nobody is told that nothing changed: the account shows it when Polar's webhook comes,
 // and a caller that asks again gets the subscription read first, as it is then.
@@ -427,10 +434,10 @@ const unconfirmed = () =>
 async function updateSubscription(
   env: Bindings,
   subscriptionId: string,
-  change: { proration_behavior: Proration } & ({ product_id: string } | { seats: number }),
+  change: SubscriptionChange,
 ): Promise<Record<string, unknown>> {
   const path = `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`;
-  const billed = change.proration_behavior === "invoice";
+  const billed = "proration_behavior" in change && change.proration_behavior === "invoice";
   let answer: unknown;
   try {
     answer = await polarRequest(env, "PATCH", path, change, { timeoutMs: billed ? CHARGE_TIMEOUT_MS : TIMEOUT_MS });
@@ -448,14 +455,20 @@ async function updateSubscription(
 }
 
 // Moves a subscription to another product, which sells the plan and how it is paid; its seats stay.
-// The account changes when Polar's webhook confirms it.
+// Returns the subscription Polar reports after the change.
 export async function switchSubscription(
   env: Bindings,
   subscriptionId: string,
   productId: string,
   proration: "invoice" | "next_period",
-): Promise<void> {
-  await updateSubscription(env, subscriptionId, { product_id: productId, proration_behavior: proration });
+): Promise<Record<string, unknown>> {
+  return updateSubscription(env, subscriptionId, { product_id: productId, proration_behavior: proration });
+}
+
+// Calls off the change scheduled for the subscription's next period, so that it renews as it is.
+// Returns the subscription Polar reports after that.
+export async function keepSubscription(env: Bindings, subscriptionId: string): Promise<Record<string, unknown>> {
+  return updateSubscription(env, subscriptionId, { pending_update: null });
 }
 
 // Sets a subscription's seats, the owner's own included, and returns the subscription Polar reports
@@ -496,16 +509,18 @@ export async function createPortalSession(env: Bindings, userId: string, returnU
 // The subscription needs a call of its own only when another customer holds it, as one bought before
 // accounts had customers of their own may be, so Polar is asked first whose it is. In either case what
 // ends the subscription is the last call, so one that fails leaves the plan as it was, and all of it
-// can be done again.
-export async function endCustomer(env: Bindings, userId: string, subscriptionId: string | null): Promise<void> {
+// can be done again. Returns whether Polar had the customer.
+export async function endCustomer(env: Bindings, userId: string, subscriptionId: string | null): Promise<boolean> {
   const subscription = subscriptionId === null ? null : await getSubscription(env, subscriptionId);
-  await polarRequest(env, "DELETE", `/v1/customers/external/${encodeURIComponent(userId)}?anonymize=true`, undefined, { missing: "null" });
-  if (subscriptionId === null || subscription === null) return;
-  if (isObject(subscription.customer) && subscription.customer.external_id === userId) return;
+  const gone = await polarRequest(env, "DELETE", `/v1/customers/external/${encodeURIComponent(userId)}?anonymize=true`, undefined, { missing: "null" });
+  const had = gone !== null;
+  if (subscriptionId === null || subscription === null) return had;
+  if (isObject(subscription.customer) && subscription.customer.external_id === userId) return had;
   await polarRequest(env, "DELETE", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, undefined, {
     missing: "null",
     already: "AlreadyCanceledSubscription",
   });
+  return had;
 }
 
 // ---------- webhook signatures ----------

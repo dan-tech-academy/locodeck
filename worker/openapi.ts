@@ -934,10 +934,9 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "string",
     enum: ["read", "write", "translate"],
     description: text(
-      "read: read languages, keys, translations, history, QA results, stats, screenshots, webhooks and their",
-      "deliveries, and export files.",
+      "read: read languages, keys, translations, history, QA results, stats and screenshots, and export files.",
       "write: create, change and delete languages, keys, translations (including review and import), screenshots",
-      "and webhooks.",
+      "and webhooks. Listing webhooks and their deliveries, and creating one, needs both read and write.",
       "translate: machine translation, including auto-MT after base-language writes.",
     ),
   },
@@ -1593,8 +1592,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: text(
           "The member of the owner's team who created it, or who last pointed it at a new URL (PATCH with a",
           "different url); null when that was the owner, or when it is older than creators being recorded.",
-          "Only people see it: the field is left out when a project API key lists the webhooks, since such a key",
-          "may sit in a public web page.",
+          "Only people see it: the field is left out when a project API key lists the webhooks.",
         ),
       },
       paused: pausedProperty(
@@ -1612,8 +1610,10 @@ const schemas: Record<SchemaName, JsonObject> = {
         format: "uri",
         maxLength: 1000,
         description: text(
-          "http or https URL that receives POST requests. Link-local addresses (169.254.x.x) are rejected; loopback",
-          "and private IP literals are accepted only when this instance itself runs on localhost. Stored and",
+          "http or https URL that receives POST requests. Link-local addresses (169.254.x.x and fe80::/10) are",
+          "rejected; localhost and IP literals that are not on the public internet, such as loopback, private and",
+          "shared ones, are accepted only when this instance itself runs on localhost. An IPv4 address inside an IPv6",
+          "one ([::ffff:127.0.0.1]) counts as that IPv4 address. Stored and",
           "returned normalized, as the URL standard serializes it: spaces around it removed, the scheme and host in",
           "lower case, and a path of / when it has none (https://Example.com becomes https://example.com/). The",
           "1000-character limit applies to the normalized form too, in which characters such as spaces within it and",
@@ -2211,10 +2211,11 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       expected: {
         type: "string",
-        enum: ["checkout", "now", "next_period"],
+        enum: ["checkout", "now", "next_period", "keep"],
         description: text(
           "Optional: what the user was told the plan does. checkout opens a payment page, now switches the",
-          "subscription and charges its card, next_period switches it at the next renewal. When it would do",
+          "subscription and charges its card, next_period switches it at the next renewal, keep calls off the",
+          "switch that waits for the renewal. When it would do",
           "something else by now, the request gets 409 with details.effective, and nothing is changed, charged or",
           "opened. Left out, it does what the account's subscription calls for. A credit pack takes none.",
         ),
@@ -2240,17 +2241,20 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       {
         type: "object",
-        description: "A live subscription switched, or will; the account changes when Polar confirms it.",
+        description: text(
+          "A live subscription switched, will, or no longer does. After now, the account changes when Polar",
+          "confirms it; after the others, GET /v1/billing usually shows it already.",
+        ),
         required: ["changed", "effective"],
         properties: {
           changed: OK_TRUE,
           effective: {
             type: "string",
-            enum: ["now", "next_period"],
+            enum: ["now", "next_period", "keep"],
             description: text(
               "now for a switch that takes nothing away (a plan as large or larger, for as long or longer), whose",
               "difference is billed at once; next_period for one that waits for the next renewal: a smaller plan,",
-              "or the month instead of the year.",
+              "or the month instead of the year; keep when such a switch was called off, so the plan goes on.",
             ),
           },
         },
@@ -2802,7 +2806,7 @@ const responses: Record<ResponseName, JsonObject> = {
   CheckoutConflict: {
     description: text(
       "Nothing was bought or switched (code conflict; the message says why): the account is on that plan and",
-      "interval, its subscription already changes to them, or it is set to end; the plan would do something else",
+      "interval with no switch that waits, its subscription already changes to them, or it is set to end; the plan would do something else",
       "now than expected says (details.effective), or a switch that applies at once finds other member seats in",
       "Polar than seats says (details.purchased), so confirm it again; the card could not be charged for",
       "a switch that applies at once, so choose another in the customer portal, then send the request again; or",
@@ -4299,10 +4303,11 @@ const paths: JsonObject = {
       summary: "List webhooks",
       description: text(
         "Lists the project's webhooks, oldest first, with who created each and whether it is paused. Secrets",
-        "are never returned. created_by goes only to personal credentials: with a project API key it is left",
-        "out, and paused stays. No side effects.",
+        "are never returned. Needs both read and write, because a webhook's URL can be a credential in itself and",
+        "a key that only reads may sit in a public web page. created_by goes only to personal credentials: with a",
+        "project API key it is left out, and paused stays. No side effects.",
       ),
-      access: projectKey("read"),
+      access: projectKey("read", "write"),
       errors: [404],
       responses: {
         "200": jsonResponse("The project's webhooks.", listOf("Webhook"), {
@@ -4391,9 +4396,10 @@ const paths: JsonObject = {
       summary: "List webhook deliveries",
       description: text(
         "Returns the latest 50 delivery attempts, newest first, with the receiver's HTTP status or the network",
-        "error. An unknown webhook id returns an empty list rather than 404. No side effects.",
+        "error. An unknown webhook id returns an empty list rather than 404. Needs both read and write, as listing",
+        "the webhooks does. No side effects.",
       ),
-      access: projectKey("read"),
+      access: projectKey("read", "write"),
       errors: [404],
       responses: {
         "200": jsonResponse("Recent deliveries.", listOf("WebhookDelivery"), {
@@ -4902,7 +4908,8 @@ const paths: JsonObject = {
         "subscription (active, trialing or past_due), plus and pro",
         "switch it instead, and the answer is changed with effective. A switch that takes nothing away (Plus to",
         "Pro, the month to the year, or both) applies now and Polar bills the difference; any other (Pro to Plus,",
-        "or the year to the month) applies at the next renewal, and replaces one that waits already. The member",
+        "or the year to the month) applies at the next renewal, and replaces one that waits already. The plan and",
+        "interval the account has, sent while a switch waits, call that switch off, and nothing is billed. The member",
         "seats stay. A switch is decided from the subscription as Polar has it just before (read and applied",
         "first), so a change made in Polar's portal counts before its webhook arrives: a subscription set to end or",
         "already on the plan and interval gets 409, and one that ended is bought with a checkout. When the card",
@@ -4910,7 +4917,7 @@ const paths: JsonObject = {
         "it made one, the answer is 502 with details.unconfirmed. A client that asked",
         "its user to confirm sends expected, and seats for a switch that applies now: when the plan would do",
         "something else by now, or bill for other seats, the answer is 409 and nothing changes. The plan and",
-        "interval the account is already on (or already switching to), a subscription",
+        "interval the account is already on, with no switch that waits, or is already switching to, a subscription",
         "set to end, and an account whose email address Polar does not take get 409. 400 for an interval the plan",
         "is not sold by, and for interval, expected or seats sent with a credit pack. Not idempotent. Apps",
         "connected through OAuth cannot call this operation.",
@@ -4920,12 +4927,13 @@ const paths: JsonObject = {
         plan: { summary: "A plan, paid as the account pays now or by the month", value: { product: "pro" } },
         yearly: { summary: "A plan paid by the year", value: { product: "pro", interval: "year" } },
         confirmed: { summary: "A switch the user confirmed to be charged now, for 2 member seats", value: { product: "plus", interval: "year", expected: "now", seats: 2 } },
+        keep: { summary: "The plan the account has, to call off the switch to another", value: { product: "pro", interval: "month", expected: "keep" } },
         creditPack: { summary: "A credit pack", value: { product: POLAR_PRODUCT_ID } },
       }),
       errors: [400, 403],
       responses: {
         "200": {
-          description: "A checkout to open, or a subscription switched.",
+          description: "A checkout to open, or a subscription switched or kept.",
           content: {
             "application/json": {
               schema: schemaRef("CheckoutResult"),
@@ -4933,6 +4941,7 @@ const paths: JsonObject = {
                 checkout: { summary: "Checkout", value: { url: "https://polar.sh/checkout/polar_c_example" } },
                 upgrade: { summary: "Subscription switched now", value: { changed: true, effective: "now" } },
                 downgrade: { summary: "Subscription switches at its next renewal", value: { changed: true, effective: "next_period" } },
+                keep: { summary: "Subscription goes on, the switch called off", value: { changed: true, effective: "keep" } },
               },
             },
           },
@@ -5114,7 +5123,7 @@ const webhooks: JsonObject = {
       },
       responses: {
         "200": {
-          description: "Any HTTP status is accepted. locodeck records it in the delivery log and does not retry.",
+          description: "Any HTTP status is accepted. locodeck records it in the delivery log, follows no redirect and does not retry.",
         },
       },
     },

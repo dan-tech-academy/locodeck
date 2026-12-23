@@ -112,9 +112,10 @@ function answer(res, status, body) {
 // PATCH /v1/subscriptions/{id}, as Polar's sandbox answers it. Seats change now, and so does a
 // product switch, which keeps them: one to a product paid another way starts a new period, and one
 // scheduled before is gone. A switch from the next period waits as a pending update, the last one
-// asked for, and leaves modified_at as it was; every other change moves it.
+// asked for, and leaves modified_at as it was, and so does taking it back; every other change moves it.
 function updateSubscription(current, change) {
   const next = { ...current };
+  if (change?.pending_update === null) return { ...next, pending_update: null };
   if (typeof change?.product_id === "string") {
     if (change.proration_behavior === "next_period") {
       return { ...next, pending_update: { applies_at: current.current_period_end, product_id: change.product_id } };

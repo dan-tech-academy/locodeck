@@ -4,6 +4,7 @@
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { STATE, d1 } from "./local-d1.mjs";
 import { BASE, LOG, SECRET, deliver, logWith, polar, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
@@ -170,6 +171,7 @@ test("an account that opened a checkout and never paid leaves no customer in Pol
 
 test("a checkout opened while its account is being deleted leaves no customer in Polar", { skip: SKIP }, async () => {
   const buyCredits = (user) => call("POST", "/v1/billing/checkout", { token: user.token, body: { product: "prod_pack_5k" } });
+  const mark = readFileSync(LOG, "utf8").length;
 
   // Polar makes the customer once the account is gone, and then its answer may be lost too
   for (const lostAnswers of [0, 1]) {
@@ -185,6 +187,18 @@ test("a checkout opened while its account is being deleted leaves no customer in
     assert.equal(polar.customers.has(before.id), false, `made after the account went, with ${lostAnswers} answers lost`);
   }
 
+  // Polar has not made it when the server gives up on the answer: it may still come, and only the log
+  // can say so
+  const never = await newUser("gone-unanswered");
+  const unanswered = polar.hold("POST");
+  const lost = buyCredits(never);
+  await unanswered.arrived;
+  assert.deepEqual(await deleteAccount(never), { status: 200, body: { ok: true } });
+  Object.assign(polar, { failCustomers: 1, failCustomersStatus: 500 });
+  unanswered.release();
+  assert.equal((await lost).status, 401);
+  await logWith(`"message":"Polar may still make the customer of a deleted account: look for it there, and delete it","external_customer_id":"${never.id}"`, mark);
+
   // Polar makes it after the deletion asked Polar to forget the person and before the account is gone
   const after = await newUser("gone-after");
   await webhook("subscription.active", subscription(after, { customer: { id: `cus_before_${after.id}`, external_id: null } }));
@@ -199,6 +213,7 @@ test("a checkout opened while its account is being deleted leaves no customer in
   ending.release();
   assert.deepEqual(await deleted, { status: 200, body: { ok: true } });
   assert.equal(polar.customers.has(after.id), false, "made while the account was going");
+  assert.equal(readFileSync(LOG, "utf8").slice(mark).split("may still make the customer").length, 2, "said of that one alone");
 });
 
 test("an account that never paid is deleted too, and Polar knows no such customer", { skip: SKIP }, async () => {

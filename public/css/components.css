@@ -232,6 +232,10 @@
   line-height: 1;
   transition: clip-path 0.55s var(--spring), background-color 0.3s var(--fade);
 }
+/* shapes side by side that shrink together where their tile, the container, is too narrow for them:
+ * the row says how many they are (--n) and the sum of their widths (--all), each one its own (--px) */
+.fitrow { --between: 16px; gap: var(--between); }
+.fitrow > * { --size: min(var(--px) * var(--scale, 1) * 1px, (100cqi - (var(--n) - 1) * var(--between)) * var(--px) / var(--all)); }
 .shape > :not(.wave) { position: relative; }
 .shape > .icon { width: 42%; height: 42%; }
 .shape--strong { background: var(--l-strong); color: var(--l-on-strong); }
