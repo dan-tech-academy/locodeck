@@ -330,7 +330,7 @@ test("nothing begun with the old password or an old session outlives a reset", {
   assert.deepEqual(expectStatus(await get("/v1/oauth/grants", session), 200).data, []);
 });
 
-test("someone who runs the instance can make a link by hand, as the README shows", { skip: SKIP }, async () => {
+test("someone who runs the instance can make a link by hand, as the docs show", { skip: SKIP }, async () => {
   const user = await newUser("by-hand");
   const token = randomBytes(32).toString("hex");
   const hash = createHash("sha256").update(token).digest("hex");

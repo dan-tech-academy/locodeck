@@ -36,7 +36,13 @@ export function webOrigin(requestUrl: string): string {
 // body of its request, and a connected app is signed in at one address only. Pages that are files in
 // public/ are also in assets.run_worker_first (wrangler.jsonc): Cloudflare answers every other file
 // without the Worker.
-export const PAGES = ["/", "/index.html", "/demo", "/demo.html", "/device", "/pricing", "/terms", "/privacy"];
+// The pages of site/ and what programs read of them move too, robots.txt alone does not: a search
+// engine asks for it at every host, and would take a redirect as the rules of the other one.
+export const PAGES = [
+  ...["/", "/index.html", "/demo", "/demo.html", "/device", "/pricing", "/terms", "/privacy", "/index.md", "/pricing.md"],
+  ...["docs", "formats", "features", "compare", "blog"].flatMap((kind) => [`/${kind}`, `/${kind}.md`, `/${kind}/:name`]),
+  ...["/sitemap.xml", "/llms.txt", "/llms-full.txt"],
+];
 
 // Where a page is now, when it was asked for at a host this instance had before (SITE_OLD_HOSTS).
 // Null when it stays: at every other host, such as the preview address of a version, and when
@@ -51,7 +57,8 @@ export function movedTo(env: Bindings, asked: URL): string | null {
   return before.includes(asked.hostname) ? `${now.origin}${asked.pathname}${asked.search}` : null;
 }
 
-function webAddress(raw: unknown): URL | null {
+// An http or https address from the instance's settings; null for anything else.
+export function webAddress(raw: unknown): URL | null {
   try {
     const url = new URL(String(raw ?? ""));
     return url.protocol === "https:" || url.protocol === "http:" ? url : null;

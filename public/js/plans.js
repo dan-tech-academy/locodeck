@@ -90,20 +90,29 @@ export function seatTotal(planPrice, seatPrice, seats) {
 
 const PERIODS = { day: "a day", week: "a week", month: "a month", year: "a year" };
 
+// How many decimals a currency has, and its code: none for an unknown or missing one, whose amounts
+// then show without a symbol rather than with a wrong one.
+function currencyOf(currency) {
+  try {
+    const { maximumFractionDigits: digits, currency: code } = new Intl.NumberFormat("en-US", { style: "currency", currency: String(currency || "") }).resolvedOptions();
+    return { digits, code };
+  } catch {
+    return { digits: 2, code: "" };
+  }
+}
+
+// An amount as programs read it: "9.00" for 900 US cents, "900" for 900 yen.
+export const decimalAmount = (amount, currency) => {
+  const { digits } = currencyOf(currency);
+  return (Number(amount) / 10 ** digits).toFixed(digits);
+};
+
 // Amounts come in the currency's smallest unit (cents for USD, whole yen for JPY), so the
 // divisor is the currency's own number of decimals. Whole amounts drop the decimals ($9, not $9.00).
 export function formatMoney(amount, currency) {
   const units = Number(amount);
   if (!Number.isFinite(units)) return "";
-  let digits = 2;
-  let code = "";
-  try {
-    const probe = new Intl.NumberFormat("en-US", { style: "currency", currency: String(currency || "") });
-    digits = probe.resolvedOptions().maximumFractionDigits;
-    code = probe.resolvedOptions().currency;
-  } catch {
-    // an unknown or missing currency: show the number without a symbol rather than a wrong one
-  }
+  const { digits, code } = currencyOf(currency);
   const value = units / 10 ** digits;
   const fraction = Number.isInteger(value) ? 0 : digits;
   if (!code) return value.toLocaleString("en-US", { minimumFractionDigits: fraction, maximumFractionDigits: fraction });

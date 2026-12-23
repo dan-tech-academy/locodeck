@@ -1,7 +1,9 @@
 // Hash router: "#/p/:slug/translations?q=home". Query strings hold view state
-// (filters, tabs) so reload, back/forward and shared links keep it.
+// (filters, tabs) so reload, back/forward and shared links keep it. A public page has an address of its
+// own (/pricing); without a hash the route is that page.
 const routes = [];
 let listener = null;
+let home = "/";
 
 export function defineRoute(pattern, view, opts = {}) {
   const keys = [];
@@ -15,7 +17,8 @@ export function defineRoute(pattern, view, opts = {}) {
 export function parseHash(hash = location.hash) {
   const h = hash.replace(/^#/, "");
   const q = h.indexOf("?");
-  const path = (q === -1 ? h : h.slice(0, q)) || "/";
+  // a hash without a slash is a place on the page, not a route
+  const path = h.startsWith("/") ? (q === -1 ? h : h.slice(0, q)) : home;
   const query = new URLSearchParams(q === -1 ? "" : h.slice(q + 1));
   return { path, query };
 }
@@ -74,8 +77,9 @@ export function currentHash() {
   return location.hash || "#/";
 }
 
-export function startRouter(fn) {
+export function startRouter(fn, { page = "/" } = {}) {
   listener = fn;
+  home = page;
   window.addEventListener("hashchange", () => fn());
   fn();
 }

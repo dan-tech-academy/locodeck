@@ -20,6 +20,7 @@ import { cleanupLoginCodes, codeRoutes } from "./login-code.ts";
 import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
 import { PAGES, movedTo } from "./site.ts";
+import { missingPage, pageRoutes } from "./pages/routes.ts";
 import { READ_UNITS, WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords, wordsPerRun } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
@@ -154,15 +155,17 @@ app.get("/device", (c) => {
   const code = new URL(c.req.url).searchParams.get("code");
   return c.redirect(code ? `/#/device?code=${encodeURIComponent(code)}` : "/#/device", 302);
 });
-// The public pages under the addresses people type and link to (worker/site.ts).
-for (const page of ["/pricing", "/terms", "/privacy"]) app.get(page, (c) => c.redirect(`/#${page}`, 302));
+// The public pages (worker/site.ts): the four of the dashboard, those written in site/, and what search
+// engines and AI assistants read of them.
+app.route("/", pageRoutes);
 app.all("/mcp", (c) => handleMcp(c, async (req) => app.fetch(req, c.env, c.executionCtx)));
 app.route("/", cliDistRoutes);
 
 // everything else -> static dashboard assets
 app.all("*", async (c) => {
-  if (c.env.ASSETS) return c.env.ASSETS.fetch(c.req.raw);
-  return json({ error: { code: "not_found", message: "Not found" } }, 404);
+  const file = await c.env.ASSETS?.fetch(c.req.raw);
+  if (file && file.status !== 404) return file;
+  return (await missingPage(c)) ?? file ?? json({ error: { code: "not_found", message: "Not found" } }, 404);
 });
 
 export default {

@@ -20,6 +20,10 @@ const ROUTES_MARKER = "__LOCODECK_ROUTES__";
 function registeredRoutes() {
   const entry = pathToFileURL(`${ROOT}worker/index.ts`).href;
   const code = [
+    // wrangler bundles these files as text (the rules in wrangler.jsonc)
+    `const { registerHooks } = await import("node:module");`,
+    `const { readFileSync } = await import("node:fs");`,
+    `registerHooks({ load: (url, context, next) => (/\\.(html|md)$/.test(url) ? { format: "module", shortCircuit: true, source: "export default " + JSON.stringify(readFileSync(new URL(url), "utf8")) } : next(url, context)) });`,
     `const { app } = await import(${JSON.stringify(entry)});`,
     `const routes = app.routes.filter((r) => r.method !== "ALL").map((r) => ({ method: r.method, path: r.path }));`,
     `process.stdout.write(${JSON.stringify(ROUTES_MARKER)} + JSON.stringify(routes) + "\\n", () => process.exit(0));`,
@@ -201,12 +205,12 @@ test("path templates and path parameters match", async () => {
   assertNoProblems(problems, "Path parameter mismatches");
 });
 
-test("README's API table has the billing routes and what their requests take", async () => {
+test("the table in the docs has the billing routes and what their requests take", async () => {
   const doc = await fetchDocument();
   const documented = [...pathOperations(doc)].filter(({ path }) => path.startsWith("/v1/billing"));
   // the table's rows by "METHOD path", each with what it says about the route
   const rows = new Map();
-  for (const line of readFileSync(`${ROOT}README.md`, "utf8").split("\n")) {
+  for (const line of readFileSync(`${ROOT}site/docs/rest-api.md`, "utf8").split("\n")) {
     const row = /^\| ([A-Z]+) \| `(\/v1\/billing[^`]*)` \| /.exec(line);
     if (row) rows.set(`${row[1]} ${row[2]}`, line.slice(row[0].length));
   }

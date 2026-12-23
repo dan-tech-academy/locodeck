@@ -1,6 +1,7 @@
-// The header and footer of the public pages, and what they all link to.
-import { getToken } from "./api.js";
-import { html } from "./ui/dom.js";
+// What the public pages share: their header and footer, the cards that lead to other pages and the
+// questions with their answers. The Worker draws these pages too (worker/pages/), so nothing here needs
+// a browser: whether someone is signed in only decides what the styles show (data-signed-in).
+import { html, raw } from "./ui/dom.js";
 import { icon, logoMark } from "./ui/icons.js";
 
 export const REPO_URL = "https://github.com/dan-tech-academy/locodeck";
@@ -10,25 +11,42 @@ export function brand({ href = "#/" } = {}) {
   return href ? html`<a class="logo" href="${href}">${logoMark()}<span>locodeck</span></a>` : html`<span class="logo">${logoMark()}<span>locodeck</span></span>`;
 }
 
-// `page` is the route it stands on, whose own link is left out. On a phone only the one button that
-// people come back for stays; the rest is in the footer.
-export function siteTop({ page = "", tone = "primary", cls = "top--page" } = {}) {
+// `page` is the address it stands on, whose own link is left out, and `site` whether the instance has
+// the public pages. On a phone only the one button that people come back for stays; the rest is in the
+// footer.
+export function siteTop({ page = "", tone = "primary", cls = "top--page", site = true } = {}) {
   const wide = (href, label) => (href === page ? "" : html`<a class="btn btn--text is-wide" href="${href}">${label}</a>`);
   return html`<header class="top${cls ? ` ${cls}` : ""}">
-    ${brand()}
+    ${brand({ href: site ? "/" : "/#/" })}
     <nav class="top__nav" aria-label="Site">
-      ${wide("#/pricing", "Pricing")}
+      ${site ? wide("/docs", "Docs") : ""}
+      ${wide("/pricing", "Pricing")}
       ${wide(REPO_URL, "GitHub")}
-      ${getToken()
-        ? html`<a class="btn btn--${tone}" href="#/projects">Projects</a>`
-        : html`<a class="btn btn--text" href="#/login">Log in</a><a class="btn btn--${tone} is-wide" href="#/signup">Start free</a>`}
+      <a class="btn btn--${tone} when-in" href="/#/projects">Projects</a>
+      <a class="btn btn--text when-out" href="/#/login">Log in</a><a class="btn btn--${tone} is-wide when-out" href="/#/signup">Start free</a>
     </nav>
   </header>`;
 }
 
+const FOOT = [["/docs", "Docs"], ["/formats", "Formats"], ["/features", "Features"], ["/compare", "Compare"], ["/blog", "Blog"], ["/pricing", "Pricing"], ["/terms", "Terms"], ["/privacy", "Privacy"], [REPO_URL, "GitHub"]];
+
 export function siteFoot() {
-  const link = (href, label) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`;
-  return html`<footer class="foot"><span>locodeck</span>${link("#/pricing", "Pricing")}${link("#/terms", "Terms")}${link("#/privacy", "Privacy")}${link(REPO_URL, "GitHub")}</footer>`;
+  return html`<footer class="foot"><span>locodeck</span>${FOOT.map(([href, label]) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`)}</footer>`;
 }
 
 export const githubButton = (label = "GitHub", cls = "btn--ink btn--lg") => html`<a class="btn ${cls}" href="${REPO_URL}">${icon("github")}<span>${label}</span></a>`;
+
+// What stands in a page's shape: an icon, or a few letters.
+export const signOf = ({ icon: glyph, mark }) => (glyph ? icon(glyph) : html`<span>${mark}</span>`);
+
+// A card that leads to a page. `look` is { palette, shape, icon or mark }.
+export const card = ({ href, label, text = "", look }) =>
+  html`<a class="card l-${look.palette}" href="${href}"><span class="shape s-${look.shape}" aria-hidden="true">${signOf(look)}</span><span><b class="t-title">${label}</b>${text ? html`<span>${text}</span>` : ""}</span></a>`;
+
+// Questions as people ask them, the first one open. `items` are { question, answer }, the answer a
+// text or markup that brings its own paragraphs.
+export function faqSection(title, items, { big = false } = {}) {
+  return html`<section class="tile faqs" id="questions"><h2 class="${big ? "t-display" : "t-head"}">${title}</h2>
+    <div class="faq">${items.map(({ question, answer }, i) => html`<details${i ? "" : raw(" open")}><summary><h3>${question}</h3>${icon("plus")}</summary><div class="faq__a">${typeof answer === "string" ? html`<p>${answer}</p>` : answer}</div></details>`)}</div>
+  </section>`;
+}

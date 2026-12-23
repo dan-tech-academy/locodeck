@@ -1,0 +1,72 @@
+---
+title: Tolgee alternative for small teams: locodeck vs Tolgee
+description: Both are open source and both have an MCP server. locodeck costs less for up to 13 people. Tolgee adds unlimited paid seats, stronger AI and a glossary.
+heading: locodeck or Tolgee?
+label: locodeck vs Tolgee
+summary: Two open source tools, priced by different things.
+updated: 2026-12-23
+rival: Tolgee
+checked: 2026-12-23
+next: /pricing, /docs/self-hosting, /features/mcp-server
+---
+
+Pick locodeck when a few people translate an app and want every feature at a small price. Pick Tolgee when many people work on the texts, or when you want AI translation that reads context, a glossary, translation memory and SDKs for your framework.
+
+## Pick locodeck for
+
+- A team of up to 13: at 100,000 words, paid by the month, it costs less than Tolgee
+- QA checks and webhooks on every plan, the free one too
+- Self-hosting under MIT with no limit on people
+
+## Pick Tolgee for
+
+- AI translation by Claude or GPT models that looks at screenshots, descriptions and nearby keys
+- Unlimited seats on every paid cloud plan
+- A glossary, translation memory and branching
+- Web and mobile SDKs and a Figma plugin
+
+| | locodeck | Tolgee |
+|---|---|---|
+| Free plan | 20,000 words, 1 person | 30,000 words, 3 seats |
+| 5 people, 100,000 words | $45 a month on Plus | $119 a month on Translate |
+| 20 people, 100,000 words | $180 a month on Plus | $119 a month on Translate |
+| What counts | Words in every language, base included | The same |
+| AI translation | m2m100, a small open model that sees the text alone | Claude and GPT models, with context |
+| MCP server | 15 tools, sign in or use a key | Yes, sign in or use a key |
+| In-context editing | Plain JavaScript SDK | JavaScript SDK and browser extension |
+| QA checks | Every plan: placeholders, braces, spaces, length | From Optimise, $220 a month at 100,000 words, with spelling and grammar |
+| Glossary | No | From Translate |
+| Memory and branching | No | From Optimise |
+| Self-hosting | MIT, on your Cloudflare account | Docker, free up to 10 seats; more seats, QA checks and branching need a license |
+| Compliance | No certificates, no single sign-on | ISO 27001; single sign-on on Enterprise |
+
+By the year, locodeck costs $378 for 5 people and $1,512 for 20. Tolgee's Translate costs $1,188 for any number.
+
+## Moving from Tolgee
+
+Open Export in Tolgee and pick a format that locodeck [reads too](/docs/file-formats): JSON, Android XML, `.xcstrings` or Flutter ARB. Keep the ICU message format for JSON. Import the base language first, then the others. Glossaries, memories and branches have no place in locodeck.
+
+## Sources
+
+- [Tolgee pricing](https://tolgee.io/pricing) and [its plans as data](https://app.tolgee.io/v2/public/billing/plans)
+- [Tolgee self-hosted plans](https://tolgee.io/pricing/self-hosted)
+- [AI Translator](https://docs.tolgee.io/platform/translation_process/ai_translator)
+- [MCP server setup](https://docs.tolgee.io/platform/integrations/mcp_server/setup)
+- [QA checks](https://docs.tolgee.io/platform/translation_process/qa_checks)
+- [In-context translating](https://docs.tolgee.io/js-sdk/in-context)
+- [Export](https://docs.tolgee.io/platform/projects_and_organizations/export) and [formats](https://docs.tolgee.io/platform/supported_formats)
+- [Security policy](https://tolgee.io/info-security-policy)
+
+## Questions
+
+### Is locodeck cheaper than Tolgee?
+
+For 100,000 words paid by the month, yes up to 13 people: $9 each against $119 for the whole team on Tolgee's Translate plan. From 14 people Tolgee costs less.
+
+### Is the AI translation as good as Tolgee's?
+
+No. locodeck uses a small open model that sees one text at a time, while Tolgee uses Claude and GPT models with context.
+
+### Can I host both myself for free?
+
+Yes, locodeck on your own Cloudflare account without a limit on people, and Tolgee with Docker for up to 10 seats. In Tolgee, more seats and some features need a license.

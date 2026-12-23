@@ -1021,7 +1021,7 @@ const WORDS_BATCH_ROWS = 1000;
  * How many translations one run of the hourly cron goes over while it counts uncounted words: a
  * fiftieth of the rows the instance may write a day (DAILY_WRITE_LIMIT), 20,000 by default, so that a
  * day of runs takes no more than half of them, and one batch at least. A budget lowered for the
- * Workers Free plan, 50,000 rows as README has it, leaves one batch, which is what a run has CPU time
+ * Workers Free plan, 50,000 rows as site/docs/self-hosting.md has it, leaves one batch, which is what a run has CPU time
  * for there: segmenting 1,000 UI strings takes 5 to 10 ms. A larger budget is not followed past 100
  * batches, which stay far from the queries, the 15 minutes and the CPU time a run has on the Paid plan.
  */

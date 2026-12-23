@@ -14,10 +14,11 @@
     <meta property="og:description" content="Keep your app's texts in one place, fill the gaps with AI, fix them in the running app." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <script>
-      // a theme chosen in the account menu, before the first paint (js/theme.js)
+      // before the first paint: a theme chosen in the account menu (js/theme.js), and whether someone is signed in
       try {
         const theme = localStorage.getItem("locodeck_theme");
         if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+        if (localStorage.getItem("locodeck_token")) document.documentElement.dataset.signedIn = "";
       } catch {}
     </script>
     <link rel="preload" href="/fonts/google-sans-flex-latin.woff2" as="font" type="font/woff2" crossorigin />

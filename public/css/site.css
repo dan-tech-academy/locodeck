@@ -17,6 +17,33 @@
 .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 16px 16px; color: var(--on-surface-variant); }
 .foot > span:first-child { margin-inline-end: auto; font-weight: 600; }
 
+/* what only someone signed in sees, and what only a visitor does (index.html, js/api.js) */
+:root:not([data-signed-in]) .when-in, :root[data-signed-in] .when-out { display: none; }
+/* the page the Worker sent, while its address asks for a screen of the app instead */
+:root[data-app] #served-page { display: none; }
+
+/* ---------- cards that lead on, and questions ---------- */
+
+.onward { display: grid; grid-template-columns: minmax(0, 1fr); gap: 36px; }
+.cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.cards--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.card { display: flex; flex-direction: column; justify-content: space-between; gap: 36px; min-width: 0; padding: 24px; border-radius: 36px; background: var(--l-bg); color: var(--l-on); transition: background-color 0.2s var(--fade), border-radius 0.35s var(--spring-fast); }
+.card:hover { border-radius: 24px; background: color-mix(in srgb, var(--l-bg), var(--l-wave) 60%); }
+.card > .shape { --size: 64px; background: var(--l-wave); font-weight: 760; transition: rotate 0.6s var(--spring-slow); }
+.card:hover > .shape { rotate: 12deg; }
+.card > :last-child { display: grid; gap: 4px; font-weight: 560; overflow-wrap: anywhere; }
+
+.faqs { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); align-items: start; gap: 40px; }
+.faq { display: grid; gap: 8px; }
+.faq details { border-radius: 28px; background: var(--fill); transition: background-color 0.2s var(--fade); }
+.faq details:hover { background: var(--fill-high); }
+.faq details[open] { background: var(--primary-container); color: var(--on-primary-container); }
+.faq summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 20px 26px; border-radius: 28px; font-size: 1.1875rem; font-weight: 680; line-height: 1.35; cursor: pointer; list-style: none; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary .icon { flex: none; width: 22px; height: 22px; transition: rotate 0.35s var(--spring-fast); }
+.faq details[open] summary .icon { rotate: 45deg; }
+.faq__a { display: grid; gap: 12px; max-width: 46em; padding: 0 26px 24px; font-size: 1.0625rem; font-weight: 520; }
+
 /* ---------- landing: the app in one language, and the language standing in it as water ---------- */
 
 .hero { position: relative; overflow: hidden; padding: 28px var(--pad) var(--pad); border-radius: var(--r-xxl); background: var(--l-bg); color: var(--l-on); transition: background-color 0.4s var(--fade), color 0.4s var(--fade); }
@@ -303,6 +330,11 @@
   .foot > span:first-child { display: none; }
   .foot .btn { padding: 0 12px; }
 
+  .cards, .cards--3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .faqs { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .faq summary { padding: 18px 20px; font-size: 1.0625rem; }
+  .faq__a { padding: 0 20px 20px; }
+
   .hero { padding-top: 18px; }
   .hero__grid, .ways, .pair { grid-template-columns: minmax(0, 1fr); }
   .hero__grid { gap: 28px; margin-top: 12px; }
@@ -396,6 +428,11 @@
 }
 
 @media (max-width: 599px) {
+  .onward { gap: 24px; }
+  .cards, .cards--3 { gap: 8px; }
+  .card { gap: 24px; padding: 18px; border-radius: 28px; }
+  .card > .shape { --size: 52px; }
+  .card .t-title { font-size: 1.1875rem; }
   .code8 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
