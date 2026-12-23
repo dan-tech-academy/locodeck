@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodS
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.dantech.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -507,15 +507,17 @@ function printLeftOut(list) {
 const commands = {};
 
 const LOGIN_USAGE =
-  "usage: locodeck login --project <slug> [--wait] [--replace] | --email <email> --password <password> | --token <pat> | --api-key <ldk_prj_...> --project <slug>";
+  "usage: locodeck login --project <slug> [--wait] [--replace] | --email <email> [--password <password>] | --code <6 digits> | --token <pat> | --api-key <ldk_prj_...> --project <slug>";
 
 commands.login = async ({ flags, jsonMode }) => {
   const cfg = loadConfig();
   if (flags["api-key"]) return saveProjectKey(flags, cfg, jsonMode);
-  if (!flags.token && !flags.email && !flags.password && contextProject(flags)) return deviceLogin(flags, jsonMode);
+  if (!flags.token && !flags.email && !flags.password && !flags.code && contextProject(flags)) return deviceLogin(flags, jsonMode);
   if (flags.wait) die("--wait goes with --project: locodeck login --project <slug> --wait", 2, jsonMode);
   if (flags.replace) die("--replace goes with --project: locodeck login --project <slug> --replace", 2, jsonMode);
+  if (flags.code) return finishCodeLogin(flags, cfg, jsonMode);
   const baseUrl = trimSlash(flags["base-url"] || process.env.LOCODECK_BASE_URL || DEFAULT_BASE_URL);
+  if (typeof flags.email === "string" && flags.email && flags.password === undefined && !flags.token) return startCodeLogin(flags.email, baseUrl, jsonMode);
   let token = flags.token;
   let user;
   if (token) {
@@ -535,6 +537,62 @@ commands.login = async ({ flags, jsonMode }) => {
   if (!jsonMode) process.stdout.write(`logged in as ${user.email}\n`);
   out({ user }, jsonMode);
 };
+
+// `login --email <email>` without a password asks for a code by email, and `login --code <digits>` signs
+// in with it (worker/login-code.ts). The code works only with the secret this machine got when it asked,
+// which waits in the config file.
+async function startCodeLogin(email, baseUrl, jsonMode) {
+  const asked = await call("POST", "/v1/auth/code", { body: { email }, baseUrl, jsonMode, allow: [404] });
+  if (!asked) die(`${baseUrl} has no sign-in with a code: pass --password too`, 1, jsonMode, { code: "not_found" });
+  const expires_at = new Date(Date.now() + asked.expires_in * 1000).toISOString();
+  saveConfig({ ...loadConfig(), pending_code: { base_url: baseUrl, email, request: asked.request, expires_at } });
+  const next = "locodeck login --code <6 digits>";
+  if (!jsonMode) process.stdout.write(`if ${email} has an account on ${baseUrl}, 6 digits are on their way to it\nthen run: ${next}\n`);
+  out({ status: "pending", email, base_url: baseUrl, expires_at, next }, jsonMode);
+}
+
+async function finishCodeLogin(flags, cfg, jsonMode) {
+  const { code, "other-access": answer } = flags;
+  if (typeof code !== "string" || (answer !== undefined && answer !== "keep" && answer !== "end")) {
+    die("usage: locodeck login --code <6 digits> [--other-access keep|end]", 2, jsonMode);
+  }
+  const pending = cfg.pending_code;
+  const given = flags["base-url"] || process.env.LOCODECK_BASE_URL;
+  if (!pending?.request || (given && trimSlash(given) !== pending.base_url)) {
+    die(`no code was asked for${given ? ` on ${trimSlash(given)}` : ""}: run \`locodeck login --email <email>\` first`, 2, jsonMode);
+  }
+  const { base_url: baseUrl, email } = pending;
+  const res = await request(
+    `${baseUrl}/v1/auth/code/verify`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ request: pending.request, code, ...(answer ? { other_access: answer } : {}) }),
+    },
+    { baseUrl, jsonMode, allow: [409, 410] },
+  );
+  const body = await res.json().catch(() => null);
+  const { pending_code, ...rest } = loadConfig();
+  if (res.status === 410) {
+    saveConfig(rest);
+    die(`that code no longer works: run \`locodeck login --email ${email}\` for a new one`, 1, jsonMode, { code: "expired" });
+  }
+  if (body?.error?.code === "confirm_access") {
+    const { details } = body.error;
+    const ways = [...(details.password ? ["a password"] : []), ...details.providers.map((p) => `${p.provider} (${p.label})`)];
+    die(
+      `the account of ${email} was made on ${details.created_at.slice(0, 10)}${ways.length ? ` and also opens with ${words(ways, "and")}` : ""}. ` +
+        "Run the command again with --other-access keep if that was you, or with --other-access end to end every other way in",
+      1,
+      jsonMode,
+      { code: "confirm_access", details },
+    );
+  }
+  if (!res.ok) die(apiErrorMessage(res, body, jsonMode), 1, jsonMode, { code: body?.error?.code || "http", details: body?.error?.details });
+  saveConfig({ ...rest, base_url: baseUrl, token: body.token });
+  if (!jsonMode) process.stdout.write(`logged in as ${body.user.email}\n`);
+  out({ user: body.user }, jsonMode);
+}
 
 // `login --api-key <key> --project <slug>`: keeps a project key on this machine, outside the
 // repository, so the CLI and `locodeck mcp` use it for that project without an environment variable.
@@ -1632,6 +1690,7 @@ usage: locodeck <command> [flags]
 commands:
   login --project <slug> [--wait] [--replace]        get a key for one project by approving in the browser
   login --email <e> --password <p> | --token <pat>   sign in (saved in ~/.locodeck/config.json)
+  login --email <e>, then login --code <6 digits>    sign in with a code sent by email
   login --api-key <ldk_prj_..> --project <slug>      save a project API key, used for that project only
   logout                                             revoke the login and forget saved keys
   whoami                                             show the account or project key in use

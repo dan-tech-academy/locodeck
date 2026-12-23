@@ -6,6 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSy
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliLines } from "../public/js/snippets.js";
+import { LOG, waitForEmails } from "./local-emails.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
@@ -872,6 +873,45 @@ test("login --project collects an approved request after the deadline saved with
   assert.deepEqual(result.project, { slug: "late-approval", name: "Late Approval" });
   assert.match(config().api_keys[BASE]["late-approval"], /^ldk_prj_[0-9a-f]{48}$/);
   assert.equal(config().pending_logins, undefined);
+});
+
+test("login --email without a password sends a code, and login --code signs in with it", { skip: !LOG && "needs the server's log (run through npm test)" }, async () => {
+  const email = "cli-code@example.com";
+  const made = await api("/v1/auth/signup", { method: "POST", body: { email, password: "password123", name: "Code" } });
+  assert.equal(made.status, 201);
+  const { run, config, cfgFile } = deviceSandbox("code");
+
+  const early = await run("login", "--code", "123456");
+  assert.equal(early.status, 2);
+  assert.ok(early.stderr.includes(`no code was asked for on ${BASE}: run \`locodeck login --email <email>\` first`), early.stderr);
+
+  const asked = await run("login", "--email", email, "--json");
+  assert.equal(asked.status, 0, asked.stderr);
+  const started = JSON.parse(asked.stdout);
+  assert.deepEqual([started.status, started.email, started.base_url, started.next], ["pending", email, BASE, "locodeck login --code <6 digits>"]);
+  // what the code works with stays in the file
+  const secret = config().pending_code.request;
+  assert.ok(secret && !asked.stdout.includes(secret));
+  assert.equal(statSync(cfgFile).mode & 0o777, 0o600);
+
+  const code = (await waitForEmails(email, 1))[0].subject.slice(0, 6);
+  const wrong = await run("login", "--code", String((Number(code) + 1) % 1e6).padStart(6, "0"));
+  assert.equal(wrong.status, 1);
+  assert.ok(wrong.stderr.includes("That is not the code. 4 tries left"), wrong.stderr);
+
+  // nobody has shown yet that the address is theirs, so the first code asks
+  const question = await run("login", "--code", code);
+  assert.equal(question.status, 1);
+  assert.ok(question.stderr.includes("also opens with a password. Run the command again with --other-access keep if that was you"), question.stderr);
+  assert.equal(config().token, undefined);
+  assert.equal((await run("login", "--code", code, "--other-access", "maybe")).status, 2);
+
+  const done = await run("login", "--code", code, "--other-access", "keep");
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(done.stdout, `logged in as ${email}\n`);
+  assert.equal(config().pending_code, undefined);
+  assert.equal(JSON.parse((await run("whoami", "--json")).stdout).user.email, email);
+  assert.equal((await run("login", "--code", code)).status, 2);
 });
 
 test("login --project says so when the member who approved the request has lost access, instead of calling it denied", async () => {
