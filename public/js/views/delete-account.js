@@ -1,7 +1,8 @@
-// Delete the account: what goes, then the password, then once more "Sure?". Nothing comes back.
-import { api, enc } from "../api.js";
+// Delete the account: what goes, then the password, then once more "Sure?". An account without a
+// password asks for a code by email instead, or for Google or GitHub. Nothing comes back.
+import { api, enc, setToken } from "../api.js";
+import { doorButton, doors, leaveBy, providerName, takeConfirmation } from "../providers.js";
 import { clearSession, forgetPlaces, getAuthConfig, getBilling, getMe, getProject, listProjects } from "../session.js";
-import { setToken } from "../api.js";
 import { navigate } from "../router.js";
 import { isMemberProject, ownedProjects } from "../team.js";
 import { planName } from "../plans.js";
@@ -12,6 +13,7 @@ import { personLook } from "../ui/look.js";
 import { chip, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { toast } from "../ui/toast.js";
 import { fieldError, markField, passwordField, wirePassword } from "./auth.js";
+import { askForCode, codeField, forgetCode, keptCode, wireCode } from "./email-code.js";
 
 const SHOWN = 5;
 
@@ -23,9 +25,133 @@ const projectLine = (p) => {
   return html`<p class="hi l-${look.palette}"><span class="shape s-${look.shape}"><span>${initials(p.name || p.slug)}</span></span><span>${p.name || p.slug}</span></p>`;
 };
 
+// ---------- who asks ----------
+// Each way draws into `slot` and returns `read()`, which gives what the API wants to see, or null after
+// saying what is missing, and `refused(error)`, which tells whether it said what was wrong itself. The
+// Delete button is hidden until there is something to send with it.
+
+function byPassword({ form, slot, signal }) {
+  slot.innerHTML = String(html`${passwordField({ label: "Your password" })}${fieldError("password")}`);
+  const password = wirePassword(form, signal);
+  password.addEventListener("input", () => markField(form, password, ""), { signal });
+  password.focus({ preventScroll: true });
+  return {
+    read() {
+      if (markField(form, password, password.value ? "" : "Enter your password")) return { password: password.value };
+      password.focus();
+      return null;
+    },
+    refused(err) {
+      if (err.details?.field !== "password") return false;
+      markField(form, password, "Wrong password");
+      password.focus();
+      password.select();
+      return true;
+    },
+  };
+}
+
+function byCode({ form, slot, submit, formError, email, signal }) {
+  const purpose = "delete";
+  let asked = null;
+  let field = null;
+  const offer = (message = null) => {
+    submit.hidden = true;
+    slot.innerHTML = String(html`<button type="button" class="btn btn--primary btn--xl btn--wide" data-send>Email me a code</button>`);
+    showErrorBox(formError, message);
+    const button = slot.firstElementChild;
+    button.addEventListener(
+      "click",
+      async () => {
+        showErrorBox(formError, null);
+        setBusy(button, true, "Sending");
+        try {
+          asked = await askForCode({ email }, purpose);
+          if (!signal.aborted) wait();
+        } catch (err) {
+          if (signal.aborted) return;
+          setBusy(button, false);
+          showErrorBox(formError, err);
+        }
+      },
+      { signal },
+    );
+  };
+  const wait = () => {
+    slot.innerHTML = String(html`<p class="t-sub">6 digits are on their way to <strong>${email}</strong>.</p>${codeField()}<button type="button" class="btn btn--text btn--sm" data-back>Didn’t get it?</button>`);
+    submit.hidden = false;
+    // Enter after the last digit must not be the answer to "Sure?"
+    field = wireCode(form, signal, { auto: false });
+    field.input.focus({ preventScroll: true });
+    if (asked.note) showErrorBox(formError, asked.note);
+    slot.querySelector("[data-back]").addEventListener("click", () => offer(), { signal });
+  };
+  asked = keptCode(purpose);
+  if (asked?.email === email) wait();
+  else offer();
+  return {
+    read() {
+      const code = field.read();
+      return code && { request: asked.request, code };
+    },
+    refused(err) {
+      if (err.code === "wrong_code") field.again(err.message);
+      else if (err.code === "expired") {
+        forgetCode();
+        offer(err.message);
+      } else return false;
+      return true;
+    },
+  };
+}
+
+// `proof` is what one of them answered a moment ago, and works once.
+function byProvider({ slot, submit, formError, open, proof, signal }) {
+  const offer = () => {
+    submit.hidden = true;
+    slot.innerHTML = open.map((id) => String(doorButton(id, `Confirm with ${providerName(id)}`))).join("");
+  };
+  slot.classList.add("doors");
+  slot.addEventListener(
+    "click",
+    (e) => {
+      const door = e.target.closest("[data-door]");
+      if (door) leaveBy(door, { purpose: "delete" }, signal).catch((err) => showErrorBox(formError, err));
+    },
+    { signal },
+  );
+  if (proof) slot.innerHTML = String(html`<p>${chip(`Confirmed with ${providerName(proof.provider)}`, "good", { icon: "check" })}</p>`);
+  else offer();
+  return {
+    read: () => proof,
+    refused() {
+      offer();
+      return false;
+    },
+  };
+}
+
+// Neither a password, nor email codes, nor a provider that is still set up here.
+function byNothing({ slot, submit, canReset }) {
+  submit.hidden = true;
+  slot.innerHTML = String(canReset ? html`<p>Set a password first. It confirms that it is you.</p><a class="btn btn--primary btn--xl btn--wide" href="#/forgot">Set a password</a>` : html`<p>This copy of locodeck has no way to check that it is you. Ask the person who runs it.</p>`);
+  return { read: () => null, refused: () => false };
+}
+
+// ---------- the page ----------
+
 export async function render(ctx) {
   ctx.setTitle("Delete account");
-  const [me, projects, config, team] = await Promise.all([getMe(), listProjects({ force: true }), getAuthConfig(), api("/v1/team", { signal: ctx.signal }).catch(() => null)]);
+  const proof = takeConfirmation();
+  const [me, projects, config, ways, all, team] = await Promise.all([
+    getMe(),
+    listProjects({ force: true }),
+    getAuthConfig(),
+    api("/v1/auth/methods", { signal: ctx.signal }),
+    doors(),
+    api("/v1/team", { signal: ctx.signal }).catch(() => null),
+  ]);
+  const open = all.map((p) => p.id).filter((id) => ways.providers.some((p) => p.provider === id));
   const owned = ownedProjects(projects);
   const [billing, ...details] = await Promise.all([config.billing ? getBilling().catch(() => null) : null, ...owned.map((p) => getProject(p.slug).catch(() => null))]);
   if (ctx.signal.aborted) return;
@@ -46,7 +172,7 @@ export async function render(ctx) {
           ${plan ? chip(`${plan} ends now, no refund`, "warn", { icon: "credit-card" }) : ""}
         </div>
         <p>All of it goes at once, and nothing brings it back.${guest ? " What you wrote in other people’s projects stays, without your name." : ""}</p>
-        <form class="auth" id="delete-form" novalidate>${passwordField({ label: "Your password" })}${fieldError("password")}${errorBox({ attrs: "data-form-error" })}</form>`,
+        <form class="auth" id="delete-form" novalidate><div class="auth__proof" data-proof></div>${errorBox({ attrs: "data-form-error" })}</form>`,
       actions: html`<button type="submit" form="delete-form" class="btn btn--danger btn--xl"><span>Delete</span></button><a class="btn btn--text btn--xl" href="#/projects">Keep it</a>${
         owned.length ? html`<a class="btn btn--text btn--lg" href="${owned.length === 1 ? `#/p/${enc(owned[0].slug)}/io` : "#/projects"}">${icon("download")}<span>Export first</span></a>` : ""
       }`,
@@ -61,9 +187,8 @@ export async function render(ctx) {
   const form = ctx.root.querySelector("form");
   const submit = ctx.root.querySelector('[type="submit"]');
   const formError = form.querySelector("[data-form-error]");
-  const password = wirePassword(form, ctx.signal);
-  password.addEventListener("input", () => markField(form, password, ""), { signal: ctx.signal });
-  password.focus({ preventScroll: true });
+  const ask = ways.password ? byPassword : ways.email_code ? byCode : open.length ? byProvider : byNothing;
+  const owner = ask({ form, submit, formError, slot: form.querySelector("[data-proof]"), signal: ctx.signal, email: ways.email, open, proof, canReset: config.password_reset });
 
   // while the button asks "Sure?", the picture shows what the answer does
   const watch = new MutationObserver(() => answerStage(ctx.root, submit.classList.contains("is-armed") || submit.dataset.busy ? "no" : ""));
@@ -75,15 +200,17 @@ export async function render(ctx) {
     "submit",
     async (e) => {
       e.preventDefault();
-      if (running) return;
-      if (!markField(form, password, password.value ? "" : "Enter your password")) return password.focus();
+      if (running || submit.hidden) return;
+      const body = owner.read();
+      if (!body) return;
       submit.focus({ preventScroll: true });
       if (!sure(submit, "Delete your account and everything in it")) return;
       running = true;
       showErrorBox(formError, null);
       setBusy(submit, true, "Deleting");
       try {
-        await api("/v1/me", { method: "DELETE", body: { password: password.value } });
+        await api("/v1/me", { method: "DELETE", body });
+        forgetCode();
         forgetPlaces();
         clearSession();
         setToken("");
@@ -93,11 +220,7 @@ export async function render(ctx) {
         if (ctx.signal.aborted) return;
         running = false;
         setBusy(submit, false);
-        if (err.details?.field === "password") {
-          markField(form, password, "Wrong password");
-          password.focus();
-          password.select();
-        } else showErrorBox(formError, err);
+        if (!owner.refused(err)) showErrorBox(formError, err);
       }
     },
     { signal: ctx.signal },

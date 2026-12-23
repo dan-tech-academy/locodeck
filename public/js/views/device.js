@@ -56,7 +56,6 @@ export async function render(ctx) {
       null,
     );
     authForm(ctx.root.querySelector("[data-auth]"), { mode, signal: ctx.signal, onSuccess: () => start() });
-    ctx.root.querySelector(`input[name="${mode === "signup" ? "name" : "email"}"]`).focus({ preventScroll: true });
   };
 
   const showEntry = ({ value = "", error = "" } = {}) => {

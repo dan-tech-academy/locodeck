@@ -51,6 +51,8 @@ export function createShell({ onLogout }) {
   let shown = "";
   let me = null;
   let billing = false;
+  // whether there is more than a password to log in with
+  let waysIn = false;
 
   const names = new Map();
   const items = () => (shown ? projectItems(shown, names.get(shown) || shown) : [ALL_PROJECTS]);
@@ -87,8 +89,9 @@ export function createShell({ onLogout }) {
     }
   }
 
-  async function paintPlan() {
+  async function paintConfig() {
     const config = await getAuthConfig();
+    waysIn = config.email_code || config.providers.length > 0;
     if (config.billing === billing) return;
     billing = config.billing;
     paint();
@@ -105,6 +108,7 @@ export function createShell({ onLogout }) {
         ...late.map((i) => ({ label: i.label, icon: i.icon, href: i.href, current: i.id === state.section })),
         ...(phone.matches && shown ? [{ label: "All projects", icon: "folder", href: "#/projects" }] : []),
         { label: dark ? "Light" : "Dark", icon: dark ? "sun" : "moon", onSelect: () => setTheme(dark ? "light" : "dark") },
+        ...(waysIn ? [{ label: "Sign-in", icon: "key", href: "#/sign-in", current: state.section === "sign-in" }] : []),
         { label: "Delete account", icon: "trash", href: "#/delete-account" },
         { label: "Log out", icon: "log-out", onSelect: () => onLogout() },
       ],
@@ -126,7 +130,7 @@ export function createShell({ onLogout }) {
       me = null;
       setHtml(meBtn, personShape(null));
       paintMe();
-      paintPlan();
+      paintConfig();
     },
     unmount() {
       if (root.isConnected) root.remove();

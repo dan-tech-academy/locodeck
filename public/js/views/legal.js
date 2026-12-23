@@ -6,7 +6,8 @@ import { html, on } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 
-const UPDATED = "22 December 2026";
+const TERMS_OF = "22 December 2026";
+const PRIVACY_OF = "23 December 2026";
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, "contact email"));
@@ -14,12 +15,15 @@ const runBy = (site) => html`${fact(site.operator, "full name")}<br>${contactOf(
 const mark = (shape, glyph) => html`<span class="shape s-${shape}" aria-hidden="true">${icon(glyph)}</span>`;
 
 // span is the tile's width of 12; a palette makes it a promise, none a plain rule
+// Google and GitHub, as far as the instance has them, in one line
+const names = (providers) => providers.map((p) => p.name).join(" or ");
+
 function clause({ span = 4, palette = "", shape = "", title, big = Boolean(palette) && span > 4, body }) {
   return html`<section class="tile${palette ? ` tile--lang l-${palette}` : ""}${span === 4 ? "" : ` is-${span}`}">${shape}<h2 class="${big ? "t-display" : "t-head"}">${title}</h2>${body}</section>`;
 }
 
 export function terms(site) {
-  return html`<section class="legal__head"><h1 class="t-hero">Fair terms.</h1><p class="t-sub muted">${UPDATED}</p></section>
+  return html`<section class="legal__head"><h1 class="t-hero">Fair terms.</h1><p class="t-sub muted">${TERMS_OF}</p></section>
     <div class="legal">
       ${clause({ span: 7, palette: "coral", shape: mark("cookie9", "strings"), title: "Your words stay yours.", body: html`<p>You own every string, translation and screenshot you add. locodeck stores and processes them to run the service, and for nothing else.</p>` })}
       ${clause({ span: 5, palette: "mint", shape: mark("gem", "refresh-cw"), title: "Cancel any time.", body: html`<p>Your plan runs to the end of the period you paid for, and credits you bought stay. Deleting your account ends both at once.</p>` })}
@@ -40,9 +44,10 @@ const VIEWERS = [
   ["polar", "Polar", "violet", "Sells the plans and credits."],
   ["rest", "Anyone else", "mint", "No ads, no trackers, nothing sold."],
 ];
-const DATA = [
+const dataOf = ({ providers }) => [
   ["Name", "users", "loco team cf"],
   ["Email", "mail", "loco team cf polar"],
+  ...(providers.length ? [[`${names(providers)} account`, "user", "loco cf"]] : []),
   ["Strings and translations", "strings", "loco team cf"],
   ["Edit history", "history", "loco team cf"],
   ["Screenshots", "image", "loco team cf"],
@@ -53,13 +58,16 @@ const DATA = [
   ["API keys", "key", ""],
 ];
 
-export function privacy(site) {
+// `ways` are the sign-ins of the instance that need a word here: codes by email, Google and GitHub
+export function privacy(site, ways = { email_code: false, providers: [] }) {
+  const doors = ways.providers.length > 0;
+  const data = dataOf(ways);
   const kept = (palette, shape, unit, what) => html`<div class="l-${palette}"><dt>${shape}${unit}</dt><dd>${what}</dd></div>`;
   return html`<section class="hero who" data-who>
       ${wave(0, "xl")}
       <h1 class="t-hero">Who sees what?</h1>
       <div class="group group--lang group--wrap" role="group" aria-label="Who">${VIEWERS.map(([id, name]) => html`<button type="button" class="btn btn--lg" data-viewer="${id}">${name}</button>`)}</div>
-      <ul class="data" aria-label="What locodeck keeps">${DATA.map(([name, glyph]) => html`<li class="datum">${icon(glyph)}${name}<span data-eye></span><span class="sr-only" data-says></span></li>`)}</ul>
+      <ul class="data" aria-label="What locodeck keeps">${data.map(([name, glyph]) => html`<li class="datum">${icon(glyph)}${name}<span data-eye></span><span class="sr-only" data-says></span></li>`)}</ul>
       <p class="t-title" aria-live="polite" data-note></p>
     </section>
     <div class="legal">
@@ -67,31 +75,34 @@ export function privacy(site) {
         span: 7,
         title: "Then it’s gone.",
         big: true,
-        body: html`<dl>${kept("mint", html`<span class="shape s-cookie7"><span>7</span></span>`, "days", "Server logs")}${kept("sky", html`<span class="shape s-cookie12"><span>30</span></span>`, "days", "Usage totals, payment events, the random id of a deleted account")}${kept("coral", html`<span class="shape s-sunny">${icon("trash")}</span>`, "your call", "Projects and everything in them")}</dl>`,
+        body: html`<dl>${ways.email_code ? kept("amber", html`<span class="shape s-gem"><span>1</span></span>`, "day", "Login codes, with your address and a hash of your network") : ""}${kept("mint", html`<span class="shape s-cookie7"><span>7</span></span>`, "days", "Server logs")}${kept("sky", html`<span class="shape s-cookie12"><span>30</span></span>`, "days", "Usage totals, payment events, the random id of a deleted account")}${kept("coral", html`<span class="shape s-sunny">${icon("trash")}</span>`, "your call", "Projects and everything in them")}</dl>`,
       })}
       ${clause({ span: 5, palette: "lime", shape: mark("clover", "download"), title: "Take it with you.", body: html`<p>Export every language, any time. Delete your account from its menu. What you wrote in other people’s projects stays, without your name. For anything else, write to ${contactOf(site)}.</p>` })}
-      ${clause({ palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
-      ${clause({ palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you pay, the plan you had.</p>` })}
-      ${clause({ title: "Who runs this?", body: html`<p>${runBy(site)}<br>${UPDATED}</p>` })}
+      ${doors ? clause({ span: 7, palette: "sky", shape: mark("cookie9", "user"), title: `${names(ways.providers)}, if you like.`, big: false, body: html`<p>When you log in that way, locodeck reads only your account id, your name and your email addresses there. They learn that you came here.</p>` }) : ""}
+      ${clause({ span: doors ? 5 : 4, big: false, palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
+      ${clause({ span: doors ? 5 : 4, big: false, palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you log in or pay, what that step needs.</p>` })}
+      ${clause({ span: doors ? 7 : 4, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}
     </div>`;
 }
 
 export async function render(ctx) {
   const isTerms = ctx.route.pattern === "/terms";
   ctx.setTitle(isTerms ? "Terms" : "Privacy");
-  const { site } = await getAuthConfig();
+  const config = await getAuthConfig();
+  const { site } = config;
   if (ctx.signal.aborted || !site) return;
   const { root, signal } = ctx;
-  root.innerHTML = String(html`<div class="site">${siteTop({ page: "" })}${isTerms ? terms(site) : privacy(site)}${siteFoot()}</div>`);
+  root.innerHTML = String(html`<div class="site">${siteTop({ page: "" })}${isTerms ? terms(site) : privacy(site, config)}${siteFoot()}</div>`);
   if (isTerms) return;
 
   root.querySelector(".legal > .is-7").classList.add("keep");
+  const data = dataOf(config);
   const paint = (viewer) => {
     const [id, , palette, note] = VIEWERS.find(([v]) => v === viewer);
-    const sees = DATA.map(([, , who]) => who.split(" ").includes(id));
+    const sees = data.map(([, , who]) => who.split(" ").includes(id));
     const hero = root.querySelector("[data-who]");
     hero.className = `hero who l-${palette}`;
-    hero.querySelector(".wave").style.setProperty("--level", Math.round((sees.filter(Boolean).length / DATA.length) * 100));
+    hero.querySelector(".wave").style.setProperty("--level", Math.round((sees.filter(Boolean).length / data.length) * 100));
     root.querySelector("[data-note]").textContent = note;
     for (const b of root.querySelectorAll("[data-viewer]")) b.setAttribute("aria-pressed", String(b.dataset.viewer === id));
     root.querySelectorAll(".datum").forEach((li, i) => {

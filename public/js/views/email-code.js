@@ -1,0 +1,197 @@
+// The code from an email (worker/login-code.ts): six shapes that fill as it is typed, and the steps
+// that follow the form which asked for it.
+import { api } from "../api.js";
+import { providerName } from "../providers.js";
+import { fmtDay, html, nextId } from "../ui/dom.js";
+import { chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
+
+const LENGTH = 6;
+const SHAPES = ["s-cookie9 l-coral", "s-sunny l-amber", "s-clover l-lime", "s-pentagon l-sky", "s-gem l-violet", "s-flower l-pink"];
+
+// ---------- a code still waited for ----------
+// Reading the email takes people to another app, and a phone may have dropped this page when they come
+// back. The request stays with the tab, so the page opens where it was.
+
+const KEY = "locodeck_code";
+
+export function keepCode(asked) {
+  sessionStorage.setItem(KEY, JSON.stringify(asked));
+}
+export const forgetCode = () => sessionStorage.removeItem(KEY);
+export function keptCode(mode) {
+  try {
+    const asked = JSON.parse(sessionStorage.getItem(KEY));
+    return asked?.mode === mode && asked.until > Date.now() ? asked : null;
+  } catch {
+    return null;
+  }
+}
+
+// Asks for a code; the answer belongs with it when it is typed in. Asked again too soon, it is the one
+// before that still counts, and `note` says why.
+export async function askForCode(body, mode) {
+  let answer;
+  try {
+    answer = await api("/v1/auth/code", { method: "POST", body });
+  } catch (err) {
+    const before = keptCode(mode);
+    if (err.status === 429 && before?.email === body.email) return { ...before, note: err.message };
+    throw err;
+  }
+  const { request, expires_in: seconds } = answer;
+  const asked = { request, mode, email: body.email, until: Date.now() + seconds * 1000 };
+  keepCode(asked);
+  return asked;
+}
+
+// ---------- the field ----------
+
+export function codeField() {
+  const id = nextId("code");
+  return html`<div class="code6"><label class="sr-only" for="${id}">6 digits from the email</label><input id="${id}" name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" />${SHAPES.map(
+    (s) => html`<span class="shape ${s}" aria-hidden="true"><span></span></span>`,
+  )}</div><div data-code-error>${errorBox()}</div>`;
+}
+
+// Fills the shapes; the sixth digit sends the form, unless `auto` is off. Returns the input and how to
+// say what is wrong.
+export function wireCode(form, signal, { auto = true } = {}) {
+  const input = form.querySelector('[name="code"]');
+  const shapes = [...form.querySelectorAll(".code6 .shape")];
+  const oops = form.querySelector("[data-code-error] .oops");
+  const paint = () => {
+    shapes.forEach((shape, i) => {
+      shape.firstElementChild.textContent = input.value[i] || "";
+      shape.classList.toggle("is-on", i < input.value.length);
+      shape.classList.toggle("is-next", i === input.value.length);
+    });
+  };
+  const say = (message) => {
+    if (message) input.setAttribute("aria-invalid", "true");
+    else input.removeAttribute("aria-invalid");
+    showErrorBox(oops, message || null);
+  };
+  let full = false;
+  input.addEventListener(
+    "input",
+    () => {
+      input.value = input.value.normalize("NFKC").replace(/\D/g, "").slice(0, LENGTH);
+      paint();
+      if (input.value) say("");
+      const now = input.value.length === LENGTH;
+      if (auto && now && !full) form.requestSubmit();
+      full = now;
+    },
+    { signal },
+  );
+  paint();
+  return {
+    input,
+    say,
+    // the digits, or null after saying that some are missing
+    read() {
+      if (input.value.length === LENGTH) return input.value;
+      say("Type all 6 digits");
+      input.focus();
+      return null;
+    },
+    // takes the digits away and waits for others
+    again(message) {
+      input.value = "";
+      full = false;
+      paint();
+      say(message);
+      input.focus();
+    },
+  };
+}
+
+// ---------- the steps ----------
+
+// Types in the code that was asked for and signs in. `heading(text)` is the step's title as markup.
+// `onSession` gets the API's answer, and `onBack` a message to say there, or none.
+export function codeStep(container, { asked, heading, onSession, onBack, signal }) {
+  const isNew = asked.mode === "signup";
+  container.innerHTML = String(html`<form class="auth" novalidate>
+    ${heading("Check your email.")}
+    <p class="t-sub">${isNew ? html`6 digits are on their way to <strong>${asked.email}</strong>.` : html`If <strong>${asked.email}</strong> has an account, 6 digits are on their way.`}</p>
+    ${codeField()}${errorBox({ attrs: "data-form-error" })}
+    <button type="submit" class="btn btn--primary btn--xl btn--wide">${isNew ? "Create account" : "Log in"}</button>
+    <button type="button" class="btn btn--text btn--sm" data-back>Didn’t get it?</button>
+  </form>`);
+  const form = container.querySelector("form");
+  const submit = form.querySelector('[type="submit"]');
+  const formError = form.querySelector("[data-form-error]");
+  const field = wireCode(form, signal);
+  field.input.focus({ preventScroll: true });
+  if (asked.note) showErrorBox(formError, asked.note);
+  const back = (message) => {
+    forgetCode();
+    onBack(message);
+  };
+  // the email may still come, so the request stays until there is a new one
+  form.querySelector("[data-back]").addEventListener("click", () => onBack(), { signal });
+
+  const verify = async (code, answer) => {
+    const session = await api("/v1/auth/code/verify", { method: "POST", body: { request: asked.request, code, ...(answer ? { other_access: answer } : {}) } });
+    forgetCode();
+    onSession(session);
+  };
+  form.addEventListener(
+    "submit",
+    async (e) => {
+      e.preventDefault();
+      const code = field.read();
+      if (!code || submit.dataset.busy) return;
+      showErrorBox(formError, null);
+      setBusy(submit, true, isNew ? "Creating account" : "Logging in");
+      try {
+        await verify(code);
+      } catch (err) {
+        if (signal.aborted) return;
+        setBusy(submit, false);
+        if (err.code === "confirm_access") accessQuestion(container, { ways: err.details, heading, verify: (answer) => verify(code, answer), back, signal });
+        else if (err.code === "wrong_code") field.again(err.message);
+        else if (err.code === "expired") back(err.message);
+        else showErrorBox(formError, err);
+      }
+    },
+    { signal },
+  );
+}
+
+// The first code for an account whose address nobody proved yet: someone else may have made it.
+function accessQuestion(container, { ways, heading, verify, back, signal }) {
+  container.innerHTML = String(html`<div class="auth">
+    ${heading("Did you make this account?")}
+    <div class="chips">${chip(`Since ${fmtDay(ways.created_at)}`, "", { icon: "clock" })}${ways.password ? chip("Has a password", "", { icon: "lock" }) : ""}${ways.providers.map((p) => chip(`${providerName(p.provider)}, ${p.label}`, "", { icon: p.provider }))}</div>
+    ${errorBox()}
+    <button type="button" class="btn btn--primary btn--xl btn--wide" data-answer="keep">Yes, I did</button>
+    <button type="button" class="btn btn--bad btn--xl btn--wide" data-answer="end">No, lock them out</button>
+  </div>`);
+  const title = container.querySelector("h1, h2");
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
+  const buttons = [...container.querySelectorAll("[data-answer]")];
+  for (const button of buttons) {
+    button.addEventListener(
+      "click",
+      async () => {
+        const other = buttons.find((b) => b !== button);
+        showErrorBox(container.querySelector(".oops"), null);
+        setBusy(button, true, "Logging in");
+        other.disabled = true;
+        try {
+          await verify(button.dataset.answer);
+        } catch (err) {
+          if (signal.aborted) return;
+          if (err.code === "expired") return back(err.message);
+          setBusy(button, false);
+          other.disabled = false;
+          showErrorBox(container.querySelector(".oops"), err);
+        }
+      },
+      { signal },
+    );
+  }
+}

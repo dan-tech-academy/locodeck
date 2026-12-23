@@ -1,21 +1,24 @@
-// Sign up and log in. authForm() is also what the pages another program opened (consent, device
-// code) show to someone who is signed out.
-import { api, setToken } from "../api.js";
-import { navigate, safeNext } from "../router.js";
-import { clearSession, getAuthConfig } from "../session.js";
+// Sign up and log in: with a password, a code by email, Google or GitHub, as far as the instance has
+// them. authForm() is also what the pages another program opened (consent, device code) show to
+// someone who is signed out.
+import { api } from "../api.js";
+import { doorButton, doors, leaveBy } from "../providers.js";
+import { currentHash, navigate, safeNext } from "../router.js";
+import { getAuthConfig, startSession } from "../session.js";
 import { brand } from "../site.js";
 import { isDark } from "../theme.js";
 import { langLine } from "../ui/ask.js";
 import { html, nextId } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
+import { askForCode, codeStep, forgetCode, keptCode } from "./email-code.js";
 
 export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 export const MIN_PASSWORD = 8;
 
 // The address last typed into one of the account forms, so the next one starts with it: "Forgot
-// password?" and a change from sign up to log in keep it.
-export const typed = { email: "" };
+// password?" and a change from sign up to log in keep it. So does the choice of a code over a password.
+export const typed = { email: "", byCode: false };
 
 // ---------- Turnstile on the sign-up form ----------
 // Instances that set TURNSTILE_SITE_KEY and TURNSTILE_SECRET ask for a Cloudflare Turnstile check
@@ -135,87 +138,151 @@ export const newPasswordProblem = (value) => (value.length >= MIN_PASSWORD ? "" 
 
 // ---------- the form ----------
 
-export function authForm(container, { mode = "login", title, onSuccess, onName = null, signal }) {
+// Draws the form into `container` and puts the cursor into it. `title` stands above it, unless the page
+// around it has one. `next` is where Google and GitHub lead afterwards, and `only` the ones of
+// them to offer, if not all. `onSuccess` gets the new session, which is stored by then.
+export function authForm(container, { mode = "login", title = "", next = currentHash(), only = null, onSuccess, onName = null, signal }) {
   const isNew = mode === "signup";
-  container.innerHTML = String(html`<form class="auth" novalidate>
-    ${title}
-    ${isNew ? html`<label class="field"><span class="field__label">Name</span><input name="name" autocomplete="name" maxlength="100" /></label>` : ""}
-    ${emailField(typed.email)}${fieldError("email")}
-    ${passwordField({ fresh: isNew })}${fieldError("password")}
-    ${isNew ? html`<div class="auth__check" data-turnstile hidden></div>` : html`<a class="btn btn--text btn--sm" href="#/forgot" data-forgot hidden>Forgot password?</a>`}
-    ${errorBox({ attrs: "data-form-error" })}
-    <button type="submit" class="btn btn--primary btn--xl btn--wide">${isNew ? "Create account" : "Log in"}</button>
-  </form>`);
+  const heading = (text) => (title ? html`<h1 class="t-display">${text}</h1>` : html`<h2 class="t-head">${text}</h2>`);
+  const done = (session) => {
+    startSession(session.token);
+    forgetCode();
+    // the next person on this computer starts with an empty form
+    Object.assign(typed, { email: "", byCode: false });
+    onSuccess?.(session);
+  };
+  let drawn = null;
+  // everything of one drawing goes with it, the browser check above all
+  const fresh = () => {
+    drawn?.abort();
+    drawn = new AbortController();
+    signal.addEventListener("abort", () => drawn.abort(), { once: true, signal: drawn.signal });
+    return drawn.signal;
+  };
+  const waitForCode = (asked) =>
+    codeStep(container, { asked, heading, signal: fresh(), onSession: done, onBack: (message) => drawForm({ message }) });
 
-  const form = container.querySelector("form");
-  const formError = form.querySelector("[data-form-error]");
-  const submit = form.querySelector('[type="submit"]');
-  const name = form.querySelector('[name="name"]');
-  const email = form.querySelector('[name="email"]');
-  const password = wirePassword(form, signal);
-  const check = isNew ? browserCheck(form.querySelector("[data-turnstile]"), signal) : null;
-  const passwordProblem = () => (isNew ? newPasswordProblem(password.value) : password.value ? "" : "Enter your password");
+  function drawForm({ message = "", name: nameNow = "" } = {}) {
+    const now = fresh();
+    const byCode = typed.byCode;
+    container.innerHTML = String(html`<form class="auth" novalidate>
+      ${title ? heading(title) : ""}
+      <div class="doors" data-doors hidden></div>
+      ${isNew ? html`<label class="field"><span class="field__label">Name</span><input name="name" value="${nameNow}" autocomplete="name" maxlength="100" /></label>` : ""}
+      ${emailField(typed.email)}${fieldError("email")}
+      ${byCode ? "" : html`${passwordField({ fresh: isNew })}${fieldError("password")}`}
+      <div class="auth__other"><button type="button" class="btn btn--text btn--sm" data-by hidden>${byCode ? "Use a password" : "Use a code instead"}</button>${isNew || byCode ? "" : html`<a class="btn btn--text btn--sm" href="#/forgot" data-forgot hidden>Forgot password?</a>`}</div>
+      ${isNew ? html`<div class="auth__check" data-turnstile hidden></div>` : ""}
+      ${errorBox({ attrs: "data-form-error" })}
+      <button type="submit" class="btn btn--primary btn--xl btn--wide">${byCode ? "Email me a code" : isNew ? "Create account" : "Log in"}</button>
+    </form>`);
 
-  if (!isNew) {
+    const form = container.querySelector("form");
+    const formError = form.querySelector("[data-form-error]");
+    const submit = form.querySelector('[type="submit"]');
+    const name = form.querySelector('[name="name"]');
+    const email = form.querySelector('[name="email"]');
+    const password = byCode ? null : wirePassword(form, now);
+    const check = isNew ? browserCheck(form.querySelector("[data-turnstile]"), now) : null;
+    const passwordProblem = () => (isNew ? newPasswordProblem(password.value) : password.value ? "" : "Enter your password");
+    if (message) showErrorBox(formError, message);
+
     getAuthConfig().then((config) => {
-      if (config.password_reset && form.isConnected) form.querySelector("[data-forgot]").hidden = false;
+      if (now.aborted) return;
+      const forgot = form.querySelector("[data-forgot]");
+      if (forgot) forgot.hidden = !config.password_reset;
+      form.querySelector("[data-by]").hidden = !config.email_code;
     });
-  }
-  name?.addEventListener("input", () => onName?.(name.value.trim()), { signal });
-  email.addEventListener("input", () => {
-    typed.email = email.value.trim();
-    markField(form, email, "");
-  }, { signal });
-  password.addEventListener("input", () => markField(form, password, ""), { signal });
+    const ways = form.querySelector("[data-doors]");
+    doors().then((all) => {
+      const open = all.filter((p) => !only || only.includes(p.id));
+      if (now.aborted || !open.length) return;
+      ways.innerHTML = open.map((p) => String(doorButton(p.id))).join("");
+      ways.hidden = false;
+    });
+    ways.addEventListener(
+      "click",
+      (e) => {
+        const door = e.target.closest("[data-door]");
+        if (door) leaveBy(door, { next }, now).catch((err) => showErrorBox(formError, err));
+      },
+      { signal: now },
+    );
+    form.querySelector("[data-by]").addEventListener(
+      "click",
+      () => {
+        typed.byCode = !byCode;
+        drawForm({ name: name?.value });
+      },
+      { signal: now },
+    );
+    name?.addEventListener("input", () => onName?.(name.value.trim()), { signal: now });
+    email.addEventListener(
+      "input",
+      () => {
+        typed.email = email.value.trim();
+        markField(form, email, "");
+      },
+      { signal: now },
+    );
+    password?.addEventListener("input", () => markField(form, password, ""), { signal: now });
 
-  form.addEventListener(
-    "submit",
-    async (e) => {
-      e.preventDefault();
-      showErrorBox(formError, null);
-      const okEmail = markField(form, email, emailProblem(email.value));
-      const okPassword = markField(form, password, passwordProblem());
-      if (!okEmail || !okPassword) {
-        (okEmail ? password : email).focus();
-        return;
-      }
-      setBusy(submit, true, isNew ? "Creating account" : "Logging in");
-      let sent = false;
-      try {
-        const body = { email: email.value.trim(), password: password.value };
-        if (isNew) body.name = name.value.trim();
-        const proof = check ? await check.response() : {};
-        if (proof.error) return showErrorBox(formError, proof.error);
-        if (proof.token) body.turnstile_token = proof.token;
-        sent = true;
-        const res = await api(`/v1/auth/${isNew ? "signup" : "login"}`, { method: "POST", body });
-        clearSession();
-        setToken(res.token);
-        // the next person on this computer starts with an empty form
-        typed.email = "";
-        onSuccess?.(res);
-      } catch (err) {
-        if (signal?.aborted) return;
-        if (err.status === 409) {
-          markField(form, email, "This email has an account. Log in instead.");
-          email.focus();
-        } else if (err.status === 401 || err.details?.field === "password") {
-          markField(form, password, err.status === 401 ? "Wrong email or password" : err.message);
-          password.focus();
-          password.select();
-        } else if (err.details?.field === "email") {
-          markField(form, email, err.message);
-          email.focus();
-        } else showErrorBox(formError, err);
-      } finally {
-        // a token is spent once sent, so every attempt that leaves the form open gets a new check
-        if (sent) check?.reset();
-        if (form.isConnected) setBusy(submit, false);
-      }
-    },
-    { signal },
-  );
-  return form;
+    form.addEventListener(
+      "submit",
+      async (e) => {
+        e.preventDefault();
+        if (submit.dataset.busy) return;
+        showErrorBox(formError, null);
+        const okEmail = markField(form, email, emailProblem(email.value));
+        const okPassword = byCode || markField(form, password, passwordProblem());
+        if (!okEmail || !okPassword) {
+          (okEmail ? password : email).focus();
+          return;
+        }
+        setBusy(submit, true, byCode ? "Sending" : isNew ? "Creating account" : "Logging in");
+        let sent = false;
+        try {
+          const body = { email: email.value.trim() };
+          if (isNew) body.name = name.value.trim();
+          const proof = check ? await check.response() : {};
+          if (proof.error) return showErrorBox(formError, proof.error);
+          if (proof.token) body.turnstile_token = proof.token;
+          sent = true;
+          if (byCode) {
+            const asked = await askForCode(isNew ? { ...body, signup: true } : body, mode);
+            if (!now.aborted) waitForCode(asked);
+            return;
+          }
+          body.password = password.value;
+          done(await api(`/v1/auth/${isNew ? "signup" : "login"}`, { method: "POST", body }));
+        } catch (err) {
+          if (now.aborted) return;
+          if (err.status === 409) {
+            markField(form, email, "This email has an account. Log in instead.");
+            email.focus();
+          } else if (password && (err.status === 401 || err.details?.field === "password")) {
+            markField(form, password, err.status === 401 ? "Wrong email or password" : err.message);
+            password.focus();
+            password.select();
+          } else if (err.details?.field === "email") {
+            markField(form, email, err.message);
+            email.focus();
+          } else showErrorBox(formError, err);
+        } finally {
+          // a token is spent once sent, so every attempt that leaves the form open gets a new check
+          if (sent && !now.aborted) check?.reset();
+          if (form.isConnected) setBusy(submit, false);
+        }
+      },
+      { signal: now },
+    );
+    (name || email).focus({ preventScroll: true });
+  }
+
+  // not the code of someone else, when this form is for one person
+  const asked = keptCode(mode);
+  if (asked && (!typed.email || typed.email === asked.email)) waitForCode(asked);
+  else drawForm();
 }
 
 // New here, or back again: links to the two pages, or buttons with data-mode where the form stands
@@ -248,6 +315,21 @@ export function gatePage({ foot = "", stage, stageClass = "gate__stage" }) {
   </div>`;
 }
 
+// An account page whose picture is one big shape, with `body` where the form stands. Returns that place.
+export function markPage(ctx, body, { palette, glyph, shape, foot = "" }) {
+  ctx.root.innerHTML = String(gatePage({ foot, stage: html`<span class="shape s-${shape}">${icon(glyph)}</span>`, stageClass: `ask__stage is-mark l-${palette}` }));
+  const slot = ctx.root.querySelector("[data-auth]");
+  slot.innerHTML = String(body);
+  return slot;
+}
+
+// One that only says something: its title takes the focus, so it is read out.
+export function sayPage(ctx, { title, text, action = "", ...look }) {
+  const slot = markPage(ctx, html`<div class="auth"><h1 class="t-display" tabindex="-1">${title}</h1><p class="t-sub">${text}</p>${action}</div>`, look);
+  slot.querySelector("h1").focus({ preventScroll: true });
+  return slot;
+}
+
 // The public pages every account page links to: the terms, or the prices of an instance that sells
 // plans without saying who runs it, which nothing else leads to.
 export async function legalLinks() {
@@ -275,8 +357,9 @@ export async function render(ctx) {
   authForm(ctx.root.querySelector("[data-auth]"), {
     mode,
     signal: ctx.signal,
-    title: html`<h1 class="t-display">${isNew ? "Say hello." : "Welcome back."}</h1>`,
-    onSuccess: () => navigate(next || (isNew ? "#/projects/new" : "#/projects"), { replace: true }),
+    title: isNew ? "Say hello." : "Welcome back.",
+    next,
+    onSuccess: ({ created = isNew }) => navigate(next || (created ? "#/projects/new" : "#/projects"), { replace: true }),
     onName: (name) => {
       for (const n of names) {
         n.textContent = name || "{name}";
@@ -284,5 +367,4 @@ export async function render(ctx) {
       }
     },
   });
-  ctx.root.querySelector(`input[name="${isNew ? "name" : "email"}"]`).focus({ preventScroll: true });
 }

@@ -1,6 +1,6 @@
 // Session-level caches: the signed-in user, the project list, project details, the account's
 // billing state, and the instance settings the dashboard reads once per page load.
-import { api, setToken, projectPath, ApiError } from "./api.js";
+import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
 
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
@@ -36,13 +36,15 @@ export function getMe() {
 }
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
-// is on, whether a lost password can be reset by email, and who runs the instance (site), without
-// which there are no public pages. Asked once per page load; a failed request reads as none of them
+// is on, whether a lost password can be reset by email, whether a code by email and which of Google and
+// GitHub open an account, and who runs the instance (site), without which there are no public pages. Asked once per page load; a failed request reads as none of them
 // and is asked again next time, so a passing network error never hides anything for the whole visit.
 const authConfig = (c) => ({
   turnstile_site_key: c?.turnstile_site_key || null,
   billing: c?.billing === true,
   password_reset: c?.password_reset === true,
+  email_code: c?.email_code === true,
+  providers: Array.isArray(c?.providers) ? c.providers : [],
   site: c?.site || null,
 });
 
@@ -172,6 +174,14 @@ export function setShownLanguages(slug, tags) {
 export function forgetPlaces() {
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);
+}
+
+// Signs in here with a new token. The one this browser had ends, since nobody holds it any more.
+export function startSession(token) {
+  const before = getToken();
+  clearSession();
+  setToken(token);
+  if (before) fetch("/v1/auth/logout", { method: "POST", keepalive: true, headers: { authorization: `Bearer ${before}` } }).catch(() => {});
 }
 
 export function clearSession() {

@@ -170,6 +170,8 @@
 .datum.is-seen { border-radius: 38px; background: var(--l-strong); color: var(--l-on-strong); }
 
 .keep dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.keep dl:where(:has(> :nth-child(4))) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.keep dl:where(:has(> :nth-child(4))) .shape { --size: 104px; font-size: 2.75rem; }
 .keep dt { display: grid; gap: 12px; font-size: 1.5rem; font-weight: 750; letter-spacing: -0.03em; }
 .keep dt .shape { --size: 132px; font-size: 3.25rem; letter-spacing: -0.05em; }
 .keep dd { margin-top: 4px; font-size: 1.0625rem; font-weight: 560; }
@@ -186,6 +188,29 @@
 .auth__check:not(:empty) { min-height: 65px; }
 .gate__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .gate__foot > :first-child { margin-inline-end: auto; }
+
+.auth + [data-join] { margin-top: 28px; }
+.auth__other { display: flex; flex-wrap: wrap; gap: 4px; }
+.auth__proof { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.auth__proof > .btn--text { justify-self: start; }
+
+/* Google and GitHub, alike. The fill, the letters and the mark are what Google asks for, in both themes. */
+.doors { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px; }
+.auth > .doors { margin-bottom: 12px; }
+.btn--door { background: #f2f2f2; color: #1f1f1f; }
+.btn--door:hover { background: #e6e6e6; }
+.shape--door { background: #f2f2f2; color: #1f1f1f; }
+.btn--door.btn--lg { padding: 0 16px; font-size: 1.0625rem; }
+
+/* six shapes for the six digits from an email; the field itself lies over them, unseen */
+.code6 { position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.code6 .shape { --size: 100%; height: auto; aspect-ratio: 1; background: var(--l-strong); color: var(--l-on-strong); font-size: clamp(1.5rem, 3vw, 2.25rem); font-weight: 790; transition: clip-path 0.5s var(--spring), scale 0.45s var(--spring-fast), background-color 0.2s var(--fade); }
+.code6 .shape:not(.is-on) { --s: var(--shape-circle); background: var(--fill-high); scale: 0.7; }
+.code6:focus-within .shape.is-next { background: var(--l-wave); scale: 0.94; }
+.code6 input { position: absolute; inset: 0; z-index: 1; width: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: transparent; caret-color: transparent; font-size: 1rem; cursor: pointer; }
+.code6 input::selection { background: transparent; }
+.code6 input:autofill { transition: background-color 1e6s, color 1e6s; }
+.code6:has([aria-invalid="true"]) .shape { background: var(--error-container); }
 
 /* one shape for each of the eight letters a password needs */
 .pips { display: flex; align-items: center; gap: 6px; padding: 4px 8px; }

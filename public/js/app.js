@@ -29,6 +29,7 @@ defineRoute("/login", view("auth"), { ...bare, authMode: "login" });
 defineRoute("/signup", view("auth"), { ...bare, authMode: "signup" });
 defineRoute("/forgot", view("password"), bare);
 defineRoute("/reset", view("password"), bare);
+defineRoute("/continue", view("continue"), bare);
 defineRoute("/authorize/:id", view("authorize"), bare);
 defineRoute("/device", view("device"), bare);
 
@@ -50,6 +51,8 @@ defineRoute("/developers/:tab", view("developers"), { section: "connect" });
 defineRoute("/api", view("api-reference"), { section: "connect" });
 defineRoute("/api/:operationId", view("api-reference"), { section: "connect" });
 defineRoute("/billing", view("billing"), { section: "plan" });
+defineRoute("/sign-in", view("sign-in"), { section: "sign-in" });
+defineRoute("/connect/:provider", view("connect"), { layout: "bare" });
 defineRoute("/delete-account", view("delete-account"), { layout: "bare" });
 
 const shell = createShell({

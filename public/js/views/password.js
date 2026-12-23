@@ -3,13 +3,10 @@
 import { api, setToken } from "../api.js";
 import { navigate } from "../router.js";
 import { clearSession, getAuthConfig } from "../session.js";
-import { html, nextId } from "../ui/dom.js";
-import { icon } from "../ui/icons.js";
+import { html } from "../ui/dom.js";
 import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
 import { toast } from "../ui/toast.js";
-import { emailField, emailProblem, fieldError, gatePage, legalLinks, markField, newPasswordProblem, passwordField, typed, wirePassword } from "./auth.js";
-
-const mark = (name, shape) => html`<span class="shape s-${shape}">${icon(name)}</span>`;
+import { emailField, emailProblem, fieldError, legalLinks, markField, markPage, newPasswordProblem, passwordField, sayPage, typed, wirePassword } from "./auth.js";
 
 export async function render(ctx) {
   const reset = ctx.route.pattern === "/reset";
@@ -18,24 +15,9 @@ export async function render(ctx) {
   const [config, legal] = await Promise.all([getAuthConfig(), legalLinks()]);
   if (ctx.signal.aborted) return;
 
-  const page = (body, { palette, glyph, shape }) => {
-    ctx.root.innerHTML = String(
-      gatePage({
-        foot: html`<a class="btn btn--text btn--sm" href="#/login">Log in</a>${legal}`,
-        stage: mark(glyph, shape),
-        stageClass: `ask__stage is-mark l-${palette}`,
-      }),
-    );
-    const slot = ctx.root.querySelector("[data-auth]");
-    slot.innerHTML = String(body);
-    return slot;
-  };
-  // a screen that only says something: its title takes the focus, so it is read out
-  const say = (title, text, action, look) => {
-    const id = nextId("say");
-    page(html`<div class="auth"><h1 class="t-display" id="${id}" tabindex="-1">${title}</h1><p class="t-sub">${text}</p>${action}</div>`, look);
-    ctx.root.querySelector(`#${id}`).focus({ preventScroll: true });
-  };
+  const foot = html`<a class="btn btn--text btn--sm" href="#/login">Log in</a>${legal}`;
+  const page = (body, look) => markPage(ctx, body, { ...look, foot });
+  const say = (title, text, action, look) => sayPage(ctx, { title, text, action, ...look, foot });
   const askAgain = html`<a class="btn btn--primary btn--xl btn--wide" href="#/forgot">Get a new link</a>`;
   const expired = () => say("This link is used up.", "It works once, for one hour.", askAgain, { palette: "off", glyph: "clock", shape: "cookie12" });
 

@@ -1,7 +1,7 @@
 // Inline SVG icons. Paths from Lucide (https://lucide.dev), ISC License,
 // Copyright (c) Lucide Contributors; portions MIT, Copyright (c) Cole Bemis (Feather).
 // One stroke family: 24px grid, round caps and joins, stroke width 2.4. The solid ones and the logo
-// are locodeck's own.
+// are locodeck's own, and the marks of GitHub and Google are theirs.
 import { raw, esc } from "./dom.js";
 
 const P = {
@@ -58,6 +58,9 @@ const P = {
   deck: '<path fill="currentColor" stroke="none" d="M8.2 3.2h9.6a3.4 3.4 0 0 1 3.4 3.4v7.8a1.3 1.3 0 0 1-2.6 0V6.6a.8.8 0 0 0-.8-.8H8.2a1.3 1.3 0 0 1 0-2.6Z"/><rect fill="currentColor" stroke="none" x="2.8" y="7.8" width="13.4" height="13.4" rx="3.8"/>',
   files: '<path d="M14 2.5H7a2.5 2.5 0 0 0-2.5 2.5v14A2.5 2.5 0 0 0 7 21.5h10a2.5 2.5 0 0 0 2.5-2.5V8Z"/><path d="M12 17v-6"/><path d="m9.5 13.3 2.5-2.5 2.5 2.5"/>',
   github: '<path fill="currentColor" stroke="none" d="M12 1.8A10.2 10.2 0 0 0 8.8 21.7c.5.1.7-.2.7-.5v-1.9c-2.8.6-3.4-1.2-3.4-1.2-.5-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.2-4.6-1.1-4.6-5a4 4 0 0 1 1-2.7c-.1-.3-.4-1.3.1-2.7 0 0 .9-.3 2.8 1a9.7 9.7 0 0 1 5.1 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7a4 4 0 0 1 1 2.7c0 3.9-2.3 4.8-4.6 5 .4.3.7.9.7 1.9v2.8c0 .3.2.6.7.5A10.2 10.2 0 0 0 12 1.8Z"/>',
+  // Google's mark, in its own colors, which it may not lose (developers.google.com/identity/branding-guidelines)
+  google:
+    '<g stroke="none" transform="scale(.5)"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></g>',
   moon: '<path fill="currentColor" d="M20.5 14.3A8.7 8.7 0 1 1 9.7 3.5a7 7 0 0 0 10.8 10.8Z"/>',
   seat: '<path fill="currentColor" stroke="none" d="M8.5 3h7A2.5 2.5 0 0 1 18 5.5V12H6V5.5A2.5 2.5 0 0 1 8.5 3Zm-4 7A1.5 1.5 0 0 1 6 11.5V14h12v-2.5a1.5 1.5 0 0 1 3 0V16a2.5 2.5 0 0 1-2.5 2.5H18V20a1 1 0 0 1-2 0v-1.5H8V20a1 1 0 0 1-2 0v-1.5h-.5A2.5 2.5 0 0 1 3 16v-4.5A1.5 1.5 0 0 1 4.5 10Z"/>',
   sparkle: '<path fill="currentColor" d="M12 1.6c.9 5.6 3.9 9 10.4 10.4C15.9 13.4 12.9 16.8 12 22.4 11.1 16.8 8.1 13.4 1.6 12 8.1 10.6 11.1 7.2 12 1.6Z"/>',

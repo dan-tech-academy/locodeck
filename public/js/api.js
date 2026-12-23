@@ -32,14 +32,15 @@ function authHeaders(extra = {}) {
   return { ...(t ? { authorization: `Bearer ${t}` } : {}), ...extra };
 }
 
-async function toError(res) {
+// `token` is what the request was sent with: by now this browser may have signed in again.
+async function toError(res, token) {
   const j = await res.json().catch(() => null);
   const e = new ApiError(j?.error?.message || `Request failed (HTTP ${res.status})`, {
     status: res.status,
     code: j?.error?.code || "http",
     details: j?.error?.details,
   });
-  if (res.status === 401 && getToken() && unauthorizedHandler) unauthorizedHandler(e);
+  if (res.status === 401 && token && token === getToken() && unauthorizedHandler) unauthorizedHandler(e);
   return e;
 }
 
@@ -52,43 +53,40 @@ async function send(path, init) {
   }
 }
 
+// Sends with the token, and throws what the API refuses.
+async function ask(path, { headers, ...init } = {}) {
+  const token = getToken();
+  const res = await send(path, { ...init, headers: authHeaders(headers) });
+  if (!res.ok) throw await toError(res, token);
+  return res;
+}
+
 // Raw authenticated fetch, for endpoints outside the JSON envelope (MCP, downloads).
 export function authFetch(path, init = {}) {
   return send(path, { ...init, headers: authHeaders(init.headers) });
 }
 
 export async function api(path, { method = "GET", body, signal, headers } = {}) {
-  const res = await send(path, {
+  const res = await ask(path, {
     method,
     signal,
-    headers: authHeaders({ ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers }),
+    headers: { ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) throw await toError(res);
   return res.json().catch(() => null);
 }
 
 export async function apiText(path, { signal } = {}) {
-  const res = await send(path, { signal, headers: authHeaders() });
-  if (!res.ok) throw await toError(res);
-  return res.text();
+  return (await ask(path, { signal })).text();
 }
 
 export async function apiUpload(path, bytes, contentType, { signal } = {}) {
-  const res = await send(path, {
-    method: "POST",
-    signal,
-    headers: authHeaders({ "content-type": contentType }),
-    body: bytes,
-  });
-  if (!res.ok) throw await toError(res);
+  const res = await ask(path, { method: "POST", signal, headers: { "content-type": contentType }, body: bytes });
   return res.json().catch(() => null);
 }
 
 export async function apiBlobUrl(path, { signal } = {}) {
-  const res = await send(path, { signal, headers: authHeaders() });
-  if (!res.ok) throw await toError(res);
-  return URL.createObjectURL(await res.blob());
+  return URL.createObjectURL(await (await ask(path, { signal })).blob());
 }
 
 export const enc = encodeURIComponent;
