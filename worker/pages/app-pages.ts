@@ -34,7 +34,7 @@ const ENTRIES: Record<string, Entry> = {
   "/privacy": {
     path: "/privacy",
     title: "Privacy policy",
-    description: "Who sees what in locodeck: which data it keeps, for how long, who else gets it, and how to take it with you. No ads, no trackers, no cookies.",
+    description: "Who sees what in locodeck: which data it keeps, for how long, who else gets it, and how to take it with you. No ads, no cookies, nothing sold.",
     updated: LEGAL_UPDATED["/privacy"],
   },
 };

@@ -179,6 +179,7 @@
 .legal { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--gap); }
 .legal > .tile { grid-column: span 4; display: flex; flex-direction: column; gap: 16px; min-height: 300px; padding: 40px; }
 .legal > .is-5 { grid-column: span 5; }
+.legal > .is-6 { grid-column: span 6; }
 .legal > .is-7 { grid-column: span 7; }
 /* a colored card is a promise, a white one is a rule */
 .legal > .tile--lang { min-height: 380px; }
