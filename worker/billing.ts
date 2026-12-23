@@ -60,7 +60,7 @@ import {
 } from "./polar.ts";
 import type { Price } from "./polar.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { err, inBackground, json, jsonObject, nowIso, uuid } from "./util.ts";
+import { ApiError, err, inBackground, json, jsonObject, nowIso, uuid } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 type Ctx = Context<Env>;
@@ -335,13 +335,27 @@ function planSwitch(account: AccountPlan, plan: SubscriptionPlanId, interval: Bi
  * The account's customer in Polar, for a checkout about to open. The account may have been deleted
  * since the request began. Its deletion asks Polar to forget the person once more when the account is
  * gone (worker/account.ts), which covers a customer made before that; one made after it goes here,
- * and no checkout opens. So does one that Polar may have made without its answer coming.
+ * and no checkout opens. So does one that Polar may have made without its answer coming; when Polar
+ * has none yet, it may still make it, and only the log can say so.
  */
 async function customerFor(env: Bindings, user: UserRow): Promise<string> {
   const customer = ensureCustomer(env, user.id, user.email);
-  await customer.catch(() => {});
+  // a refusal, of the address (409) or of the request, leaves nothing to come
+  const unanswered = await customer.then(
+    () => false,
+    (e) => !polarRefused(e) && !(e instanceof ApiError && e.status === 409),
+  );
   if (!(await wasDeleted(env.DB, user.id))) return customer;
-  await forgetDeleted(env, user.id, null);
+  const had = await forgetDeleted(env, user.id, null);
+  if (unanswered && had === false) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: "Polar may still make the customer of a deleted account: look for it there, and delete it",
+        external_customer_id: user.id,
+      }),
+    );
+  }
   throw noSuchUser();
 }
 
@@ -890,8 +904,11 @@ export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<
 // The overdue subscriptions the hourly task reads in one run; more wait for the next.
 const OVERDUE_PER_RUN = 10;
 
-// How long a live subscription goes without being read from Polar.
+// How long a live subscription goes without being read from Polar, and how many of those that went
+// longer one run reads. They have a limit of their own, so that they never take the turn of a missed
+// renewal.
 const ASK_AGAIN_DAYS = 7;
+const ASK_AGAIN_PER_RUN = 10;
 
 /**
  * Follows the subscriptions whose paid period ended over an hour ago without a word from Polar: the
@@ -907,11 +924,19 @@ export async function followOverdueSubscriptions(env: Bindings, now = new Date()
   const config = billingConfig(env);
   if (!config) return;
   const rows = await env.DB.prepare(
-    `SELECT subscription_id FROM account_plans
-     WHERE subscription_id IS NOT NULL AND subscription_status IN ${LIVE_SQL}
-       AND (julianday(?1) > julianday(COALESCE(billing_end, period_end)) + 1 / 24.0
-         OR subscription_asked_at IS NULL OR julianday(?1) > julianday(subscription_asked_at) + ${ASK_AGAIN_DAYS})
-     ORDER BY random() LIMIT ${OVERDUE_PER_RUN}`,
+    `WITH live AS (
+       SELECT subscription_id, subscription_asked_at,
+         julianday(?1) > julianday(COALESCE(billing_end, period_end)) + 1 / 24.0 AS overdue
+       FROM account_plans
+       WHERE subscription_id IS NOT NULL AND subscription_status IN ${LIVE_SQL}
+     )
+     SELECT * FROM (SELECT subscription_id FROM live WHERE overdue ORDER BY random() LIMIT ${OVERDUE_PER_RUN})
+     UNION ALL
+     SELECT * FROM (
+       SELECT subscription_id FROM live
+       WHERE NOT overdue AND (subscription_asked_at IS NULL OR julianday(?1) > julianday(subscription_asked_at) + ${ASK_AGAIN_DAYS})
+       ORDER BY random() LIMIT ${ASK_AGAIN_PER_RUN}
+     )`,
   )
     .bind(now.toISOString())
     .all<{ subscription_id: string }>();

@@ -97,12 +97,14 @@ async function deleteEverything(env: Bindings, userId: string, ended: string | n
 
 // Ends what Polar still has of an account that is gone: its customer, and a subscription if one is
 // named. Nobody is there to try again, so a failure is only logged, with what is left to do in Polar.
-export async function forgetDeleted(env: Bindings, userId: string, subscriptionId: string | null): Promise<void> {
-  await endCustomer(env, userId, subscriptionId).catch(() => {
+// Returns whether Polar had the customer, null after a failure.
+export async function forgetDeleted(env: Bindings, userId: string, subscriptionId: string | null): Promise<boolean | null> {
+  return endCustomer(env, userId, subscriptionId).catch(() => {
     const left = subscriptionId === null
       ? { message: "Polar may still have the customer of a deleted account: delete it there", external_customer_id: userId }
       : { message: "a subscription of a deleted account may still charge: end it in Polar", subscription_id: subscriptionId };
     console.error(JSON.stringify({ level: "error", ...left }));
+    return null;
   });
 }
 

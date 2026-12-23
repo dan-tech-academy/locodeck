@@ -3,7 +3,7 @@
 // team and what it holds; a button switches to it. Payments happen on Polar's pages; the account changes
 // here once Polar's webhook reaches the API, so a return from checkout waits a bounded while for that.
 // Seat changes answer with the new count at once.
-import { api } from "../api.js";
+import { ApiError, api } from "../api.js";
 import { getBilling, keepPaying, takePaying } from "../session.js";
 import { setQuery } from "../router.js";
 import { fmtDay, fmtNumber, html, nextId, plural, setHtml } from "../ui/dom.js";
@@ -261,9 +261,9 @@ export async function accountAfterConflict(account, err) {
   return seatsAfterConflict(now, err) || now;
 }
 
-// Whether a change that is charged at once may have gone through although it failed: Polar's answer
-// never reached the server (502 with details.unconfirmed), the server failed on the way, which may have
-// been after the charge, or its own answer never reached the page, also when a proxy's error page did.
+// Whether a change may have gone through, and been charged, although it failed: Polar's answer never
+// reached the server (502 with details.unconfirmed), the server failed on the way, which may have been
+// after the charge, or its own answer never reached the page, also when a proxy's error page did.
 export const mayHaveCharged = (err) =>
   err?.details?.unconfirmed === true || ["network", "internal"].includes(err?.code) || (err?.code === "http" && err.status >= 500);
 
@@ -470,10 +470,14 @@ export async function render(ctx) {
   // times whether the account has `arrived` at what it waits for; it never loops for good. A second wait
   // takes the place of the one before it, so that a change is told once.
   let waits = 0;
-  async function awaitConfirmation(text, done, arrived) {
+  const endWait = () => {
+    waits++;
+    setNote(null);
+  };
+  async function awaitConfirmation(text, done, arrived, { payment = false } = {}) {
     const mine = ++waits;
     const over = () => signal.aborted || mine !== waits;
-    setNote({ busy: true, text });
+    setNote({ busy: true, text, payment });
     const until = Date.now() + POLL_FOR_MS;
     while (Date.now() < until) {
       await wait(POLL_EVERY_MS, signal);
@@ -498,8 +502,12 @@ export async function render(ctx) {
       }
       if (differs) paint();
     }
-    setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done, arrived) });
+    setNote({ text: "Polar has not confirmed it yet.", payment, again: () => awaitConfirmation(text, done, arrived, { payment }) });
   }
+
+  // What was paid for on Polar's page shows as a change from the account as it was `before`.
+  const awaitPayment = (before) =>
+    awaitConfirmation("Confirming your payment", () => "Payment confirmed", (now) => billingChanged(before, now), { payment: true });
 
   // Whether a switch keeps the plan and changes only how it is paid.
   const samePlan = (product) => product === account.plan?.id;
@@ -513,6 +521,8 @@ export async function render(ctx) {
   // A checkout answers { url } for Polar's payment page, or { changed, effective } when a live
   // subscription switched in place. True when the browser is leaving for Polar.
   async function afterCheckout(res, order) {
+    // it answered, and what it said broke off on the way
+    if (!res) throw new ApiError("The server’s answer did not arrive in full. Reload the page to see where things stand.", { code: "network" });
     if (res?.url) {
       const url = safeUrl(res.url);
       if (!url) throw new Error("The server sent a payment page address that is not valid.");
@@ -545,8 +555,8 @@ export async function render(ctx) {
     account = now;
     if (!moved) return false;
     // what the page may have been waiting for is here
-    waits++;
-    [note, seatValue, look] = [null, null, account.plan?.id];
+    endWait();
+    [seatValue, look] = [null, account.plan?.id];
     interval = account.plan?.interval || interval;
     paint();
     return true;
@@ -568,7 +578,7 @@ export async function render(ctx) {
       } else {
         const moved = await catchUp(err);
         if (signal.aborted) return;
-        toastError(err, failure());
+        toastError(err, failure(err));
         if (moved) showPlan(look);
       }
     }
@@ -581,7 +591,7 @@ export async function render(ctx) {
     if (ask && !sure(btn, "", ask)) return;
     setChanging(true);
     const keep = body.expected === "keep";
-    await checkout(btn, body, keep ? "Keeping" : ask ? "Switching" : "Opening checkout", () => (keep ? "Nothing changed" : `Still on ${nameOf(account.plan?.id)}`));
+    await checkout(btn, body, keep ? "Keeping" : ask ? "Switching" : "Opening checkout", (err) => (!keep ? `Still on ${nameOf(account.plan?.id)}` : mayHaveCharged(err) ? "Not confirmed yet" : "Nothing changed"));
     setChanging(false);
   };
 
@@ -666,6 +676,10 @@ export async function render(ctx) {
       if (signal.aborted) return;
       account = { ...account, seats: { ...account.seats, ...(res?.seats && typeof res.seats === "object" ? res.seats : { purchased: state.seats }) } };
       seatValue = null;
+      // a wait for an earlier change of the subscription is over, since this one was made on the count and
+      // the plan Polar has; one for a payment goes on, and does not take these seats for it
+      if (note?.payment) awaitPayment(account);
+      else endWait();
       paintSeats();
       toast(changed);
     } catch (err) {
@@ -731,7 +745,6 @@ export async function render(ctx) {
   if (!returnedFromCheckout) return;
   // the account as it was when the browser left for Polar, or else as it is on the way back
   const before = left || account;
-  const paid = (now) => billingChanged(before, now);
-  if (paid(account)) toast("Payment confirmed");
-  else awaitConfirmation("Confirming your payment", () => "Payment confirmed", paid);
+  if (billingChanged(before, account)) toast("Payment confirmed");
+  else awaitPayment(before);
 }

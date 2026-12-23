@@ -139,12 +139,12 @@ await stopped(dev);
 // The plans suite sets accounts' plans and balances in the database and runs the hourly cron,
 // which recounts every account's words; the billing and seats suites change plans and seats through
 // Polar's webhooks, each serving the Polar stand-in on the same port, and so does the suite that
-// deletes accounts that pay. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
+// deletes accounts that pay. The plan-page suite opens the dashboard in a browser. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
 const billing = startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS });
 await waitReady(billing);
 console.log("billing dev server ready, running tests");
-const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"], ["account-billing"]];
+const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"], ["account-billing"], ["plan-page"]];
 for (const names of billingRuns) {
   const result = runSuites(names, {
     LOCODECK_TEST_BASE: BILLING_BASE,

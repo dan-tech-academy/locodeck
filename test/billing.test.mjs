@@ -1463,8 +1463,8 @@ test("a delivery that fails is not recorded, and Polar's retry of it applies the
 });
 
 test("the hourly task asks Polar about a subscription whose paid period ended over an hour ago without a word, and about any other once a week", { skip: SKIP }, async (t) => {
-  // it reads ten in a run, in no order, so none of an earlier test may wait for it too, nor come back
-  // to its account from Polar
+  // it reads ten of either kind in a run, in no order, so none of an earlier test may wait for it too,
+  // nor come back to its account from Polar
   d1("UPDATE account_plans SET subscription_status = NULL");
   polar.subscriptions.clear();
   // an account whose paid period ended so long ago, as its last event left it
@@ -1476,9 +1476,10 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
     return { ...u, sub };
   }
   const yearly = { product_id: "prod_plus_yearly", ...YEAR };
-  const [early, lately, unsold, renewedInPolar, ended, monthly, recent, unknown, failing, waiting] = [
+  const [early, never, lately, unsold, renewedInPolar, ended, monthly, recent, unknown, failing, waiting] = [
     // in the middle of the paid year
     await overdue("missed-early-end", -4000, yearly),
+    await overdue("never-asked", -4000, yearly),
     await overdue("asked-lately", -4000, yearly),
     await overdue("not-for-sale", 5, yearly),
     await overdue("missed-renewal", 2, yearly),
@@ -1494,6 +1495,8 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   // last used some months before the end
   setAccount(waiting, { period_start: ago(2200), period_end: ago(1500) });
   setAccount(early, { subscription_asked_at: ago(7 * 24 + 1) });
+  // as before migration 0015, which stores when Polar was asked
+  setAccount(never, { subscription_asked_at: null });
   setAccount(lately, { subscription_asked_at: ago(7 * 24 - 1) });
 
   const has = (u, fields) => polar.subscriptions.set(u.sub.id, { ...u.sub, modified_at: iso(Date.now()), ...fields });
@@ -1501,6 +1504,7 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   has(renewedInPolar, year);
   has(ended, { status: "canceled", ended_at: ago(300) });
   has(early, { status: "canceled", ended_at: ago(100) });
+  has(never, { status: "canceled", ended_at: ago(100) });
   has(lately, { status: "canceled", ended_at: ago(100) });
   has(unsold, { ...year, product_id: "prod_no_longer_sold" });
   has(monthly, periodFrom(ago(30), "month"));
@@ -1510,28 +1514,53 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   has(waiting, { current_period_start: ago(9000), current_period_end: ago(5) });
 
   // which of these subscriptions a run of the task asked Polar about
-  const names = new Map([early, lately, unsold, renewedInPolar, ended, monthly, recent, unknown, failing, waiting].map((u) => [`/v1/subscriptions/${u.sub.id}`, u.email.split("-").slice(1, -1).join("-")]));
+  const names = new Map([early, never, lately, unsold, renewedInPolar, ended, monthly, recent, unknown, failing, waiting].map((u) => [`/v1/subscriptions/${u.sub.id}`, u.email.split("-").slice(1, -1).join("-")]));
   const asked = async () => (await hourly()).map((r) => names.get(r.path)).filter(Boolean).sort();
   polar.failing.add(failing.sub.id);
   t.after(() => polar.failing.clear());
-  assert.deepEqual(await asked(), ["missed-early-end", "missed-end", "missed-failing", "missed-gone", "missed-month", "missed-renewal", "not-for-sale", "not-renewed"]);
+  const mark = readFileSync(LOG, "utf8").length;
+  assert.deepEqual(await asked(), ["missed-early-end", "missed-end", "missed-failing", "missed-gone", "missed-month", "missed-renewal", "never-asked", "not-for-sale", "not-renewed"]);
 
   const shown = async (u) => {
     const { plan, credits, subscription: sub } = await billing(u);
     return [plan.id, credits.plan_left, sub.status, sub.current_period_end];
   };
   assert.deepEqual(await shown(renewedInPolar), ["plus", 1000, "active", year.current_period_end]);
-  for (const u of [ended, early]) assert.deepEqual(await shown(u), ["free", 100, "canceled", null]);
+  for (const u of [ended, early, never]) assert.deepEqual(await shown(u), ["free", 100, "canceled", null]);
   assert.deepEqual((await shown(monthly)).slice(0, 3), ["plus", 1000, "active"]);
   // not asked about yet, unknown to Polar, one it could not answer for, one the instance no longer
   // sells, and one Polar has not renewed yet, whose last month starts no more once the year is over: as
   // they were
   for (const u of [recent, unknown, failing, unsold, waiting]) assert.deepEqual((await shown(u)).slice(0, 3), ["plus", 4, "active"]);
 
+  // the log names the two only the operator can settle, each with what is wrong with it
+  await logWith(unknown.sub.id, mark);
+  const warnings = (await logWith(unsold.sub.id, mark)).split("\n").filter((line) => line.includes('"level":"warn"'));
+  const about = (u) => warnings.filter((line) => line.includes(u.sub.id)).map((line) => (/not one this instance sells/.test(line) ? "not sold" : /Polar has no such subscription \(HTTP 404\)/.test(line) ? "not there" : line));
+  assert.deepEqual([about(unsold), about(unknown)], [["not sold"], ["not there"]]);
+  for (const u of [ended, renewedInPolar, waiting, early]) assert.deepEqual(about(u), []);
+
   // the next run asks only about those Polar had no answer or no renewal for
   polar.failing.clear();
   assert.deepEqual(await asked(), ["missed-failing", "missed-gone", "not-for-sale", "not-renewed"]);
   assert.deepEqual(await shown(failing), ["plus", 1000, "active", year.current_period_end]);
+});
+
+test("subscriptions due for their weekly read keep no missed renewal waiting", { skip: SKIP }, async () => {
+  d1("UPDATE account_plans SET subscription_status = NULL");
+  polar.subscriptions.clear();
+  // 40 in the middle of a paid year, last read over a week ago, and 4 whose renewal Polar never reported
+  const rows = (kind, count, end) => {
+    const ids = `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${count}) SELECT '${kind}-${RUN}-' || i`;
+    return `INSERT INTO users (id, email, password_hash, name, created_at) ${ids}, '${kind}-${RUN}-' || i || '@example.com', '', '', '${ago(1)}' FROM n;
+      INSERT INTO account_plans (user_id, plan, subscription_id, subscription_status, billing_end, subscription_asked_at)
+        ${ids}, 'plus', 'sub_${kind}-${RUN}-' || i, 'active', '${end}', '${ago(7 * 24 + 1)}' FROM n;`;
+  };
+  d1(rows("weekly", 40, ago(-4000)) + rows("renewal", 4, ago(2)));
+  const read = (await hourly()).filter((r) => r.path.startsWith("/v1/subscriptions/sub_")).map((r) => r.path.split("_")[1].split("-")[0]);
+  assert.equal(read.filter((kind) => kind === "renewal").length, 4, "every missed renewal");
+  assert.equal(read.filter((kind) => kind === "weekly").length, 10, "and ten of the others");
+  d1(`DELETE FROM users WHERE id LIKE 'weekly-${RUN}-%' OR id LIKE 'renewal-${RUN}-%'`);
 });
 
 // A new account and a subscription it bought just now, of which Polar has sent no event.

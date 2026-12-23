@@ -509,16 +509,18 @@ export async function createPortalSession(env: Bindings, userId: string, returnU
 // The subscription needs a call of its own only when another customer holds it, as one bought before
 // accounts had customers of their own may be, so Polar is asked first whose it is. In either case what
 // ends the subscription is the last call, so one that fails leaves the plan as it was, and all of it
-// can be done again.
-export async function endCustomer(env: Bindings, userId: string, subscriptionId: string | null): Promise<void> {
+// can be done again. Returns whether Polar had the customer.
+export async function endCustomer(env: Bindings, userId: string, subscriptionId: string | null): Promise<boolean> {
   const subscription = subscriptionId === null ? null : await getSubscription(env, subscriptionId);
-  await polarRequest(env, "DELETE", `/v1/customers/external/${encodeURIComponent(userId)}?anonymize=true`, undefined, { missing: "null" });
-  if (subscriptionId === null || subscription === null) return;
-  if (isObject(subscription.customer) && subscription.customer.external_id === userId) return;
+  const gone = await polarRequest(env, "DELETE", `/v1/customers/external/${encodeURIComponent(userId)}?anonymize=true`, undefined, { missing: "null" });
+  const had = gone !== null;
+  if (subscriptionId === null || subscription === null) return had;
+  if (isObject(subscription.customer) && subscription.customer.external_id === userId) return had;
   await polarRequest(env, "DELETE", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, undefined, {
     missing: "null",
     already: "AlreadyCanceledSubscription",
   });
+  return had;
 }
 
 // ---------- webhook signatures ----------
