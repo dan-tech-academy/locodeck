@@ -7,7 +7,10 @@
   "rules": [{ "type": "Text", "globs": ["**/locodeck.mjs"], "fallthrough": false }],
   "assets": {
     "directory": "./public/",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    // the pages that are files: the Worker answers them itself, to send them on when the instance has
+    // moved to another address (worker/site.ts); every other file is answered without the Worker
+    "run_worker_first": ["/", "/index.html", "/demo", "/demo.html"]
   },
   "d1_databases": [
     {
@@ -69,9 +72,10 @@
     // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
     // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see the README
     //
-    // Who runs the instance (SITE_OPERATOR, SITE_CONTACT and SITE_COUNTRY, worker/site.ts) and the
-    // address its email comes from (EMAIL_FROM) are stored with `wrangler secret put` too: they are
-    // not secret, but they name you, and this file is shared
+    // Who runs the instance (SITE_OPERATOR, SITE_CONTACT and SITE_COUNTRY, worker/site.ts), its own
+    // address and the hosts it had before (SITE_URL and SITE_OLD_HOSTS) and the address its email
+    // comes from (EMAIL_FROM) are stored with `wrangler secret put` too: they are not secret, but they
+    // name you, and this file is shared
   },
   // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
   "triggers": {

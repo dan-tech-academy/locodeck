@@ -10,9 +10,9 @@ import { personClass, personShape } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, errorBox, fieldError, pageBar, setBusy, sure } from "../ui/widgets.js";
-import { BILLING_HREF, SEAT_PLANS, isUnlimited, planName, priceLabel } from "../plans.js";
+import { BILLING_HREF, SEAT_PLANS, isUnlimited, ownSeatPrice, planName, priceLabel } from "../plans.js";
 import { inviteLink, ownedProjects, personLabel, twinId } from "../team.js";
-import { seatChange, seatsAfterConflict } from "./billing.js";
+import { accountAfterConflict, mayHaveCharged, seatChange } from "./billing.js";
 import { wireMaker } from "./owned.js";
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -91,7 +91,6 @@ export async function render(ctx) {
   const catalog = account?.enabled ? await api("/v1/billing/plans", { signal }).catch(() => null) : null;
   if (signal.aborted) return;
   const owned = ownedProjects(projects);
-  const seatPrice = (id) => priceLabel(catalog?.plans?.find((p) => p.id === id)?.seat_price);
 
   // The projects a new invite starts with: the one Settings came from, or the one open last.
   const asked = ctx.query.get("project") || "";
@@ -101,7 +100,7 @@ export async function render(ctx) {
   const bar = () => {
     const { allowed, used, enforced } = team.seats;
     const counted = enforced !== false && !isUnlimited(allowed) && (allowed > 0 || used > 0);
-    const price = seatPrice(account?.plan?.id);
+    const price = priceLabel(ownSeatPrice(account, catalog?.plans));
     return pageBar({
       title: "Team",
       actions: html`${counted ? html`<span class="chip chip--big${used > allowed ? " chip--warn" : ""}">${icon("seat")}<span><b class="num">${fmtNumber(used)} of ${fmtNumber(allowed)}</b> seats taken</span></span>` : ""}${account?.seats?.for_sale ? html`<button type="button" class="btn btn--primary btn--lg" data-add-seat>${icon("plus")}<span>Add seat${price ? `, ${price}` : ""}</span></button>` : ""}`,
@@ -119,7 +118,7 @@ export async function render(ctx) {
       if (account.seats?.for_sale) return "";
       return shutSeat(BILLING_HREF, "seat", "Add a seat", account.subscription?.cancel_at_period_end ? `Keep ${planName(account.plan.id)} first` : "once the plan is active");
     }
-    const price = seatPrice("plus");
+    const price = priceLabel(catalog?.plans?.find((p) => p.id === "plus")?.seat_price);
     return shutSeat(`${BILLING_HREF}?plan=plus`, "seat", "Add a seat", price ? `${price}, with Plus` : "with Plus");
   };
 
@@ -266,11 +265,18 @@ export async function render(ctx) {
       await api("/v1/billing/seats", { method: "POST", body });
     } catch (err) {
       if (signal.aborted) return;
-      // seats bought elsewhere meanwhile: the next press counts from what Polar says now
-      const moved = seatsAfterConflict(account, err);
-      if (moved) account = moved;
+      // The account is not what the button counted from and named a price for: it shows what one more
+      // seat costs now, for another press.
+      const now = await accountAfterConflict(account, err);
+      if (signal.aborted) return;
       setBusy(btn, false);
-      toastError(err, "No seat added");
+      if (now) {
+        account = now;
+        team.seats.allowed = account.seats?.allowed ?? team.seats.allowed;
+        paint();
+        ctx.root.querySelector("[data-add-seat]")?.focus({ preventScroll: true });
+      }
+      toastError(err, mayHaveCharged(err) ? "Not confirmed yet" : "No seat added");
       return;
     }
     account = await getBilling({ force: true }).catch(() => ({ ...account, seats: { ...account.seats, purchased: body.seats } }));

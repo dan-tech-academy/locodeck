@@ -9,7 +9,7 @@ import { catalogRoutes } from "./routes/catalog.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
-import { billingRoutes, settleSeatHolds } from "./billing.ts";
+import { billingRoutes, followOverdueSubscriptions, settleSeatHolds } from "./billing.ts";
 import { inviteRoutes, projectMemberRoutes, teamRoutes } from "./team.ts";
 import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
@@ -17,6 +17,7 @@ import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
 import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
+import { PAGES, movedTo } from "./site.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
@@ -131,6 +132,16 @@ app.route("/v1/billing", billingRoutes);
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
 
 app.route("/", oauthProtocolRoutes);
+// A page asked for at an address this instance had before moves to the one it has now (worker/site.ts).
+for (const page of PAGES) {
+  app.get(page, async (c, next) => {
+    const to = movedTo(c.env, new URL(c.req.url));
+    if (!to) return next();
+    const res = c.redirect(to, 301);
+    res.headers.set("cache-control", "public, max-age=3600");
+    return res;
+  });
+}
 // The short link `locodeck login` shows for approving a sign-in in the browser (worker/device.ts):
 // the dashboard page is /#/device, which a person would have to type with the hash.
 app.get("/device", (c) => {
@@ -155,10 +166,11 @@ export default {
   // older than a day, the images of deleted screenshots that storage still has (worker/deletion.ts),
   // and daily usage totals and the ids of deleted accounts older than 30 days; while billing is on,
   // counts the words of translations stored without them, a chunk at a time, recounts every account's
-  // words (worker/plans.ts), and settles seat decreases whose answer from Polar was lost
-  // (worker/billing.ts); and forgets billing webhook deliveries older than 30 days. With billing off,
-  // the words tasks write nothing but forget the counting pass's place once. Each task runs on its
-  // own: one that fails is logged and the others still run.
+  // words (worker/plans.ts), settles seat decreases whose answer from Polar was lost, and reads the
+  // subscriptions whose renewal or end Polar never reported (worker/billing.ts); and forgets billing
+  // webhook deliveries older than 30 days. With billing off, the words tasks write nothing but forget
+  // the counting pass's place once. Each task runs on its own: one that fails is logged and the others
+  // still run.
   async scheduled(_controller: ScheduledController, env: Bindings) {
     const billing = billingEnabled(env);
     const tasks: [name: string, run: () => Promise<unknown>][] = [
@@ -171,6 +183,7 @@ export default {
       ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
       ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
       ["seat hold settling", () => settleSeatHolds(env)],
+      ["overdue subscription reading", () => followOverdueSubscriptions(env)],
       ["billing event pruning", () => pruneBillingEvents(env.DB)],
     ];
     for (const [name, run] of tasks) {

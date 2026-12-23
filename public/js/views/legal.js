@@ -10,6 +10,7 @@ const UPDATED = "22 December 2026";
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, "contact email"));
+const runBy = (site) => html`${fact(site.operator, "full name")}<br>${contactOf(site)}<br>Law of ${fact(site.country, "country")}`;
 const mark = (shape, glyph) => html`<span class="shape s-${shape}" aria-hidden="true">${icon(glyph)}</span>`;
 
 // span is the tile's width of 12; a palette makes it a promise, none a plain rule
@@ -17,7 +18,7 @@ function clause({ span = 4, palette = "", shape = "", title, big = Boolean(palet
   return html`<section class="tile${palette ? ` tile--lang l-${palette}` : ""}${span === 4 ? "" : ` is-${span}`}">${shape}<h2 class="${big ? "t-display" : "t-head"}">${title}</h2>${body}</section>`;
 }
 
-function terms(site) {
+export function terms(site) {
   return html`<section class="legal__head"><h1 class="t-hero">Fair terms.</h1><p class="t-sub muted">${UPDATED}</p></section>
     <div class="legal">
       ${clause({ span: 7, palette: "coral", shape: mark("cookie9", "strings"), title: "Your words stay yours.", body: html`<p>You own every string, translation and screenshot you add. locodeck stores and processes them to run the service, and for nothing else.</p>` })}
@@ -27,7 +28,7 @@ function terms(site) {
       ${clause({ title: "One person, one account.", body: html`<p>Keep your password and API keys to yourself. You answer for what they do.</p>` })}
       ${clause({ title: "Play fair.", body: html`<p>No attacks, nothing illegal, nothing that isn’t yours to share. Breaking this closes the account.</p>` })}
       ${clause({ title: "No warranty.", body: html`<p>locodeck comes as is. If it fails you, the most it owes you is what you paid in the last 12 months.</p>` })}
-      ${clause({ title: "Who runs this?", body: html`<p>${fact(site.operator, "full name")}<br>${contactOf(site)}<br>Law of ${fact(site.country, "country")}</p>` })}
+      ${clause({ title: "Who runs this?", body: html`<p>${runBy(site)}</p>` })}
       <section class="tile tile--ink is-row"><div><h2 class="t-display">Or run your own.</h2><p>The code is open under MIT. On your own server, these terms don’t apply.</p></div>${githubButton("GitHub", "btn--block btn--lg")}</section>
     </div>`;
 }
@@ -52,7 +53,7 @@ const DATA = [
   ["API keys", "key", ""],
 ];
 
-function privacy(site) {
+export function privacy(site) {
   const kept = (palette, shape, unit, what) => html`<div class="l-${palette}"><dt>${shape}${unit}</dt><dd>${what}</dd></div>`;
   return html`<section class="hero who" data-who>
       ${wave(0, "xl")}
@@ -71,7 +72,7 @@ function privacy(site) {
       ${clause({ span: 5, palette: "lime", shape: mark("clover", "download"), title: "Take it with you.", body: html`<p>Export every language, any time. Delete your account from its menu. What you wrote in other people’s projects stays, without your name. For anything else, write to ${contactOf(site)}.</p>` })}
       ${clause({ palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
       ${clause({ palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you pay, the plan you had.</p>` })}
-      ${clause({ title: "Who runs this?", body: html`<p>${fact(site.operator, "full name")}<br>${contactOf(site)}<br>${UPDATED}</p>` })}
+      ${clause({ title: "Who runs this?", body: html`<p>${runBy(site)}<br>${UPDATED}</p>` })}
     </div>`;
 }
 

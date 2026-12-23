@@ -21,3 +21,32 @@ export function siteOf(env: Bindings): Site | null {
   if (!operator) return null;
   return { operator, contact: value(env.SITE_CONTACT), country: value(env.SITE_COUNTRY) };
 }
+
+// The pages people open. When an instance moves to another address, only these follow. Everything else
+// answers where it is asked for, since a program that is redirected can lose its credentials or the
+// body of its request, and a connected app is signed in at one address only. Pages that are files in
+// public/ are also in assets.run_worker_first (wrangler.jsonc): Cloudflare answers every other file
+// without the Worker.
+export const PAGES = ["/", "/index.html", "/demo", "/demo.html", "/device", "/pricing", "/terms", "/privacy"];
+
+// Where a page is now, when it was asked for at a host this instance had before (SITE_OLD_HOSTS).
+// Null when it stays: at every other host, such as the preview address of a version, and when
+// SITE_URL names no address to send people to.
+export function movedTo(env: Bindings, asked: URL): string | null {
+  const now = webAddress(env.SITE_URL);
+  // a list that names the new host too must not make it redirect to itself
+  if (!now || asked.hostname === now.hostname) return null;
+  const before = String(env.SITE_OLD_HOSTS ?? "")
+    .split(",")
+    .map((host) => host.trim().toLowerCase());
+  return before.includes(asked.hostname) ? `${now.origin}${asked.pathname}${asked.search}` : null;
+}
+
+function webAddress(raw: unknown): URL | null {
+  try {
+    const url = new URL(String(raw ?? ""));
+    return url.protocol === "https:" || url.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+}

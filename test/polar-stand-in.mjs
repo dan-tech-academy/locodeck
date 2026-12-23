@@ -7,7 +7,7 @@
 //
 // The server keeps product prices for 10 minutes, per isolate and per product, so every suite
 // serves the same products, as configured in test/run.mjs: Plus sold per seat ($9 a seat, at least
-// one, the owner's), Pro at a fixed $20 plus $9 a seat, and three credit packs.
+// one, the owner's), Pro at a fixed $20 plus $9 a seat, both also by the year, and three credit packs.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHmac, randomUUID } from "node:crypto";
@@ -37,6 +37,8 @@ const fixed = (amount, fields = {}) => ({ amount_type: "fixed", price_amount: am
 export const PRODUCTS = {
   prod_plus: { interval: "month", prices: [fixed(1, { is_archived: true }), seatBased(900)] },
   prod_pro: { interval: "month", prices: [fixed(1, { is_archived: true }), fixed(2000), seatBased(900)] },
+  prod_plus_yearly: { interval: "year", prices: [seatBased(7560)] },
+  prod_pro_yearly: { interval: "year", prices: [fixed(1, { is_archived: true }), fixed(16800), seatBased(7560)] },
   prod_pack_5k: { interval: null, prices: [fixed(1, { is_archived: true }), fixed(500)] },
   prod_pack_25k: { interval: null, prices: [fixed(2000)] },
   prod_pack_100k: { interval: null, prices: [fixed(6000)] },
@@ -48,30 +50,38 @@ export const polar = {
   // every request: { method, path, query, headers, body }
   requests: [],
   checkouts: 0,
+  // the customers made by POST /v1/customers/, by external ID: { id, external_id, email }
+  customers: new Map(),
   // the subscriptions GET /v1/subscriptions/:id answers with, by ID: Polar's current state, which a
   // subscription webhook sets unless it plays a late delivery (see deliver), and a PATCH changes
   subscriptions: new Map(),
   // while above 0, GET /v1/subscriptions/:id answers 500, one fewer each time
   failures: 0,
+  // the IDs of the subscriptions whose GET answers 500 for as long as they are here
+  failing: new Set(),
   // while above 0, a PATCH /v1/subscriptions/:id that sets seats fails, one fewer each time, with
   // failSeatsStatus: 500 leaves unknown whether Polar applied the change, a 4xx is a refusal
   failSeats: 0,
   failSeatsStatus: 500,
-  // while above 0, DELETE /v1/customers/external/:id answers 500, one fewer each time
+  // while above 0, a request about a customer answers failCustomersStatus, one fewer each time
   failCustomers: 0,
+  failCustomersStatus: 500,
   // while above 0, DELETE /v1/subscriptions/:id answers 500, one fewer each time
   failRevocations: 0,
   // requests to a subscription or a customer held until a test releases them (see hold)
   holds: [],
-  // what a switch to another product does to a subscription's seats: "keep" them, or "reset" them to
-  // the product's minimum of one, as Polar might when the new product prices seats on its own
-  seatsOnSwitch: "keep",
+  // what the next changes billed at once get, one each: PaymentFailed or PaymentActionRequired for a
+  // card that cannot be charged, after which nothing has changed, or null for one that is charged
+  declines: [],
+  // while above 0, a PATCH /v1/subscriptions/:id or a POST /v1/customers/ makes its change and the
+  // answer never comes, one fewer each time
+  lostAnswers: 0,
   since(mark) {
     return this.requests.slice(mark);
   },
-  // Holds the next request with `method` to a subscription or a customer until `release()` is called: `arrived`
-  // resolves once it has come in, so a test can act while the instance waits on Polar. Release it
-  // within a few seconds, before the instance gives up waiting.
+  // Holds the next request with `method` to a subscription or a customer until `release()` is called:
+  // `arrived` resolves once it has come in, so a test can act while the instance waits on Polar.
+  // Release it within a few seconds, before the instance gives up waiting.
   hold(method) {
     let release;
     let arrive;
@@ -87,20 +97,22 @@ function answer(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-// PATCH /v1/subscriptions/{id}: seats change now; a product switch applies now, or from the next
-// period as a pending update. Polar's modified_at moves with each change.
+// PATCH /v1/subscriptions/{id}, as Polar's sandbox answers it. Seats change now, and so does a
+// product switch, which keeps them: one to a product paid another way starts a new period, and one
+// scheduled before is gone. A switch from the next period waits as a pending update, the last one
+// asked for, and leaves modified_at as it was; every other change moves it.
 function updateSubscription(current, change) {
   const next = { ...current };
-  if (typeof change?.seats === "number") next.seats = change.seats;
   if (typeof change?.product_id === "string") {
     if (change.proration_behavior === "next_period") {
-      next.pending_update = { applies_at: current.current_period_end, product_id: change.product_id };
-    } else {
-      next.product_id = change.product_id;
-      next.pending_update = null;
-      if (polar.seatsOnSwitch === "reset" && typeof current.seats === "number") next.seats = 1;
+      return { ...next, pending_update: { applies_at: current.current_period_end, product_id: change.product_id } };
     }
+    next.product_id = change.product_id;
+    next.pending_update = null;
+    const { interval } = PRODUCTS[change.product_id];
+    if (interval !== current.recurring_interval) Object.assign(next, { recurring_interval: interval, ...periodFrom(new Date().toISOString(), interval) });
   }
+  if (typeof change?.seats === "number") next.seats = change.seats;
   next.modified_at = new Date().toISOString();
   return next;
 }
@@ -125,6 +137,7 @@ const standIn = createServer((req, res) => {
       return answer(res, 200, { id, name: id, recurring_interval: known.interval, is_archived: false, prices: known.prices });
     }
     if (req.method === "POST" && path === "/v1/checkouts/") {
+      if (!customers().some((c) => c.id === body?.customer_id)) return refuse(res, "customer_id", "Customer does not exist.");
       polar.checkouts++;
       return answer(res, 201, { id: `chk_${polar.checkouts}`, url: `https://polar.test/checkout/chk_${polar.checkouts}` });
     }
@@ -143,9 +156,11 @@ const standIn = createServer((req, res) => {
       return answerWhenReleased(() => revokeSubscription(res, decodeURIComponent(subscription[1])));
     }
     const customer = /^\/v1\/customers\/external\/([^/]+)$/.exec(path);
-    if (customer && req.method === "DELETE") {
-      return answerWhenReleased(() => deleteCustomer(res, decodeURIComponent(customer[1])));
+    if (customer && (req.method === "GET" || req.method === "DELETE")) {
+      const answerCustomer = req.method === "GET" ? findCustomer : deleteCustomer;
+      return answerWhenReleased(() => answerCustomer(res, decodeURIComponent(customer[1])));
     }
+    if (req.method === "POST" && path === "/v1/customers/") return answerWhenReleased(() => createCustomer(res, body));
     if (req.method === "POST" && path === "/v1/customer-sessions/") {
       return answer(res, 201, { token: "polar_cst_test", customer_portal_url: `https://polar.test/portal?customer=${body?.external_customer_id}` });
     }
@@ -153,12 +168,13 @@ const standIn = createServer((req, res) => {
   });
 });
 
-// GET or PATCH /v1/subscriptions/{id}, failing as `failures` and `failSeats` ask.
+// GET or PATCH /v1/subscriptions/{id}, failing as `failures`, `failing` and `failSeats` ask.
 function answerSubscription(res, method, id, body) {
-  const fails = method === "GET" ? polar.failures > 0 : typeof body?.seats === "number" && polar.failSeats > 0;
+  const failing = method === "GET" && polar.failing.has(id);
+  const fails = failing || (method === "GET" ? polar.failures > 0 : typeof body?.seats === "number" && polar.failSeats > 0);
   if (fails) {
     if (method === "GET") {
-      polar.failures--;
+      if (!failing) polar.failures--;
       return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
     }
     polar.failSeats--;
@@ -168,9 +184,22 @@ function answerSubscription(res, method, id, body) {
   const found = polar.subscriptions.get(id);
   if (!found) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
   if (method === "GET") return answer(res, 200, found);
+  // one that is set to end keeps its product
+  if (found.cancel_at_period_end && typeof body?.product_id === "string") {
+    return answer(res, 403, { error: "AlreadyCanceledSubscription", detail: "This subscription is already canceled or will be at the end of the period." });
+  }
+  const decline = body?.proration_behavior === "invoice" ? polar.declines.shift() : null;
+  if (decline) return answer(res, 402, { error: decline, detail: "The stand-in charges no card on demand" });
   const updated = updateSubscription(found, body);
   polar.subscriptions.set(id, updated);
-  return answer(res, 200, updated);
+  return answerUnlessLost(res, 200, updated);
+}
+
+// The answer to a change that was made, unless `lostAnswers` keeps it from coming.
+function answerUnlessLost(res, status, body) {
+  if (!(polar.lostAnswers > 0)) return answer(res, status, body);
+  polar.lostAnswers--;
+  res.destroy();
 }
 
 // Ends a subscription now, as Polar does: it stays readable as canceled.
@@ -193,15 +222,60 @@ function revokeSubscription(res, id) {
   return answer(res, 200, endSubscription(id));
 }
 
-// DELETE /v1/customers/external/{external_id} ends every live subscription of the customer. The
-// stand-in knows a customer by a subscription; anyone else is not found.
-function deleteCustomer(res, externalId) {
-  if (polar.failCustomers > 0) {
-    polar.failCustomers--;
-    return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+// ---------- customers ----------
+
+// The customers made by POST /v1/customers/, and those a test gave a subscription without a checkout.
+const customers = () => [
+  ...polar.customers.values(),
+  ...[...polar.subscriptions.values()].map((s) => s.customer).filter((c) => c?.external_id),
+];
+const customerOf = (externalId) => customers().find((c) => c.external_id === externalId);
+
+// An address at this domain receives no mail, so Polar takes no customer with it.
+export const NO_MAIL_DOMAIN = "no-mail.example.com";
+
+// Polar's refusal of what a request sent: HTTP 422, naming the field.
+const refuse = (res, field, msg, error = "PolarRequestValidationError") =>
+  answer(res, 422, { error, detail: [{ type: "value_error", loc: ["body", field], msg }] });
+
+function failsCustomer(res) {
+  if (!(polar.failCustomers > 0)) return false;
+  polar.failCustomers--;
+  const status = polar.failCustomersStatus;
+  answer(res, status, { error: status < 500 ? "NotPermitted" : "InternalServerError", detail: "The stand-in fails on demand" });
+  return true;
+}
+
+// Polar has one customer per external ID and one per email address, whatever the case it is written in.
+function createCustomer(res, body) {
+  if (failsCustomer(res)) return;
+  const email = String(body?.email ?? "");
+  if (email.toLowerCase().endsWith(`@${NO_MAIL_DOMAIN}`)) {
+    return refuse(res, "email", `The domain name ${NO_MAIL_DOMAIN} does not accept email.`, "RequestValidationError");
   }
+  if (customerOf(body?.external_id)) return refuse(res, "external_id", "A customer with this external ID already exists.");
+  if (customers().some((c) => c.email?.toLowerCase() === email.toLowerCase())) {
+    return refuse(res, "email", "A customer with this email address already exists.");
+  }
+  const customer = { id: `cus_${body?.external_id}`, external_id: body?.external_id, email };
+  polar.customers.set(customer.external_id, customer);
+  answerUnlessLost(res, 201, customer);
+}
+
+function findCustomer(res, externalId) {
+  if (failsCustomer(res)) return;
+  const found = customerOf(externalId);
+  if (!found) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
+  answer(res, 200, found);
+}
+
+// DELETE /v1/customers/external/{external_id} ends every live subscription of the customer, whose
+// external ID and email are free again afterwards.
+function deleteCustomer(res, externalId) {
+  if (failsCustomer(res)) return;
+  if (!customerOf(externalId)) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
   const theirs = [...polar.subscriptions].filter(([, s]) => s.customer?.external_id === externalId);
-  if (theirs.length === 0) return answer(res, 404, { error: "ResourceNotFound", detail: "Not found" });
+  polar.customers.delete(externalId);
   for (const [id, s] of theirs) {
     if (!s.ended_at) endSubscription(id);
     // the customer is gone, so its external ID names nobody any more
@@ -240,7 +314,7 @@ export function signature(id, timestamp, body, form = "standard", secret = SECRE
 
 // A delivery of an event. A subscription event first makes its payload Polar's current state, as
 // when Polar sends it right after the change; `late` leaves Polar's state as it is, as when a
-// delivery arrives after later changes (Polar does not deliver in order, and retries for hours).
+// delivery arrives after later changes (Polar does not deliver in order, and sends failed ones again).
 export async function deliver({
   type,
   data,
@@ -276,20 +350,53 @@ const PERIOD_START = Date.now() - 3_600_000;
 export const PERIOD = { current_period_start: iso(PERIOD_START), current_period_end: iso(PERIOD_START + 30 * DAY) };
 export const NEXT_PERIOD = { current_period_start: iso(PERIOD_START + 30 * DAY), current_period_end: iso(PERIOD_START + 60 * DAY) };
 
-// A user's subscription as Polar reports it: active on Plus in the current period, unless `fields`
-// say otherwise.
+// The period from `start` that a month or a year pays for: to the same day, or the last day of a
+// shorter month.
+export function periodFrom(start, interval) {
+  const from = new Date(start);
+  const months = interval === "year" ? 12 : 1;
+  const lastDay = new Date(Date.UTC(from.getUTCFullYear(), from.getUTCMonth() + months + 1, 0)).getUTCDate();
+  const end = new Date(from);
+  end.setUTCDate(1);
+  end.setUTCMonth(from.getUTCMonth() + months);
+  end.setUTCDate(Math.min(from.getUTCDate(), lastDay));
+  return { current_period_start: from.toISOString(), current_period_end: end.toISOString() };
+}
+// a year paid for an hour ago
+export const YEAR = periodFrom(PERIOD.current_period_start, "year");
+
+// A user's subscription as Polar reports it: active on Plus in the current period, paid the way its
+// product is, and never changed since it started, unless `fields` say otherwise.
 export const subscription = (user, fields = {}) => ({
   id: `sub_${user.id}`,
   status: "active",
   product_id: "prod_plus",
+  recurring_interval: PRODUCTS[fields.product_id ?? "prod_plus"]?.interval ?? "month",
   ...PERIOD,
   cancel_at_period_end: false,
   ended_at: null,
+  created_at: PERIOD.current_period_start,
+  modified_at: null,
   pending_update: null,
   customer: { id: `cus_${user.id}`, external_id: user.id },
   metadata: { user_id: user.id },
   ...fields,
 });
+
+// A subscription after it renewed: a scheduled switch has applied, the seats stay, and the period
+// paid for is the one after the last.
+export function renewed(current) {
+  const product_id = current.pending_update?.product_id ?? current.product_id;
+  const recurring_interval = PRODUCTS[product_id].interval;
+  return {
+    ...current,
+    product_id,
+    recurring_interval,
+    ...periodFrom(current.current_period_end, recurring_interval),
+    pending_update: null,
+    modified_at: new Date().toISOString(),
+  };
+}
 
 // ---------- the local database ----------
 

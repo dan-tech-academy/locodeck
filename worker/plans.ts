@@ -1,6 +1,6 @@
 // Account plans: what each account may store and spend on an instance that sells locodeck with
 // Polar billing. Every plan has every feature; plans differ in the words an account stores, the AI
-// credits it gets each period, the API keys it may have in each project and the seats of its team.
+// credits it gets each month, the API keys it may have in each project and the seats of its team.
 // Plans apply only when billing is configured (billingEnabled): a self-hosted instance without
 // Polar has no plan limits, and nothing here refuses anything there.
 //
@@ -19,7 +19,8 @@
 // limit without sending the batch.
 //
 // One AI credit is one source word machine translated into one language. The plan's credits renew
-// each period and do not roll over; purchased credits never expire and are spent after the plan's.
+// each month, also on a plan paid by the year, and do not roll over; purchased credits never expire
+// and are spent after the plan's.
 
 import type { Bindings } from "./types.ts";
 import { ApiError, err } from "./util.ts";
@@ -43,6 +44,10 @@ const isPlanId = (value: unknown): value is PlanId => typeof value === "string" 
 
 // The plans Polar subscriptions sell.
 export type SubscriptionPlanId = "plus" | "pro";
+
+// How a subscription is paid.
+export type BillingInterval = "month" | "year";
+export const isBillingInterval = (value: unknown): value is BillingInterval => value === "month" || value === "year";
 
 // The plans Polar subscriptions sell, in order: moving right is an upgrade.
 const PLAN_RANK: Record<PlanId, number> = { free: 0, plus: 1, pro: 2 };
@@ -99,7 +104,8 @@ export type AccountPlan = {
   // the plan's limits (null is unlimited)
   limits: PlanLimits;
   words_used: number;
-  // the credit period: a UTC calendar month for Free, the Polar billing period for Plus and Pro
+  // the credit period: a UTC calendar month for Free; for Plus and Pro a month of the period the
+  // subscription has been paid for, all of it when that is a month (creditMonth)
   period_start: string;
   period_end: string;
   // credits left of this period's allowance, and purchased credits left
@@ -112,6 +118,12 @@ export type AccountPlan = {
   // the plan the subscription renews on: that of a change Polar scheduled for the next period, else
   // that of its product; null without a subscription
   subscription_plan: SubscriptionPlanId | null;
+  // the end of the period the subscription has been paid for, how it is paid now, and how from its
+  // next renewal, as subscription_plan is the plan from then. All null without a live subscription,
+  // and for one Polar has not reported since migration 0015, which is paid by the month
+  billing_end: string | null;
+  billing_interval: BillingInterval | null;
+  subscription_interval: BillingInterval | null;
   cancel_at_period_end: boolean;
   updated_at: string;
   // whether plan limits apply on this instance (billingEnabled)
@@ -131,12 +143,17 @@ type AccountPlanRow = {
   subscription_status: string | null;
   subscription_plan: string | null;
   subscription_modified_at: string | null;
+  billing_start: string | null;
+  billing_end: string | null;
+  billing_interval: string | null;
+  subscription_interval: string | null;
   cancel_at_period_end: number;
   updated_at: string;
 };
 
 const COLUMNS = `user_id, plan, words_used, period_start, period_end, plan_credits, purchased_credits, seats_purchased,
-  subscription_id, subscription_status, subscription_plan, subscription_modified_at, cancel_at_period_end, updated_at`;
+  subscription_id, subscription_status, subscription_plan, subscription_modified_at, billing_start, billing_end,
+  billing_interval, subscription_interval, cancel_at_period_end, updated_at`;
 
 // The UTC calendar month around `now`, the credit period of Free.
 export function calendarMonth(now: Date): { start: string; end: string } {
@@ -144,6 +161,44 @@ export function calendarMonth(now: Date): { start: string; end: string } {
     start: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString(),
     end: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString(),
   };
+}
+
+// `months` months after `start` at the same time of day, on the last day of a month too short for
+// its date: a month after 31 January is 28 February, and two months after it 31 March.
+function addMonths(start: Date, months: number): Date {
+  const at = new Date(start);
+  at.setUTCDate(1);
+  at.setUTCMonth(at.getUTCMonth() + months);
+  const lastDay = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
+  at.setUTCDate(Math.min(start.getUTCDate(), lastDay));
+  return at;
+}
+
+// What is left of a paid period after its last whole month is a credit month of its own from this
+// many days on; a shorter rest belongs to the month before it.
+const SHORTEST_CREDIT_MONTH_DAYS = 15;
+
+/**
+ * The credit month `now` falls in, of a period a subscription has been paid for: a year gives its
+ * plan's credits month by month. Months count from the period's own start, so they keep its day and
+ * time. A period of about a month is one credit month, exactly the period, also when Polar makes it
+ * a few days longer than the calendar month (28 February to 31 March). Before the period the answer
+ * is its first month and after it its last, so a state from an older period never starts a month
+ * later than those of the current one. A period without a start or an end stays as it is.
+ */
+export function creditMonth(start: string, end: string, now: Date): { start: string; end: string };
+export function creditMonth(start: string | null, end: string | null, now: Date): { start: string | null; end: string | null };
+export function creditMonth(start: string | null, end: string | null, now: Date): { start: string | null; end: string | null } {
+  if (start === null || end === null) return { start, end };
+  const paidFrom = new Date(start);
+  const paidUntil = Date.parse(end);
+  const endOf = (month: number) => {
+    const next = addMonths(paidFrom, month + 1).getTime();
+    return paidUntil - next < SHORTEST_CREDIT_MONTH_DAYS * 86_400_000 ? paidUntil : next;
+  };
+  let month = 0;
+  while (endOf(month) < paidUntil && endOf(month) <= now.getTime()) month++;
+  return { start: addMonths(paidFrom, month).toISOString(), end: new Date(endOf(month)).toISOString() };
 }
 
 const planOf = (row: { plan: string }): PlanId => (isPlanId(row.plan) ? row.plan : "free");
@@ -168,6 +223,9 @@ function toAccountPlan(row: AccountPlanRow, enforced: boolean): AccountPlan {
     subscription_id: row.subscription_id,
     subscription_status: row.subscription_status,
     subscription_plan: row.subscription_plan === "plus" || row.subscription_plan === "pro" ? row.subscription_plan : null,
+    billing_end: row.billing_end,
+    billing_interval: isBillingInterval(row.billing_interval) ? row.billing_interval : null,
+    subscription_interval: isBillingInterval(row.subscription_interval) ? row.subscription_interval : null,
     cancel_at_period_end: row.cancel_at_period_end === 1,
     updated_at: row.updated_at,
     enforced,
@@ -191,8 +249,8 @@ export function accountPlanInsert(db: D1Database, userId: string, now = new Date
 const readRow = (db: D1Database, userId: string) =>
   db.prepare(`SELECT ${COLUMNS} FROM account_plans WHERE user_id = ?`).bind(userId).first<AccountPlanRow>();
 
-// Polar subscription statuses in which the subscription gives its plan and Polar renews its billing
-// period. Every other status gives no access. Billing (worker/billing.ts) uses the same set to tell
+// Polar subscription statuses in which the subscription gives its plan and Polar renews the period it
+// is paid for. Every other status gives no access. Billing (worker/billing.ts) uses the same set to tell
 // a subscription that ended and one it can switch in place.
 const LIVE_STATUSES = ["active", "trialing", "past_due"] as const;
 export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(LIVE_STATUSES);
@@ -205,30 +263,46 @@ const FINAL_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(FINAL_STATUSES)
 
 // Free periods are calendar months that renew whenever an account is next used; so does a Plus or
 // Pro plan without a live Polar subscription, such as one written into the database, also after a
-// subscription of the account ended. Polar renews the others.
+// subscription of the account ended. The others follow the period Polar reports as paid for.
 const renewsByCalendar = (row: AccountPlanRow) =>
   planOf(row) === "free" || row.subscription_id === null || !LIVE_SUBSCRIPTION_STATUSES.has(row.subscription_status ?? "");
 
-// Starts the current calendar month with the plan's full allowance. The condition on the old end
-// makes two requests that find the period over renew it once.
-async function renewPeriod(db: D1Database, row: AccountPlanRow, now: Date): Promise<AccountPlanRow> {
-  const month = calendarMonth(now);
+/**
+ * The credit period to start now that the stored one is over, or null when there is none to start: it
+ * still lasts, or the next one is Polar's to report. A live subscription goes on to the next month of
+ * the period it has been paid for (creditMonth) by itself; after that period's end, and while the row
+ * does not know it (migration 0015), it waits for Polar's word that it renewed. Only a month that
+ * starts after the stored period is new, as in applySubscription, so a stored period that began later
+ * than the paid one (migration 0013) gives no credits twice for the same month.
+ */
+function nextPeriod(row: AccountPlanRow, now: Date): { start: string; end: string } | null {
+  if (!(Date.parse(row.period_end) <= now.getTime())) return null;
+  if (renewsByCalendar(row)) return calendarMonth(now);
+  if (row.billing_start === null || row.billing_end === null || !(now.getTime() < Date.parse(row.billing_end))) return null;
+  const month = creditMonth(row.billing_start, row.billing_end, now);
+  return Date.parse(month.start) > Date.parse(row.period_start) ? month : null;
+}
+
+// Starts a credit period with the plan's full allowance. The update holds only for the row that was
+// read: with the old end, two requests that find the period over renew it once, and with the plan, one
+// that changed meanwhile does not get the allowance of the plan before it.
+async function renewPeriod(db: D1Database, row: AccountPlanRow, period: { start: string; end: string }, now: Date): Promise<AccountPlanRow> {
   const allowance = limitsOf(planOf(row)).monthly_credits;
   const renewed = await db
     .prepare(
       `UPDATE account_plans SET period_start = ?, period_end = ?, plan_credits = ?, updated_at = ?
-       WHERE user_id = ? AND period_end = ? RETURNING ${COLUMNS}`,
+       WHERE user_id = ? AND period_end = ? AND plan = ? RETURNING ${COLUMNS}`,
     )
-    .bind(month.start, month.end, allowance ?? 0, now.toISOString(), row.user_id, row.period_end)
+    .bind(period.start, period.end, allowance ?? 0, now.toISOString(), row.user_id, row.period_end, row.plan)
     .first<AccountPlanRow>();
   return renewed ?? (await readRow(db, row.user_id)) ?? row;
 }
 
 /**
  * The account's plan with the limits that apply, creating its row when it has none (an account that
- * signed up while billing was off, before the hourly recount added its row). A calendar-month period
- * that has ended (renewsByCalendar) is renewed here, the first time the account is used after it
- * ends.
+ * signed up while billing was off, before the hourly recount added its row). A credit period that has
+ * ended is renewed here, the first time the account is used after it ends, when the next one is known
+ * (nextPeriod): a calendar month, or the next month of a year the subscription has been paid for.
  */
 export async function getAccountPlan(db: D1Database, env: Bindings, userId: string, now = new Date()): Promise<AccountPlan> {
   let row = await readRow(db, userId);
@@ -237,7 +311,8 @@ export async function getAccountPlan(db: D1Database, env: Bindings, userId: stri
     row = await readRow(db, userId);
     if (!row) throw new Error("account_plans: the account's row could not be created");
   }
-  if (renewsByCalendar(row) && Date.parse(row.period_end) <= now.getTime()) row = await renewPeriod(db, row, now);
+  const next = nextPeriod(row, now);
+  if (next) row = await renewPeriod(db, row, next, now);
   return toAccountPlan(row, billingEnabled(env));
 }
 
@@ -276,7 +351,7 @@ export function planLimitError(kind: PlanLimitKind, figures: PlanLimitFigures, o
     message =
       `Machine translation needs ${counted(needed, "AI credit", "AI credits")}, but the account that owns this ` +
       `project has ${figure(figures.left ?? 0)} left. Buy a credit pack or upgrade the plan; the ${name} plan's ` +
-      `${figure(allowed)} monthly credits renew with each period.`;
+      `${figure(allowed)} monthly credits renew every month.`;
   } else if (kind === "api_keys") {
     message =
       `This project already has ${counted(used, "API key", "API keys")}, the most the ${name} plan allows per ` +
@@ -670,19 +745,26 @@ export type SubscriptionUpdate = {
   // the plan of a change Polar scheduled for the start of the next period (a switch to a smaller
   // plan), when there is one: the account keeps `plan` until then
   nextPlan?: SubscriptionPlanId | null;
+  // how the subscription is paid now, and from the next period when a change Polar scheduled pays it
+  // another way; null or absent when neither the subscription nor its product says
+  interval?: BillingInterval | null;
+  nextInterval?: BillingInterval | null;
   subscriptionId: string;
   // Polar's status: active, trialing, past_due, canceled, unpaid, ...
   status: string;
   cancelAtPeriodEnd: boolean;
-  // the current billing period, as Polar sends it
+  // the period the subscription has been paid for, as Polar sends it: a month or a year
   periodStart: string | null;
   periodEnd: string | null;
   // true when the subscription no longer gives access (revoked or ended): the account goes back to Free
   ended: boolean;
-  // Polar's modified_at of this state: when the subscription last changed. A state of the stored
+  // When the subscription last changed in Polar, as of this state. A state of the stored
   // subscription that changed before the stored one is older and changes nothing. Null or absent
-  // for a state without one, which applies by the other rules alone.
+  // when that is not known.
   modifiedAt?: string | null;
+  // When Polar was asked for this state. It tells states apart that modified_at does not: a change
+  // scheduled for the next period leaves modified_at as it was.
+  askedAt?: string | null;
   // true when Polar reported the subscription revoked (subscription.revoked). Revocation is final in
   // Polar, so it ends the account's subscription even when the state read still looks live, as a
   // read from before the revocation would; a subscription the account does not hold changes nothing
@@ -713,19 +795,22 @@ function isoTime(value: string | null, field: string): string | null {
 
 // The subscription statuses as SQL lists, from the sets above.
 const sqlList = (values: readonly string[]) => `(${values.map((v) => `'${v}'`).join(", ")})`;
-const LIVE_SQL = sqlList(LIVE_STATUSES);
+export const LIVE_SQL = sqlList(LIVE_STATUSES);
 const FINAL_SQL = sqlList(FINAL_STATUSES);
 // A stored plan's rank, in SQL, to tell an upgrade when the statement runs.
 const RANK_SQL = `CASE plan ${Object.entries(PLAN_RANK)
   .map(([id, rank]) => `WHEN '${id}' THEN ${rank}`)
   .join(" ")} ELSE 0 END`;
 
-// Whether a state of subscription `id` modified at `modified` is no older than the row's: true for
-// another subscription, a state without modified_at and a row without one. Equal times pass, so the
-// same state applies again (without its credits twice).
-const notOlder = (id: string, modified: string) =>
-  `(subscription_id IS NOT ${id} OR ${modified} IS NULL OR subscription_modified_at IS NULL
-    OR julianday(${modified}) >= julianday(subscription_modified_at))`;
+// Whether a state of subscription `id` is no older than the row's, which is true for another
+// subscription. The one Polar changed later (`modified`) is newer. Where that does not tell them
+// apart, being the same or missing, the one asked for later (`asked`) is; and where that is unknown,
+// one from an earlier paid period (`start`) is older. The same state is not older than itself, so it
+// applies again (without its credits twice).
+const notOlder = (id: string, modified: string, asked: string, start = "NULL") =>
+  `(subscription_id IS NOT ${id} OR CASE
+    WHEN julianday(${modified}) <> julianday(subscription_modified_at) THEN julianday(${modified}) > julianday(subscription_modified_at)
+    ELSE COALESCE(julianday(${asked}) >= julianday(subscription_asked_at), julianday(${start}) >= julianday(billing_start), 1) END)`;
 // How long a seat decrease in flight holds (seats_pending, set by POST /v1/billing/seats): longer
 // than any read of Polar that started before Polar applied the decrease takes to arrive, as the
 // change times out after 10 seconds and a read after 5. A state no newer than the one the decrease
@@ -737,15 +822,15 @@ export const SEAT_DECREASE_HOLD_MINUTES = 2;
 // Whether a state of subscription `id` modified at `modified`, applied at `now`, is held to the
 // seat decrease in flight: the decrease is for this subscription, started less than
 // SEAT_DECREASE_HOLD_MINUTES ago, and the state is no newer than the stored one, which is the one
-// the decrease started from (a newer state settles the decrease and clears it). Polar's modified_at
-// is null until a subscription first changes, so a state without one is no newer than any, and a
-// state with one is newer than a row without one: Polar's answer to the decrease itself has one.
+// the decrease started from (a newer state settles the decrease and clears it). A state that does not
+// say when it changed is no newer than any, and one that does is newer than a row that does not know:
+// Polar's answer to the decrease itself says so.
 const holdsDecrease = (id: string, modified: string, now: string) =>
   `(seats_pending IS NOT NULL AND subscription_id = ${id}
     AND julianday(${now}) < julianday(seats_pending_at) + ${SEAT_DECREASE_HOLD_MINUTES} / 1440.0
     AND (${modified} IS NULL OR (subscription_modified_at IS NOT NULL
       AND julianday(${modified}) <= julianday(subscription_modified_at))))`;
-// The modified_at to store with a state: the later of the stored and the new one for the same
+// The time of change to store with a state: the later of the stored and the new one for the same
 // subscription, the new one for another.
 const latestModified = (id: string, modified: string) =>
   `CASE WHEN subscription_id IS NOT ${id} THEN ${modified}
@@ -754,18 +839,22 @@ const latestModified = (id: string, modified: string) =>
         ELSE subscription_modified_at END`;
 
 /**
- * Applies a Polar subscription, in the state Polar reports for it now, to the account. A new period
- * (one that starts after the stored one) or an upgrade gives the plan's full monthly credits, and a
- * downgrade caps what is left; a change within the same period may move its end. A subscription
+ * Applies a Polar subscription, in the state Polar reports for it now, to the account. The credit
+ * period is the month `now` falls in of the period the state has been paid for (creditMonth). A new
+ * one (one that starts after the stored one) or an upgrade gives the plan's full monthly credits, and
+ * a downgrade caps what is left; a change within the same period may move its end. A paid period that
+ * is over starts no month any more: the next one comes with the renewal. A subscription
  * that ended puts the account on Free with a calendar-month period when it is the subscription that
  * gave the account its plan; the end of one the account has left since changes nothing, and the end
  * of one that never gave the plan (one written into the database) only records the subscription. The
- * stored subscription fields include the plan it renews on, so the account shows a switch Polar
- * scheduled for the next period while the plan stays until then.
+ * stored subscription fields include the plan it renews on and how it is paid from then, so the
+ * account shows a switch Polar scheduled for the next period while the plan stays until then.
+ *
+ * The paid period goes with the state. One that names no period leaves the stored subscription's as
+ * it is, and a subscription that ended has none.
  *
  * Deliveries read states that may reach this function in another order than Polar changed them in:
- * - A state of the stored subscription whose modified_at is older than the stored one changes
- *   nothing (a state without modified_at applies by the other rules alone).
+ * - A state of the stored subscription that is older than the stored one changes nothing (notOlder).
  * - A subscription that ended for good (canceled, incomplete_expired, unpaid) is never live again,
  *   so a live state of it applied afterwards changes nothing.
  * - A revocation (update.revoked) ends the stored subscription whatever the state read says and
@@ -804,8 +893,9 @@ export async function applySubscription(
   const periodStart = isoTime(update.periodStart, "periodStart");
   const periodEnd = isoTime(update.periodEnd, "periodEnd");
   const modifiedAt = isoTime(update.modifiedAt ?? null, "modifiedAt");
+  const askedAt = isoTime(update.askedAt ?? null, "askedAt");
   const holdStartedAt = update.holdStartedAt ?? null;
-  // creates the row when the account has none, and renews a calendar period that has ended
+  // creates the row when the account has none, and renews a credit period that has ended
   await getAccountPlan(db, env, userId, now);
   const stamp = now.toISOString();
 
@@ -825,10 +915,12 @@ export async function applySubscription(
            period_end = CASE WHEN ${ends} THEN ?3 ELSE period_end END,
            plan_credits = CASE WHEN ${ends} THEN ?4 ELSE plan_credits END,
            subscription_id = ?1, subscription_status = ?5, subscription_plan = ?6,
-           subscription_modified_at = ${latestModified("?1", "?9")}, cancel_at_period_end = 0, updated_at = ?7,
+           subscription_modified_at = ${latestModified("?1", "?9")}, subscription_asked_at = ?13,
+           cancel_at_period_end = 0, updated_at = ?7,
+           billing_start = NULL, billing_end = NULL, billing_interval = NULL, subscription_interval = NULL,
            seats_purchased = 0, seats_pending = NULL, seats_pending_at = NULL
          WHERE user_id = ?8 AND (subscription_id = ?1 OR (subscription_id IS NULL AND ?10 = 1))
-           AND (?11 = 1 OR ${notOlder("?1", "?9")})
+           AND (?11 = 1 OR ${notOlder("?1", "?9", "?13")})
            AND (?12 IS NULL OR (subscription_id = ?1 AND seats_pending_at = ?12))`,
       )
       .bind(
@@ -844,15 +936,22 @@ export async function applySubscription(
         update.ended ? 1 : 0,
         revoked ? 1 : 0,
         holdStartedAt,
+        askedAt,
       )
       .run();
     return getAccountPlan(db, env, userId, now);
   }
 
   if (plan === null) throw err(400, "validation", "A live subscription's plan is plus or pro", { field: "plan" });
-  // A period that starts later than the stored one is new. One that starts at the same time is
-  // the same period, whose end Polar may have moved; an earlier one comes from an older state.
+  // A credit period that starts later than the stored one is new. One that starts at the same time
+  // is the same period, whose end Polar may have moved; an earlier one comes from an older state. A
+  // state whose paid period is over, not renewed yet, names none, as in nextPeriod.
+  const over = periodEnd !== null && Date.parse(periodEnd) <= now.getTime();
+  const month = over ? { start: null, end: null } : creditMonth(periodStart, periodEnd, now);
   const newPeriod = "julianday(?2) > julianday(period_start)";
+  const paid = periodStart !== null && periodEnd !== null;
+  const namesPaid = "(subscription_id IS NOT ?6 OR ?15 IS NOT NULL)";
+  const interval = update.interval ?? null;
   const upgrade = `?3 > ${RANK_SQL}`;
   // every SET reads the row as it was, so the hold is decided once for all three seat columns
   const held = holdsDecrease("?6", "?12", "?10");
@@ -862,21 +961,25 @@ export async function applySubscription(
          plan_credits = CASE WHEN ${newPeriod} OR ${upgrade} THEN ?4 ELSE min(plan_credits, ?4) END,
          period_start = CASE WHEN ${newPeriod} THEN ?2 ELSE period_start END,
          period_end = CASE WHEN ?5 IS NOT NULL AND julianday(?2) >= julianday(period_start) THEN ?5 ELSE period_end END,
+         billing_start = CASE WHEN ${namesPaid} THEN ?15 ELSE billing_start END,
+         billing_end = CASE WHEN ${namesPaid} THEN ?16 ELSE billing_end END,
+         billing_interval = ?17, subscription_interval = ?18,
          subscription_id = ?6, subscription_status = ?7, subscription_plan = ?8,
-         subscription_modified_at = ${latestModified("?6", "?12")}, cancel_at_period_end = ?9, updated_at = ?10,
+         subscription_modified_at = ${latestModified("?6", "?12")}, subscription_asked_at = ?19,
+         cancel_at_period_end = ?9, updated_at = ?10,
          seats_purchased = CASE WHEN ${held} THEN min(?13, seats_pending) ELSE ?13 END,
          seats_pending = CASE WHEN ${held} THEN seats_pending END,
          seats_pending_at = CASE WHEN ${held} THEN seats_pending_at END
        WHERE user_id = ?11 AND (subscription_id IS NOT ?6 OR COALESCE(subscription_status, '') NOT IN ${FINAL_SQL})
-         AND ${notOlder("?6", "?12")}
+         AND ${notOlder("?6", "?12", "?19", "?15")}
          AND (?14 IS NULL OR (subscription_id = ?6 AND seats_pending_at = ?14))`,
     )
     .bind(
       plan,
-      periodStart,
+      month.start,
       PLAN_RANK[plan],
       limitsOf(plan).monthly_credits ?? 0,
-      periodEnd,
+      month.end,
       update.subscriptionId,
       update.status,
       nextPlan,
@@ -886,6 +989,11 @@ export async function applySubscription(
       modifiedAt,
       seatsBought(update.seats),
       holdStartedAt,
+      paid ? periodStart : null,
+      paid ? periodEnd : null,
+      interval,
+      update.nextInterval ?? interval,
+      askedAt,
     )
     .run();
   return getAccountPlan(db, env, userId, now);

@@ -284,7 +284,7 @@ test("addresses from the API are followed only with web schemes", () => {
   assert.equal(safeUrl("mailto:sales@example.test"), "", "a payment page is never an email");
 });
 
-test("a payment counts as confirmed when the plan, the subscription or purchased credits change, not when credits are spent", () => {
+test("a payment counts as confirmed when the plan, the subscription, the seats or purchased credits change, not when credits are spent", () => {
   const { billingChanged } = plans;
   const base = {
     plan: { id: "free", name: "Free" },
@@ -303,7 +303,39 @@ test("a payment counts as confirmed when the plan, the subscription or purchased
   const subscribed = copy({ subscription: sub });
   assert.equal(billingChanged(subscribed, copy({ subscription: { ...sub, plan: "pro" } })), true, "a switch");
   assert.equal(billingChanged(subscribed, copy({ subscription: { ...sub, cancel_at_period_end: true } })), true, "a cancellation");
+  const team = copy({ seats: { used: 1, purchased: 2, allowed: 2 } });
+  assert.equal(billingChanged(team, copy({ seats: { used: 2, purchased: 2, allowed: 2 } })), false, "somebody joined");
+  assert.equal(billingChanged(team, copy({ seats: { used: 1, purchased: 4, allowed: 4 } })), true, "seats bought");
   assert.equal(billingChanged(null, base), false);
+});
+
+test("another way to pay confirms a payment too, and a new month of the plan's credits does not", () => {
+  const { billingChanged, billingMarks } = plans;
+  const account = {
+    plan: { id: "plus", interval: "month" },
+    credits: { plan_left: 12, plan_allowance: 1000, purchased: 0, period_start: "2026-12-22T00:00:00Z", period_end: "2027-01-22T00:00:00Z" },
+    subscription: { status: "active", plan: "plus", interval: "month", cancel_at_period_end: false, current_period_end: "2027-01-22T00:00:00Z" },
+    seats: { used: 1, purchased: 2, allowed: 2 },
+  };
+  // what stays in the browser while it is on Polar's page
+  const left = JSON.parse(JSON.stringify(billingMarks(account)));
+  const later = (patch) => ({ ...account, ...patch });
+  assert.equal(billingChanged(left, account), false);
+  assert.equal(billingChanged(left, later({ plan: { id: "plus", interval: "year" } })), true, "paid by the year now");
+  assert.equal(billingChanged(left, later({ subscription: { ...account.subscription, interval: "year" } })), true, "and from the renewal");
+  const month = { ...account.credits, plan_left: 1000, period_start: "2027-01-22T00:00:00Z", period_end: "2027-02-22T00:00:00Z" };
+  assert.equal(billingChanged(left, later({ credits: month })), false, "a credit month starts by itself");
+  assert.equal(billingChanged(left, later({ credits: { ...month, purchased: 5000 } })), true, "a credit pack");
+  assert.equal(billingChanged(left, later({ seats: { used: 1, purchased: 3, allowed: 3 } })), true, "a seat");
+});
+
+test("the key to Polar's portal that a return from Polar carries is taken out of the address, and nothing else", () => {
+  const { withoutPolarToken } = plans;
+  const at = "https://locodeck.test/";
+  assert.equal(withoutPolarToken(`${at}?customer_session_token=polar_cst_x#/billing?checkout=1`), `${at}#/billing?checkout=1`);
+  assert.equal(withoutPolarToken(`${at}?a=1&customer_session_token=polar_cst_x&b=2#/pricing`), `${at}?a=1&b=2#/pricing`);
+  assert.equal(withoutPolarToken(`${at}?customer_session_token=`), at);
+  for (const clean of [at, `${at}#/billing?checkout=1`, `${at}?a=1#/billing`]) assert.equal(withoutPolarToken(clean), "", `nothing to do for ${clean}`);
 });
 
 test("the billing page offers the customer portal whenever the API says the account has one, subscribed or not", () => {
@@ -373,6 +405,192 @@ test("the button of a plan fits where the subscription is going", () => {
   assert.equal(say({ ...on(), portal: false }, free), "", "nowhere to cancel, no button");
 });
 
+test("the button of a plan fits how it is paid, by the month or by the year", () => {
+  const { planDo } = billing;
+  const [free, plus, pro] = bothWays;
+  const end = new Date(Date.now() + 364 * 86400e3).toISOString();
+  const [day, month, year] = fmtDay(end).split(" ");
+  assert.match(year, /^\d{4}$/, "a day that far away comes with its year");
+  const till = `${day} ${month.slice(0, 3)} ${year}`;
+  const on = (id, interval, next = {}) => ({ plan: { id, interval }, portal: true, subscription: { status: "active", plan: id, interval, cancel_at_period_end: false, current_period_end: end, ...next } });
+  const say = (account, plan, interval) => String(planDo(account, plan, interval));
+  const said = (account, plan, interval, text) => {
+    const shown = say(account, plan, interval);
+    assert.ok(shown.includes(`<span>${text}</span>`), `${plan.id} by the ${interval}: ${shown}`);
+    assert.ok(!shown.includes("<button"), "nothing to press");
+  };
+  const offers = (account, plan, interval, label) =>
+    assert.ok(say(account, plan, interval).includes(`data-pays="${interval}" data-action="plan" data-product="${plan.id}"><span data-word>${label}</span>`), `${plan.id} by the ${interval}: ${say(account, plan, interval)}`);
+
+  // paid by the year: the other way to pay, and the other plan both ways
+  const yearly = on("plus", "year");
+  said(yearly, plus, "year", `Your plan, renews ${till}`);
+  offers(yearly, plus, "month", "Switch to monthly");
+  offers(yearly, pro, "year", "Switch to Pro");
+  offers(yearly, pro, "month", "Switch to Pro");
+  assert.match(say(yearly, free, "month"), /data-action="portal"><span data-word>Cancel Plus</);
+  // and by the month
+  said(on("plus", "month"), plus, "month", `Your plan, renews ${till}`);
+  offers(on("plus", "month"), plus, "year", "Switch to yearly");
+  // a card that was declined leaves the plan where it is
+  said(on("plus", "year", { status: "past_due" }), plus, "year", `Your plan, renews ${till}`);
+
+  // on its way to the other way to pay
+  const toMonthly = on("plus", "year", { interval: "month" });
+  said(toMonthly, plus, "year", `Your plan until ${till}`);
+  said(toMonthly, plus, "month", `Yours from ${till}`);
+  offers(toMonthly, pro, "month", "Switch to Pro");
+  // to another plan
+  const toPlus = on("pro", "year", { plan: "plus" });
+  said(toPlus, pro, "year", `Your plan until ${till}`);
+  said(toPlus, plus, "year", `Yours from ${till}`);
+  offers(toPlus, plus, "month", "Switch to Plus");
+  offers(toPlus, pro, "month", "Switch to monthly");
+  // and to both at once
+  const toBoth = on("pro", "year", { plan: "plus", interval: "month" });
+  said(toBoth, pro, "year", `Your plan until ${till}`);
+  said(toBoth, plus, "month", `Yours from ${till}`);
+  offers(toBoth, plus, "year", "Switch to Plus");
+
+  // set to end: kept first, whatever is looked at
+  const ending = on("plus", "year", { cancel_at_period_end: true });
+  said(ending, plus, "year", `Your plan until ${till}`);
+  said(ending, free, "month", `Yours from ${till}`);
+  for (const [plan, interval] of [[plus, "month"], [pro, "year"], [pro, "month"]]) assert.match(say(ending, plan, interval), /data-action="portal"><span data-word>Keep Plus first</, `${plan.id} by the ${interval}`);
+
+  // on Free, and back on it after a subscription that ended
+  const ended = { plan: { id: "free", interval: null }, portal: true, subscription: { status: "canceled", plan: "plus", interval: null, cancel_at_period_end: false, current_period_end: null } };
+  for (const account of [{ ...ended, portal: false, subscription: null }, ended]) {
+    said(account, free, "month", "Your plan");
+    offers(account, plus, "year", "Switch to Plus");
+    offers(account, plus, "month", "Switch to Plus");
+  }
+  // a plan that was given, not bought, is the account's whichever way is pressed
+  const given = { plan: { id: "pro", interval: null }, portal: false, subscription: null };
+  for (const interval of ["month", "year"]) said(given, pro, interval, "Your plan");
+});
+
+test("a change is charged at once for a plan as large or larger that is not paid for a shorter time, and only after a question", () => {
+  const { appliesNow, planOrder } = billing;
+  const current_period_end = "2027-01-22T00:00:00Z";
+  for (const [id, interval, to, pays, now] of [
+    ["plus", "month", "pro", "month", true],
+    ["plus", "month", "plus", "year", true],
+    ["plus", "month", "pro", "year", true],
+    ["plus", "year", "pro", "year", true],
+    ["pro", "month", "pro", "year", true],
+    ["pro", "month", "plus", "month", false],
+    ["pro", "month", "plus", "year", false],
+    ["pro", "year", "plus", "year", false],
+    ["pro", "year", "plus", "month", false],
+    ["pro", "year", "pro", "month", false],
+    ["plus", "year", "plus", "month", false],
+    ["plus", "year", "pro", "month", false],
+  ]) {
+    const why = `${id} by the ${interval} to ${to} by the ${pays}`;
+    const account = { plan: { id, interval }, subscription: { status: "active", current_period_end }, seats: { purchased: 2 } };
+    assert.equal(appliesNow(account, to, pays), now, why);
+    // the request says what the question did, and for how many seats when the card is charged
+    assert.deepEqual(planOrder(account, to, pays), now
+      ? { ask: "Charge the card now?", body: { product: to, interval: pays, expected: "now", seats: 2 } }
+      : { ask: `From ${fmtDay(current_period_end)}?`, body: { product: to, interval: pays, expected: "next_period" } }, why);
+  }
+  // no day to name
+  assert.equal(planOrder({ plan: { id: "pro", interval: "month" }, subscription: { status: "past_due" } }, "plus", "month").ask, "From the next renewal?");
+
+  // without a live subscription Polar's page opens, which the request says too: a page older than the
+  // account asks no question, and must not switch what it does not know of
+  const opens = { ask: "", body: { product: "plus", interval: "year", expected: "checkout" } };
+  assert.deepEqual(planOrder({ plan: { id: "free", interval: null }, subscription: null }, "plus", "year"), opens);
+  assert.deepEqual(planOrder({ plan: { id: "free", interval: null }, subscription: { status: "canceled" } }, "plus", "year"), opens);
+  assert.deepEqual(planOrder({ plan: { id: "pro", interval: null }, subscription: null }, "plus", "year"), opens, "a plan that was given");
+});
+
+test("a change charged at once may have gone through unless the answer says that it did not", () => {
+  const { mayHaveCharged } = billing;
+  for (const [why, err] of Object.entries({
+    "Polar's answer never came": apiError("Polar did not say", "billing_unavailable", 502, { unconfirmed: true }),
+    "the server's own never came": apiError("Cannot reach the server.", "network", 0),
+    "the server failed, maybe after the charge": apiError("Internal error", "internal", 500),
+    "a page of Cloudflare's stands in for the answer": apiError("Request failed (HTTP 503)", "http", 503),
+  }))
+    assert.equal(mayHaveCharged(err), true, why);
+  for (const [why, err] of Object.entries({
+    "Polar was not reached to ask": apiError("Polar did not answer", "billing_unavailable", 502),
+    "too many presses": apiError("Too many requests", "rate_limited", 429),
+    "a refusal without words": apiError("Request failed (HTTP 403)", "http", 403),
+    "the card was refused": apiError("The card could not be charged", "conflict", 409),
+    "the account is another one now": apiError("The plan has changed", "conflict", 409, { effective: "now" }),
+    "an error of the page": new Error("odd"),
+    nothing: null,
+  }))
+    assert.equal(mayHaveCharged(err), false, why);
+});
+
+test("a wait for a switch ends with that switch and with no other change", () => {
+  const { isSwitched } = billing;
+  const on = (id, interval, purchased = 1) => ({ plan: { id, interval }, subscription: { status: "active", plan: id }, seats: { purchased } });
+  const toYearly = { product: "plus", interval: "year" };
+  assert.equal(isSwitched(on("plus", "month"), toYearly), false);
+  assert.equal(isSwitched(on("plus", "month", 2), toYearly), false, "a seat was added meanwhile");
+  assert.equal(isSwitched(on("pro", "year"), toYearly), false);
+  assert.equal(isSwitched(on("plus", "year"), toYearly), true);
+  assert.equal(isSwitched(on("pro", "month"), { product: "pro", interval: "month" }), true);
+});
+
+test("after a refusal the page takes the account as it is now, with the seats Polar has", async (t) => {
+  const { accountAfterConflict } = billing;
+  const account = { plan: { id: "free", interval: null }, subscription: null, seats: { allowed: 0, used: 0, purchased: 0, for_sale: false } };
+  const plus = { plan: { id: "plus", interval: "month" }, subscription: { status: "active" }, seats: { allowed: 2, used: 0, purchased: 2, for_sale: true } };
+  let answer = plus;
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  const asked = t.mock.method(globalThis, "fetch", async () => {
+    if (!answer) throw new TypeError("offline");
+    return Response.json(answer);
+  });
+  const moved = apiError("The plan has changed since this was confirmed", "conflict", 409, { effective: "now" });
+  assert.deepEqual(await accountAfterConflict(account, moved), plus);
+  // the count the server read from Polar is newer than the one stored
+  const seats = apiError("The subscription has 5 seats in Polar", "conflict", 409, { purchased: 5 });
+  assert.deepEqual((await accountAfterConflict(account, seats)).seats, { allowed: 5, used: 0, purchased: 5, for_sale: true });
+  // the account cannot be read: what the page knows stays, with that count
+  answer = null;
+  assert.equal(await accountAfterConflict(plus, moved), plus);
+  assert.deepEqual((await accountAfterConflict(plus, seats)).seats.purchased, 5);
+  // only a refusal says the page may be old
+  asked.mock.resetCalls();
+  for (const err of [apiError("Polar did not answer", "billing_unavailable", 502), new Error("odd"), null]) assert.equal(await accountAfterConflict(plus, err), null);
+  assert.equal(asked.mock.callCount(), 0);
+});
+
+test("the plan page starts with the way to pay chosen on Pricing, else the account's own, else the year", async () => {
+  const { startInterval, intervalFor } = billing;
+  const { planHref } = await import("../public/js/views/pricing.js");
+  const { safeNext } = await import("../public/js/router.js");
+  const [free, plus] = bothWays;
+  // the choice travels in the plan's link, through signing up for a visitor
+  assert.equal(planHref(plus, { interval: "year", signedIn: true }), "#/billing?plan=plus&interval=year");
+  assert.equal(planHref(plus, { interval: "month", signedIn: true }), "#/billing?plan=plus&interval=month");
+  assert.equal(planHref(plus, { signedIn: true }), "#/billing?plan=plus", "nothing to choose from");
+  const signup = planHref(plus, { interval: "year" });
+  assert.match(signup, /^#\/signup\?next=/);
+  assert.equal(safeNext(new URLSearchParams(signup.split("?").slice(1).join("?")).get("next")), "#/billing?plan=plus&interval=year");
+
+  const none = { plan: { id: "free", interval: null }, subscription: null };
+  const paying = (interval) => ({ plan: { id: "plus", interval }, subscription: { status: "active" } });
+  assert.equal(startInterval(none, "month"), "month");
+  assert.equal(startInterval(paying("month"), "year"), "year");
+  assert.equal(startInterval(paying("month"), null), "month");
+  assert.equal(startInterval(paying("year"), "week"), "year", "only the two there are");
+  assert.equal(startInterval(none, null), "year");
+  // a plan sold one way is shown that way, and the account's own as it is paid
+  assert.equal(intervalFor(none, plus, "year"), "year");
+  assert.equal(intervalFor(none, free, "year"), "month");
+  assert.equal(intervalFor(none, seatPlans[1], "year"), "month");
+  assert.equal(intervalFor(paying("year"), seatPlans[1], "month"), "year", "bought by the year before that went off sale");
+});
+
 test("without Polar the pricing page shows the list prices and its own packs, and with Polar only what it sells", () => {
   const { priceList, planFigures, packLabel } = plans;
   const limits = [{ id: "free", words: 20000 }, { id: "plus", words: 100000 }, { id: "pro", words: null }];
@@ -391,6 +609,61 @@ test("without Polar the pricing page shows the list prices and its own packs, an
   assert.deepEqual(priceList(undefined).plans, []);
 });
 
+test("a year is told by the month with its total, the list prices and Polar's alike", () => {
+  const { priceList, planFigures } = plans;
+  const listed = priceList({ enabled: false, plans: seatPlans.map(({ id }) => ({ id, yearly: null })), credit_packs: [] }).plans;
+  assert.deepEqual(listed.map((p) => p.yearly), bothWays.map((p) => p.yearly), "in the shape the API gives them");
+  for (const [whose, list] of [["listed", listed], ["sold", priceList({ enabled: true, plans: bothWays }).plans]]) {
+    assert.deepEqual(list.map((p) => planFigures(p)), [
+      { amount: "$0", period: "", shut: false },
+      { amount: "$9", period: "a month", shut: false },
+      { amount: "$29", period: "a month", shut: false },
+    ], whose);
+    assert.deepEqual(list.map((p) => planFigures(p, { yearly: true })), [
+      { amount: "$0", period: "", shut: false },
+      { amount: "$6.30", period: "a month, $75.60 a year", shut: false },
+      { amount: "$20.30", period: "a month, $243.60 a year", shut: false },
+    ], whose);
+    assert.deepEqual(list.map((p) => planFigures(p, { yearly: true, people: 3 })), [
+      { amount: "$0", period: "", shut: true },
+      { amount: "$18.90", period: "a month, $226.80 a year", shut: false },
+      { amount: "$32.90", period: "a month, $394.80 a year", shut: false },
+    ], whose);
+  }
+  // sold by the month only: that price, whichever way is pressed
+  assert.deepEqual(planFigures(seatPlans[1], { yearly: true }), { amount: "$9", period: "a month", shut: false });
+  assert.deepEqual(planFigures({ ...seatPlans[1], yearly: null }, { yearly: true, people: 2 }), { amount: "$18", period: "a month", shut: false });
+  // Polar did not answer
+  const silent = { ...bothWays[1], price: null, seat_price: null, yearly: { price: null, seat_price: null } };
+  for (const yearly of [true, false]) assert.deepEqual(planFigures(silent, { yearly }), { amount: "", period: "Price not available", shut: false });
+});
+
+test("what a year takes off comes from the prices shown: the least of the plans sold both ways, never rounded up", () => {
+  const { intervalSwitch, yearlyOff } = plans;
+  const plus = (price, seat = price) => ({ ...seatPlans[1], yearly: { price: usd(price, "year"), seat_price: usd(seat, "year") } });
+  assert.equal(yearlyOff(bothWays), "−30%");
+  assert.equal(yearlyOff(bothWays, { people: 7 }), "−30%");
+  assert.equal(yearlyOff([bothWays[2], plus(9000)]), "−16%", "16.7% is not 17%");
+  assert.equal(yearlyOff([bothWays[1], seatPlans[2]]), "−30%", "a plan sold by the month only has no say");
+  // seats with a discount of their own count for the people the prices are for
+  assert.equal(yearlyOff([plus(7560, 10800)]), "−30%");
+  assert.equal(yearlyOff([plus(7560, 10800)], { people: 2 }), "−15%");
+  for (const [list, why] of [
+    [[], "no plans"],
+    [seatPlans, "sold by the month only"],
+    [[plus(10800)], "twelve months cost the same"],
+    [[plus(12000)], "a year costs more"],
+    [[bothWays[2], plus(10800)], "one of them takes nothing off"],
+    [[{ ...bothWays[1], price: null }], "no monthly price"],
+    [[{ ...bothWays[1], yearly: { price: null, seat_price: null } }], "no yearly price"],
+    [[{ ...bothWays[1], price: { ...usd(900), currency: "eur" } }], "another currency"],
+  ]) assert.equal(yearlyOff(list), "", why);
+
+  const pressed = (interval) => String(intervalSwitch({ interval, off: "−30%" }));
+  assert.match(pressed("year"), /data-interval="month" aria-pressed="false">Monthly<.*data-interval="year" aria-pressed="true">Yearly<span class="off" data-off>−30%</);
+  assert.match(pressed("month"), /data-interval="month" aria-pressed="true">Monthly<.*data-interval="year" aria-pressed="false">Yearly</);
+});
+
 // ---------- teams and seats ----------
 
 const usd = (amount, interval = "month") => ({ amount, currency: "usd", interval });
@@ -399,6 +672,8 @@ const seatPlans = [
   { id: "plus", name: "Plus", price: usd(900), seat_price: usd(900) },
   { id: "pro", name: "Pro", price: usd(2900), seat_price: usd(900) },
 ];
+// the same plans, sold by the year as well
+const bothWays = seatPlans.map((p) => ({ ...p, yearly: { free: null, plus: { price: usd(7560, "year"), seat_price: usd(7560, "year") }, pro: { price: usd(24360, "year"), seat_price: usd(7560, "year") } }[p.id] }));
 
 test("a seat count is a whole number up to the maximum and never below the seats in use", () => {
   const { readSeatCount, MAX_SEATS } = plans;
@@ -437,6 +712,17 @@ test("the monthly price adds the plan, which holds the owner's seat, and each me
   assert.deepEqual(planPrice({ id: "plus", price: null }, 2), { amount: "", line: "Price not available" });
   // Free sells no seats, whatever the count
   assert.deepEqual(planPrice(free, 3), { amount: "$0", line: "for one person" });
+});
+
+test("a plan paid by the year costs what is paid at once", () => {
+  const { planPrice } = billing;
+  const [free, plus, pro] = bothWays;
+  assert.deepEqual(planPrice(plus, 0, "year"), { amount: "$75.60", line: "a year for one person" });
+  assert.deepEqual(planPrice(plus, 2, "year"), { amount: "$226.80", line: "a year with 2 seats" });
+  assert.deepEqual(planPrice(pro, 1, "year"), { amount: "$319.20", line: "a year with 1 seat" });
+  assert.deepEqual(planPrice(plus, 2, "month"), { amount: "$27", line: "a month with 2 seats" });
+  assert.deepEqual(planPrice(free, 0, "year"), { amount: "", line: "Price not available" }, "Free is never paid by the year");
+  assert.deepEqual(planPrice(seatPlans[1], 0, "year"), { amount: "", line: "Price not available" }, "nor does a monthly price stand in for a yearly one");
 });
 
 test("a card for more than one person carries the price of all of them, and Free says it is for one", () => {
@@ -667,11 +953,34 @@ test("the seat stepper's value leads to what the button does, a reason it cannot
   assert.equal(seatFormState(account, [], "4").label, "Add 1", "no prices, no sum");
 });
 
+test("seats show and add at the price of the way the account pays", () => {
+  const { ownSeatPrice, priceLabel } = plans;
+  const on = (id, interval, seats = {}) => ({ plan: { id, interval }, subscription: { status: "active", plan: id, interval }, seats: { allowed: 1, used: 0, purchased: 1, for_sale: true, ...seats } });
+  assert.equal(seatFormState(on("plus", "year"), bothWays, "3").label, "Add 2, $151.20 a year");
+  assert.equal(seatFormState(on("pro", "year"), bothWays, "2").label, "Add 1, $75.60 a year");
+  assert.equal(seatFormState(on("plus", "month"), bothWays, "3").label, "Add 2, $18 a month");
+  assert.equal(seatFormState(on("plus", "year"), bothWays, "0").label, "Remove 1");
+  assert.equal(seatFormState(on("plus", "year"), seatPlans, "3").label, "Add 2", "no yearly price, no sum rather than the monthly one");
+  // a team without seats yet reads what one costs
+  const none = { allowed: 0, purchased: 0 };
+  assert.match(String(seatsPanel(on("plus", "year", none), bothWays)), /\$75\.60 a year each/);
+  assert.match(String(seatsPanel(on("plus", "month", none), bothWays)), /\$9 a month each/);
+  assert.match(String(seatsPanel(on("plus", "year"), bothWays, { value: "3" })), /data-update-seats ><span data-word>Add 2, \$151\.20 a year</);
+  // the Team page names the same one
+  assert.equal(priceLabel(ownSeatPrice(on("plus", "year"), bothWays)), "$75.60 a year");
+  assert.equal(priceLabel(ownSeatPrice(on("plus", "month"), bothWays)), "$9 a month");
+  assert.equal(priceLabel(ownSeatPrice(on("free", null), bothWays)), "", "Free has no seats to add");
+  assert.equal(priceLabel(ownSeatPrice(null, undefined)), "", "neither the account nor the prices are there");
+});
+
 test("a seat change sends the count it was confirmed from, and a refusal with Polar's count brings the card to it", () => {
   const account = { plan: { id: "plus" }, subscription: { status: "active" }, seats: { allowed: 5, used: 1, purchased: 5, for_sale: true } };
-  assert.deepEqual(seatChange(account, 4), { more: false, diff: 1, body: { seats: 4, expected: 5 } });
-  assert.deepEqual(seatChange(account, 7), { more: true, diff: 2, body: { seats: 7, expected: 5 } });
-  assert.deepEqual(seatChange({ plan: { id: "plus" } }, 2), { more: true, diff: 2, body: { seats: 2, expected: 0 } });
+  // the count and the plan the price was shown for go along; a plan without an interval pays by the month
+  const on = { plan: "plus", interval: "month" };
+  assert.deepEqual(seatChange(account, 4), { more: false, diff: 1, body: { seats: 4, expected: 5, ...on } });
+  assert.deepEqual(seatChange(account, 7), { more: true, diff: 2, body: { seats: 7, expected: 5, ...on } });
+  assert.deepEqual(seatChange({ ...account, plan: { id: "pro", interval: "year" } }, 7).body, { seats: 7, expected: 5, plan: "pro", interval: "year" });
+  assert.deepEqual(seatChange({ plan: { id: "plus" } }, 2), { more: true, diff: 2, body: { seats: 2, expected: 0 } }, "nothing is being paid");
 
   const message = "The subscription has 2 seats in Polar for the people you invite, not the count this change was confirmed from. Check the count and confirm again.";
   const moved = apiError(message, "conflict", 409, { purchased: 2 });
@@ -812,6 +1121,16 @@ test("the fields of a schema are listed once, with their limits in words, even w
   assert.deepEqual(limitsOf({ type: "integer", minimum: 1, maximum: 200, default: 50 }, deref), ["Default `50`", "1 to 200"]);
   assert.deepEqual(limitsOf({ type: "string", enum: ["json", "csv"] }, deref), ["One of `json`, `csv`"]);
   assert.deepEqual(limitsOf({ type: "string", enum: ["1"] }, deref), ["Only `1`"]);
+});
+
+test("Terms and Privacy name who runs the instance, how to reach them and whose law applies", async () => {
+  const { privacy, terms } = await import("../public/js/views/legal.js");
+  const site = { operator: "Ana Example", contact: "ana@example.com", country: "Portugal" };
+  for (const page of [terms, privacy]) {
+    assert.ok(String(page(site)).includes('Ana Example<br><a class="link" href="mailto:ana@example.com">ana@example.com</a><br>Law of Portugal'), page.name);
+    // a setting that is missing leaves its place marked
+    assert.ok(String(page({ ...site, country: null })).includes('Law of <mark class="todo">country</mark>'), page.name);
+  }
 });
 
 test("every view loads in Node and has an entry point", async () => {

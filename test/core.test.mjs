@@ -15,6 +15,7 @@ import {
   applySubscription,
   countUncountedWords,
   countWords,
+  creditMonth,
   fillWordsStatement,
   forgetWordsCursor,
   getAccountPlan,
@@ -540,6 +541,66 @@ test("an unlimited monthly allowance spends no credits", { skip: NO_SQLITE }, as
   assert.deepEqual(balances(db), { plan_credits: 0, purchased_credits: 7 });
 });
 
+// The ends of a paid period's credit months, one after the other, each asked for at its first and at
+// its last moment: a month starts where the one before it ended.
+function creditMonthEnds(start, end) {
+  const ends = [];
+  for (let at = start; at < end; at = ends.at(-1)) {
+    const month = creditMonth(start, end, new Date(at));
+    assert.equal(month.start, at);
+    assert.ok(month.end > at, `${at} to ${month.end}`);
+    assert.deepEqual(creditMonth(start, end, new Date(Date.parse(month.end) - 1)), month);
+    ends.push(month.end);
+  }
+  return ends;
+}
+
+test("a paid year is twelve credit months, each on the day the year started or the last day of a shorter month", () => {
+  const days = (ends) => ends.map((end) => end.slice(0, 10));
+  const fromDecember = creditMonthEnds("2026-12-22T05:30:15.250Z", "2027-12-22T05:30:15.250Z");
+  assert.deepEqual(days(fromDecember), [
+    "2027-01-22", "2027-02-22", "2027-03-22", "2027-04-22", "2027-05-22", "2027-06-22",
+    "2027-07-22", "2027-08-22", "2027-09-22", "2027-10-22", "2027-11-22", "2027-12-22",
+  ]);
+  assert.ok(fromDecember.every((end) => end.endsWith("T05:30:15.250Z")), "a month keeps the time of day");
+  // months count from the day the year started, so one short month does not move those after it
+  assert.deepEqual(days(creditMonthEnds("2027-01-31T10:00:00.000Z", "2028-01-31T10:00:00.000Z")), [
+    "2027-02-28", "2027-03-31", "2027-04-30", "2027-05-31", "2027-06-30", "2027-07-31",
+    "2027-08-31", "2027-09-30", "2027-10-31", "2027-11-30", "2027-12-31", "2028-01-31",
+  ]);
+  // a year from a leap day ends on 28 February
+  assert.deepEqual(days(creditMonthEnds("2028-02-29T10:00:00.000Z", "2029-02-28T10:00:00.000Z")), [
+    "2028-03-29", "2028-04-29", "2028-05-29", "2028-06-29", "2028-07-29", "2028-08-29",
+    "2028-09-29", "2028-10-29", "2028-11-29", "2028-12-29", "2029-01-29", "2029-02-28",
+  ]);
+  assert.equal(creditMonth("2028-01-31T10:00:00.000Z", "2029-01-31T10:00:00.000Z", new Date("2028-02-10T00:00:00.000Z")).end, "2028-02-29T10:00:00.000Z");
+});
+
+test("a paid month is one credit month, and a rest of a period joins the month before it unless it is half a month", () => {
+  const month = (start, end) => ({ start: `${start}T10:00:00.000Z`, end: `${end}T10:00:00.000Z` });
+  // months as Polar bills them: also those to and from a February billed on the 31st
+  for (const [start, end] of [["2026-12-19", "2027-01-19"], ["2027-01-31", "2027-02-28"], ["2027-02-28", "2027-03-31"], ["2027-04-30", "2027-05-31"]]) {
+    const paid = month(start, end);
+    assert.deepEqual(creditMonthEnds(paid.start, paid.end), [paid.end], `${start} to ${end}`);
+  }
+  // 14 days after the first month belong to it; 15 and 16 are a month of their own
+  const from = "2026-12-22T10:00:00.000Z";
+  assert.deepEqual(creditMonthEnds(from, "2027-02-05T10:00:00.000Z"), ["2027-02-05T10:00:00.000Z"]);
+  assert.deepEqual(creditMonthEnds(from, "2027-02-06T10:00:00.000Z"), ["2027-01-22T10:00:00.000Z", "2027-02-06T10:00:00.000Z"]);
+  assert.deepEqual(creditMonthEnds(from, "2027-02-07T10:00:00.000Z"), ["2027-01-22T10:00:00.000Z", "2027-02-07T10:00:00.000Z"]);
+});
+
+test("outside a paid period its first or last credit month counts, and a period without both ends stays as it is", () => {
+  const start = "2026-12-22T10:00:00.000Z";
+  const end = "2027-12-22T10:00:00.000Z";
+  const at = (now) => creditMonth(start, end, new Date(now));
+  assert.deepEqual(at("2026-11-01T00:00:00.000Z"), { start, end: "2027-01-22T10:00:00.000Z" });
+  for (const after of [end, "2029-06-01T00:00:00.000Z"]) assert.deepEqual(at(after), { start: "2027-11-22T10:00:00.000Z", end });
+  assert.deepEqual(creditMonth(null, end, NOW), { start: null, end });
+  assert.deepEqual(creditMonth(start, null, NOW), { start, end: null });
+  assert.deepEqual(creditMonth(null, null, NOW), { start: null, end: null });
+});
+
 test("an ended Free period renews with the full allowance; Polar renews a subscription's", { skip: NO_SQLITE }, async () => {
   const ended = { period_start: "2026-10-01T00:00:00.000Z", period_end: "2026-11-01T00:00:00.000Z", plan_credits: 0 };
   const db = database();
@@ -671,6 +732,48 @@ test("a subscription state older than the one the account holds changes nothing;
   assert.deepEqual([account.plan, account.subscription_id, modified()], ["plus", "sub_2", "2026-12-01T00:00:00.000Z"]);
 });
 
+test("of two states of a subscription that Polar last changed at the same time, the one asked for later stays", { skip: NO_SQLITE }, async () => {
+  const at = (minute) => `2026-12-19T10:${String(minute).padStart(2, "0")}:00Z`;
+  const YEAR = { interval: "year", periodStart: "2026-12-19T10:00:00Z", periodEnd: "2027-12-19T10:00:00Z" };
+  // a paid year, which Polar's answers change only in what it renews to
+  for (const modifiedAt of [null, at(1)]) {
+    const db = database();
+    planRow(db);
+    const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState({ ...YEAR, modifiedAt, ...fields }), NOW);
+    const why = `modified_at ${modifiedAt}`;
+    const next = (account) => [account.subscription_plan, account.subscription_interval];
+    let account = await apply({ nextPlan: "pro", nextInterval: "month", askedAt: at(20) });
+    assert.deepEqual(next(account), ["pro", "month"], why);
+    account = await apply({ nextInterval: "month", askedAt: at(19) });
+    assert.deepEqual(next(account), ["pro", "month"], `${why}, asked for earlier`);
+    account = await apply({ nextInterval: "month", askedAt: at(20) });
+    assert.deepEqual(next(account), ["plus", "month"], `${why}, asked for at the same time`);
+    account = await apply({ askedAt: at(21) });
+    assert.deepEqual(next(account), ["plus", "year"], `${why}, asked for later`);
+    assert.equal(stored(db).subscription_asked_at, "2026-12-19T10:21:00.000Z");
+    // its end goes by the same order
+    account = await apply({ status: "canceled", ended: true, askedAt: at(20) });
+    assert.deepEqual([account.plan, account.subscription_status], ["plus", "active"], why);
+    account = await apply({ status: "canceled", ended: true, askedAt: at(22) });
+    assert.deepEqual([account.plan, account.subscription_status], ["free", "canceled"], why);
+  }
+
+  // a later change is newer though Polar was asked for it earlier, as for the answer to the change
+  // itself, and it applies whole, also with a period that starts earlier
+  const db = database();
+  planRow(db);
+  const apply = (fields) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), NOW);
+  await apply({ ...YEAR, modifiedAt: at(1), askedAt: at(20) });
+  let account = await apply({ interval: "month", periodStart: "2026-12-18T10:00:00Z", periodEnd: "2027-01-18T10:00:00Z", modifiedAt: at(2), askedAt: at(10) });
+  assert.deepEqual([account.billing_interval, account.billing_end], ["month", "2027-01-18T10:00:00.000Z"]);
+  // from then on it is the one the next is compared with
+  account = await apply({ interval: "month", nextPlan: "pro", periodStart: "2026-12-18T10:00:00Z", periodEnd: "2027-01-18T10:00:00Z", modifiedAt: at(2), askedAt: at(11) });
+  assert.equal(account.subscription_plan, "pro");
+  // the time of asking says nothing between two subscriptions
+  account = await apply({ subscriptionId: "sub_2", askedAt: at(3) });
+  assert.deepEqual([account.subscription_id, account.subscription_plan], ["sub_2", "plus"]);
+});
+
 test("unpaid ends a live plan for good, so a past_due state applied after it changes nothing", { skip: NO_SQLITE }, async () => {
   const db = database();
   planRow(db);
@@ -715,6 +818,208 @@ test("a revocation ends the account's subscription even when the state read is l
   assert.deepEqual([account.plan, account.subscription_id], ["free", null]);
 });
 
+// The database, where `run` runs once, just before the first statement whose SQL matches: what
+// another request commits between this one's read and its write.
+function interrupted(db, matches, run) {
+  let ran = false;
+  const wrap = (statement) => {
+    const after = async (method) => {
+      if (!ran && matches.test(statement.sql)) {
+        ran = true;
+        await run();
+      }
+      return statement[method]();
+    };
+    return {
+      ...statement,
+      bind: (...values) => wrap(statement.bind(...values)),
+      all: () => after("all"),
+      first: () => after("first"),
+      run: () => after("run"),
+    };
+  };
+  return { ...db, prepare: (sql) => wrap(db.prepare(sql)) };
+}
+
+// The year from NOW's morning paid for, as fields of a subscription state, and what the account
+// stores about the period paid for and how the plan is paid.
+const PAID_YEAR = { interval: "year", periodStart: "2026-12-19T10:00:00Z", periodEnd: "2027-12-19T10:00:00Z" };
+const NEXT_PAID_YEAR = { interval: "year", periodStart: "2027-12-19T10:00:00Z", periodEnd: "2028-12-19T10:00:00Z" };
+const paidPeriod = (db) => {
+  const { billing_start, billing_end, billing_interval, subscription_interval } = stored(db);
+  return [billing_start, billing_end, billing_interval, subscription_interval];
+};
+const creditPeriod = (account) => [account.period_start, account.period_end, account.plan_credits];
+const spend = (db, left) => db.sqlite.prepare("UPDATE account_plans SET plan_credits = ?").run(left);
+
+test("a plan paid by the year gets its credits month by month until the paid year ends", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields, now) => applySubscription(db, BILLING, "user-1", subscriptionState({ ...PAID_YEAR, ...fields }), new Date(now));
+  const read = (now) => getAccountPlan(db, BILLING, "user-1", new Date(now));
+  const year = ["2026-12-19T10:00:00.000Z", "2027-12-19T10:00:00.000Z", "year", "year"];
+
+  let account = await apply({}, NOW);
+  assert.deepEqual(creditPeriod(account), ["2026-12-19T10:00:00.000Z", "2027-01-19T10:00:00.000Z", 1000]);
+  assert.deepEqual([account.billing_end, account.billing_interval, account.subscription_interval], ["2027-12-19T10:00:00.000Z", "year", "year"]);
+  assert.deepEqual(paidPeriod(db), year);
+
+  // the same state again, and later ones of the same month, give nothing
+  spend(db, 400);
+  account = await apply({}, NOW);
+  assert.equal(account.plan_credits, 400);
+  account = await apply({ seats: 3, modifiedAt: "2027-01-19T09:00:00Z" }, "2027-01-19T09:59:59.999Z");
+  assert.deepEqual([...creditPeriod(account), account.seats_purchased], ["2026-12-19T10:00:00.000Z", "2027-01-19T10:00:00.000Z", 400, 2]);
+
+  // the first request of the next month renews them, once
+  account = await read("2027-01-19T10:00:00Z");
+  assert.deepEqual(creditPeriod(account), ["2027-01-19T10:00:00.000Z", "2027-02-19T10:00:00.000Z", 1000]);
+  spend(db, 7);
+  assert.equal((await read("2027-01-20T00:00:00Z")).plan_credits, 7);
+  account = await apply({ seats: 4, modifiedAt: "2027-01-20T00:00:00Z" }, "2027-01-20T00:00:00Z");
+  assert.deepEqual(creditPeriod(account), ["2027-01-19T10:00:00.000Z", "2027-02-19T10:00:00.000Z", 7]);
+
+  // months without a request give nothing extra, also when Polar's word comes first
+  account = await apply({ seats: 2, modifiedAt: "2027-06-25T00:00:00Z" }, "2027-06-25T00:00:00Z");
+  assert.deepEqual(creditPeriod(account), ["2027-06-19T10:00:00.000Z", "2027-07-19T10:00:00.000Z", 1000]);
+  assert.deepEqual(paidPeriod(db), year, "the paid year stays");
+
+  // the last month ends with the year, and only Polar's renewal starts another
+  account = await read("2027-12-01T00:00:00Z");
+  assert.deepEqual(creditPeriod(account), ["2027-11-19T10:00:00.000Z", "2027-12-19T10:00:00.000Z", 1000]);
+  spend(db, 5);
+  for (const after of ["2027-12-19T10:00:00Z", "2028-02-01T00:00:00Z"]) {
+    account = await read(after);
+    assert.deepEqual(creditPeriod(account), ["2027-11-19T10:00:00.000Z", "2027-12-19T10:00:00.000Z", 5], after);
+  }
+  // nor does an account that was last used months before the end get those of the last month, by itself
+  // or from a state that still names the year that is over
+  db.sqlite.exec("UPDATE account_plans SET period_start = '2027-06-19T10:00:00.000Z', period_end = '2027-07-19T10:00:00.000Z'");
+  const june = ["2027-06-19T10:00:00.000Z", "2027-07-19T10:00:00.000Z", 5];
+  assert.deepEqual(creditPeriod(await read("2027-12-20T00:00:00Z")), june);
+  account = await apply({ seats: 5, modifiedAt: "2027-12-19T10:00:01Z" }, "2027-12-19T10:00:02Z");
+  assert.deepEqual([...creditPeriod(account), account.seats_purchased], [...june, 4]);
+  account = await apply({ ...NEXT_PAID_YEAR, modifiedAt: "2027-12-19T10:00:05Z" }, "2027-12-19T10:00:10Z");
+  assert.deepEqual(creditPeriod(account), ["2027-12-19T10:00:00.000Z", "2028-01-19T10:00:00.000Z", 1000]);
+  assert.equal(account.billing_end, "2028-12-19T10:00:00.000Z");
+
+  // the end clears the paid period with the plan
+  account = await apply({ ...NEXT_PAID_YEAR, status: "canceled", ended: true, modifiedAt: "2028-01-02T00:00:00Z" }, "2028-01-02T00:00:00Z");
+  assert.deepEqual([account.plan, ...creditPeriod(account)], ["free", "2028-01-01T00:00:00.000Z", "2028-02-01T00:00:00.000Z", 100]);
+  assert.deepEqual(paidPeriod(db), [null, null, null, null]);
+});
+
+test("a change to the month scheduled for a paid year waits for its renewal; one to the year starts a new month at once", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields, now) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), new Date(now));
+  // paid by the month, then changed to the year: a new period, with the plan's full credits
+  let account = await apply({ interval: "month" }, NOW);
+  assert.deepEqual([account.billing_end, account.billing_interval, account.subscription_interval], ["2027-01-19T10:00:00.000Z", "month", "month"]);
+  spend(db, 3);
+  const year = { interval: "year", periodStart: "2026-12-22T08:00:00Z", periodEnd: "2027-12-22T08:00:00Z" };
+  account = await apply(year, "2026-12-22T08:00:02Z");
+  assert.deepEqual(creditPeriod(account), ["2026-12-22T08:00:00.000Z", "2027-01-22T08:00:00.000Z", 1000]);
+
+  // the scheduled change shows, and changes neither the period nor the credits
+  spend(db, 3);
+  account = await apply({ ...year, nextInterval: "month" }, "2027-01-05T00:00:00Z");
+  assert.deepEqual([account.plan, account.billing_interval, account.subscription_interval], ["plus", "year", "month"]);
+  assert.deepEqual([...creditPeriod(account), account.billing_end], ["2026-12-22T08:00:00.000Z", "2027-01-22T08:00:00.000Z", 3, "2027-12-22T08:00:00.000Z"]);
+  // the renewal pays by the month from then on
+  account = await apply({ interval: "month", periodStart: "2027-12-22T08:00:00Z", periodEnd: "2028-01-22T08:00:00Z" }, "2027-12-22T08:00:03Z");
+  assert.deepEqual([account.billing_interval, account.subscription_interval, account.billing_end], ["month", "month", "2028-01-22T08:00:00.000Z"]);
+  assert.deepEqual(creditPeriod(account), ["2027-12-22T08:00:00.000Z", "2028-01-22T08:00:00.000Z", 1000]);
+});
+
+test("a state from before the paid period leaves that period; another subscription's brings its own", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  const apply = (fields, now) => applySubscription(db, BILLING, "user-1", subscriptionState(fields), new Date(now));
+  await apply({ ...NEXT_PAID_YEAR, modifiedAt: "2027-12-19T10:00:05Z" }, "2027-12-19T10:00:10Z");
+  spend(db, 8);
+  // read before the renewal and applied after it, without a modified_at to tell
+  let account = await apply(PAID_YEAR, "2027-12-19T10:00:20Z");
+  assert.deepEqual([...creditPeriod(account), account.billing_end], ["2027-12-19T10:00:00.000Z", "2028-01-19T10:00:00.000Z", 8, "2028-12-19T10:00:00.000Z"]);
+  assert.deepEqual(paidPeriod(db), ["2027-12-19T10:00:00.000Z", "2028-12-19T10:00:00.000Z", "year", "year"]);
+  // so the next month renews its credits by itself
+  account = await getAccountPlan(db, BILLING, "user-1", new Date("2028-01-20T00:00:00Z"));
+  assert.deepEqual(creditPeriod(account), ["2028-01-19T10:00:00.000Z", "2028-02-19T10:00:00.000Z", 1000]);
+  // a state of the current period may move its end, and one that names no period leaves it
+  account = await apply({ ...NEXT_PAID_YEAR, periodEnd: "2028-12-20T10:00:00Z" }, "2028-01-20T00:00:00Z");
+  assert.equal(account.billing_end, "2028-12-20T10:00:00.000Z");
+  account = await apply({ interval: "year", periodStart: null, periodEnd: null }, "2028-01-20T00:00:00Z");
+  assert.equal(account.billing_end, "2028-12-20T10:00:00.000Z");
+  // another subscription's paid period replaces it, though it started earlier
+  await apply({ interval: "month", subscriptionId: "sub_2" }, "2028-01-20T00:00:00Z");
+  assert.deepEqual(paidPeriod(db), ["2026-12-19T10:00:00.000Z", "2027-01-19T10:00:00.000Z", "month", "month"]);
+});
+
+test("two requests that find a credit month of a paid year over renew it once", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  await applySubscription(db, BILLING, "user-1", subscriptionState(PAID_YEAR), NOW);
+  spend(db, 0);
+  const later = new Date("2027-01-20T00:00:00.000Z");
+  // the other request renews the month and spends 30 of its credits before this one writes
+  const racing = interrupted(db, /^UPDATE account_plans SET period_start/, async () => {
+    const other = await getAccountPlan(db, BILLING, "user-1", later);
+    assert.equal(other.plan_credits, 1000);
+    await reserveCredits(db, other, 30);
+  });
+  const account = await getAccountPlan(racing, BILLING, "user-1", later);
+  assert.deepEqual(creditPeriod(account), ["2027-01-19T10:00:00.000Z", "2027-02-19T10:00:00.000Z", 970]);
+
+  // Polar's word about the subscription, arriving at the same moment, gives them no second time
+  const month = new Date("2027-02-20T00:00:00.000Z");
+  const both = interrupted(db, /^UPDATE account_plans SET plan = \?1/, async () => {
+    await reserveCredits(db, await getAccountPlan(db, BILLING, "user-1", month), 40);
+  });
+  const state = await applySubscription(both, BILLING, "user-1", subscriptionState(PAID_YEAR), month);
+  assert.deepEqual(creditPeriod(state), ["2027-02-19T10:00:00.000Z", "2027-03-19T10:00:00.000Z", 960]);
+});
+
+test("a plan that changed while its credit month was renewed keeps its own allowance", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  planRow(db);
+  await applySubscription(db, BILLING, "user-1", subscriptionState(PAID_YEAR), NOW);
+  const later = new Date("2027-01-20T00:00:00.000Z");
+  const racing = interrupted(db, /^UPDATE account_plans SET period_start/, () => db.sqlite.exec("UPDATE account_plans SET plan = 'pro', plan_credits = 10000"));
+  const account = await getAccountPlan(racing, BILLING, "user-1", later);
+  assert.deepEqual([account.plan, account.plan_credits], ["pro", 10_000]);
+});
+
+test("a live subscription from before the paid period was stored waits for Polar, whose next word gives no credits twice", { skip: NO_SQLITE }, async () => {
+  const db = database(undefined, { before: "0015" });
+  const period = { period_start: "2026-12-19T10:00:00.000Z", period_end: "2027-01-19T10:00:00.000Z" };
+  planRow(db, { plan: "plus", plan_credits: 12, subscription_id: "sub_1", subscription_status: "active", subscription_plan: "plus", ...period });
+  db.sqlite.exec(readFileSync(new URL("0015_yearly_plans.sql", MIGRATIONS), "utf8"));
+  assert.deepEqual(paidPeriod(db), [null, null, null, null]);
+  assert.deepEqual([stored(db).plan_credits, stored(db).period_end], [12, period.period_end], "the migration changes no account");
+
+  // its month is over and Polar has not said that it renewed
+  const late = new Date("2027-01-19T11:00:00.000Z");
+  let account = await getAccountPlan(db, BILLING, "user-1", late);
+  assert.deepEqual([...creditPeriod(account), account.billing_end, account.billing_interval], [period.period_start, period.period_end, 12, null, null]);
+  // a state of the same period stores what was paid for, and gives nothing
+  account = await applySubscription(db, BILLING, "user-1", subscriptionState({ interval: "month" }), late);
+  assert.deepEqual(creditPeriod(account), [period.period_start, period.period_end, 12]);
+  assert.deepEqual(paidPeriod(db), [period.period_start, period.period_end, "month", "month"]);
+  // the renewal does
+  account = await applySubscription(db, BILLING, "user-1", subscriptionState({ interval: "month", periodStart: "2027-01-19T10:00:00Z", periodEnd: "2027-02-19T10:00:00Z" }), late);
+  assert.deepEqual(creditPeriod(account), ["2027-01-19T10:00:00.000Z", "2027-02-19T10:00:00.000Z", 1000]);
+});
+
+test("a credit period that began within the paid month gives no more credits in that month when it ends", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  // as migration 0013 left accounts on Enterprise: a period from then to the end of the calendar month
+  planRow(db, { plan: "pro", plan_credits: 400, subscription_id: "sub_1", subscription_status: "active", subscription_plan: "pro", period_start: "2026-12-19T11:00:00.000Z", period_end: "2027-01-01T00:00:00.000Z" });
+  const paid = { plan: "pro", interval: "month", periodStart: "2026-12-10T10:00:00Z", periodEnd: "2027-01-10T10:00:00Z" };
+  await applySubscription(db, BILLING, "user-1", subscriptionState(paid), NOW);
+  const account = await getAccountPlan(db, BILLING, "user-1", new Date("2027-01-02T00:00:00.000Z"));
+  assert.deepEqual([...creditPeriod(account), account.billing_end], ["2026-12-19T11:00:00.000Z", "2027-01-01T00:00:00.000Z", 400, "2027-01-10T10:00:00.000Z"]);
+});
+
 test("migration 0013 moves Enterprise accounts to Free, or to Pro while a subscription is live, without an early refill", { skip: NO_SQLITE }, async () => {
   // the database before the migration, with three accounts an admin put on Enterprise
   const db = database(undefined, { before: "0013" });
@@ -747,6 +1052,10 @@ test("migration 0013 moves Enterprise accounts to Free, or to Pro while a subscr
   assert.ok(!columns("users").includes("is_admin"));
   for (const gone of ["words_limit", "monthly_credits", "keys_per_project", "seats_limit"]) assert.ok(!columns("account_plans").includes(gone), gone);
 
+  // the migrations since, whose columns the Worker reads
+  for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql") && f >= "0014").sort()) {
+    db.sqlite.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
+  }
   // Polar's state of the current period: the plan it is on, and no refill
   const day = 24 * 60 * 60 * 1000;
   const at = (days) => new Date(Date.now() + days * day).toISOString();
@@ -827,8 +1136,12 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
 const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  const [{ Hono }, { transferRoutes }] = await Promise.all([import("hono"), import("../worker/routes/transfer.ts")]);
-  routeModules = { Hono, transferRoutes };
+  const [{ Hono }, { transferRoutes }, { billingRoutes }] = await Promise.all([
+    import("hono"),
+    import("../worker/routes/transfer.ts"),
+    import("../worker/billing.ts"),
+  ]);
+  routeModules = { Hono, transferRoutes, billingRoutes };
 }
 
 // Workers AI as the route calls it: the answer for a source text, `vi: <text>` unless `answers`
@@ -881,21 +1194,25 @@ function translatable(db, columns = {}) {
   planRow(db, { plan_credits: 4, purchased_credits: 10, words_used: 6, ...columns });
 }
 
-// Calls the route as user-1, with Workers AI played by `ai`. Errors answer as worker/index.ts
-// answers them.
-async function translate(db, ai, body = { language: "vi" }) {
-  const { Hono, transferRoutes } = routeModules;
-  const app = new Hono();
+// The routes mounted at `path`, called as user-1. Errors answer as worker/index.ts answers them.
+function mounted(path, routes) {
+  const app = new routeModules.Hono();
   app.use("*", async (c, next) => {
     c.set("actor", { type: "user", userId: "user-1", tokenId: "token-1" });
     await next();
   });
-  app.route("/v1/projects", transferRoutes);
+  app.route(path, routes);
   app.onError((e, c) =>
     typeof e.status === "number"
       ? c.json({ error: { code: e.code, message: e.message, details: e.details } }, e.status)
       : c.json({ error: { code: "internal", message: "Internal error" } }, 500),
   );
+  return app;
+}
+
+// Calls the route with Workers AI played by `ai`.
+async function translate(db, ai, body = { language: "vi" }) {
+  const app = mounted("/v1/projects", routeModules.transferRoutes);
   const background = [];
   const res = await app.request(
     "/v1/projects/core/translate",
@@ -972,6 +1289,108 @@ test("machine translation keeps the credits of the strings it stored, gives back
   assert.equal(failed.body.error.code, "plan_limit");
   assert.deepEqual(machineCells(full), {});
   assert.deepEqual(balances(full), { plan_credits: 4, purchased_credits: 10 });
+});
+
+// ---------- the billing routes, with Polar's answers written out ----------
+
+// Calls the billing routes on an instance with the settings `env`. `answers` are Polar's, as
+// "<method> <path>": [status, body], and `asked` lists its requests with the body of each.
+function selling(t, env, answers) {
+  const app = mounted("/v1/billing", routeModules.billingRoutes);
+  const asked = [];
+  t.mock.method(globalThis, "fetch", async (url, { method, body }) => {
+    const request = `${method} ${new URL(url).pathname}`;
+    asked.push([request, body === undefined ? null : JSON.parse(body)]);
+    const [status, answer] = answers[request] ?? [404, { error: "ResourceNotFound" }];
+    return Response.json(answer, { status });
+  });
+  const send = async (method, path, body) => {
+    const headers = { "content-type": "application/json" };
+    const res = await app.request(`/v1/billing${path}`, { method, headers, body: body && JSON.stringify(body) }, env);
+    return { status: res.status, body: await res.json() };
+  };
+  return { asked, send };
+}
+
+test("a plan without a yearly product is sold by the month only", { skip: NO_ROUTE }, async (t) => {
+  const db = database();
+  const monthly = (amount) => ({ recurring_interval: "month", prices: [{ amount_type: "fixed", price_amount: amount, price_currency: "usd" }] });
+  const { asked, send } = selling(
+    t,
+    { ...BILLING, POLAR_PRODUCT_PRO_YEARLY: "  ", DB: db },
+    {
+      "GET /v1/products/prod_plus": [200, monthly(900)],
+      "GET /v1/products/prod_pro": [200, monthly(2900)],
+      "GET /v1/customers/external/user-1": [200, { id: "cus_1" }],
+      "POST /v1/checkouts/": [201, { url: "https://polar.test/checkout/1" }],
+      "GET /v1/subscriptions/sub_1": [200, { id: "sub_1", status: "active", product_id: "prod_pro_yearly", recurring_interval: "year", seats: 1 }],
+      "PATCH /v1/subscriptions/sub_1": [200, { id: "sub_1" }],
+    },
+  );
+  const { plans } = (await send("GET", "/plans")).body;
+  assert.deepEqual(
+    plans.map((p) => [p.id, p.price?.amount, p.yearly]),
+    [["free", 0, null], ["plus", 900, null], ["pro", 2900, null]],
+  );
+  assert.deepEqual(asked.map(([request]) => request), ["GET /v1/products/prod_plus", "GET /v1/products/prod_pro"]);
+  asked.length = 0;
+
+  const notSold = async (body, name) => {
+    const res = await send("POST", "/checkout", body);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.deepEqual(res.body.error, {
+      code: "validation",
+      message: `${name} is not sold by the year on this instance: interval must be month`,
+      details: { field: "interval" },
+    });
+  };
+  await notSold({ product: "plus", interval: "year" }, "Plus");
+  await notSold({ product: "pro", interval: "year" }, "Pro");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(await send("POST", "/checkout", { product: "pro" }), { status: 200, body: { url: "https://polar.test/checkout/1" } });
+  assert.deepEqual(asked.at(-1)[1].products, ["prod_pro"]);
+  asked.length = 0;
+
+  // an account that pays by the year since the plan was sold so has to say the month
+  await applySubscription(db, BILLING, "user-1", subscriptionState({ ...PAID_YEAR, plan: "pro" }), NOW);
+  await notSold({ product: "plus" }, "Plus");
+  assert.deepEqual(asked, []);
+  assert.deepEqual(await send("POST", "/checkout", { product: "plus", interval: "month" }), { status: 200, body: { changed: true, effective: "next_period" } });
+  assert.deepEqual(asked, [
+    ["GET /v1/subscriptions/sub_1", null],
+    ["PATCH /v1/subscriptions/sub_1", { product_id: "prod_plus", proration_behavior: "next_period" }],
+  ]);
+});
+
+test("an instance without billing names its plans and sells none", { skip: NO_ROUTE }, async (t) => {
+  const { asked, send } = selling(t, { DB: database() }, {});
+  const { status, body } = await send("GET", "/plans");
+  assert.equal(status, 200);
+  assert.deepEqual([body.enabled, body.credit_packs], [false, []]);
+  assert.deepEqual(
+    body.plans.map((p) => [p.id, p.price, p.seat_price, p.yearly]),
+    [["free", null, null, null], ["plus", null, null, null], ["pro", null, null, null]],
+  );
+  assert.deepEqual(asked, []);
+});
+
+test("an answer of Polar's that names no customer opens no checkout", { skip: NO_ROUTE }, async (t) => {
+  const customer = "GET /v1/customers/external/user-1";
+  const answers = {};
+  const { asked, send } = selling(t, { ...BILLING, DB: database() }, answers);
+  t.mock.method(console, "error", () => {});
+  for (const polar of [
+    { [customer]: [200, {}] },
+    { [customer]: [200, { id: "" }] },
+    { [customer]: [200, ["cus_1"]] },
+    { "POST /v1/customers/": [201, { id: 5 }] },
+  ]) {
+    Object.assign(answers, { [customer]: undefined, "POST /v1/customers/": undefined }, polar);
+    asked.length = 0;
+    const res = await send("POST", "/checkout", { product: "plus" });
+    assert.deepEqual([res.status, res.body.error.code], [502, "billing_unavailable"], JSON.stringify(polar));
+    assert.ok(!asked.some(([request]) => request === "POST /v1/checkouts/"));
+  }
 });
 
 // ---------- the test server, with billing off ----------

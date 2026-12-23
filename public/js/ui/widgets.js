@@ -66,7 +66,7 @@ export function sure(btn, what = "", ask = "Sure?") {
   btn.classList.add("is-armed");
   if (text) text.textContent = ask;
   if (what || label) btn.setAttribute("aria-label", `${ask} ${what || label}`);
-  announce("Press again to confirm");
+  announce(`${ask} Press again to confirm`);
   btn.addEventListener("blur", takeBack, { signal: away.signal });
   btn.addEventListener(
     "keydown",

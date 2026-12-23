@@ -83,7 +83,9 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 
 ## Quick start
 
-Live instance: **https://locodeck.dan-tran.workers.dev**
+Live instance: **https://locodeck.dantech.app**
+
+Its old `workers.dev` address keeps answering the CLI, the API and MCP, and sends people who open it to this one.
 
 1. Open the URL, create an account, then a project: its name, the language it is written in (`en`) and the ones it should learn (`vi`, `ja`, …).
 2. Drop your base file on **Files**, or type strings by hand on **Strings**.
@@ -96,10 +98,10 @@ Live instance: **https://locodeck.dan-tran.workers.dev**
 One script tag, no build step on either side. Mark text with `data-lk`, the SDK swaps in the current translation, and translators edit it right on the running app:
 
 ```html
-<script src="https://locodeck.dan-tran.workers.dev/sdk/locodeck.js"></script>
+<script src="https://locodeck.dantech.app/sdk/locodeck.js"></script>
 <script>
   Locodeck.init({
-    baseUrl: "https://locodeck.dan-tran.workers.dev",
+    baseUrl: "https://locodeck.dantech.app",
     project: "my-app",
     apiKey: "ldk_prj_…",   // read scope to load, write scope to edit
     language: "vi",
@@ -124,15 +126,17 @@ Install it from the instance you use. The downloaded copy talks to that instance
 
 ```bash
 # macOS, Linux, WSL: installs to ~/.local/bin/locodeck (set LOCODECK_INSTALL_DIR to change)
-curl -fsSL https://locodeck.dan-tran.workers.dev/install.sh | sh
+curl -fsSL https://locodeck.dantech.app/install.sh | sh
 ```
 
 ```powershell
 # Windows PowerShell: installs to ~\.locodeck\bin and adds it to your PATH
-irm https://locodeck.dan-tran.workers.dev/install.ps1 | iex
+irm https://locodeck.dantech.app/install.ps1 | iex
 ```
 
 From a checkout of this repository, `node cli/bin/locodeck.mjs` runs the same CLI.
+
+A copy installed from an address that the instance had before keeps working. To move to the new address, install it again, run `locodeck logout`, log in, and run `locodeck init --project <slug> --base-url https://locodeck.dantech.app` in each linked folder. In CI, set `LOCODECK_BASE_URL` to the new address.
 
 ```bash
 # authenticate (user PAT)
@@ -215,20 +219,20 @@ Every instance is a remote MCP server at `https://<instance>/mcp` (Streamable HT
 
 Connect with OAuth: give the client the URL and approve the request on the locodeck consent screen. The client registers itself (dynamic client registration or a client ID metadata document), and you choose nothing but the account to sign in with.
 
-- claude.ai or Claude Desktop: add a custom connector with the URL `https://locodeck.dan-tran.workers.dev/mcp`.
+- claude.ai or Claude Desktop: add a custom connector with the URL `https://locodeck.dantech.app/mcp`.
 - ChatGPT: create a connector in developer mode with the same URL.
-- Claude Code: `claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/mcp`, then run `/mcp` to sign in.
-- Cursor (`~/.cursor/mcp.json`): `{ "mcpServers": { "locodeck": { "url": "https://locodeck.dan-tran.workers.dev/mcp" } } }`
-- VS Code (`.vscode/mcp.json`): `{ "servers": { "locodeck": { "type": "http", "url": "https://locodeck.dan-tran.workers.dev/mcp" } } }`
+- Claude Code: `claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp`, then run `/mcp` to sign in.
+- Cursor (`~/.cursor/mcp.json`): `{ "mcpServers": { "locodeck": { "url": "https://locodeck.dantech.app/mcp" } } }`
+- VS Code (`.vscode/mcp.json`): `{ "servers": { "locodeck": { "type": "http", "url": "https://locodeck.dantech.app/mcp" } } }`
 
 Or connect with a static token: send `Authorization: Bearer <token>` with a personal access token (`ldk_pat_…`, full access) or a project API key (`ldk_prj_…`, one project, limited to its scopes). With a project key the `project` argument is optional.
 
 ```bash
-claude mcp add --transport http locodeck https://locodeck.dan-tran.workers.dev/mcp \
+claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp \
   --header "Authorization: Bearer ldk_prj_…"
 ```
 
-Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with `LOCODECK_API_KEY`, the project key saved for `--project`, or your saved login. With a saved key the configuration holds no secret, and `--base-url` keeps it on the instance the key belongs to: `claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dan-tran.workers.dev`.
+Local agents that start MCP servers as commands can use the CLI as a stdio bridge. It forwards to `/mcp` of the configured instance with `LOCODECK_API_KEY`, the project key saved for `--project`, or your saved login. With a saved key the configuration holds no secret, and `--base-url` keeps it on the instance the key belongs to: `claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dantech.app`.
 
 ```json
 {
@@ -366,10 +370,10 @@ These routes serve [plans and billing](#plans-and-billing). On an instance witho
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/v1/billing/plans` | plans with their prices, seat prices (`seat_price`, Plus and Pro) and limits, and the credit packs (no auth): `{enabled, plans, credit_packs}`, amounts in cents |
-| GET | `/v1/billing` | the signed-in account's plan, limits, words used, AI credits, subscription and `seats: {allowed, used, purchased, for_sale}`, and whether the customer portal opens for it (`portal`: it has a subscription or bought a credit pack) |
-| POST | `/v1/billing/seats` | `{seats, expected?}`: the member seats of a Plus or Pro subscription, 0 to 1,000, at least the seats in use, starting from the subscription as Polar has it now → `{seats: {allowed, used, purchased}}`; `expected` is the member seats the change was confirmed from, and when Polar has another count now the answer is 409 with `details.purchased` and nothing is billed |
-| POST | `/v1/billing/checkout` | `{product: "plus" \| "pro" \| <credit pack product ID>}` → `{url}` of a Polar checkout; with an active subscription, Plus and Pro switch it instead → `{changed: true, effective: "now" \| "next_period"}` |
+| GET | `/v1/billing/plans` | plans with their prices, seat prices (`seat_price`, Plus and Pro) and limits, and the credit packs (no auth): `{enabled, plans, credit_packs}`, amounts in cents; `yearly: {price, seat_price}` is what a plan costs by the year, null when it is sold by the month only |
+| GET | `/v1/billing` | the signed-in account's plan and how it is paid (`plan.interval`: `month` or `year`), limits, words used, AI credits, subscription (`plan` and `interval` from its next renewal, `current_period_end`) and `seats: {allowed, used, purchased, for_sale}`, and whether the customer portal opens for it (`portal`: it has a subscription or bought a credit pack) |
+| POST | `/v1/billing/seats` | `{seats, expected?, plan?, interval?}`: the member seats of a Plus or Pro subscription, 0 to 1,000, at least the seats in use, starting from the subscription as Polar has it now → `{seats: {allowed, used, purchased}}`; `expected` is the member seats the change was confirmed from, `plan` and `interval` what it was priced on, and when Polar has something else now the answer is 409 with that in `details` and nothing is billed |
+| POST | `/v1/billing/checkout` | `{product: "plus" \| "pro" \| <credit pack product ID>, interval?: "month" \| "year", expected?: "checkout" \| "now" \| "next_period", seats?}` → `{url}` of a Polar checkout; with an active subscription, Plus and Pro switch it instead → `{changed: true, effective: "now" \| "next_period"}`; without `interval` a plan is paid the way the account pays now, or by the month; `expected` is what the user was told it does and `seats` the member seats a switch billed now was priced for, and when it would do something else by now the answer is 409 and nothing is changed or billed; a credit pack takes `product` alone |
 | POST | `/v1/billing/portal` | → `{url}` of the Polar customer portal |
 | POST | `/v1/billing/webhook` | Polar's webhook deliveries, signed with `POLAR_WEBHOOK_SECRET`; a bad or stale signature gets 401, and a delivery received again changes nothing |
 
@@ -430,13 +434,13 @@ An instance that sells locodeck as a service can limit each account by a plan, w
 
 | | Free | Plus | Pro |
 |---|---|---|---|
-| Price | $0 | $9 a month | $29 a month |
+| Price | $0 | $9 a month or $75.60 a year | $29 a month or $243.60 a year |
 | Words stored | 20,000 | 100,000 | Unlimited |
 | AI credits a month | 100 | 1,000 | 10,000 |
 | API keys per project | 1 | 5 | Unlimited |
-| Seats for people you invite | None | $9 a person a month | $9 a person a month |
+| Seats for people you invite | None | $9 a person a month or $75.60 a year | $9 a person a month or $75.60 a year |
 
-Every plan has every feature; plans differ only in the figures above. Credit packs add AI credits on any plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. The prices the dashboard shows come from the Polar products, read again at most every 10 minutes, so a price change needs only Polar; the limits are `PLANS` in `worker/plans.ts`. The dashboard's Plan page has the account's plan, what it uses, plan changes, seats and the credit packs, and visitors see the prices on a public page, `#/pricing`.
+Every plan has every feature; plans differ only in the figures above. Paying by the year costs 30% less than twelve months of the same plan, whose AI credits still come every month. Credit packs add AI credits on any plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. The prices the dashboard shows come from the Polar products, read again at most every 10 minutes, so a price change needs only Polar; the limits are `PLANS` in `worker/plans.ts`. The dashboard's Plan page has the account's plan, what it uses, plan changes, seats and the credit packs, and visitors see the prices on a public page, `#/pricing`.
 
 A plan belongs to the account that owns a project: whoever writes to the project, the owner, a member of the owner's team, a project API key or a connected app, uses the owner's words and credits. A request that needs more than the plan allows gets HTTP 402 with code `plan_limit` and changes nothing; machine translation instead does what the credits allow, as [AI credits](#ai-credits) describes. The error's `details` hold `limit` (`words`, `credits`, `api_keys` or `seats`), `plan`, `used`, `allowed` (null is unlimited), `needed` and `upgrade_url`, the dashboard's Plan page. The dashboard shows the message with an Upgrade button, and the REST API, the MCP tools and the CLI get the same error.
 
@@ -452,9 +456,9 @@ A write is refused only when it makes the texts it changes longer in words, coun
 
 ### AI credits
 
-One AI credit is one source word machine translated into one language: a base text of 5 words costs 5 credits for each language it is translated into. The plan's monthly credits renew each period and do not roll over. Free periods are UTC calendar months; Plus and Pro follow the Polar billing period. Purchased credits, from credit packs, never expire and are spent after the plan's. A refunded credit pack takes its credits back, down to 0 at most.
+One AI credit is one source word machine translated into one language: a base text of 5 words costs 5 credits for each language it is translated into. The plan's credits renew every month and do not roll over. Free's months are UTC calendar months. Those of Plus and Pro are counted from the day the period paid for in Polar started: a plan paid by the month has that period as its month, and one paid by the year gets the next month's credits with the first request after a month ends, for as long as the year runs. Purchased credits, from credit packs, never expire and are spent after the plan's. A refunded credit pack takes its credits back, down to 0 at most.
 
-`POST /translate` translates the strings that fit both the owner's credits and the instance's [daily character cap](#rate-limits-and-costs), which still applies, and lists the others in `deferred_keys`. When strings fit today's characters but none fits the credits, it answers 402 `plan_limit`. The credits of strings that fail, come back empty or cannot be stored go back. Every result reports the owner's balance after the call in `credits`: `plan` (what is left of the plan's credits this period, null when they are unlimited), `purchased` and `period_end`, when the plan's credits renew. On an instance without plans, `credits` is null.
+`POST /translate` translates the strings that fit both the owner's credits and the instance's [daily character cap](#rate-limits-and-costs), which still applies, and lists the others in `deferred_keys`. When strings fit today's characters but none fits the credits, it answers 402 `plan_limit`. The credits of strings that fail, come back empty or cannot be stored go back. Every result reports the owner's balance after the call in `credits`: `plan` (what is left of the plan's credits this month, null when they are unlimited), `purchased` and `period_end`, when the plan's credits renew. On an instance without plans, `credits` is null.
 
 Automatic machine translation (auto-MT) takes the credits for each language before it calls the model, and stops quietly when the credits or the words run out: the remaining languages stay missing like any untranslated string.
 
@@ -464,9 +468,9 @@ The limit is checked when a key is created: in the dashboard, with `POST /api-ke
 
 ### Upgrades, downgrades and cancellation
 
-Plans and credit packs are bought on the Plan page through Polar's checkout, and the account changes once Polar's webhook reaches the instance. With an active subscription, switching from Plus to Pro applies at once, with Pro's full monthly credits, and Polar bills the prorated difference for the rest of the period; the seats bought stay, and if Polar's switched subscription has fewer, the instance sets them again, billed at once. Switching from Pro to Plus takes effect at the next period, and the Plan page shows the change waiting. A subscription set to cancel at the end of its period is not switched (409): resume it first, with Keep on the Plan page, which opens Polar's customer portal. An upgrade checks this, and the plan, on the subscription as Polar has it at that moment, so a cancellation made in the portal counts before its webhook arrives. To cancel, choose Invoices, card, cancel on the Plan page, which opens the same portal. Deleting the account ends the subscription at once instead, without a refund, as [Deleting an account](#deleting-an-account) describes. The plan returns to Free when the subscription ends, also when its product is no longer `POLAR_PRODUCT_PLUS` or `POLAR_PRODUCT_PRO`. Nothing is deleted: an account over Free's limits keeps its translations and keys, and writes that add words and new keys are refused until there is room.
+Plans and credit packs are bought on the Plan page through Polar's checkout, and the account changes once Polar's webhook reaches the instance. With an active subscription, a switch that takes nothing away applies at once, and Polar bills the difference: from Plus to Pro, from the month to the year, or both together. The account then has its plan's full monthly credits. Going from the month to the year starts the year that day. The seats bought stay. Every other switch, from Pro to Plus or from the year to the month, takes effect at the next renewal, so the account keeps what it paid for, and the Plan page shows the change waiting; the last one asked for is the one that applies. A subscription set to cancel at the end of its period is not switched (409): resume it first, with Keep on the Plan page, which opens Polar's customer portal. Every switch checks this, the plan and how it is paid on the subscription as Polar has it at that moment, so a cancellation made in the portal counts before its webhook arrives. When Polar cannot charge the card for a switch that applies at once or for seats added, nothing changes and the answer is 409: choose another card in the portal, then try again. When Polar does not say whether it made such a change, the answer is 502 with `details.unconfirmed`, since the card may have been charged: the account shows the change once Polar reports it, and asking again charges nothing twice. To cancel, choose Invoices, card, cancel on the Plan page, which opens the same portal. Deleting the account ends the subscription at once instead, without a refund, as [Deleting an account](#deleting-an-account) describes. The plan returns to Free when the subscription ends, also when its product is no longer one the instance sells. Nothing is deleted: an account over Free's limits keeps its translations and keys, and writes that add words and new keys are refused until there is room.
 
-Polar delivers webhooks in no particular order and retries failed ones for hours, so a subscription event only tells the instance that the subscription changed: the instance then reads the subscription's current state from Polar and applies it, unless the account already holds a later state of the same subscription by Polar's `modified_at`. A late or repeated event therefore never puts an account back on a plan its subscription no longer gives, nor gives a period's credits twice. A subscription that was canceled, expired before its first payment or left unpaid stays ended, and `subscription.revoked` ends the account's subscription even when Polar's API still reports it live, since a revocation is final.
+Polar delivers webhooks in no particular order and sends a failed one again for about half an hour, so a subscription event only tells the instance that the subscription changed: the instance then reads the subscription's current state from Polar and applies it, unless the account already holds a later state of the same subscription by Polar's `modified_at`. A late or repeated event therefore never puts an account back on a plan its subscription no longer gives, nor gives a period's credits twice. When Polar's API does not show yet what an event reports, the delivery gets 502 and Polar sends it again. When no event comes about a renewal or an end, the hourly cron makes up for it: from Polar it reads the subscriptions whose paid period ended more than an hour ago, and every other live one once a week. Nothing makes up for the event of a purchase, be it a plan or a credit pack: see [After Polar's events were lost](#after-polars-events-were-lost). A subscription that was canceled, expired before its first payment or left unpaid stays ended, and `subscription.revoked` ends the account's subscription even when Polar's API still reports it live, since a revocation is final.
 
 ### No account manages another
 
@@ -478,7 +482,7 @@ A project's owner invites people into the projects they own from the Team page, 
 
 There is one member role. Members do everything in the owner's projects that the owner does, keys, languages, translations, import and export, machine translation, screenshots, webhooks, project API keys and approving `locodeck login --project` in the browser, except renaming or deleting the project, managing its members and its billing, which get 403 `forbidden`. What members write counts against the owner's plan: the owner's words, AI credits and API keys per project. The daily write budget under [Rate limits and costs](#rate-limits-and-costs) is each person's own: a member's requests use theirs, in the owner's projects too, and project API keys use the owner's. A project API key or a webhook records who created it, and one a member created works only while that member has access to the project: once they are removed or leave, requests with their keys get 401 `unauthorized` and nothing is delivered to their webhooks, and while their seat is suspended the keys get 403 `seat_suspended`. A webhook counts as created by whoever last pointed it at a new URL, so a member who points the owner's webhook at their own server gets nothing more once removed, and the owner pointing it elsewhere makes it the owner's again. A `locodeck login --project` request a member approved gives no key once they have lost access. Nothing is deleted: the keys and webhooks work again once the member has access again, and the project's settings show who created each one and which are on hold. The keys and webhooks of a member who deletes their account stay on hold, shown as created by "Deleted account", until the owner deletes them. Keys and webhooks the owner created always work. Members see the owner's projects they work in on their project list with the owner's name; the CLI and the MCP server work on them with the member's token as on their own.
 
-On an instance that sells plans, each person on an owner's team holds one seat, however many of the owner's projects they work in, and so does each pending invite. Plus and Pro sell seats at $9 a person a month, with none included; Free cannot invite (402 `plan_limit` with `limit: "seats"`). The owner buys seats ahead on the Plan page: seats added are billed at once, prorated, and seats removed are credited on the next invoice. Seats cannot go below the people holding them: remove someone or cancel an invite first. Lowering seats takes effect for invites before Polar is asked, and a state of the subscription that Polar reports with no change newer than the one the decrease started from cannot put the previous count back. When Polar's answer is lost (a timeout or a server error), the lower count stays until Polar reports a newer state of the subscription. After 2 minutes without one, the next state Polar reports settles it, and the hourly task reads the subscription from Polar to settle it if none comes. Only a change Polar refuses puts the previous count back at once. An invite without a free seat is refused with 402 `plan_limit`.
+On an instance that sells plans, each person on an owner's team holds one seat, however many of the owner's projects they work in, and so does each pending invite. Plus and Pro sell seats at $9 a person a month, or $75.60 a person a year on a plan paid by the year, with none included; Free cannot invite (402 `plan_limit` with `limit: "seats"`). The owner buys seats ahead on the Plan page: seats added are billed at once, prorated, and seats removed are credited on the next invoice, which on a plan paid by the year may be its renewal. Seats cannot go below the people holding them: remove someone or cancel an invite first. Lowering seats takes effect for invites before Polar is asked, and a state of the subscription that Polar reports with no change newer than the one the decrease started from cannot put the previous count back. When Polar's answer is lost (a timeout or a server error), the lower count stays until Polar reports a newer state of the subscription. After 2 minutes without one, the next state Polar reports settles it, and the hourly task reads the subscription from Polar to settle it if none comes. Only a change Polar refuses puts the previous count back at once. An invite without a free seat is refused with 402 `plan_limit`.
 
 When an owner has fewer seats than people, because seats were lowered in Polar's customer portal, a payment failed or the subscription ended, the people who joined last are suspended: their requests to the owner's projects get 403 `seat_suspended`, and their project list shows the project as paused. Nothing is deleted. On the Team page the owner can swap a suspended person with the last one who has a seat, which suspends that one instead, and everyone comes back on their own once there are seats for them again. Suspension is worked out at each request from the seats and the join order, so it follows Polar's webhooks in whatever order they arrive.
 
@@ -541,6 +545,25 @@ When you upgrade an existing instance, run step 3 again before `npx wrangler dep
 
 `wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses, password reset links older than a day, images of deleted screenshots that R2 did not delete at once, and daily usage totals and ids of deleted accounts older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them. Its `vars` hold the daily limits (`MT_DAILY_CHAR_LIMIT`, `ACCOUNT_DAILY_WRITE_LIMIT`, `DAILY_WRITE_LIMIT`, `RESET_EMAIL_DAILY_LIMIT`); on the Workers Free plan, lower the write budgets as [Rate limits and costs](#rate-limits-and-costs) describes.
 
+### Give it its own address
+
+A new instance answers at a `workers.dev` address. To use a domain of yours, such as `locodeck.example.com`, attach it in the Cloudflare dashboard: open the Worker under Workers & Pages, then Settings > Domains & Routes > Add > Custom Domain. The domain has to be active in the same Cloudflare account. Cloudflare makes its DNS record and certificate.
+
+Do not put the domain in `wrangler.jsonc`. Once that file has a route, `npx wrangler deploy` turns the `workers.dev` address off, and every program that still uses it stops working.
+
+The instance then answers at both addresses. To move people to the new one, store two settings. Each command asks for its value:
+
+```bash
+npx wrangler secret put SITE_URL         # the address people open: https://locodeck.example.com
+npx wrangler secret put SITE_OLD_HOSTS   # the hosts it had before, separated by commas: locodeck.example.workers.dev
+```
+
+Pages move: the dashboard, `/demo`, `/device`, `/pricing`, `/terms` and `/privacy`. Whoever opens one at an old host gets the same page at the new address, and links into the dashboard keep working. Everything programs use keeps answering where they ask: the REST API, MCP and the sign-in of connected apps, the installers, the CLI and the SDK. People log in again at the new address, because a browser keeps a login for one address only.
+
+If sign-up asks for the [Turnstile check](#turn-on-bot-protection-at-sign-up), add the new hostname to the widget first, and to `TURNSTILE_HOSTNAMES` if you set it. The check does not run on a hostname that the widget does not know, and then nobody can sign up.
+
+Like `SITE_OPERATOR` below, the two are secrets only to keep them out of `wrangler.jsonc`. To go back, run `npx wrangler secret delete SITE_OLD_HOSTS`. Browsers remember a move for up to an hour.
+
 ### Turn on bot protection at sign-up
 
 Sign-up can require a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check, which makes creating accounts in bulk much harder. It is off until both parts below are set; with only one of them, sign-up stays open without a check.
@@ -561,7 +584,7 @@ Someone who is not signed in lands on log in, which suits an instance that is on
 ```bash
 npx wrangler secret put SITE_OPERATOR   # the person or company that runs it, as the terms name them
 npx wrangler secret put SITE_CONTACT    # the email address people can write to
-npx wrangler secret put SITE_COUNTRY    # the country whose law the terms follow
+npx wrangler secret put SITE_COUNTRY    # the country whose law applies, on both pages
 ```
 
 They are secrets only to keep them out of `wrangler.jsonc`, which everyone who hosts a copy starts from: the pages show them, and so does `GET /v1/auth/config`. `SITE_OPERATOR` turns the pages on, and the pages mark the place of the other two until they are set. Remove it with `npx wrangler secret delete SITE_OPERATOR` to go back.
@@ -582,19 +605,31 @@ On the Workers Free plan, Cloudflare delivers only to addresses verified in your
 
 ### Turn on plans and billing with Polar
 
-[Plans and billing](#plans-and-billing) turn on only when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. With any of them missing, the instance has no plan limits and no Plan page.
+[Plans and billing](#plans-and-billing) turn on only when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. With any of them missing, the instance has no plan limits and no Plan page. `POLAR_PRODUCT_PLUS_YEARLY` and `POLAR_PRODUCT_PRO_YEARLY` are optional: a plan without one is sold by the month only. Once somebody pays by the year, keep them (step 3).
 
 Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https://sandbox.polar.sh) with a sandbox token, and set `POLAR_SERVER` to `"sandbox"`. The sandbox and production have separate organizations, products, tokens and webhook secrets, so repeat the steps in production when you switch, and remove `POLAR_SERVER` or set it to `"production"`.
 
 1. Create an organization on [Polar](https://polar.sh). Under Settings > Subscriptions, keep Allow multiple subscriptions off, as it is by default, so a customer has at most one active subscription: an account follows one subscription, and with two active ones it would follow whichever changed last while both bill.
-2. Under Catalog, create the products. Plus and Pro are recurring products billed every month and priced per seat, where the first seat is the owner's and each further seat is a person on the owner's team: Plus has a seat-based price of $9 a seat with a minimum of 1 seat, and Pro a fixed price of $20 plus a seat-based price of $9 a seat with a minimum of 1 seat. A subscription's member seats are its seats less one, so the plans cost $9 and $29 for the owner alone, as in the plans table. The credit packs are three one-time products with fixed prices ($5, $20 and $60).
-3. Put the product IDs in `wrangler.jsonc` under `vars`. Keep a product configured while it has subscribers: a subscription to a product the instance no longer sells still ends its plan when it ends, but its renewals give no credits. Keep a credit pack's credits as they are once it has sold; to sell a different pack, create a new product. Refunds and late payments of an order are worked out with the pack's credits at the time they arrive.
+2. Under Catalog, create the products. Plus and Pro are recurring products priced per seat, where the first seat is the owner's and each further seat is a person on the owner's team. Each is one product billed every month and, to sell it by the year too, another billed every year, all with a minimum of 1 seat:
+
+   | Product | Billed | Fixed price | Price of a seat |
+   |---|---|---|---|
+   | Plus | every month | none | $9 |
+   | Pro | every month | $20 | $9 |
+   | Plus by the year | every year | none | $75.60 |
+   | Pro by the year | every year | $168 | $75.60 |
+
+   A subscription's member seats are its seats less one, so the plans cost $9 and $29 a month, or $75.60 and $243.60 a year, for the owner alone, as in the plans table. The credit packs are three one-time products with fixed prices ($5, $20 and $60). Make every product private in Polar: a plan then changes only on the Plan page, where the rules above hold.
+3. Put the product IDs in `wrangler.jsonc` under `vars`. Keep a product configured while it has subscribers: a subscription to a product that is not configured still ends its plan when it ends, but its renewals give no credits, and seats bought for it do not arrive. To stop selling a product, archive it in Polar instead: Polar then refuses new checkouts of it and switches to it, while the subscriptions it has go on. Keep a credit pack's credits as they are once it has sold; to sell a different pack, create a new product. Refunds and late payments of an order are worked out with the pack's credits at the time they arrive.
 
    ```jsonc
    "vars": {
      // the daily limits stay as they are
      "POLAR_PRODUCT_PLUS": "<Plus product ID>",
      "POLAR_PRODUCT_PRO": "<Pro product ID>",
+     // the plans by the year; leave one out to sell that plan by the month only
+     "POLAR_PRODUCT_PLUS_YEARLY": "<Plus by the year product ID>",
+     "POLAR_PRODUCT_PRO_YEARLY": "<Pro by the year product ID>",
      // productId:credits for each credit pack, separated by commas: a pack adds the credits given here
      "POLAR_CREDIT_PACKS": "<5,000 pack ID>:5000,<25,000 pack ID>:25000,<100,000 pack ID>:100000",
      // only while you try it in Polar's sandbox
@@ -602,11 +637,13 @@ Try it in Polar's sandbox first: do the steps below at [sandbox.polar.sh](https:
    }
    ```
 
-4. Under Settings > Access Tokens, create an organization access token with the scopes `products:read`, `checkouts:write`, `customer_sessions:write`, `customers:write` (which ends the subscription of a deleted account), `subscriptions:read` and `subscriptions:write` (which also covers changing a subscription's seats). Store it with `npx wrangler secret put POLAR_ACCESS_TOKEN`, which asks for it.
-5. Under Settings > Webhooks, add an endpoint with the URL `https://<instance>/v1/billing/webhook` and the format Raw, and select the events `subscription.created`, `subscription.active`, `subscription.updated`, `subscription.canceled`, `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.cycled`, `order.paid` and `order.refunded`. Copy the endpoint's secret (`whsec_…`) and store it with `npx wrangler secret put POLAR_WEBHOOK_SECRET`. For each subscription event the instance reads the subscription from Polar's API with the token; while that fails, the delivery gets 502 and Polar retries it.
+4. Under Settings > Access Tokens, create an organization access token with the scopes `products:read`, `checkouts:write`, `customer_sessions:write`, `customers:write` (which makes each account's customer, and ends the subscription of a deleted account), `subscriptions:read` and `subscriptions:write` (which also covers changing a subscription's seats). Store it with `npx wrangler secret put POLAR_ACCESS_TOKEN`, which asks for it.
+5. Under Settings > Webhooks, add an endpoint with the URL `https://<instance>/v1/billing/webhook` and the format Raw, and select the events `subscription.created`, `subscription.active`, `subscription.updated`, `subscription.canceled`, `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due`, `subscription.cycled`, `order.paid` and `order.refunded`. Copy the endpoint's secret (`whsec_…`) and store it with `npx wrangler secret put POLAR_WEBHOOK_SECRET`. For each subscription event the instance reads the subscription from Polar's API with the token; while that fails, or the answer is older than the event, the delivery gets 502 and Polar retries it.
 6. Apply the migrations with `npx wrangler d1 migrations apply locodeck --remote`, then deploy with `npx wrangler deploy`.
 
 `GET /v1/auth/config` then reports `billing: true`, the Plan page appears in the sidebar, and `#/pricing` shows the prices to visitors: log in and sign up link to it, or the landing page where the instance [shows public pages](#show-public-pages). Every account that existed before migration `0009_account_plans.sql` starts on Free and moves to Plus or Pro by subscribing.
+
+Every account has its own customer in Polar, made before its first checkout, so the payment page opens with the account's email and nobody types it. Polar takes only email addresses that receive mail, in the sandbox too: when it does not take an account's address, checkout answers 409 and nothing is bought.
 
 Teams made while billing was off keep their people, but Free has no seats and Plus and Pro start with none bought, so turning billing on suspends every member of those teams (see [Teams and seats](#teams-and-seats)). Their owners buy seats on the Plan page once they subscribe to Plus or Pro; nothing is deleted meanwhile. Check the teams on the instance before going live, and tell their owners.
 
@@ -616,6 +653,38 @@ Without billing, no words are counted and no account total moves, so writes cost
 npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state WHERE name = 'words_cursor'"
 ```
 
+### After Polar's events were lost
+
+Polar tries an event ten times within about half an hour. Once ten events in a row have failed it turns the endpoint off, tells the organization's members by email, and makes no events until the endpoint is on again. The hourly cron finds a renewal or an end that was missed, but only of a subscription the account already has. A plan or a credit pack bought in that time has to be looked for:
+
+1. Under Settings > Webhooks in Polar, see that the endpoint is enabled, and redeliver the `subscription.*`, `order.paid` and `order.refunded` events that failed or were skipped.
+2. If the endpoint was off, look through Polar's subscriptions and orders for what was bought in that time, and get it to the accounts as follows.
+
+For a plan, change the subscription's metadata. Polar then reports the subscription again, nobody is charged, and the account whose ID is the external ID of its customer has the plan, the credits and the seats within seconds. Two cases are different:
+
+- The customer has no external ID. Then only `user_id` in the metadata names the account, and this would replace it. If that account was deleted, cancel the subscription in Polar.
+- The customer has two live subscriptions. An account follows the one reported last, so cancel and refund the other one first.
+
+Make an access token with the scope `subscriptions:write` under Settings > Access Tokens, and delete it afterwards. Polar reports the subscription only when the text is a new one:
+
+```bash
+curl -X PATCH "https://api.polar.sh/v1/subscriptions/<subscription ID>" -H "authorization: Bearer <access token>" -H "content-type: application/json" -d '{"metadata": {"reported_again": "<date and time>"}}'
+```
+
+To see that it arrived:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "SELECT user_id, plan FROM account_plans WHERE subscription_id = '<subscription ID>'"
+```
+
+A credit pack cannot be reported again. For an order that was paid and not refunded, record it and add the credits `POLAR_CREDIT_PACKS` gives the product. Copy both IDs from the order in Polar, where the account's ID is the external ID of the customer:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note) VALUES ('<order ID>', '<account ID>', 'purchase', <credits>, '<order ID>', 'Entered by hand'); UPDATE account_plans SET purchased_credits = purchased_credits + <credits> WHERE user_id = '<account ID>'"
+```
+
+`UNIQUE constraint failed` means that the order is recorded already, and `FOREIGN KEY constraint failed` that no account has this ID: copy it again, and if it is right, the account was deleted. Nothing changes in either case. Refund the rest of an order that was refunded in part, so that the person can buy the pack again. Orders of subscriptions need no entry.
+
 ## Development & testing
 
 ```bash
@@ -624,7 +693,7 @@ npm run dev     # wrangler dev --local on :8787
 npm test        # real workerd + real local D1 + local R2, plus CLI and MCP end-to-end, then a second server with billing on
 ```
 
-Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner or an active member decides, once, before it expires, and the key is handed out once), cover teams with billing off (invites, what members may and may not do, removal and Leave), reset passwords with the links in the emails `wrangler dev` writes to files, delete an account and look for anything left of it, and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. All of these run with billing off, as an instance without Polar does. A second server then starts with billing on, on port 8789 with its own state in `.wrangler/test-state-billing` and its Polar API (`POLAR_API_URL`) pointed at a stand-in for Polar on port 8790 with fake products. Against it, the plans suite checks each plan limit on each write path, the 402 `plan_limit` envelope and the hourly cron's word counts, the billing suite checks checkout and webhooks, the seats suite checks buying seats, the seats Polar reports, suspension and what members write, and the account-billing suite checks that a deleted account pays nothing more; the last three serve the Polar stand-in in `test/polar-stand-in.mjs`, which sells Plus and Pro per seat. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
+Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner or an active member decides, once, before it expires, and the key is handed out once), cover teams with billing off (invites, what members may and may not do, removal and Leave), reset passwords with the links in the emails `wrangler dev` writes to files, delete an account and look for anything left of it, and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. All of these run with billing off, as an instance without Polar does. A second server then starts with billing on, on port 8789 with its own state in `.wrangler/test-state-billing` and its Polar API (`POLAR_API_URL`) pointed at a stand-in for Polar on port 8790 with fake products. Against it, the plans suite checks each plan limit on each write path, the 402 `plan_limit` envelope and the hourly cron's word counts, the billing suite checks checkout, each account's customer in Polar, plans paid by the month and by the year, switches between them and webhooks, the seats suite checks buying seats, the seats Polar reports, suspension and what members write, and the account-billing suite checks that a deleted account pays nothing more; the last three serve the Polar stand-in in `test/polar-stand-in.mjs`, which sells Plus and Pro per seat, by the month and by the year. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
 
 ## Agent integration
 

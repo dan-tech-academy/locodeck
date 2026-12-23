@@ -1,7 +1,8 @@
 // Plan: what the account pays for and holds, the seats of its team, and more AI credits. Looking at
-// another plan shows its price for the same team and what it holds; a button switches to it. Payments
-// happen on Polar's pages; the account changes here once Polar's webhook reaches the API, so a return
-// from checkout waits a bounded while for that. Seat changes answer with the new count at once.
+// another plan, or at the other way to pay, by the month or by the year, shows its price for the same
+// team and what it holds; a button switches to it. Payments happen on Polar's pages; the account changes
+// here once Polar's webhook reaches the API, so a return from checkout waits a bounded while for that.
+// Seat changes answer with the new count at once.
 import { api } from "../api.js";
 import { getBilling, keepPaying, takePaying } from "../session.js";
 import { setQuery } from "../router.js";
@@ -11,26 +12,33 @@ import { wave } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, emptyState, errorBox, pageBar, setBusy, showErrorBox, sure, unask } from "../ui/widgets.js";
 import {
+  INTERVALS,
   MAX_SEATS,
   SEAT_PLANS,
   billingChanged,
   billingMarks,
   creditsLeft,
+  intervalSwitch,
   isUnlimited,
+  ownSeatPrice,
   packLabel,
   planColor,
-  planFigures,
   planName,
   planRank,
   priceLabel,
+  priceParts,
   readSeatCount,
   safeUrl,
+  teamPrice,
   usagePercent,
+  yearlyOff,
 } from "../plans.js";
 
 // After a checkout or an immediate plan switch: ask again every 3 seconds for 30 seconds at most.
 const POLL_EVERY_MS = 3000;
 const POLL_FOR_MS = 30000;
+
+const INTERVAL_WORDS = { month: "monthly", year: "yearly" };
 
 // Subscription states in which Polar switches the plan in place instead of opening a checkout.
 const LIVE_SUBSCRIPTION = ["active", "trialing", "past_due"];
@@ -42,6 +50,9 @@ const PACK_SIZES = [104, 140, 184];
 const PACK_COLORS = ["lime", "mint", "amber"];
 
 const boughtSeats = (account) => Math.max(Number(account?.seats?.purchased) || 0, 0);
+
+// How a live subscription is paid now, "month" or "year"; null when nothing is being paid.
+const paidBy = (account) => (isLive(account) ? account.plan?.interval || "month" : null);
 
 function wait(ms, signal) {
   return new Promise((resolve) => {
@@ -86,37 +97,77 @@ export function portalButton(account) {
 
 // ---------- the plan being looked at ----------
 
-// Its price for the seats the account has, or is about to have: { amount: "$36", line: "a month with
-// 3 seats" }.
-export function planPrice(plan, seats) {
-  const sells = SEAT_PLANS.includes(plan?.id);
-  const n = sells ? seats : 0;
-  const { amount, period } = planFigures(plan, { people: n + 1 });
-  if (!amount) return { amount: "", line: period };
-  return { amount, line: [period, n ? `with ${plural(n, "seat")}` : "for one person"].filter(Boolean).join(" ") };
+// How the page starts: as chosen on Pricing, else as the account pays, else by the year.
+export const startInterval = (account, asked) => (INTERVALS.includes(asked) ? asked : account.plan?.interval || "year");
+
+// How the plan being looked at would be paid: as pressed when it is sold both ways, else by the month.
+// The account's own plan is paid as it is, also when it is no longer sold so.
+export function intervalFor(account, plan, pressed) {
+  if (plan.yearly) return pressed;
+  return (plan.id === account.plan?.id && paidBy(account)) || "month";
 }
 
-// What stands where the plan's button goes: the account's own plan and how long it runs, a switch
-// already on its way, or the way to this plan.
-export function planDo(account, plan) {
+// What is paid at once for the seats the account has, or is about to have: { amount: "$226.80",
+// line: "a year with 2 seats" }.
+export function planPrice(plan, seats, interval = "month") {
+  const n = SEAT_PLANS.includes(plan?.id) ? seats : 0;
+  const parts = priceParts(teamPrice(plan, { people: n + 1, interval }).price);
+  if (!parts) return { amount: "", line: "Price not available" };
+  return { amount: parts.amount, line: [parts.period, n ? `with ${plural(n, "seat")}` : "for one person"].filter(Boolean).join(" ") };
+}
+
+// Where a live subscription goes when the paid period ends: Free when it is set to end, another plan
+// or another way to pay when that is scheduled. Null when it goes on as it is.
+function nextPlan(account) {
+  if (!isLive(account)) return null;
+  const { cancel_at_period_end: ends, plan, interval } = account.subscription;
+  if (ends) return { id: "free", interval: null };
+  const next = { id: plan || account.plan?.id, interval: interval || paidBy(account) };
+  return next.id === account.plan?.id && next.interval === paidBy(account) ? null : next;
+}
+
+// Whether a change of a live subscription applies at once, with the difference charged, or waits for
+// the renewal, as the API decides it: at once for a plan as large or larger that is not paid for a
+// shorter time than now.
+export const appliesNow = (account, plan, interval) =>
+  planRank(plan) >= planRank(account.plan?.id) && !(paidBy(account) === "year" && interval === "month");
+
+// What a press on a plan's button does, as this page knows the account: the question the button asks
+// first, none when Polar's payment page opens, and the request. The request names that outcome
+// (`expected`) and, when the card is charged, the seats the price was for, so when the account has
+// changed since and the press would do something else, the server refuses it.
+export function planOrder(account, product, interval) {
+  const order = (ask, expected, priced) => ({ ask, body: { product, interval, expected, ...priced } });
+  if (!isLive(account)) return order("", "checkout");
+  if (appliesNow(account, product, interval)) return order("Charge the card now?", "now", { seats: boughtSeats(account) });
+  const end = fmtDay(account.subscription?.current_period_end);
+  return order(end ? `From ${end}?` : "From the next renewal?", "next_period");
+}
+
+// "22 Dec 2027": a day of another year is written short, so that it stays in one line with what it says
+const shortDay = (at) => fmtDay(at).replace(/^(\d+ \p{L}{3})\p{L}* (\d{4})$/u, "$1 $2");
+
+// What stands where the plan's button goes: the account's own plan and how long it runs, a change
+// already on its way, or the way to this plan, paid by the month or by the year.
+export function planDo(account, plan, interval = "month") {
   const current = account.plan?.id;
-  const sub = account.subscription;
-  const end = fmtDay(sub?.current_period_end);
+  const paid = paidBy(account);
+  const next = nextPlan(account);
+  const end = shortDay(account.subscription?.current_period_end);
   const said = (text) => html`<p class="bill__mine">${icon("check")}<span>${text}</span></p>`;
   const go = (label, attrs, glyph = "") => html`<button type="button" class="btn btn--lang btn--lg btn--wide" ${attrs}><span data-word>${label}</span>${glyph ? icon(glyph) : ""}</button>`;
-  // where a live subscription goes when this period ends
-  const next = !isLive(account) ? "" : sub.cancel_at_period_end ? "free" : sub.plan && sub.plan !== current ? sub.plan : "";
 
-  if (plan.id === current) {
+  if (plan.id === current && (!paid || interval === paid)) {
     if (next) return said(end ? `Your plan until ${end}` : "Your plan");
-    return said(isLive(account) && end ? `Your plan, renews ${end}` : "Your plan");
+    return said(paid && end ? `Your plan, renews ${end}` : "Your plan");
   }
-  if (plan.id === next) return said(end ? `Yours from ${end}` : "Yours next");
+  if (plan.id === next?.id && (plan.id === "free" || interval === next.interval)) return said(end ? `Yours from ${end}` : "Yours next");
   // Back to Free is a cancellation, which Polar's portal handles.
   if (plan.id === "free") return account.portal ? go(`Cancel ${planName(current)}`, html`data-action="portal"`, "external-link") : "";
   // a subscription that is set to end is kept first, there too; until then the API refuses a switch
-  if (next === "free" && account.portal) return go(`Keep ${planName(current)} first`, html`data-action="portal"`, "external-link");
-  return go(`Switch to ${plan.name || planName(plan.id)}`, html`data-action="plan" data-product="${plan.id}"`);
+  if (next?.id === "free" && account.portal) return go(`Keep ${planName(current)} first`, html`data-action="portal"`, "external-link");
+  const to = plan.id === current ? INTERVAL_WORDS[interval] : plan.name || planName(plan.id);
+  return go(`Switch to ${to}`, html`data-pays="${interval}" data-action="plan" data-product="${plan.id}"`);
 }
 
 // ---------- gauges ----------
@@ -155,12 +206,13 @@ const gauge = (id, title, palette) => html`<section class="tile tile--lang l-${p
 // ---------- seats ----------
 
 // What the seat stepper's value means: the member seats it asks for, why it cannot be sent, whether
-// it is the count the account already has, and what the button says: "Add 2, $18 a month".
+// it is the count the account already has, and what the button says: "Add 2, $18 a month", or
+// "Add 2, $151.20 a year" for an account that pays by the year.
 export function seatFormState(account, plans, raw) {
   const bought = boughtSeats(account);
   const read = readSeatCount(raw, { used: account?.seats?.used });
   const diff = (read.seats ?? bought) - bought;
-  const each = (Array.isArray(plans) ? plans : []).find((p) => p.id === account?.plan?.id)?.seat_price;
+  const each = ownSeatPrice(account, plans);
   const price = each && diff > 0 ? priceLabel({ ...each, amount: each.amount * diff }) : "";
   const label = diff > 0 ? `Add ${fmtNumber(diff)}${price ? `, ${price}` : ""}` : diff < 0 ? `Remove ${fmtNumber(-diff)}` : "";
   return { seats: read.seats, error: read.error, unchanged: diff === 0, label };
@@ -168,16 +220,17 @@ export function seatFormState(account, plans, raw) {
 
 // A change to `seats` member seats as the owner confirms it: whether it adds seats, how many it adds
 // or removes, and the request that makes it. The request names the member seats the confirmation
-// counted from (`expected`), so the server refuses it, rather than bill another difference, when
-// Polar's count has changed since.
+// counted from (`expected`) and the plan it priced them by, so the server refuses it, rather than bill
+// another difference or another price, when Polar has something else by now.
 export function seatChange(account, seats) {
   const purchased = boughtSeats(account);
-  return { more: seats > purchased, diff: Math.abs(seats - purchased), body: { seats, expected: purchased } };
+  const priced = isLive(account) ? { plan: account.plan?.id, interval: paidBy(account) } : {};
+  return { more: seats > purchased, diff: Math.abs(seats - purchased), body: { seats, expected: purchased, ...priced } };
 }
 
-// After a seat change the server refused because Polar's count changed since it was confirmed (409
-// with details.purchased): the account with that count, for the owner to confirm again from. Null
-// for any other error.
+// After a seat change the server refused because Polar has other seats, or another plan, than it was
+// confirmed for (409 with details.purchased): the account with Polar's count, for the owner to confirm
+// again from. Null for any other error.
 export function seatsAfterConflict(account, err) {
   const purchased = err?.status === 409 ? err.details?.purchased : undefined;
   if (!Number.isSafeInteger(purchased) || purchased < 0) return null;
@@ -186,6 +239,24 @@ export function seatsAfterConflict(account, err) {
   const allowed = seats.allowed === seats.purchased ? purchased : seats.allowed;
   return { ...account, seats: { ...seats, purchased, allowed } };
 }
+
+// The account as it is now, after the server refused a change (409), which it does when the account is
+// not what the change was confirmed for. Null for any other error.
+export async function accountAfterConflict(account, err) {
+  if (err?.status !== 409) return null;
+  const now = await getBilling({ force: true }).catch(() => account);
+  return seatsAfterConflict(now, err) || now;
+}
+
+// Whether a change that is charged at once may have gone through although it failed: Polar's answer
+// never reached the server (502 with details.unconfirmed), the server failed on the way, which may have
+// been after the charge, or its own answer never reached the page, also when a proxy's error page did.
+export const mayHaveCharged = (err) =>
+  err?.details?.unconfirmed === true || ["network", "internal"].includes(err?.code) || (err?.code === "http" && err.status >= 500);
+
+// Whether the account is on the plan a switch was to, paid the way it was to be: what a wait for that
+// switch ends with, and not with a seat added meanwhile.
+export const isSwitched = (account, { product, interval }) => account.plan?.id === product && paidBy(account) === interval;
 
 // One chair for each seat: taken, free, or about to be bought. With none, what one costs.
 function chairs({ used, bought, count, each = "" }) {
@@ -220,7 +291,7 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
   const current = value ?? String(bought);
   const state = seatFormState(account, list, current);
   const count = state.seats ?? bought;
-  return html`${top}<div data-chairs>${chairs({ used, bought, count: Math.max(count, used), each: priceLabel(list.find((p) => p.id === account.plan.id)?.seat_price) })}</div>
+  return html`${top}<div data-chairs>${chairs({ used, bought, count: Math.max(count, used), each: priceLabel(ownSeatPrice(account, list)) })}</div>
     <form class="bill__seat" data-seats-form novalidate>
       <div class="stepper">
         <button type="button" class="btn btn--icon btn--veil" data-step="-1" aria-label="One seat fewer" aria-controls="${inputId}" aria-disabled="${String(count <= used)}">${icon("minus")}</button>
@@ -276,10 +347,15 @@ export async function render(ctx) {
   const nameOf = (id) => planOf(id).name || planName(id);
   // the plan being looked at: the one Pricing sent here, or the account's own
   let look = plans.some((p) => p.id === ctx.query.get("plan")) ? ctx.query.get("plan") : account.plan?.id;
+  // the way to pay that is pressed; a plan that is not sold so is shown as it is sold
+  let interval = startInterval(account, ctx.query.get("interval"));
   // the seat stepper's value survives a repaint
   const seatInputId = nextId("seats");
   let seatValue = null;
   let note = null;
+  // Whether a change of the subscription is under way. The next one waits for its answer, since two at
+  // the same moment would each be decided, and charged, without the other.
+  let changing = false;
   const at = (sel) => ctx.root.querySelector(sel);
 
   // ---------- drawing ----------
@@ -292,22 +368,37 @@ export async function render(ctx) {
     if (slot) setHtml(slot, noteLine());
   };
 
-  // Everything that depends on the plan being looked at and on the stepper, changed in place, so the
-  // water moves to its new level instead of being drawn anew.
+  const setChanging = (on = changing) => {
+    changing = on;
+    for (const b of ctx.root.querySelectorAll('[data-action="plan"], [data-update-seats]')) b.setAttribute("aria-disabled", String(on));
+  };
+
+  // Everything that depends on the plan being looked at, on how it is paid and on the stepper, changed in
+  // place, so the water moves to its new level instead of being drawn anew.
   function paintLook() {
     const plan = planOf(look);
+    const pays = intervalFor(account, plan, interval);
     const now = at("[data-now]");
     now.className = `tile tile--lang bill__now l-${planColor(look)}`;
     for (const b of now.querySelectorAll("[data-look]")) b.setAttribute("aria-pressed", String(b.dataset.look === look));
-    // the seats typed are for the account's own plan; a switch keeps the ones it has
+    // the seats typed are for the account's own plan as it is paid; a switch keeps the ones it has
     const mine = look === account.plan?.id;
     const typed = seatFormState(account, plans, seatValue ?? String(boughtSeats(account)));
-    const { amount, line } = planPrice(plan, mine && !typed.error ? typed.seats : boughtSeats(account));
+    const seats = mine && pays === paidBy(account) && !typed.error ? typed.seats : boughtSeats(account);
+    const { amount, line } = planPrice(plan, seats, pays);
+    const pick = now.querySelector("[data-intervals]");
+    if (pick) {
+      pick.classList.toggle("is-off", !plan.yearly);
+      for (const b of pick.querySelectorAll("[data-interval]")) b.setAttribute("aria-pressed", String(b.dataset.interval === pays));
+      pick.querySelector("[data-off]").textContent = yearlyOff([plan], { people: seats + 1 });
+    }
     at("[data-amount]").textContent = amount;
+    at("[data-amount]").style.setProperty("--chars", amount.length);
     at("[data-now] [data-line]").textContent = line;
     const keys = plan.api_keys_per_project;
     at("[data-keys]").textContent = isUnlimited(keys) ? "Unlimited API keys" : `${plural(Number(keys) || 0, "API key")} a project`;
-    setHtml(at("[data-do]"), planDo(account, plan));
+    setHtml(at("[data-do]"), planDo(account, plan, pays));
+    setChanging();
 
     const fill = (id, g, act) => {
       const el = at(`[data-gauge="${id}"]`);
@@ -334,6 +425,7 @@ export async function render(ctx) {
       <div class="bill">
         <section class="tile tile--lang bill__now" data-now aria-label="Your plan">
           <div class="group group--lang" role="group" aria-label="Plan">${plans.map((p) => html`<button type="button" class="btn btn--lg" aria-pressed="false" data-look="${p.id}">${p.name || planName(p.id)}</button>`)}</div>
+          ${plans.some((p) => p.yearly) ? intervalSwitch({ interval }) : ""}
           <p class="bill__price"><span class="num" data-amount></span><small data-line></small></p>
           <div class="chips"><span class="chip chip--wave">${icon("key")}<span data-keys></span></span></div>
           <div data-do></div>
@@ -359,10 +451,10 @@ export async function render(ctx) {
   // ---------- Polar ----------
 
   // Polar confirms payments with a webhook, usually within seconds. The page asks a bounded number of
-  // times and stops at the first change a payment causes; it never loops for good. A second wait takes
-  // the place of the one before it, so that a change is told once.
+  // times whether the account has `arrived` at what it waits for; it never loops for good. A second wait
+  // takes the place of the one before it, so that a change is told once.
   let waits = 0;
-  async function awaitConfirmation(text, done, before = account) {
+  async function awaitConfirmation(text, done, arrived) {
     const mine = ++waits;
     const over = () => signal.aborted || mine !== waits;
     setNote({ busy: true, text });
@@ -378,24 +470,33 @@ export async function render(ctx) {
         continue;
       }
       if (over()) return;
-      const changed = billingChanged(before, next);
       const differs = JSON.stringify(next) !== JSON.stringify(account);
       account = next;
-      if (changed) {
+      if (arrived(account)) {
         note = null;
         look = account.plan?.id;
+        interval = account.plan?.interval || interval;
         paint();
         toast(done());
         return;
       }
       if (differs) paint();
     }
-    setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done, before) });
+    setNote({ text: "Polar has not confirmed it yet.", again: () => awaitConfirmation(text, done, arrived) });
   }
 
+  // Whether a switch keeps the plan and changes only how it is paid.
+  const samePlan = (product) => product === account.plan?.id;
+
+  // A switch that applies now shows once Polar's webhook has come.
+  const awaitSwitch = (order) => {
+    const word = samePlan(order.product) ? INTERVAL_WORDS[order.interval] : "";
+    awaitConfirmation(`Switching to ${word || nameOf(order.product)}`, () => `You are on ${nameOf(account.plan?.id)}${word && `, ${word}`}`, (now) => isSwitched(now, order));
+  };
+
   // A checkout answers { url } for Polar's payment page, or { changed, effective } when a live
-  // subscription switched plans in place. True when the browser is leaving for Polar.
-  async function afterCheckout(res, product) {
+  // subscription switched in place. True when the browser is leaving for Polar.
+  async function afterCheckout(res, order) {
     if (res?.url) {
       const url = safeUrl(res.url);
       if (!url) throw new Error("The server sent a payment page address that is not valid.");
@@ -404,40 +505,65 @@ export async function render(ctx) {
       return true;
     }
     if (!res?.changed) throw new Error("The server did not say how to continue. Reload the page and try again.");
-    const name = nameOf(product);
     if (res.effective === "next_period") {
+      const { product, interval: pays } = order;
       // the account reports it once Polar's webhook has come; the API has already said it is so
-      account = { ...account, subscription: { ...account.subscription, plan: product } };
+      account = { ...account, subscription: { ...account.subscription, plan: product, interval: pays } };
       paint();
       const end = fmtDay(account.subscription?.current_period_end);
+      const word = INTERVAL_WORDS[pays];
+      const name = samePlan(product) ? word[0].toUpperCase() + word.slice(1) : nameOf(product);
       toast(end ? `${name} from ${end}` : `${name} is next`);
-    } else awaitConfirmation(`Switching to ${name}`, () => `You are on ${nameOf(account.plan?.id)}`);
+    } else awaitSwitch(order);
     return false;
   }
 
-  const checkout = async (btn, product, busy, failure) => {
+  // After a refusal the page may be older than the account: another tab, or a payment Polar had not
+  // reported yet. It then shows the plan the account has, and the person decides again. True when it did.
+  async function catchUp(err) {
+    const now = await accountAfterConflict(account, err);
+    if (!now || signal.aborted) return false;
+    const moved = billingChanged(account, now);
+    account = now;
+    if (!moved) return false;
+    // what the page may have been waiting for is here
+    waits++;
+    [note, seatValue, look] = [null, null, account.plan?.id];
+    interval = account.plan?.interval || interval;
+    paint();
+    return true;
+  }
+
+  // `order` is what the API takes: a plan, how it is paid and what that is to do, or a credit pack.
+  const checkout = async (btn, order, busy, failure) => {
     setBusy(btn, true, busy);
     try {
-      const res = await api("/v1/billing/checkout", { method: "POST", body: { product } });
+      const res = await api("/v1/billing/checkout", { method: "POST", body: order });
       if (signal.aborted) return;
       // the button stays busy while the browser leaves for Polar's page
-      if (await afterCheckout(res, product)) return;
+      if (await afterCheckout(res, order)) return;
     } catch (err) {
       if (signal.aborted) return;
-      toastError(err, failure);
+      if (order.expected === "now" && mayHaveCharged(err)) {
+        toastError(err, "Not confirmed yet");
+        awaitSwitch(order);
+      } else {
+        const moved = await catchUp(err);
+        if (signal.aborted) return;
+        toastError(err, failure());
+        if (moved) showPlan(look);
+      }
     }
     if (btn.isConnected) setBusy(btn, false);
   };
 
   // A live subscription changes with this press alone, so the button asks first, with what happens.
-  const choosePlan = (btn, product) => {
-    const live = isLive(account);
-    if (live) {
-      const up = planRank(product) > planRank(account.plan?.id);
-      const end = fmtDay(account.subscription?.current_period_end);
-      if (!sure(btn, "", up ? "Charge the card now?" : end ? `From ${end}?` : "From the next renewal?")) return;
-    }
-    checkout(btn, product, live ? "Switching" : "Opening checkout", `Still on ${nameOf(account.plan?.id)}`);
+  const choosePlan = async (btn, product, pays) => {
+    const { ask, body } = planOrder(account, product, pays);
+    if (ask && !sure(btn, "", ask)) return;
+    setChanging(true);
+    await checkout(btn, body, ask ? "Switching" : "Opening checkout", () => `Still on ${nameOf(account.plan?.id)}`);
+    setChanging(false);
   };
 
   const openPortal = async (btn) => {
@@ -467,7 +593,7 @@ export async function render(ctx) {
     const used = Math.max(Number(account.seats?.used) || 0, 0);
     const bought = boughtSeats(account);
     const count = state.seats ?? bought;
-    setHtml(at("[data-chairs]"), chairs({ used, bought, count: Math.max(count, used), each: priceLabel(planOf(account.plan?.id).seat_price) }));
+    setHtml(at("[data-chairs]"), chairs({ used, bought, count: Math.max(count, used), each: priceLabel(ownSeatPrice(account, plans)) }));
     form.querySelector('[data-step="-1"]').setAttribute("aria-disabled", String(count <= used));
     showErrorBox(form.querySelector("[data-seats-error]"), state.error ? new Error(state.error) : null);
     form.elements.seats.toggleAttribute("aria-invalid", false);
@@ -497,10 +623,12 @@ export async function render(ctx) {
   };
 
   // Adding seats charges the saved payment method now for the rest of the period, so the button asks
-  // first; a refusal (409) stays in the tile. When the seats changed in Polar since the page loaded,
-  // the server refuses the change with Polar's count, which the tile then shows, so the owner
-  // confirms again from it.
+  // first; a refusal (409) stays in the tile. When the seats, the plan or how it is paid changed since
+  // the page loaded, the server refuses the change, and the page shows what the account has now, so the
+  // owner confirms again from it.
   async function updateSeats(submit) {
+    // Enter in the field asks for it too, also while the button is off
+    if (changing) return;
     const state = seatFormState(account, plans, at(`#${seatInputId}`).value);
     if (state.error || state.unchanged || state.seats === null) {
       syncSeats();
@@ -508,29 +636,40 @@ export async function render(ctx) {
       return;
     }
     const { more, diff, body } = seatChange(account, state.seats);
+    // from the field too, so that Enter held down there is no answer either
+    submit.focus({ preventScroll: true });
     if (!sure(submit, "", more ? "Charge the card now?" : "Sure?")) return;
     setBusy(submit, true, more ? "Adding" : "Removing");
+    setChanging(true);
+    const changed = `${plural(diff, "seat")} ${more ? "added" : "removed"}`;
     try {
       const res = await api("/v1/billing/seats", { method: "POST", body });
       if (signal.aborted) return;
       account = { ...account, seats: { ...account.seats, ...(res?.seats && typeof res.seats === "object" ? res.seats : { purchased: state.seats }) } };
       seatValue = null;
       paintSeats();
-      toast(`${plural(diff, "seat")} ${more ? "added" : "removed"}`);
+      toast(changed);
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
-      const moved = seatsAfterConflict(account, err);
-      if (moved) {
-        account = moved;
+      if (more && mayHaveCharged(err)) {
         seatValue = null;
+        paintSeats();
+        toastError(err, "Not confirmed yet");
+        awaitConfirmation(`Adding ${plural(diff, "seat")}`, () => changed, (now) => boughtSeats(now) === state.seats);
+        return;
       }
+      await catchUp(err);
+      if (signal.aborted) return;
       setBusy(submit, false);
       paintSeats(err);
-      at(`#${seatInputId}`)?.focus();
-      if (!moved) return;
+      const field = at(`#${seatInputId}`);
+      if (field) field.focus();
+      else toastError(err, "Seats didn’t change");
+      return;
+    } finally {
+      setChanging(false);
     }
-    // other pages read the cached account; it is fetched again in the background, which also brings the
-    // stored count level with Polar's
+    // other pages read the cached account, so it is fetched again in the background
     getBilling({ force: true }).catch(() => {});
   }
 
@@ -541,11 +680,14 @@ export async function render(ctx) {
     (e) => {
       const btn = e.target.closest("button");
       if (!btn || btn.disabled || btn.getAttribute("aria-disabled") === "true") return;
-      const { action, look: plan, step, product } = btn.dataset;
+      const { action, look: plan, interval: pressed, step, product, pays } = btn.dataset;
       if (plan) showPlan(plan);
-      else if (step) stepSeats(Number(step));
-      else if (action === "plan") choosePlan(btn, product);
-      else if (action === "pack") checkout(btn, product, "", "Checkout didn’t open");
+      else if (pressed) {
+        interval = pressed;
+        paintLook();
+      } else if (step) stepSeats(Number(step));
+      else if (action === "plan") choosePlan(btn, product, pays);
+      else if (action === "pack") checkout(btn, { product }, "", () => "Checkout didn’t open");
       else if (action === "portal") openPortal(btn);
       else if (action === "check") note?.again?.();
     },
@@ -568,6 +710,9 @@ export async function render(ctx) {
 
   paint();
   if (!returnedFromCheckout) return;
-  if (left && billingChanged(left, account)) toast("Payment confirmed");
-  else awaitConfirmation("Confirming your payment", () => "Payment confirmed", left || account);
+  // the account as it was when the browser left for Polar, or else as it is on the way back
+  const before = left || account;
+  const paid = (now) => billingChanged(before, now);
+  if (paid(account)) toast("Payment confirmed");
+  else awaitConfirmation("Confirming your payment", () => "Payment confirmed", paid);
 }

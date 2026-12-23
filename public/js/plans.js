@@ -70,16 +70,18 @@ export function readSeatCount(raw, { used = 0 } = {}) {
   return { seats: n, error: "" };
 }
 
-// A plan's monthly cost with n member seats, in the currency's smallest unit. The plan's price
-// already holds the owner's own seat. Null when the two prices cannot be added up: one is missing,
-// or they differ in currency or interval.
+const sameCurrency = (a, b) => String(a.currency || "").toLowerCase() === String(b.currency || "").toLowerCase();
+
+// What a plan costs with n member seats, in the currency's smallest unit. The plan's price already
+// holds the owner's own seat. Null when the two prices cannot be added up: one is missing, or they
+// differ in currency or interval.
 export function seatTotal(planPrice, seatPrice, seats) {
   if (!planPrice || typeof planPrice !== "object" || !seatPrice || typeof seatPrice !== "object") return null;
   const n = Number(seats);
   const base = Number(planPrice.amount);
   const each = Number(seatPrice.amount);
   if (!Number.isInteger(n) || n < 0 || !Number.isFinite(base) || !Number.isFinite(each)) return null;
-  if (String(planPrice.currency || "").toLowerCase() !== String(seatPrice.currency || "").toLowerCase()) return null;
+  if (!sameCurrency(planPrice, seatPrice)) return null;
   if (String(planPrice.interval || "") !== String(seatPrice.interval || "")) return null;
   return { plan: base, seats: each * n, total: base + each * n, currency: planPrice.currency, interval: planPrice.interval || null };
 }
@@ -123,6 +125,45 @@ export function priceLabel(price) {
   const parts = priceParts(price);
   return parts ? [parts.amount, parts.period].filter(Boolean).join(" ") : "";
 }
+
+// A plan is paid by the month or by the year, in the API's words.
+export const INTERVALS = ["month", "year"];
+
+// A plan's prices when it is paid that way: { price, seat_price }, both null where it is not sold so.
+export const pricesOf = (plan, interval) => (interval === "year" ? plan?.yearly : plan) || { price: null, seat_price: null };
+
+// What one more seat costs an account: the price of its own plan, paid as the account pays.
+export const ownSeatPrice = (account, plans) =>
+  pricesOf((plans || []).find((p) => p.id === account?.plan?.id), account?.plan?.interval).seat_price;
+
+// What a plan costs a team of `people`, its owner counted: the price in the API's shape, null when it
+// is not known. `shut` is a plan that sells no seats, for more than one person.
+export function teamPrice(plan, { people = 1, interval = "month" } = {}) {
+  const { price, seat_price: each } = pricesOf(plan, interval);
+  const invited = Math.max(people - 1, 0);
+  const sum = invited ? seatTotal(price, each, invited) : null;
+  return { price: sum ? { ...price, amount: sum.total } : price || null, shut: invited > 0 && !sum };
+}
+
+// What paying by the year takes off twelve months, as "−30%": the least among the plans sold both
+// ways, for this many people, and never rounded up. Empty when it takes nothing off.
+export function yearlyOff(plans, { people = 1 } = {}) {
+  const off = plans.flatMap((plan) => {
+    const { price: month } = teamPrice(plan, { people });
+    const { price: year } = teamPrice(plan, { people, interval: "year" });
+    if (month?.interval !== "month" || year?.interval !== "year" || !sameCurrency(month, year)) return [];
+    const twelve = Number(month.amount) * 12;
+    return twelve > 0 && Number(year.amount) > 0 ? [Math.floor(((twelve - year.amount) * 100) / twelve)] : [];
+  });
+  const least = off.length ? Math.min(...off) : 0;
+  return least > 0 ? `−${least}%` : "";
+}
+
+// Monthly or Yearly, side by side, with what the year takes off (yearlyOff) in the yearly one.
+export const intervalSwitch = ({ interval, off = "", size = "" }) => {
+  const press = (id, label) => html`<button type="button" class="btn${size ? ` btn--${size}` : ""}" data-interval="${id}" aria-pressed="${String(id === interval)}">${label}</button>`;
+  return html`<div class="group" role="group" aria-label="Billing period" data-intervals>${press("month", "Monthly")}${press("year", html`Yearly<span class="off" data-off>${off}</span>`)}</div>`;
+};
 
 // ---------- limits and usage ----------
 
@@ -188,44 +229,57 @@ export function safeUrl(url, protocols = ["https:", "http:"]) {
 
 // ---------- confirming a payment ----------
 
-// Whether the account changed in a way a payment causes: another plan, another subscription state
-// or period, or more purchased credits. Spending credits meanwhile is not a confirmation.
+// Whether the account changed in a way a payment causes: another plan or another way to pay it,
+// another subscription state or period, another number of seats bought, or more purchased credits.
+// Credits spent meanwhile are no confirmation, nor is a new month of the plan's own, which starts by
+// itself, nor somebody taking a seat.
 export function billingChanged(before, after) {
   if (!before || !after) return false;
   const sub = (b) => b.subscription || {};
   const fields = [
     (b) => b.plan?.id,
+    (b) => b.plan?.interval,
     (b) => sub(b).status,
     (b) => sub(b).plan,
+    (b) => sub(b).interval,
     (b) => Boolean(sub(b).cancel_at_period_end),
     (b) => sub(b).current_period_end,
-    (b) => b.credits?.plan_allowance,
-    (b) => b.credits?.period_end,
+    (b) => Number(b.seats?.purchased) || 0,
   ];
   if (fields.some((f) => (f(before) ?? null) !== (f(after) ?? null))) return true;
   return (Number(after.credits?.purchased) || 0) > (Number(before.credits?.purchased) || 0);
 }
 
 // The part of an account that billingChanged() looks at, to keep while the browser is on Polar's page.
-export function billingMarks({ plan, subscription, credits }) {
+export function billingMarks({ plan, subscription, seats, credits }) {
   const pick = (from, names) => from && Object.fromEntries(names.map((name) => [name, from[name]]));
   return {
-    plan: pick(plan, ["id"]),
-    subscription: pick(subscription, ["status", "plan", "cancel_at_period_end", "current_period_end"]),
-    credits: pick(credits, ["plan_allowance", "period_end", "purchased"]),
+    plan: pick(plan, ["id", "interval"]),
+    subscription: pick(subscription, ["status", "plan", "interval", "cancel_at_period_end", "current_period_end"]),
+    seats: pick(seats, ["purchased"]),
+    credits: pick(credits, ["purchased"]),
   };
+}
+
+// Polar returns the buyer with customer_session_token in the query, in front of the #… part: a key to
+// their customer portal, which has no place in the address bar, the history or a copied link. The
+// address without it, or "" when it holds none.
+export function withoutPolarToken(href) {
+  const url = new URL(href);
+  if (!url.searchParams.has("customer_session_token")) return "";
+  url.searchParams.delete("customer_session_token");
+  return url.href;
 }
 
 // ---------- list prices ----------
 
 // What an instance asks for before it sells anything (billing off). With billing on, every price comes
-// from Polar through GET /v1/billing/plans, and only the interval sold there is offered.
-export const YEARLY_OFF = 0.3;
+// from Polar through GET /v1/billing/plans.
 const usd = (amount, interval = null) => ({ amount, currency: "usd", interval });
 const LIST_PRICES = {
-  free: { price: usd(0), seat_price: null },
-  plus: { price: usd(900, "month"), seat_price: usd(900, "month") },
-  pro: { price: usd(2900, "month"), seat_price: usd(900, "month") },
+  free: { price: usd(0), seat_price: null, yearly: null },
+  plus: { price: usd(900, "month"), seat_price: usd(900, "month"), yearly: { price: usd(7560, "year"), seat_price: usd(7560, "year") } },
+  pro: { price: usd(2900, "month"), seat_price: usd(900, "month"), yearly: { price: usd(24360, "year"), seat_price: usd(7560, "year") } },
 };
 const LIST_PACKS = [
   { id: "5k", credits: 5_000, price: usd(500) },
@@ -247,18 +301,15 @@ export function priceList(catalog) {
 const PLAN_COLORS = { free: "mint", plus: "peri", pro: "violet" };
 export const planColor = (id) => PLAN_COLORS[id] || "sky";
 
-// What a plan costs a team of `people`, its owner counted. `shut` is a plan that sells no seats, for
-// more than one person. A yearly price is the monthly one less YEARLY_OFF, paid once a year.
+// What a plan's card says it costs a team of `people`, its owner counted. A price paid by the year reads
+// by the month, to be set beside the monthly one, with the whole year after it: "$6.30", "a month,
+// $75.60 a year". A plan that is not sold by the year has its monthly price then too.
 export function planFigures(plan, { people = 1, yearly = false } = {}) {
-  const invited = Math.max(people - 1, 0);
-  const seats = invited ? seatTotal(plan?.price, plan?.seat_price, invited) : null;
-  const shut = invited > 0 && !seats;
-  const price = seats && !shut ? { ...plan.price, amount: seats.total } : plan?.price;
-  const cut = yearly && Number(price?.amount) > 0 ? { ...price, amount: Math.round(price.amount * (1 - YEARLY_OFF)) } : price;
-  const parts = priceParts(cut);
+  const { price, shut } = teamPrice(plan, { people, interval: yearly && plan?.yearly ? "year" : "month" });
+  const year = yearly && price?.interval === "year" && Number(price.amount) > 0;
+  const parts = priceParts(year ? { ...price, amount: Math.round(price.amount / 12), interval: "month" } : price);
   if (!parts) return { amount: "", period: "Price not available", shut };
-  const year = cut !== price ? `, ${formatMoney(cut.amount * 12, cut.currency)} a year` : "";
-  return { amount: parts.amount, period: `${parts.period}${year}`, shut };
+  return { amount: parts.amount, period: year ? `${parts.period}, ${priceLabel(price)}` : parts.period, shut };
 }
 
 // The people a price is for, one seat each, up to five.

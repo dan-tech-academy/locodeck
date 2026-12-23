@@ -113,6 +113,7 @@
 
 .price__head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 36px; padding: 44px 32px 36px; }
 .off { padding: 4px 10px; border-radius: 12px; background: var(--tertiary-container); color: var(--on-tertiary-container); font-size: 0.9em; font-weight: 800; }
+.off:empty { display: none; }
 .people { height: 64px; padding: 0 24px 0 8px; border-radius: 32px; background: var(--block); }
 .people output { min-width: 44px; }
 
@@ -122,8 +123,8 @@
 .plan .wave--xl { --wl: 300px; --wh: 30px; }
 .plan__top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; }
 .plan__top .shape > .icon { width: 22px; height: 22px; }
-.plan__price { display: grid; gap: 10px; }
-.plan__amount { font-size: clamp(3.75rem, 6.6vw, 6.25rem); font-weight: 820; letter-spacing: -0.06em; line-height: 0.95; font-variant-numeric: tabular-nums; }
+.plan__price { display: grid; container-type: inline-size; gap: 10px; }
+.plan__amount { font-size: min(clamp(3.75rem, 6.6vw, 6.25rem), 25cqi); font-weight: 820; letter-spacing: -0.06em; line-height: 0.95; font-variant-numeric: tabular-nums; }
 .plan__period { min-height: 1.6em; font-size: 1.0625rem; font-weight: 620; }
 .plan__facts { display: grid; gap: 14px; }
 .plan__facts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; font-weight: 600; }
@@ -355,7 +356,7 @@
 @media (min-width: 700px) and (max-width: 920px) {
   .plans { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .plan { gap: 22px; min-height: 470px; padding: 24px 20px 20px; }
-  .plan__amount { font-size: clamp(2.75rem, 7vw, 3.75rem); }
+  .plan__amount { font-size: min(clamp(2.75rem, 7vw, 3.75rem), 25cqi); }
   .plan__period { min-height: 2.7em; font-size: 0.9375rem; line-height: 1.35; }
   .plan__facts li { flex-direction: column; gap: 0; }
   .plan__facts b { font-size: 1.5rem; }

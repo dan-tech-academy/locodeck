@@ -7,6 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
@@ -198,6 +199,29 @@ test("path templates and path parameters match", async () => {
     for (const p of inPath) if (p.required !== true) problems.push(`${where}: path parameter '${p.name}' must be required`);
   }
   assertNoProblems(problems, "Path parameter mismatches");
+});
+
+test("README's API table has the billing routes and what their requests take", async () => {
+  const doc = await fetchDocument();
+  const documented = [...pathOperations(doc)].filter(({ path }) => path.startsWith("/v1/billing"));
+  // the table's rows by "METHOD path", each with what it says about the route
+  const rows = new Map();
+  for (const line of readFileSync(`${ROOT}README.md`, "utf8").split("\n")) {
+    const row = /^\| ([A-Z]+) \| `(\/v1\/billing[^`]*)` \| /.exec(line);
+    if (row) rows.set(`${row[1]} ${row[2]}`, line.slice(row[0].length));
+  }
+  assert.deepEqual([...rows.keys()].sort(), documented.map(({ where }) => where).sort());
+  for (const name of ["checkout", "seats"]) {
+    const { where, op } = documented.find(({ path }) => path === `/v1/billing/${name}`);
+    // the request body the row starts with, such as `{seats, expected?}`
+    const body = /^`\{([^`]*)\}`/.exec(rows.get(where))?.[1] ?? "";
+    const { required, properties } = deref(doc, op.requestBody.content["application/json"].schema);
+    assert.deepEqual(
+      body.split(/,\s*/).map((field) => /^\w+\??/.exec(field)?.[0]).sort(),
+      Object.keys(properties).map((field) => (required.includes(field) ? field : `${field}?`)).sort(),
+      where,
+    );
+  }
 });
 
 test("every $ref resolves", async () => {

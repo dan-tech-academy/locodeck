@@ -35,6 +35,10 @@ export type Bindings = {
   SITE_OPERATOR?: string;
   SITE_CONTACT?: string;
   SITE_COUNTRY?: string;
+  // The address people open this instance at (https://…), and the hosts it had before, separated by
+  // commas: pages asked for there move to it, while programs keep their answers (worker/site.ts)
+  SITE_URL?: string;
+  SITE_OLD_HOSTS?: string;
   // Turnstile at sign-up (worker/turnstile.ts): on when the site key var and the secret are both set
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET?: string;
@@ -53,6 +57,9 @@ export type Bindings = {
   // product IDs of the Plus and Pro subscriptions
   POLAR_PRODUCT_PLUS?: string;
   POLAR_PRODUCT_PRO?: string;
+  // product IDs of the same plans paid by the year; a plan without one is sold by the month only
+  POLAR_PRODUCT_PLUS_YEARLY?: string;
+  POLAR_PRODUCT_PRO_YEARLY?: string;
   // credit packs: productId:credits,productId:credits,…
   POLAR_CREDIT_PACKS?: string;
 };

@@ -30,10 +30,13 @@
 .bill > :is(.bill__now, .bill__seats) { grid-column: span 5; }
 .bill__now .group { flex-wrap: nowrap; }
 .bill__now .group .btn { min-width: 0; padding-inline: clamp(12px, 1.9vw, 30px); }
+/* a plan sold one way keeps the room of the switch, so that nothing jumps between plans */
+.bill__now .is-off { visibility: hidden; }
 .bill > .gauge { grid-column: span 4; }
 .bill > .gauge + .gauge { grid-column: span 3; }
-.bill__price { display: grid; gap: 6px; margin-block: auto; }
-.bill__price .num { font-size: clamp(4rem, 7vw, 6.5rem); font-weight: 830; letter-spacing: -0.06em; line-height: 1; }
+.bill__price { display: grid; container-type: inline-size; gap: 6px; margin-block: auto; }
+/* a year for a whole team is a long number: it takes the size that fits the tile, in the same line */
+.bill__price .num { --line: clamp(4rem, 7vw, 6.5rem); font-size: min(var(--line), 164cqi / var(--chars, 1)); font-weight: 830; letter-spacing: -0.06em; line-height: var(--line); }
 .bill__price .num:empty { display: none; }
 .bill__price small { font-size: 1.125rem; font-weight: 640; }
 .bill__mine { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 64px; padding: 8px 20px; border-radius: 32px; background: var(--l-wave); font-size: 1.125rem; font-weight: 680; line-height: 1.25; }
@@ -218,6 +221,7 @@
 }
 
 @media (max-width: 660px) {
+  .bar [data-add-seat] { padding-inline: 20px; }
   .seats { grid-template-columns: minmax(0, 1fr); }
   .seat { min-height: 0; padding: 22px; }
   .seat__top { margin-bottom: 12px; }
@@ -227,7 +231,7 @@
   .seat__form { padding: 22px; }
   .bill > .gauge, .bill > .gauge + .gauge { grid-column: 1 / -1; min-height: 260px; }
   .bill__now .group .btn { flex: 1; }
-  .bill__price .num { font-size: 4rem; }
+  .bill__now [data-intervals] .btn { flex: 1 1 auto; }
   .bill__mine { padding-inline: 12px; font-size: 1rem; }
   .bill__packs .list__top { flex-wrap: wrap; }
   .faces--big .shape { --size: 56px; }

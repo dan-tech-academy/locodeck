@@ -8,7 +8,12 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const STATE = process.env.LOCODECK_TEST_STATE || ".wrangler/test-state";
 // This server can send password reset links: wrangler dev writes each email to a file instead, and
 // logs its path. It has no public pages, as an instance people host for themselves.
-const VARS = { EMAIL_FROM: "no-reply@locodeck.example.com" };
+// It has moved: pages asked for at its old host go to its new address, which nothing here serves.
+const VARS = {
+  EMAIL_FROM: "no-reply@locodeck.example.com",
+  SITE_URL: "https://locodeck.example.com",
+  SITE_OLD_HOSTS: "old.locodeck.example.com",
+};
 
 // A second server runs with billing on (account plans, worker/plans.ts), on its own port and state,
 // with vars that configure Polar: its API points at a stand-in the billing and seats suites serve on
@@ -26,6 +31,8 @@ const BILLING_VARS = {
   POLAR_API_URL: `http://127.0.0.1:${POLAR_PORT}`,
   POLAR_PRODUCT_PLUS: "prod_plus",
   POLAR_PRODUCT_PRO: "prod_pro",
+  POLAR_PRODUCT_PLUS_YEARLY: "prod_plus_yearly",
+  POLAR_PRODUCT_PRO_YEARLY: "prod_pro_yearly",
   POLAR_CREDIT_PACKS: "prod_pack_5k:5000,prod_pack_25k:25000,prod_pack_100k:100000",
   // the public pages of an instance that says who runs it; it sends no email
   SITE_OPERATOR: "Ana Example",
@@ -97,8 +104,8 @@ async function waitReady(server) {
   process.exit(1);
 }
 
-function runSuites(names, env) {
-  const t = spawnSync("node", ["--test", ...names.map((name) => `test/${name}.test.mjs`)], {
+function runSuites(names, env, { oneByOne = false } = {}) {
+  const t = spawnSync("node", ["--test", ...(oneByOne ? ["--test-concurrency=1"] : []), ...names.map((name) => `test/${name}.test.mjs`)], {
     stdio: "inherit",
     env: { ...process.env, ...env },
   });
@@ -112,17 +119,19 @@ const dev = startServer({ port: PORT, state: STATE, vars: VARS });
 await waitReady(dev);
 console.log("dev server ready, running tests");
 
-// The limits suite fills the instance-wide daily counters (machine translation characters, rows
-// written), which would fail the calls of the other suites, so it runs after them instead of
-// alongside. The writes suite adds triggers to the database; it runs last, alone, so no other
-// suite's writes meet them. The core, dashboard and turnstile suites need no server; they run with
-// the first group.
-const runs = [["account", "api", "cli", "core", "dashboard", "device", "mcp", "oauth", "openapi", "team", "turnstile"], ["limits"], ["writes"]];
+// The first group runs side by side. The suites of the second one also write to the database from a
+// process of their own (test/local-d1.mjs), which locks its file for a moment, and a request the
+// server handles just then fails; so they run one by one. The limits suite fills the instance-wide
+// daily counters (machine translation characters, rows written), which would fail the calls of the
+// other suites, so it runs after them. The writes suite adds triggers to the database; it runs last,
+// so no other suite's writes meet them. The dashboard and turnstile suites need no server.
+const runs = [["api", "cli", "dashboard", "mcp", "openapi", "site", "turnstile"], ["account", "core", "device", "oauth", "team"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and
   // the log lets them find the emails the server would have sent
-  const result = runSuites(names, { LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE, LOCODECK_TEST_LOG: dev.logFile });
+  const env = { LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE, LOCODECK_TEST_LOG: dev.logFile };
+  const result = runSuites(names, env, { oneByOne: names !== runs[0] });
   status ||= result;
 }
 await stopped(dev);
