@@ -688,6 +688,37 @@ test("the agent setup prompt keeps the agent on its instance when another one ha
   }
 });
 
+test("a login at another instance than the folder's names that instance in the next command", async () => {
+  const slug = "moved-repo";
+  const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Moved Repo", slug, base_language: "en" } });
+  assert.equal(created.status, 201);
+  const home = mkdtempSync(join(tmpdir(), "locodeck-moved-home-"));
+  const repo = mkdtempSync(join(tmpdir(), "locodeck-moved-repo-"));
+  const linkTo = (base_url) => writeFileSync(join(repo, ".locodeck.json"), JSON.stringify({ project: slug, base_url }));
+  const served = join(home, "locodeck.mjs");
+  writeFileSync(served, await (await fetch(`${BASE}/cli/locodeck.mjs`)).text());
+  const env = { PATH: process.env.PATH, HOME: home };
+  const run = (...args) => runNode(served, args, { cwd: repo, env });
+
+  // linked while the instance had another address, where nothing answers here
+  linkTo("http://127.0.0.1:9");
+  const asked = await run("login", "--project", slug, "--base-url", BASE, "--json");
+  assert.equal(asked.status, 0, asked.stderr);
+  const { next, user_code } = JSON.parse(asked.stdout);
+  assert.equal(next, `locodeck login --project ${slug} --base-url ${BASE} --wait`);
+  assert.equal((await api(`/v1/auth/device/${user_code}/approve`, { method: "POST", token: state.token })).status, 200);
+  const done = await run(...next.split(" ").slice(1), "--json");
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(JSON.parse(done.stdout).base_url, BASE);
+
+  // once the folder is linked to the instance the CLI comes from, nothing needs to name it
+  assert.equal((await run("logout")).status, 0);
+  linkTo(BASE);
+  const again = await run("login", "--project", slug, "--json");
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal(JSON.parse(again.stdout).next, `locodeck login --project ${slug} --wait`);
+});
+
 test("login --project gets a key that the owner approves in the browser, and never prints it", async () => {
   const created = await api("/v1/projects", {
     method: "POST",

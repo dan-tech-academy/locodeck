@@ -621,10 +621,10 @@ async function saveProjectKey(flags, cfg, jsonMode) {
 async function deviceLogin(flags, jsonMode) {
   const project = contextProject(flags);
   const link = loadLink();
-  const baseUrl = trimSlash(
-    flags["base-url"] || process.env.LOCODECK_BASE_URL || (link?.project === project && link?.base_url) || DEFAULT_BASE_URL,
-  );
-  const onBase = baseUrl === trimSlash(DEFAULT_BASE_URL) ? [] : ["--base-url", baseUrl];
+  const unnamed = [process.env.LOCODECK_BASE_URL, link?.project === project && link?.base_url, DEFAULT_BASE_URL].filter(Boolean).map(trimSlash);
+  const baseUrl = trimSlash(flags["base-url"] || unnamed[0]);
+  // the commands shown leave the instance out only when nothing here points to another one
+  const onBase = unnamed.every((url) => url === baseUrl) ? [] : ["--base-url", baseUrl];
   const again = ["locodeck login --project", project, ...onBase, ...(flags.replace ? ["--replace"] : [])].join(" ");
 
   // A key saved for the project that still works and may read and write is kept, so running a setup
