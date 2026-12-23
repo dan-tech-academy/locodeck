@@ -9,14 +9,14 @@ next: /docs/mcp, /docs/agent-setup, /blog/mcp-for-localization
 art: agent
 ---
 
-locodeck is an MCP server for localization. Connect Claude, ChatGPT, Cursor or another agent to `https://locodeck.dantech.app/mcp`, and it can read your app strings, translate them and save the result.
+locodeck is an MCP server for localization. Connect Claude, ChatGPT, Cursor or another agent to `https://locodeck.app/mcp`, and it can read your app strings, translate them and save the result.
 
 ## Connect it
 
 In Claude Code, one command, then `/mcp` to sign in:
 
 ```bash
-claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp
+claude mcp add --transport http locodeck https://locodeck.app/mcp
 ```
 
 Claude and ChatGPT on the web take the same address as a custom connector. You sign in on locodeck and allow the app, so there is no key to paste.

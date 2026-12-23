@@ -15,7 +15,7 @@ import { PLANS } from "../worker/plans.ts";
 const BASE = process.env.LOCODECK_TEST_BASE;
 const SKIP = !BASE && "needs the test server (run through npm test)";
 const ROOT = new URL("../", import.meta.url);
-const site = library((file) => readFileSync(new URL(`site/${file}`, ROOT), "utf8").replaceAll("https://locodeck.dantech.app", BASE ?? ""));
+const site = library((file) => readFileSync(new URL(`site/${file}`, ROOT), "utf8").replaceAll("https://locodeck.app", BASE ?? ""));
 const APP_PAGES = ["/", "/pricing", "/terms", "/privacy"];
 const PATHS = [...APP_PAGES, ...site.pages.map((page) => page.path)];
 const HTML = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };

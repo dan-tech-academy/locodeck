@@ -15,19 +15,19 @@ The `locodeck` command moves translation files between a folder and a project. I
 On macOS, Linux and WSL, this puts it at `~/.local/bin/locodeck`:
 
 ```bash
-curl -fsSL https://locodeck.dantech.app/install.sh | sh
+curl -fsSL https://locodeck.app/install.sh | sh
 ```
 
 Set `LOCODECK_INSTALL_DIR` for another folder. On Windows, in PowerShell, this puts it in `~\.locodeck\bin` and adds that folder to your PATH:
 
 ```powershell
-irm https://locodeck.dantech.app/install.ps1 | iex
+irm https://locodeck.app/install.ps1 | iex
 ```
 
 Or take the one file and run it with Node:
 
 ```bash
-curl -fsSLo locodeck.mjs https://locodeck.dantech.app/cli/locodeck.mjs
+curl -fsSLo locodeck.mjs https://locodeck.app/cli/locodeck.mjs
 node locodeck.mjs help
 ```
 
@@ -58,7 +58,7 @@ Pick one of these. What is saved goes to `~/.locodeck/config.json`, which only y
 
 ### For one project, in the browser
 
-`locodeck login --project my-app` prints a link to `https://locodeck.dantech.app/device` and a code of 8 letters, such as `BCDF-GHJK`. Open the link, log in if needed, check that the page shows the same code and press Same, let it in. The owner of the project and its members can approve.
+`locodeck login --project my-app` prints a link to `https://locodeck.app/device` and a code of 8 letters, such as `BCDF-GHJK`. Open the link, log in if needed, check that the page shows the same code and press Same, let it in. The owner of the project and its members can approve.
 
 `locodeck login --project my-app --wait` then saves a new API key for that project. The key can read and write, is named after the machine, and is never printed.
 
@@ -260,9 +260,9 @@ When the instance answers 429 `rate_limited`, the CLI waits as long as it is tol
 
 ## After an instance moved
 
-The hosted instance used to live at a `workers.dev` address. That address still answers the CLI, the API and MCP, so an old copy keeps working. To move to the new one:
+The hosted instance used to live at `locodeck.dantech.app`, and before that at a `workers.dev` address. Both still answer the CLI, the API and MCP, so an old copy keeps working. To move to the new one:
 
 1. Install the CLI again.
 2. Run `locodeck logout`, then log in.
-3. In each linked folder, run `locodeck init --project my-app --base-url https://locodeck.dantech.app`, with `--format` and `--dir` if you used them.
+3. In each linked folder, run `locodeck init --project my-app --base-url https://locodeck.app`, with `--format` and `--dir` if you used them.
 4. In CI, set `LOCODECK_BASE_URL` to the new address.

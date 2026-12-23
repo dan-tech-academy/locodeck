@@ -99,7 +99,7 @@ const FILES: Record<string, string> = {
 };
 
 // The samples in the pages name the hosted instance; on any other they name the one that serves them.
-const HOSTED = "https://locodeck.dantech.app";
+const HOSTED = "https://locodeck.app";
 let read: { origin: string; library: Library } | undefined;
 // Read once in the life of an isolate, at the first request that needs it.
 export function siteLibrary(origin: string): Library {

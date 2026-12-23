@@ -4,9 +4,9 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodS
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
-const DEFAULT_BASE_URL = "https://locodeck.dantech.app";
+const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 const LINK_FILE = ".locodeck.json";

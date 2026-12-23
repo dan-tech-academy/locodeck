@@ -103,13 +103,13 @@ Files stop being enough when a translator without Git joins, when an iOS or web 
 With locodeck, open a project without strings, press Ask your agent and paste the prompt into Claude Code. It installs the CLI, asks for your approval in the browser, finds your `.arb` files and pushes them. [Agent setup](/docs/agent-setup) shows each step. By hand it is this:
 
 ```bash
-curl -fsSL https://locodeck.dantech.app/install.sh | sh
+curl -fsSL https://locodeck.app/install.sh | sh
 locodeck login --project my-app
 locodeck login --project my-app --wait
 locodeck init --project my-app --format arb
 locodeck languages add pl
 locodeck push
-claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dantech.app
+claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.app
 ```
 
 The first `login` prints a link and a code for you to approve, and the second waits and saves the key. Start Claude Code again and ask:

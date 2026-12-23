@@ -1,6 +1,6 @@
 ---
 title: MCP server for translations: Claude, ChatGPT, Cursor
-description: Give an AI agent the address https://locodeck.dantech.app/mcp and it reads, writes, translates and checks your strings. Set-up for each app and all 15 tools.
+description: Give an AI agent the address https://locodeck.app/mcp and it reads, writes, translates and checks your strings. Set-up for each app and all 15 tools.
 heading: One address for every agent.
 label: MCP server
 summary: Connect Claude, ChatGPT, Cursor and VS Code.
@@ -8,7 +8,7 @@ updated: 2026-12-23
 next: /features/mcp-server, /docs/agent-setup, /blog/mcp-for-localization
 ---
 
-Add `https://locodeck.dantech.app/mcp` to your AI app as a remote MCP server and sign in when it asks. The agent can then list, write, translate, review and check the strings of your projects with 15 tools, under the same rules as the REST API.
+Add `https://locodeck.app/mcp` to your AI app as a remote MCP server and sign in when it asks. The agent can then list, write, translate, review and check the strings of your projects with 15 tools, under the same rules as the REST API.
 
 ## Connect your app
 
@@ -17,13 +17,13 @@ You give the app one address and approve it on locodeck's consent page. There is
 ### Claude on the web and desktop
 
 1. Open Settings, Connectors, Add custom connector.
-2. Paste `https://locodeck.dantech.app/mcp`.
+2. Paste `https://locodeck.app/mcp`.
 3. Sign in and press Allow.
 
 ### Claude Code
 
 ```bash
-claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp
+claude mcp add --transport http locodeck https://locodeck.app/mcp
 ```
 
 Then type `/mcp` in Claude Code to sign in.
@@ -31,7 +31,7 @@ Then type `/mcp` in Claude Code to sign in.
 ### ChatGPT
 
 1. Open Settings, Apps and Connectors, and turn on Developer mode.
-2. Create a connector with the address `https://locodeck.dantech.app/mcp`.
+2. Create a connector with the address `https://locodeck.app/mcp`.
 3. Choose OAuth and sign in.
 
 ### Cursor
@@ -41,7 +41,7 @@ Put this in `~/.cursor/mcp.json`, then press Connect in Cursor:
 ```json
 {
   "mcpServers": {
-    "locodeck": { "url": "https://locodeck.dantech.app/mcp" }
+    "locodeck": { "url": "https://locodeck.app/mcp" }
   }
 }
 ```
@@ -53,7 +53,7 @@ Put this in `.vscode/mcp.json`, then start the server from the editor:
 ```json
 {
   "servers": {
-    "locodeck": { "type": "http", "url": "https://locodeck.dantech.app/mcp" }
+    "locodeck": { "type": "http", "url": "https://locodeck.app/mcp" }
   }
 }
 ```
@@ -61,7 +61,7 @@ Put this in `.vscode/mcp.json`, then start the server from the editor:
 ### Codex
 
 ```bash
-codex mcp add locodeck --url https://locodeck.dantech.app/mcp
+codex mcp add locodeck --url https://locodeck.app/mcp
 ```
 
 Codex then asks you to sign in.
@@ -71,7 +71,7 @@ Codex then asks you to sign in.
 An app that can send a header needs no sign-in page. Use a project API key (`ldk_prj_...`), which reaches one project and does only what its scopes allow, or a personal token (`ldk_pat_...`) from Connect, Tokens, which has full access to your account.
 
 ```bash
-claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp \
+claude mcp add --transport http locodeck https://locodeck.app/mcp \
   --header "Authorization: Bearer ldk_prj_..."
 ```
 
@@ -96,7 +96,7 @@ Some apps only start MCP servers as a command on your machine. [The CLI](/docs/c
 It uses `LOCODECK_API_KEY`, the key saved for `--project`, or your saved login. With a saved key, the configuration holds no secret:
 
 ```bash
-claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dantech.app
+claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.app
 ```
 
 `--base-url` keeps the server on the instance the key belongs to. If the agent does not find the command, use its full path, such as `~/.local/bin/locodeck`.
@@ -135,6 +135,6 @@ An app asks for `read`, `write` or `translate`, the same scopes that API keys ha
 
 - Transport is Streamable HTTP with POST and no session. Protocol versions are 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05.
 - Sign-in is OAuth 2.1 with PKCE. A client registers itself with dynamic client registration, or uses a client ID metadata document.
-- Discovery starts at `https://locodeck.dantech.app/.well-known/oauth-protected-resource/mcp`.
+- Discovery starts at `https://locodeck.app/.well-known/oauth-protected-resource/mcp`.
 - Access tokens last one hour and work only on `/mcp`, not on the REST API. Refresh tokens last 30 days and change at every use. Using an old one again ends that one sign-in, not the same app on your other devices.
 - A malformed authorization request is shown on locodeck's own page and is never sent back to the app before you decide.

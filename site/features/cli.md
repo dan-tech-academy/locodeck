@@ -14,7 +14,7 @@ The locodeck CLI pushes the strings in your repository to a project and pulls tr
 ## Start in a minute
 
 ```bash
-curl -fsSL https://locodeck.dantech.app/install.sh | sh
+curl -fsSL https://locodeck.app/install.sh | sh
 locodeck login --project my-app --wait
 locodeck init --project my-app
 ```
@@ -56,7 +56,7 @@ Each takes `--json`. Exit codes are 0 for done, 1 for an error and 2 for a wrong
 
 ### What do I need to run it?
 
-Node.js 18 or newer on macOS, Linux or Windows. In PowerShell, install it with `irm https://locodeck.dantech.app/install.ps1 | iex`.
+Node.js 18 or newer on macOS, Linux or Windows. In PowerShell, install it with `irm https://locodeck.app/install.ps1 | iex`.
 
 ### Does push overwrite what translators wrote?
 
