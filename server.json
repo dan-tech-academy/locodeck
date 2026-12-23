@@ -3,12 +3,12 @@
   "name": "io.github.dan-tech-academy/locodeck",
   "title": "locodeck",
   "description": "Translate your app's strings: list, write, review and check them in every language of a project.",
-  "version": "0.4.0",
-  "websiteUrl": "https://locodeck.dantech.app/docs/mcp",
+  "version": "0.4.1",
+  "websiteUrl": "https://locodeck.app/docs/mcp",
   "repository": {
     "url": "https://github.com/dan-tech-academy/locodeck",
     "source": "github"
   },
-  "icons": [{ "src": "https://locodeck.dantech.app/icon-512.png", "mimeType": "image/png", "sizes": ["512x512"] }],
-  "remotes": [{ "type": "streamable-http", "url": "https://locodeck.dantech.app/mcp" }]
+  "icons": [{ "src": "https://locodeck.app/icon-512.png", "mimeType": "image/png", "sizes": ["512x512"] }],
+  "remotes": [{ "type": "streamable-http", "url": "https://locodeck.app/mcp" }]
 }

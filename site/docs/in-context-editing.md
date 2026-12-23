@@ -13,10 +13,10 @@ Add one script to your page and mark each text with `data-lk` and its key. The p
 ## Add it to your page
 
 ```html
-<script src="https://locodeck.dantech.app/sdk/locodeck.js"></script>
+<script src="https://locodeck.app/sdk/locodeck.js"></script>
 <script>
   Locodeck.init({
-    baseUrl: "https://locodeck.dantech.app",
+    baseUrl: "https://locodeck.app",
     project: "my-app",
     apiKey: "ldk_prj_...",
     language: "vi"
@@ -50,7 +50,7 @@ Reads with a project key are counted per visitor, so a busy site does not use up
 
 Shift + Enter starts a new line, and Escape closes the editor. The key has to exist in the project, so [push](/docs/cli#push) your strings first.
 
-Try it on [the demo page](https://locodeck.dantech.app/demo). Its texts are the keys `demo.title`, `demo.tagline`, `demo.departures`, `demo.departure_line`, `demo.cta`, `demo.nav.home`, `demo.nav.routes` and `demo.nav.settings`, so it edits a project of yours that has them.
+Try it on [the demo page](https://locodeck.app/demo). Its texts are the keys `demo.title`, `demo.tagline`, `demo.departures`, `demo.departure_line`, `demo.cta`, `demo.nav.home`, `demo.nav.routes` and `demo.nav.settings`, so it edits a project of yours that has them.
 
 ## Settings
 

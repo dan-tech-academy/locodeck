@@ -51,7 +51,7 @@ Allowed: paragraphs, `##` and `###` headings, `-` and `1.` lists of one level, f
 italics, nested lists or `#` headings. The tests refuse them.
 
 - Links to pages here start with a slash: `[the CLI](/docs/cli)`, with `#` and the slug of a heading to point at a section. Sign up is `/#/signup`.
-- Write addresses of the hosted instance out: `https://locodeck.dantech.app/mcp`.
+- Write addresses of the hosted instance out: `https://locodeck.app/mcp`.
 - `formats/` pages start with one code block right after the lead: a short sample of the file, at most nine lines of at most 46 characters.
 - `formats/`, `features/` and `compare/` pages end with `## Questions`, three to five `###` questions as a person would type them, each answered in one or two sentences that make sense alone.
 - `compare/` pages have `## Pick locodeck for` and `## Pick <rival> for`, each one list of three to five short lines, then one table with the columns empty, locodeck and the rival, then `## Sources` with a list of links before the questions.

@@ -100,7 +100,7 @@ test("the MCP Registry gets the hosted server, and IndexNow a key that is served
   const server = JSON.parse(read("server.json"));
   assert.equal(server.version, JSON.parse(read("package.json")).version, "a new version is listed anew");
   assert.ok(server.description.length <= 100, "the registry takes 100 characters");
-  assert.deepEqual(server.remotes, [{ type: "streamable-http", url: "https://locodeck.dantech.app/mcp" }]);
+  assert.deepEqual(server.remotes, [{ type: "streamable-http", url: "https://locodeck.app/mcp" }]);
   assert.ok(site.at(new URL(server.websiteUrl).pathname), server.websiteUrl);
   for (const { src } of server.icons) assert.ok(readFileSync(new URL(`public${new URL(src).pathname}`, ROOT)).length, src);
   const keys = readdirSync(new URL("public/", ROOT)).filter((name) => /^[0-9a-f]{32}\.txt$/.test(name));

@@ -34,7 +34,7 @@ permissions:
 concurrency: translations
 
 env:
-  LOCODECK_BASE_URL: https://locodeck.dantech.app
+  LOCODECK_BASE_URL: https://locodeck.app
   LOCODECK_PROJECT: my-app
   LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
 

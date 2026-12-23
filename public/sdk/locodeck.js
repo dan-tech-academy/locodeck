@@ -2,10 +2,10 @@
  * locodeck in-context SDK — zero dependency, no build step.
  *
  * Usage:
- *   <script src="https://locodeck.dantech.app/sdk/locodeck.js"></script>
+ *   <script src="https://locodeck.app/sdk/locodeck.js"></script>
  *   <script>
  *     Locodeck.init({
- *       baseUrl: "https://locodeck.dantech.app",
+ *       baseUrl: "https://locodeck.app",
  *       project: "my-app",
  *       apiKey: "ldk_prj_...",      // read scope to load, write scope to edit
  *       language: "vi",

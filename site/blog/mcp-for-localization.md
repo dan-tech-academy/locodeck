@@ -95,7 +95,7 @@ Look for the switch before you need it. In locodeck, Connect lists the apps you 
 For Claude Code, with a project on locodeck:
 
 ```bash
-claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp
+claude mcp add --transport http locodeck https://locodeck.app/mcp
 ```
 
 Type `/mcp` to sign in, then ask, inside the repository of your app:

@@ -2,7 +2,7 @@
 // again: every address in the sitemap, or only the paths named. Run it after a deploy that changed pages.
 // The key is no secret: it is a file in public/, which shows that whoever sends this runs the site.
 //
-//   node scripts/indexnow.mjs https://locodeck.dantech.app [/docs/cli /blog]
+//   node scripts/indexnow.mjs https://locodeck.app [/docs/cli /blog]
 import { readdirSync } from "node:fs";
 
 const [site, ...paths] = process.argv.slice(2);

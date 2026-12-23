@@ -14,10 +14,10 @@ In-context translation editing means fixing a text on the page where it stands. 
 ## Put it on a page
 
 ```html
-<script src="https://locodeck.dantech.app/sdk/locodeck.js"></script>
+<script src="https://locodeck.app/sdk/locodeck.js"></script>
 <script>
   Locodeck.init({
-    baseUrl: "https://locodeck.dantech.app",
+    baseUrl: "https://locodeck.app",
     project: "my-app",
     apiKey: "ldk_prj_...",
     language: "ja",

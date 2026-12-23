@@ -8,7 +8,7 @@ updated: 2026-12-23
 next: /docs/webhooks, /docs/plans-and-limits, /docs/mcp
 ---
 
-Send requests to `https://locodeck.dantech.app/v1` with `Authorization: Bearer <token>`, and get JSON back. You name a string by its key, namespace and language, so you never have to look up an internal ID.
+Send requests to `https://locodeck.app/v1` with `Authorization: Bearer <token>`, and get JSON back. You name a string by its key, namespace and language, so you never have to look up an internal ID.
 
 The full reference, with every field, is the OpenAPI 3.1 document at [/v1/openapi.json](/v1/openapi.json). It needs no token, and you can import it into Postman, Insomnia or a client generator. In the dashboard, Connect, API, All calls shows the same reference as forms you can fill in and send.
 
@@ -29,7 +29,7 @@ Set your key and your project first:
 
 ```bash
 export KEY=ldk_prj_...
-export API=https://locodeck.dantech.app/v1/projects/my-app
+export API=https://locodeck.app/v1/projects/my-app
 ```
 
 Write two texts. Keys that do not exist yet are created, and either all of it is written or nothing:

@@ -10,7 +10,7 @@ next: /docs/cli, /docs/teams, /docs/plans-and-limits
 
 locodeck is open source under the MIT license and runs in your own Cloudflare account. Create a database and a bucket, apply the migrations and deploy one Worker, and you have the dashboard, the API, the MCP server and the CLI at your own address.
 
-Your instance uses its own address in every command, link and setting. Where these docs write `https://locodeck.dantech.app`, put yours. Below, `<instance>` stands for its host.
+Your instance uses its own address in every command, link and setting. Where these docs write `https://locodeck.app`, put yours. Below, `<instance>` stands for its host.
 
 ## What runs where
 

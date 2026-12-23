@@ -15,7 +15,7 @@ import { PLANS } from "../worker/plans.ts";
 const BASE = process.env.LOCODECK_TEST_BASE;
 const SKIP = !BASE && "needs the test server (run through npm test)";
 const ROOT = new URL("../", import.meta.url);
-const site = library((file) => readFileSync(new URL(`site/${file}`, ROOT), "utf8").replaceAll("https://locodeck.dantech.app", BASE ?? ""));
+const site = library((file) => readFileSync(new URL(`site/${file}`, ROOT), "utf8").replaceAll("https://locodeck.app", BASE ?? ""));
 const APP_PAGES = ["/", "/pricing", "/terms", "/privacy"];
 const PATHS = [...APP_PAGES, ...site.pages.map((page) => page.path)];
 const HTML = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
@@ -190,6 +190,8 @@ test("robots.txt, the sitemap and the lists for AI assistants name every page", 
     assert.ok(llms.text.includes(`](${BASE}${page.path}.md)`), `llms.txt has ${page.path}`);
     assert.ok(full.text.includes(`Page: ${BASE}${page.path}\n`), `llms-full.txt has ${page.path}`);
   }
+  // an instance puts its own address where the texts have the hosted one's
+  assert.ok(full.text.includes(`curl -fsSL ${BASE}/install.sh | sh`), "the samples name this instance");
   // the Markdown each list names is there
   const named = [...llms.text.matchAll(/\]\((http[^)]*)\)/g)].map(([, href]) => href).filter((href) => href.startsWith(BASE));
   await Promise.all(named.map(async (href) => assert.equal((await fetch(href)).status, 200, href)));

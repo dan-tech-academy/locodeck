@@ -57,7 +57,7 @@ Credits for a text that failed or came back empty return to you. A project spend
 ## Call the API
 
 ```bash
-curl -X POST https://locodeck.dantech.app/v1/projects/my-app/translate \
+curl -X POST https://locodeck.app/v1/projects/my-app/translate \
   -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
   -d '{"language": "vi", "limit": 100}'

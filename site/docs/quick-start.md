@@ -8,7 +8,7 @@ updated: 2026-12-23
 next: /docs/agent-setup, /docs/cli, /docs/ai-translation
 ---
 
-Create a project on [locodeck.dantech.app](https://locodeck.dantech.app), drop the file with your app's texts on Files and press Fill on each language. AI translates what is missing, you correct it on Strings, and the finished files come back with one command or one click.
+Create a project on [locodeck.app](https://locodeck.app), drop the file with your app's texts on Files and press Fill on each language. AI translates what is missing, you correct it on Strings, and the finished files come back with one command or one click.
 
 ## Make a project
 
