@@ -1,7 +1,11 @@
 // Cloudflare Turnstile at sign-up (https://developers.cloudflare.com/turnstile/). It is off until
 // both TURNSTILE_SITE_KEY (a var) and TURNSTILE_SECRET (a secret) are set. Then the sign-up form
-// shows the widget, every sign-up carries the token it produced, and the Worker redeems that token
-// at Siteverify before it creates the account. Tokens are single use and expire after 300 seconds.
+// shows the widget, every sign-up with a password or a code carries the token it produced, and the
+// Worker redeems that token at Siteverify before it creates the account, or sends a new address a login
+// code that can. Google and GitHub check their people themselves. Tokens are single use and expire after
+// 300 seconds.
+
+import { err } from "./util.ts";
 
 export const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 // the widget's action on the sign-up form; Siteverify reports it back
@@ -65,4 +69,23 @@ export async function verifyTurnstile(config: TurnstileConfig, token: unknown, o
     return "failed";
   }
   return "ok";
+}
+
+// The browser check of a sign-up, where the instance has one: throws unless the token sent with it passes.
+export async function requireBrowserCheck(env: TurnstileEnv, req: { url: string; header(name: string): string | undefined }, body: Record<string, unknown>): Promise<void> {
+  const config = turnstileConfig(env);
+  if (!config) return;
+  const outcome = await verifyTurnstile(config, body["turnstile_token"], {
+    requestHost: new URL(req.url).hostname,
+    remoteIp: req.header("cf-connecting-ip") ?? null,
+  });
+  if (outcome === "missing") {
+    throw err(400, "validation", "Complete the browser check on the sign-up form first", { field: "turnstile_token" });
+  }
+  if (outcome === "failed") {
+    throw err(403, "captcha_failed", "The browser check did not pass or has expired. Complete it again and resubmit");
+  }
+  if (outcome === "unavailable") {
+    throw err(503, "captcha_unavailable", "The browser check cannot be verified right now. Try again in a minute");
+  }
 }

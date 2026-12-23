@@ -1,18 +1,28 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+import { CLIENTS } from "./providers-stand-in.mjs";
 
 const PORT = Number(process.env.LOCODECK_TEST_PORT || 8788);
 const BASE = `http://127.0.0.1:${PORT}`;
 // tests get their own local state so a run never wipes the dev server's database
 const STATE = process.env.LOCODECK_TEST_STATE || ".wrangler/test-state";
-// This server can send password reset links: wrangler dev writes each email to a file instead, and
-// logs its path. It has no public pages, as an instance people host for themselves.
+// Google and GitHub, as test/providers-stand-in.mjs plays them on this port
+const PROVIDERS_PORT = Number(process.env.LOCODECK_TEST_PROVIDERS_PORT || 8791);
+const PROVIDERS_URL = `http://127.0.0.1:${PROVIDERS_PORT}`;
+// This server can send password reset links and login codes: wrangler dev writes each email to a file
+// instead, and logs its path. People sign in with Google and GitHub too. It has no public pages, as an
+// instance people host for themselves.
 // It has moved: pages asked for at its old host go to its new address, which nothing here serves.
 const VARS = {
   EMAIL_FROM: "no-reply@locodeck.example.com",
   SITE_URL: "https://locodeck.example.com",
   SITE_OLD_HOSTS: "old.locodeck.example.com",
+  GOOGLE_CLIENT_ID: CLIENTS.google.id,
+  GOOGLE_CLIENT_SECRET: CLIENTS.google.secret,
+  GITHUB_CLIENT_ID: CLIENTS.github.id,
+  GITHUB_CLIENT_SECRET: CLIENTS.github.secret,
+  PROVIDERS_URL,
 };
 
 // A second server runs with billing on (account plans, worker/plans.ts), on its own port and state,
@@ -37,6 +47,10 @@ const BILLING_VARS = {
   // the public pages of an instance that says who runs it; it sends no email
   SITE_OPERATOR: "Ana Example",
   SITE_CONTACT: "hello@locodeck.example.com",
+  // of the ways in without a password it has GitHub only
+  GITHUB_CLIENT_ID: CLIENTS.github.id,
+  GITHUB_CLIENT_SECRET: CLIENTS.github.secret,
+  PROVIDERS_URL,
 };
 
 const servers = new Set();
@@ -126,12 +140,17 @@ console.log("dev server ready, running tests");
 // other suites, so it runs after them. The writes suite adds triggers to the database; it runs last,
 // so no other suite's writes meet them. The dashboard, mobile-formats and turnstile suites need
 // no server.
-const runs = [["api", "cli", "dashboard", "mcp", "mobile-files", "mobile-formats", "openapi", "site", "sync", "turnstile"], ["account", "core", "device", "oauth", "team"], ["limits"], ["writes"]];
+const runs = [["api", "cli", "dashboard", "mcp", "mobile-files", "mobile-formats", "openapi", "site", "sync", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and
   // the log lets them find the emails the server would have sent
-  const env = { LOCODECK_TEST_BASE: BASE, LOCODECK_TEST_STATE: STATE, LOCODECK_TEST_LOG: dev.logFile };
+  const env = {
+    LOCODECK_TEST_BASE: BASE,
+    LOCODECK_TEST_STATE: STATE,
+    LOCODECK_TEST_LOG: dev.logFile,
+    LOCODECK_TEST_PROVIDERS_PORT: String(PROVIDERS_PORT),
+  };
   const result = runSuites(names, env, { oneByOne: names !== runs[0] });
   status ||= result;
 }
@@ -153,6 +172,7 @@ for (const names of billingRuns) {
     LOCODECK_TEST_LOG: billing.logFile,
     LOCODECK_TEST_POLAR_PORT: String(POLAR_PORT),
     LOCODECK_TEST_POLAR_WEBHOOK_SECRET: POLAR_WEBHOOK_SECRET,
+    LOCODECK_TEST_PROVIDERS_PORT: String(PROVIDERS_PORT),
   });
   status ||= result;
 }

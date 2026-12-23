@@ -24,12 +24,21 @@ export type Bindings = {
   // most D1 rows the REST API and MCP may write per UTC day, for each account and for the instance
   ACCOUNT_DAILY_WRITE_LIMIT?: string | number;
   DAILY_WRITE_LIMIT?: string | number;
-  // Password reset by email (worker/email.ts, worker/password-reset.ts): on when the binding and the
-  // address the links are sent from are both set
+  // Password reset and login codes by email (worker/email.ts, worker/password-reset.ts,
+  // worker/login-code.ts): on when the binding and the address the emails come from are both set
   EMAIL?: EmailSender;
   EMAIL_FROM?: string;
-  // most reset links the instance sends in 24 hours; 0 turns password reset off
+  // most reset links and most login codes the instance sends in 24 hours; 0 turns that one off
   RESET_EMAIL_DAILY_LIMIT?: string | number;
+  CODE_EMAIL_DAILY_LIMIT?: string | number;
+  // Signing in with Google and with GitHub (worker/providers.ts): each is on when its client id and
+  // its secret are both set
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  // where both are asked instead of at Google and GitHub (tests point it at a local stand-in)
+  PROVIDERS_URL?: string;
   // Who runs this instance (worker/site.ts): with an operator, visitors get the public pages, whose
   // terms and privacy policy stand in the operator's name
   SITE_OPERATOR?: string;

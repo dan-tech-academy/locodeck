@@ -63,13 +63,13 @@ export function tooManyRequests(
 // ---------- sign-in and sign-up: AUTH_RATE_LIMITER, 10 units a minute ----------
 
 // Per client address. A sign-up, a sign-in request for browser approval (worker/device.ts) or a
-// request for a password reset link costs 2 units: ten sign-in attempts, or five of any of these, a
-// minute from one address.
-export async function limitAuthAttempt(c: Ctx, kind: "login" | "signup" | "device" | "reset"): Promise<void> {
+// request for a password reset link or a login code costs 2 units: ten sign-in attempts, or five of any
+// of these, a minute from one address.
+export async function limitAuthAttempt(c: Ctx, kind: "login" | "signup" | "device" | "reset" | "code"): Promise<void> {
   const address = limitedAddress(c.req.raw.headers);
   if (!address) return;
   if (await take(c.env.AUTH_RATE_LIMITER, `${kind}:${address}`, kind === "login" ? 1 : 2)) return;
-  const what = { login: "sign-in attempts", signup: "sign-ups", device: "sign-in requests", reset: "password reset requests" }[kind];
+  const what = { login: "sign-in attempts", signup: "sign-ups", device: "sign-in requests", reset: "password reset requests", code: "login codes asked for" }[kind];
   throw tooManyRequests(AUTH_WINDOW_SECONDS, `Too many ${what} from your network. Wait a minute, then try again.`);
 }
 
@@ -161,6 +161,14 @@ export const DEFAULT_RESET_EMAILS = 100;
 
 export function resetEmailLimit(env: Bindings): number {
   return dailyLimit(env.RESET_EMAIL_DAILY_LIMIT, DEFAULT_RESET_EMAILS);
+}
+
+// Login codes the instance sends in 24 hours (worker/login-code.ts), from the same quota. It also
+// bounds how many codes anyone can guess at in a day.
+export const DEFAULT_CODE_EMAILS = 200;
+
+export function codeEmailLimit(env: Bindings): number {
+  return dailyLimit(env.CODE_EMAIL_DAILY_LIMIT, DEFAULT_CODE_EMAILS);
 }
 
 const utcDay = (now: Date) => now.toISOString().slice(0, 10);

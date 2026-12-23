@@ -1,4 +1,4 @@
-export const VERSION = "0.3.0";
+export const VERSION = "0.4.0";
 
 // Fields are assigned in the constructor rather than declared as parameter properties, so that
 // Node can load this module by stripping the types, as the tests that run without a server do.
@@ -83,6 +83,8 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+export const isoAt = (ms: number): string => new Date(ms).toISOString();
+
 // Cursor for lists of keys ordered by (namespace, key), a pair that is unique within a project.
 // base64url of the JSON pair, so any key text survives a query string unescaped.
 export function encodeKeyCursor(namespace: string, key: string): string {
@@ -123,6 +125,15 @@ export function reqString(obj: Record<string, unknown>, field: string, max = 100
 
 // An email address as sign-up and team invites accept it: something@something.tld, no spaces.
 export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+export const MAX_EMAIL = 254;
+
+// The address in a request that an email goes to, as accounts keep it: in lower case. It holds nothing
+// that stands between addresses or names in an email's header, so it can only mean the one it says.
+export function emailField(obj: Record<string, unknown>): string {
+  const email = reqString(obj, "email", MAX_EMAIL).trim().toLowerCase();
+  if (!EMAIL_RE.test(email) || /[<>()[\]",;:\\\p{C}]/u.test(email)) throw err(400, "validation", "Invalid email address", { field: "email" });
+  return email;
+}
 
 export function optString(obj: Record<string, unknown>, field: string, max = 1000): string {
   const v = obj[field];

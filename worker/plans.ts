@@ -242,7 +242,7 @@ export function accountPlanInsert(db: D1Database, userId: string, now = new Date
   return db
     .prepare(
       `INSERT INTO account_plans (user_id, plan, period_start, period_end, plan_credits, updated_at)
-       VALUES (?, 'free', ?, ?, ?, ?) ON CONFLICT (user_id) DO NOTHING`,
+       SELECT id, 'free', ?2, ?3, ?4, ?5 FROM users WHERE id = ?1 ON CONFLICT (user_id) DO NOTHING`,
     )
     .bind(userId, month.start, month.end, PLANS.free.monthly_credits ?? 0, now.toISOString());
 }

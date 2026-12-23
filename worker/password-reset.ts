@@ -3,18 +3,20 @@
 //
 // Asking answers the same whether an account has the address or not, and at the same time: the
 // lookup, the limits and the email come after the answer. A link works once and for an hour. Setting
-// the password ends every sign-in, personal token and connected app the account had, since whoever
-// knew the old password may have made them; project API keys belong to their projects and stay.
+// the password ends every sign-in, personal token and connected app the account had, and disconnects
+// its Google and GitHub accounts, since whoever knew the old password may have made them; project API
+// keys belong to their projects and stay. An account made without a password gets its first one so.
 //
 // It is off until the instance can send email (worker/email.ts).
 
 import { Hono } from "hono";
-import { checkPassword, createPat, hashPassword } from "./auth.ts";
+import { checkPassword, createPat, endAccess, hashPassword } from "./auth.ts";
 import { mailer, resetEmail, sendEmail } from "./email.ts";
 import type { Mailer } from "./email.ts";
 import { limitAuthAttempt, resetEmailLimit } from "./limits.ts";
+import { webOrigin } from "./site.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { ApiError, EMAIL_RE, err, inBackground, json, jsonObject, randomSecret, reqString, sha256hex } from "./util.ts";
+import { ApiError, emailField, err, inBackground, isoAt, json, jsonObject, randomSecret, reqString, sha256hex } from "./util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 
@@ -28,8 +30,6 @@ const RESET_INTERVAL_MINUTES = 2;
 const RESETS_PER_ACCOUNT = 5;
 const DAY_MS = 86_400_000;
 
-const isoAt = (ms: number) => new Date(ms).toISOString();
-
 // The sender of the links, or null when password reset is off.
 export function resetMailer(env: Bindings): Mailer | null {
   return resetEmailLimit(env) > 0 ? mailer(env) : null;
@@ -41,20 +41,11 @@ function requireResetMailer(env: Bindings): Mailer {
   return mail;
 }
 
-// Where a link leads: the address it was asked for at, over https unless that is a machine's own
-// (local development). A domain may answer plain http too, and whoever asks for a link picks how.
-function linkOrigin(requestUrl: string): string {
-  const url = new URL(requestUrl);
-  if (!/^(localhost|[\d.]+|\[.+\])$/.test(url.hostname)) url.protocol = "https:";
-  return url.origin;
-}
-
 passwordRoutes.post("/forgot", async (c) => {
   const mail = requireResetMailer(c.env);
   await limitAuthAttempt(c, "reset");
-  const email = reqString(await jsonObject(c), "email", 254).trim().toLowerCase();
-  if (!EMAIL_RE.test(email)) throw err(400, "validation", "Invalid email address", { field: "email" });
-  inBackground(c, sendLink(c.env, mail, email, linkOrigin(c.req.url)));
+  const email = emailField(await jsonObject(c));
+  inBackground(c, sendLink(c.env, mail, email, webOrigin(c.req.url)));
   return json({ ok: true });
 });
 
@@ -119,7 +110,6 @@ async function sendLink(env: Bindings, mail: Mailer, email: string, origin: stri
 // its token and ?2 now. They all run in one transaction and the last one marks the link used, so of
 // two requests with one link only the first finds it working.
 const LINK_OWNER = "(SELECT user_id FROM password_resets WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2)";
-const LINK_GRANTS = `(SELECT id FROM oauth_grants WHERE user_id = ${LINK_OWNER})`;
 
 const linkExpired = () => new ApiError(410, "expired", "This link has expired or was already used. Ask for a new one.");
 
@@ -138,11 +128,9 @@ passwordRoutes.post("/reset", async (c) => {
   if (!user) throw linkExpired();
   const passwordHash = await hashPassword(password);
   const [changed] = await db.batch([
-    db.prepare(`UPDATE users SET password_hash = ?3 WHERE id = ${LINK_OWNER}`).bind(hash, now, passwordHash),
-    db.prepare(`DELETE FROM tokens WHERE user_id = ${LINK_OWNER}`).bind(hash, now),
-    db.prepare(`DELETE FROM oauth_tokens WHERE grant_id IN ${LINK_GRANTS}`).bind(hash, now),
-    db.prepare(`DELETE FROM oauth_codes WHERE grant_id IN ${LINK_GRANTS}`).bind(hash, now),
-    db.prepare(`DELETE FROM oauth_grants WHERE user_id = ${LINK_OWNER}`).bind(hash, now),
+    // the link came by email, so whoever has it reads the mail of this address
+    db.prepare(`UPDATE users SET password_hash = ?3, email_confirmed_at = ?2 WHERE id = ${LINK_OWNER}`).bind(hash, now, passwordHash),
+    ...endAccess(db, LINK_OWNER, hash, now),
     // every link of the account, this one included
     db.prepare(`UPDATE password_resets SET used_at = ?2 WHERE used_at IS NULL AND user_id = ${LINK_OWNER}`).bind(hash, now),
   ]);

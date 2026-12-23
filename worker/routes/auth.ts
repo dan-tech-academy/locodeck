@@ -1,23 +1,28 @@
 import { Hono } from "hono";
 import { checkPassword, hashPassword, verifyPassword, createPat, requireUser, requireSessionUser } from "../auth.ts";
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
+import { codeMailer } from "../login-code.ts";
 import { resetMailer } from "../password-reset.ts";
 import { accountPlanInsert, billingEnabled } from "../plans.ts";
-import { siteOf } from "../site.ts";
-import { turnstileConfig, verifyTurnstile } from "../turnstile.ts";
+import { providerLinks } from "../providers.ts";
+import { siteOf, webOrigin } from "../site.ts";
+import { requireBrowserCheck, turnstileConfig } from "../turnstile.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { EMAIL_RE, err, json, reqString, optString, uuid } from "../util.ts";
 
 export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
 // What the pages before sign-in need to know: the Turnstile site key when sign-ups need a browser
-// check, whether the instance sells plans, whether it can email a password reset link, and who runs
-// it, for the public pages (null on an instance without them).
+// check, whether the instance sells plans, whether it can email a password reset link and a login code,
+// which of Google and GitHub it has and where they start, and who runs it, for the public pages (null on
+// an instance without them).
 authRoutes.get("/config", (c) =>
   json({
     turnstile_site_key: turnstileConfig(c.env)?.siteKey ?? null,
     billing: billingEnabled(c.env),
     password_reset: resetMailer(c.env) !== null,
+    email_code: codeMailer(c.env) !== null,
+    providers: providerLinks(c.env, webOrigin(c.req.url)),
     site: siteOf(c.env),
   }),
 );
@@ -32,22 +37,7 @@ authRoutes.post("/signup", async (c) => {
   const name = optString(body, "name", 100) || email.split("@")[0];
 
   // With Turnstile configured, the browser check comes before anything is looked up or stored.
-  const turnstile = turnstileConfig(c.env);
-  if (turnstile) {
-    const outcome = await verifyTurnstile(turnstile, body["turnstile_token"], {
-      requestHost: new URL(c.req.url).hostname,
-      remoteIp: c.req.header("cf-connecting-ip") ?? null,
-    });
-    if (outcome === "missing") {
-      throw err(400, "validation", "Complete the browser check on the sign-up form first", { field: "turnstile_token" });
-    }
-    if (outcome === "failed") {
-      throw err(403, "captcha_failed", "The browser check did not pass or has expired. Complete it again and resubmit");
-    }
-    if (outcome === "unavailable") {
-      throw err(503, "captcha_unavailable", "The browser check cannot be verified right now. Try again in a minute");
-    }
-  }
+  await requireBrowserCheck(c.env, c.req, body);
 
   const existing = await c.env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first();
   if (existing) throw err(409, "conflict", "Email already registered");

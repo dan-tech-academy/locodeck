@@ -1,4 +1,5 @@
-// Deleting an account (DELETE /v1/me). The signed-in person confirms with their password, and
+// Deleting an account (DELETE /v1/me). The signed-in person confirms with their password or with a code
+// sent to their address, or, where they can do neither, with Google or GitHub once more. Then
 // everything of theirs goes at once: the projects they own with every key, translation, screenshot,
 // API key and webhook in them, their team and its invites, their place in other people's projects,
 // their sign-ins, tokens and connected apps, and their plan and credits. Nothing is kept to undo it.
@@ -12,15 +13,19 @@
 // worker/core.ts), until the project's owner deletes them or points a webhook elsewhere. They and the
 // history hold the account's random id, which leads to no name any more. For 30 days that id stays in
 // deleted_accounts, for a checkout paid after the account went (worker/billing.ts), and in the daily
-// usage totals. An invite someone else sent to the address stays theirs until it is answered or
+// usage totals. For a day the address stays with the login codes asked for it, which the limits on codes
+// count (worker/login-code.ts). An invite someone else sent to the address stays theirs until it is answered or
 // cancelled.
 
 import type { Context } from "hono";
 import { requireSessionUser, verifyPassword } from "./auth.ts";
 import { deleteNotedImages, deleteProjects } from "./deletion.ts";
+import { provenPerson } from "./identities.ts";
 import { limitAuthAttempt } from "./limits.ts";
+import { checkCode, codeMailer, endCodesOf } from "./login-code.ts";
 import { LIVE_SUBSCRIPTION_STATUSES, billingEnabled } from "./plans.ts";
 import { endCustomer } from "./polar.ts";
+import { providerName, requireProvider } from "./providers.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { err, inBackground, json, jsonObject, nowIso, reqString } from "./util.ts";
 
@@ -30,21 +35,46 @@ export async function deleteAccountHandler(c: Ctx): Promise<Response> {
   const actor = requireSessionUser(c.get("actor"));
   // counted as sign-in attempts are, so a stolen token does not help to guess the password
   await limitAuthAttempt(c, "login");
-  const password = reqString(await jsonObject(c), "password", 1024);
+  const body = await jsonObject(c);
   const user = await c.env.DB
-    .prepare("SELECT id, password_hash FROM users WHERE id = ?")
+    .prepare("SELECT id, email, password_hash FROM users WHERE id = ?")
     .bind(actor.userId)
-    .first<{ id: string; password_hash: string }>();
+    .first<Owner>();
   if (!user) throw err(401, "unauthorized", "Missing or invalid credentials");
-  // 403, not 401: the caller is still signed in
-  if (!(await verifyPassword(password, user.password_hash))) {
-    throw err(403, "forbidden", "That is not your password", { field: "password" });
-  }
+  await requireOwner(c, user, body);
   // Cloudflare may stop a request whose client is gone, and this one must not stop halfway.
   const deletion = endPayments(c.env, user.id).then((ended) => deleteEverything(c.env, user.id, ended));
   inBackground(c, deletion.then(() => deleteNotedImages(c.env)).catch(() => {}));
   await deletion;
   return json({ ok: true });
+}
+
+type Owner = { id: string; email: string; password_hash: string };
+
+// Whoever holds a token is signed in, which is not enough here. Refused with 403, not 401: the caller
+// stays signed in.
+async function requireOwner(c: Ctx, user: Owner, body: Record<string, unknown>): Promise<void> {
+  if (body.provider !== undefined) {
+    const provider = requireProvider(c.env, reqString(body, "provider", 20));
+    // whoever got into a session early may have connected it, so it counts only for want of a better proof
+    if (user.password_hash) throw err(403, "forbidden", "Confirm with your password", { field: "password" });
+    if (codeMailer(c.env)) throw err(403, "forbidden", "Confirm with a code sent to your address", { field: "code" });
+    const person = await provenPerson(c, provider, body);
+    const connected = await c.env.DB
+      .prepare("SELECT 1 AS found FROM identities WHERE provider = ? AND subject = ? AND user_id = ?")
+      .bind(provider, person.subject, user.id)
+      .first();
+    if (!connected) throw err(403, "forbidden", `That ${providerName(provider)} account is not connected to this one`, { field: "provider" });
+    return;
+  }
+  if (body.request !== undefined) {
+    const proven = await checkCode(c.env.DB, body);
+    if (proven.email !== user.email.toLowerCase()) throw err(403, "forbidden", "That code was sent to another address", { field: "code" });
+    return;
+  }
+  if (!(await verifyPassword(reqString(body, "password", 1024), user.password_hash))) {
+    throw err(403, "forbidden", "That is not your password", { field: "password" });
+  }
 }
 
 type StoredSubscription = { subscription_id: string | null; subscription_status: string | null };
@@ -80,10 +110,12 @@ async function deleteEverything(env: Bindings, userId: string, ended: string | n
       `DELETE FROM oauth_codes WHERE grant_id IN ${grants}`,
       "DELETE FROM oauth_grants WHERE user_id = ?1",
       "DELETE FROM password_resets WHERE user_id = ?1",
+      "DELETE FROM identities WHERE user_id = ?1",
       "DELETE FROM tokens WHERE user_id = ?1",
       "DELETE FROM credit_grants WHERE user_id = ?1",
       "DELETE FROM account_plans WHERE user_id = ?1",
     ].map((sql) => db.prepare(sql).bind(userId)),
+    endCodesOf(db, userId),
     db.prepare("INSERT INTO deleted_accounts (id, deleted_at) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING").bind(userId, nowIso()),
     db.prepare("DELETE FROM users WHERE id = ?1").bind(userId),
   ]);

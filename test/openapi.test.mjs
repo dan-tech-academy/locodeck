@@ -153,7 +153,7 @@ test("operations have unique camelCase ids, summaries, descriptions, declared ta
       if (!declaredTags.has(tag)) problems.push(`${where}: tag '${tag}' is not declared in the top-level tags`);
     }
     const statuses = Object.keys(op.responses ?? {});
-    if (!statuses.some((s) => /^2\d\d$/.test(s))) problems.push(`${where}: no 2xx response`);
+    if (!statuses.some((s) => /^[23]\d\d$/.test(s))) problems.push(`${where}: no 2xx or 3xx response`);
   }
   assertNoProblems(problems, "Incomplete operations");
 });

@@ -29,7 +29,7 @@
       "bucket_name": "locodeck-screenshots"
     }
   ],
-  // Password reset links (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
+  // Password reset links and login codes (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
   // as the README's "Turn on password reset by email" describes.
   "send_email": [{ "name": "EMAIL" }],
   // Rate limits (worker/limits.ts). Free to use; counted per Cloudflare location, approximately.
@@ -41,7 +41,7 @@
       "namespace_id": "7411",
       "simple": { "limit": 30, "period": 60 }
     },
-    // per client address: sign-in attempts cost 1 unit, sign-ups and password reset links 2
+    // per client address: sign-in attempts cost 1 unit, sign-ups, password reset links and login codes 2
     {
       "name": "AUTH_RATE_LIMITER",
       "namespace_id": "7412",
@@ -68,7 +68,9 @@
     "ACCOUNT_DAILY_WRITE_LIMIT": "200000",
     "DAILY_WRITE_LIMIT": "1000000",
     // most password reset links the instance may email in 24 hours; 0 turns password reset off
-    "RESET_EMAIL_DAILY_LIMIT": "100"
+    "RESET_EMAIL_DAILY_LIMIT": "100",
+    // most login codes the instance may email in 24 hours; 0 turns signing in with a code off
+    "CODE_EMAIL_DAILY_LIMIT": "200"
     // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
     // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see the README
     //
@@ -76,6 +78,9 @@
     // address and the hosts it had before (SITE_URL and SITE_OLD_HOSTS) and the address its email
     // comes from (EMAIL_FROM) are stored with `wrangler secret put` too: they are not secret, but they
     // name you, and this file is shared
+    //
+    // Google and GitHub (worker/providers.ts) turn on once GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or
+    // GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, are stored with `wrangler secret put`; see the README
   },
   // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
   "triggers": {

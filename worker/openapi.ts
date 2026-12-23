@@ -42,6 +42,14 @@ type SchemaName =
   | "PasswordResetRequest"
   | "AccountDeleteRequest"
   | "AuthSession"
+  | "NewSession"
+  | "LoginCodeRequest"
+  | "LoginCodeSent"
+  | "LoginCodeVerifyRequest"
+  | "ProviderId"
+  | "ProviderGrant"
+  | "ConnectedAccount"
+  | "SignInMethods"
   | "DeviceLoginStartRequest"
   | "DeviceLoginStarted"
   | "DeviceLoginTokenRequest"
@@ -156,6 +164,7 @@ type ParameterName =
   | "OAuthRequestId"
   | "OAuthGrantId"
   | "DeviceUserCode"
+  | "ProviderPath"
   | "InviteId"
   | "MemberUserId"
   | "LanguageQuery"
@@ -184,6 +193,15 @@ type ResponseName =
   | "AccountDeleteForbidden"
   | "PasswordResetExpired"
   | "PasswordResetUnavailable"
+  | "LoginCodeRefused"
+  | "LoginCodeExpired"
+  | "LoginCodeUnavailable"
+  | "AccessQuestion"
+  | "ProviderRefused"
+  | "ProviderExpired"
+  | "ProviderUnavailable"
+  | "AccountExists"
+  | "ConnectConflict"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable"
@@ -343,6 +361,13 @@ const USER_CODE_LETTERS = "[BCDFGHJKLMNPQRSTVWXZ]";
 
 // example values (all fictional)
 const T1 = "2026-12-19T06:15:00.000Z";
+const EXAMPLE_METHODS = {
+  email: "ana@example.com",
+  password: true,
+  email_code: true,
+  providers: [{ provider: "github", label: "ana-dev", connected_at: T1 }],
+  can_connect: true,
+};
 const T2 = "2026-12-19T06:20:00.000Z";
 const T3 = "2026-12-19T06:25:00.000Z";
 const USER_ID = "3b1f6f2e-5c1a-4f7e-9d2b-8a6c4e0f1a23";
@@ -540,7 +565,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AuthConfig: {
     type: "object",
-    required: ["turnstile_site_key", "billing", "password_reset", "site"],
+    required: ["turnstile_site_key", "billing", "password_reset", "email_code", "providers", "site"],
     properties: {
       turnstile_site_key: {
         type: ["string", "null"],
@@ -559,6 +584,30 @@ const schemas: Record<SchemaName, JsonObject> = {
       password_reset: {
         type: "boolean",
         description: "Whether this instance can email a link that sets a new password (POST /v1/auth/password/forgot).",
+      },
+      email_code: {
+        type: "boolean",
+        description: "Whether people can sign in and sign up with a code sent by email (POST /v1/auth/code).",
+      },
+      providers: {
+        type: "array",
+        description: "The providers people can sign in and sign up with, Google, GitHub, both or none.",
+        items: {
+          type: "object",
+          required: ["id", "name", "authorize_url"],
+          properties: {
+            id: schemaRef("ProviderId"),
+            name: { type: "string", description: "What to call it on a button." },
+            authorize_url: {
+              type: "string",
+              format: "uri",
+              description: text(
+                "Where to send the browser. Add state, code_challenge and code_challenge_method=S256 (PKCE) first.",
+                "The person comes back to the dashboard's page /#/continue of this instance.",
+              ),
+            },
+          },
+        },
       },
       site: {
         ...nullable({
@@ -602,9 +651,18 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AccountDeleteRequest: {
     type: "object",
-    required: ["password"],
+    description: text(
+      "One proof that the account is the caller's: its password; the request and code of a login code sent to",
+      "its address (POST /v1/auth/code); or, for an account without a password, a connected provider with a new",
+      "code from it.",
+    ),
+    anyOf: [{ required: ["password"] }, { required: ["request", "code"] }, { required: ["provider", "code", "code_verifier"] }],
     properties: {
       password: { type: "string", minLength: 1, maxLength: 1024, writeOnly: true, description: "The account's password." },
+      request: { type: "string", maxLength: 200, writeOnly: true, description: "request from POST /v1/auth/code." },
+      provider: schemaRef("ProviderId"),
+      code: { type: "string", maxLength: 2048, writeOnly: true, description: "The emailed code, or the provider's code." },
+      code_verifier: { type: "string", maxLength: 128, writeOnly: true, description: "The PKCE verifier of the provider's code." },
     },
   },
   AuthSession: {
@@ -617,6 +675,87 @@ const schemas: Record<SchemaName, JsonObject> = {
         pattern: PAT_PATTERN,
         description: "A new user PAT. It is shown only in this response; send it as `Authorization: Bearer <token>`.",
       },
+    },
+  },
+  NewSession: {
+    allOf: [
+      schemaRef("AuthSession"),
+      {
+        type: "object",
+        required: ["created"],
+        properties: { created: { type: "boolean", description: "Whether the account was made by this call." } },
+      },
+    ],
+  },
+  LoginCodeRequest: {
+    type: "object",
+    required: ["email"],
+    properties: {
+      email: { type: "string", format: "email", maxLength: 254, description: "Where to send the code, matched case-insensitively." },
+      signup: {
+        type: "boolean",
+        default: false,
+        description: "Whether the code may make an account when the address has none. Without it such an address gets no email.",
+      },
+      name: { type: "string", maxLength: 100, description: "Name of an account the code makes; the part of the address before @ by default." },
+      turnstile_token: {
+        type: "string",
+        maxLength: 2048,
+        description: "As at sign-up: required with signup when GET /v1/auth/config returns a turnstile_site_key.",
+      },
+    },
+  },
+  LoginCodeSent: {
+    type: "object",
+    required: ["request", "expires_in"],
+    properties: {
+      request: { type: "string", description: "A secret the code works together with. Keep it until the code is typed in, and show it to nobody." },
+      expires_in: { ...COUNT, description: "Seconds the code works." },
+    },
+  },
+  LoginCodeVerifyRequest: {
+    type: "object",
+    required: ["request", "code"],
+    properties: {
+      request: { type: "string", maxLength: 200, writeOnly: true, description: "request from POST /v1/auth/code." },
+      code: { type: "string", maxLength: 40, writeOnly: true, description: "The 6 digits from the email. Spaces and hyphens are ignored.", examples: ["482913"] },
+      other_access: {
+        type: "string",
+        enum: ["keep", "end"],
+        description: text(
+          "The answer to 409 confirm_access. keep: the other ways into the account are the caller's. end: they are",
+          "not, so the password, every connected provider, sign-in, personal token and connected app ends.",
+        ),
+      },
+    },
+  },
+  ProviderId: { type: "string", enum: ["google", "github"] },
+  ProviderGrant: {
+    type: "object",
+    required: ["code", "code_verifier"],
+    properties: {
+      code: { type: "string", maxLength: 2048, writeOnly: true, description: "The code the provider sent the browser back with." },
+      code_verifier: { type: "string", maxLength: 128, writeOnly: true, description: "The PKCE verifier whose challenge the browser went there with." },
+    },
+  },
+  ConnectedAccount: {
+    type: "object",
+    required: ["provider", "label", "connected_at"],
+    properties: {
+      provider: schemaRef("ProviderId"),
+      label: { type: "string", description: "The address of the Google account or the login of the GitHub account, as of the last sign-in with it." },
+      connected_at: TIMESTAMP,
+    },
+  },
+  SignInMethods: {
+    type: "object",
+    required: ["email", "password", "email_code", "providers", "can_connect"],
+    properties: {
+      email: { type: "string", format: "email" },
+      password: { type: "boolean", description: "Whether the account has a password." },
+      email_code: { type: "boolean", description: "Whether this instance sends login codes, which then open the account too." },
+      providers: { type: "array", items: schemaRef("ConnectedAccount") },
+      can_connect: { type: "boolean", description: "Whether this token is a sign-in from the last 15 minutes, which connecting Google or GitHub takes." },
     },
   },
   DeviceLoginStartRequest: {
@@ -2436,6 +2575,14 @@ const parameters: Record<ParameterName, JsonObject> = {
   WebhookId: idParameter("Webhook id, from GET /v1/projects/{slug}/webhooks.", WEBHOOK_ID),
   OAuthRequestId: idParameter("Authorization request id, from the consent screen URL (/#/authorize/<id>).", OAUTH_REQUEST_ID),
   OAuthGrantId: idParameter("Grant id, from GET /v1/oauth/grants.", GRANT_ID),
+  ProviderPath: {
+    name: "provider",
+    in: "path",
+    required: true,
+    description: "The provider, one of those GET /v1/auth/config lists.",
+    schema: schemaRef("ProviderId"),
+    example: "github",
+  },
   DeviceUserCode: {
     name: "code",
     in: "path",
@@ -2722,8 +2869,11 @@ const responses: Record<ResponseName, JsonObject> = {
   },
   AccountDeleteForbidden: {
     description: text(
-      "Nothing was deleted (code forbidden): the password is not the account's (details.field is password), or",
-      "the caller is an app connected through OAuth.",
+      "Nothing was deleted (code forbidden): the password is not the account's, the emailed code went to another",
+      "address, or the provider's account is not connected (details.field is password, code or provider); a",
+      "provider was sent where a password or an emailed code can confirm, and details.field says which; or the",
+      "caller is an app connected through OAuth.",
+      "Code wrong_code instead: that is not the emailed code, and details.left tries are left.",
     ),
     content: errorContent({
       wrongPassword: errorExample("Wrong password", "forbidden", "That is not your password", { field: "password" }),
@@ -2750,6 +2900,100 @@ const responses: Record<ResponseName, JsonObject> = {
         "No email on this instance",
         "email_unavailable",
         "This instance sends no email, so it cannot reset passwords. Ask whoever runs it.",
+      ),
+    }),
+  },
+  LoginCodeRefused: {
+    description: "That is not the code (code wrong_code). details.left tries are left with this request.",
+    content: errorContent({
+      wrong: errorExample("Wrong code", "wrong_code", "That is not the code. 4 tries left.", { field: "code", left: 4 }),
+    }),
+  },
+  LoginCodeExpired: {
+    description: text(
+      "The code no longer works (code expired): it is older than ten minutes, it was used, five wrong ones were",
+      "tried, or the request is unknown.",
+    ),
+    content: errorContent({
+      expired: errorExample("Old or used code", "expired", "This code no longer works. Ask for a new one."),
+    }),
+  },
+  LoginCodeUnavailable: {
+    description: text(
+      "This instance sends no login codes (code email_unavailable). With signup also: Cloudflare Turnstile could",
+      "not verify the token in time (code captcha_unavailable), or the instance is read-only (code read_only).",
+    ),
+    content: errorContent({
+      noEmail: errorExample(
+        "No email on this instance",
+        "email_unavailable",
+        "This instance sends no email, so it cannot send a code. Log in another way.",
+      ),
+    }),
+  },
+  AccessQuestion: {
+    description: text(
+      "The code is right, and the person has to say something first (code confirm_access). Nobody proved this",
+      "address yet, so someone else may have made the account. details holds the other ways in: password (whether",
+      "there is one), providers and created_at. Show them and send the request again with other_access; the code",
+      "still works, and asking used up no try. Code conflict instead: the address got an account a moment ago;",
+      "send the same request again.",
+    ),
+    content: errorContent({
+      confirm: errorExample(
+        "Are the other ways in yours?",
+        "confirm_access",
+        "This account can be opened in other ways too. Say whether they are yours: send other_access as keep or end.",
+        { field: "other_access", password: true, providers: [], created_at: T1 },
+      ),
+    }),
+  },
+  ProviderRefused: {
+    description: "The provider vouches for no address of this person (code email_unverified), so no account was made.",
+    content: errorContent({
+      unverified: errorExample(
+        "No verified address",
+        "email_unverified",
+        "Your GitHub account has no verified email address. Verify it there, then try again.",
+      ),
+    }),
+  },
+  ProviderExpired: {
+    description: "The provider refused the code (code expired): it is old, was used, or belongs to another verifier.",
+    content: errorContent({
+      expired: errorExample("Old or used code", "expired", "The sign-in at Google ran out or was already used. Start it again."),
+    }),
+  },
+  ProviderUnavailable: {
+    description: "The provider failed, or this instance is set up wrong there (code provider_unavailable).",
+    content: errorContent({
+      unavailable: errorExample("No usable answer", "provider_unavailable", "Google did not answer as expected. Try again in a minute."),
+    }),
+  },
+  AccountExists: {
+    description: text(
+      "Nobody was signed in (code account_exists): the address already has an account, which this provider is not",
+      "connected to. An address alone joins nothing. Log in to the account another way, then connect the provider",
+      "with POST /v1/auth/methods/{provider}. details.open names the providers that open it already.",
+    ),
+    content: errorContent({
+      exists: errorExample(
+        "The address has an account",
+        "account_exists",
+        "This address already has an account. Log in to it once, then connect Google to it.",
+        { provider: "google", email: "ana@example.com", open: ["github"] },
+      ),
+    }),
+  },
+  ConnectConflict: {
+    description: "The provider's account opens another account, or this one is connected to that provider already (code conflict).",
+    content: errorContent({
+      taken: errorExample("Opens another account", "conflict", "This Google account already opens another locodeck account.", { provider: "google" }),
+      connected: errorExample(
+        "Another one is connected",
+        "conflict",
+        "Your account is already connected to GitHub as ana-dev. Disconnect that first.",
+        { provider: "github" },
       ),
     }),
   },
@@ -3034,11 +3278,13 @@ const paths: JsonObject = {
       tag: "Auth",
       summary: "Delete the account",
       description: text(
-        "Deletes the signed-in account for good, once its password confirms it: every project it owns with all",
+        "Deletes the signed-in account for good, once its password or a login code sent to its address confirms it.",
+        "A connected provider does so only for an account without a password on an instance that sends no login",
+        "codes. Everything goes: every project it owns with all",
         "keys, translations, screenshots, API keys and webhooks in them, its team and invites, its place in other",
         "people's projects, and all of its tokens and connected apps. People who worked in its projects lose them",
         "at once. On an instance with plans, the subscription ends now and nothing is refunded; when Polar cannot",
-        "end it, the answer is 502 and nothing is deleted. In other people's projects the account's translations",
+        "end it, or a provider that should confirm does not answer, the answer is 502 and nothing is deleted. In other people's projects the account's translations",
         "stay, and the API keys and webhooks it created there stay paused until the owner deletes them. The email",
         "address is free to sign up again. Every try counts against the sign-in limit of the client address.",
         "Apps connected through OAuth cannot call this operation.",
@@ -3047,7 +3293,11 @@ const paths: JsonObject = {
       requestBody: jsonBody("AccountDeleteRequest", { password: "correct-horse-42" }),
       errors: [400],
       responses: OK_RESPONSE,
-      extraResponses: { "403": responseRef("AccountDeleteForbidden"), "502": responseRef("BillingUnavailable") },
+      extraResponses: {
+        "403": responseRef("AccountDeleteForbidden"),
+        "410": responseRef("LoginCodeExpired"),
+        "502": responseRef("BillingUnavailable"),
+      },
     }),
   },
   "/v1/auth/config": {
@@ -3058,7 +3308,7 @@ const paths: JsonObject = {
       description: text(
         "Tells the pages before sign-in whether this instance asks for a Cloudflare Turnstile browser check at",
         "sign-up, and with which site key, whether it sells plans (billing), whether it can email a password reset",
-        "link, and who runs it. No side effects.",
+        "link and a login code, which providers people can sign in with, and who runs it. No side effects.",
       ),
       access: PUBLIC,
       responses: {
@@ -3066,6 +3316,15 @@ const paths: JsonObject = {
           turnstile_site_key: null,
           billing: false,
           password_reset: true,
+          email_code: true,
+          providers: [
+            {
+              id: "github",
+              name: "GitHub",
+              authorize_url:
+                "https://github.com/login/oauth/authorize?client_id=Iv1.example&redirect_uri=https%3A%2F%2Flocodeck.example.com%2Fv1%2Fauth%2Fproviders%2Fgithub%2Fcallback&response_type=code&scope=user%3Aemail&prompt=select_account",
+            },
+          ],
           site: null,
         }),
       },
@@ -3138,8 +3397,8 @@ const paths: JsonObject = {
       description: text(
         "Sets the account's password with the token of an emailed link and signs in, returning a new user PAT",
         "(named login). It uses up the link and every other link sent to the account, and ends all other access to",
-        "it: every sign-in and personal token gets 401 from now on, and connected apps have to be connected again.",
-        "Project API keys keep working.",
+        "it: every sign-in and personal token gets 401 from now on, Google and GitHub are disconnected, and connected",
+        "apps have to be connected again. Project API keys keep working.",
       ),
       access: PUBLIC,
       requestBody: jsonBody("PasswordResetRequest", { token: RESET_TOKEN, password: "correct-horse-43" }),
@@ -3148,6 +3407,148 @@ const paths: JsonObject = {
         "200": jsonResponse("Password set, signed in.", schemaRef("AuthSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT }),
       },
       extraResponses: { "410": responseRef("PasswordResetExpired") },
+    }),
+  },
+  "/v1/auth/code": {
+    post: operation({
+      operationId: "requestLoginCode",
+      tag: "Auth",
+      summary: "Email a login code",
+      description: text(
+        "Emails 6 digits that sign in without a password. The answer is the same whether an account has the address",
+        "or not, and so is the time it takes; an address without an account gets an email only with signup. The code",
+        "works for ten minutes, once, together with the request in this answer. One client address gets a code for",
+        "one address every 30 seconds, 10 for it in 24 hours and 20 in all; one address gets 30 from everywhere.",
+        "Past that the answer is 429 rate_limited, and 429 quota_exceeded once the instance has sent all the codes",
+        "it may in 24 hours, half of which sign-ups may take. The limit of the client address is 5 requests a minute.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("LoginCodeRequest", { email: "ana@example.com" }),
+      errors: [400],
+      responses: {
+        "200": jsonResponse("Accepted.", schemaRef("LoginCodeSent"), { request: RESET_TOKEN, expires_in: 600 }),
+      },
+      extraResponses: { "403": responseRef("CaptchaFailed"), "503": responseRef("LoginCodeUnavailable") },
+    }),
+  },
+  "/v1/auth/code/verify": {
+    post: operation({
+      operationId: "verifyLoginCode",
+      tag: "Auth",
+      summary: "Sign in with a login code",
+      description: text(
+        "Trades an emailed code for a new user PAT (named login), or, for a code asked for with signup and an",
+        "address without an account, makes an account without a password (its PAT is named signup). The first time a",
+        "code opens an account whose address nobody proved yet, the answer is 409 confirm_access and the request has",
+        "to be repeated with other_access. A code has 5 tries.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("LoginCodeVerifyRequest", { request: RESET_TOKEN, code: "482913" }),
+      errors: [400],
+      responses: {
+        "200": jsonResponse("Signed in.", schemaRef("NewSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT, created: false }),
+      },
+      extraResponses: {
+        "403": responseRef("LoginCodeRefused"),
+        "409": responseRef("AccessQuestion"),
+        "410": responseRef("LoginCodeExpired"),
+        "503": responseRef("ReadOnlyInstance"),
+      },
+    }),
+  },
+  "/v1/auth/providers/{provider}/callback": {
+    parameters: [parameterRef("ProviderPath")],
+    get: operation({
+      operationId: "providerCallback",
+      tag: "Auth",
+      summary: "Come back from a provider",
+      description: text(
+        "Where Google and GitHub send the browser: the address to register there. It passes code, state and error on",
+        "to the dashboard's page /#/continue, which finishes with POST /v1/auth/providers/{provider}. No side effects.",
+      ),
+      access: PUBLIC,
+      parameters: ["code", "state", "error"].map((name) => ({ name, in: "query", schema: { type: "string" }, description: "As the provider sends it." })),
+      errors: [404],
+      responses: {
+        "302": {
+          description: "On to the dashboard.",
+          headers: { Location: { description: "/#/continue with the provider's answer.", schema: { type: "string" } } },
+        },
+      },
+    }),
+  },
+  "/v1/auth/providers/{provider}": {
+    parameters: [parameterRef("ProviderPath")],
+    post: operation({
+      operationId: "signInWithProvider",
+      tag: "Auth",
+      summary: "Sign in with Google or GitHub",
+      description: text(
+        "Trades the code a provider sent the browser back with for a new user PAT. People are known by the",
+        "provider's own id for them. Someone new gets an account without a password when the provider vouches for",
+        "their address and no account has it. The provider's tokens are not kept.",
+      ),
+      access: PUBLIC,
+      requestBody: jsonBody("ProviderGrant", { code: "4/0AbCd", code_verifier: RESET_TOKEN }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Signed in.", schemaRef("NewSession"), { user: EXAMPLE_USER, token: EXAMPLE_PAT, created: true }),
+      },
+      extraResponses: {
+        "403": responseRef("ProviderRefused"),
+        "409": responseRef("AccountExists"),
+        "410": responseRef("ProviderExpired"),
+        "502": responseRef("ProviderUnavailable"),
+        "503": responseRef("ReadOnlyInstance"),
+      },
+    }),
+  },
+  "/v1/auth/methods": {
+    get: operation({
+      operationId: "getSignInMethods",
+      tag: "Auth",
+      summary: "List the ways into the account",
+      description: "Which ways lead into the signed-in account. No side effects. Apps connected through OAuth cannot call this operation.",
+      access: USER_ONLY,
+      responses: { "200": jsonResponse("The ways in.", schemaRef("SignInMethods"), EXAMPLE_METHODS) },
+      extraResponses: { "403": responseRef("Forbidden") },
+    }),
+  },
+  "/v1/auth/methods/{provider}": {
+    parameters: [parameterRef("ProviderPath")],
+    post: operation({
+      operationId: "connectProvider",
+      tag: "Auth",
+      summary: "Connect Google or GitHub",
+      description: text(
+        "Connects the account at the provider, so that it opens this one from now on. It takes a sign-in from the",
+        "last 15 minutes: any other token gets 403 sign_in_again, a personal token always. An account has at most",
+        "one of each provider. Connecting the same one again changes nothing. Apps connected through OAuth cannot",
+        "call this operation.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("ProviderGrant", { code: "4/0AbCd", code_verifier: RESET_TOKEN }),
+      errors: [400, 404],
+      responses: { "200": jsonResponse("Connected.", schemaRef("SignInMethods"), EXAMPLE_METHODS) },
+      extraResponses: {
+        "403": responseRef("Forbidden"),
+        "409": responseRef("ConnectConflict"),
+        "410": responseRef("ProviderExpired"),
+        "502": responseRef("ProviderUnavailable"),
+      },
+    }),
+    delete: operation({
+      operationId: "disconnectProvider",
+      tag: "Auth",
+      summary: "Disconnect Google or GitHub",
+      description: text(
+        "The provider no longer opens the account; who is signed in stays signed in. The last way into the account",
+        "stays: 409 last_method. Apps connected through OAuth cannot call this operation.",
+      ),
+      access: USER_ONLY,
+      errors: [404, 409],
+      responses: { "200": jsonResponse("Disconnected.", schemaRef("SignInMethods"), { ...EXAMPLE_METHODS, providers: [] }) },
+      extraResponses: { "403": responseRef("Forbidden") },
     }),
   },
   "/v1/auth/logout": {
@@ -5343,8 +5744,8 @@ function describeApi(origin: string): string {
     "Send `Authorization: Bearer <token>`. Two kinds of tokens work on /v1:",
     [
       text(
-        "- User personal access token (PAT), `ldk_pat_...`: returned by `POST /v1/auth/signup` and",
-        "`POST /v1/auth/login`, or created with `POST /v1/auth/tokens`. It acts as the user, with every scope,",
+        "- User personal access token (PAT), `ldk_pat_...`: returned by `POST /v1/auth/signup` and the ways to",
+        "sign in (`POST /v1/auth/login`, `/v1/auth/code/verify`, `/v1/auth/providers/{provider}`), or created with `POST /v1/auth/tokens`. It acts as the user, with every scope,",
         "on every project the user owns or works in as a member of its owner's team.",
       ),
       text(
@@ -5380,7 +5781,10 @@ function describeApi(origin: string): string {
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
       "(410) when collecting a sign-in approved in the browser, `expired` (410) and `email_unavailable` (503)",
-      "for a password reset, `billing_disabled` (404) and",
+      "for a password reset or a login code, `wrong_code` (403) and `confirm_access` (409) for a login code,",
+      "`email_unverified` (403), `account_exists` (409), `expired` (410) and `provider_unavailable` (502) when",
+      "signing in with Google or GitHub, `sign_in_again` (403) when connecting one, `last_method` (409) when",
+      "disconnecting one, `billing_disabled` (404) and",
       "`billing_unavailable` (502) for billing, and `internal` (500).",
     ),
     "## Rate limits",
@@ -5391,9 +5795,9 @@ function describeApi(origin: string): string {
       "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
       "adds 1 unit per 20 keys and translations it created or changed, deleting several keys at once 1 per 5 keys,",
       "machine translation 1 per 2 strings and a screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a",
-      "minute per client address, and so are setting a new password and deleting an account; sign-up, asking for",
-      "a password reset link and starting a sign-in approved in the browser to 5. A signed-in account can check",
-      "10 sign-in codes a minute.",
+      "minute per client address, and so are login codes typed in, Google or GitHub, setting a new password and",
+      "deleting an account; sign-up, asking for a password reset link or a login code and starting a sign-in",
+      "approved in the browser to 5. A signed-in account can check 10 of the codes such a sign-in shows a minute.",
     ),
     text(
       "Over the limit, a call gets 429 `rate_limited` with `Retry-After` (seconds, also in `details.retry_after`):",

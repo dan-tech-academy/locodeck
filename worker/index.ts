@@ -15,6 +15,8 @@ import { openApiDocument } from "./openapi.ts";
 import { cliDistRoutes } from "./cli-dist.ts";
 import { cleanupOAuth, oauthApiRoutes, oauthProtocolRoutes } from "./oauth.ts";
 import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
+import { identityRoutes } from "./identities.ts";
+import { cleanupLoginCodes, codeRoutes } from "./login-code.ts";
 import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
 import { PAGES, movedTo } from "./site.ts";
@@ -119,6 +121,8 @@ app.delete("/v1/me", deleteAccountHandler);
 
 app.route("/v1/auth/device", deviceRoutes);
 app.route("/v1/auth/password", passwordRoutes);
+app.route("/v1/auth/code", codeRoutes);
+app.route("/v1/auth", identityRoutes);
 app.route("/v1/auth", authRoutes);
 app.route("/v1/oauth", oauthApiRoutes);
 app.route("/v1/projects", projectRoutes);
@@ -164,8 +168,8 @@ app.all("*", async (c) => {
 export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
-  // grants with nothing left and clients nobody uses, expired sign-in requests, password reset links
-  // older than a day, the images of deleted screenshots that storage still has (worker/deletion.ts),
+  // grants with nothing left and clients nobody uses, expired sign-in requests, password reset links and
+  // login codes older than a day, the images of deleted screenshots that storage still has (worker/deletion.ts),
   // and daily usage totals and the ids of deleted accounts older than 30 days; while billing is on,
   // counts the words of translations stored without them, a chunk at a time, recounts every account's
   // words (worker/plans.ts), settles seat decreases whose answer from Polar was lost, reads the
@@ -180,6 +184,7 @@ export default {
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
       ["password reset cleanup", () => cleanupPasswordResets(env.DB)],
+      ["login code cleanup", () => cleanupLoginCodes(env.DB)],
       ["deleted account pruning", () => pruneDeletedAccounts(env.DB)],
       ["deleted image cleanup", () => deleteNotedImages(env)],
       ["usage pruning", () => pruneUsage(env.DB)],

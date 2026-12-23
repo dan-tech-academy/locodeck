@@ -22,6 +22,15 @@ export function siteOf(env: Bindings): Site | null {
   return { operator, contact: value(env.SITE_CONTACT), country: value(env.SITE_COUNTRY) };
 }
 
+// Where the person who sent a request opens the dashboard: the address they asked at, over https unless
+// that is a machine's own (local development). A domain may answer plain http too, and whoever asks
+// picks how. For links in emails and for the address Google and GitHub send people back to.
+export function webOrigin(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  if (!/^(localhost|[\d.]+|\[.+\])$/.test(url.hostname)) url.protocol = "https:";
+  return url.origin;
+}
+
 // The pages people open. When an instance moves to another address, only these follow. Everything else
 // answers where it is asked for, since a program that is redirected can lose its credentials or the
 // body of its request, and a connected app is signed in at one address only. Pages that are files in

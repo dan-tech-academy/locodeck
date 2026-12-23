@@ -1,12 +1,14 @@
 // Deleting an account on an instance that sells plans (worker/account.ts, worker/billing.ts), end to
 // end against the billing test server, with Polar played by the stand-in in test/polar-stand-in.mjs.
-// That server sends no email, so password reset is off there.
+// That server sends no email, so password reset and login codes are off there, and people without a
+// password have only GitHub to come in with (test/providers-stand-in.mjs).
 import { test, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { STATE, d1 } from "./local-d1.mjs";
+import { codeFor, githubPerson, newVerifier, serveProviders } from "./providers-stand-in.mjs";
 import { BASE, LOG, SECRET, deliver, logWith, polar, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
 
 const SKIP = (!STATE || !SECRET || !LOG) && "needs the billing test server, its database, its webhook secret and its log (run through npm test)";
@@ -43,22 +45,74 @@ const deletions = (mark) => polar.since(mark).filter((r) => r.method === "DELETE
 const customer = (user) => `/v1/customers/external/${user.id}?anonymize=true`;
 const revocation = (id) => `/v1/subscriptions/${id}`;
 
+let stopProviders;
 before(async () => {
-  if (!SKIP) await startPolar();
+  if (SKIP) return;
+  await startPolar();
+  stopProviders = await serveProviders();
 });
-after(stopPolar);
+after(async () => {
+  await stopPolar();
+  await stopProviders?.();
+});
 
-test("this instance says who runs it, and that it cannot reset passwords", { skip: SKIP }, async () => {
+// What the page sends once `person` came back from GitHub.
+function fromGithub(person) {
+  const verifier = newVerifier();
+  return { code: codeFor("github", person, { verifier, redirectUri: `${new URL(BASE).origin}/v1/auth/providers/github/callback` }), code_verifier: verifier };
+}
+async function newGithubUser(name) {
+  const person = githubPerson(`${name}-${RUN}`, `account-billing-${name}-${RUN}@example.com`);
+  const res = await call("POST", "/v1/auth/providers/github", { body: fromGithub(person) });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.created, true);
+  return { person, id: res.body.user.id, token: res.body.token };
+}
+
+test("this instance says who runs it, and that it sends no email", { skip: SKIP }, async () => {
   const config = await call("GET", "/v1/auth/config");
+  assert.deepEqual(config.body.providers.map((p) => [p.id, p.name]), [["github", "GitHub"]]);
+  delete config.body.providers;
   assert.deepEqual(config.body, {
     turnstile_site_key: null,
     billing: true,
     password_reset: false,
+    email_code: false,
     site: { operator: "Ana Example", contact: "hello@locodeck.example.com", country: null },
   });
-  const refused = await call("POST", "/v1/auth/password/forgot", { body: { email: `account-billing-nobody-${RUN}@example.com` } });
-  assert.equal(refused.status, 503);
-  assert.equal(refused.body.error.code, "email_unavailable");
+  for (const path of ["/v1/auth/password/forgot", "/v1/auth/code"]) {
+    const refused = await call("POST", path, { body: { email: `account-billing-nobody-${RUN}@example.com` } });
+    assert.equal(refused.status, 503, path);
+    assert.equal(refused.body.error.code, "email_unavailable", path);
+  }
+});
+
+test("an account made with GitHub starts on Free, keeps its only way in, and is deleted with it", { skip: SKIP }, async () => {
+  const user = await newGithubUser("octo");
+  assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 0, deleted: 0 });
+  assert.equal((await call("GET", "/v1/billing", { token: user.token })).body.plan.id, "free");
+
+  const last = await call("DELETE", "/v1/auth/methods/github", { token: user.token });
+  assert.equal(last.status, 409);
+  assert.equal(last.body.error.code, "last_method");
+
+  const remove = (body) => call("DELETE", "/v1/me", { token: user.token, body });
+  // it has no password, and an empty one is none
+  for (const password of [PASSWORD, ""]) assert.notEqual((await remove({ password })).status, 200);
+  const stranger = await remove({ provider: "github", ...fromGithub(githubPerson(`else-${RUN}`, `account-billing-else-${RUN}@example.com`)) });
+  assert.equal(stranger.status, 403);
+  assert.equal(stranger.body.error.details.field, "provider");
+  assert.equal(await signedIn(user), true);
+
+  const mark = polar.requests.length;
+  assert.equal((await remove({ provider: "github", ...fromGithub(user.person) })).status, 200);
+  assert.deepEqual(deletions(mark), [customer(user), customer(user)]);
+  assert.deepEqual(rowsOf(user), { users: 0, plans: 0, credits: 0, deleted: 1 });
+  assert.equal(d1(`SELECT COUNT(*) AS n FROM identities WHERE user_id = '${user.id}'`)[0].n, 0);
+  // the same GitHub account can start over, with nothing
+  const again = await call("POST", "/v1/auth/providers/github", { body: fromGithub(user.person) });
+  assert.equal(again.body.created, true);
+  assert.notEqual(again.body.user.id, user.id);
 });
 
 test("the addresses people type for the public pages lead to them", { skip: SKIP }, async () => {

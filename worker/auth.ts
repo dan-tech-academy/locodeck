@@ -2,7 +2,7 @@ import { CREATOR_COLUMNS_SQL, SEAT_SUSPENDED_MESSAGE, creatorAccess, creatorJoin
 import type { CreatorAccess, CreatorRow } from "./core.ts";
 import { billingEnabled } from "./plans.ts";
 import type { Bindings } from "./types.ts";
-import { ApiError, err, randomToken, reqString, sha256hex } from "./util.ts";
+import { ApiError, err, isoAt, randomToken, reqString, sha256hex } from "./util.ts";
 
 // workerd caps PBKDF2 at 100k iterations
 const PBKDF2_ITERATIONS = 100_000;
@@ -201,21 +201,64 @@ export function requireScope(actor: Actor | null, scope: "read" | "write" | "tra
 }
 
 // What a personal token is made on: the password the person just proved they know, by the hash it
-// was checked against, or the session that asks.
-export type TokenGround = { passwordHash: string } | { tokenId: string };
+// was checked against, the Google or GitHub account they just signed in with, or the session that asks.
+export type TokenGround = { passwordHash: string } | { provider: string; subject: string } | { tokenId: string };
+
+// how long after signing in a person may connect a Google or GitHub account
+export const RECENT_MINUTES = 15;
+
+const GROUND_GONE = "Missing or invalid credentials";
 
 // The statement that stores the token checks its ground once more. A password reset, a log-out or
 // the account's deletion may have happened since the request was let in, and must leave no token
-// behind that was asked for with the old password or session.
+// behind that was asked for with the old password, account or session. Only a token made from another
+// one is no sign-in (signed_in_at stays null).
 export async function createPat(db: D1Database, userId: string, name: string, ground: TokenGround): Promise<{ id: string; token: string }> {
   const id = crypto.randomUUID();
   const token = randomToken("pat");
-  const byPassword = "passwordHash" in ground;
-  const holds = byPassword ? "SELECT 1 FROM users WHERE id = ?2 AND password_hash = ?5" : "SELECT 1 FROM tokens WHERE id = ?5 AND user_id = ?2";
+  const [holds, gone, ...binds] =
+    "passwordHash" in ground
+      ? ["SELECT 1 FROM users WHERE id = ?2 AND password_hash = ?5", "Invalid email or password", ground.passwordHash]
+      : "subject" in ground
+        ? ["SELECT 1 FROM identities WHERE user_id = ?2 AND provider = ?5 AND subject = ?6", GROUND_GONE, ground.provider, ground.subject]
+        : ["SELECT 1 FROM tokens WHERE id = ?5 AND user_id = ?2", GROUND_GONE, ground.tokenId];
+  const signedIn = "tokenId" in ground ? "NULL" : "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
   const stored = await db
-    .prepare(`INSERT INTO tokens (id, user_id, name, token_hash) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (${holds})`)
-    .bind(id, userId, name, await sha256hex(token), byPassword ? ground.passwordHash : ground.tokenId)
+    .prepare(`INSERT INTO tokens (id, user_id, name, token_hash, signed_in_at) SELECT ?1, ?2, ?3, ?4, ${signedIn} WHERE EXISTS (${holds})`)
+    .bind(id, userId, name, await sha256hex(token), ...binds)
     .run();
-  if (!stored.meta.changes) throw err(401, "unauthorized", byPassword ? "Invalid email or password" : "Missing or invalid credentials");
+  if (!stored.meta.changes) throw err(401, "unauthorized", gone);
   return { id, token };
+}
+
+// The statements that end what opens an account besides its password: every sign-in, personal token
+// and connected app, and the Google and GitHub accounts connected to it. `owner` is SQL for the
+// account's id, with `binds` as its parameters. For a password reset, and for someone who proves that
+// the address is theirs and does not know who else can get in.
+export function endAccess(db: D1Database, owner: string, ...binds: unknown[]): D1PreparedStatement[] {
+  const grants = `(SELECT id FROM oauth_grants WHERE user_id = ${owner})`;
+  return [
+    `DELETE FROM tokens WHERE user_id = ${owner}`,
+    `DELETE FROM oauth_tokens WHERE grant_id IN ${grants}`,
+    `DELETE FROM oauth_codes WHERE grant_id IN ${grants}`,
+    `DELETE FROM oauth_grants WHERE user_id = ${owner}`,
+    `DELETE FROM identities WHERE user_id = ${owner}`,
+  ].map((sql) => db.prepare(sql).bind(...binds));
+}
+
+// Whether the person signed in on this token a moment ago. For what a stolen token must not do.
+export async function signedInRecently(db: D1Database, tokenId: string): Promise<boolean> {
+  const since = isoAt(Date.now() - RECENT_MINUTES * 60_000);
+  return (await db.prepare("SELECT 1 AS found FROM tokens WHERE id = ? AND signed_in_at > ?").bind(tokenId, since).first()) !== null;
+}
+
+export type ConnectedAccount = { provider: string; label: string; connected_at: string };
+
+// The Google and GitHub accounts that open an account (worker/identities.ts).
+export async function connectedAccounts(db: D1Database, userId: string): Promise<ConnectedAccount[]> {
+  const rows = await db
+    .prepare("SELECT provider, label, created_at AS connected_at FROM identities WHERE user_id = ? ORDER BY provider")
+    .bind(userId)
+    .all<ConnectedAccount>();
+  return rows.results;
 }

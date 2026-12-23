@@ -1518,7 +1518,9 @@ test("imports far beyond 100 entries, and lists of 100 keys, stay within D1's pa
 test("sign-in settings: no browser check unless the instance turns Turnstile on, no operator unless it names one", async () => {
   const config = await api("/v1/auth/config");
   assert.equal(config.status, 200);
-  assert.deepEqual(config.body, { turnstile_site_key: null, billing: false, password_reset: true, site: null });
+  const { providers, ...rest } = config.body;
+  assert.deepEqual(rest, { turnstile_site_key: null, billing: false, password_reset: true, email_code: true, site: null });
+  assert.deepEqual(providers.map((p) => p.id), ["google", "github"]);
   // without Turnstile, a token sent anyway is ignored
   const signup = await api("/v1/auth/signup", {
     method: "POST",
