@@ -1,6 +1,6 @@
 # Sign in with an email code, Google or GitHub
 
-Status: live since 2026-12-23 as version 0.4.0 (main `aae70fa`, Worker version `b248e880`). Google and GitHub take the instance's ids, secrets and callback addresses; nobody has gone through a whole sign-in there yet.
+Status: live since 2026-12-23 as version 0.4.0 (main `b8acff5`, Worker version `7a6eb618`). The owner signed in there with Google, with GitHub and with a code by email.
 
 ## Outcome
 
