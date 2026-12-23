@@ -1,6 +1,7 @@
 // What the suites that run against the billing test server share (test/billing.test.mjs,
 // test/seats.test.mjs, test/account-billing.test.mjs): a stand-in for Polar's API, signed webhook
-// deliveries, Polar's subscription shape, and an account's plan set in the server's local database.
+// deliveries, Polar's subscription shape, an account's plan set in the server's local database, and what
+// the server logs.
 // test/run.mjs starts that server with Polar's API pointed at LOCODECK_TEST_POLAR_PORT and gives it
 // the webhook secret in LOCODECK_TEST_POLAR_WEBHOOK_SECRET; the suites run one after the other, each
 // serving the stand-in on that port while it runs.
@@ -11,11 +12,15 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHmac, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { d1 } from "./local-d1.mjs";
 
 export const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8789";
 // set by test/run.mjs: the billing server's webhook secret
 export const SECRET = process.env.LOCODECK_TEST_POLAR_WEBHOOK_SECRET;
+// and its log
+export const LOG = process.env.LOCODECK_TEST_LOG;
 const POLAR_PORT = Number(process.env.LOCODECK_TEST_POLAR_PORT || 8790);
 
 // ---------- the products ----------
@@ -55,6 +60,13 @@ export const polar = {
   // the subscriptions GET /v1/subscriptions/:id answers with, by ID: Polar's current state, which a
   // subscription webhook sets unless it plays a late delivery (see deliver), and a PATCH changes
   subscriptions: new Map(),
+  // the orders GET /v1/orders/ lists, by ID: Polar's current state, which an order webhook sets as a
+  // subscription's does
+  orders: new Map(),
+  // true while the token has no scope to read orders, which Polar's documentation says is a 403
+  ordersForbidden: false,
+  // while above 0, a request for a list answers 500, one fewer each time
+  failLists: 0,
   // while above 0, GET /v1/subscriptions/:id answers 500, one fewer each time
   failures: 0,
   // the IDs of the subscriptions whose GET answers 500 for as long as they are here
@@ -79,15 +91,15 @@ export const polar = {
   since(mark) {
     return this.requests.slice(mark);
   },
-  // Holds the next request with `method` to a subscription or a customer until `release()` is called:
-  // `arrived` resolves once it has come in, so a test can act while the instance waits on Polar.
-  // Release it within a few seconds, before the instance gives up waiting.
-  hold(method) {
+  // Holds the next request with `method` to a subscription or a customer, or to the one at `path`,
+  // until `release()` is called: `arrived` resolves once it has come in, so a test can act while the
+  // instance waits on Polar. Release it within a few seconds, before the instance gives up waiting.
+  hold(method, path = null) {
     let release;
     let arrive;
     const released = new Promise((resolve) => (release = resolve));
     const arrived = new Promise((resolve) => (arrive = resolve));
-    this.holds.push({ method, arrive, released });
+    this.holds.push({ method, path, arrive, released });
     return { arrived, release };
   },
 };
@@ -142,12 +154,13 @@ const standIn = createServer((req, res) => {
       return answer(res, 201, { id: `chk_${polar.checkouts}`, url: `https://polar.test/checkout/chk_${polar.checkouts}` });
     }
     const answerWhenReleased = (reply) => {
-      const held = polar.holds.findIndex((h) => h.method === req.method);
+      const held = polar.holds.findIndex((h) => h.method === req.method && (h.path === null || h.path === path));
       if (held < 0) return reply();
       const [hold] = polar.holds.splice(held, 1);
       hold.arrive();
       hold.released.then(reply);
     };
+    if (req.method === "GET" && path in LISTS) return answerList(res, LISTS[path], searchParams);
     const subscription = /^\/v1\/subscriptions\/([^/]+)$/.exec(path);
     if (subscription && (req.method === "GET" || req.method === "PATCH")) {
       return answerWhenReleased(() => answerSubscription(res, req.method, decodeURIComponent(subscription[1]), body));
@@ -193,6 +206,38 @@ function answerSubscription(res, method, id, body) {
   const updated = updateSubscription(found, body);
   polar.subscriptions.set(id, updated);
   return answerUnlessLost(res, 200, updated);
+}
+
+// Polar's lists: what each holds, how it is sorted when nothing else is asked for, and the states a
+// request may ask for.
+const LISTS = {
+  "/v1/subscriptions/": {
+    all: polar.subscriptions,
+    sorting: "-started_at",
+    statuses: ["incomplete", "incomplete_expired", "trialing", "active", "past_due", "canceled", "unpaid", "paused", "trial_ended"],
+  },
+  "/v1/orders/": { all: polar.orders, sorting: "-created_at", statuses: ["draft", "pending", "paid", "refunded", "partially_refunded", "void"] },
+};
+
+// GET /v1/subscriptions/ and GET /v1/orders/, as Polar's sandbox answers them: those that match every
+// filter (a filter given more than once takes any of its values), sorted as asked, up to `limit` of
+// them, which is 10 when it is not given and 100 at most.
+function answerList(res, { all, sorting, statuses }, query) {
+  if (polar.failLists > 0) {
+    polar.failLists--;
+    return answer(res, 500, { error: "InternalServerError", detail: "The stand-in fails on demand" });
+  }
+  if (all === polar.orders && polar.ordersForbidden) {
+    return answer(res, 403, { error: "NotPermitted", detail: "The token has no scope to read orders" });
+  }
+  if (query.getAll("status").some((status) => !statuses.includes(status))) return refuse(res, "status", "Unknown status", "RequestValidationError");
+  const matches = (item, field) => !query.has(field) || query.getAll(field).includes(item[field]);
+  const [, descending, field] = /^(-?)(\w+)$/.exec(query.get("sorting") ?? sorting);
+  const found = [...all.values()]
+    .filter((item) => matches(item, "product_id") && matches(item, "status"))
+    .sort((a, b) => (Date.parse(a[field]) - Date.parse(b[field])) * (descending ? -1 : 1));
+  const limit = Math.min(100, Number(query.get("limit") ?? 10));
+  answer(res, 200, { items: found.slice(0, limit), pagination: { total_count: found.length, max_page: Math.ceil(found.length / limit) } });
 }
 
 // The answer to a change that was made, unless `lostAnswers` keeps it from coming.
@@ -312,8 +357,8 @@ export function signature(id, timestamp, body, form = "standard", secret = SECRE
   return `v1,${createHmac("sha256", key).update(`${id}.${timestamp}.${body}`).digest("base64")}`;
 }
 
-// A delivery of an event. A subscription event first makes its payload Polar's current state, as
-// when Polar sends it right after the change; `late` leaves Polar's state as it is, as when a
+// A delivery of an event. One of a subscription or an order first makes its payload Polar's current
+// state, as when Polar sends it right after the change; `late` leaves Polar's state as it is, as when a
 // delivery arrives after later changes (Polar does not deliver in order, and sends failed ones again).
 export async function deliver({
   type,
@@ -327,7 +372,8 @@ export async function deliver({
   late = false,
 }) {
   await startPolar();
-  if (!late && typeof type === "string" && type.startsWith("subscription.") && data?.id) polar.subscriptions.set(data.id, data);
+  const states = { subscription: polar.subscriptions, order: polar.orders }[String(type).split(".")[0]];
+  if (!late && data?.id) states?.set(data.id, data);
   const body = raw ?? JSON.stringify({ type, timestamp: new Date().toISOString(), data });
   const headers = { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": String(timestamp), ...extra };
   headers["webhook-signature"] = sign ? sign(id, timestamp, body) : signature(id, timestamp, body, form);
@@ -376,6 +422,7 @@ export const subscription = (user, fields = {}) => ({
   cancel_at_period_end: false,
   ended_at: null,
   created_at: PERIOD.current_period_start,
+  started_at: PERIOD.current_period_start,
   modified_at: null,
   pending_update: null,
   customer: { id: `cus_${user.id}`, external_id: user.id },
@@ -403,3 +450,13 @@ export function renewed(current) {
 export const literal = (value) => (value === null ? "NULL" : typeof value === "number" ? String(value) : `'${String(value).replace(/'/g, "''")}'`);
 export const setAccount = (user, columns) =>
   d1(`UPDATE account_plans SET ${Object.entries(columns).map(([k, v]) => `${k} = ${literal(v)}`).join(", ")} WHERE user_id = ${literal(user.id)}`);
+
+// What the server has logged since `mark`, a length of its log, once that holds `text`.
+export async function logWith(text, mark = 0) {
+  for (let i = 0; i < 100; i++) {
+    const log = readFileSync(LOG, "utf8").slice(mark);
+    if (log.includes(text)) return log;
+    await delay(100);
+  }
+  assert.fail(`the server's log does not say ${text}`);
+}

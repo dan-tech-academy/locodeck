@@ -7,12 +7,13 @@
 // account pays is a part of its subscription, as the plan is, and changes the same way.
 //
 // Payments never change an account directly: Polar reports them with signed webhooks, and the
-// subscription states Polar reports change plans and seats; only the webhook adds purchased credits.
+// subscriptions and orders Polar reports change plans, seats and purchased credits.
 // A checkout or a plan switch asks Polar to act and answers at once; the dashboard waits for the
 // webhook. A seat change applies the subscription Polar answers with at once, as the webhook would.
 // A subscription webhook is only a notice: the subscription's state is read from Polar when it
 // arrives, so deliveries may come in any order. When none comes about a renewal or an end, an hourly
-// task reads the subscription instead (followOverdueSubscriptions).
+// task reads the subscription instead (followOverdueSubscriptions), and when none comes about a
+// purchase, others find it among Polar's newest (findUnreportedPlans, findUnreportedPacks).
 // Without billing configured (billingEnabled) the plans read as unpriced, and checkout, portal and
 // webhook answer 404 billing_disabled.
 
@@ -37,7 +38,7 @@ import {
   seatsBought,
   seatsUsedSql,
 } from "./plans.ts";
-import type { AccountPlan, BillingInterval, Plan, SubscriptionPlanId } from "./plans.ts";
+import type { AccountPlan, BillingInterval, Plan, SubscriptionPlanId, SubscriptionUpdate } from "./plans.ts";
 import {
   createCheckout,
   createPortalSession,
@@ -45,6 +46,8 @@ import {
   endCustomer,
   ensureCustomer,
   getSubscription,
+  newestOrders,
+  newestSubscriptions,
   planPrice,
   polarRefused,
   productPrice,
@@ -122,9 +125,11 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const str = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 
+// To the millisecond, as the database keeps them: SQLite would round the microseconds Polar sends up, and
+// a state would look later than itself.
 const dateOrNull = (value: unknown): string | null => {
-  const s = str(value);
-  return s !== null && !Number.isNaN(Date.parse(s)) ? s : null;
+  const ms = Date.parse(str(value) ?? "");
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
 };
 
 const originOf = (c: Ctx) => new URL(c.req.url).origin;
@@ -740,13 +745,27 @@ async function applySubscriptionEvent(env: Bindings, config: BillingConfig, type
   await applySubscriptionState(env, config, type, { ...subscription, id: subscriptionId }, askedAt);
 }
 
+// What a subscription gives now: its product's plan (null for one the instance does not sell), how it
+// is paid, its seats, and whether it ends with the period.
+function termsOf(config: BillingConfig, subscription: Record<string, unknown>) {
+  const sold = soldAs(config, productIdOf(subscription));
+  const recurring = subscription.recurring_interval;
+  return {
+    plan: sold?.plan ?? null,
+    interval: isBillingInterval(recurring) ? recurring : (sold?.interval ?? null),
+    seats: subscriptionSeats(subscription),
+    cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
+  };
+}
+
 /**
  * Applies a subscription as Polar reports it now: the state a webhook reads, or the answer to a
  * change the instance asked for (seats), which then shows at once instead of when the webhook that
  * follows arrives. `type` is the event that reported it; only subscription.revoked changes how it
  * applies. The state carries the subscription's seats, whose member seats the account then has.
- * `askedAt` is when the request it answers was sent. `holdStartedAt` makes it apply only while that
- * seat decrease's hold is still stored (SubscriptionUpdate in worker/plans.ts).
+ * `askedAt` is when the request it answers was sent. `only` says when a state an hourly task read
+ * still applies (SubscriptionUpdate in worker/plans.ts). Returns the account as it is afterwards, or
+ * null when the state is about no account here or is none to apply.
  */
 async function applySubscriptionState(
   env: Bindings,
@@ -754,41 +773,37 @@ async function applySubscriptionState(
   type: string,
   subscription: Record<string, unknown>,
   askedAt: string,
-  holdStartedAt: string | null = null,
-): Promise<void> {
+  only: Pick<SubscriptionUpdate, "holdStartedAt" | "unlessAnotherLive"> = {},
+): Promise<AccountPlan | null> {
   const subscriptionId = str(subscription.id);
-  if (!subscriptionId || subscriptionId.length > 100) return;
+  if (!subscriptionId || subscriptionId.length > 100) return null;
   const status = str(subscription.status) ?? "";
-  if (status === "incomplete") return;
+  if (status === "incomplete") return null;
   const revoked = type === "subscription.revoked";
   const endedAt = dateOrNull(subscription.ended_at);
   const ended = !LIVE_SUBSCRIPTION_STATUSES.has(status) || (endedAt !== null && Date.parse(endedAt) <= Date.now());
-  const sold = soldAs(config, productIdOf(subscription));
-  if (!sold && !ended && !revoked) return;
+  const terms = termsOf(config, subscription);
+  if (!terms.plan && !ended && !revoked) return null;
   const userId = await eventUser(env.DB, subscription);
   if (!userId) {
     if (!ended && !revoked) await endPaymentOfDeleted(env, subscription, subscriptionId);
-    return;
+    return null;
   }
   const pending = isObject(subscription.pending_update) ? subscription.pending_update : null;
   const next = pending ? soldAs(config, str(pending.product_id)) : null;
-  const recurring = subscription.recurring_interval;
-  await applySubscription(env.DB, env, userId, {
-    plan: sold?.plan ?? null,
+  return applySubscription(env.DB, env, userId, {
+    ...terms,
     nextPlan: next?.plan ?? null,
-    interval: isBillingInterval(recurring) ? recurring : (sold?.interval ?? null),
     nextInterval: next?.interval ?? null,
     subscriptionId,
     status,
-    cancelAtPeriodEnd: subscription.cancel_at_period_end === true,
     periodStart: dateOrNull(subscription.current_period_start),
     periodEnd: dateOrNull(subscription.current_period_end),
     ended,
     modifiedAt: changedAt(subscription),
     askedAt,
     revoked,
-    seats: subscriptionSeats(subscription),
-    holdStartedAt,
+    ...only,
   });
 }
 
@@ -843,7 +858,9 @@ export async function settleSeatHolds(env: Bindings, now = new Date()): Promise<
     const live = await askHourly(env, row.subscription_id, "a seat decrease's hold has ended");
     if (live === undefined) continue;
     if (live) {
-      await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id }, askedAt, row.seats_pending_at);
+      await applySubscriptionState(env, config, "subscription.updated", { ...live, id: row.subscription_id }, askedAt, {
+        holdStartedAt: row.seats_pending_at,
+      });
     }
     // the same hold, when the state did not end it
     await env.DB.prepare(
@@ -1021,6 +1038,119 @@ async function applyOrderRefunded(env: Bindings, config: BillingConfig, data: Re
       )
       .bind(id, now, userId, orderId),
   ]);
+}
+
+/**
+ * Applies a purchase that an hourly task found in Polar and no event had reported, and logs it, as
+ * Polar's events may not be arriving at all. `apply` says whether the account took it. One that fails is
+ * left to the next run and keeps none of the others waiting.
+ */
+async function applyUnreported(purchase: Record<string, string | null>, apply: () => Promise<boolean>): Promise<void> {
+  const warn = (message: string, more = {}) => console.warn(JSON.stringify({ level: "warn", message, ...purchase, ...more }));
+  try {
+    if (!(await apply())) {
+      return warn("a subscription that Polar had not reported was found, but its account did not take it: it has another live one, or holds this one as ended for good. Check in Polar that nobody pays for a plan they do not get.");
+    }
+  } catch (e) {
+    const error = e instanceof Error ? e.message : String(e);
+    return warn("a purchase that Polar had not reported was found but could not be applied; trying again next hour", { error });
+  }
+  warn("a purchase or a change of a subscription that Polar had not reported was found and handled as its event would have been. Check under Settings > Webhooks in Polar that the endpoint is enabled.");
+}
+
+/**
+ * Finds the plans that were bought while Polar's events were lost, as when Polar turned off an endpoint
+ * that kept failing: the buyer has paid and is still on the plan they had. Run hourly (worker/index.ts),
+ * after the overdue subscriptions, so that an account whose last one ended unnoticed is free to take the
+ * next. Polar is asked once for its newest live subscriptions to the plans sold here:
+ * - An account without a live one gets its own, the last one started if there are more, as its event
+ *   would have given it.
+ * - An account that has one keeps it, also when a webhook brings it while this runs (unlessAnotherLive),
+ *   and gets what changed in it since: its status, plan, interval, seats or cancellation. Polar moves
+ *   modified_at for changes that no event reports too, such as another card, so nothing else counts.
+ *   While a seat decrease is in flight (SEAT_DECREASE_HOLD_MINUTES in worker/plans.ts) the account is
+ *   left to it; a list asked for after that is Polar's word on it.
+ * - One of an account deleted here is ended in Polar, and one of a user this instance never had is left
+ *   alone (endPaymentOfDeleted).
+ * Does nothing while billing is off.
+ */
+export async function findUnreportedPlans(env: Bindings): Promise<void> {
+  const config = billingConfig(env);
+  if (!config) return;
+  const productIds = Object.values(config.products).flatMap(({ month, year }) => (year === null ? [month] : [month, year]));
+  const askedAt = nowIso();
+  const subscriptions = await newestSubscriptions(env, productIds, [...LIVE_SUBSCRIPTION_STATUSES]);
+  const listed = subscriptions.map((subscription) => {
+    const { plan, interval, seats, cancelAtPeriodEnd } = termsOf(config, subscription);
+    const shown = [str(subscription.status), plan, interval, seatsBought(seats), cancelAtPeriodEnd ? 1 : 0];
+    return [eventUserId(subscription), str(subscription.id), changedAt(subscription), shown];
+  });
+  const rows = await env.DB.prepare(
+    `SELECT min(l.key) AS place FROM json_each(?1) AS l
+     LEFT JOIN users u ON u.id = json_extract(l.value, '$[0]')
+     LEFT JOIN account_plans a ON a.user_id = u.id
+     WHERE CASE
+       WHEN u.id IS NULL THEN json_extract(l.value, '$[0]') IN (SELECT id FROM deleted_accounts)
+       WHEN COALESCE(a.subscription_status, '') NOT IN ${LIVE_SQL} THEN 1
+       ELSE a.subscription_id = json_extract(l.value, '$[1]')
+         AND (a.seats_pending IS NULL OR julianday(?2) >= julianday(a.seats_pending_at) + ${SEAT_DECREASE_HOLD_MINUTES} / 1440.0)
+         AND julianday(json_extract(l.value, '$[2]')) > julianday(a.subscription_modified_at)
+         AND json_extract(l.value, '$[3]')
+           <> json_array(a.subscription_status, a.plan, a.billing_interval, a.seats_purchased, a.cancel_at_period_end) END
+     GROUP BY COALESCE(u.id, l.key)
+     ORDER BY place`,
+  )
+    .bind(JSON.stringify(listed), askedAt)
+    .all<{ place: number }>();
+  for (const { place } of rows.results ?? []) {
+    const subscription = subscriptions[place];
+    const id = str(subscription.id);
+    await applyUnreported({ subscription_id: id }, async () => {
+      const account = await applySubscriptionState(env, config, "subscription.updated", subscription, askedAt, { unlessAnotherLive: true });
+      // null for one of a deleted account, which has ended in Polar now
+      return account === null || (account.subscription_id === id && LIVE_SUBSCRIPTION_STATUSES.has(account.subscription_status ?? ""));
+    });
+  }
+}
+
+/**
+ * Finds the credit packs that were bought while Polar's events were lost, as findUnreportedPlans finds
+ * the plans: the newest paid orders of the packs sold here, asked for once, less those whose purchase
+ * is recorded. An order that was refunded in part adds the credits that are left: its refund is
+ * recorded first, which moves nothing before the purchase is, so a run that stops in between leaves
+ * the order to be found again. One of an account deleted here charges nothing more and is left alone.
+ * Without the scope orders:read the token may not list orders, and the packs wait. Does nothing while
+ * billing is off.
+ */
+export async function findUnreportedPacks(env: Bindings): Promise<void> {
+  const config = billingConfig(env);
+  if (!config || config.packs.size === 0) return;
+  const orders = await newestOrders(env, [...config.packs.keys()], ["paid", "partially_refunded"]);
+  if (orders === null) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        message: "POLAR_ACCESS_TOKEN may not read orders (HTTP 403), so credit packs whose purchase Polar never reported are not found. Give it the scope orders:read under Settings > Access Tokens in Polar.",
+      }),
+    );
+    return;
+  }
+  const rows = await env.DB.prepare(
+    `SELECT l.key AS place FROM json_each(?1) AS l
+     JOIN users u ON u.id = json_extract(l.value, '$[1]')
+     WHERE NOT EXISTS (SELECT 1 FROM credit_grants g WHERE g.external_id = json_extract(l.value, '$[0]') AND g.kind = 'purchase')
+     ORDER BY l.key`,
+  )
+    .bind(JSON.stringify(orders.map((order) => [str(order.id), eventUserId(order)])))
+    .all<{ place: number }>();
+  for (const { place } of rows.results ?? []) {
+    const order = orders[place];
+    await applyUnreported({ order_id: str(order.id) }, async () => {
+      if (order.status === "partially_refunded") await applyOrderRefunded(env, config, order);
+      await applyOrderPaid(env, config, order);
+      return true;
+    });
+  }
 }
 
 async function applyEvent(env: Bindings, config: BillingConfig, type: string, data: Record<string, unknown>): Promise<void> {

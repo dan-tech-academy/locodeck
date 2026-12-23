@@ -149,6 +149,7 @@ for (const names of billingRuns) {
   const result = runSuites(names, {
     LOCODECK_TEST_BASE: BILLING_BASE,
     LOCODECK_TEST_STATE: BILLING_STATE,
+    LOCODECK_TEST_LOG: billing.logFile,
     LOCODECK_TEST_POLAR_PORT: String(POLAR_PORT),
     LOCODECK_TEST_POLAR_WEBHOOK_SECRET: POLAR_WEBHOOK_SECRET,
   });

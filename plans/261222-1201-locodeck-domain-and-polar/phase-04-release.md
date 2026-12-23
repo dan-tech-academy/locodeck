@@ -29,4 +29,4 @@ Every point of "Done when" in the plan, on production, with test accounts that a
   2. Forget the ids of the subscription events: `DELETE FROM billing_events WHERE type LIKE 'subscription.%'`. Without this the next step does nothing, since Polar sends the same `webhook-id` again.
   3. Redeliver one event of each subscription, the ended ones too. Of the subscriptions an account already has, the hourly task finds a missed renewal by itself within hours, and any other change within a week.
   4. Redeliver the `order.paid` and `order.refunded` events that failed or were skipped. Their ids were not recorded, so nothing has to be forgotten.
-  5. While the endpoint was off Polar made no events, and nothing finds the plans and credit packs bought in that time. [README](../../README.md#after-polars-events-were-lost) says how to get them to their accounts.
+  5. While the endpoint was off Polar made no events. The hourly task finds the plans bought in that time, and the credit packs when the access token has the scope `orders:read`. [README](../../README.md#after-polars-events-were-lost) says what it does not find and how to get that to its account.

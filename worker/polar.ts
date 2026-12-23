@@ -1,8 +1,9 @@
 // The Polar API (https://polar.sh/docs/api-reference), as billing (worker/billing.ts) uses it:
 // product prices (fixed and per seat), each account's customer, checkouts, a subscription's current
-// state, plan switches and seat counts, customer portal sessions, ending what a deleted account pays
-// for, and the signature on the webhooks Polar sends. Polar is the merchant of record: payments,
-// invoices and taxes happen on its side, and this instance learns of them from webhooks.
+// state, the newest subscriptions and orders, plan switches and seat counts, customer portal sessions,
+// ending what a deleted account pays for, and the signature on the webhooks Polar sends. Polar is the
+// merchant of record: payments, invoices and taxes happen on its side, and this instance learns of
+// them from webhooks.
 //
 // Every failure to reach Polar, or an answer it refuses with, becomes 502 billing_unavailable with a
 // short message, but for two refusals the person can do something about, which are a 409: an email
@@ -106,14 +107,15 @@ async function polarErrorName(res: Response): Promise<string | null> {
 
 // One request to Polar's API. Its logs hold the method, the path and Polar's status and error name,
 // never the token or a body. With `missing: "null"`, an answer of 404 (Polar has no such resource)
-// is null instead of an error, and so is a refusal Polar names `already`: what the request asks for
-// is so already. `timeoutMs` replaces the usual 10 seconds.
+// is null instead of an error, and so is one of 403 with `forbidden: "null"` (the token lacks the
+// scope), and a refusal Polar names `already`: what the request asks for is so already. `timeoutMs`
+// replaces the usual 10 seconds.
 async function polarRequest(
   env: Bindings,
   method: string,
   path: string,
   body?: unknown,
-  options: { missing?: "error" | "null"; already?: string; timeoutMs?: number } = {},
+  options: { missing?: "error" | "null"; forbidden?: "error" | "null"; already?: string; timeoutMs?: number } = {},
 ): Promise<unknown> {
   const token = env.POLAR_ACCESS_TOKEN?.trim();
   if (!token) throw unavailable("Billing is not configured on this instance");
@@ -134,7 +136,7 @@ async function polarRequest(
     logFailure("Polar request failed", { method, path, error: e instanceof Error ? e.name : "unknown" });
     throw unavailable("Polar, the payment provider, could not be reached. Try again in a minute.");
   }
-  if (res.status === 404 && options.missing === "null") {
+  if ((res.status === 404 && options.missing === "null") || (res.status === 403 && options.forbidden === "null")) {
     await res.body?.cancel().catch(() => {});
     return null;
   }
@@ -361,6 +363,43 @@ export async function getSubscription(env: Bindings, subscriptionId: string): Pr
     throw unavailable("Polar, the payment provider, sent an answer that could not be read. Try again in a minute.");
   }
   return answer;
+}
+
+// The most Polar gives of a list in one answer.
+const LIST_LIMIT = 100;
+
+// The request for the newest of a list: those of these products in one of these states, as `sorting`
+// orders them.
+function newestPath(list: string, sorting: string, productIds: string[], statuses: string[]): string {
+  const query = new URLSearchParams({ sorting, limit: String(LIST_LIMIT) });
+  for (const id of productIds) query.append("product_id", id);
+  for (const status of statuses) query.append("status", status);
+  return `${list}?${query}`;
+}
+
+function itemsOf(answer: unknown, path: string): Record<string, unknown>[] {
+  if (isObject(answer) && Array.isArray(answer.items)) return answer.items.filter(isObject);
+  logFailure("Polar's answer is not a list", { path });
+  throw unavailable("Polar, the payment provider, sent an answer that could not be read. Try again in a minute.");
+}
+
+/**
+ * The subscriptions to these products that are in one of these states, the one started last first,
+ * at most 100: as Polar has them now, each as getSubscription reads it.
+ */
+export async function newestSubscriptions(env: Bindings, productIds: string[], statuses: string[]): Promise<Record<string, unknown>[]> {
+  const path = newestPath("/v1/subscriptions/", "-started_at", productIds, statuses);
+  return itemsOf(await polarRequest(env, "GET", path), path);
+}
+
+/**
+ * The orders of these products that are in one of these states, the last one first, at most 100. Null
+ * when the token may not read orders: it needs the scope orders:read, which nothing else here does.
+ */
+export async function newestOrders(env: Bindings, productIds: string[], statuses: string[]): Promise<Record<string, unknown>[] | null> {
+  const path = newestPath("/v1/orders/", "-created_at", productIds, statuses);
+  const answer = await polarRequest(env, "GET", path, undefined, { forbidden: "null" });
+  return answer === null ? null : itemsOf(answer, path);
 }
 
 // invoice: the change applies now and Polar bills the prorated difference at once (a larger plan, a
