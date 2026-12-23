@@ -778,10 +778,10 @@ export type SubscriptionUpdate = {
   // ended (settleSeatHolds in worker/billing.ts). A newer state that settled the hold while Polar
   // was read cleared it, and the read, which may come from before that state, then changes nothing.
   holdStartedAt?: string | null;
-  // When true, a live state applies only while the account has no live subscription: that of a purchase
-  // the hourly task found (findUnreportedPlans in worker/billing.ts), which a webhook that brought the
-  // account a subscription meanwhile has overtaken.
-  unlessLive?: boolean;
+  // When true, a live state applies only while the account has no other live subscription: that of a
+  // purchase the hourly task found (findUnreportedPlans in worker/billing.ts), which a webhook that
+  // brought the account a subscription meanwhile has overtaken.
+  unlessAnotherLive?: boolean;
 };
 
 // The member seats a subscription state pays for: its seats less the owner's own, none for a
@@ -877,7 +877,8 @@ const latestModified = (id: string, modified: string) =>
  * count would let an invite take a seat that is going away. A newer state, a subscription that
  * ended and another subscription clear the decrease. A state read for a decrease's hold that ended
  * (holdStartedAt) applies only while that hold is still stored, and one of a purchase the hourly task
- * found (unlessLive) only while the account has no live subscription, checked in the same statement.
+ * found (unlessAnotherLive) only while the account has no other live subscription, checked in the same
+ * statement.
  */
 export async function applySubscription(
   db: D1Database,
@@ -978,7 +979,7 @@ export async function applySubscription(
        WHERE user_id = ?11 AND (subscription_id IS NOT ?6 OR COALESCE(subscription_status, '') NOT IN ${FINAL_SQL})
          AND ${notOlder("?6", "?12", "?19", "?15")}
          AND (?14 IS NULL OR (subscription_id = ?6 AND seats_pending_at = ?14))
-         AND (?20 = 0 OR COALESCE(subscription_status, '') NOT IN ${LIVE_SQL})`,
+         AND (?20 = 0 OR subscription_id = ?6 OR COALESCE(subscription_status, '') NOT IN ${LIVE_SQL})`,
     )
     .bind(
       plan,
@@ -1000,7 +1001,7 @@ export async function applySubscription(
       interval,
       update.nextInterval ?? interval,
       askedAt,
-      update.unlessLive === true ? 1 : 0,
+      update.unlessAnotherLive === true ? 1 : 0,
     )
     .run();
   return getAccountPlan(db, env, userId, now);
