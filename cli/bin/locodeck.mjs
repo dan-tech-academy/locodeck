@@ -2,7 +2,7 @@
 // locodeck CLI — zero-dependency, agent-friendly (all commands support --json, no interactive prompts)
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join, basename, extname } from "node:path";
+import { join, basename, dirname, extname, resolve } from "node:path";
 
 const VERSION = "0.3.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
@@ -172,8 +172,9 @@ function apiErrorMessage(res, body, jsonMode) {
 }
 
 // Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
-// failure, except for the statuses in `allow`, which the caller handles.
-async function request(url, init, { baseUrl, jsonMode, allow = [] }) {
+// failure, except for the statuses in `allow`, which the caller handles. `about` names the file the
+// request is about, for the message of a refusal.
+async function request(url, init, { baseUrl, jsonMode, allow = [], about }) {
   requireSecureInstance(url, jsonMode);
   for (let attempt = 0; ; attempt++) {
     let res;
@@ -186,14 +187,15 @@ async function request(url, init, { baseUrl, jsonMode, allow = [] }) {
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
-    if (wait === null) die(apiErrorMessage(res, j, jsonMode), 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
+    const message = apiErrorMessage(res, j, jsonMode);
+    if (wait === null) die(about && res.status === 400 ? `${about}: ${message}` : message, 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
     process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
     await sleep(wait * 1000);
   }
 }
 
 // The response body, or null for a status in `allow`.
-async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [] }) {
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about }) {
   const res = await request(
     `${baseUrl}${path}`,
     {
@@ -204,7 +206,7 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { baseUrl, jsonMode, allow },
+    { baseUrl, jsonMode, allow, about },
   );
   if (!res.ok) return null;
   return raw ? res.text() : res.json().catch(() => null);
@@ -308,7 +310,17 @@ function resolveProject(flags, jsonMode) {
 
 // ---------- file format helpers ----------
 
-const EXTENSION_FORMATS = { csv: "csv", po: "po", pot: "po", xlf: "xliff", xliff: "xliff" };
+const EXTENSION_FORMATS = {
+  csv: "csv",
+  po: "po",
+  pot: "po",
+  xlf: "xliff",
+  xliff: "xliff",
+  xml: "android-xml",
+  strings: "ios-strings",
+  xcstrings: "xcstrings",
+  arb: "arb",
+};
 
 // A file's format: --format when given, or else its extension. A .json file follows the linked
 // format when that is json or flat-json, as the extension cannot tell nested JSON from flat.
@@ -316,12 +328,13 @@ function fileFormat(file, explicit, linked) {
   if (explicit) return explicit;
   const ext = extname(file).slice(1).toLowerCase();
   if (ext === "json") return linked === "flat-json" ? "flat-json" : "json";
+  if (ext === "xml" && linked === "xliff") return "xliff";
   return EXTENSION_FORMATS[ext] || linked || null;
 }
 
 function readEntries(file, format, jsonMode) {
   if (!format) die(`cannot detect the format of ${file} (use --format)`, 2, jsonMode);
-  const content = readFileSync(file, "utf8");
+  const content = (APP_FILES[format] ? readAppFile(file, jsonMode) : readText(file)).text;
   if (format !== "json" && format !== "flat-json") return { format, data: content };
   try {
     return { format, data: JSON.parse(content) };
@@ -330,9 +343,163 @@ function readEntries(file, format, jsonMode) {
   }
 }
 
+// Text files are UTF-8, but Xcode long wrote .strings files in UTF-16, which starts with a mark. Such
+// a file is written back as it was.
+function readText(file) {
+  const bytes = readFileSync(file);
+  const mark = bytes.length % 2 === 0 ? bytes.toString("hex", 0, 2) : "";
+  if (mark === "fffe") return { text: bytes.toString("utf16le"), encode: (text) => Buffer.from(text, "utf16le") };
+  if (mark === "feff") return { text: bytes.swap16().toString("utf16le"), encode: (text) => Buffer.from(text, "utf16le").swap16() };
+  const text = bytes.toString("utf8");
+  return { text, encode: (text) => Buffer.from(text), broken: !Buffer.from(text).equals(bytes) };
+}
+
+// The file of an app, which is written back: in another encoding, its other characters would be lost.
+function readAppFile(file, jsonMode) {
+  const read = readText(file);
+  if (read.broken) die(`${file} is not in UTF-8 or UTF-16: save it as UTF-8 first`, 1, jsonMode, { code: "encoding" });
+  return read;
+}
+
 function langFromFilename(file) {
   const m = basename(file).match(/^([a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*)\.[a-z]+$/);
   return m ? m[1] : null;
+}
+
+// ---------- the files of phone apps ----------
+
+const namesIn = (dir) => (existsSync(dir) ? readdirSync(dir).sort() : []);
+const folderOf = (file) => basename(dirname(resolve(file)));
+const TAG = /^[a-z]{2,3}(?:[-_][a-z\d]{2,8})*$/i;
+
+// A language tag as people write it, pt-BR, also for the old codes that Android still uses (iw is he).
+function canonicalTag(tag) {
+  try {
+    return Intl.getCanonicalLocales(tag.replace(/_/g, "-"))[0];
+  } catch {
+    return tag;
+  }
+}
+const sameLanguage = (a, b) => a.toLowerCase() === b.toLowerCase() || canonicalTag(a) === canonicalTag(b);
+
+// values-vi, values-pt-rBR or values-b+zh+Hant. The names of other folders are about the device, such
+// as values-night, values-v21 and values-car.
+function androidLanguage(folder) {
+  const m = /^values-(?:(?!car$)([a-z]{2,3})(?:-r([a-z]{2}))?|b\+([a-z\d+]+))$/i.exec(folder);
+  const tag = m && (m[3]?.replace(/\+/g, "-") ?? [m[1], m[2]].filter(Boolean).join("-"));
+  return tag && TAG.test(tag) ? canonicalTag(tag) : null;
+}
+
+function androidFolder(tag) {
+  const [language, ...rest] = tag.split("-");
+  const code = { he: "iw", id: "in", yi: "ji" }[language] ?? language;
+  if (!rest.length) return `values-${code}`;
+  if (rest.length === 1 && /^[a-z]{2}$/i.test(rest[0])) return `values-${code}-r${rest[0].toUpperCase()}`;
+  return `values-b+${[code, ...rest].join("+")}`;
+}
+
+// app_pt_BR.arb is Portuguese and my_app_en.arb English: the language starts at the first part of the
+// name that is one, as in Flutter.
+function arbName(file) {
+  const name = basename(file, ".arb");
+  const languages = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
+  for (let at = 0; ; at = name.indexOf("_", at) + 1) {
+    const tag = name.slice(at);
+    if (/^[a-z]{2,3}(_[A-Za-z]{4})?(_([A-Za-z]{2}|\d{3}))?$/.test(tag) && languages.of(tag.split("_")[0])) return { prefix: name.slice(0, at), tag };
+    if (!tag.includes("_")) return null;
+  }
+}
+
+function parsedFile(file) {
+  try {
+    return JSON.parse(readText(file).text.replace(/^\uFEFF/, ""));
+  } catch {
+    return null; // the instance says what is wrong with it
+  }
+}
+
+// Where Android Studio, Xcode and Flutter keep each language. `dir` is where a project usually has
+// them, `files` lists those under it, `languages` tells which ones a file holds (null for the base
+// language, which Android does not name), and `path` is where a new one goes.
+const APP_FILES = {
+  "android-xml": {
+    dir: "app/src/main/res",
+    example: "values/strings.xml",
+    files: (dir) => namesIn(dir).map((name) => join(dir, name, "strings.xml")),
+    languages: (file) => (folderOf(file) === "values" ? [null] : [androidLanguage(folderOf(file))].filter(Boolean)),
+    path: (dir, tag, isBase) => join(dir, isBase ? "values" : androidFolder(tag), "strings.xml"),
+  },
+  "ios-strings": {
+    dir: ".",
+    example: "en.lproj/Localizable.strings",
+    files: (dir) => namesIn(dir).map((name) => join(dir, name, "Localizable.strings")),
+    languages: (file) => [/^(.+)\.lproj$/.exec(folderOf(file))?.[1] ?? ""].filter((tag) => TAG.test(tag)),
+    path: (dir, tag) => join(dir, `${tag}.lproj`, "Localizable.strings"),
+  },
+  xcstrings: {
+    dir: ".",
+    example: "Localizable.xcstrings",
+    files: (dir) => [join(dir, "Localizable.xcstrings")],
+    languages(file) {
+      const { sourceLanguage, strings } = parsedFile(file) ?? {};
+      const others = Object.values(strings ?? {}).flatMap((entry) => Object.keys(entry?.localizations ?? {}));
+      return [...new Set([sourceLanguage, ...others])].filter((tag) => TAG.test(tag ?? ""));
+    },
+    path: (dir) => join(dir, "Localizable.xcstrings"),
+  },
+  arb: {
+    dir: "lib/l10n",
+    example: "app_en.arb",
+    files: (dir) => namesIn(dir).filter((name) => name.endsWith(".arb")).map((name) => join(dir, name)),
+    languages: (file) => [parsedFile(file)?.["@@locale"] ?? arbName(file)?.tag ?? ""].filter((tag) => TAG.test(tag)),
+    path(dir, tag) {
+      const named = this.files(dir).map(arbName).find(Boolean);
+      return join(dir, `${named ? named.prefix : "app_"}${tag.replace(/-/g, "_")}.arb`);
+    },
+  },
+};
+
+// One entry for each language in these files of an app. A language the project has is named as the
+// project names it.
+function appFiles(format, files, langs, jsonMode) {
+  const base = langs?.find((l) => l.is_base)?.tag;
+  const found = files.flatMap((file) => APP_FILES[format].languages(file).map((tag) => ({ file, tag })));
+  if (found.some((f) => f.tag === null) && !base) {
+    die("values/strings.xml holds the base language, which this key cannot look up: it needs the read scope", 1, jsonMode, { code: "forbidden" });
+  }
+  const list = found.map(({ file, tag }) => ({
+    file,
+    lang: tag === null ? base : langs?.find((l) => sameLanguage(l.tag, tag))?.tag ?? canonicalTag(tag),
+  }));
+  // values has no language in its name. With a folder for the base language next to it, it is most
+  // likely in another one, whose texts would go in as those of the base language.
+  const unnamed = found.findIndex((f) => f.tag === null);
+  const named = unnamed < 0 ? undefined : list.find((f, i) => i !== unnamed && f.lang === base);
+  if (named) {
+    const [plain, own] = [files.find((file) => folderOf(file) === "values"), named.file];
+    die(
+      `${plain} and ${own} would both be ${base}, the base language of the project. If values is in another language, make that one the base: locodeck languages add <tag> --base. If not, remove ${own}`,
+      1,
+      jsonMode,
+      { code: "ambiguous_language" },
+    );
+  }
+  return list;
+}
+
+const defaultDir = (format) => APP_FILES[format]?.dir ?? "locales";
+
+// The folder of a link is where the files of its format are. Those of phone apps have their own places.
+function filesDir(format, flags, link) {
+  const elsewhere = link.format !== format && (APP_FILES[format] || APP_FILES[link.format]);
+  return flags.dir || (!elsewhere && link.dir) || defaultDir(format);
+}
+
+// What a file of the app or the project had no place for, below the line about the file.
+const LEFT_OUT_SHOWN = 20;
+function printLeftOut(list) {
+  for (const { key, language, reason } of list.slice(0, LEFT_OUT_SHOWN)) process.stdout.write(`  left out: ${key} (${language}): ${reason}\n`);
+  if (list.length > LEFT_OUT_SHOWN) process.stdout.write(`  and ${list.length - LEFT_OUT_SHOWN} more, which --json lists\n`);
 }
 
 // ---------- commands ----------
@@ -665,14 +832,15 @@ commands.projects = async ({ flags, jsonMode }) => {
 commands.init = async ({ flags, jsonMode }) => {
   const project = flags.project;
   if (!project) die("usage: locodeck init --project <slug>", 2, jsonMode);
+  const format = flags.format || "json";
   const { token, baseUrl } = resolveAuth(flags);
   await call("GET", `/v1/projects/${encodeURIComponent(project)}`, { token, baseUrl, jsonMode });
   const link = {
     project,
     base_url: baseUrl,
     namespace: flags.namespace || "default",
-    format: flags.format || "json",
-    dir: flags.dir || "locales",
+    format,
+    dir: flags.dir || defaultDir(format),
   };
   writeFileSync(LINK_FILE, JSON.stringify(link, null, 2) + "\n");
   if (!jsonMode) process.stdout.write(`linked ${process.cwd()} to project '${project}' (${LINK_FILE})\n`);
@@ -733,19 +901,26 @@ commands.pull = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
-  const format = flags.format || link.format || "json";
-  const dir = flags.dir || link.dir || "locales";
+  const format = flags.file ? fileFormat(flags.file, flags.format, link.format) : flags.format || link.format || "json";
+  if (!format) die(`cannot detect the format of ${flags.file} (use --format)`, 2, jsonMode);
+  const dir = filesDir(format, flags, link);
   const namespace = flags.namespace || link.namespace || "default";
+  if (APP_FILES[format]) return pullApp({ flags, format, dir, namespace, project, token, baseUrl, jsonMode });
 
   let languages;
-  if (flags.lang) {
+  if (flags.file) {
+    const lang = flags.lang || langFromFilename(flags.file);
+    if (!lang) die("cannot detect language from filename; pass --lang", 2, jsonMode);
+    if (lang.includes(",")) die("--file takes a single language", 2, jsonMode);
+    languages = [lang];
+  } else if (flags.lang) {
     languages = String(flags.lang).split(",");
   } else {
     const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/languages`, { token, baseUrl, jsonMode });
     languages = res.data.map((l) => l.tag);
   }
 
-  mkdirSync(dir, { recursive: true });
+  if (!flags.file) mkdirSync(dir, { recursive: true });
   const written = [];
   for (const lang of languages) {
     const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
@@ -754,13 +929,83 @@ commands.pull = async ({ flags, jsonMode }) => {
       `/v1/projects/${encodeURIComponent(project)}/export?language=${encodeURIComponent(lang)}&format=${format}&namespace=${encodeURIComponent(namespace)}`,
       { token, baseUrl, raw: true, jsonMode },
     );
-    const file = join(dir, `${lang}.${ext}`);
+    const file = flags.file || join(dir, `${lang}.${ext}`);
     writeFileSync(file, text);
     written.push({ language: lang, file, bytes: text.length });
   }
   if (!jsonMode) for (const w of written) process.stdout.write(`wrote ${w.file} (${w.bytes} bytes)\n`);
   out({ project, written }, jsonMode);
 };
+
+// Writes the project's texts into the files the app has, so that comments, order and everything that
+// is no translation stay. A language without a file gets one once it has a text.
+async function pullApp({ flags, format, dir, namespace, project, token, baseUrl, jsonMode }) {
+  await requireInstanceVersion(APP_FILES_VERSION, `pull with --format ${format}`, { baseUrl, jsonMode });
+  const api = `/v1/projects/${encodeURIComponent(project)}`;
+  const app = APP_FILES[format];
+  const langs = (await call("GET", `${api}/languages`, { token, baseUrl, jsonMode })).data;
+  const wanted = flags.lang ? String(flags.lang).split(",").map((tag) => langs.find((l) => sameLanguage(l.tag, tag))?.tag ?? tag) : null;
+
+  // The file of the base language goes along with the others: a translation leaves its file when the
+  // string is gone from there and from the project, not when the project could not take it.
+  let source = null;
+  const base = langs.find((l) => l.is_base)?.tag;
+  let targets;
+  if (format === "xcstrings") {
+    // one file for every language, asked for at once unless some are named
+    targets = (wanted ?? [null]).map((lang) => ({ lang, file: flags.file || app.path(dir) }));
+  } else if (flags.file) {
+    const [found] = wanted ? wanted.map((lang) => ({ lang })) : appFiles(format, [flags.file], langs, jsonMode);
+    if (!found) die(`cannot tell the language of ${flags.file}; pass --lang`, 2, jsonMode);
+    if (wanted?.length > 1) die("--file takes a single language", 2, jsonMode);
+    targets = [{ lang: found.lang, file: flags.file }];
+  } else {
+    const there = appFiles(format, app.files(dir).filter((file) => existsSync(file)), langs, jsonMode);
+    const origin = there.find((f) => f.lang === base);
+    if (origin) source = readAppFile(origin.file, jsonMode).text;
+    targets = (wanted ?? langs.map((l) => l.tag)).map((lang) => ({
+      lang,
+      file: there.find((f) => f.lang === lang)?.file ?? app.path(dir, lang, langs.some((l) => l.is_base && l.tag === lang)),
+    }));
+  }
+
+  const written = [];
+  for (const { lang, file } of targets) {
+    const now = existsSync(file) ? readAppFile(file, jsonMode) : null;
+    const res = await call("POST", `${api}/export`, {
+      token,
+      baseUrl,
+      jsonMode,
+      about: file,
+      body: {
+        format,
+        namespace,
+        ...(lang ? { language: lang } : {}),
+        ...(now ? { data: now.text } : {}),
+        ...(now && source !== null && lang !== base ? { source } : {}),
+      },
+    });
+    if (!now && !res.total_entries) {
+      if (!jsonMode) {
+        process.stdout.write(`${lang ?? project}: no texts for ${file} yet\n`);
+        printLeftOut(res.left_out);
+      }
+      continue;
+    }
+    const bytes = now ? now.encode(res.data) : Buffer.from(res.data);
+    const changed = now?.text !== res.data;
+    if (changed) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, bytes);
+    }
+    written.push({ language: lang, file, bytes: bytes.length, changed, left_out: res.left_out });
+    if (!jsonMode) {
+      process.stdout.write(changed ? `wrote ${file} (${bytes.length} bytes)\n` : `${file} is up to date\n`);
+      printLeftOut(res.left_out);
+    }
+  }
+  out({ project, written }, jsonMode);
+}
 
 // The project's languages, or null when this credential may not list them.
 async function listLanguages(project, { token, baseUrl, jsonMode }) {
@@ -778,8 +1023,10 @@ const PUSH_SWITCHES = ["missing", "prune", "dry-run", "force"];
 const PUSH_FLAGS = new Set([
   ...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "project", "base-url", "api-key", "token", "json",
 ]);
-// The first version whose import knows these switches, and the keys one request deletes at most.
+// The first version whose import knows these switches, the first one that reads the files of phone
+// apps, and the keys one request deletes at most.
 const SAFE_PUSH_VERSION = "0.3.0";
+const APP_FILES_VERSION = "0.3.0";
 const DELETE_KEYS_MAX = 500;
 
 // An instance ignores request fields it does not know, so an older one would overwrite what a switch
@@ -808,11 +1055,19 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
   const linkedFormat = link.format || "json";
-  const dir = flags.dir || link.dir || "locales";
+  const format = flags.file ? fileFormat(flags.file, flags.format, linkedFormat) : flags.format || linkedFormat;
+  const app = APP_FILES[format];
+  const dir = filesDir(format, flags, link);
   const namespace = flags.namespace || link.namespace || "default";
 
   let files = [];
-  if (flags.file) {
+  const appPaths = !app ? [] : flags.file ? [flags.file] : app.files(dir).filter((file) => existsSync(file));
+  if (app) {
+    if (flags.file && !existsSync(flags.file)) die(`file '${flags.file}' does not exist`, 2, jsonMode);
+    if (!appPaths.length) {
+      die(`no files found: ${format} reads ${join(dir, app.example)}. Name another place with --dir, or a file with --file and --lang`, 2, jsonMode);
+    }
+  } else if (flags.file) {
     const lang = flags.lang || langFromFilename(flags.file);
     if (!lang) die("cannot detect language from filename; pass --lang", 2, jsonMode);
     files.push({ file: flags.file, lang });
@@ -827,6 +1082,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
 
   const api = `/v1/projects/${encodeURIComponent(project)}`;
   if (careful) await requireInstanceVersion(SAFE_PUSH_VERSION, "push with --missing, --prune or --dry-run", { baseUrl, jsonMode });
+  else if (app) await requireInstanceVersion(APP_FILES_VERSION, `push with --format ${format}`, { baseUrl, jsonMode });
 
   // Every language is checked before anything is written, so a missing one stops the push with
   // the command that adds it, and the base language goes first. Listing languages needs the read
@@ -836,6 +1092,12 @@ commands.push = async ({ flags, positional, jsonMode }) => {
     ? (await call("GET", `${api}/languages`, { token, baseUrl, jsonMode })).data
     : await listLanguages(project, { token, baseUrl, jsonMode });
   const base = langs?.find((l) => l.is_base)?.tag;
+  if (app) {
+    const only = flags.lang && String(flags.lang).split(",");
+    files = only && flags.file ? only.map((lang) => ({ file: flags.file, lang })) : appFiles(format, appPaths, langs, jsonMode);
+    if (only && !flags.file) files = files.filter((f) => only.some((tag) => sameLanguage(tag, f.lang)));
+    if (!files.length) die(`no language found in ${appPaths.join(", ")}${only ? ` for ${only.join(", ")}` : "; pass --lang"}`, 2, jsonMode);
+  }
   if (langs) {
     const known = new Set(langs.map((l) => l.tag));
     const absent = [...new Set(files.map((f) => f.lang).filter((tag) => !known.has(tag)))];
@@ -851,12 +1113,13 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   }
 
   // all files are read first, so one that cannot be parsed stops the push before it wrote anything
-  files = files.map((f) => ({ ...f, ...readEntries(f.file, fileFormat(f.file, flags.format, linkedFormat), jsonMode) }));
+  files = files.map((f) => ({ ...f, ...readEntries(f.file, app ? format : fileFormat(f.file, flags.format, linkedFormat), jsonMode) }));
   const send = (f, options) =>
     call("POST", `${api}/import`, {
       token,
       baseUrl,
       jsonMode,
+      about: f.file,
       body: { language: f.lang, format: f.format, namespace, data: f.data, ...options },
     });
 
@@ -911,6 +1174,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
         `${f.lang}: ${res.total_entries} entries, ${res.created_keys} new keys, ${res.inserted} inserted, ${res.updated} updated, ${res.unchanged} unchanged` +
           `${missing ? `, ${res.kept} kept` : ""}${res.skipped ? `, ${res.skipped} skipped (not in ${base})` : ""}\n`,
       );
+      printLeftOut(res.left_out ?? []);
     }
   }
 
@@ -1372,9 +1636,9 @@ commands:
   logout                                             revoke the login and forget saved keys
   whoami                                             show the account or project key in use
   projects                                           list your projects
-  init --project <slug> [--dir locales]              link this directory to a project
+  init --project <slug> [--format f] [--dir d]       link this directory to a project
   languages [add <tag>... [--name n] [--base]]       list or add languages (add skips existing ones)
-  pull [--lang vi] [--format json]                   export translations to <dir>/<lang>.<ext>
+  pull [--lang vi] [--file f]                        write translations to the locale files
   push [--file f --lang vi]                          import locale files (idempotent upsert)
     --missing                                        fill empty translations only, never overwrite one
     --prune [--force]                                delete the keys the base language's file no longer has
@@ -1396,6 +1660,14 @@ global flags:
   --base-url <url>       or LOCODECK_BASE_URL
   --api-key <ldk_prj_..> or LOCODECK_API_KEY (project key, replaces login)
   --project <slug>       or LOCODECK_PROJECT or .locodeck.json
+
+file formats (--format, --dir):
+  json, flat-json, csv, po, xliff   <lang>.<ext> in locales
+  android-xml                       values/strings.xml (base language), values-<lang>/strings.xml in app/src/main/res
+  ios-strings                       <lang>.lproj/Localizable.strings
+  xcstrings                         Localizable.xcstrings, one file for every language
+  arb                               app_<lang>.arb in lib/l10n
+  pull changes only the translations in the files of phone apps; comments, order and the rest stay
 
 exit codes: 0 ok, 1 error (details on stderr / error envelope with --json), 2 usage
 `;

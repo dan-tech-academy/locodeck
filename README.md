@@ -34,7 +34,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - **Keys & namespaces** — dot-style keys (`home.title`), grouped into namespaces, optional descriptions
 - **Translation grid** — every shown language side by side with the base language, keyboard editing, filters for what is missing, waiting for a review or done, and for one namespace, marks for each text (translated / machine / reviewed / missing) and its history
 - **In-context editing** — tiny JS SDK: your app renders translations live, Alt + click any text to edit it in place
-- **Import & export** — nested JSON, flat JSON, CSV, PO and XLIFF; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
+- **Import & export** — nested JSON, flat JSON, CSV, PO, XLIFF, Android `strings.xml`, iOS `.strings` and `.xcstrings`, and Flutter `.arb`; idempotent upserts with per-run counters (`inserted`, `updated`, `unchanged`)
 - **Machine translation** — fill missing translations with Workers AI (`m2m100-1.2b`, 100+ languages); optional **auto-MT** fills every base-language edit into all project languages in the background
 - **Pluralization** — ICU messages (`{count, plural, one{...} other{...}}`) validated at write time, formatted in the SDK with per-locale plural rules (`Intl.PluralRules`)
 - **QA checks** — placeholder mismatch, brace structure, trailing-whitespace and length outliers flagged per key via `GET /qa` or `locodeck qa`
@@ -164,7 +164,7 @@ locodeck pull
 # project lacks stops the push before anything is written
 locodeck push
 locodeck push --file public/locales/en/common.json --lang en --namespace common
-# one file in another format than the linked one: its extension tells (.po, .csv, .xlf), or --format
+# one file in another format than the linked one: its extension tells (.po, .csv, .xlf, .arb and so on), or --format
 locodeck push --file po/vi.po --lang vi
 # write only the texts that the project lacks, and keep every translation it has
 locodeck push --missing
@@ -214,6 +214,33 @@ The CLI talks to an instance over HTTPS, or over plain HTTP only on the same mac
 - `--dry-run` prints what the same command would do, with the name of every key it would delete, and changes nothing.
 
 Exit codes: `0` ok, `1` error (error envelope on stderr/stdout), `2` usage.
+
+### Android, iOS and Flutter
+
+`push` and `pull` work on the files an app already has:
+
+```bash
+# in the folder of the app, once
+locodeck init --project my-app --format android-xml
+locodeck push
+locodeck pull
+```
+
+| `--format` | Files | Folder, unless `--dir` names another |
+|---|---|---|
+| `android-xml` | `values/strings.xml` is the base language, `values-vi/strings.xml`, `values-pt-rBR/strings.xml` and so on are the others | `app/src/main/res` |
+| `ios-strings` | `vi.lproj/Localizable.strings` | the current one |
+| `xcstrings` | `Localizable.xcstrings`, one file for every language | the current one |
+| `arb` | `app_vi.arb`; a new language follows the names that are there | `lib/l10n` |
+
+- `pull` changes only the translations that differ. Comments, order and spacing stay, and so does every string of the base language, because the code asks for them. A translation is removed from its file when its string is gone from both the base language's file and the project, or when the project has the string without that translation. One the project could not take stays.
+- Plurals become one ICU message in locodeck, such as `{count, plural, one {%d file} other {%d files}}`, and plurals of the app again on the way out.
+- Placeholders such as `%1$s`, `%@` and `%lld` stay as they are, and the QA checks compare them.
+- What one side has no place for is left out, printed with the reason and listed in `left_out` with `--json`: texts that differ by device or product, for example.
+- `values` is read as the project's base language. If `values-vi` holds that one too, `push` and `pull` stop: make the language of `values` the base first, with `locodeck languages add en --base`.
+- Another file goes by its name: `locodeck push --file ios/vi.lproj/InfoPlist.strings --lang vi --namespace infoplist`, and `pull` with the same options brings it back.
+
+These formats need an instance with version 0.3.0 or newer.
 
 Example `stats` output:
 
@@ -299,7 +326,9 @@ Each side decides one thing, so nobody's work is lost:
 - Translations come from locodeck. One that locodeck lacks is taken from the repository; one that it has stays, and the pull request brings it to the files.
 - Keys come from the English file on `main`. Any other key is deleted from locodeck, also one added in the dashboard or pushed from a branch that is not merged yet. Leave out `--prune` if you work that way.
 
-The first pull request also sorts the keys in your files by name, as `pull` writes them. GitHub holds back the workflows of a pull request that another workflow opened until someone selects "Approve workflows to run" on it.
+For [a phone app](#android-ios-and-flutter), write `locodeck push --lang en` instead of the first `push`, add `--format` to `push` and `pull` unless a `.locodeck.json` in the repository names it, and put your files' folder in `paths` and `git add`.
+
+The first pull request also sorts the keys in JSON files by name, as `pull` writes them. GitHub holds back the workflows of a pull request that another workflow opened until someone selects "Approve workflows to run" on it.
 
 ## MCP server for AI agents
 
@@ -344,7 +373,7 @@ If the agent does not see your shell's `PATH`, use the full path of the installe
 | `review_translation` | write | approve or reject a translation |
 | `update_key`, `delete_key` | write | rename, move, describe, delete (delete needs `confirm: true`) |
 | `add_language` | write | add a target language |
-| `import_translations`, `export_translations` | write, read | files in json, flat-json, csv, po, xliff |
+| `import_translations`, `export_translations` | write, read | files in every [format](#file-formats); an export can go into the file a phone app has |
 | `run_qa`, `get_translation_history` | read | QA issues per language, change history per translation |
 | `machine_translate` | translate | fill a language from the base language with Workers AI |
 | `create_project`, `update_project` | write | user tokens and OAuth only |
@@ -446,8 +475,9 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/projects/:slug/import` | `{language, format, data, namespace?, only_missing?, create_keys?, dry_run?}` → counters. `only_missing` keeps every text that is there, `create_keys: false` passes over unknown keys, `dry_run` writes nothing and names the keys only one side has |
+| POST | `/v1/projects/:slug/import` | `{language, format, data, namespace?, only_missing?, create_keys?, dry_run?}` → counters. `only_missing` keeps every text that is there, `create_keys: false` passes over unknown keys, `dry_run` writes nothing and names the keys only one side has. The formats of phone apps add `left_out: [{key, language, reason}]` |
 | GET | `/v1/projects/:slug/export` | `language`, `format`, `namespace`, `download=1` |
+| POST | `/v1/projects/:slug/export` | `{format, language?, namespace?, data?}` → `{data, total_entries, left_out}`, for the formats of phone apps: `data` is the file the app has, and only the translations that differ change in it. `xcstrings` without a `language` takes every language. Needs `read` alone |
 | GET | `/v1/projects/:slug/stats` | per-language completion matrix; `namespace` for one namespace |
 | POST | `/v1/projects/:slug/translate` | `{language, namespace?, keys?, limit?}` machine-fill missing |
 
@@ -475,6 +505,12 @@ These routes serve [plans and billing](#plans-and-billing). On an instance witho
 | `csv` | yes | yes | `key,text` header, RFC-4180 quoting |
 | `po` | yes | yes | minimal `msgid`/`msgstr` catalog; `msgctxt` is ignored, and plural entries (`msgid_plural`) are refused: write them as ICU plural messages and import those as JSON |
 | `xliff` | yes | yes | XLIFF 1.2 `trans-unit` with base-language `<source>` |
+| `android-xml` | yes | yes | `strings.xml` with `string`, `plurals` and `string-array` (items are the keys `name[0]`, `name[1]`); `translatable="false"` is passed over |
+| `ios-strings` | yes | yes | `.strings`, without `.stringsdict` |
+| `xcstrings` | yes | yes | Xcode String Catalog: an import reads one `language` of it, an export writes one or all |
+| `arb` | yes | yes | Flutter's `gen-l10n` files; `@key` metadata stays in your file |
+
+How the last four treat plurals and what they leave out: [Android, iOS and Flutter](#android-ios-and-flutter).
 
 ## Machine translation
 
@@ -813,7 +849,6 @@ To start from an existing repository, open a project that has no strings yet, or
 
 - [ ] Runtime JS SDK extras: caching, pluralization, dev hot-reload
 - [ ] Project roles beyond owner and member
-- [ ] Android XML / iOS strings formats
 - [ ] Branching / versioning of translation sets
 
 ## License
