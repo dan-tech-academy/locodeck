@@ -250,3 +250,62 @@ test("when Polar fails, its next delivery of the same event ends the late subscr
   assert.equal(polar.subscriptions.get(event.data.id).status, "canceled");
   assert.equal(polar.subscriptions.get(event.data.id).customer.external_id, null, "the customer is gone too");
 });
+
+// ---------- purchases Polar never reported ----------
+
+async function hourly() {
+  const mark = polar.requests.length;
+  assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
+  return mark;
+}
+// a subscription as Polar has it, of which it has sent no event, started so many seconds ago
+function unreported(user, secondsAgo, fields = {}) {
+  const sub = subscription(user, { started_at: new Date(Date.now() - secondsAgo * 1000).toISOString(), ...fields });
+  polar.subscriptions.set(sub.id, sub);
+  return sub;
+}
+const statusOf = (sub) => polar.subscriptions.get(sub.id).status;
+const planOf = (user) => d1(`SELECT plan, subscription_id FROM account_plans WHERE user_id = '${user.id}'`)[0];
+
+test("a plan of a deleted account that Polar never reported ends with the hourly task, and one that fails keeps no other waiting", { skip: SKIP }, async () => {
+  const [first, second, here] = [await newUser("unreported-first"), await newUser("unreported-second"), await newUser("unreported-here")];
+  for (const user of [first, second]) assert.equal((await deleteAccount(user)).status, 200);
+  const [failing, ended, wanted] = [unreported(first, 1), unreported(second, 2), unreported(here, 3)];
+  // a credit pack of a deleted account charges nothing more, so there is nothing to do about its order
+  polar.orders.set(`ord_unreported_${second.id}`, {
+    id: `ord_unreported_${second.id}`,
+    status: "paid",
+    product_id: "prod_pack_5k",
+    created_at: new Date().toISOString(),
+    customer: { external_id: second.id, deleted_at: new Date().toISOString() },
+    metadata: { user_id: second.id },
+  });
+
+  polar.failCustomers = 1;
+  assert.deepEqual(deletions(await hourly()), [customer(first), customer(second)]);
+  assert.deepEqual([failing, ended, wanted].map(statusOf), ["active", "canceled", "active"]);
+  assert.deepEqual(planOf(here), { plan: "plus", subscription_id: wanted.id });
+  // the next run ends the one that failed, and then nothing is left to do
+  assert.deepEqual(deletions(await hourly()), [customer(first)]);
+  assert.equal(statusOf(failing), "canceled");
+  assert.deepEqual(deletions(await hourly()), []);
+});
+
+test("a plan that a webhook brings while the hourly task works stays", { skip: SKIP }, async () => {
+  const [gone, user] = [await newUser("unreported-gone"), await newUser("unreported-overtaken")];
+  assert.equal((await deleteAccount(gone)).status, 200);
+  const ending = unreported(gone, 1);
+  const listed = unreported(user, 2);
+  // the task has read the list and is busy with the deleted account's subscription
+  const held = polar.hold("GET", `/v1/subscriptions/${ending.id}`);
+  const run = hourly();
+  await held.arrived;
+  // meanwhile the listed subscription ends, and the person buys another plan, which Polar reports
+  polar.subscriptions.set(listed.id, { ...listed, status: "canceled", ended_at: new Date().toISOString(), modified_at: new Date().toISOString() });
+  const bought = subscription(user, { id: `sub_bought_${user.id}`, product_id: "prod_pro" });
+  await webhook("subscription.active", bought);
+  held.release();
+  await run;
+  assert.equal(statusOf(ending), "canceled");
+  assert.deepEqual(planOf(user), { plan: "pro", subscription_id: bought.id });
+});

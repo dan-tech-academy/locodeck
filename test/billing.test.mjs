@@ -6,6 +6,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   createCheckout,
@@ -41,7 +42,9 @@ import {
 } from "./polar-stand-in.mjs";
 
 const ORIGIN = new URL(BASE).origin;
-const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database and its webhook secret (run through npm test)";
+// set by test/run.mjs: the billing test server's log
+const LOG = process.env.LOCODECK_TEST_LOG;
+const SKIP = (!STATE || !SECRET || !LOG) && "needs the billing test server, its database, its webhook secret and its log (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 
 after(stopPolar);
@@ -90,11 +93,21 @@ const order = (user, fields = {}) => ({
   product_id: "prod_pack_5k",
   net_amount: 500,
   refunded_amount: 0,
+  created_at: iso(Date.now()),
   customer: { id: `cus_${user.id}`, external_id: user.id },
   metadata: {},
   ...fields,
 });
 
+// A run of the hourly task, and the requests it sent to Polar.
+async function hourly() {
+  await startPolar();
+  const mark = polar.requests.length;
+  assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
+  return polar.since(mark);
+}
+
+const ago = (hours) => iso(Date.now() - hours * 3_600_000);
 const monthStart = () => {
   const now = new Date();
   return iso(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
@@ -1357,9 +1370,10 @@ test("a delivery that fails is not recorded, and Polar's retry of it applies the
 });
 
 test("the hourly task asks Polar about a subscription whose paid period ended over an hour ago without a word, and about any other once a week", { skip: SKIP }, async (t) => {
-  // it reads ten in a run, in no order, so none of an earlier test may wait for it too
+  // it reads ten in a run, in no order, so none of an earlier test may wait for it too, nor come back
+  // to its account from Polar
   d1("UPDATE account_plans SET subscription_status = NULL");
-  const ago = (hours) => iso(Date.now() - hours * 3_600_000);
+  polar.subscriptions.clear();
   // an account whose paid period ended so long ago, as its last event left it
   async function overdue(name, hours, fields = {}) {
     const u = await newUser(name);
@@ -1402,16 +1416,12 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   has(failing, year);
   has(waiting, { current_period_start: ago(9000), current_period_end: ago(5) });
 
-  // the runs of the task, and which of these subscriptions they asked Polar about
+  // which of these subscriptions a run of the task asked Polar about
   const names = new Map([early, lately, unsold, renewedInPolar, ended, monthly, recent, unknown, failing, waiting].map((u) => [`/v1/subscriptions/${u.sub.id}`, u.email.split("-").slice(1, -1).join("-")]));
-  async function hourly() {
-    const mark = polar.requests.length;
-    assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
-    return polar.since(mark).map((r) => names.get(r.path)).filter(Boolean).sort();
-  }
+  const asked = async () => (await hourly()).map((r) => names.get(r.path)).filter(Boolean).sort();
   polar.failing.add(failing.sub.id);
   t.after(() => polar.failing.clear());
-  assert.deepEqual(await hourly(), ["missed-early-end", "missed-end", "missed-failing", "missed-gone", "missed-month", "missed-renewal", "not-for-sale", "not-renewed"]);
+  assert.deepEqual(await asked(), ["missed-early-end", "missed-end", "missed-failing", "missed-gone", "missed-month", "missed-renewal", "not-for-sale", "not-renewed"]);
 
   const shown = async (u) => {
     const { plan, credits, subscription: sub } = await billing(u);
@@ -1427,11 +1437,189 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
 
   // the next run asks only about those Polar had no answer or no renewal for
   polar.failing.clear();
-  assert.deepEqual(await hourly(), ["missed-failing", "missed-gone", "not-for-sale", "not-renewed"]);
+  assert.deepEqual(await asked(), ["missed-failing", "missed-gone", "not-for-sale", "not-renewed"]);
   assert.deepEqual(await shown(failing), ["plus", 1000, "active", year.current_period_end]);
 });
 
+// What the server has logged since `mark`, a length of its log, once that holds `text`.
+async function logWith(text, mark = 0) {
+  for (let i = 0; i < 100; i++) {
+    const log = readFileSync(LOG, "utf8").slice(mark);
+    if (log.includes(text)) return log;
+    await delay(100);
+  }
+  assert.fail(`the server's log does not say ${text}`);
+}
+
+// A new account and a subscription it bought just now, of which Polar has sent no event.
+async function boughtUnreported(name, fields = {}) {
+  const u = await newUser(name);
+  const sub = subscription(u, { started_at: iso(Date.now()), ...fields });
+  polar.subscriptions.set(sub.id, sub);
+  return { ...u, sub };
+}
+
+test("a plan whose purchase Polar never reported comes with the hourly task, its seats too, and its credits once", { skip: SKIP }, async () => {
+  const monthly = await boughtUnreported("unreported-month", { seats: 3 });
+  const yearly = await boughtUnreported("unreported-year", { product_id: "prod_pro_yearly", seats: 1, ...YEAR });
+  const shown = async (u) => {
+    const { plan, credits, seats, subscription: sub } = await billing(u);
+    return [plan.id, plan.interval, credits.plan_left, seats.purchased, sub && [sub.status, sub.current_period_end]];
+  };
+  for (const u of [monthly, yearly]) assert.deepEqual(await shown(u), ["free", null, 100, 0, null]);
+
+  // two runs at once, as when the task is slow
+  await Promise.all([hourly(), hourly()]);
+  assert.deepEqual(await shown(monthly), ["plus", "month", 1000, 2, ["active", PERIOD.current_period_end]]);
+  assert.deepEqual(await shown(yearly), ["pro", "year", 10_000, 0, ["active", YEAR.current_period_end]]);
+
+  // neither the next run nor the events that come after all give the credits that were used again
+  for (const u of [monthly, yearly]) setAccount(u, { plan_credits: 40 });
+  await hourly();
+  for (const u of [monthly, yearly]) for (const type of ["subscription.created", "subscription.active"]) await webhook(type, u.sub);
+  assert.deepEqual((await shown(monthly)).slice(0, 4), ["plus", "month", 40, 2]);
+  assert.deepEqual((await shown(yearly)).slice(0, 4), ["pro", "year", 40, 0]);
+});
+
+test("the hourly task leaves an account with a live subscription on it, and passes over what gives no account here a plan", { skip: SKIP }, async () => {
+  const kept = await newUser("unreported-second");
+  await webhook("subscription.active", subscription(kept));
+  setAccount(kept, { plan_credits: 40 });
+  const second = subscription(kept, { id: `sub_second_${kept.id}`, product_id: "prod_pro", started_at: iso(Date.now()) });
+  // those of another instance that sells through the same Polar organization
+  const elsewhere = Array.from({ length: 50 }, (_, i) => subscription({ id: `elsewhere-${i}-${RUN}` }, { started_at: iso(Date.now()) }));
+  for (const sub of [second, ...elsewhere]) polar.subscriptions.set(sub.id, sub);
+  const unsold = await boughtUnreported("unreported-unsold", { product_id: "prod_no_longer_sold" });
+  const unpaid = await boughtUnreported("unreported-unpaid", { status: "incomplete" });
+  const over = await boughtUnreported("unreported-over", { status: "canceled", ended_at: ago(1) });
+  // the one to find started before all of these
+  const found = await boughtUnreported("unreported-behind-others", { started_at: ago(2) });
+
+  await hourly();
+  assert.equal((await billing(found)).plan.id, "plus");
+  const { plan, credits } = await billing(kept);
+  assert.deepEqual([plan.id, credits.plan_left], ["plus", 40]);
+  for (const u of [unsold, unpaid, over]) {
+    const view = await billing(u);
+    assert.deepEqual([view.plan.id, view.subscription], ["free", null], u.email);
+  }
+  for (const sub of elsewhere) {
+    assert.equal(polar.subscriptions.get(sub.id).status, "active");
+    polar.subscriptions.delete(sub.id);
+  }
+  // the log tells the operator of the one that was found, and of no other
+  const log = await logWith(found.sub.id);
+  for (const sub of [second, ...elsewhere, unsold.sub, unpaid.sub, over.sub]) assert.equal(log.includes(sub.id), false, sub.id);
+});
+
+test("of two subscriptions Polar never reported, the account gets the one started last and stays on it", { skip: SKIP }, async () => {
+  const u = await newUser("unreported-two");
+  const older = subscription(u, { id: `sub_older_${u.id}`, product_id: "prod_pro", started_at: ago(2) });
+  const newer = subscription(u, { id: `sub_newer_${u.id}`, started_at: ago(1) });
+  for (const sub of [older, newer]) polar.subscriptions.set(sub.id, sub);
+  for (const run of ["first", "next"]) {
+    await hourly();
+    assert.equal((await billing(u)).plan.id, "plus", `${run} run`);
+  }
+  assert.equal((await logWith(newer.id)).includes(older.id), false, "nothing is done about the other one");
+});
+
+test("one run of the hourly task finds the subscription bought after one whose end Polar never reported either, and one that resumed", { skip: SKIP }, async () => {
+  const again = await newUser("unreported-again");
+  const from = ago(31 * 24);
+  const first = subscription(again, { created_at: from, started_at: from, current_period_start: from, current_period_end: ago(30) });
+  await webhook("subscription.active", first);
+  assert.equal((await billing(again)).plan.id, "plus");
+  polar.subscriptions.set(first.id, { ...first, status: "canceled", ended_at: ago(30), modified_at: ago(30) });
+  const next = subscription(again, { id: `sub_next_${again.id}`, product_id: "prod_pro", started_at: ago(20) });
+  polar.subscriptions.set(next.id, next);
+
+  const resumed = await newUser("unreported-resumed");
+  const paused = subscription(resumed, { status: "paused", modified_at: ago(0.5) });
+  await webhook("subscription.active", subscription(resumed));
+  await webhook("subscription.updated", paused);
+  assert.equal((await billing(resumed)).plan.id, "free");
+  polar.subscriptions.set(paused.id, { ...paused, status: "active", modified_at: iso(Date.now()) });
+
+  await hourly();
+  assert.equal((await billing(again)).plan.id, "pro");
+  assert.equal((await billing(resumed)).plan.id, "plus");
+});
+
 // ---------- credit packs ----------
+
+// A new account and a credit pack order of its, of which Polar has sent no event.
+async function orderedUnreported(name, fields = {}) {
+  const u = await newUser(name);
+  const bought = order(u, fields);
+  polar.orders.set(bought.id, bought);
+  return { ...u, order: bought };
+}
+const purchasedCredits = async (user) => (await billing(user)).credits.purchased;
+
+test("a credit pack whose purchase Polar never reported comes with the hourly task, once, less what was refunded", { skip: SKIP }, async () => {
+  const paid = await orderedUnreported("unreported-pack");
+  const large = { product_id: "prod_pack_25k", net_amount: 2000 };
+  const half = await orderedUnreported("unreported-half", { ...large, status: "partially_refunded", refunded_amount: 1000 });
+  // its refund was reported, and its purchase was not
+  const known = await orderedUnreported("unreported-half-known", { ...large, status: "partially_refunded", refunded_amount: 500 });
+  await webhook("order.refunded", known.order);
+  // paid with a discount of 100%
+  const free = await orderedUnreported("unreported-pack-free", { net_amount: 0 });
+  const nothing = [
+    await orderedUnreported("unreported-pack-refunded", { status: "refunded", refunded_amount: 500 }),
+    await orderedUnreported("unreported-pack-pending", { status: "pending" }),
+    await orderedUnreported("unreported-pack-unsold", { product_id: "prod_no_longer_sold" }),
+    await orderedUnreported("unreported-plan-order", { product_id: "prod_plus", billing_reason: "subscription_create", net_amount: 900 }),
+  ];
+  const reported = await newUser("reported-pack");
+  const reportedOrder = order(reported);
+  await webhook("order.paid", reportedOrder);
+
+  const expected = [[paid, 5000], [half, 12_500], [known, 18_750], [free, 5000], [reported, 5000], ...nothing.map((u) => [u, 0])];
+  const check = async (when) => {
+    for (const [u, credits] of expected) assert.equal(await purchasedCredits(u), credits, `${u.email} ${when}`);
+  };
+  // two runs at once, as when the task is slow
+  await Promise.all([hourly(), hourly()]);
+  await check("after the first runs");
+  assert.deepEqual(grantsOf(paid), [{ kind: "purchase", credits: 5000, external_id: paid.order.id, note: "Credit pack prod_pack_5k" }]);
+
+  // neither the next run nor the events that come after all change anything
+  await hourly();
+  for (const u of [paid, half, known, free]) await webhook("order.paid", u.order);
+  for (const u of [half, known]) await webhook("order.refunded", u.order);
+  await check("after the late events");
+  // and the rest refunded takes the rest back
+  await webhook("order.refunded", { ...half.order, status: "refunded", refunded_amount: 2000 });
+  assert.equal(await purchasedCredits(half), 0);
+  // the log tells the operator of those that were found, and of no other
+  const log = await logWith(paid.order.id);
+  for (const id of [reportedOrder.id, ...nothing.map((u) => u.order.id)]) assert.equal(log.includes(id), false, id);
+});
+
+test("without the scope to read orders the hourly task finds plans and leaves credit packs, and one list that fails keeps no other waiting", { skip: SKIP }, async (t) => {
+  polar.ordersForbidden = true;
+  t.after(() => (polar.ordersForbidden = false));
+  const plan = await boughtUnreported("unreported-scope-plan");
+  const pack = await orderedUnreported("unreported-scope-pack");
+  const mark = readFileSync(LOG, "utf8").length;
+  await hourly();
+  assert.equal((await billing(plan)).plan.id, "plus");
+  assert.equal(await purchasedCredits(pack), 0);
+  await logWith("Give it the scope orders:read", mark);
+
+  // the token has the scope now, and Polar fails to list the subscriptions
+  polar.ordersForbidden = false;
+  const later = await boughtUnreported("unreported-list-fails");
+  polar.failLists = 1;
+  await hourly();
+  assert.equal(polar.failLists, 0);
+  assert.equal(await purchasedCredits(pack), 5000);
+  assert.equal((await billing(later)).plan.id, "free");
+  await hourly();
+  assert.equal((await billing(later)).plan.id, "plus");
+});
 
 test("a paid credit pack adds its credits once, however often Polar reports it", { skip: SKIP }, async () => {
   const u = await newUser("pack");
