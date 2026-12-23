@@ -7,7 +7,7 @@ import { KIND_IDS, PATHS, anchorsOf, library, plain } from "../worker/pages/libr
 import { minutesOf, parseBlocks, parsePage, pieces, questionsOf, textOf, withLinks } from "../worker/pages/markdown.ts";
 import { HOME_FAQ } from "../public/js/views/landing.js";
 import { PRICING_FAQ } from "../public/js/views/pricing.js";
-import { priceList } from "../public/js/plans.js";
+import { priceLabel, priceList } from "../public/js/plans.js";
 import { PLANS } from "../worker/plans.ts";
 import { RECORD, cards } from "../scripts/share-images.mjs";
 
@@ -80,6 +80,8 @@ test("the prices in the questions are those of the plans", () => {
   const answers = PRICING_FAQ.map(({ answer }) => answer);
   assert.ok(answers[0].includes(`${words("free")} words and ${PLANS.free.monthly_credits} AI credits`), answers[0]);
   assert.ok(answers[3].includes(`$${listed.plus.seat_price.amount / 100} a month`), answers[3]);
+  const both = (id) => `$${month(id)} a month or ${priceLabel(listed[id].yearly.price)}`;
+  assert.equal(answers[4], `Yes, by ${100 - Math.round((listed.pro.yearly.price.amount / listed.pro.price.amount / 12) * 100)}%. Plus is ${both("plus")}, and Pro is ${both("pro")}.`);
 });
 
 test("every page has the share image that shows its heading", () => {

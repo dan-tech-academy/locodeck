@@ -25,6 +25,7 @@ export const PRICING_FAQ = [
   { question: "What counts as a word?", answer: "Every word of every translation you store, in all projects and languages. The texts of the base language count too." },
   { question: "What is an AI credit?", answer: "One credit translates one word into one language. Each plan gets new credits every month, and packs you buy do not expire." },
   { question: "What do the people on my team cost?", answer: "On Plus and Pro each person you invite costs one seat, $9 a month. The Free plan is for one person." },
+  { question: "Is a year cheaper?", answer: "Yes, by 30%. Plus is $9 a month or $75.60 a year, and Pro is $29 a month or $243.60 a year." },
   { question: "Can I cancel?", answer: "Any time. The plan runs to the end of the period you paid for, and then your account is on Free again." },
 ];
 

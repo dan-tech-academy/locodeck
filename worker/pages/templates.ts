@@ -172,13 +172,15 @@ const copyPage = (page: Page) => html`<div class="row row--tight"><button type="
 
 function docsPage(page: Page, library: Library): Markup {
   const places = page.sections.length > 3 ? html`<ul>${page.sections.map((s) => html`<li><a href="#${s.id}">${plain(s.title)}</a></li>`)}</ul>` : "";
+  const menu = html`<nav class="docs__nav" aria-label="Docs"><ul>${library.of("docs").map((to) => html`<li>${to === page ? html`<a class="btn btn--text btn--sm" href="${to.path}" aria-current="page">${to.label}</a>${places}` : html`<a class="btn btn--text btn--sm" href="${to.path}">${to.label}</a>`}</li>`)}</ul></nav>`;
+  // the text comes first for who reads it by ear or by keyboard, and stands beside the menu
   return html`<div class="docs">
-      <nav class="docs__nav" aria-label="Docs"><ul>${library.of("docs").map((to) => html`<li>${to === page ? html`<a class="btn btn--text btn--sm" href="${to.path}" aria-current="page">${to.label}</a>${places}` : html`<a class="btn btn--text btn--sm" href="${to.path}">${to.label}</a>`}</li>`)}</ul></nav>
       <div class="docs__page">
         <article class="tile prose">${crumbs(page)}<h1 class="t-display">${page.heading}</h1>${copyPage(page)}${article(page)}</article>
         ${questionSection(page)}
         ${nextSection(page, library)}
       </div>
+      ${menu}
     </div>`;
 }
 
@@ -190,6 +192,8 @@ const guidePage = (page: Page, library: Library, { site }: Owner): Markup => htm
 const layoutOf = (page: Page) => (page.hub ? hubPage : page.kind === "docs" ? docsPage : page.kind === "blog" ? guidePage : page.kind === "compare" ? comparePage : showPage);
 
 // ---------- the whole document ----------
+
+const framed = (main: Markup, page = "") => html`<div class="site">${siteTop({ page })}<main class="site">${main}</main>${siteFoot()}</div>`;
 
 function dataOf(page: Page, library: Library, owner: Owner): object[] {
   const { origin } = owner;
@@ -231,13 +235,13 @@ export function pageDocument(page: Page, library: Library, owner: Owner): string
     markdown: `${page.path}.md`,
     data: dataOf(page, library, owner),
   };
-  return readingDocument(head, owner, html`<div class="site">${siteTop({ page: page.path })}${layoutOf(page)(page, library, owner)}${siteFoot()}</div>`);
+  return readingDocument(head, owner, framed(layoutOf(page)(page, library, owner), page.path));
 }
 
 export const notFoundDocument = (owner: Owner): string =>
   readingDocument(
     null,
     owner,
-    html`<div class="site">${siteTop()}<section class="tile lost l-violet"><span class="shape s-cookie9" aria-hidden="true">${icon("search")}</span><h1 class="t-display">Nothing here.</h1><div class="row"><a class="btn btn--primary btn--lg" href="/docs">Docs</a><a class="btn btn--lg" href="/">Home</a></div></section>${siteFoot()}</div>`,
+    framed(html`<section class="tile lost l-violet"><span class="shape s-cookie9" aria-hidden="true">${icon("search")}</span><h1 class="t-display">Nothing here.</h1><div class="row"><a class="btn btn--primary btn--lg" href="/docs">Docs</a><a class="btn btn--lg" href="/">Home</a></div></section>`),
     "Page not found",
   );

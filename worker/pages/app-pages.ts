@@ -3,7 +3,7 @@
 import { HOME_FAQ, landingPage } from "../../public/js/views/landing.js";
 import { LEGAL_UPDATED, legalPage } from "../../public/js/views/legal.js";
 import { PRICING_FAQ, pricingPage } from "../../public/js/views/pricing.js";
-import { priceLabel, priceList } from "../../public/js/plans.js";
+import { decimalAmount, priceLabel, priceList } from "../../public/js/plans.js";
 import type { AuthConfig } from "../routes/auth.ts";
 import type { PlanCatalog } from "../billing.ts";
 import { SITE_NAME, appDocument, breadcrumbs, faqPage, organization, software, website, type Head, type Offer, type Owner } from "./document.ts";
@@ -52,7 +52,7 @@ function offersOf(catalog: PlanCatalog | null): Offer[] {
   const { plans } = priceList(catalog ?? { enabled: false, plans: [{ id: "free", name: "Free" }] });
   return plans.flatMap((plan: PlanRow) =>
     [plan.price, plan.yearly?.price ?? null].flatMap((price: PlanPrice) =>
-      price ? [{ name: plan.name, price: (price.amount / 100).toFixed(2), priceCurrency: price.currency.toUpperCase(), interval: price.interval }] : [],
+      price ? [{ name: plan.name, price: decimalAmount(price.amount, price.currency), priceCurrency: price.currency.toUpperCase(), interval: price.interval }] : [],
     ),
   );
 }
@@ -108,10 +108,13 @@ export function pricingMarkdown(catalog: PlanCatalog, { origin }: Owner): string
   const { plans, packs } = priceList(catalog);
   const figure = (value: number | null) => (value === null ? "Unlimited" : value.toLocaleString("en-US"));
   const label = (price: PlanPrice | undefined) => priceLabel(price) || "-";
+  // every plan has a price by the month, though Polar may not have given it now
+  const monthly = (price: PlanPrice) => priceLabel(price) || "not known right now";
   const rows: [string, (plan: PlanRow) => string][] = [
-    ["By the month", (p) => label(p.price)],
+    ["By the month", (p) => monthly(p.price)],
+    ["Each person invited, by the month", (p) => label(p.seat_price)],
     ["By the year", (p) => label(p.yearly?.price)],
-    ["Each person invited", (p) => label(p.seat_price)],
+    ["Each person invited, by the year", (p) => label(p.yearly?.seat_price)],
     ["Words", (p) => figure(p.words)],
     ["AI credits a month", (p) => figure(p.monthly_credits)],
     ["API keys per project", (p) => figure(p.api_keys_per_project)],

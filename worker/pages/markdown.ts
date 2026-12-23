@@ -37,7 +37,8 @@ export const slugOf = (title: string): string =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
-export function parsePage(source: string): Source {
+// The front matter and the Markdown below it: all that menus and lists need of a page.
+export function parseFront(source: string): Pick<Source, "meta" | "body"> {
   const front = /^---\n([\s\S]*?)\n---\n/.exec(source);
   if (!front) throw new Error("The page has no front matter");
   const meta: Record<string, string> = {};
@@ -46,7 +47,10 @@ export function parsePage(source: string): Source {
     if (at < 1) throw new Error(`Front matter line without a value: ${line}`);
     meta[line.slice(0, at)] = line.slice(at + 2).trim();
   }
-  const body = source.slice(front[0].length).trim();
+  return { meta, body: source.slice(front[0].length).trim() };
+}
+
+export function parseText(body: string): Omit<Source, "meta" | "body"> {
   const [first, ...rest] = parseBlocks(body);
   if (first?.type !== "text") throw new Error("The page has to start with its lead paragraph");
 
@@ -56,7 +60,12 @@ export function parsePage(source: string): Source {
     if (block.type === "heading" && block.level === 2) sections.push({ id: block.id, title: block.inline, blocks: [] });
     else (sections.at(-1)?.blocks ?? intro).push(block);
   }
-  return { meta, body, lead: first.inline, intro, sections };
+  return { lead: first.inline, intro, sections };
+}
+
+export function parsePage(source: string): Source {
+  const { meta, body } = parseFront(source);
+  return { meta, body, ...parseText(body) };
 }
 
 export function parseBlocks(markdown: string): Block[] {
@@ -219,7 +228,7 @@ export function textOf(block: Block): string {
 }
 
 // How long the page takes to read, in whole minutes. Code is read slower than words, line by line.
-export function minutesOf(source: Source): number {
+export function minutesOf(source: Omit<Source, "meta" | "body">): number {
   let words = plain(source.lead).split(/\s+/).length;
   let lines = 0;
   for (const block of [...source.intro, ...source.sections.flatMap((s) => s.blocks)]) {

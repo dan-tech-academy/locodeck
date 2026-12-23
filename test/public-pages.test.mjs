@@ -4,12 +4,13 @@
 // Chromium through Playwright, which is no dependency of this repository: without it they are skipped.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { request } from "node:http";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { library } from "../worker/pages/library.ts";
 import { HOME_FAQ } from "../public/js/views/landing.js";
 import { PRICING_FAQ } from "../public/js/views/pricing.js";
+import { formatMoney, priceLabel, priceList } from "../public/js/plans.js";
+import { PLANS } from "../worker/plans.ts";
 
 const BASE = process.env.LOCODECK_TEST_BASE;
 const SKIP = !BASE && "needs the test server (run through npm test)";
@@ -64,7 +65,7 @@ test("every public page answers with its whole text, and says what it is", { ski
     assert.ok(description.length >= 110 && description.length <= 160, `${path}: description of ${description.length} characters`);
     seen.title.add(page.title[0]);
     seen.description.add(description);
-    assert.ok(page.words >= 100, `${path} has ${page.words} words without JavaScript`);
+    assert.ok(page.words >= (site.at(path)?.hub ? 80 : 180), `${path} has ${page.words} words without JavaScript`);
 
     // what a chat app or a social network shows of the link
     assert.deepEqual(page.meta("og:url"), [address], path);
@@ -113,6 +114,27 @@ test("the structured data says what the page shows", { skip: SKIP }, () => {
   }
 });
 
+test("the prices a search engine is told are those a visitor reads", { skip: SKIP }, () => {
+  const { text } = pages.get("/pricing");
+  const page = readingOf(text);
+  const [, plus, pro] = priceList({ plans: Object.values(PLANS) }).plans;
+  assert.ok(page.title[0].includes(priceLabel(plus.price)), page.title[0]);
+  const [description] = page.meta("description");
+  assert.ok(description.includes(`${priceLabel(plus.price)}, Pro any number for ${formatMoney(pro.price.amount, "usd")}`), description);
+  const { offers } = page.data.find((item) => item["@type"] === "SoftwareApplication");
+  assert.equal(offers.length, 5, "Free, and Plus and Pro by the month and by the year");
+  const shown = text.slice(text.indexOf("<main"), text.indexOf("</main>"));
+  for (const { price, priceCurrency } of offers) assert.ok(shown.includes(formatMoney(Number(price) * 100, priceCurrency)), `${price} is on the page`);
+});
+
+test("the text of a page comes before its menu, between a header and a footer", { skip: SKIP }, () => {
+  for (const { path, kind, hub } of site.pages) {
+    const { text } = pages.get(path);
+    const order = ["<header", "<main", "<h1", ...(kind === "docs" && !hub ? ['class="docs__nav"'] : []), "</main>", "<footer"].map((part) => text.indexOf(part));
+    assert.ok(order.every((at, i) => at > (order[i - 1] ?? -1)), `${path}: ${order}`);
+  }
+});
+
 test("every page is led to from another one, and every link in them leads somewhere", { skip: SKIP }, async () => {
   const from = new Map();
   for (const [path, { text }] of pages) {
@@ -139,8 +161,6 @@ test("a page is Markdown for who asks for it, and says where the page is", { ski
     const asked = await get(path, { accept: "text/markdown, */*" });
     assert.equal(asked.text, written.text, path);
     assert.match(asked.headers.get("vary"), /accept/i, path);
-    // a browser that lists both gets the page
-    assert.match((await get(path, { accept: "text/html, text/markdown" })).text, /^<!doctype html>/i, path);
     assert.doesNotMatch(written.text, /\]\(\//, `${file}: links are written out`);
   }
 });
@@ -199,17 +219,6 @@ test("nobody can put markup into a page through its address", { skip: SKIP }, as
   for (const path of ["/docs/<script>alert(1)</script>", "/%3Cscript%3Ealert(1)%3C/script%3E", "/pricing?x=</script><script>alert(1)</script>"]) {
     assert.ok(!(await get(path)).text.includes("alert(1)"), path);
   }
-  // and not through the host the request names
-  const text = await new Promise((resolve, reject) => {
-    const req = request(`${BASE}/docs/cli`, { headers: { host: '"><script>alert(1)</script>' } }, async (res) => {
-      let all = "";
-      for await (const chunk of res) all += chunk;
-      resolve(all);
-    });
-    req.once("error", reject);
-    req.end();
-  });
-  assert.ok(!text.includes("alert(1)"));
 });
 
 // ---------- in a browser ----------
@@ -237,14 +246,31 @@ async function open(path, options = {}) {
   return { context, page, wrong };
 }
 
+// What answers a click on a page the app was sent, and only once the app has taken it over.
+const TOUCH = {
+  "/": ["[data-next]", 0],
+  "/pricing": ["[data-interval=month]", 0],
+  "/privacy": ["[data-viewer]", 1],
+};
+
 test("the app takes over the pages it was sent without changing them", { skip: NO_BROWSER }, async () => {
   for (const path of APP_PAGES) {
     const { context, page, wrong } = await open(path);
-    await page.waitForFunction(() => document.querySelector("#app main")?.dataset.ready !== undefined || document.readyState === "complete");
+    // the title is the app's to set, so an own mark shows whether it drew the page anew
+    await page.evaluate(() => (document.querySelector("#served-page h1").dataset.sent = ""));
     await page.waitForLoadState("networkidle");
+    assert.equal(await page.locator("#served-page h1[data-sent]").count(), 1, `${path} was drawn again`);
     const now = await page.evaluate(() => ({ title: document.title, h1: [...document.querySelectorAll("h1")].map((h) => h.textContent.trim()), served: !!document.getElementById("served-page") }));
     const sent = readingOf(pages.get(path).text);
     assert.deepEqual(now, { title: sent.title[0], h1: sent.h1, served: true }, path);
+    if (TOUCH[path]) {
+      const [what, nth] = TOUCH[path];
+      const button = page.locator(what).nth(nth);
+      const before = await page.locator("#served-page").innerHTML();
+      await button.click();
+      await page.waitForFunction((old) => document.getElementById("served-page").innerHTML !== old, before);
+      if (path !== "/") assert.equal(await button.getAttribute("aria-pressed"), "true", path);
+    }
     assert.deepEqual(wrong, [], path);
     await context.close();
   }

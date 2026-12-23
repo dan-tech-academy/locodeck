@@ -140,7 +140,7 @@ console.log("dev server ready, running tests");
 // other suites, so it runs after them. The writes suite adds triggers to the database; it runs last,
 // so no other suite's writes meet them. The dashboard, mobile-formats, pages and turnstile suites
 // need no server.
-const runs = [["api", "cli", "dashboard", "mcp", "mobile-files", "mobile-formats", "openapi", "pages", "site", "sync", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
+const runs = [["api", "cli", "dashboard", "mcp", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "site", "sync", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and

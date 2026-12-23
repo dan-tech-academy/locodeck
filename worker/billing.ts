@@ -239,13 +239,22 @@ function accountView(account: AccountPlan, seatsUsed: number) {
 // reached the paid entries have no price rather than the page failing. A plan sold per seat costs
 // its fixed price plus the owner's own seat (planPrice), and seat_price is what each person invited
 // adds; `yearly` has the same two for a plan also sold by the year.
-export async function planCatalog(env: Bindings) {
+//
+// With `patience` (in ms) a price that takes longer is left out like one Polar does not give. The
+// caller keeps the question alive with `keep`, so that the next one has the answer.
+export async function planCatalog(env: Bindings, hurry?: { patience: number; keep: (asked: Promise<unknown>) => void }) {
   const config = billingConfig(env);
   if (!config) return { enabled: false, plans: PLAN_IDS.map((id) => planEntry(PLANS[id], UNPRICED, null)), credit_packs: [] };
+  const late = hurry && new Promise<void>((resolve) => setTimeout(resolve, hurry.patience));
+  const soon = <T>(asked: Promise<T>, without: T): Promise<T> => {
+    if (!hurry || !late) return asked;
+    hurry.keep(asked);
+    return Promise.race([asked, late.then(() => without)]);
+  };
   // productPrices logs what went wrong; the page shows "Price not available" for that entry
   const offer = (productId: string) =>
-    productPrices(env, productId).then((prices): Offer => ({ price: planPrice(prices), seat_price: prices.seat }), () => UNPRICED);
-  const price = (productId: string) => productPrice(env, productId).catch(() => null);
+    soon(productPrices(env, productId).then((prices): Offer => ({ price: planPrice(prices), seat_price: prices.seat }), () => UNPRICED), UNPRICED);
+  const price = (productId: string) => soon(productPrice(env, productId).catch(() => null), null);
   const sold = async (id: SubscriptionPlanId) => {
     const { month, year } = config.products[id];
     const [monthly, yearly] = await Promise.all([offer(month), year === null ? null : offer(year)]);

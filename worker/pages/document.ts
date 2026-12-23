@@ -114,13 +114,13 @@ const opening = (): string => {
   return `${shell.slice(0, at)}|HEAD|\n    ${icon[0]}`;
 };
 
-export function readingDocument(head: Head | null, owner: Owner, main: Markup, title = ""): string {
+export function readingDocument(head: Head | null, owner: Owner, body: Markup, title = ""): string {
   const tags = head ? String(headTags(head, owner)) : String(html`<title>${title} | ${SITE_NAME}</title>\n    <meta name="robots" content="noindex" />`);
   return `${opening().replace("|HEAD|", () => tags)}${STYLES.map((name) => `<link rel="stylesheet" href="/css/${name}.css" />`).join("\n    ")}
     <script type="module" src="/js/page.js"></script>
   </head>
   <body>
-    <main class="view view--bare">${main}</main>
+    <div class="view view--bare">${body}</div>
   </body>
 </html>
 `;

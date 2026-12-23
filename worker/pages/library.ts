@@ -1,8 +1,8 @@
 // The pages of site/ as one library: which there are, in which order menus and lists show them, and
 // how each one looks. It works on the text of the files, so the Worker hands it the bundled ones
-// (content.ts) and the tests and scripts/og.mjs the ones on disk.
+// (content.ts) and the tests and scripts/share-images.mjs the ones on disk.
 
-import { minutesOf, parsePage, plain, questionsOf, slugOf, type Question, type Source } from "./markdown.ts";
+import { minutesOf, parseFront, parseText, plain, questionsOf, slugOf, type Question, type Source } from "./markdown.ts";
 
 export type Kind = "docs" | "formats" | "features" | "compare" | "blog";
 
@@ -111,20 +111,35 @@ export function lookOf(path: string): Look {
   return /^[a-z-]{3,}$/.test(sign) ? { palette, shape, icon: sign } : { palette, shape, mark: sign };
 }
 
-// `read` gives the text of a file of site/, by its path there.
+// What goes wrong in a file is told with its name.
+function inFile<T>(file: string, work: () => T): T {
+  try {
+    return work();
+  } catch (e) {
+    throw new Error(`site/${file}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+// `read` gives the text of a file of site/, by its path there. The text of a page is read into its
+// parts when they are first asked for: one request shows one page, and all of them take too long.
 export function library(read: (file: string) => string): Library {
-  const pages = PATHS.map(({ path, kind, hub, file }): Page => {
-    try {
-      const source = parsePage(read(file));
-      const { questions, rest } = questionsOf(source.sections);
-      const { meta } = source;
+  const pages = PATHS.map(({ path, kind, hub, file }): Page =>
+    inFile(file, () => {
+      const { meta, body } = parseFront(read(file));
+      let known: Pick<Page, "lead" | "intro" | "sections" | "questions" | "minutes"> | undefined;
+      const parts = () =>
+        (known ??= inFile(file, () => {
+          const text = parseText(body);
+          const { questions, rest } = questionsOf(text.sections);
+          return { ...text, sections: rest, questions, minutes: minutesOf(text) };
+        }));
       const need = (name: string) => {
         if (!meta[name]) throw new Error(`no ${name}`);
         return meta[name];
       };
       return {
-        ...source,
-        sections: rest,
+        meta,
+        body,
         path,
         kind,
         hub,
@@ -137,13 +152,24 @@ export function library(read: (file: string) => string): Library {
         published: meta.published ?? "",
         next: (meta.next ?? "").split(",").map((to) => to.trim()).filter(Boolean),
         look: lookOf(path),
-        questions,
-        minutes: minutesOf(source),
+        get lead() {
+          return parts().lead;
+        },
+        get intro() {
+          return parts().intro;
+        },
+        get sections() {
+          return parts().sections;
+        },
+        get questions() {
+          return parts().questions;
+        },
+        get minutes() {
+          return parts().minutes;
+        },
       };
-    } catch (e) {
-      throw new Error(`site/${file}: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  });
+    }),
+  );
   const byPath = new Map(pages.map((page) => [page.path, page]));
   return {
     pages,
