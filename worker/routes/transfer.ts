@@ -28,7 +28,7 @@ import {
 import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optString, checkKey } from "../util.ts";
+import { err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -50,6 +50,11 @@ transferRoutes.post("/:slug/import", async (c) => {
   const langTag = reqString(body, "language", 20);
   const format = checkFormat(reqString(body, "format", 20));
   const namespace = optString(body, "namespace", 200) || "default";
+  const onlyMissing = optBoolean(body, "only_missing", false);
+  const createKeys = optBoolean(body, "create_keys", true);
+  const dryRun = optBoolean(body, "dry_run", false);
+  // a dry run names keys of the project, which a credential that may only write must not learn
+  if (dryRun) requireScope(a, "read");
   if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
@@ -77,12 +82,10 @@ transferRoutes.post("/:slug/import", async (c) => {
     entries.map(([key, text]) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0 })),
     actorLabel(a),
     wordsAccount(c.env, project, originOf(c)),
+    { onlyMissing, createKeys, dryRun },
   );
   const createdKeys = written.created.size;
   const counts = countOutcomes(written.outcomes);
-  // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
-  await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
-
   const summary = {
     language: lang.tag,
     namespace,
@@ -91,7 +94,24 @@ transferRoutes.post("/:slug/import", async (c) => {
     inserted: counts.inserted,
     updated: counts.updated,
     unchanged: counts.unchanged,
+    ...(onlyMissing ? { kept: counts.kept } : {}),
+    ...(createKeys ? {} : { skipped: counts.skipped }),
   };
+  if (dryRun) {
+    const rows = await c.env.DB
+      .prepare("SELECT key FROM keys WHERE project_id = ? AND namespace = ? ORDER BY key")
+      .bind(project.id, namespace)
+      .all<{ key: string }>();
+    const known = new Set((rows.results ?? []).map((row) => row.key));
+    return json({
+      ...summary,
+      dry_run: true,
+      new_keys: [...byKey.keys()].filter((key) => !known.has(key)),
+      absent_keys: [...known].filter((key) => !byKey.has(key)),
+    });
+  }
+  // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
+  await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
   fireWebhooks(c.executionCtx, c.env, project, "import.completed", summary);
   return json(summary);
 });

@@ -1,4 +1,4 @@
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 // Fields are assigned in the constructor rather than declared as parameter properties, so that
 // Node can load this module by stripping the types, as the tests that run without a server do.
@@ -130,6 +130,15 @@ export function optString(obj: Record<string, unknown>, field: string, max = 100
   if (typeof v !== "string" || v.length > max) {
     throw err(400, "validation", `Invalid field: ${field}`, { field });
   }
+  return v;
+}
+
+// A switch in a request body, `fallback` when it is left out. Anything but true and false is refused:
+// "false" in quotes must not turn something on, nor a misspelled value pass for the default.
+export function optBoolean(obj: Record<string, unknown>, field: string, fallback: boolean): boolean {
+  const v = obj[field];
+  if (v === undefined || v === null) return fallback;
+  if (typeof v !== "boolean") throw err(400, "validation", `Invalid field: ${field} (true or false)`, { field });
   return v;
 }
 

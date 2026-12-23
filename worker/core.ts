@@ -152,7 +152,9 @@ export async function getKey(
 
 // `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on.
 export type TranslationWrite = { keyId: string; languageId: string; tag: string; text: string; state?: string; mt: number };
-export type WriteOutcome = "inserted" | "updated" | "unchanged";
+// kept: a write that only fills empty cells found a text and left it. skipped: the key does not exist
+// and the write creates none.
+export type WriteOutcome = "inserted" | "updated" | "unchanged" | "kept" | "skipped";
 
 // The state a written cell gets, worked out in SQL from the row as it is when the write runs. When
 // the caller gives no state, an unchanged text keeps its state (re-imports must not wipe review
@@ -161,6 +163,10 @@ export type WriteOutcome = "inserted" | "updated" | "unchanged";
 const nextState = (newText: string, givenState: string, text: string, state: string) =>
   `CASE WHEN ${newText} = '' THEN 'untranslated' WHEN ${givenState} IS NOT NULL THEN ${givenState}
    WHEN ${text} = ${newText} THEN ${state} ELSE 'translated' END`;
+
+// Whether a write may change a row that holds `text` when it runs: any row, or with `onlyMissing` (1)
+// only one that is still empty, so a translation someone saved since the read stays.
+const mayChange = (onlyMissing: string, text: string) => `(${onlyMissing} = 0 OR ${text} = '')`;
 
 // A cell that was missing when the write was planned. Another request may have saved it since.
 // Every statement that sets a text sets its words (?8) too: the count while billing is on, else
@@ -173,14 +179,16 @@ const INSERT_CELL = `INSERT INTO translations (id, key_id, language_id, text, st
 const RECORD_CELL = `INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name)
   SELECT ?1, t.id, CASE WHEN t.id = ?2 THEN NULL ELSE t.text END, ?3, ?4, ?5, ?6 FROM translations t
   WHERE t.key_id = ?7 AND t.language_id = ?8
-    AND (t.id = ?2 OR t.text <> ?3 OR t.state <> ${nextState("?3", "?9", "t.text", "t.state")})`;
+    AND (t.id = ?2 OR (${mayChange("?10", "t.text")} AND (t.text <> ?3 OR t.state <> ${nextState("?3", "?9", "t.text", "t.state")})))`;
 // A row this write did not insert, when the write changes it.
 const UPDATE_CELL = `UPDATE translations SET text = ?1, words = ?8, state = ${nextState("?1", "?2", "text", "state")}, mt = ?3, updated_at = ?4
-  WHERE key_id = ?5 AND language_id = ?6 AND id <> ?7
+  WHERE key_id = ?5 AND language_id = ?6 AND id <> ?7 AND ${mayChange("?9", "text")}
     AND (text <> ?1 OR state <> ${nextState("?1", "?2", "text", "state")})`;
 
 type TranslationPlan = {
   statements: D1PreparedStatement[];
+  // what the read says will happen to each item
+  expected: WriteOutcome[];
   // what happened to each item, from the batch results of `statements`
   outcomes(results: D1Result[]): WriteOutcome[];
   // the error to throw for a batch holding `statements` that failed with `e`: 402 plan_limit when
@@ -204,12 +212,16 @@ type TranslationPlan = {
  * batch when a write that lengthens its texts would pass the limit. A write that shortens, clears or
  * keeps its texts' words always passes. Without one (billing off), no words are counted: the cells
  * store NULL.
+ *
+ * With `onlyMissing`, the write fills cells that are missing or empty and keeps every other text. That
+ * too is decided when the statements run, for the words as well.
  */
 async function planTranslationWrites(
   db: D1Database,
   items: TranslationWrite[],
   by: HistoryActor,
   account: WordsAccount | null,
+  onlyMissing = false,
 ): Promise<TranslationPlan> {
   const pair = (keyId: string, languageId: string) => `${keyId}\n${languageId}`;
   const languageIds = JSON.stringify([...new Set(items.map((it) => it.languageId))]);
@@ -229,9 +241,10 @@ async function planTranslationWrites(
 
   const now = nowIso();
   const cellStatements: D1PreparedStatement[] = [];
+  const fills = onlyMissing ? 1 : 0;
   // per item: the index of its insert (-1 when the cell existed) and of its update in
-  // cellStatements, or null
-  const written: ({ insertAt: number; updateAt: number } | null)[] = [];
+  // cellStatements, or what the read already decided
+  const written: ({ insertAt: number; updateAt: number } | "unchanged" | "kept")[] = [];
   // the words of the cells this write changes, and the change to the words it expects
   const cells: WordsCell[] = [];
   const change: WordsChange = { delta: 0, growth: 0 };
@@ -241,7 +254,11 @@ async function planTranslationWrites(
     if (existing) {
       const state = it.text === "" ? "untranslated" : (given ?? (existing.text === it.text ? existing.state : "translated"));
       if (existing.text === it.text && existing.state === state) {
-        written.push(null);
+        written.push("unchanged");
+        continue;
+      }
+      if (onlyMissing && existing.text !== "") {
+        written.push("kept");
         continue;
       }
     }
@@ -253,7 +270,7 @@ async function planTranslationWrites(
       words = existing && existing.text === it.text && existing.words !== null ? existing.words : countWords(it.text, it.tag);
       // the old text's words: its stored count, or for a row never counted, counted from its text
       const found = existing ? (existing.words ?? countWords(existing.text, it.tag)) : 0;
-      cells.push([it.keyId, it.languageId, words, existing ? 0 : 1, found]);
+      cells.push([it.keyId, it.languageId, words, existing ? 0 : 1, found, fills]);
       // a row whose words were never counted is not part of the total: the new words count in full
       change.delta += words - (existing?.words ?? 0);
       change.growth += words - found;
@@ -268,10 +285,10 @@ async function planTranslationWrites(
     cellStatements.push(
       db
         .prepare(RECORD_CELL)
-        .bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, given),
+        .bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, given, fills),
     );
     written.push({ insertAt, updateAt: cellStatements.length });
-    cellStatements.push(db.prepare(UPDATE_CELL).bind(it.text, given, it.mt, now, it.keyId, it.languageId, id, words));
+    cellStatements.push(db.prepare(UPDATE_CELL).bind(it.text, given, it.mt, now, it.keyId, it.languageId, id, words, fills));
   }
 
   const counter: D1PreparedStatement[] = [];
@@ -283,11 +300,14 @@ async function planTranslationWrites(
   const changed = (res: D1Result | undefined) => (res?.meta?.changes ?? 0) > 0;
   return {
     statements: [...counter, ...cellStatements],
+    expected: written.map((w) => (typeof w === "string" ? w : w.insertAt >= 0 ? "inserted" : "updated")),
     outcomes: (results) =>
       written.map((w) => {
-        if (!w) return "unchanged";
+        if (typeof w === "string") return w;
         if (w.insertAt >= 0 && changed(results[offset + w.insertAt])) return "inserted";
-        return changed(results[offset + w.updateAt]) ? "updated" : "unchanged";
+        if (changed(results[offset + w.updateAt])) return "updated";
+        // another request saved the cell since the read
+        return onlyMissing ? "kept" : "unchanged";
       }),
     failure: async (e) => (account && counter.length && wordsLimitAborted(e) ? wordsLimitRefusal(db, account, cells) : e),
   };
@@ -329,6 +349,16 @@ export type CellWriteResult = {
   created: Set<string>;
 };
 
+// How a write of cells differs from a plain upsert.
+export type CellWriteOptions = {
+  // fill cells that are missing or empty, and keep every other text
+  onlyMissing?: boolean;
+  // false: pass over cells whose key does not exist, instead of creating it
+  createKeys?: boolean;
+  // write nothing, and answer what would happen
+  dryRun?: boolean;
+};
+
 const keyName = (namespace: string, key: string) => JSON.stringify([namespace, key]);
 
 /**
@@ -339,7 +369,7 @@ const keyName = (namespace: string, key: string) => JSON.stringify([namespace, k
  * fresh read; after three such failures in a row it gives up with 409. `account` is the project
  * owner's words account (wordsAccount), null when billing is off: with one, a write that would take
  * it over its plan's words is refused with 402 plan_limit and writes nothing, also when other
- * requests add words at the same time.
+ * requests add words at the same time. A dry run is refused the same way when the write would be.
  */
 export async function writeCells(
   db: D1Database,
@@ -347,10 +377,11 @@ export async function writeCells(
   cells: CellWrite[],
   by: HistoryActor,
   account: WordsAccount | null = null,
+  options: CellWriteOptions = {},
 ): Promise<CellWriteResult> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await writeCellsOnce(db, projectId, cells, by, account);
+      return await writeCellsOnce(db, projectId, cells, by, account, options);
     } catch (e) {
       if (!/UNIQUE constraint failed: keys\./.test(e instanceof Error ? e.message : String(e))) throw e;
       if (attempt === 3) {
@@ -366,6 +397,7 @@ async function writeCellsOnce(
   cells: CellWrite[],
   by: HistoryActor,
   account: WordsAccount | null,
+  { onlyMissing = false, createKeys = true, dryRun = false }: CellWriteOptions,
 ): Promise<CellWriteResult> {
   const names = [...new Map(cells.map((c) => [keyName(c.namespace, c.key), [c.namespace, c.key]])).values()];
   const keyIds = new Map<string, string>();
@@ -383,7 +415,7 @@ async function writeCellsOnce(
   const keyInserts: D1PreparedStatement[] = [];
   for (const [namespace, key] of names) {
     const name = keyName(namespace, key);
-    if (keyIds.has(name)) continue;
+    if (keyIds.has(name) || !createKeys) continue;
     const id = uuid();
     keyIds.set(name, id);
     created.add(name);
@@ -391,18 +423,27 @@ async function writeCellsOnce(
       db.prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, '')").bind(id, projectId, namespace, key),
     );
   }
+  // the key of each cell; undefined for one that does not exist and is not created
+  const ids = cells.map((c) => keyIds.get(keyName(c.namespace, c.key)));
   const plan = await planTranslationWrites(
     db,
-    cells.map((c) => ({ keyId: keyIds.get(keyName(c.namespace, c.key))!, languageId: c.languageId, tag: c.tag, text: c.text, mt: c.mt })),
+    cells.flatMap((c, i) => {
+      const keyId = ids[i];
+      return keyId === undefined ? [] : [{ keyId, languageId: c.languageId, tag: c.tag, text: c.text, mt: c.mt }];
+    }),
     by,
     account,
+    onlyMissing,
   );
-  const results = await runBatch(db, [...keyInserts, ...plan.statements], plan);
-  return { outcomes: plan.outcomes(results.slice(keyInserts.length)), keyIds, created };
+  const outcomes = dryRun
+    ? plan.expected
+    : plan.outcomes((await runBatch(db, [...keyInserts, ...plan.statements], plan)).slice(keyInserts.length));
+  let next = 0;
+  return { outcomes: ids.map((id) => (id === undefined ? "skipped" : outcomes[next++])), keyIds, created };
 }
 
-export function countOutcomes(outcomes: WriteOutcome[]): { inserted: number; updated: number; unchanged: number } {
-  const counts = { inserted: 0, updated: 0, unchanged: 0 };
+export function countOutcomes(outcomes: WriteOutcome[]): Record<WriteOutcome, number> {
+  const counts = { inserted: 0, updated: 0, unchanged: 0, kept: 0, skipped: 0 };
   for (const o of outcomes) counts[o]++;
   return counts;
 }
@@ -419,7 +460,8 @@ export async function bulkUpsertTranslations(
   account: WordsAccount | null = null,
 ): Promise<{ inserted: number; updated: number; unchanged: number }> {
   const writes = items.map((it) => ({ ...it, languageId: language.id, tag: language.tag }));
-  return countOutcomes(await upsertTranslations(db, writes, by, account));
+  const { inserted, updated, unchanged } = countOutcomes(await upsertTranslations(db, writes, by, account));
+  return { inserted, updated, unchanged };
 }
 
 // Who a history entry names. A connected app acts for its user, but history records the app (its

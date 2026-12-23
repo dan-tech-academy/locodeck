@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodS
 import { homedir, hostname } from "node:os";
 import { join, basename, extname } from "node:path";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.dantech.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -16,7 +16,7 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -773,7 +773,37 @@ async function listLanguages(project, { token, baseUrl, jsonMode }) {
   return (await res.json().catch(() => null))?.data ?? null;
 }
 
-commands.push = async ({ flags, jsonMode }) => {
+// What a push keeps, deletes or only shows. They mean something with push alone.
+const PUSH_SWITCHES = ["missing", "prune", "dry-run", "force"];
+const PUSH_FLAGS = new Set([
+  ...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "project", "base-url", "api-key", "token", "json",
+]);
+// The first version whose import knows these switches, and the keys one request deletes at most.
+const SAFE_PUSH_VERSION = "0.3.0";
+const DELETE_KEYS_MAX = 500;
+
+// An instance ignores request fields it does not know, so an older one would overwrite what a switch
+// is there to keep: it is asked for its version before anything is sent.
+async function requireInstanceVersion(version, what, { baseUrl, jsonMode }) {
+  const running = String((await call("GET", "/v1/health", { baseUrl, jsonMode }))?.version ?? "");
+  if (running.localeCompare(version, "en", { numeric: true }) >= 0) return;
+  die(`${what} needs locodeck ${version} or newer, and ${baseUrl} runs ${running || "an older version"}: update the instance first`, 1, jsonMode, {
+    code: "instance_outdated",
+  });
+}
+
+const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+commands.push = async ({ flags, positional, jsonMode }) => {
+  const { missing = false, prune = false, force = false, "dry-run": dryRun = false } = flags;
+  const careful = missing || prune || dryRun;
+  // a mistyped --dry-run must not turn into a push
+  const unknown = Object.keys(flags).find((f) => !PUSH_FLAGS.has(f));
+  if (unknown !== undefined) die(`push has no --${unknown} (run 'locodeck help')`, 2, jsonMode);
+  const stray = positional.find((word) => careful || word.startsWith("-"));
+  if (stray !== undefined) die(`push does not take '${stray}': name a file with --file or a directory with --dir`, 2, jsonMode);
+  if (force && !prune) die("--force goes with --prune", 2, jsonMode);
+
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
@@ -795,43 +825,111 @@ commands.push = async ({ flags, jsonMode }) => {
     if (files.length === 0) die(`no locale files found in '${dir}'`, 2, jsonMode);
   }
 
+  const api = `/v1/projects/${encodeURIComponent(project)}`;
+  if (careful) await requireInstanceVersion(SAFE_PUSH_VERSION, "push with --missing, --prune or --dry-run", { baseUrl, jsonMode });
+
   // Every language is checked before anything is written, so a missing one stops the push with
   // the command that adds it, and the base language goes first. Listing languages needs the read
   // scope: with a key that may only write, the push goes ahead unchecked, as the server still
-  // refuses a language the project lacks.
-  const langs = await listLanguages(project, { token, baseUrl, jsonMode });
+  // refuses a language the project lacks. Pruning reads the project, so there a refusal ends it.
+  const langs = prune
+    ? (await call("GET", `${api}/languages`, { token, baseUrl, jsonMode })).data
+    : await listLanguages(project, { token, baseUrl, jsonMode });
+  const base = langs?.find((l) => l.is_base)?.tag;
   if (langs) {
     const known = new Set(langs.map((l) => l.tag));
-    const missing = [...new Set(files.map((f) => f.lang).filter((tag) => !known.has(tag)))];
-    if (missing.length) {
+    const absent = [...new Set(files.map((f) => f.lang).filter((tag) => !known.has(tag)))];
+    if (absent.length) {
       die(
-        `not in project '${project}': ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} first: locodeck languages add ${missing.join(" ")}`,
+        `not in project '${project}': ${absent.join(", ")}. Add ${absent.length === 1 ? "it" : "them"} first: locodeck languages add ${absent.join(" ")}`,
         1,
         jsonMode,
         { code: "unknown_language" },
       );
     }
-    const base = langs.find((l) => l.is_base)?.tag;
     files.sort((a, b) => (b.lang === base) - (a.lang === base));
   }
 
-  const results = [];
-  for (const { file, lang } of files) {
-    const parsed = readEntries(file, fileFormat(file, flags.format, linkedFormat), jsonMode);
-    const res = await call("POST", `/v1/projects/${encodeURIComponent(project)}/import`, {
+  // all files are read first, so one that cannot be parsed stops the push before it wrote anything
+  files = files.map((f) => ({ ...f, ...readEntries(f.file, fileFormat(f.file, flags.format, linkedFormat), jsonMode) }));
+  const send = (f, options) =>
+    call("POST", `${api}/import`, {
       token,
       baseUrl,
       jsonMode,
-      body: { language: lang, format: parsed.format, namespace, data: parsed.data },
+      body: { language: f.lang, format: f.format, namespace, data: f.data, ...options },
     });
-    results.push({ language: lang, file, ...res });
+
+  // --prune: the keys that the file of the base language does not have, listed before anything is
+  // written and deleted by name once every file went through. Keys created meanwhile are not on it.
+  let pruned = [];
+  if (prune) {
+    const sources = files.filter((f) => f.lang === base);
+    if (!sources.length) die(`--prune compares with the file of the base language (${base}), which is not in this push`, 2, jsonMode);
+    let total = 0;
+    for (const [i, f] of sources.entries()) {
+      const seen = await send(f, { dry_run: true });
+      if (seen.total_entries === 0) die(`${f.file} has no strings: --prune would delete every key`, 1, jsonMode, { code: "empty_source" });
+      const absent = new Set(seen.absent_keys);
+      pruned = i === 0 ? seen.absent_keys : pruned.filter((key) => absent.has(key));
+      total = absent.size + seen.total_entries - seen.new_keys.length;
+    }
+    if (pruned.length * 2 > total && !force) {
+      const what = `${count(pruned.length, "key")} of ${total} in '${namespace}' ${pruned.length === 1 ? "is" : "are"} not in ${sources.map((f) => f.file).join(", ")}`;
+      const hint = "--prune deletes more than half only with --force";
+      if (!dryRun) die(`${what}: ${hint}. See them with --dry-run`, 1, jsonMode, { code: "prune_needs_force" });
+      process.stderr.write(`note: ${what}: ${hint}\n`);
+    }
+  }
+
+  const results = [];
+  // in a dry run, the keys that the files before would have created
+  const coming = new Set();
+  for (const f of files) {
+    // with --prune, only the file of the base language brings new keys
+    const creates = !prune || f.lang === base;
+    const res = await send(f, {
+      ...(missing ? { only_missing: true } : {}),
+      ...(creates ? {} : { create_keys: false }),
+      ...(dryRun ? { dry_run: true } : {}),
+    });
+    if (dryRun) {
+      const fresh = res.new_keys.filter((key) => !coming.has(key));
+      if (creates) {
+        res.created_keys = fresh.length;
+        for (const key of fresh) coming.add(key);
+      } else {
+        res.inserted += res.skipped - fresh.length;
+        res.skipped = fresh.length;
+      }
+      delete res.new_keys;
+      delete res.absent_keys;
+    }
+    results.push({ language: f.lang, file: f.file, ...res });
     if (!jsonMode) {
       process.stdout.write(
-        `${lang}: ${res.total_entries} entries, ${res.created_keys} new keys, ${res.inserted} inserted, ${res.updated} updated, ${res.unchanged} unchanged\n`,
+        `${f.lang}: ${res.total_entries} entries, ${res.created_keys} new keys, ${res.inserted} inserted, ${res.updated} updated, ${res.unchanged} unchanged` +
+          `${missing ? `, ${res.kept} kept` : ""}${res.skipped ? `, ${res.skipped} skipped (not in ${base})` : ""}\n`,
       );
     }
   }
-  out({ project, results }, jsonMode);
+
+  if (prune && !dryRun) {
+    const names = pruned;
+    pruned = [];
+    for (let i = 0; i < names.length; i += DELETE_KEYS_MAX) {
+      const body = { namespace, keys: names.slice(i, i + DELETE_KEYS_MAX) };
+      pruned.push(...(await call("DELETE", `${api}/keys`, { token, baseUrl, jsonMode, body })).deleted);
+    }
+  }
+  if (!jsonMode) {
+    if (prune) {
+      const what = pruned.length ? `${count(pruned.length, "key")} not in ${base}:` : "no keys";
+      process.stdout.write(`${dryRun ? "would delete" : "deleted"} ${what}\n${pruned.map((key) => `  ${key}\n`).join("")}`);
+    }
+    if (dryRun) process.stdout.write("dry run: nothing was changed\n");
+  }
+  out({ project, ...(dryRun ? { dry_run: true } : {}), results, ...(prune ? { pruned_keys: pruned } : {}) }, jsonMode);
 };
 
 commands.keys = async ({ flags, jsonMode }) => {
@@ -1278,6 +1376,9 @@ commands:
   languages [add <tag>... [--name n] [--base]]       list or add languages (add skips existing ones)
   pull [--lang vi] [--format json]                   export translations to <dir>/<lang>.<ext>
   push [--file f --lang vi]                          import locale files (idempotent upsert)
+    --missing                                        fill empty translations only, never overwrite one
+    --prune [--force]                                delete the keys the base language's file no longer has
+    --dry-run                                        show what a push would do and change nothing
   keys [--q text] [--namespace ns]                   list keys
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys (loops until done)
@@ -1322,6 +1423,11 @@ async function main() {
   const fn = commands[cmd];
   if (!fn) die(`unknown command '${cmd}' (run 'locodeck help')`, 2, jsonMode);
   for (const f of VALUE_FLAGS) if (flags[f] === true) die(`--${f} needs a value`, 2, jsonMode);
+  for (const f of PUSH_SWITCHES) {
+    if (flags[f] === undefined) continue;
+    if (cmd !== "push") die(`--${f} goes with push`, 2, jsonMode);
+    if (flags[f] !== true) die(`--${f} takes no value`, 2, jsonMode);
+  }
   await fn({ flags, positional, jsonMode });
 }
 

@@ -208,6 +208,42 @@ test("a cell another request saves between the read and the write is updated, wi
   assert.deepEqual((await writeCells(db, "project-1", cell("Ours"), ACTOR)).outcomes, ["unchanged"]);
 });
 
+test("a write that fills empty cells keeps a text another request saves before it runs", { skip: NO_SQLITE }, async () => {
+  // before the second write's batch, others translate two cells it is about to fill: one that was
+  // missing and one that was empty
+  const db = database((sql, n) => {
+    if (n !== 2) return;
+    sql.exec(`INSERT INTO translations (id, key_id, language_id, text, state, mt)
+              SELECT 'their-cell', id, 'lang-vi', 'Theirs', 'reviewed', 0 FROM keys WHERE key = 'missing'`);
+    sql.exec("UPDATE translations SET text = 'Theirs too', state = 'translated' WHERE text = ''");
+  });
+  const vi = (key, text) => ({ namespace: "default", key, languageId: "lang-vi", tag: "vi", text, mt: 0 });
+  const seeded = await writeCells(db, "project-1", [vi("empty", ""), vi("there", "There")], ACTOR);
+  assert.deepEqual(seeded.outcomes, ["inserted", "inserted"]);
+  theirKey(db.sqlite, "missing");
+  const history = () => db.sqlite.prepare("SELECT COUNT(*) AS n FROM translation_history").get().n;
+  const before = history();
+  const write = [vi("missing", "Ours"), vi("empty", "Ours"), vi("there", "Ours"), vi("new", "Ours")];
+  const result = await writeCells(db, "project-1", write, ACTOR, null, { onlyMissing: true });
+  assert.deepEqual(result.outcomes, ["kept", "kept", "kept", "inserted"]);
+  assert.deepEqual(
+    Object.fromEntries(db.sqlite.prepare("SELECT k.key, t.text || '/' || t.state AS cell FROM translations t JOIN keys k ON k.id = t.key_id").all().map((r) => [r.key, r.cell])),
+    { missing: "Theirs/reviewed", empty: "Theirs too/translated", there: "There/translated", new: "Ours/translated" },
+  );
+  assert.equal(history(), before + 1, "only the new cell is in the history");
+});
+
+test("a dry run and a write that creates no keys leave the keys as they are", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  theirKey(db.sqlite, "known");
+  const en = (key) => ({ namespace: "default", key, languageId: "lang-en", tag: "en", text: "Text", mt: 0 });
+  const dry = await writeCells(db, "project-1", [en("known"), en("new")], ACTOR, null, { dryRun: true });
+  assert.deepEqual([dry.outcomes, dry.created.size, db.batches()], [["inserted", "inserted"], 1, 0]);
+  const known = await writeCells(db, "project-1", [en("new"), en("known"), en("newer")], ACTOR, null, { createKeys: false });
+  assert.deepEqual([known.outcomes, known.created.size], [["skipped", "inserted", "skipped"], 0]);
+  assert.deepEqual(db.sqlite.prepare("SELECT key FROM keys").all().map((r) => r.key), ["known"]);
+});
+
 // ---------- account plans ----------
 
 // Polar configured, so plans apply
@@ -299,6 +335,34 @@ test("the total moves by the exact difference when another request changed the c
   assert.deepEqual(result.outcomes, ["updated"]);
   assert.equal(cellWords(db)["a:lang-en"], 2);
   assert.equal(stored(db).words_used, 2);
+});
+
+test("a write that fills empty cells counts no words for a cell another request filled first", { skip: NO_SQLITE }, async () => {
+  // 10 words left before the limit. Before the second write's batch, another request fills one of its
+  // two cells with four words, which leaves two
+  const base = FREE_WORDS - 10;
+  const db = database((sql, n) => {
+    if (n !== 2) return;
+    sql.exec(`INSERT INTO translations (id, key_id, language_id, text, words) SELECT 'their-cell', id, 'lang-vi', 'một hai ba bốn', 4 FROM keys WHERE key = 'a'`);
+    sql.exec("UPDATE account_plans SET words_used = words_used + 4");
+  });
+  planRow(db, { words_used: base });
+  const account = wordsAccount(BILLING, OWNER, ORIGIN);
+  await writeCells(db, "project-1", [cell("a", "en", "one two"), cell("b", "en", "one two")], ACTOR, account);
+  assert.equal(stored(db).words_used, base + 4);
+  // six words planned; the four of the filled cell are not written, so the other two fit
+  const fill = [cell("a", "vi", "ba bốn năm sáu"), cell("b", "vi", "một hai")];
+  const result = await writeCells(db, "project-1", fill, ACTOR, account, { onlyMissing: true });
+  assert.deepEqual(result.outcomes, ["kept", "inserted"]);
+  assert.deepEqual(cellWords(db), { "a:lang-en": 2, "a:lang-vi": 4, "b:lang-en": 2, "b:lang-vi": 2 });
+  assert.equal(stored(db).words_used, base + 10);
+
+  // at the limit, a file whose texts are all there changes nothing and is not refused; one more word is
+  assert.deepEqual((await writeCells(db, "project-1", [cell("a", "vi", "khác hẳn một câu dài hơn")], ACTOR, account, { onlyMissing: true })).outcomes, ["kept"]);
+  for (const options of [{ onlyMissing: true }, { onlyMissing: true, dryRun: true }]) {
+    await assert.rejects(writeCells(db, "project-1", [cell("c", "vi", "ba")], ACTOR, account, options), (e) => e.status === 402 && e.details.needed === 1);
+  }
+  assert.equal(stored(db).words_used, base + 10);
 });
 
 test("changing a row whose words were never counted adds its new words in full", { skip: NO_SQLITE }, async () => {

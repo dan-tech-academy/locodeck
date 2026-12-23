@@ -1107,6 +1107,27 @@ const schemas: Record<SchemaName, JsonObject> = {
       description: { type: "string", maxLength: 1000, description: "New description; an empty string clears it." },
     },
   },
+  KeysDeleteRequest: {
+    type: "object",
+    required: ["keys"],
+    properties: {
+      namespace: schemaRef("Namespace"),
+      keys: {
+        ...arrayOf({ type: "string", minLength: 1, maxLength: 500 }),
+        minItems: 1,
+        maxItems: 500,
+        description: "Names of the keys to delete, all in this namespace. Nothing else is deleted.",
+      },
+    },
+  },
+  KeysDeleted: {
+    type: "object",
+    required: ["namespace", "deleted"],
+    properties: {
+      namespace: { type: "string" },
+      deleted: { ...arrayOf({ type: "string" }), description: "The keys that existed and were deleted, sorted by name." },
+    },
+  },
 
   // ----- translations -----
   TranslationState: {
@@ -1431,6 +1452,27 @@ const schemas: Record<SchemaName, JsonObject> = {
           "At most 2000 distinct keys; a key has at most 500 characters and no /.",
         ),
       },
+      only_missing: {
+        type: "boolean",
+        default: false,
+        description: text(
+          "true writes only texts that are missing or empty in this language and keeps every other one, also",
+          "one that is saved while the import runs. The answer counts them in kept.",
+        ),
+      },
+      create_keys: {
+        type: "boolean",
+        default: true,
+        description: "false passes over entries whose key does not exist in the namespace. The answer counts them in skipped.",
+      },
+      dry_run: {
+        type: "boolean",
+        default: false,
+        description: text(
+          "true writes nothing and fires no webhook. The answer tells what the import would do, with the keys only",
+          "the file has (new_keys) and those only the namespace has (absent_keys). Needs the read scope as well.",
+        ),
+      },
     },
   },
   ImportResult: {
@@ -1444,6 +1486,11 @@ const schemas: Record<SchemaName, JsonObject> = {
       inserted: { ...COUNT, description: "Translations that did not exist in this language." },
       updated: { ...COUNT, description: "Existing translations whose text or state changed." },
       unchanged: { ...COUNT, description: "Existing translations left as they were." },
+      kept: { ...COUNT, description: "With only_missing: texts that differ from the file and were left alone." },
+      skipped: { ...COUNT, description: "With create_keys false: entries passed over because their key does not exist." },
+      dry_run: { type: "boolean", const: true, description: "Present on a dry run: nothing was written." },
+      new_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the file that the namespace does not have." },
+      absent_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the namespace that the file does not have." },
     },
   },
   TranslateRequest: {
@@ -1696,7 +1743,8 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "object",
         description: text(
           "Event fields. key.created: key, namespace, description. key.updated: key, namespace, previous_key,",
-          "previous_namespace. key.deleted: key, namespace. translation.updated: key, namespace, language, text, state",
+          "previous_namespace. key.deleted: key, namespace; for keys deleted together in one request, namespace and",
+          "keys, an array of their names. translation.updated: key, namespace, language, text, state",
           "and, for review decisions, review (approve or reject). import.completed: the ImportResult.",
           "translate.completed: the TranslateResult. test: message.",
         ),
@@ -3625,6 +3673,28 @@ const paths: JsonObject = {
         }),
       },
     }),
+    delete: operation({
+      operationId: "deleteKeys",
+      tag: "Keys",
+      summary: "Delete several keys",
+      description: text(
+        "Deletes the named keys of one namespace with their translations in every language, their history and",
+        "their screenshots, in one transaction. Cannot be undone. Names that are not keys of the namespace are",
+        "passed over, so the request can be sent again; the answer lists the keys that were deleted. Fires one",
+        "key.deleted webhook with all of them, or none when there was nothing to delete. To find the keys a",
+        "source file no longer has, import it with dry_run and read absent_keys. On an instance with plans, the",
+        "words of the translations no longer count for the project's owner.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("KeysDeleteRequest", { keys: ["home.old_title", "home.unused"] }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("The keys that were deleted.", schemaRef("KeysDeleted"), {
+          namespace: "default",
+          deleted: ["home.old_title", "home.unused"],
+        }),
+      },
+    }),
   },
   "/v1/projects/{slug}/keys/{key}": {
     parameters: [slugParameter, parameterRef("KeyPath")],
@@ -3975,7 +4045,10 @@ const paths: JsonObject = {
         "send the request again. Idempotent: the counters report what changed, unchanged texts keep their review",
         "state and changed texts become translated. Fires import.completed. Does not trigger auto-MT. On an",
         "instance with plans, an import that would take the project owner's words over the plan's limit gets",
-        "402 plan_limit and writes nothing.",
+        "402 plan_limit and writes nothing. To bring a repository's files in without overwriting what",
+        "translators changed, send only_missing; to see what an import would do, send dry_run. An instance older",
+        "than 0.3.0 ignores only_missing, create_keys and dry_run and imports as if they were not sent: check",
+        "GET /v1/health first when that matters.",
       ),
       access: projectKey("write"),
       requestBody: jsonBodyExamples("ImportRequest", {
@@ -3998,6 +4071,10 @@ const paths: JsonObject = {
         po: {
           summary: "PO",
           value: { language: "vi", format: "po", data: 'msgid "home.title"\nmsgstr "Tìm xe buýt"\n' },
+        },
+        onlyMissing: {
+          summary: "Fill only what is missing",
+          value: { language: "vi", format: "json", only_missing: true, data: { home: { start: "Bắt đầu" } } },
         },
         xliff: {
           summary: "XLIFF 1.2",
@@ -5189,10 +5266,11 @@ function describeApi(origin: string): string {
       "together), the project API key's, or the client address's when the request has no valid credentials.",
       "Reads with a project API key count per client address too, so each visitor of a page that loads",
       "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
-      "adds 1 unit per 20 keys and translations it created or changed, machine translation 1 per 2 strings and a",
-      "screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a minute per client address, and so are",
-      "setting a new password and deleting an account; sign-up, asking for a password reset link and starting a",
-      "sign-in approved in the browser to 5. A signed-in account can check 10 sign-in codes a minute.",
+      "adds 1 unit per 20 keys and translations it created or changed, deleting several keys at once 1 per 5 keys,",
+      "machine translation 1 per 2 strings and a screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a",
+      "minute per client address, and so are setting a new password and deleting an account; sign-up, asking for",
+      "a password reset link and starting a sign-in approved in the browser to 5. A signed-in account can check",
+      "10 sign-in codes a minute.",
     ),
     text(
       "Over the limit, a call gets 429 `rate_limited` with `Retry-After` (seconds, also in `details.retry_after`):",

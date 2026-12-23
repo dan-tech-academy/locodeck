@@ -91,6 +91,8 @@ const WRITE_UNITS = 2;
 export const workUnits = {
   // translations and keys an import inserted or changed: 20 per unit
   imported: (rows: number) => Math.floor(rows / 20),
+  // keys one request deleted, each with its translations and their history: 5 per unit
+  keysDeleted: (keys: number) => Math.floor(keys / 5),
   // strings sent to the translation model: 2 per unit
   machineTranslated: (strings: number) => Math.ceil(strings / 2),
   // bytes of a stored screenshot: 256 KiB per unit

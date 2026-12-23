@@ -419,25 +419,29 @@ export async function checkWords(db: D1Database, account: WordsAccount, change: 
 }
 
 // A cell a write plans to change: its key and language, the words of its new text, 1 when the plan
-// inserts it (0 when it updates a row the read found), and the words of the text the read found: its
-// stored count, or for a row never counted the count of its text then (0 for a cell not found).
-export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number];
+// inserts it (0 when it updates a row the read found), the words of the text the read found: its
+// stored count, or for a row never counted the count of its text then (0 for a cell not found), and 1
+// when the write may only fill the cell while it is empty (0 when it replaces what is there).
+export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number, fills: 0 | 1];
 
 // The change a write's cells (?1, a JSON array of WordsCell) make to the words (WordsChange), from
 // the rows as they are when it runs: a cell another request saved since the read counts with its
 // words, a cell planned as an update that is gone by then counts nothing, and one planned as an
-// insert that exists by then is updated by the write, so it counts as an update. A row still not
+// insert that exists by then is updated by the write, so it counts as an update. A cell the write may
+// only fill counts nothing once it holds a text, which the write then keeps. A row still not
 // counted when the write runs holds the text the read counted, since every write while billing is
 // on stores a count.
 const CELLS_CHANGE = `SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
+                                       WHEN c.fills = 1 AND t.text <> '' THEN 0
                                        WHEN t.words IS NULL THEN c.words
                                        ELSE c.words - t.words END), 0) AS delta,
                              COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
+                                       WHEN c.fills = 1 AND t.text <> '' THEN 0
                                        WHEN t.words IS NULL THEN c.words - c.found
                                        ELSE c.words - t.words END), 0) AS growth
   FROM (SELECT json_extract(value, '$[0]') AS key_id, json_extract(value, '$[1]') AS language_id,
                json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts,
-               json_extract(value, '$[4]') AS found
+               json_extract(value, '$[4]') AS found, json_extract(value, '$[5]') AS fills
         FROM json_each(?1)) c
   LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id`;
 
@@ -508,7 +512,7 @@ export async function wordsLimitRefusal(db: D1Database, account: WordsAccount, c
   );
 }
 
-export type WordsScope = { keyId: string } | { languageId: string } | { projectId: string };
+export type WordsScope = { keyIds: string[] } | { languageId: string } | { projectId: string };
 
 /**
  * For a delete's batch, before the rows go: takes the words of the translations it removes off the
@@ -518,8 +522,8 @@ export type WordsScope = { keyId: string } | { languageId: string } | { projectI
 export function releaseWords(db: D1Database, account: WordsAccount | null, scope: WordsScope): D1PreparedStatement[] {
   if (!account) return [];
   const [where, id] =
-    "keyId" in scope
-      ? ["key_id = ?1", scope.keyId]
+    "keyIds" in scope
+      ? ["key_id IN (SELECT value FROM json_each(?1))", JSON.stringify(scope.keyIds)]
       : "languageId" in scope
         ? ["language_id = ?1", scope.languageId]
         : ["key_id IN (SELECT id FROM keys WHERE project_id = ?1)", scope.projectId];

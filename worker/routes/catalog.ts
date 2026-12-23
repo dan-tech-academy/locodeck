@@ -11,7 +11,7 @@ import {
   DELETED_ACCOUNT,
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
-import { deleteNotedImages, noteKeyImages } from "../deletion.ts";
+import { deleteKeys, deleteNotedImages } from "../deletion.ts";
 import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
@@ -32,6 +32,7 @@ import {
   err,
   inBackground,
   json,
+  jsonObject,
   reqString,
   optString,
   uuid,
@@ -43,6 +44,7 @@ import {
   decodeKeyCursor,
   ApiError,
   D1_LIST_CHUNK,
+  MAX_KEY_LENGTH,
 } from "../util.ts";
 
 export const catalogRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -292,22 +294,45 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
   if (!row) throw err(404, "not_found", "Key not found");
-  await c.env.DB.batch([
-    // the words of the key's translations come off the owner's total in the same transaction
-    ...releaseWords(c.env.DB, wordsAccount(c.env, project, originOf(c)), { keyId: row.id }),
-    noteKeyImages(c.env.DB, row.id),
-    c.env.DB
-      .prepare(
-        "DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id = ?)",
-      )
-      .bind(row.id),
-    c.env.DB.prepare("DELETE FROM translations WHERE key_id = ?").bind(row.id),
-    c.env.DB.prepare("DELETE FROM screenshots WHERE key_id = ?").bind(row.id),
-    c.env.DB.prepare("DELETE FROM keys WHERE id = ?").bind(row.id),
-  ]);
+  await c.env.DB.batch(deleteKeys(c.env.DB, wordsAccount(c.env, project, originOf(c)), [row.id]));
   inBackground(c, deleteNotedImages(c.env));
   fireWebhooks(c.executionCtx, c.env, project, "key.deleted", { key: row.key, namespace });
   return json({ ok: true });
+});
+
+// Deletes the keys a request names, all in one namespace and in one transaction. Only a name deletes:
+// nothing here works out by itself which keys go. A name that is no key, or no longer one, is passed
+// over, so sending a request again does no harm.
+catalogRoutes.delete("/:slug/keys", async (c) => {
+  const a = requireScope(actor(c), "write");
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  const body = await jsonObject(c);
+  const namespace = optString(body, "namespace", 200) || "default";
+  const names = body.keys;
+  if (!Array.isArray(names) || names.length === 0) {
+    throw err(400, "validation", "keys must be a non-empty array of key names", { field: "keys" });
+  }
+  if (names.length > D1_LIST_CHUNK) {
+    throw err(400, "validation", `Too many keys in one request (max ${D1_LIST_CHUNK}); split them`, { field: "keys" });
+  }
+  if (!names.every((name) => typeof name === "string" && name !== "" && name.length <= MAX_KEY_LENGTH)) {
+    throw err(400, "validation", `keys must hold key names of 1 to ${MAX_KEY_LENGTH} characters`, { field: "keys" });
+  }
+  const rows = await c.env.DB
+    .prepare("SELECT id, key FROM keys WHERE project_id = ? AND namespace = ? AND key IN (SELECT value FROM json_each(?)) ORDER BY key")
+    .bind(project.id, namespace, JSON.stringify(names))
+    .all<{ id: string; key: string }>();
+  const found = rows.results ?? [];
+  const deleted = found.map((row) => row.key);
+  if (found.length) {
+    const ids = found.map((row) => row.id);
+    await c.env.DB.batch(deleteKeys(c.env.DB, wordsAccount(c.env, project, originOf(c)), ids));
+    inBackground(c, deleteNotedImages(c.env));
+    await chargeWork(c, workUnits.keysDeleted(found.length));
+    // one event with every name, however many keys went
+    fireWebhooks(c.executionCtx, c.env, project, "key.deleted", { namespace, keys: deleted });
+  }
+  return json({ namespace, deleted });
 });
 
 // ---------- translations ----------
@@ -731,7 +756,15 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
         createdKeys++;
       }
     }
-    return { language: g.language, namespace: g.namespace, total_entries: g.items.length, created_keys: createdKeys, ...counts };
+    return {
+      language: g.language,
+      namespace: g.namespace,
+      total_entries: g.items.length,
+      created_keys: createdKeys,
+      inserted: counts.inserted,
+      updated: counts.updated,
+      unchanged: counts.unchanged,
+    };
   });
   // a batch is announced like an import: one import.completed per language and namespace
   fireWebhookEvents(

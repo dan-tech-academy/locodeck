@@ -1,10 +1,12 @@
-// Deleting projects with everything in them: one project from its settings
-// (worker/routes/projects.ts), or all the projects of an account that goes (worker/account.ts).
+// Deleting keys (worker/routes/catalog.ts), and projects with everything in them: one project from
+// its settings (worker/routes/projects.ts), or all the projects of an account that goes
+// (worker/account.ts).
 //
 // The images of screenshots are in R2, which no D1 transaction covers. So the batch that deletes the
 // rows notes where the images are (deleted_images), and they go once it is through: a deletion that
 // fails leaves every image where it was, and one that storage refuses is not forgotten.
 
+import { releaseWords, type WordsAccount } from "./plans.ts";
 import type { Bindings } from "./types.ts";
 
 export type ProjectScope = { projectId: string } | { ownerId: string };
@@ -17,8 +19,25 @@ const noteImages = (where: string) =>
   `INSERT INTO deleted_images (object_key) SELECT project_id || '/' || key_id || '/' || id FROM screenshots WHERE ${where}
    ON CONFLICT (object_key) DO NOTHING`;
 
-// For the batch that deletes one key, before its screenshots go; call deleteNotedImages after it.
-export const noteKeyImages = (db: D1Database, keyId: string): D1PreparedStatement => db.prepare(noteImages("key_id = ?1")).bind(keyId);
+/**
+ * For one batch: the statements that delete keys, by their IDs, with their translations in every
+ * language, the history of those and the screenshots. `account` is the project owner's words account
+ * (wordsAccount), null when billing is off: the words come off its total in the same transaction.
+ * Call deleteNotedImages after the batch.
+ */
+export function deleteKeys(db: D1Database, account: WordsAccount | null, keyIds: string[]): D1PreparedStatement[] {
+  const keys = "(SELECT value FROM json_each(?1))";
+  return [
+    ...releaseWords(db, account, { keyIds }),
+    ...[
+      noteImages(`key_id IN ${keys}`),
+      `DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id IN ${keys})`,
+      `DELETE FROM translations WHERE key_id IN ${keys}`,
+      `DELETE FROM screenshots WHERE key_id IN ${keys}`,
+      `DELETE FROM keys WHERE id IN ${keys}`,
+    ].map((sql) => db.prepare(sql).bind(JSON.stringify(keyIds))),
+  ];
+}
 
 /**
  * For one batch: the statements that delete the projects and everything in them, in dependency

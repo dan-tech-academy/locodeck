@@ -561,7 +561,7 @@ const TOOLS: Tool[] = [
     name: "import_translations",
     title: "Import translations",
     description:
-      "Import a translation file for one language (at most 2000 entries). Keys that do not exist yet are created.",
+      "Import a translation file for one language (at most 2000 entries). Keys that do not exist yet are created. Texts that differ from the file are overwritten, unless only_missing is true.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
@@ -571,12 +571,16 @@ const TOOLS: Tool[] = [
         format: FORMAT,
         data: { type: "string", minLength: 1, maxLength: 2_000_000, description: "File content." },
         namespace: NAMESPACE,
+        only_missing: {
+          type: "boolean",
+          description: "true writes only texts that are missing or empty and keeps every other one, such as a translator's edit. Default: false.",
+        },
       },
       ["language", "format", "data"],
     ),
     async run(ctx, a) {
       return api(ctx, "POST", `${await projectPath(ctx, a)}/import`, {
-        body: { language: a.language, format: a.format, data: a.data, namespace: a.namespace },
+        body: { language: a.language, format: a.format, data: a.data, namespace: a.namespace, only_missing: a.only_missing },
       });
     },
   },

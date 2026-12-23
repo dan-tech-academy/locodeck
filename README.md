@@ -166,6 +166,11 @@ locodeck push
 locodeck push --file public/locales/en/common.json --lang en --namespace common
 # one file in another format than the linked one: its extension tells (.po, .csv, .xlf), or --format
 locodeck push --file po/vi.po --lang vi
+# write only the texts that the project lacks, and keep every translation it has
+locodeck push --missing
+# delete the keys that the base language's file no longer has: look first, then do it
+locodeck push --prune --dry-run
+locodeck push --prune
 
 # machine-translate missing keys, loops until done
 locodeck translate --lang vi
@@ -202,6 +207,12 @@ The CLI talks to an instance over HTTPS, or over plain HTTP only on the same mac
 
 `login --project <slug>` without a credential asks for access to that one project, so no key has to be copied anywhere. It prints a link to `<instance>/device` with a code of 8 letters, such as `BCDF-GHJK`. The project's owner, or one of its members, opens the link, signs in if needed, checks that the page shows the same code, and approves. `login --project <slug> --wait` then saves a new project API key with the `read` and `write` scopes, named after the machine, in `~/.locodeck/config.json`, and never prints it, also not with `--json`. A request lasts 15 minutes: running either command again continues it, and a denied or expired one exits with code 1 (`access_denied` or `expired`). The instance decides whether a request is over, so an approval in its last minutes still reaches a command run after the 15 minutes. When a key for the project that may read and write is already saved, the command asks nobody; one with fewer scopes, such as a read-only key saved for `pull`, is replaced by the approved key. An approved key may not run machine translation, so a saved key that may translate but not both read and write is kept, and the command exits with code 2 (`replace_required`): add `--replace` to replace it anyway, or create a key with the `read`, `write` and `translate` scopes in the dashboard and save it with `login --api-key`. The owner or a member can revoke the key in the project's settings, under API keys, like any other.
 
+`push` overwrites texts that differ from the files. Three switches change that, and all of them need an instance with version 0.3.0 or newer, which the CLI checks before it sends anything:
+
+- `--missing` writes only texts that are missing or empty in the project, in the base language too. A translation someone saves while the push runs is kept as well.
+- `--prune` compares one namespace with the file of the base language, which has to be part of the push. Once all files are in, it deletes the keys that file does not have, with their translations, history and screenshots. This cannot be undone. Keys that only another language's file has are not created. When more than half of the keys would go, nothing is written and the command exits with code 1 (`prune_needs_force`) unless you add `--force`; a base file without strings always stops it.
+- `--dry-run` prints what the same command would do, with the name of every key it would delete, and changes nothing.
+
 Exit codes: `0` ok, `1` error (error envelope on stderr/stdout), `2` usage.
 
 Example `stats` output:
@@ -212,6 +223,83 @@ tag  translated  total_keys  percent  reviewed  machine
 en   5           5           100      0         0
 vi   5           5           100      0         5
 ```
+
+### Sync a repository with GitHub Actions
+
+This workflow brings the strings of a repository to locodeck when they change on `main`, and brings translations back every weekday as a pull request. It is one file, with no app to install:
+
+```yaml
+# .github/workflows/translations.yml
+name: Translations
+
+on:
+  push:
+    branches: [main]
+    paths: ["locales/**"]
+  schedule:
+    - cron: "23 5 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+# one run at a time
+concurrency: translations
+
+env:
+  LOCODECK_BASE_URL: https://locodeck.dantech.app
+  LOCODECK_PROJECT: my-app
+  LOCODECK_API_KEY: ${{ secrets.LOCODECK_API_KEY }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # the newest files, also when an old run is started again
+          ref: main
+
+      - name: Install the CLI
+        run: |
+          curl -fsSL "$LOCODECK_BASE_URL/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Sync
+        run: |
+          locodeck push --file locales/en.json
+          locodeck push --missing --prune
+          locodeck pull
+
+      - name: Open a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add locales
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --message "Update translations"
+          git push --force origin HEAD:refs/heads/locodeck-translations
+          if [ -z "$(gh pr list --head locodeck-translations --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head locodeck-translations --title "Update translations" --body "Translations from locodeck."
+          fi
+```
+
+To set it up:
+
+1. Create an API key with the `read` and `write` scopes in the project's settings, and add it to the repository as the secret `LOCODECK_API_KEY` (Settings, Secrets and variables, Actions).
+2. In the repository's Settings, Actions, General, under Workflow permissions, turn on "Allow GitHub Actions to create and approve pull requests".
+3. Save the file with your instance's address, your project, and your branch and folder where they differ. Start it once from the Actions tab.
+
+Each side decides one thing, so nobody's work is lost:
+
+- English texts come from the repository. If you edit English in locodeck instead, leave out the first `push`: texts that are there then stay as they are in locodeck, and new ones still come in.
+- Translations come from locodeck. One that locodeck lacks is taken from the repository; one that it has stays, and the pull request brings it to the files.
+- Keys come from the English file on `main`. Any other key is deleted from locodeck, also one added in the dashboard or pushed from a branch that is not merged yet. Leave out `--prune` if you work that way.
+
+The first pull request also sorts the keys in your files by name, as `pull` writes them. GitHub holds back the workflows of a pull request that another workflow opened until someone selects "Approve workflows to run" on it.
 
 ## MCP server for AI agents
 
@@ -327,6 +415,7 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 | PATCH/DELETE | `/v1/projects/:slug/languages/:tag` | rename, `is_base`, delete (base protected) |
 | GET/POST | `/v1/projects/:slug/keys` | list (`namespace`, `q`, cursor) / create |
 | PATCH/DELETE | `/v1/projects/:slug/keys/:key?namespace=` | rename/move/delete |
+| DELETE | `/v1/projects/:slug/keys` | `{keys, namespace?}` → deletes up to 500 named keys in one transaction; names that are no keys are passed over |
 | GET | `/v1/projects/:slug/translations?language=` | grid rows incl. `base_text`; `missing=1`, `state=`, `q`, cursor |
 | GET | `/v1/projects/:slug/translations/matrix?languages=en,vi,ja` | multi-language rows: one entry per key with per-language `{text, state, mt}` objects (max 10 tags); filters apply across all selected languages, and `search=` finds a text in the key name, the base text or any of them |
 | PUT | `/v1/projects/:slug/translations` | upsert `{namespace, key, language, text, state?}` |
@@ -357,7 +446,7 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/projects/:slug/import` | `{language, format, data, namespace?}` → counters |
+| POST | `/v1/projects/:slug/import` | `{language, format, data, namespace?, only_missing?, create_keys?, dry_run?}` → counters. `only_missing` keeps every text that is there, `create_keys: false` passes over unknown keys, `dry_run` writes nothing and names the keys only one side has |
 | GET | `/v1/projects/:slug/export` | `language`, `format`, `namespace`, `download=1` |
 | GET | `/v1/projects/:slug/stats` | per-language completion matrix; `namespace` for one namespace |
 | POST | `/v1/projects/:slug/translate` | `{language, namespace?, keys?, limit?}` machine-fill missing |
@@ -405,7 +494,7 @@ Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Wo
 | Sign-in requests approved in the browser (`login --project`) | 5 a minute | client address |
 | Sign-in codes looked up, approved or denied | 10 a minute | signed-in account |
 | REST API and MCP requests | 100 units per 10 seconds: a read costs 1, a write 2 | signed-in account (all its tokens and connected apps together, also in projects of an owner whose team it is on); project API key for writes, key and client address for reads; client address without valid credentials |
-| Work counted once it is done | 1 more unit per 20 rows an import changed, per 2 strings machine translated, per 256 KB of screenshot | the same allowance as the request |
+| Work counted once it is done | 1 more unit per 20 rows an import changed, per 5 keys deleted in one request, per 2 strings machine translated, per 256 KB of screenshot | the same allowance as the request |
 | OAuth client registrations and authorization requests | 30 a minute | client address |
 | Machine translation | 300,000 characters of source text per UTC day | the whole instance |
 | D1 rows written by REST API and MCP requests | 200,000 per UTC day for each account, 1,000,000 for the instance | the account a request acts for (each person's own, a member's in the owner's projects too; a project API key, and collecting a key approved in the browser, act for the project's owner), and the whole instance |
@@ -520,7 +609,7 @@ States follow the Tolgee model: `untranslated` → `translated` → `reviewed`. 
 
 ## Webhooks
 
-Subscribe a project URL to `key.created`, `key.updated`, `key.deleted`, `translation.updated`, `import.completed`, `translate.completed`. Payloads are POSTed as `{event, project, data, at}` with an `x-locodeck-signature: sha256=<hmac>` header — verify with the per-webhook secret shown once at creation. Deliveries are async (never block the API) and logged for inspection; `/test` sends a ping. A redirect is logged with its status and not followed, so use the address that answers.
+Subscribe a project URL to `key.created`, `key.updated`, `key.deleted`, `translation.updated`, `import.completed`, `translate.completed`. Payloads are POSTed as `{event, project, data, at}` with an `x-locodeck-signature: sha256=<hmac>` header — verify with the per-webhook secret shown once at creation. Deliveries are async (never block the API) and logged for inspection; `/test` sends a ping. A redirect is logged with its status and not followed, so use the address that answers. Keys deleted together are announced once, in one `key.deleted` with `{namespace, keys}`.
 
 ![webhooks](docs/screenshots/webhooks.png)
 

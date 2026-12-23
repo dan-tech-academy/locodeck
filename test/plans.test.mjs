@@ -360,6 +360,18 @@ test("over the limit, shortening, clearing, reviewing and deleting still work, a
   assert.equal(projectWords(other), 3);
 });
 
+test("deleting several keys in one request frees the words of all their translations", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("several");
+  const slug = await newProject(u, "several", ["vi"]);
+  assert.equal((await importFlat(u, slug, "en", { a: "one two", b: "three four five", c: "six" })).status, 200);
+  assert.equal((await importFlat(u, slug, "vi", { a: "một hai ba" })).status, 200);
+  assert.equal(account(u).words_used, 9);
+  const res = await del(`/v1/projects/${slug}/keys`, { token: u.token, body: { keys: ["a", "b", "none"] } });
+  assert.deepEqual([res.status, res.body], [200, { namespace: "default", deleted: ["a", "b"] }]);
+  assert.equal(account(u).words_used, 1);
+  assert.equal(projectWords(slug), 1);
+});
+
 test("a project holds as many API keys as the owner's plan allows, created or approved in the browser", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("keys");
   const slug = await newProject(u, "keys");
