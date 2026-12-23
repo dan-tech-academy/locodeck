@@ -1,6 +1,6 @@
 # Sign in with an email code, Google or GitHub
 
-Status: built, reviewed and tested on `claude/peaceful-gauss-waai4l` as version 0.4.0. Not deployed, and not yet tried with the real Google and GitHub.
+Status: live since 2026-12-23 as version 0.4.0 (main `aae70fa`, Worker version `b248e880`). Google and GitHub take the instance's ids, secrets and callback addresses; nobody has gone through a whole sign-in there yet.
 
 ## Outcome
 
