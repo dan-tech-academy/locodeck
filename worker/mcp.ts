@@ -6,6 +6,7 @@ import type { Context } from "hono";
 import { hasScope, internalActors, pausedKeyError, type Actor } from "./auth.ts";
 import { OAUTH_SCOPES, resolveMcpActor } from "./oauth.ts";
 import { chargeRequest } from "./limits.ts";
+import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat } from "./mobile/index.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { VERSION, json } from "./util.ts";
 
@@ -167,8 +168,9 @@ const KEY: Schema = { type: "string", minLength: 1, maxLength: 500, description:
 const CURSOR: Schema = { type: "string", maxLength: 6000, description: "next_cursor from the previous page." };
 const FORMAT: Schema = {
   type: "string",
-  enum: ["json", "flat-json", "csv", "po", "xliff"],
-  description: "File format: json (nested), flat-json (key -> text), csv (key,text), po (gettext) or xliff (1.2).",
+  enum: ["json", "flat-json", "csv", "po", "xliff", ...MOBILE_FORMATS],
+  description:
+    "File format: json (nested), flat-json (key -> text), csv (key,text), po (gettext), xliff (1.2), android-xml (strings.xml), ios-strings (.strings), xcstrings (Xcode string catalog) or arb (Flutter).",
 };
 
 // ---------- tool runtime ----------
@@ -561,7 +563,7 @@ const TOOLS: Tool[] = [
     name: "import_translations",
     title: "Import translations",
     description:
-      "Import a translation file for one language (at most 2000 entries). Keys that do not exist yet are created. Texts that differ from the file are overwritten, unless only_missing is true.",
+      "Import a translation file for one language (at most 2000 entries). Keys that do not exist yet are created. Texts that differ from the file are overwritten, unless only_missing is true. For the files of phone apps (android-xml, ios-strings, xcstrings, arb), left_out names the strings that could not be read, with the reason.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
@@ -587,12 +589,31 @@ const TOOLS: Tool[] = [
   {
     name: "export_translations",
     title: "Export translations",
-    description: "Export the non-empty translations of one language as a file (returned as text in `content`).",
+    description:
+      "Export the non-empty translations of one language as a file (returned as text in `content`). For the files of phone apps (android-xml, ios-strings, xcstrings, arb), pass the file the app has now as data: only the texts that differ change in it, and left_out names the strings the format cannot hold.",
     scope: "read",
     annotations: read,
-    inputSchema: obj({ project: PROJECT, language: LANGUAGE, format: FORMAT, namespace: NAMESPACE }, ["language"]),
+    inputSchema: obj({
+      project: PROJECT,
+      language: { ...LANGUAGE, description: `${LANGUAGE.description} Required, except for xcstrings, which holds every language.` },
+      format: FORMAT,
+      namespace: NAMESPACE,
+      data: {
+        type: "string",
+        maxLength: 2_000_000,
+        description: "The app's current file, for android-xml, ios-strings, xcstrings and arb. Without it a new file is written.",
+      },
+    }),
     async run(ctx, a) {
       const format = a.format ?? "json";
+      if (!a.language && hasOneLanguage(format)) throw new ToolFailure("Missing required argument: language");
+      if (isMobileFormat(format)) {
+        const { data, ...rest } = await api(ctx, "POST", `${await projectPath(ctx, a)}/export`, {
+          body: { language: a.language, format, namespace: a.namespace, data: a.data },
+        });
+        return { ...rest, content: data };
+      }
+      if (a.data) throw new ToolFailure(`A file of format ${format} is written anew: leave out data`);
       const { payload } = await call(ctx, "GET", `${await projectPath(ctx, a)}/export`, {
         query: { language: a.language, format, namespace: a.namespace },
       });

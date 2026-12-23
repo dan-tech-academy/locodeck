@@ -748,6 +748,7 @@ test("writes stop at the account's daily budget; reading, deleting and signing o
 
     // reading, deleting and signing out are never refused, and other accounts are not affected
     assert.equal((await get(`/v1/projects/${slug}/keys`, { token: u.token })).status, 200);
+    assert.equal((await post(`/v1/projects/${slug}/export`, { language: "en", format: "arb" }, { token: u.token })).status, 200);
     assert.equal((await call("DELETE", `/v1/projects/${slug}/api-keys/${apiKey.id}`, { token: u.token })).status, 200);
     const session = await post("/v1/auth/login", { email: u.email, password: u.password });
     assert.equal(session.status, 200);

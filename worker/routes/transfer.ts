@@ -25,8 +25,10 @@ import {
   reserveCredits,
   wordsAccount,
 } from "../plans.ts";
-import { parseEntries, serializeEntries, checkFormat } from "../formats.ts";
+import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
+import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
+import type { MobileFormat, Strings } from "../mobile/index.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
 
@@ -58,7 +60,10 @@ transferRoutes.post("/:slug/import", async (c) => {
   if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
-  const parsed = parseEntries(format, body["data"]);
+  // A phone app's file has strings that belong to the app alone, so what cannot be read there is
+  // named, and the rest goes in. Any other file goes in as a whole or not at all.
+  const mobile = isMobileFormat(format) ? readMobileFile(format, fileText(body["data"], format), lang.tag) : null;
+  const parsed = isMobileFormat(format) ? mobile!.entries : parseEntries(format, body["data"]);
 
   const byKey = new Map<string, string>();
   for (const e of parsed) {
@@ -97,6 +102,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     ...(onlyMissing ? { kept: counts.kept } : {}),
     ...(createKeys ? {} : { skipped: counts.skipped }),
   };
+  const leftOut = mobile ? { left_out: mobile.unread.map(({ key, reason }) => ({ key, language: lang.tag, reason })) } : {};
   if (dryRun) {
     const rows = await c.env.DB
       .prepare("SELECT key FROM keys WHERE project_id = ? AND namespace = ? ORDER BY key")
@@ -107,26 +113,103 @@ transferRoutes.post("/:slug/import", async (c) => {
       ...summary,
       dry_run: true,
       new_keys: [...byKey.keys()].filter((key) => !known.has(key)),
-      absent_keys: [...known].filter((key) => !byKey.has(key)),
+      absent_keys: [...known].filter((key) => !byKey.has(key) && !mobile?.has(key)),
+      ...leftOut,
     });
   }
   // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
   await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
   fireWebhooks(c.executionCtx, c.env, project, "import.completed", summary);
-  return json(summary);
+  return json({ ...summary, ...leftOut });
 });
 
 // ---------- export ----------
+
+// The text of a phone app's file. Those that are JSON may come as an object.
+const MAX_FILE_LENGTH = 10_000_000;
+function fileText(data: unknown, format: MobileFormat, field = "data"): string {
+  const asObject = (format === "arb" || format === "xcstrings") && data !== null && typeof data === "object";
+  const file = asObject ? JSON.stringify(data, null, 2) : data;
+  if (typeof file !== "string") throw err(400, "validation", `${field} for format '${format}' must be a string`, { field });
+  if (file.length > MAX_FILE_LENGTH) throw err(400, "validation", `${field} is too large (max ${MAX_FILE_LENGTH} characters)`, { field });
+  return file;
+}
+
+// A phone app's file with the project's texts in it: one language, or for a string catalog every
+// language when none is named. `data` is the file as the app has it now, `source` the one of the base
+// language, which tells the strings that left the code from those the project could not take.
+async function exportMobile(
+  db: D1Database,
+  projectId: string,
+  format: MobileFormat,
+  langTag: string | null,
+  namespace: string | null,
+  data: string | null,
+  source: string | null = null,
+) {
+  if (!langTag && hasOneLanguage(format)) throw err(400, "validation", "Missing field: language");
+  const wanted = langTag ? await getLanguage(db, projectId, langTag) : null;
+  const all = await db
+    .prepare("SELECT id, tag, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag")
+    .bind(projectId)
+    .all<{ id: string; tag: string; is_base: number }>();
+  const languages = (all.results ?? []).filter((l) => !wanted || l.id === wanted.id || l.is_base);
+  const base = languages.find((l) => l.is_base)?.tag ?? wanted?.tag ?? "en";
+  // Every key, also one without a text. Where namespaces share a key, the default one counts.
+  const rows = await db
+    .prepare(
+      `SELECT k.key, l.tag, t.text FROM keys k
+       LEFT JOIN translations t ON t.key_id = k.id AND t.text <> '' AND t.language_id IN (SELECT value FROM json_each(?))
+       LEFT JOIN languages l ON l.id = t.language_id
+       WHERE k.project_id = ?${namespace ? " AND k.namespace = ?" : ""}
+       ORDER BY k.key, k.namespace = 'default'`,
+    )
+    .bind(...[JSON.stringify(languages.map((l) => l.id)), projectId, ...(namespace ? [namespace] : [])])
+    .all<{ key: string; tag: string | null; text: string | null }>();
+  const strings: Strings = new Map();
+  for (const { key, tag, text } of rows.results ?? []) {
+    if (!strings.has(key)) strings.set(key, Object.create(null));
+    if (tag) strings.get(key)![tag] = text!;
+  }
+  const file = writeMobileFile(format, data, strings, wanted ? [wanted.tag] : languages.map((l) => l.tag), base, source);
+  return { format, language: wanted?.tag ?? null, namespace, data: file.data, total_entries: file.total, left_out: file.leftOut };
+}
+
+// The phone app formats again, with the file the app has now, so that only what differs changes in it.
+transferRoutes.post("/:slug/export", async (c) => {
+  const a = requireScope(actor(c), "read");
+  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  const body = await c.req.json().catch(() => ({}));
+  const format = reqString(body, "format", 20);
+  if (!isMobileFormat(format)) {
+    throw err(400, "validation", `format must be one of: ${MOBILE_FORMATS.join(", ")}. GET writes the others, which start from no file`);
+  }
+  const langTag = optString(body, "language", 20) || null;
+  const namespace = optString(body, "namespace", 200) || null;
+  const data = body["data"] == null ? null : fileText(body["data"], format);
+  const source = body["source"] == null ? null : fileText(body["source"], format, "source");
+  return json(await exportMobile(c.env.DB, project.id, format, langTag, namespace, data, source));
+});
 
 transferRoutes.get("/:slug/export", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const langTag = url.searchParams.get("language");
-  if (!langTag) throw err(400, "validation", "Missing required query param: language");
   const format = checkFormat(url.searchParams.get("format") || "json");
+  if (!langTag && hasOneLanguage(format)) throw err(400, "validation", "Missing required query param: language");
   const namespace = url.searchParams.get("namespace");
-  const lang = await getLanguage(c.env.DB, project.id, langTag);
+  const headers: Record<string, string> = {};
+  if (url.searchParams.get("download") === "1") {
+    const name = [project.slug, langTag, namespace].filter(Boolean).join("-");
+    headers["content-disposition"] = `attachment; filename="${name}.${FILE_EXTENSIONS[format]}"`;
+  }
+  if (isMobileFormat(format)) {
+    const file = await exportMobile(c.env.DB, project.id, format, langTag, namespace, null);
+    const type = { "android-xml": "application/xml", "ios-strings": "text/plain", xcstrings: "application/json", arb: "application/json" }[format];
+    return new Response(file.data, { headers: { ...headers, "content-type": `${type}; charset=utf-8` } });
+  }
+  const lang = await getLanguage(c.env.DB, project.id, langTag!);
 
   const conds = ["k.project_id = ?"];
   if (namespace) conds.push("k.namespace = ?");
@@ -164,12 +247,7 @@ transferRoutes.get("/:slug/export", async (c) => {
 
   const entries = (rows.results ?? []).map((r) => ({ key: r.key, text: r.text, source: r.source_text, ns: r.ns }));
   const { body, contentType } = serializeEntries(format, entries, lang.tag, sourceTag);
-  const headers: Record<string, string> = { "content-type": contentType };
-  if (url.searchParams.get("download") === "1") {
-    const ext = format === "json" || format === "flat-json" ? "json" : format === "csv" ? "csv" : format === "po" ? "po" : "xlf";
-    headers["content-disposition"] = `attachment; filename="${project.slug}-${lang.tag}${namespace ? `-${namespace}` : ""}.${ext}"`;
-  }
-  return new Response(body, { headers });
+  return new Response(body, { headers: { ...headers, "content-type": contentType } });
 });
 
 // ---------- stats ----------

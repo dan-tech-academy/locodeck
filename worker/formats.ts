@@ -1,3 +1,5 @@
+import { MOBILE_FORMATS, isMobileFormat } from "./mobile/index.ts";
+import type { MobileFormat } from "./mobile/index.ts";
 import { err } from "./util.ts";
 
 export type Entry = { key: string; text: string; source?: string; ns?: string };
@@ -313,14 +315,27 @@ export function parseXliff(data: string): Entry[] {
 
 // ---------- dispatch ----------
 
-export type Format = "json" | "flat-json" | "csv" | "po" | "xliff";
+// The formats read and written here; worker/mobile has those of phone apps, which are written into
+// the file an app has.
+const FORMATS = ["json", "flat-json", "csv", "po", "xliff"] as const;
+export type Format = (typeof FORMATS)[number];
 
-export function checkFormat(format: string): Format {
-  if (format === "json" || format === "flat-json" || format === "csv" || format === "po" || format === "xliff") {
-    return format;
-  }
-  throw err(400, "validation", "format must be one of: json, flat-json, csv, po, xliff");
+export function checkFormat(format: string): Format | MobileFormat {
+  if (isMobileFormat(format) || (FORMATS as readonly string[]).includes(format)) return format as Format | MobileFormat;
+  throw err(400, "validation", `format must be one of: ${[...FORMATS, ...MOBILE_FORMATS].join(", ")}`);
 }
+
+export const FILE_EXTENSIONS: Record<Format | MobileFormat, string> = {
+  json: "json",
+  "flat-json": "json",
+  csv: "csv",
+  po: "po",
+  xliff: "xlf",
+  "android-xml": "xml",
+  "ios-strings": "strings",
+  xcstrings: "xcstrings",
+  arb: "arb",
+};
 
 export function parseEntries(format: Format, data: unknown): Entry[] {
   if (format === "json" || format === "flat-json") {

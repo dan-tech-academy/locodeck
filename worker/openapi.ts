@@ -3,6 +3,7 @@
 // (test/openapi.test.mjs checks both directions). Field limits, enums and status codes mirror the
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
+import { MOBILE_FORMATS } from "./mobile/index.ts";
 import { VERSION } from "./util.ts";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -98,6 +99,9 @@ type SchemaName =
   | "FileFormat"
   | "ImportRequest"
   | "ImportResult"
+  | "LeftOut"
+  | "ExportRequest"
+  | "ExportResult"
   | "TranslateRequest"
   | "TranslateResult"
   | "Screenshot"
@@ -374,6 +378,7 @@ const EXAMPLE_IMPORT_RESULT: JsonObject = {
   updated: 1,
   unchanged: 1,
 };
+const ANDROID_FILE = (text: string) => `<resources>\n    <!-- on the first screen -->\n    <string name="start">${text}</string>\n</resources>\n`;
 const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   language: "vi",
   namespace: "default",
@@ -1049,8 +1054,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "string",
     minLength: 1,
     maxLength: 500,
-    pattern: "^[^/]+$",
-    description: "Key name, unique within its namespace. Dots are the usual separator; / is not allowed.",
+    description: "Key name, unique within its namespace. Dots are the usual separator. In a path, percent-encode it, / included.",
     examples: ["home.title"],
   },
   Namespace: {
@@ -1388,8 +1392,8 @@ const schemas: Record<SchemaName, JsonObject> = {
         ],
         description: text(
           "empty_target: the base text exists but the translation is empty or absent.",
-          "missing_placeholder and extra_placeholder: a {placeholder} or plural variable differs from the base text",
-          "(detail names it).",
+          "missing_placeholder and extra_placeholder: a {placeholder}, a plural variable or a placeholder of an",
+          "Android or iOS text (%1$s, %@) differs from the base text (detail names it).",
           "brace_mismatch: brace structure differs.",
           "trailing_space_mismatch: only one of the texts ends with whitespace.",
           "length_outlier: the translation is longer than 5 times the base text plus 40 characters.",
@@ -1424,7 +1428,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- import, export, machine translation -----
   FileFormat: {
     type: "string",
-    enum: ["json", "flat-json", "csv", "po", "xliff"],
+    enum: ["json", "flat-json", "csv", "po", "xliff", ...MOBILE_FORMATS],
     description: text(
       "json: nested objects, keys joined with dots.",
       "flat-json: one object mapping key to text.",
@@ -1432,6 +1436,12 @@ const schemas: Record<SchemaName, JsonObject> = {
       "po: gettext catalog where msgid is the key and msgstr the text; msgctxt is ignored. Plural entries",
       "(msgid_plural) are refused with 400: write each as one ICU plural message in a json file instead.",
       "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source.",
+      "The files of phone apps, which POST export writes back into the file the app has:",
+      "android-xml: strings.xml, with <string>, <plurals> and <string-array>, whose items have the keys name[0], name[1].",
+      "ios-strings: a .strings file.",
+      "xcstrings: an Xcode string catalog, one file for every language.",
+      "arb: a Flutter .arb file.",
+      "Plurals of android-xml and xcstrings are ICU messages here: {count, plural, one {%d file} other {%d files}}.",
     ),
   },
   ImportRequest: {
@@ -1448,8 +1458,9 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: ["object", "string"],
         description: text(
           "File content. json and flat-json: a JSON object (or the same object serialized as a string) whose values",
-          "are strings (json also allows nested objects). csv, po and xliff: the raw file text.",
-          "At most 2000 distinct keys; a key has at most 500 characters and no /.",
+          "are strings (json also allows nested objects). arb and xcstrings: the raw file text or the JSON object.",
+          "Every other format: the raw file text. At most 2000 distinct keys; a key has at most 500 characters.",
+          "The file of a phone app has at most 10,000,000 characters.",
         ),
       },
       only_missing: {
@@ -1491,6 +1502,63 @@ const schemas: Record<SchemaName, JsonObject> = {
       dry_run: { type: "boolean", const: true, description: "Present on a dry run: nothing was written." },
       new_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the file that the namespace does not have." },
       absent_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the namespace that the file does not have." },
+      left_out: {
+        ...arrayOf(schemaRef("LeftOut")),
+        description: "For the files of phone apps: strings of the file that could not be read. The rest was imported.",
+      },
+    },
+  },
+  LeftOut: {
+    type: "object",
+    required: ["key", "language", "reason"],
+    properties: {
+      key: { type: "string" },
+      language: { type: "string" },
+      reason: { type: "string", description: "Why the other side cannot hold the string, in a few words." },
+    },
+  },
+  ExportRequest: {
+    type: "object",
+    required: ["format"],
+    properties: {
+      format: { type: "string", enum: [...MOBILE_FORMATS] },
+      language: {
+        $ref: "#/components/schemas/LanguageTag",
+        description: "Required, except for xcstrings: without it the catalog gets every language of the project.",
+      },
+      namespace: {
+        $ref: "#/components/schemas/Namespace",
+        description: "Without it, all namespaces are merged; of keys with the same name, the one in default counts.",
+      },
+      data: {
+        type: ["object", "string"],
+        description: text(
+          "The file as the app has it now: its text, or for arb and xcstrings also the JSON object. Without it a",
+          "new file is written. At most 10,000,000 characters.",
+        ),
+      },
+      source: {
+        type: ["object", "string"],
+        description: text(
+          "The app's file of the base language, when data is in another one. A translation whose key neither that",
+          "file nor the project has is taken out of data. Not used for xcstrings, which holds every language.",
+        ),
+      },
+    },
+  },
+  ExportResult: {
+    type: "object",
+    required: ["format", "language", "namespace", "data", "total_entries", "left_out"],
+    properties: {
+      format: { type: "string", enum: [...MOBILE_FORMATS] },
+      language: { type: ["string", "null"], description: "null when the file holds every language." },
+      namespace: { type: ["string", "null"], description: "null when all namespaces were merged." },
+      data: { type: "string", description: "The file with the project's texts in it." },
+      total_entries: { ...COUNT, description: "The project's texts that the file holds." },
+      left_out: {
+        ...arrayOf(schemaRef("LeftOut")),
+        description: "Texts of the project that the file has no place for. What the file has for them stays as it is.",
+      },
     },
   },
   TranslateRequest: {
@@ -4048,7 +4116,9 @@ const paths: JsonObject = {
         "402 plan_limit and writes nothing. To bring a repository's files in without overwriting what",
         "translators changed, send only_missing; to see what an import would do, send dry_run. An instance older",
         "than 0.3.0 ignores only_missing, create_keys and dry_run and imports as if they were not sent: check",
-        "GET /v1/health first when that matters.",
+        "GET /v1/health first when that matters. The files of phone apps (android-xml, ios-strings, xcstrings,",
+        "arb) have strings that belong to the app alone, so there one bad entry rejects nothing: left_out names",
+        "what could not be read, and the rest is imported.",
       ),
       access: projectKey("write"),
       requestBody: jsonBodyExamples("ImportRequest", {
@@ -4071,6 +4141,10 @@ const paths: JsonObject = {
         po: {
           summary: "PO",
           value: { language: "vi", format: "po", data: 'msgid "home.title"\nmsgstr "Tìm xe buýt"\n' },
+        },
+        android: {
+          summary: "Android strings.xml",
+          value: { language: "vi", format: "android-xml", data: ANDROID_FILE("Bắt đầu") },
         },
         onlyMissing: {
           summary: "Fill only what is missing",
@@ -4109,15 +4183,23 @@ const paths: JsonObject = {
       summary: "Export translations as a file",
       description: text(
         "Serializes the non-empty translations of one language, sorted by key. The content type depends on",
-        "format: application/json for json and flat-json, text/csv for csv, text/plain for po and",
+        "format: application/json for json, flat-json, arb and xcstrings, text/csv for csv, text/plain for po and",
+        "ios-strings, application/xml for android-xml and",
         "application/xliff+xml for xliff (all UTF-8). Without namespace, all namespaces are merged and keys with",
         "the same name in different namespaces collide (xliff prefixes their unit ids with the namespace instead),",
         "so export one namespace at a time when names repeat. download=1 adds a Content-Disposition attachment",
-        "header. No side effects.",
+        "header. No side effects. A phone app has more in its files than the texts: send its file with POST to keep that.",
       ),
       access: projectKey("read"),
       parameters: [
-        parameterRef("LanguageQuery"),
+        {
+          name: "language",
+          in: "query",
+          required: false,
+          description: "Language tag; the language must exist in the project. Required, except for xcstrings: without it the catalog gets every language.",
+          schema: schemaRef("LanguageTag"),
+          example: "vi",
+        },
         {
           name: "format",
           in: "query",
@@ -4132,7 +4214,7 @@ const paths: JsonObject = {
           required: false,
           description: text(
             "Set to 1 to get a Content-Disposition attachment header with the file name",
-            "<slug>-<language>[-<namespace>].<json|csv|po|xlf>. Other values are ignored.",
+            "<slug>-<language>[-<namespace>].<json|csv|po|xlf|xml|strings|xcstrings|arb>. Other values are ignored.",
           ),
           schema: { type: "string", enum: ["1"] },
         },
@@ -4151,7 +4233,7 @@ const paths: JsonObject = {
             "application/json": {
               schema: {
                 type: "object",
-                description: "json: nested object split on dots. flat-json: flat object of key to text.",
+                description: "json: nested object split on dots. flat-json: flat object of key to text. arb and xcstrings: the file.",
               },
               examples: {
                 json: { summary: "format=json", value: { home: { start: "Bắt đầu", title: "Tìm xe buýt" } } },
@@ -4163,7 +4245,7 @@ const paths: JsonObject = {
               example: "key,text\nhome.start,Bắt đầu\nhome.title,Tìm xe buýt\n",
             },
             "text/plain": {
-              schema: { type: "string", description: "PO catalog (format=po)." },
+              schema: { type: "string", description: "PO catalog (format=po) or .strings file (format=ios-strings)." },
               example: [
                 'msgid ""',
                 'msgstr ""',
@@ -4174,6 +4256,10 @@ const paths: JsonObject = {
                 'msgstr "Bắt đầu"',
                 "",
               ].join("\n"),
+            },
+            "application/xml": {
+              schema: { type: "string", description: "Android strings.xml (format=android-xml)." },
+              example: '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="start">Bắt đầu</string>\n</resources>\n',
             },
             "application/xliff+xml": {
               schema: { type: "string" },
@@ -4194,6 +4280,43 @@ const paths: JsonObject = {
             },
           },
         },
+      },
+    }),
+    post: operation({
+      operationId: "exportIntoFile",
+      tag: "Import and export",
+      summary: "Export translations into a phone app's file",
+      description: text(
+        "Writes the project's texts into the file an app has: Android strings.xml, iOS .strings, an Xcode string",
+        "catalog or a Flutter .arb file. Only the texts that differ change in it. Comments, order, spacing and",
+        "everything that is no translation stay as they are, and strings the file does not have yet are added. A",
+        "translation is taken out of the file when the project has its key without a text in that language, or",
+        "when source, the app's file of the base language, does not have the key either. One that the project",
+        "could not take stays. Nothing is taken out of the file of the base language, since the app's code needs",
+        "the strings that one has. left_out names the texts the file has no place for, with the reason. No side",
+        "effects: it costs 1 unit like a read and does not count against the daily write budget.",
+      ),
+      access: projectKey("read"),
+      requestBody: jsonBodyExamples("ExportRequest", {
+        android: {
+          summary: "Android strings.xml",
+          value: { language: "vi", format: "android-xml", data: ANDROID_FILE("Bat dau") },
+        },
+        catalog: {
+          summary: "A new Xcode string catalog with every language",
+          value: { format: "xcstrings" },
+        },
+      }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("The file with the project's texts in it.", schemaRef("ExportResult"), {
+          format: "android-xml",
+          language: "vi",
+          namespace: null,
+          data: ANDROID_FILE("Bắt đầu"),
+          total_entries: 1,
+          left_out: [{ key: "home.title", language: "vi", reason: "has no text in en, which Android needs" }],
+        }),
       },
     }),
   },
@@ -5284,7 +5407,7 @@ function describeApi(origin: string): string {
       "owner, and one for the whole instance. By default an account may write 200,000 rows a UTC day and the",
       "instance 1,000,000. A new key with its first text writes about 12 rows, a new translation 8, a changed one",
       "4 and an unchanged one none. Once a budget is used up, POST, PUT and PATCH calls get 429 `quota_exceeded`",
-      "(`details.scope` is `account` or `instance`) until 00:00 UTC; reads, deletes, sign-in and sign-out still",
+      "(`details.scope` is `account` or `instance`) until 00:00 UTC; reads, exports, deletes, sign-in and sign-out still",
       "work. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
       "read-only and answers 503 `read_only` instead.",
     ),

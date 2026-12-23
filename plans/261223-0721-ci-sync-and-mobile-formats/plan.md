@@ -1,6 +1,6 @@
 # Safe sync for CI, and Android, iOS and Flutter files
 
-Status: part 1 built and tested, part 2 in progress, on `claude/peaceful-gauss-waai4l`. Not deployed.
+Status: both parts built and tested on `claude/peaceful-gauss-waai4l`. Not deployed.
 
 ## Outcome
 

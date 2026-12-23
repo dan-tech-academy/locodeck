@@ -85,7 +85,7 @@ export async function limitCodeCheck(c: Ctx, userId: string): Promise<void> {
 
 // A read costs 1 unit and a write 2. Work whose size shows only once it is done adds units
 // afterwards (chargeWork), so the next requests wait instead of a large one failing halfway.
-const READ_UNITS = 1;
+export const READ_UNITS = 1;
 const WRITE_UNITS = 2;
 
 export const workUnits = {

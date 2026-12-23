@@ -168,6 +168,19 @@ test("tools cover the translation workflow end to end", async () => {
   const exported = await ok(client, "export_translations", { project, language: "vi", format: "flat-json" });
   assert.equal(JSON.parse(exported.content)["home.title"], "Trang chủ");
 
+  // the files of a phone app: read, and written back into the file the app has
+  const app = '<resources>\n    <!-- top -->\n    <string name="start">Bắt đầu</string>\n    <string name="tip" product="tv">x</string>\n</resources>\n';
+  const android = await ok(client, "import_translations", { project, language: "vi", format: "android-xml", data: app, namespace: "app" });
+  assert.deepEqual(android.left_out, [{ key: "tip", language: "vi", reason: "differs by product" }]);
+  await ok(client, "set_translations", { project, language: "vi", items: [{ key: "start", text: "Đi thôi", namespace: "app" }] });
+  const back = await ok(client, "export_translations", { project, language: "vi", format: "android-xml", namespace: "app", data: app });
+  assert.equal(back.content, app.replace("Bắt đầu", "Đi thôi"));
+  assert.deepEqual(back.left_out, []);
+  const catalog = await ok(client, "export_translations", { project, format: "xcstrings", namespace: "app" });
+  assert.equal(JSON.parse(catalog.content).strings.start.localizations.vi.stringUnit.value, "Đi thôi");
+  assert.match(await toolError(client, "export_translations", { project, format: "po" }), /Missing required argument: language/);
+  assert.match(await toolError(client, "export_translations", { project, language: "vi", data: "{}" }), /leave out data/);
+
   await ok(client, "update_key", { project, key: "home.title", description: "Main heading of the home screen" });
   const keyRow = await ok(client, "list_translations", { project, q: "home.title" });
   assert.equal(keyRow.data[0].description, "Main heading of the home screen");

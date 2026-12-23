@@ -176,9 +176,6 @@ export function checkKey(key: string): void {
       key: `${key.slice(0, 60)}…`,
     });
   }
-  if (key.includes("/")) {
-    throw err(400, "validation", "Keys must not contain '/'", { key });
-  }
 }
 
 // D1 limits (https://developers.cloudflare.com/d1/platform/limits/): a statement binds at most 100

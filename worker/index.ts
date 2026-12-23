@@ -18,7 +18,7 @@ import { cleanupDeviceLogins, deviceRoutes } from "./device.ts";
 import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
 import { PAGES, movedTo } from "./site.ts";
-import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
+import { READ_UNITS, WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords, wordsPerRun } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
@@ -81,13 +81,15 @@ app.use("/v1/*", async (c, next) => {
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
+  // An export is a POST when the app's file comes with it. It writes nothing, so it counts as a read.
+  const exportFile = c.req.method === "POST" && /^\/v1\/projects\/[^/]+\/export$/.test(c.req.path);
   if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
-    await chargeRequest(c, actor);
+    await chargeRequest(c, actor, exportFile ? READ_UNITS : undefined);
     // a project API key whose creator has no access to the project now is refused, once counted
     const paused = pausedKeyError(actor);
     if (paused) throw paused;
-    if (actor && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
+    if (actor && !exportFile && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
   }
   // the D1 rows this request and its background work write count against today's write budgets
   const meter = new WriteMeter(db, writeMetrics(actor), waitUntil);

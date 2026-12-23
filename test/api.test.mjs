@@ -196,9 +196,14 @@ test("keys create, duplicate, list, pagination, rename, delete", async () => {
   const slash = await api("/v1/projects/demo-app/keys", {
     method: "POST",
     token: state.token,
-    body: { key: "a/b" },
+    body: { key: "status N/A" },
   });
-  assert.equal(slash.status, 400);
+  assert.equal(slash.status, 201);
+  const slashPath = `/v1/projects/demo-app/keys/${encodeURIComponent("status N/A")}`;
+  const described = await api(slashPath, { method: "PATCH", token: state.token, body: { description: "nothing to show" } });
+  assert.equal(described.status, 200, "a key with a slash is reached by its encoded name");
+  assert.equal((await api(`${slashPath}/screenshots`, { token: state.token })).status, 200);
+  assert.equal((await api(slashPath, { method: "DELETE", token: state.token })).status, 200);
 
   for (const k of ["home.start", "home.stop", "home.pause"]) {
     await api("/v1/projects/demo-app/keys", {

@@ -1,0 +1,132 @@
+// What the readers and writers of phone apps' translation files share (worker/mobile/index.ts).
+import { extractPluralBlocks, validateIcu } from "../icu.ts";
+import { ApiError, checkKey, err } from "../util.ts";
+
+// A string that one side has and the other cannot hold. The reason stands after the key and a colon.
+export type Unread = { key: string; reason: string };
+export type LeftOut = Unread & { language: string };
+
+// The strings of a file in one language. `has` tells whether the file has a key in any form, also one
+// that is not among the entries: it could not be read, is not for translation, or has no text here.
+export type FileStrings = { entries: { key: string; text: string }[]; unread: Unread[]; has: (key: string) => boolean };
+
+// The project's strings: every key, with its text per language tag. An empty text is not listed.
+export type Strings = Map<string, Record<string, string>>;
+
+// Whether a translation that has no text in the project goes from the file of the app. One that the
+// project never took, for a reason of its own or because the source text was left out, is not deleted.
+export type IsGone = (key: string) => boolean;
+
+// A file with the project's texts in it. `total` counts the texts it holds of those asked for.
+export type WrittenFile = { data: string; leftOut: LeftOut[]; total: number };
+
+// Thrown for a text that the other side has no place for. The message is the reason to give.
+export class Unfit extends Error {}
+
+export const reasonOf = (e: unknown): string => {
+  if (e instanceof Unfit || e instanceof ApiError) return e.message;
+  throw e;
+};
+
+// Why the project does not take this string from a file, or null when it does.
+export function refusal(key: string, text: string): string | null {
+  try {
+    checkKey(key);
+    validateIcu(text);
+    return null;
+  } catch (e) {
+    return reasonOf(e);
+  }
+}
+
+export function invalidFile(what: string, data: string, at: number): ApiError {
+  const line = data.slice(0, at).split("\n").length;
+  return err(400, "validation", `data is not ${what} (line ${line})`, { line });
+}
+
+// ---------- changing a file in place ----------
+
+export type Edit = { start: number; end: number; text: string };
+
+// The file with every edit made. Of two at the same place, the one made first comes first.
+export function applyEdits(data: string, edits: Edit[]): string {
+  let out = "";
+  let at = 0;
+  for (const edit of [...edits].sort((a, b) => a.start - b.start)) {
+    out += data.slice(at, edit.start) + edit.text;
+    at = Math.max(at, edit.end);
+  }
+  return out + data.slice(at);
+}
+
+export const newlineOf = (data: string) => (data.includes("\r\n") ? "\r\n" : "\n");
+
+// The white space before `at` when nothing else stands on its line, else null.
+export function indentAt(data: string, at: number): string | null {
+  let start = at;
+  while (data[start - 1] === " " || data[start - 1] === "\t") start--;
+  return start === 0 || data[start - 1] === "\n" ? data.slice(start, at) : null;
+}
+
+// Takes out what stands between `start` and `end`: whole lines when nothing but a comment is behind
+// it. The comment right above goes too, unless the next line is another string: then it heads them all.
+// `note` is where that comment stands, `another` what a string begins with.
+export function removeLines(data: string, start: number, end: number, note: { start: number; end: number } | null, another: RegExp): Edit {
+  const indent = indentAt(data, start);
+  const rest = /[ \t]*(?:(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/|<!--(?:(?!-->).)*-->)[ \t]*)?(?:\r?\n|$)/y;
+  rest.lastIndex = end;
+  const tail = indent === null ? null : rest.exec(data);
+  if (indent === null || !tail) return { start, end, text: "" };
+  const to = end + tail[0].length;
+  const heading = note && indentAt(data, note.start);
+  const above = typeof heading === "string" && /^[ \t]*\r?\n[ \t]*$/.test(data.slice(note!.end, start));
+  const next = to + /^[ \t]*/.exec(data.slice(to, to + 200))![0].length;
+  const headsAll = another.test(data.slice(next, next + 2));
+  return { start: above && !headsAll ? note!.start - heading.length : start - indent.length, end: to, text: "" };
+}
+
+// Puts `item` before what starts at `at`: on a line of its own when that has one.
+export function insertBefore(data: string, at: number, item: string, indent: string): Edit {
+  const before = indentAt(data, at);
+  if (before === null) return { start: at, end: at, text: item };
+  const line = at - before.length;
+  return { start: line, end: line, text: `${indent}${item}${newlineOf(data)}` };
+}
+
+// ---------- plurals ----------
+
+export const QUANTITIES = ["zero", "one", "two", "few", "many", "other"];
+
+// Whether a text is an ICU message with cases, which an app that prints it as it is would show raw
+export const hasCases = (text: string) => /\{\s*\w+\s*,\s*(?:plural|select|selectordinal)\s*,/.test(text);
+
+// The forms of a plural as one ICU message. A "#" in a form is only a character, which ICU writes
+// '#', because # alone prints the count.
+export function pluralMessage(forms: Map<string, string>): string {
+  for (const form of forms.values()) {
+    validateIcu(form);
+    if (hasCases(form)) throw new Unfit("has a plural inside a plural");
+  }
+  const cases = QUANTITIES.filter((q) => forms.has(q)).map((q) => `${q} {${forms.get(q)!.replace(/#/g, "'#'")}}`);
+  return `{count, plural, ${cases.join(" ")}}`;
+}
+
+// The other way round: the forms of a text, or null when it has no cases. `count` prints the number
+// and `platform` names who reads the forms. What stands around the plural goes into every form. The
+// app gives the number once, so a form that prints it twice, or numbers its values, numbers it too.
+export function pluralForms(text: string, count: string, platform: string): Map<string, string> | null {
+  if (!hasCases(text)) return null;
+  const blocks = extractPluralBlocks(text);
+  if (blocks.length !== 1) throw new Unfit(`has ${blocks.length ? "more than one plural" : "a select"}, which ${platform} has no place for`);
+  const [{ start, end, cases }] = blocks;
+  if (hasCases(text.slice(0, start) + text.slice(end))) throw new Unfit(`has a select, which ${platform} has no place for`);
+  const forms = new Map<string, string>();
+  for (const [name, body] of Object.entries(cases)) {
+    if (!QUANTITIES.includes(name)) throw new Unfit(`has a case for ${name}, which ${platform} has no place for`);
+    if (hasCases(body)) throw new Unfit(`has a select, which ${platform} has no place for`);
+    const whole = (number: string) => text.slice(0, start) + body.replace(/'#'|#/g, (m) => (m === "#" ? number : "#")) + text.slice(end);
+    const numbered = (body.replace(/'#'/g, "").match(/#/g) ?? []).length > 1 || /%\d+\$/.test(whole(""));
+    forms.set(name, whole(numbered ? count.replace("%", "%1$$") : count));
+  }
+  return forms;
+}

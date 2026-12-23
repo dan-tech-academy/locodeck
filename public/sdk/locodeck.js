@@ -99,7 +99,9 @@
         cat = count === 1 ? "one" : "other";
       }
       var body = b.cases["=" + count] || b.cases[cat] || b.cases.other || "";
-      var rendered = body.replace(/#/g, String(count)).replace(/\{\s*([A-Za-z_]\w*)\s*\}/g, function (_, n) {
+      var rendered = body.replace(/'#'|#/g, function (mark) {
+        return mark === "#" ? String(count) : "#";
+      }).replace(/\{\s*([A-Za-z_]\w*)\s*\}/g, function (_, n) {
         return vars[n] === undefined ? "{" + n + "}" : String(vars[n]);
       });
       out = out.slice(0, b.start) + rendered + out.slice(b.end);
