@@ -31,6 +31,8 @@ export const standIn = {
   requests: [],
   // answers this instead of the real thing, per path: { status, body }
   broken: new Map(),
+  // how many requests to a path are turned away with 429 before one is looked at
+  busy: new Map(),
 };
 
 // People as these tests describe them. Google: { sub, email, email_verified, name } and any claim to
@@ -104,6 +106,11 @@ async function answer(req) {
   const path = url.pathname;
   standIn.requests.push({ path, authorization: req.headers.authorization, agent: req.headers["user-agent"], body });
   if (standIn.broken.has(path)) return standIn.broken.get(path);
+  const busy = standIn.busy.get(path) ?? 0;
+  if (busy > 0) {
+    standIn.busy.set(path, busy - 1);
+    return { status: 429, body: "Too many requests" };
+  }
   if (what === "token" && req.method === "POST") return exchange(provider, new URLSearchParams(body));
   const person = accessTokens.get(/^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1]);
   if (provider !== "github" || !person) return { status: 401, body: { message: "Bad credentials" } };

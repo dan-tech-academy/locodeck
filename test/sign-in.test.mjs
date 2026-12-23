@@ -395,6 +395,16 @@ test("a code from another browser, a used one and one of the other provider are 
   expectError(await post("/v1/auth/providers/gitlab", used), 404, "not_found");
 });
 
+test("a provider that turns requests away for a moment is asked again with the same code", { skip: SKIP }, async () => {
+  const person = githubPerson("patient", addressOf("patient"));
+  standIn.busy.set("/github/token", 2).set("/github/user", 1).set("/github/emails", 1);
+  assert.equal(expectStatus(await signIn("github", person), 200).created, true);
+  standIn.busy.set("/github/token", 3);
+  expectError(await signIn("github", person), 502, "provider_unavailable");
+  assert.equal(standIn.busy.get("/github/token"), 0, "it is asked three times at most");
+  expectStatus(await signIn("github", person), 200);
+});
+
 test("a provider that fails, or vouches for someone at another client, signs nobody in", { skip: SKIP }, async () => {
   const past = Math.floor(Date.now() / 1000) - 10;
   for (const claims of [{ aud: "another-client" }, { iss: "https://accounts.google.example" }, { exp: past }, { exp: "soon" }, { sub: "" }, { sub: 5 }]) {

@@ -110,13 +110,29 @@ export const noVerifiedEmail = (name: string): ApiError =>
 // What a provider answers when this instance is set up wrong, which only its operator can mend.
 const SETUP_ERRORS = new Set(["invalid_client", "unauthorized_client", "incorrect_client_credentials", "redirect_uri_mismatch", "application_suspended"]);
 
+// GitHub now and then answers 429 to a Worker, which shares its address with others at Cloudflare. It
+// has not looked at the request then, so the same code can be sent again.
+const RETRY_AFTER_MS = [300, 1200];
+
+const patiently =
+  (fetcher: Fetcher): Fetcher =>
+  async (url, init) => {
+    for (const wait of RETRY_AFTER_MS) {
+      const res = await fetcher(url, init);
+      if (res.status !== 429) return res;
+      await res.body?.cancel();
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+    return fetcher(url, init);
+  };
+
 // Trades the code a person came back with for who they are at the provider. The provider's tokens are
 // used here and forgotten.
 export async function personFrom(
   env: Bindings,
   id: ProviderId,
   { code, verifier, origin }: { code: string; verifier: string; origin: string },
-  fetcher: Fetcher = (url, init) => fetch(url, init),
+  fetcher: Fetcher = patiently((url, init) => fetch(url, init)),
 ): Promise<Person> {
   const p = configured(env, id);
   if (!p) throw err(404, "not_found", "This instance has no such sign-in provider");
@@ -186,7 +202,7 @@ async function githubPerson(tokens: Tokens, _clientId: string, at: Provider["at"
   if (!userRes.ok) throw new Error(`user request answered ${userRes.status}`);
   const user = (await userRes.json()) as { id?: unknown; login?: unknown; name?: unknown };
   if (typeof user.id !== "number" || !Number.isSafeInteger(user.id) || user.id < 1) throw new Error("no user id");
-  if (emailsRes.status >= 500) throw new Error(`emails request answered ${emailsRes.status}`);
+  if (emailsRes.status >= 500 || emailsRes.status === 429) throw new Error(`emails request answered ${emailsRes.status}`);
   const emails: unknown = emailsRes.ok ? await emailsRes.json() : [];
   const primary = (Array.isArray(emails) ? emails : []).find((e) => e?.primary === true && e?.verified === true);
   const login = cleanName(user.login, "GitHub");
