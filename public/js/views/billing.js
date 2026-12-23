@@ -22,6 +22,7 @@ import {
   isUnlimited,
   ownSeatPrice,
   packLabel,
+  packRow,
   planColor,
   planName,
   planRank,
@@ -305,10 +306,10 @@ export function seatsPanel(account, plans = [], { inputId = "seat-count", value 
 
 // ---------- the page ----------
 
-const packButton = (p, i) => {
+const packButton = (p, i, size) => {
   const n = packLabel(p.credits);
   const price = priceLabel(p.price);
-  return html`<button type="button" class="buy l-${PACK_COLORS[i % PACK_COLORS.length]}" style="--size:calc(${PACK_SIZES[Math.min(i, PACK_SIZES.length - 1)]}px * var(--packs, 1))" data-action="pack" data-product="${p.id}" aria-label="${n} ${price || "No price"}, buy ${fmtNumber(p.credits)} credits"><span class="shape s-cookie12"><span class="num">${n}</span></span> <b class="t-title num">${price || "No price"}</b></button>`;
+  return html`<button type="button" class="buy l-${PACK_COLORS[i % PACK_COLORS.length]}" style="${size}" data-action="pack" data-product="${p.id}" aria-label="${n} ${price || "No price"}, buy ${fmtNumber(p.credits)} credits"><span class="shape s-cookie12"><span class="num">${n}</span></span> <b class="t-title num">${price || "No price"}</b></button>`;
 };
 
 export async function render(ctx) {
@@ -342,6 +343,7 @@ export async function render(ctx) {
 
   const plans = (Array.isArray(catalog?.plans) ? catalog.plans : []).slice().sort((a, b) => planRank(a.id) - planRank(b.id));
   const packs = Array.isArray(catalog?.credit_packs) ? catalog.credit_packs : [];
+  const packSizes = packRow(packs, PACK_SIZES);
   // the account's own plan, if the catalog could not be read whole
   const planOf = (id) => plans.find((p) => p.id === id) || { id, name: planName(id), words: account.limits?.words, monthly_credits: account.limits?.monthly_credits, api_keys_per_project: account.limits?.api_keys_per_project };
   const nameOf = (id) => planOf(id).name || planName(id);
@@ -403,7 +405,9 @@ export async function render(ctx) {
     const fill = (id, g, act) => {
       const el = at(`[data-gauge="${id}"]`);
       el.querySelector(".wave").style.setProperty("--level", Math.round(g.level ?? 0));
-      el.querySelector("[data-n]").textContent = g.n;
+      const n = el.querySelector("[data-n]");
+      n.textContent = g.n;
+      n.style.setProperty("--chars", g.n.length);
       el.querySelector("[data-line]").textContent = g.line;
       setHtml(el.querySelector("[data-act]"), act);
     };
@@ -433,7 +437,7 @@ export async function render(ctx) {
         ${gauge("words", "Words", "mint")}
         ${gauge("credits", "AI credits", "amber")}
         <section class="tile tile--lang l-pink bill__seats" data-seats>${seatsPanel(account, plans, { inputId: seatInputId, value: seatValue })}</section>
-        ${packs.length ? html`<section class="tile bill__packs"><div class="list__top"><h2 class="t-title">More credits</h2><span class="chip">1 credit, 1 word, 1 language</span></div><div class="buys">${packs.map(packButton)}</div></section>` : ""}
+        ${packs.length ? html`<section class="tile bill__packs"><div class="list__top"><h2 class="t-title">More credits</h2><span class="chip">1 credit, 1 word, 1 language</span></div><div class="buys fitrow" style="${packSizes.row}">${packs.map((p, i) => packButton(p, i, packSizes.each[i]))}</div></section>` : ""}
       </div>
       ${account.portal ? html`<div class="row">${portalButton(account)}</div>` : ""}`,
     );

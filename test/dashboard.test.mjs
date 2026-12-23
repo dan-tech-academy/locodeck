@@ -591,6 +591,15 @@ test("the plan page starts with the way to pay chosen on Pricing, else the accou
   assert.equal(intervalFor(paying("year"), seatPlans[1], "month"), "year", "bought by the year before that went off sale");
 });
 
+test("a row of credit packs tells the styles how wide each pack is and all of them together", () => {
+  const { packRow } = plans;
+  const packs = (n) => Array.from({ length: n }, () => ({}));
+  assert.deepEqual(packRow(packs(3), [104, 140, 184]), { row: "--n:3;--all:428", each: ["--px:104", "--px:140", "--px:184"] });
+  // every pack after the last size has that size
+  assert.deepEqual(packRow(packs(4), [100, 200]), { row: "--n:4;--all:700", each: ["--px:100", "--px:200", "--px:200", "--px:200"] });
+  assert.deepEqual(packRow([], [100]), { row: "--n:0;--all:0", each: [] });
+});
+
 test("without Polar the pricing page shows the list prices and its own packs, and with Polar only what it sells", () => {
   const { priceList, planFigures, packLabel } = plans;
   const limits = [{ id: "free", words: 20000 }, { id: "plus", words: 100000 }, { id: "pro", words: null }];

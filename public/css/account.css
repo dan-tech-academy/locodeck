@@ -46,7 +46,8 @@
 
 .gauge { container-type: inline-size; }
 .bill > .gauge { gap: 4px; }
-.gauge__n { margin-top: auto; font-size: min(4.75rem, 25cqi); font-weight: 830; letter-spacing: -0.06em; line-height: 1; }
+/* a long number takes the size that fits the tile, in the same line, as the price does */
+.gauge__n { --line: min(4.75rem, 25cqi); margin-top: auto; font-size: min(var(--line), 164cqi / var(--chars, 1)); font-weight: 830; letter-spacing: -0.06em; line-height: var(--line); }
 .gauge > [data-act]:not(:empty) { margin-top: 14px; }
 
 .bill > :is(.bill__seats, .bill__packs) { min-height: 312px; }
@@ -61,7 +62,8 @@
 .faces--big .is-new { background: color-mix(in srgb, var(--block) 70%, transparent); color: var(--l-on); }
 .faces--big > b { margin-inline-start: 12px; }
 
-.buys { display: flex; align-items: center; justify-content: space-around; gap: 16px; }
+.bill__packs { container-type: inline-size; }
+.buys { display: flex; align-items: center; justify-content: space-around; }
 .buy { appearance: none; display: grid; justify-items: center; gap: 10px; padding: 0; border: 0; border-radius: 40px; background: none; color: inherit; cursor: pointer; }
 .buy .shape { --size: inherit; background: var(--l-wave); color: var(--l-on); font-size: calc(var(--size) * 0.24); font-weight: 800; letter-spacing: -0.04em; transition: clip-path 0.55s var(--spring), scale 0.35s var(--spring-fast); }
 .buy:hover .shape { --s: var(--shape-circle); scale: 1.04; }
@@ -236,7 +238,7 @@
   .bill__packs .list__top { flex-wrap: wrap; }
   .faces--big .shape { --size: 56px; }
   .faces--big .icon { width: 24px; height: 24px; }
-  .buys { --packs: 0.62; gap: 8px; }
+  .buys { --scale: 0.62; --between: 8px; }
   .calls__tags .btn { --h: 44px; padding: 0 16px; font-size: 0.9375rem; }
   .call { flex-wrap: wrap; gap: 6px 12px; padding: 14px 20px 16px 14px; border-radius: 28px; }
   .call b { flex: 1; min-width: 0; }
