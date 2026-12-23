@@ -4,7 +4,7 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onUnauthorized } from "./api.js";
 import { createShell } from "./shell.js";
-import { clearSession, getAuthConfig, logout } from "./session.js";
+import { clearSession, getAuthConfig, logout, servedData } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
@@ -15,11 +15,15 @@ const clean = withoutPolarToken(location.href);
 if (clean) history.replaceState(history.state, "", clean);
 
 const app = document.getElementById("app");
+// the public page the Worker sent with this document, if it sent one, and its title
+const page = servedData()?.page || "";
+const pageTitle = document.title;
 
 const view = (name) => () => import(`./views/${name}.js`);
 
 // Public pages. `site` ones are there only where the instance names who runs it, `billing` also
-// where it sells plans; anywhere else they lead to log in.
+// where it sells plans; anywhere else they lead to log in. Where they are there, each is a document of
+// its own that the Worker sends drawn (worker/pages/), and its route only makes it move.
 const bare = { layout: "bare", public: true };
 defineRoute("/", view("landing"), { ...bare, site: true });
 defineRoute("/pricing", view("pricing"), { ...bare, site: true, billing: true });
@@ -67,9 +71,10 @@ let current = null;
 let seq = 0;
 let firstRender = true;
 
-function setTitle(...parts) {
-  document.title = [...parts.filter(Boolean), "locodeck"].join(" · ");
-}
+// A page the Worker sent keeps the title it came with.
+const setTitle = (path) => (...parts) => {
+  document.title = path === page ? pageTitle : [...parts.filter(Boolean), "locodeck"].join(" · ");
+};
 
 // Where a visit to this address goes instead, or "" to stay.
 async function redirectOf(path, query, route) {
@@ -94,6 +99,11 @@ async function render() {
   const route = match?.route;
   const elsewhere = await redirectOf(path, query, route);
   if (mySeq !== seq) return;
+  // the old address of a page that has one of its own now: #/pricing, on any document but its own
+  if (route?.site && !elsewhere && path !== "/" && path !== page && (await getAuthConfig()).site) {
+    location.replace(path);
+    return;
+  }
   if (elsewhere) {
     navigate(elsewhere, { replace: true });
     return;
@@ -111,10 +121,13 @@ async function render() {
     shell.unmount();
     container = app;
   }
-  // the shell brings its own <main>
-  const root = document.createElement(layout === "shell" ? "div" : "main");
-  root.className = layout === "shell" ? "view" : "view view--bare";
-  container.replaceChildren(root);
+  // the shell brings its own <main>, and a page the Worker sent is there already
+  const drawn = firstRender && path === page ? app.querySelector("main") : null;
+  const root = drawn || document.createElement(layout === "shell" ? "div" : "main");
+  if (!drawn) {
+    root.className = layout === "shell" ? "view" : "view view--bare";
+    container.replaceChildren(root);
+  }
   if (!firstRender) window.scrollTo(0, 0);
 
   const ctx = {
@@ -123,7 +136,8 @@ async function render() {
     query,
     route,
     signal: controller.signal,
-    setTitle,
+    served: Boolean(drawn),
+    setTitle: setTitle(path),
     navigate,
     // a page that was left has nothing to draw again
     rerender: () => (controller.signal.aborted ? undefined : render()),
@@ -141,7 +155,7 @@ async function render() {
 
   try {
     if (!route) {
-      setTitle("Page not found");
+      ctx.setTitle("Page not found");
       setHtml(
         root,
         emptyState({ page: true, icon: "search", palette: "violet", title: "Nothing here", actions: html`<a class="btn btn--lang btn--lg" href="#/projects">Projects</a>` }),
@@ -158,7 +172,7 @@ async function render() {
     if (controller.signal.aborted || e?.name === "AbortError" || mySeq !== seq) return;
     if (e?.status === 401) return;
     // a paused member is expected, not a failure: the page names the project it explains
-    if (isSeatSuspended(e) && match?.params.slug) setTitle("Access paused", match.params.slug);
+    if (isSeatSuspended(e) && match?.params.slug) ctx.setTitle("Access paused", match.params.slug);
     else console.warn(e);
     setHtml(root, errorState(e, { page: true }));
   } finally {
@@ -183,4 +197,4 @@ onUnauthorized(() => {
 });
 
 installGlobalUi();
-startRouter(render);
+startRouter(render, { page: page || "/" });

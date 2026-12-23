@@ -1,6 +1,7 @@
 // The front page: a small app in six languages. Its strings open for editing where they stand, and
-// the language's water rises with every one that gets a translation, as in the dashboard.
-import { REPO_URL, siteFoot, siteTop } from "../site.js";
+// the language's water rises with every one that gets a translation, as in the dashboard. The Worker
+// sends the page as it looks at first (landingPage), and the browser makes it move.
+import { REPO_URL, card, faqSection, siteFoot, siteTop } from "../site.js";
 import { html, on } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langLook, langShape, wave } from "../ui/look.js";
@@ -78,7 +79,7 @@ const at = (n, content) => html`<span class="in" style="--n:${n}">${content}</sp
 const row = (n, source, target, glyph, cls = "") =>
   html`<div class="line in${cls}" style="--n:${n}"><span>${source}</span><span${target ? html` lang="ja"` : html` class="muted"`}>${target || "Missing"}${glyph}</span></div>`;
 
-const WAYS = {
+export const WAYS = {
   Dashboard: html`${row(0, "Good morning", "おはようございます", icon("check-double"))}
     ${row(1, "Next bus", "次のバス", icon("check"))}
     ${row(2, "Remind me", "通知する", html`<span class="btn btn--lang btn--sm" aria-hidden="true">Save</span>`, " is-open")}
@@ -98,28 +99,70 @@ const HELLO = [
   ["fr", "Bonjour", "width:196px;height:196px;font-size:2.125rem;right:506px;bottom:116px"],
 ];
 
+// Pages people come for with one kind of file or one way to work in mind.
+const DOORS = [
+  ["/formats/android-strings-xml", "Android", "strings.xml", "lime", "cookie9", "code"],
+  ["/formats/xcstrings", "iOS", ".xcstrings, .strings", "sky", "pentagon", "code"],
+  ["/formats/flutter-arb", "Flutter", ".arb", "peri", "gem", "code"],
+  ["/features/mcp-server", "AI agents", "MCP server", "violet", "clover", "bot"],
+  ["/features/cli", "Terminal", "One small CLI", "mint", "cookie6", "terminal"],
+  ["/features/github-actions", "GitHub Actions", "Translations by pull request", "amber", "sunny", "github"],
+  ["/features/in-context-editing", "In your app", "Alt + click to edit", "pink", "flower", "cursor"],
+  ["/features/review", "Review", "Approve, reject, history", "coral", "cookie4", "check-double"],
+];
+
+export const HOME_FAQ = [
+  { question: "Is locodeck open source?", answer: "Yes, under the MIT license. The hosted version and the one you run yourself on Cloudflare are the same code." },
+  { question: "Does it work with Claude Code and Cursor?", answer: "Yes. locodeck is a remote MCP server. Add its address, sign in, and your agent reads, writes and checks translations." },
+  { question: "What does it cost?", answer: "Free up to 20,000 words, with every feature. Plus is $9 a month for 100,000 words, and Pro is $29 a month without a word limit." },
+  { question: "Which files can it read?", answer: "JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings, .stringsdict and .xcstrings, and Flutter .arb. It writes them back too." },
+  { question: "How is it different from Tolgee?", answer: "Every locodeck feature is on every plan, the free one too. Tolgee has a glossary, more context for its AI translation and more integrations." },
+];
+
 const group = (label, attr, items, chosen, size = "") =>
   html`<div class="group" role="group" aria-label="${label}">${items.map((name) => html`<button type="button" class="btn${size}" data-${attr}="${name}" aria-pressed="${name === chosen ? "true" : "false"}">${name}</button>`)}</div>`;
 
-export function render(ctx) {
-  ctx.setTitle();
-  const { root, signal } = ctx;
-  const texts = Object.fromEntries(LANGS.map((l) => [l.tag, Object.fromEntries(ALL.filter((k) => !l.gaps.includes(k)).map((k) => [k, l.text[k]]))]));
-  const share = (tag) => Math.round((Object.keys(texts[tag]).length / ALL.length) * 100);
-  let lang = LANGS[1];
-  let editing = "";
-  let filling = 0;
+// What every language has at first.
+const firstTexts = () => Object.fromEntries(LANGS.map((l) => [l.tag, Object.fromEntries(ALL.filter((k) => !l.gaps.includes(k)).map((k) => [k, l.text[k]]))]));
+const shareOf = (texts) => Math.round((Object.keys(texts).length / ALL.length) * 100);
+const FIRST_LANG = LANGS[1];
+const FIRST_FORMAT = "XLIFF";
 
-  const str = (key, cls = "") => html`<button type="button" class="str${cls}" data-str="${key}"></button>`;
-  root.innerHTML = String(html`<div class="site">
-    <section class="hero" data-hero>
-      ${wave(0, "xl")}
-      ${siteTop({ page: "#/", tone: "lang", cls: "" })}
+// How a string of the sample app shows: its text, and in English while it has none in this language.
+function shown(lang, texts, key) {
+  const text = (texts[key] ?? KEYS[key][1]).replace("{min}", "4");
+  const missing = texts[key] === undefined;
+  return { text, missing, lang: missing ? "en" : lang.tag, label: missing ? `${text}. Missing in ${lang.en}, add it` : `${text}. Edit` };
+}
+const langLabel = (l, percent) => `${l.tag.toUpperCase()} ${percent}%, ${l.en}`;
+const fillLabel = (left) => html`${icon(left ? "sparkle" : "check")}<span>${left ? `Fill ${left} missing` : `All ${ALL.length} done`}</span>`;
+const formatBody = (name) => FORMATS.find(([n]) => n === name)[1];
+
+const min = html`<span class="hole">{min}</span>`;
+export const catchDemo = (fixed) => html`<div class="catch__demo"><p>in ${min} min</p><p><span lang="ja">あと${fixed ? min : ""}分</span>${fixed ? html`<span class="chip chip--good">${icon("check")}Good</span>` : html`<span class="chip chip--warn">${icon("alert-triangle")}{min} missing</span>`}</p></div>`;
+const catchTile = (fixed) => html`<h2 class="t-display">${fixed ? "Found it." : "Lost a {min}?"}</h2>${catchDemo(fixed)}<button type="button" class="btn btn--ink btn--lg" data-fix="${fixed ? "" : "yes"}">${fixed ? "Break it again" : "Put it back"}</button>`;
+
+// The page as it looks before anyone touches it.
+export function landingPage() {
+  const texts = firstTexts();
+  const lang = FIRST_LANG;
+  const mine = texts[lang.tag];
+  const str = (key, cls = "") => {
+    const s = shown(lang, mine, key);
+    return html`<button type="button" class="str${cls}${s.missing ? " is-missing" : ""}" data-str="${key}" lang="${s.lang}" aria-label="${s.label}">${s.text}</button>`;
+  };
+  return html`<div class="site">
+    <section class="hero l-${langLook(lang.tag).palette}" data-hero>
+      ${wave(shareOf(mine), "xl")}
+      ${siteTop({ page: "/", tone: "lang", cls: "" })}
       <div class="hero__grid">
         <div class="hero__say">
-          <h1 class="t-hero">Your app in<br><button type="button" class="hero__lang" data-next></button></h1>
-          <div class="deck" role="group" aria-label="Language">${LANGS.map((l) => html`<button type="button" class="lang l-${langLook(l.tag).palette}" data-lang="${l.tag}">${langShape(l.tag, { level: 0, own: false })} <span class="num" data-share></span></button>`)}</div>
-          <a class="btn btn--lang btn--xl" href="#/signup"><span>Start free</span>${icon("arrow-right")}</a>
+          <h1 class="t-hero">Your app in<br><button type="button" class="hero__lang" data-next lang="${lang.tag}" aria-label="${lang.name}, next language">${lang.name}</button></h1>
+          <div class="deck" role="group" aria-label="Language">${LANGS.map((l) => {
+            const percent = shareOf(texts[l.tag]);
+            return html`<button type="button" class="lang l-${langLook(l.tag).palette}" data-lang="${l.tag}" aria-pressed="${String(l === lang)}" aria-label="${langLabel(l, percent)}">${langShape(l.tag, { level: percent, own: false })} <span class="num" data-share>${percent}%</span></button>`;
+          })}</div>
+          <a class="btn btn--lang btn--xl" href="/#/signup"><span>Start free</span>${icon("arrow-right")}</a>
         </div>
         <div class="hero__app">
           <div class="phone">
@@ -137,7 +180,7 @@ export function render(ctx) {
               <button type="submit" class="btn btn--lang btn--lg btn--wide">Save</button>
             </form>
           </div>
-          <button type="button" class="btn btn--ink btn--lg fill" data-fill></button>
+          <button type="button" class="btn btn--ink btn--lg fill" data-fill>${fillLabel(ALL.length - Object.keys(mine).length)}</button>
         </div>
       </div>
     </section>
@@ -149,20 +192,37 @@ export function render(ctx) {
 
     <div class="pair">
       <section class="tile formats">
-        <h2 class="t-display">JSON in. <span class="nowrap"><span data-format-name></span> out.</span></h2>
-        <pre class="codebox" tabindex="0" data-format-body></pre>
-        <div class="formats__pick">${group("File format", "format", FORMATS.slice(0, 5).map(([name]) => name), "XLIFF")}${group("File format of an app", "format", FORMATS.slice(5).map(([name]) => name))}</div>
+        <h2 class="t-display">JSON in. <span class="nowrap"><span data-format-name>${FIRST_FORMAT}</span> out.</span></h2>
+        <pre class="codebox" tabindex="0" data-format-body>${formatBody(FIRST_FORMAT)}</pre>
+        <div class="formats__pick">${group("File format", "format", FORMATS.slice(0, 5).map(([name]) => name), FIRST_FORMAT)}${group("File format of an app", "format", FORMATS.slice(5).map(([name]) => name))}</div>
       </section>
-      <section class="tile catch" data-catch></section>
+      <section class="tile catch" data-catch>${catchTile(false)}</section>
     </div>
+
+    <section class="tile onward"><h2 class="t-display">Built for your files.</h2>
+      <div class="cards">${DOORS.map(([href, label, text, palette, shape, glyph]) => card({ href, label, text, look: { palette, shape, icon: glyph } }))}</div>
+    </section>
+
+    ${faqSection("Good to know.", HOME_FAQ, { big: true })}
 
     <section class="tile close">
       <div class="hello" aria-hidden="true">${HELLO.map(([tag, word, style]) => html`<span class="shape s-${langLook(tag).shape} l-${langLook(tag).palette}" lang="${tag}" style="${style}"><span>${word}</span></span>`)}</div>
       <h2 class="t-hero">20,000 words free.</h2>
-      <div class="row"><a class="btn btn--block btn--xl" href="#/signup"><span>Start free</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="${REPO_URL}">${icon("github")}<span>Host it yourself</span></a></div>
+      <div class="row"><a class="btn btn--block btn--xl" href="/#/signup"><span>Start free</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="${REPO_URL}">${icon("github")}<span>Host it yourself</span></a></div>
     </section>
     ${siteFoot()}
-    </div>`);
+    </div>`;
+}
+
+export function render(ctx) {
+  ctx.setTitle();
+  const { root, signal } = ctx;
+  const texts = firstTexts();
+  const share = (tag) => shareOf(texts[tag]);
+  let lang = FIRST_LANG;
+  let editing = "";
+  let filling = 0;
+  if (!ctx.served) root.innerHTML = String(landingPage());
 
   const $ = (s) => root.querySelector(s);
   const hero = $("[data-hero]");
@@ -183,23 +243,22 @@ export function render(ctx) {
       const l = LANGS.find((x) => x.tag === b.dataset.lang);
       const percent = share(l.tag);
       b.setAttribute("aria-pressed", String(l === lang));
-      b.setAttribute("aria-label", `${l.tag.toUpperCase()} ${percent}%, ${l.en}`);
+      b.setAttribute("aria-label", langLabel(l, percent));
       b.querySelector(".wave").style.setProperty("--level", percent);
       b.querySelector("[data-share]").textContent = `${percent}%`;
     }
     for (const b of root.querySelectorAll("[data-str]")) {
       const key = b.dataset.str;
-      const text = (mine[key] ?? KEYS[key][1]).replace("{min}", "4");
-      const missing = mine[key] === undefined;
-      b.textContent = text;
-      b.lang = missing ? "en" : lang.tag;
-      b.setAttribute("aria-label", missing ? `${text}. Missing in ${lang.en}, add it` : `${text}. Edit`);
-      b.classList.toggle("is-missing", missing);
+      const s = shown(lang, mine, key);
+      b.textContent = s.text;
+      b.lang = s.lang;
+      b.setAttribute("aria-label", s.label);
+      b.classList.toggle("is-missing", s.missing);
       b.classList.toggle("is-new", key === fresh);
     }
     const left = ALL.length - Object.keys(mine).length;
     fill.classList.toggle("is-done", !left);
-    fill.innerHTML = String(html`${icon(left ? "sparkle" : "check")}<span>${left ? `Fill ${left} missing` : `All ${ALL.length} done`}</span>`);
+    fill.innerHTML = String(fillLabel(left));
   }
 
   function pick(l) {
@@ -268,29 +327,17 @@ export function render(ctx) {
     stage.innerHTML = String(WAYS[b.dataset.way]);
   }, { signal });
 
-  const showFormat = (name) => {
-    $("[data-format-name]").textContent = name;
-    $("[data-format-body]").textContent = FORMATS.find(([n]) => n === name)[1];
-  };
   on(root, "click", "[data-format]", (e, b) => {
     press("format", b);
-    showFormat(b.dataset.format);
+    $("[data-format-name]").textContent = b.dataset.format;
+    $("[data-format-body]").textContent = formatBody(b.dataset.format);
   }, { signal });
 
-  const min = html`<span class="hole">{min}</span>`;
-  const showCatch = (fixed) => {
+  on(root, "click", "[data-fix]", (e, b) => {
+    const fixed = b.dataset.fix === "yes";
     const tile = $("[data-catch]");
     tile.classList.toggle("is-ok", fixed);
-    tile.innerHTML = String(html`<h2 class="t-display">${fixed ? "Found it." : "Lost a {min}?"}</h2>
-      <div class="catch__demo"><p>in ${min} min</p><p><span lang="ja">あと${fixed ? min : ""}分</span>${fixed ? html`<span class="chip chip--good">${icon("check")}Good</span>` : html`<span class="chip chip--warn">${icon("alert-triangle")}{min} missing</span>`}</p></div>
-      <button type="button" class="btn btn--ink btn--lg" data-fix="${fixed ? "" : "yes"}">${fixed ? "Break it again" : "Put it back"}</button>`);
-  };
-  on(root, "click", "[data-fix]", (e, b) => {
-    showCatch(b.dataset.fix === "yes");
+    tile.innerHTML = String(catchTile(fixed));
     $("[data-fix]").focus({ preventScroll: true });
   }, { signal });
-
-  paint();
-  showFormat("XLIFF");
-  showCatch(false);
 }

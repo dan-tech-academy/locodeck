@@ -1,0 +1,778 @@
+{
+ "/home": {
+  "palette": "coral",
+  "label": "Open source translation for apps",
+  "heading": "Your app, in every language.",
+  "shapes": [
+   {
+    "shape": "cookie9",
+    "size": 340,
+    "right": 36,
+    "top": 40,
+    "palette": "coral",
+    "mark": "Xin chào",
+    "hello": true
+   },
+   {
+    "shape": "sunny",
+    "size": 218,
+    "right": 262,
+    "top": 300,
+    "palette": "amber",
+    "mark": "¡Hola!",
+    "hello": true
+   },
+   {
+    "shape": "flower",
+    "size": 290,
+    "right": -36,
+    "top": 346,
+    "palette": "pink",
+    "mark": "こんにちは",
+    "hello": true
+   }
+  ]
+ },
+ "/pricing": {
+  "palette": "mint",
+  "label": "Pricing",
+  "heading": "Free to start.",
+  "shapes": [
+   {
+    "shape": "cookie12",
+    "size": 430,
+    "right": 40,
+    "top": 100,
+    "mark": "20K"
+   }
+  ]
+ },
+ "/terms": {
+  "palette": "peri",
+  "label": "Terms",
+  "heading": "Fair terms.",
+  "shapes": [
+   {
+    "shape": "square",
+    "size": 380,
+    "right": 60,
+    "top": 125,
+    "icon": "file-text"
+   }
+  ]
+ },
+ "/privacy": {
+  "palette": "sky",
+  "label": "Privacy",
+  "heading": "Who sees what?",
+  "shapes": [
+   {
+    "shape": "clover",
+    "size": 430,
+    "right": 30,
+    "top": 100,
+    "icon": "eye-off"
+   }
+  ]
+ },
+ "/docs": {
+  "palette": "sky",
+  "label": "Docs",
+  "heading": "How it all works.",
+  "shapes": [
+   {
+    "shape": "pentagon",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "book-open"
+   }
+  ]
+ },
+ "/docs/quick-start": {
+  "palette": "sky",
+  "label": "Docs, Quick start",
+  "heading": "Your first languages, today.",
+  "shapes": [
+   {
+    "shape": "sunny",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "arrow-right"
+   }
+  ]
+ },
+ "/docs/cli": {
+  "palette": "sky",
+  "label": "Docs, CLI",
+  "heading": "Push. Pull. Done.",
+  "shapes": [
+   {
+    "shape": "cookie6",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "terminal"
+   }
+  ]
+ },
+ "/docs/mobile-files": {
+  "palette": "sky",
+  "label": "Docs, Mobile files",
+  "heading": "Your app's own files. Untouched where it counts.",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "files"
+   }
+  ]
+ },
+ "/docs/github-actions": {
+  "palette": "sky",
+  "label": "Docs, GitHub Actions",
+  "heading": "Strings out, translations in, every weekday.",
+  "shapes": [
+   {
+    "shape": "cookie9",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "github"
+   }
+  ]
+ },
+ "/docs/mcp": {
+  "palette": "sky",
+  "label": "Docs, MCP server",
+  "heading": "One address for every agent.",
+  "shapes": [
+   {
+    "shape": "clover",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "bot"
+   }
+  ]
+ },
+ "/docs/agent-setup": {
+  "palette": "sky",
+  "label": "Docs, Agent setup",
+  "heading": "One prompt, and your repository is in.",
+  "shapes": [
+   {
+    "shape": "flower",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "sparkle"
+   }
+  ]
+ },
+ "/docs/in-context-editing": {
+  "palette": "sky",
+  "label": "Docs, In-context editing",
+  "heading": "Click the text. Fix the text.",
+  "shapes": [
+   {
+    "shape": "cookie4",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "cursor"
+   }
+  ]
+ },
+ "/docs/rest-api": {
+  "palette": "sky",
+  "label": "Docs, REST API",
+  "heading": "Every string is one call away.",
+  "shapes": [
+   {
+    "shape": "pentagon",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "code"
+   }
+  ]
+ },
+ "/docs/file-formats": {
+  "palette": "sky",
+  "label": "Docs, File formats",
+  "heading": "Nine formats, in and out.",
+  "shapes": [
+   {
+    "shape": "cookie7",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "file-text"
+   }
+  ]
+ },
+ "/docs/ai-translation": {
+  "palette": "sky",
+  "label": "Docs, AI translation",
+  "heading": "Mind the gaps. Then fill them.",
+  "shapes": [
+   {
+    "shape": "sunny",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "sparkle"
+   }
+  ]
+ },
+ "/docs/review-and-qa": {
+  "palette": "sky",
+  "label": "Docs, Review and QA",
+  "heading": "Read it once. Approve it. Done.",
+  "shapes": [
+   {
+    "shape": "cookie12",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "check-double"
+   }
+  ]
+ },
+ "/docs/webhooks": {
+  "palette": "sky",
+  "label": "Docs, Webhooks",
+  "heading": "Know the moment a text changes.",
+  "shapes": [
+   {
+    "shape": "burst",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "webhook"
+   }
+  ]
+ },
+ "/docs/teams": {
+  "palette": "sky",
+  "label": "Docs, Teams and accounts",
+  "heading": "Bring people. Keep the keys.",
+  "shapes": [
+   {
+    "shape": "cookie9",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "users"
+   }
+  ]
+ },
+ "/docs/plans-and-limits": {
+  "palette": "sky",
+  "label": "Docs, Plans and limits",
+  "heading": "What fits, and what happens when it does not.",
+  "shapes": [
+   {
+    "shape": "square",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "credit-card"
+   }
+  ]
+ },
+ "/docs/self-hosting": {
+  "palette": "sky",
+  "label": "Docs, Self-hosting",
+  "heading": "Your own locodeck, on your Cloudflare account.",
+  "shapes": [
+   {
+    "shape": "arch",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "globe"
+   }
+  ]
+ },
+ "/formats": {
+  "palette": "lime",
+  "label": "Formats",
+  "heading": "Bring the file you have.",
+  "shapes": [
+   {
+    "shape": "cookie9",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "files"
+   }
+  ]
+ },
+ "/formats/android-strings-xml": {
+  "palette": "lime",
+  "label": "Formats, Android strings.xml",
+  "heading": "strings.xml, in every language.",
+  "shapes": [
+   {
+    "shape": "cookie9",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "XML"
+   }
+  ]
+ },
+ "/formats/ios-strings": {
+  "palette": "lime",
+  "label": "Formats, iOS .strings",
+  "heading": "Localizable.strings, quotes and all.",
+  "shapes": [
+   {
+    "shape": "pentagon",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "iOS"
+   }
+  ]
+ },
+ "/formats/xcstrings": {
+  "palette": "lime",
+  "label": "Formats, Xcode .xcstrings",
+  "heading": "One catalog, every language.",
+  "shapes": [
+   {
+    "shape": "cookie12",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "XC"
+   }
+  ]
+ },
+ "/formats/flutter-arb": {
+  "palette": "lime",
+  "label": "Formats, Flutter .arb",
+  "heading": "app_en.arb in. app_pl.arb out.",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "ARB"
+   }
+  ]
+ },
+ "/formats/json": {
+  "palette": "lime",
+  "label": "Formats, JSON",
+  "heading": "Nested or flat, JSON either way.",
+  "shapes": [
+   {
+    "shape": "sunny",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "{ }"
+   }
+  ]
+ },
+ "/formats/xliff": {
+  "palette": "lime",
+  "label": "Formats, XLIFF",
+  "heading": "JSON in. XLIFF out.",
+  "shapes": [
+   {
+    "shape": "flower",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "XLF"
+   }
+  ]
+ },
+ "/formats/po": {
+  "palette": "lime",
+  "label": "Formats, Gettext .po",
+  "heading": "msgid in. msgstr out.",
+  "shapes": [
+   {
+    "shape": "cookie6",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "PO"
+   }
+  ]
+ },
+ "/formats/csv": {
+  "palette": "lime",
+  "label": "Formats, CSV",
+  "heading": "Key, text, done.",
+  "shapes": [
+   {
+    "shape": "cookie4",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "CSV"
+   }
+  ]
+ },
+ "/features": {
+  "palette": "violet",
+  "label": "Features",
+  "heading": "Type it, click it, script it.",
+  "shapes": [
+   {
+    "shape": "clover",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "deck"
+   }
+  ]
+ },
+ "/features/mcp-server": {
+  "palette": "violet",
+  "label": "Features, MCP server",
+  "heading": "Ask your agent for Japanese.",
+  "shapes": [
+   {
+    "shape": "clover",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "bot"
+   }
+  ]
+ },
+ "/features/cli": {
+  "palette": "violet",
+  "label": "Features, CLI",
+  "heading": "Init. Push. Pull.",
+  "shapes": [
+   {
+    "shape": "cookie6",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "terminal"
+   }
+  ]
+ },
+ "/features/in-context-editing": {
+  "palette": "violet",
+  "label": "Features, In-context editing",
+  "heading": "Alt, click, type.",
+  "shapes": [
+   {
+    "shape": "flower",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "cursor"
+   }
+  ]
+ },
+ "/features/ai-translation": {
+  "palette": "violet",
+  "label": "Features, AI translation",
+  "heading": "Fill the gaps. Then read them.",
+  "shapes": [
+   {
+    "shape": "sunny",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "sparkle"
+   }
+  ]
+ },
+ "/features/review": {
+  "palette": "violet",
+  "label": "Features, Review",
+  "heading": "Read it. Approve it. Next.",
+  "shapes": [
+   {
+    "shape": "cookie4",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "check-double"
+   }
+  ]
+ },
+ "/features/qa-checks": {
+  "palette": "violet",
+  "label": "Features, QA checks",
+  "heading": "Lost a {min}?",
+  "shapes": [
+   {
+    "shape": "cookie9",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "shield-check"
+   }
+  ]
+ },
+ "/features/github-actions": {
+  "palette": "violet",
+  "label": "Features, GitHub Actions",
+  "heading": "Translations, as a pull request.",
+  "shapes": [
+   {
+    "shape": "pentagon",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "github"
+   }
+  ]
+ },
+ "/compare": {
+  "palette": "amber",
+  "label": "Compare",
+  "heading": "Which one fits you?",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 310,
+    "right": 168,
+    "top": 60,
+    "mark": "or"
+   },
+   {
+    "shape": "cookie6",
+    "size": 260,
+    "right": 4,
+    "top": 312,
+    "mark": "?",
+    "strong": true
+   }
+  ]
+ },
+ "/compare/tolgee": {
+  "palette": "amber",
+  "label": "Compare, December 2026",
+  "heading": "locodeck or Tolgee?",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 310,
+    "right": 168,
+    "top": 60,
+    "mark": "or"
+   },
+   {
+    "shape": "cookie6",
+    "size": 260,
+    "right": 4,
+    "top": 312,
+    "mark": "?",
+    "strong": true
+   }
+  ]
+ },
+ "/compare/localize": {
+  "palette": "amber",
+  "label": "Compare, December 2026",
+  "heading": "locodeck or Localize?",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 310,
+    "right": 168,
+    "top": 60,
+    "mark": "or"
+   },
+   {
+    "shape": "cookie6",
+    "size": 260,
+    "right": 4,
+    "top": 312,
+    "mark": "?",
+    "strong": true
+   }
+  ]
+ },
+ "/compare/lokalise": {
+  "palette": "amber",
+  "label": "Compare, December 2026",
+  "heading": "locodeck or Lokalise?",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 310,
+    "right": 168,
+    "top": 60,
+    "mark": "or"
+   },
+   {
+    "shape": "cookie6",
+    "size": 260,
+    "right": 4,
+    "top": 312,
+    "mark": "?",
+    "strong": true
+   }
+  ]
+ },
+ "/compare/crowdin": {
+  "palette": "amber",
+  "label": "Compare, December 2026",
+  "heading": "locodeck or Crowdin?",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 310,
+    "right": 168,
+    "top": 60,
+    "mark": "or"
+   },
+   {
+    "shape": "cookie6",
+    "size": 260,
+    "right": 4,
+    "top": 312,
+    "mark": "?",
+    "strong": true
+   }
+  ]
+ },
+ "/compare/weblate": {
+  "palette": "amber",
+  "label": "Compare, December 2026",
+  "heading": "locodeck or Weblate?",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 310,
+    "right": 168,
+    "top": 60,
+    "mark": "or"
+   },
+   {
+    "shape": "cookie6",
+    "size": 260,
+    "right": 4,
+    "top": 312,
+    "mark": "?",
+    "strong": true
+   }
+  ]
+ },
+ "/compare/simplelocalize": {
+  "palette": "amber",
+  "label": "Compare, December 2026",
+  "heading": "locodeck or SimpleLocalize?",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 310,
+    "right": 168,
+    "top": 60,
+    "mark": "or"
+   },
+   {
+    "shape": "cookie6",
+    "size": 260,
+    "right": 4,
+    "top": 312,
+    "mark": "?",
+    "strong": true
+   }
+  ]
+ },
+ "/blog": {
+  "palette": "pink",
+  "label": "Blog",
+  "heading": "Guides worth reading without signing up.",
+  "shapes": [
+   {
+    "shape": "flower",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "pencil"
+   }
+  ]
+ },
+ "/blog/translate-flutter-app-claude-code": {
+  "palette": "pink",
+  "label": "Blog, Flutter with Claude Code",
+  "heading": "Your Flutter app, in a second language today.",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "bot"
+   }
+  ]
+ },
+ "/blog/android-plurals-strings-xml": {
+  "palette": "pink",
+  "label": "Blog, Android plurals",
+  "heading": "One song, two songs, five piosenek.",
+  "shapes": [
+   {
+    "shape": "cookie9",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "mark": "1 2"
+   }
+  ]
+ },
+ "/blog/translations-github-actions": {
+  "palette": "pink",
+  "label": "Blog, Sync with GitHub Actions",
+  "heading": "Two robots, and nobody's work lost.",
+  "shapes": [
+   {
+    "shape": "sunny",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "github"
+   }
+  ]
+ },
+ "/blog/icu-plurals-by-language": {
+  "palette": "pink",
+  "label": "Blog, ICU plurals by language",
+  "heading": "How many ways can you say three files?",
+  "shapes": [
+   {
+    "shape": "cookie7",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "strings"
+   }
+  ]
+ },
+ "/blog/mcp-for-localization": {
+  "palette": "pink",
+  "label": "Blog, MCP for localization",
+  "heading": "Give the translator your source code.",
+  "shapes": [
+   {
+    "shape": "clover",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "plug"
+   }
+  ]
+ }
+}

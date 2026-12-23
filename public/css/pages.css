@@ -1,0 +1,133 @@
+/*
+ * The pages that are read: docs, formats, features, comparisons and guides (worker/pages/templates.ts).
+ * They stand on the same tiles as the landing page; only what running text needs is here.
+ */
+
+html { scroll-padding-top: 24px; }
+
+.page__head { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 24px; padding: 44px 32px 36px; }
+.page__head .row { gap: 24px; }
+
+/* the first paragraph, which answers the page's question */
+.lead { max-width: 34em; font-size: 1.375rem; font-weight: 560; letter-spacing: -0.01em; line-height: 1.45; }
+
+.crumbs { display: flex; flex-wrap: wrap; gap: 8px; font-size: 1.0625rem; font-weight: 650; }
+.crumbs a { text-decoration: none; }
+.crumbs a:hover { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+
+/* ---------- a format or a feature: what it is, and what it looks like ---------- */
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 48px; padding: 56px var(--pad); }
+.split__say { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 28px; }
+.split > .codebox { padding: 30px 34px; border-radius: var(--r-xl); font-size: 1rem; line-height: 1.8; }
+.split > .stage { min-height: 420px; }
+.split > .stage--ink { background: var(--ink); }
+
+.fills { display: grid; gap: 12px; }
+.fills li { display: flex; align-items: center; gap: 16px; padding: 14px 24px 14px 14px; border-radius: 36px; background: var(--l-bg); color: var(--l-on); }
+.fills li > :last-child { margin-inline-start: auto; }
+
+.edits { display: grid; justify-items: end; gap: 28px; }
+.edits__text { position: relative; justify-self: start; padding: 0.15em 0.35em; border-radius: 0.4em; background: color-mix(in srgb, var(--l-strong) 22%, transparent); color: var(--l-on); font-size: 2.5rem; font-weight: 780; letter-spacing: -0.04em; line-height: 1.15; }
+.edits__text .icon { position: absolute; right: -18px; bottom: -22px; width: 38px; height: 38px; color: var(--on-surface); }
+.edits__sheet { display: grid; gap: 14px; width: min(340px, 100%); padding: 24px; border-radius: 38px; background: var(--ink); color: var(--on-ink); }
+.edits__sheet .mono { color: var(--ink-variant); font-size: 0.875rem; }
+.edits__field { display: grid; gap: 2px; padding: 12px 20px; border-radius: 22px; background: var(--ink-fill); font-size: 1.125rem; font-weight: 600; }
+.edits__field small { color: var(--ink-variant); font-size: 0.8125rem; }
+
+/* ---------- sections ---------- */
+
+.tiles, .duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
+.tiles > .is-row { grid-column: 1 / -1; }
+
+.part, .prose { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 22px; font-size: 1.125rem; font-weight: 480; line-height: 1.6; }
+.part > :is(p, ul, ol), .prose > :is(p, ul, ol) { max-width: 44em; }
+.part > h2 { margin-bottom: 6px; }
+.part > .t-title:not(:first-child), .prose > .t-title { margin-top: 14px; }
+.sources { gap: 14px; font-size: 1rem; }
+.sources > .dots { grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 10px 24px; max-width: none; }
+
+/* the lines of a file keep their indentation and scroll; a command wraps, so all of it is seen */
+.codebox.is-file { overflow-x: auto; white-space: pre; }
+
+.ticks, .dots, .steps { display: grid; gap: 12px; }
+.ticks li { display: flex; align-items: flex-start; gap: 12px; font-weight: 580; line-height: 1.45; }
+.ticks .icon { flex: none; width: 22px; height: 22px; margin-top: 2px; }
+.ticks li > span, .dots li > span, .steps li > span { min-width: 0; overflow-wrap: anywhere; }
+.dots li { position: relative; padding-inline-start: 26px; }
+.dots li::before { content: ""; position: absolute; top: 0.52em; left: 4px; width: 10px; height: 10px; border-radius: 5px; background: var(--primary); }
+.steps { counter-reset: step var(--from, 0); }
+.steps li { display: flex; align-items: flex-start; gap: 14px; counter-increment: step; }
+.steps li::before { content: counter(step); flex: none; display: grid; place-items: center; width: 34px; height: 34px; margin-top: -3px; border-radius: 14px; background: var(--primary-container); color: var(--on-primary-container); font-size: 1rem; font-weight: 760; }
+
+.heed { display: flex; align-items: flex-start; gap: 14px; padding: 20px 24px; border-radius: 28px; background: var(--attention-container); color: var(--on-attention-container); font-weight: 560; line-height: 1.5; }
+.heed .icon { flex: none; width: 22px; height: 22px; margin-top: 3px; }
+.heed > span { min-width: 0; overflow-wrap: anywhere; }
+
+/* a table: each row a tile of its own */
+.vs { overflow-x: auto; }
+.vs table { width: 100%; font-size: 1.0625rem; line-height: 1.45; }
+.vs :is(th, td) { text-align: start; font-weight: 560; overflow-wrap: break-word; }
+.vs thead th { font-size: 1.125rem; font-weight: 740; }
+.vs tbody th { font-weight: 640; }
+.vs table { border-collapse: separate; border-spacing: 0 6px; }
+.vs :is(th, td) { padding: 16px 12px; vertical-align: top; }
+.vs tbody :is(th, td) { background: var(--fill); }
+.vs :is(th, td):first-child { padding-inline-start: 24px; border-radius: 22px 0 0 22px; }
+.vs :is(th, td):last-child { padding-inline-end: 24px; border-radius: 0 22px 22px 0; }
+.vs thead th { padding-block: 4px; }
+
+/* ---------- docs ---------- */
+
+.docs { display: grid; grid-template-columns: 248px minmax(0, 1fr); align-items: start; gap: var(--gap); }
+.docs__nav { position: sticky; top: var(--gap); max-height: calc(100dvh - 2 * var(--gap)); overflow-y: auto; padding: 12px 4px; }
+.docs__nav > ul { display: grid; justify-items: start; gap: 2px; }
+.docs__nav .btn[aria-current] { background: var(--primary-container); color: var(--on-primary-container); }
+.docs__nav li > ul { display: grid; gap: 2px; padding: 6px 0 12px 16px; }
+.docs__nav li > ul a { display: block; padding: 6px 12px; border-radius: 14px; font-size: 0.9375rem; font-weight: 560; line-height: 1.35; text-decoration: none; }
+.docs__nav li > ul a:hover { background: var(--fill-high); }
+.docs__page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
+
+.prose > .t-head { margin-top: 26px; font-size: clamp(1.75rem, 2.4vw, 2.25rem); }
+.prose > .row { margin-block: -4px 4px; }
+.prose > .cmd, .prose > .codebox, .prose > .vs { min-width: 0; }
+.prose--guide { padding-block: 64px; }
+.prose.prose--guide > * { width: 100%; max-width: 760px; margin-inline: auto; }
+.prose--guide > .t-display { font-size: clamp(2.5rem, 4.6vw, 4.25rem); }
+
+/* ---------- nothing there ---------- */
+
+.lost { display: grid; align-content: center; justify-items: center; gap: 32px; min-height: 60dvh; text-align: center; }
+.lost .shape { --size: 132px; background: var(--l-wave); color: var(--l-on); }
+
+@media (max-width: 920px) {
+  .page__head { gap: 18px; padding: 20px 14px 14px; }
+  .split, .tiles, .duo, .docs { grid-template-columns: minmax(0, 1fr); }
+  .split { gap: 32px; padding: 32px var(--pad) var(--pad); }
+  .split > .codebox { padding: 24px; }
+  .site .codebox { font-size: 0.8125rem; }
+  .split > .stage { min-height: 0; padding-block: 28px; }
+  .lead { font-size: 1.25rem; }
+  .part, .prose { gap: 18px; font-size: 1.0625rem; }
+  /* the menu follows the page it belongs to */
+  .docs__nav { position: static; order: 2; max-height: none; padding: 16px 8px; }
+  .docs__nav > ul { display: flex; flex-wrap: wrap; }
+  .docs__nav li > ul { display: none; }
+  .prose--guide { padding-block: 40px; }
+}
+
+@media (max-width: 699px) {
+  .page__head > .t-hero { font-size: min(3.4rem, 11.2vw); }
+  .prose > .row > .mono { display: none; }
+  .heed { padding: 16px 18px; }
+  .vs table { font-size: 0.9375rem; }
+  /* the name of a row stands over its cells; a table with many columns scrolls instead */
+  .vs:not(.vs--many) table { display: grid; gap: 6px; }
+  .vs:not(.vs--many) :is(thead, tbody) { display: grid; gap: 6px; }
+  .vs:not(.vs--many) tr { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 4px 12px; padding: 14px 18px; border-radius: 22px; }
+  .vs:not(.vs--many) tbody tr { background: var(--fill); }
+  .vs:not(.vs--many) thead tr { padding-block: 0; }
+  .vs:not(.vs--many) tr > :is(th, td) { min-width: 0; padding: 0; border-radius: 0; background: transparent; overflow-wrap: anywhere; }
+  .vs:not(.vs--many) tr > :first-child { grid-column: 1 / -1; }
+  .vs:not(.vs--many) thead td:first-child { display: none; }
+}

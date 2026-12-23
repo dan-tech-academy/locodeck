@@ -1,0 +1,381 @@
+---
+title: Self-host a translation management system on Cloudflare
+description: Deploy locodeck to your own Cloudflare account: database, address, email, Google and GitHub sign-in, bot protection, cost limits and billing with Polar.
+heading: Your own locodeck, on your Cloudflare account.
+label: Self-hosting
+summary: Deploy it, set it up, keep costs in check.
+updated: 2026-12-23
+next: /docs/cli, /docs/teams, /docs/plans-and-limits
+---
+
+locodeck is open source under the MIT license and runs in your own Cloudflare account. Create a database and a bucket, apply the migrations and deploy one Worker, and you have the dashboard, the API, the MCP server and the CLI at your own address.
+
+Your instance uses its own address in every command, link and setting. Where these docs write `https://locodeck.dantech.app`, put yours. Below, `<instance>` stands for its host.
+
+## What runs where
+
+One Cloudflare Worker serves the dashboard, the REST API, the MCP server, the CLI and the SDK. The dashboard is static files without a build step. Passwords are stored as PBKDF2 hashes.
+
+| Part | What it holds | Binding |
+|---|---|---|
+| D1 | Accounts, projects, texts and history | `DB` |
+| R2 | Screenshots | `SCREENSHOTS` |
+| Workers AI | Nothing. It translates with `@cf/meta/m2m100-1.2b`. | `AI` |
+| Email Sending | Nothing. It sends login codes and reset links. | `EMAIL` |
+| Static assets | The dashboard and the SDK | `ASSETS` |
+
+## Deploy it
+
+You need a Cloudflare account, Node.js and git.
+
+### 1. Get the code
+
+```bash
+git clone https://github.com/dan-tech-academy/locodeck.git
+cd locodeck
+npm install
+```
+
+### 2. Make the database and the bucket
+
+```bash
+npx wrangler d1 create locodeck
+npx wrangler r2 bucket create locodeck-screenshots
+```
+
+Copy the `database_id` from the first answer into `wrangler.jsonc`.
+
+### 3. Apply the migrations
+
+```bash
+npx wrangler d1 migrations apply locodeck --remote
+```
+
+Without `--remote`, wrangler applies them to a local database.
+
+### 4. Deploy
+
+```bash
+npx wrangler deploy
+```
+
+This also sets up an hourly task and three rate limiters: `OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER` and `API_RATE_LIMITER`. The `namespace_id` of each has to be unique in your Cloudflare account, so change the numbers in `wrangler.jsonc` if another Worker of yours has them.
+
+Someone who opens the instance now gets the log-in page and can sign up. On the Workers Free plan, [lower the write budgets](#set-the-daily-limits) first.
+
+## Upgrade it
+
+Get the new code, run `npm install`, apply the migrations as in step 3, and then deploy, so that new tables exist before the code needs them.
+
+> One migration goes the other way. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
+
+That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
+
+## Give it its own address
+
+A new instance answers at a `workers.dev` address. To use a domain of yours, such as `locodeck.example.com`, open the Worker under Workers & Pages in the Cloudflare dashboard, then Settings, Domains & Routes, Add, Custom Domain. The domain has to be active in the same account. Cloudflare makes the DNS record and the certificate.
+
+> Do not put the domain in `wrangler.jsonc`. Once that file has a route, `npx wrangler deploy` turns the `workers.dev` address off, and every program that still uses it stops working.
+
+The instance answers at both addresses then. To send people to the new one, store two settings. Each command asks for its value:
+
+```bash
+npx wrangler secret put SITE_URL         # the address people open: https://locodeck.example.com
+npx wrangler secret put SITE_OLD_HOSTS   # the hosts it had before, separated by commas: locodeck.example.workers.dev
+```
+
+- The pages people open move: the dashboard, `/demo`, `/device` and the public pages, such as `/pricing`. Links into the dashboard keep working.
+- What programs use stays where they ask: the REST API, MCP, the sign-in of connected apps, the installers, the CLI and the SDK. [The CLI](/docs/cli#after-an-instance-moved) shows how to move a folder that is linked to the old address.
+- People log in again, because a browser keeps a login for one address only.
+- If you use [bot protection](#turn-on-bot-protection), add the new host to the widget first, and to `TURNSTILE_HOSTNAMES` if you set it. Otherwise nobody can sign up there.
+- If you use [Google or GitHub](#turn-on-google-and-github), add the new callback address there.
+
+To go back, run `npx wrangler secret delete SITE_OLD_HOSTS`. Browsers remember a move for up to an hour.
+
+## Show public pages
+
+A visitor who is not signed in gets the log-in page. That suits an instance for you and your team. One that is open to everyone can show a landing page instead, with pages for prices, terms and privacy, and with these docs and the other pages in `site/`. They appear once the instance says who runs it:
+
+```bash
+npx wrangler secret put SITE_OPERATOR   # the person or company that runs it, as the terms name them
+npx wrangler secret put SITE_CONTACT    # the email address people can write to
+npx wrangler secret put SITE_COUNTRY    # the country whose law applies, on both pages
+```
+
+`SITE_OPERATOR` turns the pages on. Until the other two are set, the pages mark the gap. All three are shown to everyone, on the pages and in `GET /v1/auth/config`. They and the two settings above are secrets only to keep them out of `wrangler.jsonc`, which everyone who hosts a copy starts from. To hide the pages again, run `npx wrangler secret delete SITE_OPERATOR`.
+
+> The terms and the privacy policy describe the hosted instance: what it stores and for how long, that Polar sells the plans, and that nothing is refunded. Read `public/js/views/legal.js` and change what is not true of yours before you turn the pages on. They are not legal advice.
+
+## Turn on email
+
+Login codes and password resets need an address to send from. Without one, the log-in page offers neither, and both calls answer 503 `email_unavailable`.
+
+1. Turn on [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/) for a domain in your account or a subdomain of it: `npx wrangler email sending enable mail.example.com`. This adds the DNS records it needs: MX, SPF, DKIM and DMARC.
+2. Run `npx wrangler secret put EMAIL_FROM` and type an address on that domain, such as `no-reply@mail.example.com`. The `EMAIL` binding is in `wrangler.jsonc` already.
+3. Deploy.
+
+On the Workers Free plan, Cloudflare delivers only to addresses you have verified in your account. Sending to anyone needs the Workers Paid plan.
+
+All email of a Cloudflare account shares one daily quota, so an instance sends at most 100 reset links and 200 login codes in 24 hours. Change that with `RESET_EMAIL_DAILY_LIMIT` and `CODE_EMAIL_DAILY_LIMIT` under `vars` in `wrangler.jsonc`, or set one to `0` to turn that kind off. The Worker logs when a limit is reached, and Cloudflare's error code when an email cannot be sent, never the address.
+
+## Make a reset link by hand
+
+On an instance that sends no email, you can make a link for someone who lost their password. Run this in the checkout, with `wrangler` logged in to the Cloudflare account, and pass the link on yourself. It works once, for an hour.
+
+```bash
+email='person@example.com'
+token=$(openssl rand -hex 32)
+hash=$(printf %s "$token" | openssl dgst -sha256 | sed 's/.* //')
+npx wrangler d1 execute locodeck --remote --command "INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) SELECT '$hash', id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour') FROM users WHERE email = '$email'"
+echo "https://<instance>/#/reset?token=$token"
+```
+
+## Turn on Google and GitHub
+
+Each one turns on when both of its settings are stored. Its button then shows on the sign-up and log-in pages.
+
+1. For Google, make an OAuth client of the type Web application in the [Google Cloud console](https://console.cloud.google.com/auth/clients). Its authorized redirect URI is `https://<instance>/v1/auth/providers/google/callback`. Under Audience, publish the app: while it is in testing, only the test users you list can come in. It asks for `openid`, `email` and `profile`, which need no review by Google.
+2. For GitHub, register an app under [Settings, Developer settings, OAuth Apps](https://github.com/settings/developers). Its authorization callback URL is `https://<instance>/v1/auth/providers/github/callback`.
+3. Store what they gave you. Each command asks for its value.
+
+```bash
+npx wrangler secret put GOOGLE_CLIENT_ID
+npx wrangler secret put GOOGLE_CLIENT_SECRET
+npx wrangler secret put GITHUB_CLIENT_ID
+npx wrangler secret put GITHUB_CLIENT_SECRET
+```
+
+Deleting a secret turns its button off. People who came in only that way can still get in with a login code or a reset link, if the instance sends email.
+
+## Turn on bot protection
+
+Sign-up can ask for a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check, which makes it much harder to create accounts in bulk. It is off until both the site key and the secret are set. With only one of them, sign-up stays open without a check.
+
+1. In the Cloudflare dashboard, open Turnstile and add a widget in managed mode for the host of your instance. Do not add `localhost` to the widget of an instance that people use.
+2. Put the site key in `wrangler.jsonc` under `vars` as `"TURNSTILE_SITE_KEY"`.
+3. Store the secret key with `npx wrangler secret put TURNSTILE_SECRET`.
+4. Deploy.
+
+The sign-up form then shows the check, also on the page where a connected app asks for access. `POST /v1/auth/signup` needs the widget's token as `turnstile_token`, and accepts only one solved for the action `signup` on the instance's own host. If the form is served on other hosts than the API, list all of them in the var `TURNSTILE_HOSTNAMES`, separated by commas. That list replaces the API's own host.
+
+| Answer | Why |
+|---|---|
+| 400 `validation` | There is no token |
+| 403 `captcha_failed` | The check failed or its token expired |
+| 503 `captcha_unavailable` | Cloudflare cannot be reached. Nobody signs up unchecked. |
+
+`GET /v1/auth/config` says whether the check is on. Turnstile's test keys do not work here: they answer for the host `example.com` and without an action. Try it with the real keys.
+
+## Set the daily limits
+
+Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it runs. These settings, under `vars` in `wrangler.jsonc`, cap what an instance spends in a day:
+
+| Setting | Default | What it caps |
+|---|---|---|
+| `MT_DAILY_CHAR_LIMIT` | 300000 | Characters sent to the AI model in a UTC day. `0` turns AI translation off, with 503 `mt_unavailable`. |
+| `ACCOUNT_DAILY_WRITE_LIMIT` | 200000 | Rows that requests for one account write in a UTC day |
+| `DAILY_WRITE_LIMIT` | 1000000 | Rows that all requests write in a UTC day. `0` in this or the one above makes the instance read-only, with 503 `read_only`. |
+| `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |
+| `CODE_EMAIL_DAILY_LIMIT` | 200 | Login codes sent in 24 hours |
+
+- The AI default keeps short texts close to the 10,000 neurons that Workers AI gives away each day.
+- D1 bills every row a write touches, index entries included, and that is what locodeck counts, with the background work a request starts. The defaults keep a month of full days, 30 million rows, inside the 50 million a month of the Workers Paid plan.
+- On the Workers Free plan, D1 stops every database of your account for the rest of the day after 100,000 rows. Set both lower there, for example 10,000 for an account and 50,000 for the instance. That leaves room for requests that go over and for writes the budget does not count: the OAuth endpoints, the hourly task and last-used times.
+- A request that starts with budget left runs to its end. One import of 2,000 new keys can go about 24,000 rows over.
+
+What people see when a limit is reached, and every other rate limit, is in [plans and limits](/docs/plans-and-limits#rate-limits).
+
+## Keep the bill in check
+
+The limits by the minute use Workers Rate Limiting, which costs nothing, counts in each Cloudflare location on its own and is approximate. They apply to requests that come through Cloudflare. `wrangler dev` limits nothing.
+
+They cannot do everything, so set these up in the Cloudflare dashboard:
+
+- A request that gets 429 still runs the Worker, and Cloudflare bills it. On the Workers Paid plan, set a spend limit under Billing, Spend limits, and add budget alerts.
+- D1, R2 and Workers AI have no spend limit of their own. The daily limits above cap rows written and AI. Rows read and screenshots stored have only the limits for each request, which slow one account or address down and do not stop many at once.
+- Many new accounts can each use a budget of their own until the instance's runs out. [Bot protection](#turn-on-bot-protection) makes them hard to create.
+- On a domain of your own, WAF rate limiting rules stop abuse before it reaches the Worker. A `workers.dev` address cannot have them.
+- On the Workers Free plan, Workers, D1 and Workers AI stop at their free allowance instead of billing more. R2 bills storage past its free tier.
+
+## What the hourly task does
+
+It removes what is no longer needed:
+
+- expired OAuth requests, codes and tokens, and connected apps nobody uses
+- expired requests of `login --project`
+- reset links and login codes older than a day
+- pictures of deleted screenshots that R2 did not delete at once
+- daily totals, billing events and IDs of deleted accounts older than 30 days
+
+With billing on, it also counts words and reads from Polar what no event reported.
+
+## Turn on billing with Polar
+
+An instance can sell the [plans](/docs/plans-and-limits#plans) through [Polar](https://polar.sh), which is the merchant of record. Billing is on when `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCT_PLUS` and `POLAR_PRODUCT_PRO` are all set. Without one of them, there are no plans, no limits on words, credits, keys or people, and no Plan page.
+
+Try it first at [sandbox.polar.sh](https://sandbox.polar.sh), with a token from there and `POLAR_SERVER` set to `"sandbox"`. The sandbox has its own organizations, products, tokens and webhook secrets, so go through the steps again for production, and remove `POLAR_SERVER` or set it to `"production"`.
+
+### 1. Make an organization
+
+- Under Settings, Subscriptions, keep Allow multiple subscriptions off, as it is by default. An account follows one subscription. With two, it would follow whichever changed last while both bill.
+- Under Settings, Customer Portal, turn off Enable subscription seat management. While it is on, the portal has its own Invite member button, and a person invited there gets nothing in locodeck.
+
+### 2. Make the products
+
+Plus and Pro are recurring products priced per seat, with a minimum of 1 seat. The first seat is the owner's, and each further one is a person on their team. A plan is one product billed every month, and another billed every year if you sell it that way too.
+
+| Product | Billed | Fixed price | Price of a seat |
+|---|---|---|---|
+| Plus | Every month | None | $9 |
+| Pro | Every month | $20 | $9 |
+| Plus by the year | Every year | None | $75.60 |
+| Pro by the year | Every year | $168 | $75.60 |
+
+So the owner alone pays $9 or $29 a month, or $75.60 or $243.60 a year. The credit packs are three one-time products with fixed prices of $5, $20 and $60. Make every product private in Polar, so that a plan changes only on the Plan page.
+
+### 3. Name the products
+
+Put their IDs in `wrangler.jsonc`:
+
+```jsonc
+"vars": {
+  // the daily limits stay as they are
+  "POLAR_PRODUCT_PLUS": "<Plus product ID>",
+  "POLAR_PRODUCT_PRO": "<Pro product ID>",
+  // the plans by the year; leave one out to sell that plan by the month only
+  "POLAR_PRODUCT_PLUS_YEARLY": "<Plus by the year product ID>",
+  "POLAR_PRODUCT_PRO_YEARLY": "<Pro by the year product ID>",
+  // productId:credits for each credit pack, separated by commas: a pack adds the credits given here
+  "POLAR_CREDIT_PACKS": "<5,000 pack ID>:5000,<25,000 pack ID>:25000,<100,000 pack ID>:100000",
+  // only while you try it in Polar's sandbox
+  "POLAR_SERVER": "sandbox"
+}
+```
+
+- Keep a product here while it has subscribers, also the ones by the year. Without it, renewals give no credits and new seats do not arrive.
+- To stop selling a product, archive it in Polar. New checkouts and switches to it are refused then, and the subscriptions it has go on.
+- Do not change the credits of a pack that has sold, because refunds and late payments use the number that stands here. Make a new product instead.
+- Prices come from Polar and are read again every 10 minutes at most, so a new price needs a change only there. What a plan allows is `PLANS` in `worker/plans.ts`.
+
+### 4. Store an access token
+
+Under Settings, Access Tokens, make an organization access token with these scopes, and store it with `npx wrangler secret put POLAR_ACCESS_TOKEN`.
+
+| Scope | What it is for |
+|---|---|
+| `products:read` | Prices |
+| `checkouts:write` | The payment page |
+| `customer_sessions:write` | The customer portal |
+| `customers:write` | Making each account's customer, and ending the subscription of a deleted account |
+| `subscriptions:read`, `subscriptions:write` | Reading and switching plans, and changing seats |
+| `orders:read` | Finding credit packs whose event was lost |
+
+### 5. Add the webhook
+
+Under Settings, Webhooks, add an endpoint with the URL `https://<instance>/v1/billing/webhook` and the format Raw. Choose these events:
+
+- `subscription.created`, `subscription.active`, `subscription.updated`, `subscription.canceled`, `subscription.uncanceled`, `subscription.revoked`, `subscription.past_due` and `subscription.cycled`
+- `order.paid` and `order.refunded`
+
+Copy its secret, which starts with `whsec_`, and store it with `npx wrangler secret put POLAR_WEBHOOK_SECRET`.
+
+### 6. Go live
+
+```bash
+npx wrangler d1 migrations apply locodeck --remote
+npx wrangler deploy
+```
+
+`GET /v1/auth/config` now says `billing: true`, the Plan page is in the dashboard, and visitors see the prices.
+
+> Teams made while billing was off are suspended now, because no account has bought seats. Tell the owners first. Their people come back once the owner has Plus or Pro and buys seats for them.
+
+Every account starts on Free. Before its first checkout, it gets its own customer in Polar, so nobody types an email address there. Polar takes only addresses that receive mail, in the sandbox too. For any other, the checkout answers 409 and nothing is bought.
+
+## How billing follows Polar
+
+An event only says that a subscription changed. The instance then reads the subscription from Polar and applies it, unless the account has a later state already, so events that come late, twice or out of order do no harm. If Polar does not show the change yet, the delivery gets 502 and Polar sends it again. `subscription.revoked` ends a plan in any case.
+
+When no event comes, the hourly task reads the subscriptions whose paid period ended more than an hour ago, and every other live one once a week. When the answer to a lowered seat count is lost, the lower count stays until Polar reports a newer state. After 2 minutes, the next state Polar reports settles it, or else the hourly task does.
+
+No page or API call lets one account change another's plan, credits or seats. They change through Polar, or by you in the database.
+
+## How words are counted when billing starts
+
+Without billing, no words are counted. Once it is on, every write counts its own, and the hourly task goes over the texts without a count, 20,000 in a run, which is a fiftieth of `DAILY_WRITE_LIMIT`, and never fewer than 1,000. 100,000 texts take about 5 hours, or about 4 days with the 50,000 rows suggested for the Workers Free plan. Until it is through, accounts show fewer words than they have: changing a text without a count adds all its words, and deleting it frees none.
+
+If billing was off for less than an hour, texts written in that time can stay uncounted. This makes the task go over them again:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state WHERE name = 'words_cursor'"
+```
+
+## After Polar's events were lost
+
+Polar tries an event ten times within about half an hour. After ten events in a row have failed, it turns the endpoint off, emails the organization's members and makes no events until the endpoint is on again.
+
+The hourly task makes up for most of it. It reads the 100 live subscriptions to Plus and Pro that started last and the 100 newest paid orders of credit packs. Plans, seats, switches billed at once, cancellations and packs arrive within about an hour. A plan paid for after its account was deleted is ended. Each find is logged as a warning, because it means that events may not arrive: check under Settings, Webhooks in Polar that the endpoint is enabled.
+
+It does not find these, or not at once:
+
+| What | What to do |
+|---|---|
+| Credit packs, while the token has no scope `orders:read`. Every run logs it. | Add the scope to the token |
+| A purchase with 100 newer ones after it, or a paused subscription that resumed when 100 had started after it | [Report it again](#report-a-subscription-again) or [enter the pack](#enter-a-credit-pack-by-hand) |
+| A switch that waits for the renewal, or a change to an older subscription | Wait. It arrives within a week. |
+| A subscription Polar ended before its period was over | Wait. The account keeps it for a week at most, also when the person has bought another since. |
+| A refund of a pack that is recorded | Send its `order.refunded` again under Settings, Webhooks. If the endpoint was off, there is no such event, and the credits stay. |
+| A second live subscription of one customer | Cancel and refund one. Nothing logs it, and both bill. If you end the one the account follows, the other takes over within about an hour, with a new month of credits. |
+
+### Report a subscription again
+
+Change the metadata of the subscription, and Polar reports it again. Nobody is charged, and the account has its plan, credits and seats within seconds. Use an access token with the scope `subscriptions:write` and delete it afterwards. The account ID is the external ID of the customer in Polar, or the `user_id` the metadata has already. The text in `reported_again` has to be a new one each time.
+
+```bash
+curl -X PATCH "https://api.polar.sh/v1/subscriptions/<subscription ID>" -H "authorization: Bearer <access token>" -H "content-type: application/json" -d '{"metadata": {"user_id": "<account ID>", "reported_again": "<date and time>"}}'
+```
+
+See that it arrived:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "SELECT user_id, plan FROM account_plans WHERE subscription_id = '<subscription ID>'"
+```
+
+### Enter a credit pack by hand
+
+Polar cannot report a pack again. For an order that was paid and not refunded, record it and add the credits that `POLAR_CREDIT_PACKS` gives the product. Copy both IDs from the order in Polar. The account ID is the external ID of the customer.
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note) VALUES ('<order ID>', '<account ID>', 'purchase', <credits>, '<order ID>', 'Entered by hand'); UPDATE account_plans SET purchased_credits = purchased_credits + <credits> WHERE user_id = '<account ID>'"
+```
+
+- `UNIQUE constraint failed`: the order is recorded already. Nothing changed.
+- `FOREIGN KEY constraint failed`: no account has this ID, and nothing changed. Copy it again. If it is right, the account was deleted.
+- An order that was refunded in part: refund the rest, so that the person can buy the pack again.
+- Orders of subscriptions need no entry.
+
+## Develop and test
+
+```bash
+npm install
+npm run dev     # wrangler dev --local on port 8787
+npm test        # the real Worker with a local database and bucket
+```
+
+`wrangler dev` sends no email. It prints the path of a file with each one, link or code included.
+
+| Folder | What is in it |
+|---|---|
+| `worker/` | The API, the MCP server, sign-in and billing, in TypeScript with Hono. `openapi.ts` describes the API. |
+| `public/` | The dashboard and the SDK, as plain HTML, CSS and JavaScript. The typeface is Google Sans Flex, under OFL-1.1. |
+| `site/` | These docs and the other public pages, as Markdown |
+| `cli/` | The CLI, one file without dependencies: `node cli/bin/locodeck.mjs` |
+| `migrations/` | The database, step by step. D1 keeps track of them in the table `d1_migrations`. |
+| `test/` | The tests, and the stand-ins for Polar, Google and GitHub |
+
+`npm test` keeps your development database as it is. It starts one server without billing on port 8788, with its state in `.wrangler/test-state`, and then one with billing on port 8789, in `.wrangler/test-state-billing`. Stand-ins play Polar on port 8790, where `POLAR_API_URL` points, and Google and GitHub on port 8791.
+
+- The first server is asked everything an instance without billing does: the API and the OpenAPI document, the CLI, MCP with the official client, the OAuth flow, webhooks, files, teams, every way to sign in, account deletion and the rate limits.
+- The second one is asked about plan limits, checkout, seats, suspension, purchases Polar never reported, and the public pages.
+- The suites `plan-page` and `sign-in-page` and a part of `public-pages` use a browser and are skipped without Playwright. To run them, first do `npm install --no-save playwright && npx playwright install chromium`.
+- The suites `dashboard`, `mobile-formats`, `pages` and `turnstile` need no server.

@@ -3,11 +3,6 @@
  * header. Pages without the rail (public pages, log in, consent) lay themselves out.
  */
 
-/* ---------- brand ---------- */
-
-.logo { display: inline-flex; align-items: center; gap: 12px; border-radius: 16px; font-size: 1.5rem; font-weight: 800; letter-spacing: -0.045em; line-height: 1; }
-.logo svg { flex: none; width: 40px; height: 40px; }
-
 /* ---------- layout ---------- */
 
 .app { display: grid; grid-template-columns: 104px minmax(0, 1fr); align-items: start; min-height: 100dvh; }

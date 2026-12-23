@@ -3,6 +3,10 @@
  * it, and its corners or its shape move when it is pressed, chosen or done.
  */
 
+/* the logo with the name beside it */
+.logo { display: inline-flex; align-items: center; gap: 12px; border-radius: 16px; font-size: 1.5rem; font-weight: 800; letter-spacing: -0.045em; line-height: 1; }
+.logo svg { flex: none; width: 40px; height: 40px; }
+
 /* ---------- buttons: fully round, and the corners tighten under the finger ---------- */
 
 .btn {

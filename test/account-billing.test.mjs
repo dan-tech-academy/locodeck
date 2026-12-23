@@ -115,13 +115,6 @@ test("an account made with GitHub starts on Free, keeps its only way in, and is 
   assert.notEqual(again.body.user.id, user.id);
 });
 
-test("the addresses people type for the public pages lead to them", { skip: SKIP }, async () => {
-  for (const page of ["/pricing", "/terms", "/privacy"]) {
-    const res = await fetch(`${BASE}${page}`, { redirect: "manual" });
-    assert.deepEqual([res.status, res.headers.get("location")], [302, `/#${page}`], page);
-  }
-});
-
 test("deleting an account with a live subscription ends it in Polar, with the customer's details", { skip: SKIP }, async () => {
   const user = await newUser("payer");
   await webhook("subscription.active", subscription(user, { seats: 3 }));

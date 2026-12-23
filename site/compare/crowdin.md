@@ -1,0 +1,73 @@
+---
+title: Crowdin alternative for small teams: locodeck vs Crowdin
+description: Crowdin has 700+ apps, a glossary and translation memory on every plan. locodeck costs $9 a person with in-context editing included. Prices compared.
+heading: locodeck or Crowdin?
+label: locodeck vs Crowdin
+summary: A small tool or a platform with 700+ apps.
+updated: 2026-12-23
+rival: Crowdin
+checked: 2026-12-23
+next: /pricing, /docs/github-actions, /compare/weblate
+---
+
+Pick Crowdin when many translators, a community or outside agencies work on your texts, or when you need its integrations, glossary and translation memory. Pick locodeck when fewer than 12 people translate an app and want in-context editing and webhooks without a yearly contract.
+
+## Pick locodeck for
+
+- A small team: at 100,000 words it costs less than Crowdin Pro up to 11 people
+- In-context editing and webhooks on every plan; in Crowdin they start with Team
+- One role: everyone you invite can edit keys, texts and files, not translate only
+- Self-hosting under MIT
+
+## Pick Crowdin for
+
+- Unlimited translators on every paid plan, and a free license for open source projects
+- A glossary, translation memory and QA checks, even on Free
+- AI translation with models you choose, which can use your glossary and screenshots
+- More than 700 apps and integrations, and a marketplace of translation agencies
+
+| | locodeck | Crowdin |
+|---|---|---|
+| Free plan | 20,000 words, 1 person | 40,000 words, 1 private project |
+| 5 people, 100,000 words | $45 a month on Plus | $108 a month on Pro |
+| 20 people, 100,000 words | $180 a month on Plus | $108 a month on Pro |
+| What counts | Words in every language, base included | Source words times target languages |
+| People | $9 each, one role for all | Translators free; managers are extra on Pro, 5 included on Team |
+| AI translation | m2m100, a small open model that sees the text alone | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
+| MCP server | 15 tools, sign in or use a key | Yes, sign in or use a token |
+| In-context editing | Every plan | From Team, $450 a month billed yearly |
+| QA checks | Every plan | Every plan; custom checks from Team |
+| Glossary and memory | No | Every plan |
+| Self-hosting | MIT, on your Cloudflare account | None found in its docs |
+| Compliance | No certificates, no single sign-on | ISO/IEC 27001; SAML on Business |
+
+By the year, locodeck costs $378 for 5 people and $1,512 for 20. Crowdin Pro with 100,000 words costs $1,090.
+
+## Moving from Crowdin
+
+Crowdin gives translations back in the format of the source files, so what you download is what your app already reads. Build and download the project as a ZIP, then import the base language and the others into locodeck in one of [its formats](/docs/file-formats). Glossary and memory stay behind.
+
+## Sources
+
+- [Crowdin pricing](https://crowdin.com/pricing): choose Monthly and 100K hosted words on Pro
+- [Apps and agencies](https://store.crowdin.com/) and [open source license](https://crowdin.com/page/open-source-project-setup-request)
+- [AI providers](https://support.crowdin.com/ai-providers/) and [prompts](https://support.crowdin.com/ai-prompts/)
+- [MCP server](https://support.crowdin.com/developer/crowdin-mcp-server/)
+- [In-Context](https://support.crowdin.com/developer/in-context-localization/)
+- [QA checks](https://support.crowdin.com/project-settings/qa-checks/)
+- [Formats](https://support.crowdin.com/supported-formats/) and [downloads](https://support.crowdin.com/downloading-translations/)
+- [Security](https://crowdin.com/security)
+
+## Questions
+
+### Is locodeck cheaper than Crowdin?
+
+For 100,000 words paid by the month, yes up to 11 people. With 12 people both cost $108, and from 13 people Crowdin Pro costs less because translators are free.
+
+### Can an open source project use either for free?
+
+Yes. Crowdin gives open source projects a free license on request, if they have no commercial product, and locodeck is free to host yourself.
+
+### Does locodeck have a translation memory?
+
+No, and no glossary either. Crowdin has both on every plan.

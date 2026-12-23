@@ -3,8 +3,9 @@
   "name": "locodeck",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-04",
-  // the Worker serves the CLI source as text at /cli/locodeck.mjs (worker/cli-dist.ts)
-  "rules": [{ "type": "Text", "globs": ["**/locodeck.mjs"], "fallthrough": false }],
+  // what the Worker carries as text: the CLI source it serves at /cli/locodeck.mjs (worker/cli-dist.ts), and
+  // the pages of site/ with the document they stand in (worker/pages/)
+  "rules": [{ "type": "Text", "globs": ["**/locodeck.mjs", "**/*.md", "**/index.html"], "fallthrough": false }],
   "assets": {
     "directory": "./public/",
     "binding": "ASSETS",
@@ -30,7 +31,7 @@
     }
   ],
   // Password reset links and login codes (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
-  // as the README's "Turn on password reset by email" describes.
+  // as "Turn on email" in site/docs/self-hosting.md describes.
   "send_email": [{ "name": "EMAIL" }],
   // Rate limits (worker/limits.ts). Free to use; counted per Cloudflare location, approximately.
   "ratelimits": [
@@ -64,7 +65,7 @@
     // for each account and for the whole instance; 0 makes the instance read-only. A month at the
     // instance limit stays within the 50 million rows the Workers Paid plan includes. The Free plan
     // stops every D1 database of the Cloudflare account at 100,000 rows a day: set both lower there,
-    // as the README's "Rate limits and costs" describes.
+    // as "Set the daily limits" in site/docs/self-hosting.md describes.
     "ACCOUNT_DAILY_WRITE_LIMIT": "200000",
     "DAILY_WRITE_LIMIT": "1000000",
     // most password reset links the instance may email in 24 hours; 0 turns password reset off
@@ -72,7 +73,8 @@
     // most login codes the instance may email in 24 hours; 0 turns signing in with a code off
     "CODE_EMAIL_DAILY_LIMIT": "200"
     // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
-    // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see the README
+    // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see
+    // "Turn on bot protection" in site/docs/self-hosting.md
     //
     // Who runs the instance (SITE_OPERATOR, SITE_CONTACT and SITE_COUNTRY, worker/site.ts), its own
     // address and the hosts it had before (SITE_URL and SITE_OLD_HOSTS) and the address its email
@@ -80,7 +82,8 @@
     // name you, and this file is shared
     //
     // Google and GitHub (worker/providers.ts) turn on once GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or
-    // GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, are stored with `wrangler secret put`; see the README
+    // GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, are stored with `wrangler secret put`; see "Turn on
+    // Google and GitHub" in site/docs/self-hosting.md
   },
   // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
   "triggers": {

@@ -335,8 +335,8 @@ export function sayPage(ctx, { title, text, action = "", ...look }) {
 export async function legalLinks() {
   const { site, billing } = await getAuthConfig();
   const link = (href, label) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`;
-  if (site) return html`${link("#/terms", "Terms")}${link("#/privacy", "Privacy")}`;
-  return billing ? link("#/pricing", "Pricing") : "";
+  if (site) return html`${link("/terms", "Terms")}${link("/privacy", "Privacy")}`;
+  return billing ? link("/pricing", "Pricing") : "";
 }
 
 export async function render(ctx) {

@@ -138,9 +138,9 @@ console.log("dev server ready, running tests");
 // server handles just then fails; so they run one by one. The limits suite fills the instance-wide
 // daily counters (machine translation characters, rows written), which would fail the calls of the
 // other suites, so it runs after them. The writes suite adds triggers to the database; it runs last,
-// so no other suite's writes meet them. The dashboard, mobile-formats and turnstile suites need
-// no server.
-const runs = [["api", "cli", "dashboard", "mcp", "mobile-files", "mobile-formats", "openapi", "site", "sync", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
+// so no other suite's writes meet them. The dashboard, mobile-formats, pages and turnstile suites
+// need no server.
+const runs = [["api", "cli", "dashboard", "mcp", "mobile-files", "mobile-formats", "openapi", "pages", "site", "sync", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and
@@ -159,12 +159,13 @@ await stopped(dev);
 // The plans suite sets accounts' plans and balances in the database and runs the hourly cron,
 // which recounts every account's words; the billing and seats suites change plans and seats through
 // Polar's webhooks, each serving the Polar stand-in on the same port, and so does the suite that
-// deletes accounts that pay. The plan-page suite opens the dashboard in a browser. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
+// deletes accounts that pay. The plan-page suite opens the dashboard in a browser, and the public-pages
+// suite reads the pages that search engines read. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
 const billing = startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS });
 await waitReady(billing);
 console.log("billing dev server ready, running tests");
-const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"], ["account-billing"], ["plan-page"]];
+const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"], ["account-billing"], ["plan-page"], ["public-pages"]];
 for (const names of billingRuns) {
   const result = runSuites(names, {
     LOCODECK_TEST_BASE: BILLING_BASE,

@@ -1,5 +1,6 @@
 // Terms and Privacy: one clause, one tile. Who runs the instance, their contact and the law that
-// applies come from the instance's settings (SITE_*); what is not set shows as a marked gap.
+// applies come from the instance's settings (SITE_*); what is not set shows as a marked gap. The Worker
+// sends both pages whole (legalPage); in the browser only "Who sees what?" moves.
 import { getAuthConfig } from "../session.js";
 import { githubButton, siteFoot, siteTop } from "../site.js";
 import { html, on } from "../ui/dom.js";
@@ -8,6 +9,8 @@ import { wave } from "../ui/look.js";
 
 const TERMS_OF = "22 December 2026";
 const PRIVACY_OF = "23 December 2026";
+// the day each was last changed, as the sitemap writes it
+export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-23" };
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, "contact email"));
@@ -18,8 +21,8 @@ const mark = (shape, glyph) => html`<span class="shape s-${shape}" aria-hidden="
 // Google and GitHub, as far as the instance has them, in one line
 const names = (providers) => providers.map((p) => p.name).join(" or ");
 
-function clause({ span = 4, palette = "", shape = "", title, big = Boolean(palette) && span > 4, body }) {
-  return html`<section class="tile${palette ? ` tile--lang l-${palette}` : ""}${span === 4 ? "" : ` is-${span}`}">${shape}<h2 class="${big ? "t-display" : "t-head"}">${title}</h2>${body}</section>`;
+function clause({ span = 4, palette = "", shape = "", title, big = Boolean(palette) && span > 4, body, cls = "" }) {
+  return html`<section class="tile${palette ? ` tile--lang l-${palette}` : ""}${span === 4 ? "" : ` is-${span}`}${cls}">${shape}<h2 class="${big ? "t-display" : "t-head"}">${title}</h2>${body}</section>`;
 }
 
 export function terms(site) {
@@ -58,23 +61,34 @@ const dataOf = ({ providers }) => [
   ["API keys", "key", ""],
 ];
 
+// What one viewer sees of it: a yes or no for each piece of data, and how much of all that is.
+function sightOf(viewer, data) {
+  const [id, , palette, note] = VIEWERS.find(([v]) => v === viewer);
+  const sees = data.map(([, , who]) => who.split(" ").includes(id));
+  return { id, palette, note, sees, level: Math.round((sees.filter(Boolean).length / data.length) * 100) };
+}
+const eye = (seen) => icon(seen ? "eye" : "eye-off");
+const says = (seen) => (seen ? ": seen" : ": not seen");
+
 // `ways` are the sign-ins of the instance that need a word here: codes by email, Google and GitHub
 export function privacy(site, ways = { email_code: false, providers: [] }) {
   const doors = ways.providers.length > 0;
   const data = dataOf(ways);
   const kept = (palette, shape, unit, what) => html`<div class="l-${palette}"><dt>${shape}${unit}</dt><dd>${what}</dd></div>`;
-  return html`<section class="hero who" data-who>
-      ${wave(0, "xl")}
+  const first = sightOf("loco", data);
+  return html`<section class="hero who l-${first.palette}" data-who>
+      ${wave(first.level, "xl")}
       <h1 class="t-hero">Who sees what?</h1>
-      <div class="group group--lang group--wrap" role="group" aria-label="Who">${VIEWERS.map(([id, name]) => html`<button type="button" class="btn btn--lg" data-viewer="${id}">${name}</button>`)}</div>
-      <ul class="data" aria-label="What locodeck keeps">${data.map(([name, glyph]) => html`<li class="datum">${icon(glyph)}${name}<span data-eye></span><span class="sr-only" data-says></span></li>`)}</ul>
-      <p class="t-title" aria-live="polite" data-note></p>
+      <div class="group group--lang group--wrap" role="group" aria-label="Who">${VIEWERS.map(([id, name]) => html`<button type="button" class="btn btn--lg" data-viewer="${id}" aria-pressed="${String(id === first.id)}">${name}</button>`)}</div>
+      <ul class="data" aria-label="What locodeck keeps">${data.map(([name, glyph], i) => html`<li class="datum${first.sees[i] ? " is-seen" : ""}">${icon(glyph)}${name}<span data-eye>${eye(first.sees[i])}</span><span class="sr-only" data-says>${says(first.sees[i])}</span></li>`)}</ul>
+      <p class="t-title" aria-live="polite" data-note>${first.note}</p>
     </section>
     <div class="legal">
       ${clause({
         span: 7,
         title: "Then it’s gone.",
         big: true,
+        cls: " keep",
         body: html`<dl>${ways.email_code ? kept("amber", html`<span class="shape s-gem"><span>1</span></span>`, "day", "Login codes, with your address and a hash of your network") : ""}${kept("mint", html`<span class="shape s-cookie7"><span>7</span></span>`, "days", "Server logs")}${kept("sky", html`<span class="shape s-cookie12"><span>30</span></span>`, "days", "Usage totals, payment events, the random id of a deleted account")}${kept("coral", html`<span class="shape s-sunny">${icon("trash")}</span>`, "your call", "Projects and everything in them")}</dl>`,
       })}
       ${clause({ span: 5, palette: "lime", shape: mark("clover", "download"), title: "Take it with you.", body: html`<p>Export every language, any time. Delete your account from its menu. What you wrote in other people’s projects stays, without your name. For anything else, write to ${contactOf(site)}.</p>` })}
@@ -85,32 +99,29 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
     </div>`;
 }
 
-export async function render(ctx) {
-  const isTerms = ctx.route.pattern === "/terms";
-  ctx.setTitle(isTerms ? "Terms" : "Privacy");
-  const config = await getAuthConfig();
-  const { site } = config;
-  if (ctx.signal.aborted || !site) return;
-  const { root, signal } = ctx;
-  root.innerHTML = String(html`<div class="site">${siteTop({ page: "" })}${isTerms ? terms(site) : privacy(site, config)}${siteFoot()}</div>`);
-  if (isTerms) return;
+export const legalPage = (path, site, ways) => html`<div class="site">${siteTop()}${path === "/terms" ? terms(site) : privacy(site, ways)}${siteFoot()}</div>`;
 
-  root.querySelector(".legal > .is-7").classList.add("keep");
+export async function render(ctx) {
+  const path = ctx.route.pattern;
+  ctx.setTitle(path === "/terms" ? "Terms" : "Privacy");
+  const config = await getAuthConfig();
+  const { root, signal } = ctx;
+  if (signal.aborted || !config.site) return;
+  if (!ctx.served) root.innerHTML = String(legalPage(path, config.site, config));
+  if (path === "/terms") return;
+
   const data = dataOf(config);
-  const paint = (viewer) => {
-    const [id, , palette, note] = VIEWERS.find(([v]) => v === viewer);
-    const sees = data.map(([, , who]) => who.split(" ").includes(id));
+  on(root, "click", "[data-viewer]", (e, pressed) => {
+    const { palette, note, sees, level } = sightOf(pressed.dataset.viewer, data);
     const hero = root.querySelector("[data-who]");
     hero.className = `hero who l-${palette}`;
-    hero.querySelector(".wave").style.setProperty("--level", Math.round((sees.filter(Boolean).length / data.length) * 100));
+    hero.querySelector(".wave").style.setProperty("--level", level);
     root.querySelector("[data-note]").textContent = note;
-    for (const b of root.querySelectorAll("[data-viewer]")) b.setAttribute("aria-pressed", String(b.dataset.viewer === id));
+    for (const b of root.querySelectorAll("[data-viewer]")) b.setAttribute("aria-pressed", String(b === pressed));
     root.querySelectorAll(".datum").forEach((li, i) => {
       li.classList.toggle("is-seen", sees[i]);
-      li.querySelector("[data-eye]").innerHTML = String(icon(sees[i] ? "eye" : "eye-off"));
-      li.querySelector("[data-says]").textContent = sees[i] ? ": seen" : ": not seen";
+      li.querySelector("[data-eye]").innerHTML = String(eye(sees[i]));
+      li.querySelector("[data-says]").textContent = says(sees[i]);
     });
-  };
-  on(root, "click", "[data-viewer]", (e, b) => paint(b.dataset.viewer), { signal });
-  paint("loco");
+  }, { signal });
 }

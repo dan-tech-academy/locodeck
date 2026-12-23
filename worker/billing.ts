@@ -239,13 +239,13 @@ function accountView(account: AccountPlan, seatsUsed: number) {
 // reached the paid entries have no price rather than the page failing. A plan sold per seat costs
 // its fixed price plus the owner's own seat (planPrice), and seat_price is what each person invited
 // adds; `yearly` has the same two for a plan also sold by the year.
-billingRoutes.get("/plans", async (c) => {
-  const config = billingConfig(c.env);
-  if (!config) return json({ enabled: false, plans: PLAN_IDS.map((id) => planEntry(PLANS[id], UNPRICED, null)), credit_packs: [] });
+export async function planCatalog(env: Bindings) {
+  const config = billingConfig(env);
+  if (!config) return { enabled: false, plans: PLAN_IDS.map((id) => planEntry(PLANS[id], UNPRICED, null)), credit_packs: [] };
   // productPrices logs what went wrong; the page shows "Price not available" for that entry
   const offer = (productId: string) =>
-    productPrices(c.env, productId).then((prices): Offer => ({ price: planPrice(prices), seat_price: prices.seat }), () => UNPRICED);
-  const price = (productId: string) => productPrice(c.env, productId).catch(() => null);
+    productPrices(env, productId).then((prices): Offer => ({ price: planPrice(prices), seat_price: prices.seat }), () => UNPRICED);
+  const price = (productId: string) => productPrice(env, productId).catch(() => null);
   const sold = async (id: SubscriptionPlanId) => {
     const { month, year } = config.products[id];
     const [monthly, yearly] = await Promise.all([offer(month), year === null ? null : offer(year)]);
@@ -253,12 +253,15 @@ billingRoutes.get("/plans", async (c) => {
   };
   const packIds = [...config.packs.keys()];
   const [plus, pro, ...packPrices] = await Promise.all([sold("plus"), sold("pro"), ...packIds.map(price)]);
-  return json({
+  return {
     enabled: true,
     plans: [planEntry(PLANS.free, FREE, null), plus, pro],
     credit_packs: packIds.map((id, i) => ({ id, credits: config.packs.get(id) ?? 0, price: packPrices[i] ?? null })),
-  });
-});
+  };
+}
+export type PlanCatalog = Awaited<ReturnType<typeof planCatalog>>;
+
+billingRoutes.get("/plans", async (c) => json(await planCatalog(c.env)));
 
 // Whether Polar's customer portal has something for the account: a subscription, or a credit pack
 // it bought. Credits granted outside Polar alone do not count, since Polar knows nothing of them.

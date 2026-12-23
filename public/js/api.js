@@ -10,6 +10,8 @@ export function getToken() {
 export function setToken(t) {
   if (t) localStorage.setItem(TOKEN_KEY, t);
   else localStorage.removeItem(TOKEN_KEY);
+  // the public pages show Projects or Log in by this (css/site.css); the document sets it at first
+  document.documentElement.toggleAttribute("data-signed-in", Boolean(t));
 }
 
 // Called once per failed request when a stored token is rejected (HTTP 401).

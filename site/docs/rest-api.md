@@ -1,0 +1,259 @@
+---
+title: Translation REST API: tokens, paging, all endpoints
+description: Read and write translations over HTTPS with a bearer token. How to sign in, page through lists, handle errors and limits, with a curl example that works.
+heading: Every string is one call away.
+label: REST API
+summary: Tokens, errors, paging and all endpoints.
+updated: 2026-12-23
+next: /docs/webhooks, /docs/plans-and-limits, /docs/mcp
+---
+
+Send requests to `https://locodeck.dantech.app/v1` with `Authorization: Bearer <token>`, and get JSON back. You name a string by its key, namespace and language, so you never have to look up an internal ID.
+
+The full reference, with every field, is the OpenAPI 3.1 document at [/v1/openapi.json](/v1/openapi.json). It needs no token, and you can import it into Postman, Insomnia or a client generator. In the dashboard, Connect, API, All calls shows the same reference as forms you can fill in and send.
+
+## Authentication
+
+| Token | Where to get it | What it can do |
+|---|---|---|
+| Project API key, `ldk_prj_...` | The project's settings, API keys | One project, within its scopes |
+| Personal token, `ldk_pat_...` | Connect, Tokens, or the answer to a login | Everything your account can do |
+
+A project API key has one or more scopes: `read`, `write` and `translate`. `translate` lets it run [AI translation](/docs/ai-translation). An app connected to the [MCP server](/docs/mcp) gets a token of its own kind, which does not work here.
+
+The key itself is shown once, when you make it. The time it was last used is written every five minutes at most.
+
+## A worked example
+
+Set your key and your project first:
+
+```bash
+export KEY=ldk_prj_...
+export API=https://locodeck.dantech.app/v1/projects/my-app
+```
+
+Write two texts. Keys that do not exist yet are created, and either all of it is written or nothing:
+
+```bash
+curl -X PUT "$API/translations/batch" \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"items": [
+    {"key": "home.title", "language": "en", "text": "Find your bus"},
+    {"key": "home.title", "language": "vi", "text": "Tìm xe buýt"}
+  ]}'
+```
+
+```json
+{
+  "results": [
+    { "language": "en", "namespace": "default", "total_entries": 1, "created_keys": 1, "inserted": 1, "updated": 0, "unchanged": 0 },
+    { "language": "vi", "namespace": "default", "total_entries": 1, "created_keys": 0, "inserted": 1, "updated": 0, "unchanged": 0 }
+  ],
+  "auto_mt": null
+}
+```
+
+`auto_mt` says how many texts were queued for AI when [automatic translation](/docs/ai-translation#translate-every-change-by-itself) is on.
+
+List what Vietnamese still lacks, with the English text beside each key:
+
+```bash
+curl "$API/translations?language=vi&missing=1&limit=50" -H "Authorization: Bearer $KEY"
+```
+
+Take the language out as a file:
+
+```bash
+curl "$API/export?language=vi&format=json" -H "Authorization: Bearer $KEY"
+```
+
+## Errors
+
+An error has a matching HTTP status and always this shape. `details` is there when it helps.
+
+```json
+{ "error": { "code": "validation", "message": "Missing or invalid field: language", "details": { "field": "language" } } }
+```
+
+| Status | Codes | What to do |
+|---|---|---|
+| 400 | `validation` | Fix the request. `details.field` often names the field. |
+| 401 | `unauthorized` | The token is missing, wrong or revoked, or a member who made it has left the project |
+| 402 | `plan_limit` | The owner's [plan](/docs/plans-and-limits#what-happens-at-a-plan-limit) has no room for this |
+| 403 | `forbidden`, `seat_suspended` | The token may not do this |
+| 404 | `not_found`, `billing_disabled` | It does not exist, or you cannot see it |
+| 409 | `conflict` | It exists already, or something changed meanwhile |
+| 410 | `expired` | A code, a link or a sign-in request ran out |
+| 429 | `rate_limited`, `quota_exceeded` | Wait. See [limits](#limits). |
+| 502, 503 | `mt_unavailable`, `billing_unavailable`, `read_only` and others | A service behind the instance does not answer, or is turned off |
+
+## Lists
+
+Lists of translations, keys and QA issues come in pages. `limit` is 1 to 200 and 50 without it. When `next_cursor` is not null, send it as `cursor` to get the next page. A page of QA issues can be short or empty and still have a next one.
+
+## Limits
+
+A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past that, the answer is 429 `rate_limited` with a `Retry-After` header, and the same number in `details.retry_after`. [Plans and limits](/docs/plans-and-limits#rate-limits) has every allowance.
+
+| What | Most |
+|---|---|
+| Texts in one batch | 500, in up to 10 pairs of language and namespace |
+| Strings in one import | 2,000 |
+| Keys in one delete | 500 |
+| Languages in one matrix request | 10 |
+| Keys in one AI translation call | 100 |
+| Screenshot | 5 MB |
+| Text | 100,000 characters |
+| Key | 500 characters |
+| Namespace | 200 characters |
+| Key description | 1,000 characters |
+
+## Use it from a browser
+
+Any origin may call the API, so a web page can use it directly. Whoever opens the page can read the key in it: give that key the `read` scope only.
+
+## Projects and languages
+
+In every table, `:slug` is the ID of the project.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/projects` | Your projects and those you are a member of, each with `role`, `owner` and `suspended` |
+| POST | `/v1/projects` | Make a project: `{name, slug?, base_language?}` |
+| GET | `/v1/projects/:slug` | One project. `access.scopes` says what your token may do in it. |
+| PATCH | `/v1/projects/:slug` | Rename it (owner only) or set `auto_mt`. Needs a personal token. |
+| DELETE | `/v1/projects/:slug` | Delete it with everything in it (owner only) |
+| GET | `/v1/projects/:slug/stats` | Progress of every language. `namespace` looks at one namespace. |
+| GET, POST | `/v1/projects/:slug/languages` | List languages, or add one: `{tag, name?}` |
+| PATCH, DELETE | `/v1/projects/:slug/languages/:tag` | Rename it or make it the base with `is_base`, or delete it. The base language cannot be deleted. |
+
+## Keys and translations
+
+| Method | Path | What it does |
+|---|---|---|
+| GET, POST | `/v1/projects/:slug/keys` | List keys, filtered by `namespace` and `q`, or create one |
+| DELETE | `/v1/projects/:slug/keys` | Delete up to 500 at once: `{keys, namespace?}`. Names that do not exist are passed over. |
+| PATCH, DELETE | `/v1/projects/:slug/keys/:key?namespace=` | Rename, move or describe a key, or delete it |
+| GET | `/v1/projects/:slug/translations?language=` | One language with `base_text`, filtered by `missing=1`, `state`, `q` and `namespace` |
+| GET | `/v1/projects/:slug/translations/matrix?languages=en,vi` | Up to 10 languages side by side. `search` finds a text in the key, the base text or any of them. |
+| PUT | `/v1/projects/:slug/translations` | Write one text of a key that exists: `{key, language, text, namespace?, state?}` |
+| PUT | `/v1/projects/:slug/translations/batch` | Write up to 500 texts and create missing keys: `{items: [{key, language, text, namespace?}]}` |
+| POST | `/v1/projects/:slug/translations/review` | Approve or reject: `{key, language, action}` |
+| GET | `/v1/projects/:slug/translations/history` | The last 50 changes of one key in one language, with who made each |
+| GET | `/v1/projects/:slug/qa?language=` | [QA issues](/docs/review-and-qa#qa-checks). `missing=0` leaves out keys without a translation. |
+
+In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translation. A text that did not change keeps its state, and a changed one goes back to `translated`.
+
+## Files and AI translation
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, only_missing?, create_keys?, dry_run?}` |
+| GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, and `download=1` to get it as a download |
+| POST | `/v1/projects/:slug/export` | Write into the file a phone app has: `{format, language?, namespace?, data?, source?}` |
+| POST | `/v1/projects/:slug/translate` | Fill missing translations with AI: `{language, namespace?, keys?, limit?}` |
+
+An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters.
+
+The POST export is for `android-xml`, `ios-strings`, `xcstrings` and `arb`. `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
+
+## Screenshots
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/v1/projects/:slug/keys/:key/screenshots` | Upload the bytes of a PNG, JPEG, WebP or GIF, with its type as `Content-Type` |
+| GET | `/v1/projects/:slug/keys/:key/screenshots` | List the screenshots of a key |
+| GET, DELETE | `/v1/projects/:slug/screenshots/:id` | Download or delete one |
+
+## API keys and webhooks
+
+| Method | Path | What it does |
+|---|---|---|
+| GET, POST | `/v1/projects/:slug/api-keys` | List keys, or make one: `{name, scopes}`. `scopes` is one string, such as `"read,write"`. |
+| DELETE | `/v1/projects/:slug/api-keys/:id` | Revoke a key |
+| GET, POST | `/v1/projects/:slug/webhooks` | List [webhooks](/docs/webhooks), or make one: `{url, events, secret?}` |
+| PATCH, DELETE | `/v1/projects/:slug/webhooks/:id` | Change `url`, `events` or `active`, or delete it |
+| POST | `/v1/projects/:slug/webhooks/:id/test` | Send a test |
+| GET | `/v1/projects/:slug/webhooks/:id/deliveries` | The last deliveries and how they went |
+
+API keys need a personal token. Both lists show `created_by` and `paused`: what a member made is on hold while that member has no access. An API key that lists webhooks gets no names. The address of a webhook is stored in the form `new URL(url).href` gives it.
+
+## Teams
+
+Changing a team or answering an invite needs a personal token, not a project API key or a connected app. [Teams and accounts](/docs/teams) explains seats and roles.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/team` | Your team: `{seats, members, invites}`, members in the order of their seats, with `suspended` |
+| POST | `/v1/team/invites` | Invite someone: `{email, projects}`. The answer has the `url` to send them. 409 for your own address, someone on the team, or an address that has an invite. |
+| PATCH, DELETE | `/v1/team/invites/:id` | Change the projects of an invite, or cancel it |
+| PATCH, DELETE | `/v1/team/members/:userId` | Change someone's `projects`, where an empty list keeps their seat, or put them ahead of others in the seats with `keep: true`. DELETE takes them off the team. |
+| GET | `/v1/invites` | Invites to your address, without their links |
+| POST | `/v1/invites/:id/accept` | Accept with `{token}`, the `t` in the invite link. The answer is `{projects}`. |
+| POST | `/v1/invites/:id/decline` | Decline it |
+| GET | `/v1/projects/:slug/members` | The people of a project. Only the owner sees email addresses. |
+| PUT, DELETE | `/v1/projects/:slug/members/:userId` | Add someone from your team, or remove a member. Remove yourself to leave. |
+
+## Sign-in and account
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/auth/config` | What the instance has turned on: `{turnstile_site_key, billing, password_reset, email_code, providers, site}` |
+| POST | `/v1/auth/signup` | Make an account: `{email, password, name?, turnstile_token?}`. The answer is `{user, token}`. |
+| POST | `/v1/auth/login` | Log in: `{email, password}`. The answer is `{user, token}`. |
+| POST | `/v1/auth/code` | Email a login code: `{email, signup?, name?, turnstile_token?}`. The answer is `{request, expires_in}`, whether an account has the address or not. |
+| POST | `/v1/auth/code/verify` | Log in with it: `{request, code, other_access?}`. The answer is `{user, token, created}`. 403 `wrong_code` says how many tries are left. 409 `confirm_access` asks for `other_access`, `keep` or `end`. |
+| POST | `/v1/auth/providers/:provider` | Log in with `google` or `github`: `{code, code_verifier}`. 409 `account_exists` when the address has an account that is not connected. |
+| GET | `/v1/auth/providers/:provider/callback` | Where Google and GitHub send the browser |
+| GET | `/v1/auth/methods` | The ways into your account |
+| POST, DELETE | `/v1/auth/methods/:provider` | Connect or disconnect Google or GitHub. 403 `sign_in_again` asks for a fresh login, and 409 `last_method` keeps your only way in. |
+| POST | `/v1/auth/logout` | Revoke the token you send |
+| POST | `/v1/auth/password/forgot` | Email a reset link: `{email}`. The answer is always the same. |
+| POST | `/v1/auth/password/reset` | Set a password with the token of the link: `{token, password}`. Every other sign-in ends. |
+| GET, POST | `/v1/auth/tokens` | List your personal tokens, or make one |
+| DELETE | `/v1/auth/tokens/:id` | Revoke one |
+| GET, DELETE | `/v1/me` | Your account, or [delete it](/docs/teams#delete-your-account) with `{password}`, `{request, code}` or `{provider, code, code_verifier}`. 502 when Polar cannot end the subscription, and then nothing is deleted. |
+
+These serve `locodeck login --project` and the page that approves it:
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/v1/auth/device` | Ask for access to a project: `{project, client_name?}`. The answer has `device_code`, `user_code`, `verification_uri`, `verification_uri_complete`, `expires_in` and `interval`. |
+| POST | `/v1/auth/device/token` | Collect the key with `{device_code}`: 202 while it waits, 200 with the key once, 403 `access_denied`, 410 `expired` |
+| GET | `/v1/auth/device/:code` | The request, for the person who approves |
+| POST | `/v1/auth/device/:code/approve` | Approve it |
+| POST | `/v1/auth/device/:code/deny` | Deny it |
+
+These serve the consent page and the list of connected apps:
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/oauth/requests/:id` | What an app asks for |
+| POST | `/v1/oauth/requests/:id/approve` | Allow it. The answer has `redirect_to`. |
+| POST | `/v1/oauth/requests/:id/deny` | Refuse it |
+| GET | `/v1/oauth/grants` | The apps connected to your account |
+| DELETE | `/v1/oauth/grants/:id` | Disconnect one |
+
+The OAuth protocol itself is outside `/v1`: `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server`, `/oauth/register`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke`. So is `/device`, the short link the CLI prints.
+
+## Billing
+
+An instance without billing answers `{"enabled": false}` or 404 `billing_disabled`. Seats, checkout and the portal need a personal token, not a project API key or a connected app. Amounts are in cents.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/billing/plans` | Plans with prices, seat prices, limits and `yearly` prices, and the credit packs. No token needed. |
+| GET | `/v1/billing` | Your plan, how it is paid, words, AI credits, subscription and seats. `portal` says whether the customer portal opens for you. |
+| POST | `/v1/billing/seats` | `{seats, expected?, plan?, interval?}` sets the seats for people you invite, 0 to 1,000 |
+| POST | `/v1/billing/checkout` | `{product, interval?, expected?, seats?}` buys a plan or a credit pack, or switches the plan you have |
+| POST | `/v1/billing/portal` | Opens Polar's customer portal: `{url}` |
+| POST | `/v1/billing/webhook` | Takes Polar's signed events |
+
+For `checkout`, `product` is `plus`, `pro` or the product ID of a credit pack, and `interval` is `month` or `year`. Without `interval`, you keep paying the way you do now, or by the month. A first purchase answers `{url}`, the page to pay on. With an active subscription, the plan switches instead and the answer is `{changed: true, effective}`: `now`, `next_period`, or `keep` when it called off a switch that was waiting. A credit pack takes `product` alone.
+
+`expected`, `plan`, `interval` and `seats` say what the person saw when they confirmed. `expected` is the number of seats before the change for `seats`, and `checkout`, `now`, `next_period` or `keep` for `checkout`. If something else is true by then, the answer is 409 and nothing is changed or billed.
+
+## Health
+
+`GET /v1/health` answers `{ok, version}` without a token.

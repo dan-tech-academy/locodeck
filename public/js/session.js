@@ -48,8 +48,19 @@ const authConfig = (c) => ({
   site: c?.site || null,
 });
 
+// What the Worker put into a public page beside its markup (worker/pages/app-pages.ts), so that the page
+// asks for nothing again: { page, config, catalog }, or null on any other page.
+let served;
+export function servedData() {
+  if (served === undefined) {
+    const el = globalThis.document?.getElementById("served");
+    served = el ? JSON.parse(el.textContent) : null;
+  }
+  return served;
+}
+
 export function getAuthConfig() {
-  configPromise ??= api("/v1/auth/config")
+  configPromise ??= (servedData() ? Promise.resolve(servedData().config) : api("/v1/auth/config"))
     .then(authConfig)
     .catch(() => {
       configPromise = null;

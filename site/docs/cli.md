@@ -1,0 +1,268 @@
+---
+title: Translation CLI: push and pull locale files
+description: Install one command, link a folder, then push and pull JSON, PO, CSV, XLIFF and app files. It never prompts, prints JSON on request and runs in CI.
+heading: Push. Pull. Done.
+label: CLI
+summary: Every command, flag and exit code.
+updated: 2026-12-23
+next: /docs/github-actions, /docs/mobile-files, /docs/agent-setup
+---
+
+The `locodeck` command moves translation files between a folder and a project. It is one file without dependencies, needs Node.js 18 or newer, never asks a question while it runs, and works the same on your machine, in CI and for an AI agent.
+
+## Install the CLI
+
+On macOS, Linux and WSL, this puts it at `~/.local/bin/locodeck`:
+
+```bash
+curl -fsSL https://locodeck.dantech.app/install.sh | sh
+```
+
+Set `LOCODECK_INSTALL_DIR` for another folder. On Windows, in PowerShell, this puts it in `~\.locodeck\bin` and adds that folder to your PATH:
+
+```powershell
+irm https://locodeck.dantech.app/install.ps1 | iex
+```
+
+Or take the one file and run it with Node:
+
+```bash
+curl -fsSLo locodeck.mjs https://locodeck.dantech.app/cli/locodeck.mjs
+node locodeck.mjs help
+```
+
+A copy talks to the instance it was downloaded from. In a checkout of the locodeck repository, `node cli/bin/locodeck.mjs` runs the same program.
+
+## First sync
+
+```bash
+# get a key for one project: the first command prints a link and a code,
+# the second one waits until you approve in the browser
+locodeck login --project my-app
+locodeck login --project my-app --wait
+
+# link this folder to the project
+locodeck init --project my-app
+
+# add the languages, then send the files in locales/
+locodeck languages add vi ja
+locodeck push
+
+# write every language back to locales/<lang>.json
+locodeck pull
+```
+
+## Log in
+
+Pick one of these. What is saved goes to `~/.locodeck/config.json`, which only your user can read.
+
+### For one project, in the browser
+
+`locodeck login --project my-app` prints a link to `https://locodeck.dantech.app/device` and a code of 8 letters, such as `BCDF-GHJK`. Open the link, log in if needed, check that the page shows the same code and press Same, let it in. The owner of the project and its members can approve.
+
+`locodeck login --project my-app --wait` then saves a new API key for that project. The key can read and write, is named after the machine, and is never printed.
+
+- A request lasts 15 minutes. Running either command again goes on with it.
+- When someone denies it, the command exits with `access_denied`. When it ran out, with `expired`.
+- When this machine already has a key for the project that can read and write, nobody is asked. A key with fewer rights is replaced.
+- An approved key cannot run AI translation. If the saved key can do that but cannot both read and write, the command stops with `replace_required`. Add `--replace` to replace it anyway, or make a key with all three scopes in the project's settings and save it as shown below.
+
+You can revoke the key in the project's settings, under API keys.
+
+### With an API key
+
+Make a key in the project's settings, under API keys, and save it for that project:
+
+```bash
+locodeck login --api-key ldk_prj_... --project my-app
+```
+
+To save nothing, pass it for one run or one job. This is the way for CI:
+
+```bash
+export LOCODECK_API_KEY=ldk_prj_...
+export LOCODECK_PROJECT=my-app
+locodeck pull
+```
+
+### With your account
+
+```bash
+# 6 digits come by email
+locodeck login --email you@example.com
+locodeck login --code 123456
+
+# or with your password
+locodeck login --email you@example.com --password '...'
+
+# or with a personal token from Connect, Tokens
+locodeck login --token ldk_pat_...
+```
+
+If an account was made without proof of its address, the first code stops with `confirm_access` and lists the other ways into the account. Run it again with `--other-access keep` if they are yours, or with `--other-access end` to end them all. See [codes by email](/docs/teams#a-code-by-email).
+
+### Log out
+
+`locodeck logout` revokes the login and forgets the saved project keys. If the instance does not confirm the revoke, the login is still removed from this machine and you get a warning (`revoked: false` and `warning` with `--json`). Revoke it in the dashboard then, under Connect, Tokens.
+
+## Link a folder
+
+`locodeck init --project my-app` writes `.locodeck.json`, so later commands in that folder need no `--project`. The file holds no secret: commit it.
+
+| Flag | What it sets | Without it |
+|---|---|---|
+| `--format` | The format of the files, one of the nine in [file formats](/docs/file-formats) | `json` |
+| `--dir` | The folder of the files | `locales`, or the usual folder of an app format |
+| `--namespace` | The namespace the files belong to | `default` |
+| `--base-url` | The instance | the one your login or key belongs to |
+
+Files are named by language: `locales/en.json`, `locales/vi.json`, or `.csv`, `.po` and `.xlf`. Android, iOS and Flutter apps keep their own names, as [mobile files](/docs/mobile-files) shows.
+
+## Push
+
+`locodeck push` sends every file in the folder. Pushing the same files again changes nothing and reports them as `unchanged`. If a file is in a language the project lacks, the push stops before anything is written.
+
+```bash
+# every file of the linked folder
+locodeck push
+
+# one file, in a namespace of its own
+locodeck push --file public/locales/en/common.json --lang en --namespace common
+
+# another format than the linked one: the extension tells, or --format
+locodeck push --file po/vi.po --lang vi
+
+# write only what the project lacks
+locodeck push --missing
+
+# delete keys the base language's file no longer has: look first, then do it
+locodeck push --prune --dry-run
+locodeck push --prune
+```
+
+A plain push overwrites every text that differs from the files. These switches change that:
+
+- `--missing` writes only texts that are missing or empty in the project, in the base language too. A translation someone saves while the push runs is kept as well.
+- `--prune` deletes the keys that the base language's file does not have, with their translations, history and screenshots. It looks at one namespace, needs that file to be part of the push, and runs once all files are in. Keys that only another language's file has are not created.
+- `--dry-run` prints what the same command would do, with the name of every key it would delete, and changes nothing.
+
+> What `--prune` deletes cannot be brought back. When more than half of the keys would go, it writes nothing and stops with `prune_needs_force`, unless you add `--force`. A base file without strings always stops it.
+
+All three need an instance with version 0.3.0 or newer, which the CLI checks before it sends anything. One push takes up to 2,000 strings a file.
+
+## Pull
+
+`locodeck pull` writes every language of the project, the base language included, with keys sorted by name.
+
+```bash
+# two languages only
+locodeck pull --lang vi,ja
+
+# one language into a file you name
+locodeck pull --lang vi --file public/locales/vi/common.json --namespace common
+```
+
+## Translate and check
+
+```bash
+# AI fills what a language lacks, 100 keys a call and up to 5,000 a run
+locodeck translate --lang vi
+
+# broken placeholders and other slips
+locodeck qa --lang vi
+
+# how far each language is
+locodeck stats
+```
+
+`stats` prints a table like this one:
+
+```text
+tag  translated  total_keys  percent  reviewed  machine
+---  ----------  ----------  -------  --------  -------
+en   5           5           100      0         0
+vi   5           5           100      0         5
+```
+
+`translate`, `qa` and `keys` look at the namespace the folder is linked to, or at the one you name with `--namespace`. `translate` needs a login, a personal token or a key with the `translate` scope. A key approved in the browser does not have it. `qa` looks at up to 250 keys and prints up to 50 with issues. For a bigger project, page through the [REST API](/docs/rest-api#lists).
+
+## Every command
+
+| Command | What it does |
+|---|---|
+| `login`, `logout`, `whoami` | Sign in, sign out, show the account or key in use |
+| `projects` | List your projects |
+| `init` | Link this folder to a project |
+| `languages` | List the languages |
+| `languages add vi ja` | Add languages. One that is there stays as it is. |
+| `languages add en --base` | Add a language if needed and make it the base. `--name` gives one language a name. |
+| `push`, `pull` | Send files, write files |
+| `keys --q home` | List keys. `--namespace` shows one namespace. |
+| `stats` | Progress of every language |
+| `translate --lang vi` | Fill missing translations with AI |
+| `qa --lang vi` | Check translations |
+| `settings --auto-mt on` | Turn [automatic translation](/docs/ai-translation#translate-every-change-by-itself) on or off |
+| `set home.title --lang vi --text "Tìm xe buýt"` | Write one translation of a key that exists. `--state reviewed` approves it too. |
+| `review home.title approve --lang vi` | Approve a translation, or `reject` it |
+| `shot home.title --file home.png` | Attach a screenshot to a key |
+| `shots home.title` | List the screenshots of a key |
+| `webhooks list` | List webhooks. `add`, `delete`, `test` and `deliveries` do the rest. |
+| `mcp` | Run as a local [MCP server](/docs/mcp#local-agents) |
+| `help`, `version` | Show all commands, show the version |
+
+`webhooks add` takes the address and the events: `locodeck webhooks add --url https://example.com/hook --events translation.updated`. See [webhooks](/docs/webhooks).
+
+## Flags and environment
+
+These work with every command.
+
+| Flag | Variable | What it sets |
+|---|---|---|
+| `--project` | `LOCODECK_PROJECT` | The project, before the one in `.locodeck.json` |
+| `--api-key` | `LOCODECK_API_KEY` | A project API key for this run |
+| `--token` | none | A personal token for this run |
+| `--base-url` | `LOCODECK_BASE_URL` | The instance |
+| `--json` | none | Print the result as JSON |
+
+## Which credential is used
+
+The CLI takes the first of these it finds:
+
+1. `--api-key` or `LOCODECK_API_KEY`.
+2. `--token`.
+3. A key saved for this project on this instance.
+4. The saved login.
+
+`projects` and `settings` act for your account, so they use the login even where a project key is saved.
+
+## Which instance it goes to
+
+A credential goes only to the instance it belongs to. If you use one instance, you can skip this section.
+
+- A key or token you pass goes to `--base-url` or `LOCODECK_BASE_URL` when one is set.
+- Otherwise it goes to the instance that this copy of the CLI, the saved login and the linked project all point to. When they point to different ones, the CLI stops with `base_url_required` instead of guessing.
+- With both `LOCODECK_API_KEY` and `LOCODECK_BASE_URL` set, the key belongs to that instance. A `--base-url` that names another one stops with `base_url_required`, also for an MCP server that inherits your shell's variables.
+- When keys for the same project ID are saved for more than one instance, name one with `--base-url`, `LOCODECK_BASE_URL` or a linked folder.
+
+The CLI talks HTTPS. Plain HTTP works only on the same machine (`localhost`, `127.0.0.1` or `[::1]`), and any other `http://` address stops with `insecure_base_url` before anything is sent. It follows no redirect either, because one could carry a password to another host: the command stops with `redirected` and names where it pointed.
+
+## Output and exit codes
+
+Every command but `mcp` takes `--json`. An error is then printed on stdout as `{"error": {"code", "message", "details"}}`, where `details` is not always there. Without `--json`, errors are one line on stderr.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Done |
+| `1` | It failed: the instance refused, the network failed, a file could not be read |
+| `2` | Wrong usage, or the CLI refused to guess: `base_url_required`, `insecure_base_url`, `redirected`, `replace_required` |
+
+When the instance answers 429 `rate_limited`, the CLI waits as long as it is told and tries again, up to five times. The limits are in [plans and limits](/docs/plans-and-limits#rate-limits).
+
+## After an instance moved
+
+The hosted instance used to live at a `workers.dev` address. That address still answers the CLI, the API and MCP, so an old copy keeps working. To move to the new one:
+
+1. Install the CLI again.
+2. Run `locodeck logout`, then log in.
+3. In each linked folder, run `locodeck init --project my-app --base-url https://locodeck.dantech.app`, with `--format` and `--dir` if you used them.
+4. In CI, set `LOCODECK_BASE_URL` to the new address.

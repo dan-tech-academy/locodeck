@@ -1,0 +1,140 @@
+---
+title: MCP server for translations: Claude, ChatGPT, Cursor
+description: Give an AI agent the address https://locodeck.dantech.app/mcp and it reads, writes, translates and checks your strings. Set-up for each app and all 15 tools.
+heading: One address for every agent.
+label: MCP server
+summary: Connect Claude, ChatGPT, Cursor and VS Code.
+updated: 2026-12-23
+next: /features/mcp-server, /docs/agent-setup, /blog/mcp-for-localization
+---
+
+Add `https://locodeck.dantech.app/mcp` to your AI app as a remote MCP server and sign in when it asks. The agent can then list, write, translate, review and check the strings of your projects with 15 tools, under the same rules as the REST API.
+
+## Connect your app
+
+You give the app one address and approve it on locodeck's consent page. There is no client ID or secret to copy: the app registers itself.
+
+### Claude on the web and desktop
+
+1. Open Settings, Connectors, Add custom connector.
+2. Paste `https://locodeck.dantech.app/mcp`.
+3. Sign in and press Allow.
+
+### Claude Code
+
+```bash
+claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp
+```
+
+Then type `/mcp` in Claude Code to sign in.
+
+### ChatGPT
+
+1. Open Settings, Apps and Connectors, and turn on Developer mode.
+2. Create a connector with the address `https://locodeck.dantech.app/mcp`.
+3. Choose OAuth and sign in.
+
+### Cursor
+
+Put this in `~/.cursor/mcp.json`, then press Connect in Cursor:
+
+```json
+{
+  "mcpServers": {
+    "locodeck": { "url": "https://locodeck.dantech.app/mcp" }
+  }
+}
+```
+
+### VS Code
+
+Put this in `.vscode/mcp.json`, then start the server from the editor:
+
+```json
+{
+  "servers": {
+    "locodeck": { "type": "http", "url": "https://locodeck.dantech.app/mcp" }
+  }
+}
+```
+
+### Codex
+
+```bash
+codex mcp add locodeck --url https://locodeck.dantech.app/mcp
+```
+
+Codex then asks you to sign in.
+
+## With a token instead
+
+An app that can send a header needs no sign-in page. Use a project API key (`ldk_prj_...`), which reaches one project and does only what its scopes allow, or a personal token (`ldk_pat_...`) from Connect, Tokens, which has full access to your account.
+
+```bash
+claude mcp add --transport http locodeck https://locodeck.dantech.app/mcp \
+  --header "Authorization: Bearer ldk_prj_..."
+```
+
+With a project key, the agent does not have to name the project.
+
+## Local agents
+
+Some apps only start MCP servers as a command on your machine. [The CLI](/docs/cli#install-the-cli) is such a server: `locodeck mcp` passes everything on to the instance.
+
+```json
+{
+  "mcpServers": {
+    "locodeck": {
+      "command": "locodeck",
+      "args": ["mcp"],
+      "env": { "LOCODECK_API_KEY": "ldk_prj_..." }
+    }
+  }
+}
+```
+
+It uses `LOCODECK_API_KEY`, the key saved for `--project`, or your saved login. With a saved key, the configuration holds no secret:
+
+```bash
+claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://locodeck.dantech.app
+```
+
+`--base-url` keeps the server on the instance the key belongs to. If the agent does not find the command, use its full path, such as `~/.local/bin/locodeck`.
+
+## The tools
+
+| Tool | Scope | What it does |
+|---|---|---|
+| `list_projects` | read | Lists the projects you can reach |
+| `get_project` | read | Shows a project, its languages and how far each one is |
+| `list_translations` | read | Lists keys with the base text and up to 10 languages side by side, filtered by missing, state, text or namespace |
+| `run_qa` | read | Finds broken placeholders and other slips in one language |
+| `export_translations` | read | Gives a file in any of the nine formats, or your app's own file with the new translations in it |
+| `get_translation_history` | read | Shows who changed a translation, when, and the old and new text |
+| `create_project` | write | Makes a project |
+| `update_project` | write | Renames a project, or turns automatic translation on or off |
+| `add_language` | write | Adds a language |
+| `set_translations` | write | Writes up to 500 translations at once and creates the keys that are missing |
+| `update_key` | write | Renames a key, moves it to another namespace or describes it |
+| `delete_key` | write | Deletes a key with all its translations. It needs `confirm: true`. |
+| `review_translation` | write | Approves a translation or sends it back |
+| `import_translations` | write | Reads a file in any of the nine formats |
+| `machine_translate` | translate | Fills a language with AI, up to 100 keys a call |
+
+`create_project` and `update_project` work for a signed-in app and a personal token, not for a project key. Turning on automatic translation also needs the `translate` scope. `set_translations` takes up to 10 pairs of language and namespace in one call, and writes all of it or nothing.
+
+## What an app may do
+
+An app asks for `read`, `write` or `translate`, the same scopes that API keys have, and sees only the tools those allow.
+
+- Your history shows an app's changes under the app's name, apart from yours.
+- Connect in the dashboard lists every app under Signed in. Disconnect one there and it is out on every device at once.
+- What an app writes counts against your [plan and limits](/docs/plans-and-limits), like everything you write.
+
+## For people who build clients
+
+- Transport is Streamable HTTP with POST and no session. Protocol versions are 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05.
+- Sign-in is OAuth 2.1 with PKCE. A client registers itself with dynamic client registration, or uses a client ID metadata document.
+- Discovery starts at `https://locodeck.dantech.app/.well-known/oauth-protected-resource/mcp`.
+- Access tokens last one hour and work only on `/mcp`, not on the REST API. Refresh tokens last 30 days and change at every use. Using an old one again ends that one sign-in, not the same app on your other devices.
+- A malformed authorization request is shown on locodeck's own page and is never sent back to the app before you decide.
