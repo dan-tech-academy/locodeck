@@ -374,16 +374,16 @@ test("an instance from before these switches is not pushed to with them", async 
   }
 });
 
-// The workflow file in the README and the scripts its steps run, in order.
-function readmeWorkflow() {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const yaml = /```yaml\n(# \.github\/workflows\/translations\.yml\n[\s\S]*?)```/.exec(readme)[1];
+// The workflow file in the docs and the scripts its steps run, in order.
+function docsWorkflow() {
+  const page = readFileSync(new URL("../site/docs/github-actions.md", import.meta.url), "utf8");
+  const yaml = /```yaml\n(# \.github\/workflows\/translations\.yml\n[\s\S]*?)```/.exec(page)[1];
   const scripts = [...yaml.matchAll(/^( +)run: \|\n((?:\1 {2}.*\n)+)/gm)].map(([, indent, body]) => body.replaceAll(new RegExp(`^${indent} {2}`, "gm"), ""));
   return { yaml, scripts };
 }
 
-test("the README's GitHub Action keeps translators' work, brings developers' strings and drops dead keys", async () => {
-  const { yaml, scripts } = readmeWorkflow();
+test("the GitHub Action in the docs keeps translators' work, brings developers' strings and drops dead keys", async () => {
+  const { yaml, scripts } = docsWorkflow();
   assert.equal(scripts.length, 3);
   const vars = [.../^env:\n((?: {2}.*\n)+)/m.exec(yaml)[1].matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]);
   assert.deepEqual(vars, ["LOCODECK_BASE_URL", "LOCODECK_PROJECT", "LOCODECK_API_KEY"]);

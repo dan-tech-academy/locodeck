@@ -1135,7 +1135,7 @@ test("migration 0013 moves Enterprise accounts to Free, or to Pro while a subscr
 });
 
 test("a run of the hourly cron counts a share of the rows the instance may write a day", () => {
-  // the default budget, the one README has for the Workers Free plan, and the ends
+  // the default budget, the one the docs have for the Workers Free plan, and the ends
   const cases = [[undefined, 20_000], ["1000000", 20_000], ["50000", 1000], ["0", 1000], ["100000000", 100_000]];
   for (const [budget, rows] of cases) assert.equal(wordsPerRun({ DAILY_WRITE_LIMIT: budget }), rows, String(budget));
 });

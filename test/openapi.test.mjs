@@ -201,12 +201,12 @@ test("path templates and path parameters match", async () => {
   assertNoProblems(problems, "Path parameter mismatches");
 });
 
-test("README's API table has the billing routes and what their requests take", async () => {
+test("the table in the docs has the billing routes and what their requests take", async () => {
   const doc = await fetchDocument();
   const documented = [...pathOperations(doc)].filter(({ path }) => path.startsWith("/v1/billing"));
   // the table's rows by "METHOD path", each with what it says about the route
   const rows = new Map();
-  for (const line of readFileSync(`${ROOT}README.md`, "utf8").split("\n")) {
+  for (const line of readFileSync(`${ROOT}site/docs/rest-api.md`, "utf8").split("\n")) {
     const row = /^\| ([A-Z]+) \| `(\/v1\/billing[^`]*)` \| /.exec(line);
     if (row) rows.set(`${row[1]} ${row[2]}`, line.slice(row[0].length));
   }

@@ -1818,9 +1818,9 @@ test("without the scope to read orders the hourly task finds plans and leaves cr
   assert.equal((await billing(later)).plan.id, "plus");
 });
 
-test("a credit pack can be entered by hand as README shows, once, and Polar's events go on from there", { skip: SKIP }, async () => {
-  const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const statements = readme.match(/(?<=--command ")INSERT INTO credit_grants [^"]*/g);
+test("a credit pack can be entered by hand as the docs show, once, and Polar's events go on from there", { skip: SKIP }, async () => {
+  const page = readFileSync(new URL("../site/docs/self-hosting.md", import.meta.url), "utf8");
+  const statements = page.match(/(?<=--command ")INSERT INTO credit_grants [^"]*/g);
   assert.equal(statements.length, 1);
   const u = await newUser("pack-by-hand");
   const paid = order(u);
