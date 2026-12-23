@@ -15,7 +15,7 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 ## Pick locodeck for
 
 - A small team: 5 people and 100,000 words cost $45 a month
-- A free plan that stays free, with every feature
+- A free plan for one person that stays free, with every feature
 - In-context editing and screenshots on every plan
 - Self-hosting under MIT, which Lokalise does not offer
 

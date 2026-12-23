@@ -64,7 +64,7 @@ Yes, when your file has a different text for the same key. Pull first, or push w
 
 ### How do I use it in CI?
 
-Set `LOCODECK_API_KEY` and `LOCODECK_BASE_URL`, and skip the login. [GitHub Actions](/features/github-actions) has a workflow ready to copy.
+Set `LOCODECK_API_KEY`, `LOCODECK_PROJECT` and `LOCODECK_BASE_URL`, and skip the login. [GitHub Actions](/features/github-actions) has a workflow ready to copy.
 
 ### Is there a size limit?
 

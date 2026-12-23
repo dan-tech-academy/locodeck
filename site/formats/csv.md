@@ -21,7 +21,7 @@ stop.quote,"Dites ""oui"", puis partez"
 
 1. Open Files in your project. Under Take out, pick French and CSV, and download the file.
 2. Edit the `text` column in Excel, Numbers or Google Sheets.
-3. Save as CSV and drop the file on the same page, as French.
+3. Save as CSV, in Excel as CSV UTF-8, and drop the file on the same page, as French.
 
 The page then counts what is new, changed and the same.
 

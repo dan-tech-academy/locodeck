@@ -152,7 +152,7 @@ All three need an instance with version 0.3.0 or newer, which the CLI checks bef
 
 ## Pull
 
-`locodeck pull` writes every language of the project, the base language included, with keys sorted by name.
+`locodeck pull` writes every language of the project, the base language included. JSON, CSV, PO and XLIFF files come with their keys sorted by name. Files of an [Android, iOS or Flutter app](/docs/mobile-files) keep their order.
 
 ```bash
 # two languages only

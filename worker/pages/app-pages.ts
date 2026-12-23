@@ -21,7 +21,7 @@ const ENTRIES: Record<string, Entry> = {
   "/pricing": {
     path: "/pricing",
     title: "Pricing: free, then $9 a month",
-    description: "20,000 words are free, with every feature. Plus holds 100,000 words for $9 a month, Pro any number for $29. Or host locodeck yourself for nothing.",
+    description: "20,000 words are free for one person. Plus holds 100,000 words for $9 a month, Pro any number for $29. Or host locodeck yourself for nothing.",
     updated: "2026-12-23",
     markdown: "/pricing.md",
   },
@@ -124,7 +124,7 @@ export function pricingMarkdown(catalog: PlanCatalog, { origin }: Owner): string
 
 > ${ENTRIES["/pricing"].description}
 
-Every plan has every feature. The price of a plan includes its owner.
+Plans differ in size, not in features, and Free is for one person. The price of a plan includes its owner.
 
 | | ${plans.map((p: PlanRow) => p.name).join(" | ")} |
 |---|${plans.map(() => "---").join("|")}|

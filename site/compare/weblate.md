@@ -35,7 +35,7 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 | License | MIT | GPLv3 or later |
 | Self-hosting | Free, on your Cloudflare account | Free, on your own server; support is optional |
 | AI translation | m2m100 built in, a small open model that sees the text alone | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
-| MCP server | 15 tools | None found in its docs |
+| MCP server | 15 tools | None found in its docs; a community project has one |
 | In-context editing | Yes | None found in its docs; screenshots and nearby strings show context |
 | QA checks | Placeholders, braces, spaces, length | Many more, for each format, with some automatic fixes |
 | Glossary and memory | No | Both |
@@ -53,6 +53,7 @@ Weblate commits translations to your repository, so the newest files are already
 - [Weblate pricing](https://weblate.org/en/hosting/) and [support](https://weblate.org/en/support/)
 - [Features and formats](https://weblate.org/en/features/)
 - [Translation services](https://docs.weblate.org/en/latest/admin/machine.html)
+- [MCP server from the community](https://github.com/mmntm/weblate-mcp)
 - [Quality checks](https://docs.weblate.org/en/latest/user/checks.html)
 - [Glossary](https://docs.weblate.org/en/latest/user/glossary.html) and [translation memory](https://docs.weblate.org/en/latest/admin/memory.html)
 - [License](https://docs.weblate.org/en/latest/contributing/license.html)

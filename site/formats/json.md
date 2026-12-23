@@ -74,7 +74,7 @@ A key can be a text or a group, not both. With `nav` and `nav.map` in one projec
 
 ### Does it work with next-intl or FormatJS?
 
-Yes. Their ICU messages are stored as one text each and come back unchanged.
+Yes. Their ICU messages are stored as one text each and come back unchanged. The rare ones with `offset:` or quoted braces such as `'{'` are refused, and the file with them.
 
 ### Can locodeck read YAML or TypeScript files?
 

@@ -312,7 +312,7 @@ npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state W
 
 ## After Polar's events were lost
 
-Polar tries an event ten times within about half an hour. After ten events in a row have failed, it turns the endpoint off, emails the organization's members and makes no events until the endpoint is on again.
+Polar tries an event ten times, with up to 20 minutes in between. After ten events in a row have failed, it turns the endpoint off, emails the organization's members and makes no events until the endpoint is on again.
 
 The hourly task makes up for most of it. It reads the 100 live subscriptions to Plus and Pro that started last and the 100 newest paid orders of credit packs. Plans, seats, switches billed at once, cancellations and packs arrive within about an hour. A plan paid for after its account was deleted is ended. Each find is logged as a warning, because it means that events may not arrive: check under Settings, Webhooks in Polar that the endpoint is enabled.
 

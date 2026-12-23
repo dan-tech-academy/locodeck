@@ -12,14 +12,15 @@ locodeck: Plus holds 100,000 words and costs $9 a month or $75.60 a year for eac
 | Tolgee Translate | $119 a month, $1,188 a year | the same | Its plan for 100,000 hosted words, unlimited seats |
 | Localize | from $25,000 a year | from $25,000 a year | Only a starting price is public |
 | Lokalise Growth | $379 a month billed yearly, $4,548 a year | the same, up to 10 advanced seats | 100,000 words imported are 100,000 processed words. Explorer has 60,000 a year |
-| Crowdin Pro | $108 a month, $1,090 a year | the same | 100K hosted words chosen on the pricing page. Managers are extra |
+| Crowdin Pro | $89 a month, $900 a year in up to 5 languages; $108 and $1,090 from 6 | the same | Crowdin counts without the base language: 100,000 words are 80,000 at most in up to 5 languages, which Pro includes, and more from 6, which takes the step to 100K. Managers are extra |
 | Weblate 40k | €70 a month, €700 a year | the same | 5 words for each string give 20,000 hosted strings |
 | SimpleLocalize | Developer, $15 a month, $144 a year | Team, $39 a month, $420 a year | 5 words for each key and 10 languages give 2,000 keys |
 
 Where the cheaper side changes, at 100,000 words:
 
 - Tolgee by the month: 13 people cost $117 on locodeck, 14 cost $126, against $119. By the year: 15 people cost $1,134, 16 cost $1,209.60, against $1,188.
-- Crowdin by the month: 11 people cost $99, 12 cost $108, against $108. By the year: 14 people cost $1,058.40, 15 cost $1,134, against $1,090.
+- Crowdin in up to 5 languages by the month: 9 people cost $81, 10 cost $90, against $89. By the year: 11 people cost $831.60, 12 cost $907.20, against $900.
+- Crowdin from 6 languages by the month: 11 people cost $99, 12 cost $108, against $108. By the year: 14 people cost $1,058.40, 15 cost $1,134, against $1,090.
 - SimpleLocalize with 2 languages: 10,000 keys, which is Team with 4,000 extra keys for $79 a month, against $45 for 5 people on locodeck.
 
 The numbers were worked out by hand and a second time by a script.

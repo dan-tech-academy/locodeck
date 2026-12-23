@@ -107,7 +107,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 |---|---|---|
 | `list_projects` | read | Lists the projects you can reach |
 | `get_project` | read | Shows a project, its languages and how far each one is |
-| `list_translations` | read | Lists keys with the base text and up to 10 languages side by side, filtered by missing, state, text or namespace |
+| `list_translations` | read | Lists keys with the base text and up to 10 languages side by side, filtered by missing, state, key name or namespace |
 | `run_qa` | read | Finds broken placeholders and other slips in one language |
 | `export_translations` | read | Gives a file in any of the nine formats, or your app's own file with the new translations in it |
 | `get_translation_history` | read | Shows who changed a translation, when, and the old and new text |

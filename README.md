@@ -10,7 +10,7 @@ Open source translation management for apps. Bring the string files you have, le
 
 ## What it does
 
-- Files: reads and writes [JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings, .stringsdict and .xcstrings, and Flutter .arb](https://locodeck.dantech.app/docs/file-formats)
+- Files: reads and writes [JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings and .xcstrings, and Flutter .arb](https://locodeck.dantech.app/docs/file-formats)
 - AI: [fills what is missing](https://locodeck.dantech.app/docs/ai-translation) with Workers AI, once or after every change in the dashboard
 - Agents: an [MCP server](https://locodeck.dantech.app/docs/mcp) with sign-in for Claude, ChatGPT, Cursor and VS Code, and [one prompt](https://locodeck.dantech.app/docs/agent-setup) that sets up an existing repository
 - In your app: [Alt + click a text](https://locodeck.dantech.app/docs/in-context-editing) to change it where it stands
@@ -85,7 +85,7 @@ The tests that use a browser are skipped without Playwright: `npm install --no-s
 
 ## Next
 
-- [ ] More in the in-context SDK: caching, plurals, reload while you develop
+- [ ] More in the in-context SDK: caching, a plural inside another one, reload while you develop
 - [ ] Project roles beyond owner and member
 - [ ] Branches and versions of translations
 

@@ -75,7 +75,7 @@ Press the address in the project's settings to see the last 50 deliveries, each 
 - Sending happens in the background and never slows down the change itself.
 - A redirect is logged with its status and not followed. Use the address that answers.
 
-A webhook can be paused with its switch. One that a team member made is on hold while that member has no access to the project, as [Teams and accounts](/docs/teams#what-members-can-do) explains. A webhook belongs to whoever last changed its address.
+A webhook can be paused with its switch. One that a team member made is on hold while that member has no access to the project, as [Teams and accounts](/docs/teams#keys-and-webhooks-of-someone-who-left) explains. A webhook belongs to whoever last changed its address.
 
 ## With the API
 

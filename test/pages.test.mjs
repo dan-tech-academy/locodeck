@@ -76,7 +76,7 @@ test("the prices in the questions are those of the plans", () => {
   const month = (id) => listed[id].price.amount / 100;
   const words = (id) => PLANS[id].words.toLocaleString("en-US");
   const home = HOME_FAQ.find(({ question }) => question === "What does it cost?").answer;
-  assert.equal(home, `Free up to ${words("free")} words, with every feature. Plus is $${month("plus")} a month for ${words("plus")} words, and Pro is $${month("pro")} a month without a word limit.`);
+  assert.equal(home, `Free for one person up to ${words("free")} words, with every feature. Plus is $${month("plus")} a month for ${words("plus")} words, and Pro is $${month("pro")} a month without a word limit.`);
   const answers = PRICING_FAQ.map(({ answer }) => answer);
   assert.ok(answers[0].includes(`${words("free")} words and ${PLANS.free.monthly_credits} AI credits`), answers[0]);
   assert.ok(answers[3].includes(`$${listed.plus.seat_price.amount / 100} a month`), answers[3]);

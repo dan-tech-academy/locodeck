@@ -1,6 +1,6 @@
 ---
 title: SimpleLocalize alternative: locodeck vs SimpleLocalize
-description: SimpleLocalize counts keys and often costs less. locodeck counts words, is open source and has every feature on its free plan. Prices worked out for both.
+description: SimpleLocalize counts keys and often costs less. locodeck counts words, is open source and has QA checks on its free plan. Prices worked out for both.
 heading: locodeck or SimpleLocalize?
 label: locodeck vs SimpleLocalize
 summary: Pay for words and people, or for keys.
@@ -15,7 +15,7 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 ## Pick locodeck for
 
 - Self-hosting under MIT, with your data in your own Cloudflare account
-- A free plan with every feature, QA checks, screenshots and webhooks too
+- A free plan for one person with every feature, QA checks, screenshots and webhooks too
 - Many texts in few languages
 
 ## Pick SimpleLocalize for
