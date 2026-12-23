@@ -245,6 +245,30 @@ test("a seat change made while a payment is waited for is not taken for it", { s
   await p.close();
 });
 
+test("a plan kept or changed for the renewal while a payment is waited for is not taken for it", { skip: SKIP }, async () => {
+  const cases = [
+    ["keep", { plan: "pro", next: { plan: "plus" } }, { plan: "pro" }],
+    ["next_period", { plan: "pro" }, { plan: "pro", next: { plan: "plus" } }],
+  ];
+  for (const [effective, before, after] of cases) {
+    const world = { account: account(before), answers: [{ changed: true, effective }] };
+    const p = await open(world, "?checkout=co_3");
+    await has(p.note, "Confirming your payment");
+    if (effective === "next_period") await p.page.locator('[data-look="plus"]').first().click();
+    await p.press(p.plan());
+    if (effective === "next_period") await p.plan().click();
+    await has(p.toasts, effective === "keep" ? "Pro stays" : "Plus from 22 December 2027");
+    assert.deepEqual(p.sent.map((body) => body.expected), [effective]);
+    world.account = account(after);
+    await p.asksAgain();
+    assert.equal(await p.note(), "Confirming your payment", effective);
+    world.account = account({ ...after, bought: 5000 });
+    await p.asksAgain();
+    await has(p.toasts, "Payment confirmed");
+    await p.close();
+  }
+});
+
 test("a switch that is charged at once is waited for when its answer is lost or breaks off, and no other", { skip: SKIP }, async () => {
   for (const answer of [LOST, CUT]) {
     const world = { account: account(), answers: [answer] };

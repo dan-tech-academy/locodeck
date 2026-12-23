@@ -687,8 +687,10 @@ test("webhooks: crud, real delivery with valid HMAC signature", async () => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      received.push({ headers: req.headers, body });
-      res.writeHead(200).end("ok");
+      received.push({ url: req.url, headers: req.headers, body });
+      const moved = /^\/moved-(\d+)$/.exec(req.url);
+      if (moved) res.writeHead(Number(moved[1]), { location: "http://127.0.0.1:8979/inside" }).end();
+      else res.writeHead(200).end("ok");
     });
   });
   await new Promise((r) => server.listen(8979, "127.0.0.1", r));
@@ -747,6 +749,19 @@ test("webhooks: crud, real delivery with valid HMAC signature", async () => {
     });
     assert.equal(testPing.body.ok, true);
     assert.equal(testPing.body.status, 200);
+
+    // a redirect is reported and not followed: it may lead where a webhook URL may not
+    for (const status of [302, 307]) {
+      const moved = await api("/v1/projects/demo-app/webhooks", {
+        method: "POST",
+        token: state.token,
+        body: { url: `http://127.0.0.1:8979/moved-${status}`, events: ["key.deleted"] },
+      });
+      const ping = await api(`/v1/projects/demo-app/webhooks/${moved.body.id}/test`, { method: "POST", token: state.token });
+      assert.equal(ping.body.status, status);
+      await api(`/v1/projects/demo-app/webhooks/${moved.body.id}`, { method: "DELETE", token: state.token });
+    }
+    assert.deepEqual(received.filter((r) => r.url === "/inside"), []);
 
     const deliveries = await api(`/v1/projects/demo-app/webhooks/${whId}/deliveries`, {
       token: state.token,

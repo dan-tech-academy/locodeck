@@ -2243,7 +2243,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "object",
         description: text(
           "A live subscription switched, will, or no longer does. After now, the account changes when Polar",
-          "confirms it; after the others, GET /v1/billing shows it already.",
+          "confirms it; after the others, GET /v1/billing usually shows it already.",
         ),
         required: ["changed", "effective"],
         properties: {
@@ -5123,7 +5123,7 @@ const webhooks: JsonObject = {
       },
       responses: {
         "200": {
-          description: "Any HTTP status is accepted. locodeck records it in the delivery log and does not retry.",
+          description: "Any HTTP status is accepted. locodeck records it in the delivery log, follows no redirect and does not retry.",
         },
       },
     },

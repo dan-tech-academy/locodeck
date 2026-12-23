@@ -520,7 +520,7 @@ States follow the Tolgee model: `untranslated` → `translated` → `reviewed`. 
 
 ## Webhooks
 
-Subscribe a project URL to `key.created`, `key.updated`, `key.deleted`, `translation.updated`, `import.completed`, `translate.completed`. Payloads are POSTed as `{event, project, data, at}` with an `x-locodeck-signature: sha256=<hmac>` header — verify with the per-webhook secret shown once at creation. Deliveries are async (never block the API) and logged for inspection; `/test` sends a ping.
+Subscribe a project URL to `key.created`, `key.updated`, `key.deleted`, `translation.updated`, `import.completed`, `translate.completed`. Payloads are POSTed as `{event, project, data, at}` with an `x-locodeck-signature: sha256=<hmac>` header — verify with the per-webhook secret shown once at creation. Deliveries are async (never block the API) and logged for inspection; `/test` sends a ping. A redirect is logged with its status and not followed, so use the address that answers.
 
 ![webhooks](docs/screenshots/webhooks.png)
 

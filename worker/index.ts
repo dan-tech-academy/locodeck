@@ -170,8 +170,8 @@ export default {
   // subscriptions whose renewal or end Polar never reported, and finds the plans and credit packs whose
   // purchase it never reported (worker/billing.ts); and forgets billing webhook deliveries older than
   // 30 days. With billing off, the words tasks write nothing but forget the counting pass's place once.
-  // Each task runs on its own: one that fails is logged and the others still run. The purchases come
-  // last, as they may take many calls when a lot was bought unnoticed.
+  // Each task runs on its own: one that fails is logged and the others still run. The purchases, which
+  // may take many calls when a lot was bought unnoticed, and the counting come last.
   async scheduled(_controller: ScheduledController, env: Bindings) {
     const billing = billingEnabled(env);
     const tasks: [name: string, run: () => Promise<unknown>][] = [

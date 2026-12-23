@@ -542,6 +542,8 @@ export async function render(ctx) {
       const word = INTERVAL_WORDS[pays];
       const name = onlyPay ? word[0].toUpperCase() + word.slice(1) : nameOf(product);
       toast(kept ? `${name} stays` : end ? `${name} from ${end}` : `${name} is next`);
+      // nothing was paid here: a payment still on its way is waited for from this account on
+      if (note?.payment) awaitPayment(account);
     } else awaitSwitch(order);
     return false;
   }

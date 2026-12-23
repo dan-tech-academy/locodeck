@@ -49,6 +49,8 @@ async function deliverOne(
         "x-locodeck-signature": `sha256=${sig}`,
       },
       body,
+      // followed, a redirect could lead where no webhook URL may
+      redirect: "manual",
     });
     status = res.status;
   } catch (e) {
