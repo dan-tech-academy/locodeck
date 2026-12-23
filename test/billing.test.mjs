@@ -1536,7 +1536,7 @@ test("one run of the hourly task finds the subscription bought after one whose e
   assert.equal((await billing(resumed)).plan.id, "plus");
 });
 
-test("a switch that Polar never reported comes with the hourly task, its credits once, and so do seats, a cancellation and a card put right", { skip: SKIP }, async () => {
+test("a switch that Polar never reported comes with the hourly task, its credits once, and so do seats, a cancellation and a card declined or put right", { skip: SKIP }, async (t) => {
   // an account on Plus with one member seat, as Polar reported it, that used most of its credits
   async function onPlus(name, fields = {}) {
     const u = await newUser(name);
@@ -1559,8 +1559,9 @@ test("a switch that Polar never reported comes with the hourly task, its credits
   const [seats, ending] = [await onPlus("unreported-seats"), await onPlus("unreported-cancel")];
   changedInPolar(seats, { seats: 4 });
   changedInPolar(ending, { cancel_at_period_end: true });
-  const declined = await onPlus("unreported-declined", { status: "past_due" });
-  changedInPolar(declined, { status: "active" });
+  const [declined, putRight] = [await onPlus("unreported-declined"), await onPlus("unreported-put-right", { status: "past_due" })];
+  changedInPolar(declined, { status: "past_due" });
+  changedInPolar(putRight, { status: "active" });
   // another card, which changes nothing here, and a list that is behind the event that came
   const [card, behind] = [await onPlus("unreported-card"), await onPlus("unreported-behind")];
   changedInPolar(card, {});
@@ -1573,6 +1574,12 @@ test("a switch that Polar never reported comes with the hourly task, its credits
   const fewer = await onPlus("unreported-fewer");
   setAccount(fewer, { seats_purchased: 0, seats_pending: 0, seats_pending_at: iso(Date.now()) });
   changedInPolar(fewer, {});
+  // and one given up three minutes ago, about which Polar gives no answer
+  const unanswered = await onPlus("unreported-unanswered");
+  setAccount(unanswered, { seats_purchased: 0, seats_pending: 0, seats_pending_at: iso(Date.now() - 180_000) });
+  changedInPolar(unanswered, { seats: 4 });
+  polar.failing.add(unanswered.sub.id);
+  t.after(() => polar.failing.clear());
   for (const u of [pro, year, seats, ending, card]) assert.deepEqual(await shown(u), ["plus", "month", 40, 1, false], u.email);
 
   await Promise.all([hourly(), hourly()]);
@@ -1584,7 +1591,9 @@ test("a switch that Polar never reported comes with the hourly task, its credits
   assert.deepEqual(await shown(behind), ["plus", "month", 40, 4, false]);
   assert.deepEqual(await shown(byHand), ["plus", "month", 40, 6, false]);
   assert.deepEqual(await shown(fewer), ["plus", "month", 40, 0, false]);
-  assert.equal((await billing(declined)).subscription.status, "active");
+  assert.deepEqual(await shown(unanswered), ["plus", "month", 40, 3, false]);
+  assert.equal((await billing(declined)).subscription.status, "past_due");
+  assert.equal((await billing(putRight)).subscription.status, "active");
   // the log tells the operator of what was found, and of nothing else
   const log = await logWith(pro.sub.id);
   for (const { sub } of [card, behind, byHand, fewer]) assert.equal(log.includes(sub.id), false, sub.id);
@@ -1593,6 +1602,8 @@ test("a switch that Polar never reported comes with the hourly task, its credits
   for (const u of [pro, year]) setAccount(u, { plan_credits: 40 });
   await hourly();
   for (const u of [pro, year]) assert.equal((await shown(u))[2], 40, u.email);
+  // no seat decrease is left for the suites that follow on this server
+  setAccount(fewer, { seats_pending: null, seats_pending_at: null });
 });
 
 test("a subscription that ended stays ended when Polar lists it as live, and the log says that its account did not take it", { skip: SKIP }, async (t) => {

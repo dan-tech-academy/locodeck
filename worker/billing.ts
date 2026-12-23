@@ -1068,7 +1068,8 @@ async function applyUnreported(purchase: Record<string, string | null>, apply: (
  * - An account that has one keeps it, also when a webhook brings it while this runs (unlessAnotherLive),
  *   and gets what changed in it since: its status, plan, interval, seats or cancellation. Polar moves
  *   modified_at for changes that no event reports too, such as another card, so nothing else counts.
- *   While a seat decrease is in flight the account is left to it (settleSeatHolds).
+ *   While a seat decrease is in flight (SEAT_DECREASE_HOLD_MINUTES in worker/plans.ts) the account is
+ *   left to it; a list asked for after that is Polar's word on it.
  * - One of an account deleted here is ended in Polar, and one of a user this instance never had is left
  *   alone (endPaymentOfDeleted).
  * Does nothing while billing is off.
@@ -1091,14 +1092,15 @@ export async function findUnreportedPlans(env: Bindings): Promise<void> {
      WHERE CASE
        WHEN u.id IS NULL THEN json_extract(l.value, '$[0]') IN (SELECT id FROM deleted_accounts)
        WHEN COALESCE(a.subscription_status, '') NOT IN ${LIVE_SQL} THEN 1
-       ELSE a.subscription_id = json_extract(l.value, '$[1]') AND a.seats_pending IS NULL
+       ELSE a.subscription_id = json_extract(l.value, '$[1]')
+         AND (a.seats_pending IS NULL OR julianday(?2) >= julianday(a.seats_pending_at) + ${SEAT_DECREASE_HOLD_MINUTES} / 1440.0)
          AND julianday(json_extract(l.value, '$[2]')) > julianday(a.subscription_modified_at)
          AND json_extract(l.value, '$[3]')
            <> json_array(a.subscription_status, a.plan, a.billing_interval, a.seats_purchased, a.cancel_at_period_end) END
      GROUP BY COALESCE(u.id, l.key)
      ORDER BY place`,
   )
-    .bind(JSON.stringify(listed))
+    .bind(JSON.stringify(listed), askedAt)
     .all<{ place: number }>();
   for (const { place } of rows.results ?? []) {
     const subscription = subscriptions[place];
