@@ -20,6 +20,7 @@ import {
   forgetWordsCursor,
   getAccountPlan,
   recountWords,
+  wordsPerRun,
   refundCredits,
   reserveCredits,
   wordsAccount,
@@ -1069,6 +1070,12 @@ test("migration 0013 moves Enterprise accounts to Free, or to Pro while a subscr
   assert.deepEqual([account.plan, account.plan_credits, account.period_start], ["plus", 1000, renewal]);
 });
 
+test("a run of the hourly cron counts a share of the rows the instance may write a day", () => {
+  // the default budget, the one README has for the Workers Free plan, and the ends
+  const cases = [[undefined, 20_000], ["1000000", 20_000], ["50000", 1000], ["0", 1000], ["100000000", 100_000]];
+  for (const [budget, rows] of cases) assert.equal(wordsPerRun({ DAILY_WRITE_LIMIT: budget }), rows, String(budget));
+});
+
 test("the hourly cron counts uncounted words in one pass, a chunk a run, and recounts each account's total", { skip: NO_SQLITE }, async () => {
   const db = database();
   planRow(db);
@@ -1113,6 +1120,23 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
   db.sqlite.exec("UPDATE billing_state SET value = 'junk'; UPDATE translations SET words = NULL WHERE text = ''");
   assert.deepEqual({ ...(await countUncountedWords(db, 10)) }, { read: 5, counted: 1, complete: true });
   assert.equal(cellWords(db)["d:lang-en"], 0);
+
+  // a run goes over as many batches as fit in its rows, each stored with its place before the next
+  const again = () => db.sqlite.exec("DELETE FROM billing_state; UPDATE translations SET words = NULL");
+  again();
+  assert.deepEqual({ ...(await countUncountedWords(db, 5, 2)) }, { read: 4, counted: 4, complete: false });
+  assert.equal(cursor(), String(rowids[3]));
+  assert.deepEqual({ ...(await countUncountedWords(db, 5, 2)) }, { read: 1, counted: 1, complete: true });
+  again();
+  assert.deepEqual({ ...(await countUncountedWords(db, 100, 2)) }, { read: 5, counted: 5, complete: true });
+  // one that is cut short leaves what it stored, and the next goes on from there
+  again();
+  db.sqlite.exec(`CREATE TRIGGER cut_short BEFORE UPDATE OF words ON translations WHEN OLD.rowid = ${rowids[2]} BEGIN SELECT RAISE(ABORT, 'cut short'); END`);
+  await assert.rejects(countUncountedWords(db, 100, 2), /cut short/);
+  assert.equal(cursor(), String(rowids[1]));
+  db.sqlite.exec("DROP TRIGGER cut_short");
+  assert.deepEqual({ ...(await countUncountedWords(db, 100, 2)) }, { read: 3, counted: 3, complete: true });
+  db.sqlite.exec("UPDATE translations SET words = 42 WHERE text = 'Go'");
 
   // an account that signed up while billing was off has no plan row: the recount adds a Free one,
   // with this month's credits, and leaves the rows that exist as they are

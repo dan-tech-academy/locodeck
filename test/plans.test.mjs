@@ -564,15 +564,20 @@ test("the hourly cron counts words not counted yet in one pass, recounts every a
      INSERT INTO billing_events (id, type, received_at) VALUES ('evt_old_${RUN}', 'test', '2000-01-01T00:00:00.000Z'), ('evt_new_${RUN}', 'test', '${now}')`,
   );
   const cursor = () => d1("SELECT value FROM billing_state WHERE name = 'words_cursor'")[0]?.value ?? null;
-  // each run reads up to 1,000 translations after the place the last one saved
-  for (let run = 0; run < 20 && cursor() !== "complete"; run++) {
-    const res = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
-    assert.equal(res.status, 200);
-  }
+  // more than two batches of 1,000 to go over: one run counts them all
+  const project = `SELECT id FROM projects WHERE slug = ${literal(slug)}`;
+  d1(
+    `INSERT INTO keys (id, project_id, key) WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
+       SELECT '${slug}-' || i, (${project}), 'many.' || i FROM n;
+     INSERT INTO translations (id, key_id, language_id, text)
+       SELECT k.id, k.id, (SELECT id FROM languages WHERE project_id = k.project_id AND tag = 'en'), 'one more' FROM keys k WHERE k.id LIKE '${slug}-%'`,
+  );
+  const res = await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`);
+  assert.equal(res.status, 200);
   assert.equal(cursor(), "complete");
   assert.equal(d1(`SELECT COUNT(*) AS n FROM translations WHERE words IS NULL AND key_id IN (${cells})`)[0].n, 0);
-  assert.equal(projectWords(slug), 5);
-  assert.equal(account(u).words_used, 5);
+  assert.equal(projectWords(slug), 5005);
+  assert.equal(account(u).words_used, 5005);
   assert.deepEqual(
     d1(`SELECT id FROM billing_events WHERE id LIKE '%_${RUN}'`).map((r) => r.id),
     [`evt_new_${RUN}`],
@@ -593,7 +598,7 @@ test("the hourly cron counts words not counted yet in one pass, recounts every a
     d1(`DROP TRIGGER cron_fails_${RUN}`);
   }
   assert.equal(cursor(), null, "counting failed");
-  assert.equal(account(u).words_used, 5);
+  assert.equal(account(u).words_used, 5005);
   assert.deepEqual(
     d1(`SELECT id FROM billing_events WHERE id LIKE '%_${RUN}'`).map((r) => r.id),
     [`evt_new_${RUN}`],

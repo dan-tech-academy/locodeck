@@ -19,7 +19,7 @@ import { cleanupPasswordResets, passwordRoutes } from "./password-reset.ts";
 import { handleMcp } from "./mcp.ts";
 import { PAGES, movedTo } from "./site.ts";
 import { WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
-import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords } from "./plans.ts";
+import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords, wordsPerRun } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, VERSION, json } from "./util.ts";
 
@@ -181,13 +181,14 @@ export default {
       ["deleted account pruning", () => pruneDeletedAccounts(env.DB)],
       ["deleted image cleanup", () => deleteNotedImages(env)],
       ["usage pruning", () => pruneUsage(env.DB)],
-      ["word counting", () => (billing ? countUncountedWords(env.DB) : forgetWordsCursor(env.DB))],
-      ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
       ["seat hold settling", () => settleSeatHolds(env)],
       ["overdue subscription reading", () => followOverdueSubscriptions(env)],
       ["billing event pruning", () => pruneBillingEvents(env.DB)],
       ["unreported plan finding", () => findUnreportedPlans(env)],
       ["unreported credit pack finding", () => findUnreportedPacks(env)],
+      // last, since counting is what may take a run to its limits, and then only the recount waits
+      ["word counting", () => (billing ? countUncountedWords(env.DB, wordsPerRun(env)) : forgetWordsCursor(env.DB))],
+      ["word recount", async () => (billing ? recountWords(env.DB) : undefined)],
     ];
     for (const [name, run] of tasks) {
       try {

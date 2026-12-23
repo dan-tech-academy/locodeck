@@ -22,6 +22,7 @@
 // each month, also on a plan paid by the year, and do not roll over; purchased credits never expire
 // and are spent after the plan's.
 
+import { writeLimits } from "./limits.ts";
 import type { Bindings } from "./types.ts";
 import { ApiError, err } from "./util.ts";
 
@@ -1009,28 +1010,50 @@ export async function applySubscription(
 
 // ---------- the hourly cron ----------
 
-// Translations the cron reads per run while it counts the words of uncounted ones.
-export const WORDS_BACKFILL_ROWS = 1000;
+// Translations the count of uncounted words reads and stores at a time.
+const WORDS_BATCH_ROWS = 1000;
+
+/**
+ * How many translations one run of the hourly cron goes over while it counts uncounted words: a
+ * fiftieth of the rows the instance may write a day (DAILY_WRITE_LIMIT), 20,000 by default, so that a
+ * day of runs takes no more than half of them, and one batch at least. A budget lowered for the
+ * Workers Free plan, 50,000 rows as README has it, leaves one batch, which is what a run has CPU time
+ * for there: segmenting 1,000 UI strings takes 5 to 10 ms. A larger budget is not followed past 100
+ * batches, which stay far from the queries, the 15 minutes and the CPU time a run has on the Paid plan.
+ */
+export const wordsPerRun = (env: Bindings): number =>
+  Math.min(Math.max(Math.floor(writeLimits(env).instance / 50), WORDS_BATCH_ROWS), 100 * WORDS_BATCH_ROWS);
 
 // billing_state's row that keeps the place of the pass counting uncounted words: the last
 // translations rowid read, or PASS_COMPLETE.
 const WORDS_CURSOR = "words_cursor";
 const PASS_COMPLETE = "complete";
 
-// What one run of countUncountedWords did: the rows it read and counted, and whether the pass is
-// complete.
+// What a run of countUncountedWords, or one batch of it, did: the rows it read and counted, and
+// whether the pass is complete.
 export type WordsBackfill = { read: number; counted: number; complete: boolean };
 
 /**
  * For the hourly cron while billing is on: counts the words of translations stored without them,
- * before migration 0009 or while billing was off. One pass goes over the table in rowid order,
- * `limit` rows a run, and counts those whose words are NULL; billing_state keeps its place, saved
- * in the same transaction as the counts. The run that reads fewer rows than `limit` completes the
- * pass, and later runs read nothing more: rows written while billing is on are counted as they are
- * written, so one pass after billing is switched on is enough. A row a write counted since the read
- * is left alone.
+ * before migration 0009 or while billing was off. One pass goes over the table in rowid order, at
+ * most `limit` rows a run, `batch` at a time, and counts those whose words are NULL; billing_state
+ * keeps its place, saved in the same transaction as each batch's counts, so a run that is cut short
+ * loses nothing it stored. The batch that finds fewer rows than it may read completes the pass, and
+ * later runs read nothing more: rows written while billing is on are counted as they are written, so
+ * one pass after billing is switched on is enough. A row a write counted since the read is left alone.
  */
-export async function countUncountedWords(db: D1Database, limit = WORDS_BACKFILL_ROWS): Promise<WordsBackfill> {
+export async function countUncountedWords(db: D1Database, limit: number, batch = Math.min(limit, WORDS_BATCH_ROWS)): Promise<WordsBackfill> {
+  const run: WordsBackfill = { read: 0, counted: 0, complete: false };
+  while (!run.complete && run.read + batch <= limit) {
+    const { read, counted, complete } = await countBatch(db, batch);
+    run.read += read;
+    run.counted += counted;
+    run.complete = complete;
+  }
+  return run;
+}
+
+async function countBatch(db: D1Database, limit: number): Promise<WordsBackfill> {
   const cursor = await db.prepare("SELECT value FROM billing_state WHERE name = ?").bind(WORDS_CURSOR).first<{ value: string }>();
   if (cursor?.value === PASS_COMPLETE) return { read: 0, counted: 0, complete: true };
   // a place that is no rowid starts the pass over, which counts nothing twice
