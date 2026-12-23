@@ -657,16 +657,16 @@ npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state W
 
 Polar tries an event ten times within about half an hour. Once ten events in a row have failed it turns the endpoint off, tells the organization's members by email, and makes no events until the endpoint is on again.
 
-The hourly cron makes up for the events that were lost. It asks Polar for the 100 live subscriptions to Plus and Pro that started last, and for the 100 newest paid orders of the credit packs. An account without a live subscription gets the plan it bought, with its seats and credits. An account that has one gets what changed in it: a switch billed at once, seats or a cancellation. A credit pack that is not recorded yet adds its credits, less what was refunded. A plan paid for after its account was deleted ends in Polar. Whatever is found this way is logged as a warning, since it means that events may not be arriving: under Settings > Webhooks in Polar, see that the endpoint is enabled.
+The hourly cron makes up for the events that were lost. It asks Polar for the 100 live subscriptions to Plus and Pro that started last, and for the 100 newest paid orders of the credit packs. An account without a live subscription gets the plan it bought, with its seats and credits. An account that has one gets what changed in it: a switch billed at once, seats, a cancellation at the end of its period, or a card that was declined or put right. A credit pack that is not recorded yet adds its credits, less what was refunded. A plan paid for after its account was deleted ends in Polar. Whatever is found this way is logged as a warning, since it means that events may not be arriving: under Settings > Webhooks in Polar, see that the endpoint is enabled.
 
 What the cron does not find, or not at once:
 
 - Credit packs, while the access token has no scope `orders:read`. The cron logs this on every run. Add the scope to the token under Settings > Access Tokens in Polar, and the next run finds them.
 - A purchase that 100 newer ones have pushed off the list, and a paused subscription that resumed when 100 had started after it. Get it to its account as follows.
 - A switch that waits for the next renewal, and any change to a subscription that is off the list. The account has it at most a week later, as the cron reads every live subscription once a week.
-- A refund of a credit pack that is recorded. Redeliver its `order.refunded` event under Settings > Webhooks. If the endpoint was off, Polar made none: enter the refund by hand, as below.
-- A second live subscription of one customer. The cron leaves the account on the one it has while both bill, so cancel and refund one of them. If that is the account's own, the account gets the other one within about an hour, and its credits for the month, even when it had them before.
-- A subscription bought after another that Polar ended before its period was over. When the event of that end was lost too, the account keeps the ended one until the cron reads it again, at most a week later.
+- A subscription that Polar ended before its period was over. The account keeps it until the cron reads it again, at most a week later, also when the person has bought another one since.
+- A refund of a credit pack that is recorded. Redeliver its `order.refunded` event under Settings > Webhooks. If the endpoint was off, Polar made none, and the credits stay.
+- A second live subscription of one customer, which Polar sells only while it allows multiple subscriptions. The cron leaves the account on the one it has and logs nothing about the other, while both bill, so cancel and refund one of them. If that is the account's own, the account gets the other one within about an hour, and its credits for the month, even when it had them before.
 
 To get a plan to its account, change the subscription's metadata. Polar then reports the subscription again, nobody is charged, and the account has the plan, the credits and the seats within seconds. Make an access token with the scope `subscriptions:write` under Settings > Access Tokens, and delete it afterwards. The account's ID is the external ID of the subscription's customer, or the `user_id` that the metadata has already. Polar reports the subscription only when the text is a new one:
 
@@ -680,19 +680,13 @@ To see that it arrived:
 npx wrangler d1 execute locodeck --remote --command "SELECT user_id, plan FROM account_plans WHERE subscription_id = '<subscription ID>'"
 ```
 
-A credit pack cannot be reported again. Record its order and add the credits `POLAR_CREDIT_PACKS` gives the product. Copy both IDs from the order in Polar, where the account's ID is the external ID of the customer:
+A credit pack cannot be reported again. For an order that was paid and not refunded, record it and add the credits `POLAR_CREDIT_PACKS` gives the product. Copy both IDs from the order in Polar, where the account's ID is the external ID of the customer:
 
 ```bash
 npx wrangler d1 execute locodeck --remote --command "INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note) VALUES ('<order ID>', '<account ID>', 'purchase', <credits>, '<order ID>', 'Entered by hand'); UPDATE account_plans SET purchased_credits = purchased_credits + <credits> WHERE user_id = '<account ID>'"
 ```
 
-To take back the credits of an order that was refunded, once its purchase is recorded, enter the refund: all of the pack's credits or, when part of the price was refunded, that part of them. An event about it that arrives later takes no more than is still due:
-
-```bash
-npx wrangler d1 execute locodeck --remote --command "INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note) VALUES ('refund:<order ID>:by-hand', '<account ID>', 'refund', -<credits>, 'refund:<order ID>:by-hand', 'Entered by hand'); UPDATE account_plans SET purchased_credits = max(0, purchased_credits - <credits>) WHERE user_id = '<account ID>'"
-```
-
-`UNIQUE constraint failed` means that this is recorded already, and `FOREIGN KEY constraint failed` that no account has this ID: copy it again, and if it is right, the account was deleted. Nothing changes in either case. Orders of subscriptions need no entry.
+`UNIQUE constraint failed` means that the order is recorded already, and `FOREIGN KEY constraint failed` that no account has this ID: copy it again, and if it is right, the account was deleted. Nothing changes in either case. Refund the rest of an order that was refunded in part, so that the person can buy the pack again. Orders of subscriptions need no entry.
 
 ## Development & testing
 

@@ -1066,8 +1066,9 @@ async function applyUnreported(purchase: Record<string, string | null>, apply: (
  * - An account without a live one gets its own, the last one started if there are more, as its event
  *   would have given it.
  * - An account that has one keeps it, also when a webhook brings it while this runs (unlessAnotherLive),
- *   and gets what changed in it since: a switch, seats or a cancellation. Polar moves modified_at for
- *   changes that no event reports too, such as another card, so only one the account would show counts.
+ *   and gets what changed in it since: its status, plan, interval, seats or cancellation. Polar moves
+ *   modified_at for changes that no event reports too, such as another card, so nothing else counts.
+ *   While a seat decrease is in flight the account is left to it (settleSeatHolds).
  * - One of an account deleted here is ended in Polar, and one of a user this instance never had is left
  *   alone (endPaymentOfDeleted).
  * Does nothing while billing is off.
@@ -1080,7 +1081,7 @@ export async function findUnreportedPlans(env: Bindings): Promise<void> {
   const subscriptions = await newestSubscriptions(env, productIds, [...LIVE_SUBSCRIPTION_STATUSES]);
   const listed = subscriptions.map((subscription) => {
     const { plan, interval, seats, cancelAtPeriodEnd } = termsOf(config, subscription);
-    const shown = [plan, interval, seatsBought(seats), cancelAtPeriodEnd ? 1 : 0];
+    const shown = [str(subscription.status), plan, interval, seatsBought(seats), cancelAtPeriodEnd ? 1 : 0];
     return [eventUserId(subscription), str(subscription.id), changedAt(subscription), shown];
   });
   const rows = await env.DB.prepare(
@@ -1090,9 +1091,10 @@ export async function findUnreportedPlans(env: Bindings): Promise<void> {
      WHERE CASE
        WHEN u.id IS NULL THEN json_extract(l.value, '$[0]') IN (SELECT id FROM deleted_accounts)
        WHEN COALESCE(a.subscription_status, '') NOT IN ${LIVE_SQL} THEN 1
-       ELSE a.subscription_id = json_extract(l.value, '$[1]')
+       ELSE a.subscription_id = json_extract(l.value, '$[1]') AND a.seats_pending IS NULL
          AND julianday(json_extract(l.value, '$[2]')) > julianday(a.subscription_modified_at)
-         AND json_extract(l.value, '$[3]') <> json_array(a.plan, a.billing_interval, a.seats_purchased, a.cancel_at_period_end) END
+         AND json_extract(l.value, '$[3]')
+           <> json_array(a.subscription_status, a.plan, a.billing_interval, a.seats_purchased, a.cancel_at_period_end) END
      GROUP BY COALESCE(u.id, l.key)
      ORDER BY place`,
   )

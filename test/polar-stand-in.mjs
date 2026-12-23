@@ -1,6 +1,7 @@
 // What the suites that run against the billing test server share (test/billing.test.mjs,
 // test/seats.test.mjs, test/account-billing.test.mjs): a stand-in for Polar's API, signed webhook
-// deliveries, Polar's subscription shape, and an account's plan set in the server's local database.
+// deliveries, Polar's subscription shape, an account's plan set in the server's local database, and what
+// the server logs.
 // test/run.mjs starts that server with Polar's API pointed at LOCODECK_TEST_POLAR_PORT and gives it
 // the webhook secret in LOCODECK_TEST_POLAR_WEBHOOK_SECRET; the suites run one after the other, each
 // serving the stand-in on that port while it runs.
@@ -11,11 +12,15 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHmac, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { d1 } from "./local-d1.mjs";
 
 export const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8789";
 // set by test/run.mjs: the billing server's webhook secret
 export const SECRET = process.env.LOCODECK_TEST_POLAR_WEBHOOK_SECRET;
+// and its log
+export const LOG = process.env.LOCODECK_TEST_LOG;
 const POLAR_PORT = Number(process.env.LOCODECK_TEST_POLAR_PORT || 8790);
 
 // ---------- the products ----------
@@ -445,3 +450,13 @@ export function renewed(current) {
 export const literal = (value) => (value === null ? "NULL" : typeof value === "number" ? String(value) : `'${String(value).replace(/'/g, "''")}'`);
 export const setAccount = (user, columns) =>
   d1(`UPDATE account_plans SET ${Object.entries(columns).map(([k, v]) => `${k} = ${literal(v)}`).join(", ")} WHERE user_id = ${literal(user.id)}`);
+
+// What the server has logged since `mark`, a length of its log, once that holds `text`.
+export async function logWith(text, mark = 0) {
+  for (let i = 0; i < 100; i++) {
+    const log = readFileSync(LOG, "utf8").slice(mark);
+    if (log.includes(text)) return log;
+    await delay(100);
+  }
+  assert.fail(`the server's log does not say ${text}`);
+}

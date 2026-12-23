@@ -22,6 +22,7 @@ import {
 import { STATE, d1 } from "./local-d1.mjs";
 import {
   BASE,
+  LOG,
   NEXT_PERIOD,
   NO_MAIL_DOMAIN,
   PERIOD,
@@ -30,6 +31,7 @@ import {
   deliver,
   iso,
   literal,
+  logWith,
   periodFrom,
   polar,
   renewed,
@@ -42,8 +44,6 @@ import {
 } from "./polar-stand-in.mjs";
 
 const ORIGIN = new URL(BASE).origin;
-// set by test/run.mjs: the billing test server's log
-const LOG = process.env.LOCODECK_TEST_LOG;
 const SKIP = (!STATE || !SECRET || !LOG) && "needs the billing test server, its database, its webhook secret and its log (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 
@@ -1441,16 +1441,6 @@ test("the hourly task asks Polar about a subscription whose paid period ended ov
   assert.deepEqual(await shown(failing), ["plus", 1000, "active", year.current_period_end]);
 });
 
-// What the server has logged since `mark`, a length of its log, once that holds `text`.
-async function logWith(text, mark = 0) {
-  for (let i = 0; i < 100; i++) {
-    const log = readFileSync(LOG, "utf8").slice(mark);
-    if (log.includes(text)) return log;
-    await delay(100);
-  }
-  assert.fail(`the server's log does not say ${text}`);
-}
-
 // A new account and a subscription it bought just now, of which Polar has sent no event.
 async function boughtUnreported(name, fields = {}) {
   const u = await newUser(name);
@@ -1546,7 +1536,7 @@ test("one run of the hourly task finds the subscription bought after one whose e
   assert.equal((await billing(resumed)).plan.id, "plus");
 });
 
-test("a switch that Polar never reported comes with the hourly task, its credits once, and so do seats and a cancellation", { skip: SKIP }, async () => {
+test("a switch that Polar never reported comes with the hourly task, its credits once, and so do seats, a cancellation and a card put right", { skip: SKIP }, async () => {
   // an account on Plus with one member seat, as Polar reported it, that used most of its credits
   async function onPlus(name, fields = {}) {
     const u = await newUser(name);
@@ -1569,6 +1559,8 @@ test("a switch that Polar never reported comes with the hourly task, its credits
   const [seats, ending] = [await onPlus("unreported-seats"), await onPlus("unreported-cancel")];
   changedInPolar(seats, { seats: 4 });
   changedInPolar(ending, { cancel_at_period_end: true });
+  const declined = await onPlus("unreported-declined", { status: "past_due" });
+  changedInPolar(declined, { status: "active" });
   // another card, which changes nothing here, and a list that is behind the event that came
   const [card, behind] = [await onPlus("unreported-card"), await onPlus("unreported-behind")];
   changedInPolar(card, {});
@@ -1577,6 +1569,10 @@ test("a switch that Polar never reported comes with the hourly task, its credits
   // seats set in the database, which is no change in Polar, whose times have microseconds
   const byHand = await onPlus("unreported-by-hand", { modified_at: iso(Date.now()).replace("Z", "956Z") });
   setAccount(byHand, { seats_purchased: 6 });
+  // a member seat given up a moment ago, which Polar still lists, and with another card
+  const fewer = await onPlus("unreported-fewer");
+  setAccount(fewer, { seats_purchased: 0, seats_pending: 0, seats_pending_at: iso(Date.now()) });
+  changedInPolar(fewer, {});
   for (const u of [pro, year, seats, ending, card]) assert.deepEqual(await shown(u), ["plus", "month", 40, 1, false], u.email);
 
   await Promise.all([hourly(), hourly()]);
@@ -1587,9 +1583,11 @@ test("a switch that Polar never reported comes with the hourly task, its credits
   assert.deepEqual(await shown(card), ["plus", "month", 40, 1, false]);
   assert.deepEqual(await shown(behind), ["plus", "month", 40, 4, false]);
   assert.deepEqual(await shown(byHand), ["plus", "month", 40, 6, false]);
+  assert.deepEqual(await shown(fewer), ["plus", "month", 40, 0, false]);
+  assert.equal((await billing(declined)).subscription.status, "active");
   // the log tells the operator of what was found, and of nothing else
   const log = await logWith(pro.sub.id);
-  for (const { sub } of [card, behind, byHand]) assert.equal(log.includes(sub.id), false, sub.id);
+  for (const { sub } of [card, behind, byHand, fewer]) assert.equal(log.includes(sub.id), false, sub.id);
 
   // the credits that were used do not come again
   for (const u of [pro, year]) setAccount(u, { plan_credits: 40 });
@@ -1687,26 +1685,19 @@ test("without the scope to read orders the hourly task finds plans and leaves cr
   assert.equal((await billing(later)).plan.id, "plus");
 });
 
-test("a credit pack and its refund can be entered by hand, as README shows, and Polar's events change nothing twice afterwards", { skip: SKIP }, async () => {
+test("a credit pack can be entered by hand as README shows, once, and Polar's events go on from there", { skip: SKIP }, async () => {
   const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-  const [purchase, refund, ...more] = readme.match(/(?<=--command ")INSERT INTO credit_grants [^"]*/g);
-  assert.deepEqual(more, []);
+  const statements = readme.match(/(?<=--command ")INSERT INTO credit_grants [^"]*/g);
+  assert.equal(statements.length, 1);
   const u = await newUser("pack-by-hand");
   const paid = order(u);
-  const enter = (statement, credits) => d1(statement.replaceAll("<order ID>", paid.id).replaceAll("<account ID>", u.id).replaceAll("<credits>", credits));
-
-  enter(purchase, 5000);
-  assert.throws(() => enter(purchase, 5000), /UNIQUE constraint failed/);
-  assert.equal(await purchasedCredits(u), 5000);
+  const enter = () => d1(statements[0].replaceAll("<order ID>", paid.id).replaceAll("<account ID>", u.id).replaceAll("<credits>", 5000));
+  enter();
+  assert.throws(enter, /UNIQUE constraint failed/);
   await webhook("order.paid", paid);
-  // half of the price was refunded
-  enter(refund, 2500);
-  assert.throws(() => enter(refund, 2500), /UNIQUE constraint failed/);
-  assert.equal(await purchasedCredits(u), 2500);
+  assert.equal(await purchasedCredits(u), 5000);
   await webhook("order.refunded", { ...paid, status: "partially_refunded", refunded_amount: 250 });
   assert.equal(await purchasedCredits(u), 2500);
-  await webhook("order.refunded", { ...paid, status: "refunded", refunded_amount: 500 });
-  assert.equal(await purchasedCredits(u), 0);
 });
 
 test("a paid credit pack adds its credits once, however often Polar reports it", { skip: SKIP }, async () => {

@@ -6,9 +6,9 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { STATE, d1 } from "./local-d1.mjs";
-import { BASE, SECRET, deliver, polar, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
+import { BASE, LOG, SECRET, deliver, logWith, polar, startPolar, stopPolar, subscription, webhook } from "./polar-stand-in.mjs";
 
-const SKIP = (!STATE || !SECRET) && "needs the billing test server, its database and its webhook secret (run through npm test)";
+const SKIP = (!STATE || !SECRET || !LOG) && "needs the billing test server, its database, its webhook secret and its log (run through npm test)";
 const RUN = randomBytes(4).toString("hex");
 const PASSWORD = "password123";
 
@@ -289,6 +289,8 @@ test("a plan of a deleted account that Polar never reported ends with the hourly
   assert.deepEqual(deletions(await hourly()), [customer(first)]);
   assert.equal(statusOf(failing), "canceled");
   assert.deepEqual(deletions(await hourly()), []);
+  // the log says of both that they were handled
+  for (const { id } of [failing, ended]) await logWith(`the endpoint is enabled.","subscription_id":"${id}"`);
 });
 
 test("a plan that a webhook brings while the hourly task works stays", { skip: SKIP }, async () => {
