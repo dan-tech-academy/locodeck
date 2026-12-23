@@ -127,6 +127,7 @@ html { scroll-padding-top: 24px; }
   .vs:not(.vs--many) tr { display: grid; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); gap: 4px 12px; padding: 14px 18px; border-radius: 22px; }
   .vs:not(.vs--many) tbody tr { background: var(--fill); }
   .vs:not(.vs--many) thead tr { padding-block: 0; }
+  .vs:not(.vs--many) thead th { font-size: 0.8125rem; }
   .vs:not(.vs--many) tr > :is(th, td) { min-width: 0; padding: 0; border-radius: 0; background: transparent; overflow-wrap: anywhere; }
   .vs:not(.vs--many) tr > :first-child { grid-column: 1 / -1; }
   .vs:not(.vs--many) thead td:first-child { display: none; }
