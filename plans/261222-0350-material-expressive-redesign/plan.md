@@ -1,6 +1,6 @@
 # Redesign: public pages and dashboard in Material 3 Expressive, with password reset and account deletion
 
-Status: merged to `main` as https://github.com/dan-tech-academy/locodeck/pull/29 and deployed to the hosted instance on 2026-12-22 (see Deployment). Its public pages and password reset stay off until the owner settles the points under Still open.
+Status: merged to `main` as https://github.com/dan-tech-academy/locodeck/pull/29 and deployed to the hosted instance on 2026-12-22 (see Deployment). Its public pages and password reset came on with [the move to locodeck.dantech.app](../261222-1201-locodeck-domain-and-polar/plan.md).
 
 ## Outcome
 
@@ -30,10 +30,6 @@ The clickable design the owner approved on 2026-12-22 runs as the real app: a la
 
 ## Still open for the owner
 
-- The full legal name, a public contact email and the governing country. The pages show a marked gap until they are set.
-- Password reset on the hosted instance: `locodeck.dantech.app` is not set up for sending yet. `npx wrangler email sending enable locodeck.dantech.app` adds DNS records to the `dantech.app` zone, so it waits for the owner's go-ahead. Then the secret `EMAIL_FROM`.
-- Billing, once it is turned on: the Polar token needs the scope `customers:write`.
-- Selling the yearly plan through Polar: the Worker has no yearly products, and a yearly subscription would renew AI credits once a year. With billing on, Pricing offers only what the API sells.
 - Terms and Privacy are drafts that no lawyer has read.
 
 ## Progress
@@ -47,7 +43,7 @@ The clickable design the owner approved on 2026-12-22 runs as the real app: a la
 - [x] Team, connect, plan, API calls
 - [x] Tests, checks on the running app, docs, screenshots
 - [x] Merged and deployed to the hosted instance
-- [ ] The owner fills in the open facts, then the public pages and password reset are turned on
+- [x] The owner fills in the open facts, then the public pages and password reset are turned on (settled in [the move to locodeck.dantech.app](../261222-1201-locodeck-domain-and-polar/plan.md))
 
 ## Deployment (2026-12-22)
 

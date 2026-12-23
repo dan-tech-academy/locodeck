@@ -4,7 +4,7 @@
 
 - [x] Attach `locodeck.dantech.app` to the Worker through Cloudflare's API, which makes its DNS record and certificate. The `workers.dev` address stays on.
 - [x] Turn on Email Sending for `locodeck.dantech.app`. The records of `dantech.app` itself stay as they are: the zone had 30 records before and has the same 30 and 7 new ones now.
-- [ ] Make the products and the webhook endpoint in the Polar organization of locodeck.
+- [x] Make the products and the webhook endpoint in the Polar organization of locodeck. The endpoint comes last, after the deployment, since its secret starts the sale.
 
 ## Release
 
