@@ -655,22 +655,26 @@ npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state W
 
 ### After Polar's events were lost
 
-Polar tries an event ten times within about half an hour. Once ten events in a row have failed it turns the endpoint off, and then it makes no events until the endpoint is on again. The hourly cron finds a renewal or an end that was missed, but only of a subscription the account already has. A plan or a credit pack bought in that time has to be looked for:
+Polar tries an event ten times within about half an hour. Once ten events in a row have failed it turns the endpoint off, tells the organization's members by email, and makes no events until the endpoint is on again. The hourly cron finds a renewal or an end that was missed, but only of a subscription the account already has. A plan or a credit pack bought in that time has to be looked for:
 
 1. Under Settings > Webhooks in Polar, see that the endpoint is enabled, and redeliver the `subscription.*`, `order.paid` and `order.refunded` events that failed or were skipped.
-2. If the endpoint was off, look through Polar's subscriptions and orders for what was bought in that time, and enter what the account does not have. The external ID of the customer is the account's ID.
+2. If the endpoint was off, look through Polar's subscriptions and orders for what was bought in that time, and get it to the accounts as follows.
 
-For a plan, give the account its subscription. The next run of the hourly cron reads it from Polar and sets the plan, its credits and its seats. An account that has a live subscription already is left as it is:
+For a plan, change the subscription's metadata. Polar then reports the subscription again, nobody is charged, and the account has its plan, credits and seats within seconds. The access token needs the scope `subscriptions:write`, and a subscription is only reported when the text is a new one:
 
 ```bash
-npx wrangler d1 execute locodeck --remote --command "UPDATE account_plans SET subscription_id = '<subscription ID>', subscription_status = 'active', subscription_modified_at = NULL, subscription_asked_at = NULL WHERE user_id = '<account ID>' AND COALESCE(subscription_status, '') NOT IN ('active', 'trialing', 'past_due')"
+curl -X PATCH "https://api.polar.sh/v1/subscriptions/<subscription ID>" -H "authorization: Bearer <access token>" -H "content-type: application/json" -d '{"metadata": {"reported_again": "<date and time>"}}'
 ```
 
-For a credit pack that was paid and not refunded, record the order and add its credits. An order that is recorded already makes the command fail, and nothing changes:
+The new metadata replaces the old, so the account is the one whose ID is the external ID of the subscription's customer.
+
+A credit pack cannot be reported again. Record its order and add the credits `POLAR_CREDIT_PACKS` gives the product, less the share that was refunded. Copy both IDs from the order in Polar, where the account's ID is the external ID of the customer:
 
 ```bash
 npx wrangler d1 execute locodeck --remote --command "INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note) VALUES ('<order ID>', '<account ID>', 'purchase', <credits>, '<order ID>', 'Entered by hand'); UPDATE account_plans SET purchased_credits = purchased_credits + <credits> WHERE user_id = '<account ID>'"
 ```
+
+When it fails with `UNIQUE constraint failed`, the order is recorded already. With `FOREIGN KEY constraint failed`, the account is gone. Nothing changes in either case. Orders of subscriptions need no entry.
 
 ## Development & testing
 
