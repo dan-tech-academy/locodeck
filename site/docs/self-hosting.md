@@ -106,7 +106,7 @@ npx wrangler secret put SITE_COUNTRY    # the country whose law applies, on both
 
 Their texts name the prices of the hosted locodeck. If you sell plans at others, change them in `public/js/views/`, `worker/pages/app-pages.ts` and `site/`.
 
-> The terms and the privacy policy describe the hosted instance: what it stores and for how long, that Polar sells the plans, and that nothing is refunded. Read `public/js/views/legal.js` and change what is not true of yours before you turn the pages on. They are not legal advice.
+> The terms and the privacy policy describe the hosted instance: what it stores and for how long, that Cloudflare Web Analytics counts page views, that Polar sells the plans, and that nothing is refunded. Read `public/js/views/legal.js` and change what is not true of yours before you turn the pages on. They are not legal advice.
 
 ## Turn on email
 
