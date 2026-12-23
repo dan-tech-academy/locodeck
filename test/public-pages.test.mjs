@@ -323,14 +323,22 @@ test("the docs menu stands beside the text on a wide screen and below it on a na
 
 test("a code sample and a page's Markdown can be copied", { skip: NO_BROWSER }, async () => {
   const { context, page, wrong } = await open("/docs/cli", { permissions: ["clipboard-read", "clipboard-write"] });
-  const copied = () => page.evaluate(() => navigator.clipboard.readText());
+  // what the clipboard holds once it is what the test waits for, or after 5 seconds
+  const until = async (wanted) => {
+    let text = "";
+    for (let i = 0; i < 100; i++) {
+      text = await page.evaluate(() => navigator.clipboard.readText());
+      if (wanted(text)) break;
+      await page.waitForTimeout(50);
+    }
+    return text;
+  };
   await page.getByRole("button", { name: "Copy as Markdown" }).click();
-  await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith("# "));
-  assert.equal(await copied(), (await get("/docs/cli.md", {})).text);
+  assert.equal(await until((text) => text.startsWith("# ")), (await get("/docs/cli.md", {})).text);
   const box = page.locator(".cmd").first();
   await box.getByRole("button").click();
   const code = (await box.locator("pre").innerText()).trim();
-  await page.waitForFunction(async (text) => (await navigator.clipboard.readText()).trim() === text, code);
+  assert.equal((await until((text) => text.trim() === code)).trim(), code);
   assert.deepEqual(wrong, []);
   await context.close();
 });

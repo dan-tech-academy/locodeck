@@ -1,6 +1,7 @@
 # Public pages that search engines and AI assistants can read
 
-Status: built, tested and reviewed. The deploy and the listings outside follow the merge.
+Status: live since 2026-12-23. Open: the website and topics of the GitHub repository, and sending the sitemap in Google Search
+Console, which only the owner can do.
 
 ## Outcome
 
