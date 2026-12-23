@@ -27,6 +27,6 @@ Every point of "Done when" in the plan, on production, with test accounts that a
 - Events that were lost, or that the previous version answered. Polar tries an event ten times within about half an hour, and turns the endpoint off once ten events in a row have failed:
   1. See in Polar that the endpoint is enabled.
   2. Forget the ids of the subscription events: `DELETE FROM billing_events WHERE type LIKE 'subscription.%'`. Without this the next step does nothing, since Polar sends the same `webhook-id` again.
-  3. Redeliver one event of each subscription, the ended ones too. The hourly task finds a missed renewal by itself within hours, and any other change within a week.
+  3. Redeliver one event of each subscription, the ended ones too. Of the subscriptions an account already has, the hourly task finds a missed renewal by itself within hours, and any other change within a week.
   4. Redeliver the `order.paid` and `order.refunded` events that failed or were skipped. Their ids were not recorded, so nothing has to be forgotten.
-  5. While the endpoint was off Polar made no events, so look through its orders for credit packs paid in that time. Nothing else finds those.
+  5. While the endpoint was off Polar made no events, and nothing finds the plans and credit packs bought in that time. Enter them as [README](../../README.md#after-polars-events-were-lost) says.

@@ -470,7 +470,7 @@ The limit is checked when a key is created: in the dashboard, with `POST /api-ke
 
 Plans and credit packs are bought on the Plan page through Polar's checkout, and the account changes once Polar's webhook reaches the instance. With an active subscription, a switch that takes nothing away applies at once, and Polar bills the difference: from Plus to Pro, from the month to the year, or both together. The account then has its plan's full monthly credits. Going from the month to the year starts the year that day. The seats bought stay. Every other switch, from Pro to Plus or from the year to the month, takes effect at the next renewal, so the account keeps what it paid for, and the Plan page shows the change waiting; the last one asked for is the one that applies. A subscription set to cancel at the end of its period is not switched (409): resume it first, with Keep on the Plan page, which opens Polar's customer portal. Every switch checks this, the plan and how it is paid on the subscription as Polar has it at that moment, so a cancellation made in the portal counts before its webhook arrives. When Polar cannot charge the card for a switch that applies at once or for seats added, nothing changes and the answer is 409: choose another card in the portal, then try again. When Polar does not say whether it made such a change, the answer is 502 with `details.unconfirmed`, since the card may have been charged: the account shows the change once Polar reports it, and asking again charges nothing twice. To cancel, choose Invoices, card, cancel on the Plan page, which opens the same portal. Deleting the account ends the subscription at once instead, without a refund, as [Deleting an account](#deleting-an-account) describes. The plan returns to Free when the subscription ends, also when its product is no longer one the instance sells. Nothing is deleted: an account over Free's limits keeps its translations and keys, and writes that add words and new keys are refused until there is room.
 
-Polar delivers webhooks in no particular order and sends a failed one again for about half an hour, so a subscription event only tells the instance that the subscription changed: the instance then reads the subscription's current state from Polar and applies it, unless the account already holds a later state of the same subscription by Polar's `modified_at`. A late or repeated event therefore never puts an account back on a plan its subscription no longer gives, nor gives a period's credits twice. When Polar's API does not show yet what an event reports, the delivery gets 502 and Polar sends it again. When no event comes about a renewal or an end, the hourly cron makes up for it: from Polar it reads the subscriptions whose paid period ended more than an hour ago, and every other live one once a week. Credit packs have no such check: after an outage, redeliver the failed `order.paid` and `order.refunded` events from the endpoint's page in Polar. A subscription that was canceled, expired before its first payment or left unpaid stays ended, and `subscription.revoked` ends the account's subscription even when Polar's API still reports it live, since a revocation is final.
+Polar delivers webhooks in no particular order and sends a failed one again for about half an hour, so a subscription event only tells the instance that the subscription changed: the instance then reads the subscription's current state from Polar and applies it, unless the account already holds a later state of the same subscription by Polar's `modified_at`. A late or repeated event therefore never puts an account back on a plan its subscription no longer gives, nor gives a period's credits twice. When Polar's API does not show yet what an event reports, the delivery gets 502 and Polar sends it again. When no event comes about a renewal or an end, the hourly cron makes up for it: from Polar it reads the subscriptions whose paid period ended more than an hour ago, and every other live one once a week. Nothing makes up for the event of a purchase, be it a plan or a credit pack: see [After Polar's events were lost](#after-polars-events-were-lost). A subscription that was canceled, expired before its first payment or left unpaid stays ended, and `subscription.revoked` ends the account's subscription even when Polar's API still reports it live, since a revocation is final.
 
 ### No account manages another
 
@@ -651,6 +651,25 @@ Without billing, no words are counted and no account total moves, so writes cost
 
 ```bash
 npx wrangler d1 execute locodeck --remote --command "DELETE FROM billing_state WHERE name = 'words_cursor'"
+```
+
+### After Polar's events were lost
+
+Polar tries an event ten times within about half an hour. Once ten events in a row have failed it turns the endpoint off, and then it makes no events until the endpoint is on again. The hourly cron finds a renewal or an end that was missed, but only of a subscription the account already has. A plan or a credit pack bought in that time has to be looked for:
+
+1. Under Settings > Webhooks in Polar, see that the endpoint is enabled, and redeliver the `subscription.*`, `order.paid` and `order.refunded` events that failed or were skipped.
+2. If the endpoint was off, look through Polar's subscriptions and orders for what was bought in that time, and enter what the account does not have. The external ID of the customer is the account's ID.
+
+For a plan, give the account its subscription. The next run of the hourly cron reads it from Polar and sets the plan, its credits and its seats. An account that has a live subscription already is left as it is:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "UPDATE account_plans SET subscription_id = '<subscription ID>', subscription_status = 'active', subscription_modified_at = NULL, subscription_asked_at = NULL WHERE user_id = '<account ID>' AND COALESCE(subscription_status, '') NOT IN ('active', 'trialing', 'past_due')"
+```
+
+For a credit pack that was paid and not refunded, record the order and add its credits. An order that is recorded already makes the command fail, and nothing changes:
+
+```bash
+npx wrangler d1 execute locodeck --remote --command "INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note) VALUES ('<order ID>', '<account ID>', 'purchase', <credits>, '<order ID>', 'Entered by hand'); UPDATE account_plans SET purchased_credits = purchased_credits + <credits> WHERE user_id = '<account ID>'"
 ```
 
 ## Development & testing
