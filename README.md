@@ -348,10 +348,10 @@ These routes serve [teams and seats](#teams-and-seats). Changing a team or answe
 
 | Method | Path | Description |
 |---|---|---|
-| GET/POST | `/v1/projects/:slug/webhooks` | list / create `{url, events[]}` (the url is stored normalized, as `new URL(url).href`; secret shown once); each lists `paused`, and `created_by` for personal credentials (a project API key gets no names) |
+| GET/POST | `/v1/projects/:slug/webhooks` | list / create `{url, events[]}` (the url is stored normalized, as `new URL(url).href`; secret shown once); each lists `paused`, and `created_by` for personal credentials (a project API key gets no names). A project API key needs `read` and `write`, for listing too: a webhook's url can be a credential in itself |
 | PATCH/DELETE | `/v1/projects/:slug/webhooks/:id` | update url/events/active, each optional (a url other than the stored one once normalized makes the caller its `created_by`) / remove |
 | POST | `/v1/projects/:slug/webhooks/:id/test` | send a test ping (409 while the webhook is paused) |
-| GET | `/v1/projects/:slug/webhooks/:id/deliveries` | recent delivery outcomes |
+| GET | `/v1/projects/:slug/webhooks/:id/deliveries` | recent delivery outcomes (a project API key needs `read` and `write`) |
 
 ### Import / export / stats / machine translation
 

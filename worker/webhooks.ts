@@ -6,6 +6,7 @@ import type { CreatorAccess, CreatorRow } from "./core.ts";
 import { billingEnabled } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { err, json, reqString, uuid, nowIso } from "./util.ts";
+import { checkWebhookUrl } from "./webhook-url.ts";
 
 export const WEBHOOK_EVENTS = [
   "key.created",
@@ -140,50 +141,7 @@ function parseEvents(raw: unknown): string {
   return clean.join(",");
 }
 
-function isPrivateHost(host: string): boolean {
-  const h = host.toLowerCase();
-  if (h === "localhost" || h.endsWith(".localhost") || h === "[::1]" || h === "::1") return true;
-  // only IP literals count — a public DNS name like '10.example.com' is fine
-  return (
-    /^0\.0\.0\.0$/.test(h) ||
-    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
-    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
-    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(h) ||
-    /^172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}$/.test(h)
-  );
-}
-
-// Checks a webhook URL and returns it as it is stored: serialized by the URL parser (u.href), so
-// spaces around it are gone and two spellings of one address are one string. Whether a PATCH
-// points a webhook somewhere else compares these strings.
-function checkUrl(url: string, allowPrivate: boolean): string {
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    throw err(400, "validation", "Invalid webhook url", { field: "url" });
-  }
-  if (u.protocol !== "https:" && u.protocol !== "http:") {
-    throw err(400, "validation", "webhook url must be http(s)", { field: "url" });
-  }
-  const host = u.hostname.toLowerCase();
-  // link-local / cloud metadata endpoints are never legitimate targets
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) {
-    throw err(400, "validation", "webhook url must not target link-local addresses", { field: "url" });
-  }
-  // loopback/RFC1918 targets only make sense against a locally-run instance
-  if (!allowPrivate && isPrivateHost(host)) {
-    throw err(400, "validation", "webhook url must be a public host", { field: "url" });
-  }
-  // the parser percent-encodes what needs it, so the stored form can be longer than the one sent: the
-  // message says so, since the URL sent may be within the limit
-  if (u.href.length > 1000) {
-    throw err(400, "validation", "Field too long: url (max 1000 characters once encoded)", { field: "url" });
-  }
-  return u.href;
-}
-
-// A stored URL in the form checkUrl stores it, or null when it does not parse.
+// A stored URL in the form checkWebhookUrl stores it, or null when it does not parse.
 function normalizedUrl(url: string): string | null {
   try {
     return new URL(url).href;
@@ -203,6 +161,12 @@ function allowPrivateWebhookTargets(requestUrl: string): boolean {
 
 export const webhookRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
+// What reading a project's webhooks takes, and creating one. A webhook's URL can be a credential in
+// itself, as those of Slack and Discord are, and a key that only reads may sit in a public web page
+// for the SDK, so listing them takes a key that may manage them. Their payloads carry translation
+// text, so one that only writes must not get at them either.
+const requireReadAndWrite = (a: Actor): Actor => requireScope(requireScope(a, "write"), "read");
+
 function actor(c: { get: (k: string) => unknown }): Actor {
   const a = c.get("actor");
   if (!a) throw err(401, "unauthorized", "Missing or invalid credentials");
@@ -211,10 +175,10 @@ function actor(c: { get: (k: string) => unknown }): Actor {
 
 // Each webhook with who created it, or last pointed it at its URL (null for the owner, or one from
 // before creators were recorded), and whether it is paused because that person has no access to the
-// project now. Who that is goes only to people: a project API key, which may sit in a public web
-// page for the SDK, gets whether each webhook is paused but no member's name or ID.
+// project now. Who that is goes only to people: a project API key gets whether each webhook is paused
+// but no member's name or ID.
 webhookRoutes.get("/:slug/webhooks", async (c) => {
-  const a = requireScope(actor(c), "read");
+  const a = requireReadAndWrite(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare(`${WEBHOOK_WITH_CREATOR} WHERE w.project_id = ? ORDER BY w.created_at ASC`)
@@ -237,12 +201,10 @@ webhookRoutes.get("/:slug/webhooks", async (c) => {
 });
 
 webhookRoutes.post("/:slug/webhooks", async (c) => {
-  // webhook payloads carry translation text, so creating one requires read
-  // scope too — a write-only key must not be able to exfiltrate content
-  const a = requireScope(requireScope(actor(c), "write"), "read");
+  const a = requireReadAndWrite(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
-  const url = checkUrl(reqString(body, "url", 1000), allowPrivateWebhookTargets(c.req.url));
+  const url = checkWebhookUrl(reqString(body, "url", 1000), allowPrivateWebhookTargets(c.req.url));
   const events = parseEvents(body["events"]);
   const secret = typeof body["secret"] === "string" && body["secret"] ? body["secret"] : `whsec_${crypto.randomUUID().replace(/-/g, "")}`;
 
@@ -272,7 +234,7 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const sentUrl = typeof body["url"] === "string" && body["url"] ? body["url"] : null;
   if (sentUrl !== null && sentUrl.length > 1000) throw err(400, "validation", "Field too long: url (max 1000)", { field: "url" });
-  const url = sentUrl === null ? null : checkUrl(sentUrl, allowPrivateWebhookTargets(c.req.url));
+  const url = sentUrl === null ? null : checkWebhookUrl(sentUrl, allowPrivateWebhookTargets(c.req.url));
   const events = body["events"] === undefined ? null : parseEvents(body["events"]);
   const active = body["active"] === undefined ? null : body["active"] ? 1 : 0;
   // Whoever points a webhook somewhere else becomes its creator, as if they had created it there:
@@ -319,7 +281,7 @@ webhookRoutes.delete("/:slug/webhooks/:id", async (c) => {
 });
 
 webhookRoutes.get("/:slug/webhooks/:id/deliveries", async (c) => {
-  const a = requireScope(actor(c), "read");
+  const a = requireReadAndWrite(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
     .prepare(

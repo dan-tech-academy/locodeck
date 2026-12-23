@@ -934,10 +934,9 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "string",
     enum: ["read", "write", "translate"],
     description: text(
-      "read: read languages, keys, translations, history, QA results, stats, screenshots, webhooks and their",
-      "deliveries, and export files.",
+      "read: read languages, keys, translations, history, QA results, stats and screenshots, and export files.",
       "write: create, change and delete languages, keys, translations (including review and import), screenshots",
-      "and webhooks.",
+      "and webhooks. Listing webhooks and their deliveries, and creating one, needs both read and write.",
       "translate: machine translation, including auto-MT after base-language writes.",
     ),
   },
@@ -1593,8 +1592,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: text(
           "The member of the owner's team who created it, or who last pointed it at a new URL (PATCH with a",
           "different url); null when that was the owner, or when it is older than creators being recorded.",
-          "Only people see it: the field is left out when a project API key lists the webhooks, since such a key",
-          "may sit in a public web page.",
+          "Only people see it: the field is left out when a project API key lists the webhooks.",
         ),
       },
       paused: pausedProperty(
@@ -1612,8 +1610,10 @@ const schemas: Record<SchemaName, JsonObject> = {
         format: "uri",
         maxLength: 1000,
         description: text(
-          "http or https URL that receives POST requests. Link-local addresses (169.254.x.x) are rejected; loopback",
-          "and private IP literals are accepted only when this instance itself runs on localhost. Stored and",
+          "http or https URL that receives POST requests. Link-local addresses (169.254.x.x and fe80::/10) are",
+          "rejected; localhost and IP literals that are not on the public internet, such as loopback, private and",
+          "shared ones, are accepted only when this instance itself runs on localhost. An IPv4 address inside an IPv6",
+          "one ([::ffff:127.0.0.1]) counts as that IPv4 address. Stored and",
           "returned normalized, as the URL standard serializes it: spaces around it removed, the scheme and host in",
           "lower case, and a path of / when it has none (https://Example.com becomes https://example.com/). The",
           "1000-character limit applies to the normalized form too, in which characters such as spaces within it and",
@@ -4299,10 +4299,11 @@ const paths: JsonObject = {
       summary: "List webhooks",
       description: text(
         "Lists the project's webhooks, oldest first, with who created each and whether it is paused. Secrets",
-        "are never returned. created_by goes only to personal credentials: with a project API key it is left",
-        "out, and paused stays. No side effects.",
+        "are never returned. Needs both read and write, because a webhook's URL can be a credential in itself and",
+        "a key that only reads may sit in a public web page. created_by goes only to personal credentials: with a",
+        "project API key it is left out, and paused stays. No side effects.",
       ),
-      access: projectKey("read"),
+      access: projectKey("read", "write"),
       errors: [404],
       responses: {
         "200": jsonResponse("The project's webhooks.", listOf("Webhook"), {
@@ -4391,9 +4392,10 @@ const paths: JsonObject = {
       summary: "List webhook deliveries",
       description: text(
         "Returns the latest 50 delivery attempts, newest first, with the receiver's HTTP status or the network",
-        "error. An unknown webhook id returns an empty list rather than 404. No side effects.",
+        "error. An unknown webhook id returns an empty list rather than 404. Needs both read and write, as listing",
+        "the webhooks does. No side effects.",
       ),
-      access: projectKey("read"),
+      access: projectKey("read", "write"),
       errors: [404],
       responses: {
         "200": jsonResponse("Recent deliveries.", listOf("WebhookDelivery"), {
