@@ -151,20 +151,23 @@ Run these steps yourself, from the root of the repository. If a step fails, stop
    VS Code (.vscode/mcp.json): ${vscode}
    If your app does not load your shell's PATH, use the full paths of locodeck and node. On Windows, start it through cmd /c. New MCP servers usually load after a restart; the remaining steps only need the CLI.
 
-4. Find the translation files: for example locales/en.json, public/locales/en/common.json, src/i18n/vi.json, messages/*.json, *.po, *.xlf, *.csv, YAML or ARB files, Android strings.xml, iOS .strings or .xcstrings. Skip dependencies, build output and test fixtures. Work out which language each file holds and which language is the source.
+4. Find the translation files: for example locales/en.json, public/locales/en/common.json, src/i18n/vi.json, messages/*.json, *.po, *.xlf, *.csv, YAML files, Android values/strings.xml, iOS .strings or .xcstrings, Flutter .arb. Skip dependencies, build output and test fixtures. Work out which language each file holds and which language is the source.
 
 5. Link the repository to the project:
    locodeck init --project ${slug} --base-url ${o} --dir <folder> --format <format>
-   <folder> holds the files named <language>.<extension>, such as locales for locales/en.json. <format> is json for nested JSON, flat-json for JSON with dotted keys, or csv, po or xliff. This writes .locodeck.json, which holds no secrets and keeps the next commands on this project and instance.
+   <folder> holds the files named <language>.<extension>, such as locales for locales/en.json. <format> is json for nested JSON, flat-json for JSON with dotted keys, or csv, po or xliff.
+   For the files of a phone app, <format> and <folder> are android-xml and the res folder, ios-strings and the folder with the .lproj folders, xcstrings and the folder with Localizable.xcstrings, or arb and the folder with the .arb files.
+   This writes .locodeck.json, which holds no secrets and keeps the next commands on this project and instance.
 
 6. Add the languages the files hold (languages already in the project are skipped):
    locodeck languages add <tag> <tag> ...
    If the source language is not ${base}, make it the base language: locodeck languages add <tag> --base
 
 7. Push the translations. Pushing again is safe: it only writes what changed.
-   - Files named <language>.<extension> in the linked folder: locodeck push
-   - Any other supported file: locodeck push --file <path> --lang <tag> --format <format>, with the format of that file (json, flat-json, csv, po or xliff), which can differ from the linked one. When one language is split over several files (as in i18next), add --namespace <file name without extension>.
-   - Formats the CLI cannot read (YAML, ARB, Android, iOS and others): convert each file to nested JSON in a temporary folder outside the repository, push it with --file <path> --lang <tag> --format json, then delete the temporary files. Keep keys and placeholders such as {name} or %s exactly as they are, and write plural forms as one ICU message, such as {count, plural, one {# file} other {# files}}.
+   - Files named <language>.<extension>, or the files of a phone app, in the linked folder: locodeck push
+     A line that starts with "left out" names a string locodeck has no place for, and why: list those in your summary.
+   - Any other supported file: locodeck push --file <path> --lang <tag> --format <format>, with the format of that file (json, flat-json, csv, po, xliff, android-xml, ios-strings, xcstrings or arb), which can differ from the linked one. When one language is split over several files (as in i18next, or InfoPlist.strings on iOS), add --namespace <file name without extension>.
+   - Formats the CLI cannot read (YAML, .stringsdict and others): convert each file to nested JSON in a temporary folder outside the repository, push it with --file <path> --lang <tag> --format json, then delete the temporary files. Keep keys and placeholders such as {name} or %s exactly as they are, and write plural forms as one ICU message, such as {count, plural, one {# file} other {# files}}.
    - Gettext plural entries (msgid_plural with msgstr[0], msgstr[1] and so on) are refused, so a .po file that has them does not upload. Convert those entries to ICU plural messages in nested JSON the same way, keyed by their msgid, and push a temporary copy of the .po file without them; if you cannot map the forms to plural categories with confidence, leave those entries out and list them in your summary.
 
 8. Check the result: locodeck stats

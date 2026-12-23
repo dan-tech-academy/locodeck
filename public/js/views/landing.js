@@ -58,6 +58,7 @@ const LANGS = [
 ];
 
 const FORMATS = [
+  // files any app can use
   ["JSON", '{\n  "home": {\n    "eta": "{min} phút nữa",\n    "next": "Chuyến tới"\n  },\n  "nav": {\n    "map": "Bản đồ"\n  }\n}'],
   ["Flat JSON", '{\n  "home.eta": "{min} phút nữa",\n  "home.next": "Chuyến tới",\n  "nav.map": "Bản đồ"\n}'],
   ["CSV", "key,text\nhome.eta,{min} phút nữa\nhome.next,Chuyến tới\nnav.map,Bản đồ"],
@@ -66,6 +67,10 @@ const FORMATS = [
     "XLIFF",
     '<trans-unit id="home.eta">\n  <source>in {min} min</source>\n  <target>{min} phút nữa</target>\n</trans-unit>\n<trans-unit id="home.next">\n  <source>Next bus</source>\n  <target>Chuyến tới</target>\n</trans-unit>',
   ],
+  // the files of phone apps
+  ["Android", '<resources>\n    <string name="eta">{min} phút nữa</string>\n    <string name="map">Bản đồ</string>\n    <string name="next">Chuyến tới</string>\n</resources>'],
+  ["iOS", '"eta" = "{min} phút nữa";\n"map" = "Bản đồ";\n"next" = "Chuyến tới";'],
+  ["Flutter", '{\n  "@@locale": "vi",\n  "eta": "{min} phút nữa",\n  "map": "Bản đồ",\n  "next": "Chuyến tới"\n}'],
 ];
 
 // n is the moment a line appears, so a run reads in the order it happens
@@ -146,7 +151,7 @@ export function render(ctx) {
       <section class="tile formats">
         <h2 class="t-display">JSON in. <span class="nowrap"><span data-format-name></span> out.</span></h2>
         <pre class="codebox" tabindex="0" data-format-body></pre>
-        ${group("File format", "format", FORMATS.map(([name]) => name), "XLIFF")}
+        <div class="formats__pick">${group("File format", "format", FORMATS.slice(0, 5).map(([name]) => name), "XLIFF")}${group("File format of an app", "format", FORMATS.slice(5).map(([name]) => name))}</div>
       </section>
       <section class="tile catch" data-catch></section>
     </div>

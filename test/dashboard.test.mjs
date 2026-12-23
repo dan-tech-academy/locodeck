@@ -12,7 +12,8 @@ import { join } from "node:path";
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
-const { detectLanguage } = await import("../public/js/views/io.js");
+const { catalogLanguages, detectLanguage } = await import("../public/js/views/io.js");
+const { placeholdersOf, withHoles } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -110,6 +111,31 @@ test("the agent setup prompt holds no key, pins the sign-in, the link and the MC
   }
   assert.match(prompt, /locodeck push --file <path> --lang <tag> --format <format>/);
   assert.match(prompt, /Gettext plural entries/);
+  for (const format of ["android-xml", "ios-strings", "xcstrings", "arb"]) assert.ok(prompt.includes(format), format);
+});
+
+test("placeholders of web and phone apps are holes, the words of a plural's cases are not", () => {
+  const cases = {
+    "in {min} min, { name }": ["{min}", "{name}"],
+    "Hello, %1$s. %d of %@, %lld": ["%1$s", "%d", "%@", "%lld"],
+    "100% sure, 50%off, 5%% off": [],
+    "%(count)d files": [],
+    "{count, plural, one {file} other {{n} files, %d}}": ["{n}", "%d"],
+    "{who, select, he {He} other {They}} and {he}": ["{he}"],
+    "{open, {name}": ["{name}"],
+    "": [],
+  };
+  for (const [text, holes] of Object.entries(cases)) assert.deepEqual(placeholdersOf(text), holes, text);
+  assert.equal(withHoles("a {b} <c>").map(String).join(""), 'a <span class="hole">{b}</span> &lt;c&gt;');
+  // nothing of the text is lost, whatever is in it
+  for (const text of Object.keys(cases)) assert.equal(withHoles(text).map(String).join("").replace(/<[^>]*>/g, ""), text);
+});
+
+test("a String Catalog tells its languages, as the project names them", () => {
+  const catalog = JSON.stringify({ sourceLanguage: "en", strings: { a: { localizations: { pt_br: {}, fr: {} } }, b: {} } });
+  assert.deepEqual(catalogLanguages(catalog, ["vi", "en", "pt-BR"]), { tags: ["en", "pt-BR"], others: ["fr"] });
+  assert.equal(catalogLanguages("{", ["en"]), null);
+  assert.equal(catalogLanguages("{}", ["en"]), null);
 });
 
 // What the CLI gets when this line is typed into a shell, or null when the shell runs nothing.

@@ -93,6 +93,7 @@
 .pair { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: var(--gap); }
 .pair > .tile { display: grid; grid-template-columns: minmax(0, 1fr); align-content: space-between; justify-items: start; gap: 32px; }
 .formats .codebox { width: 100%; min-height: 324px; padding: 30px 34px; border-radius: var(--r-xl); font-size: 1rem; }
+.formats__pick { display: grid; justify-items: start; gap: 8px; }
 .catch { background: var(--attention-container); color: var(--on-attention-container); transition: background-color 0.4s var(--fade), color 0.4s var(--fade); }
 .catch.is-ok { background: var(--tertiary-container); color: var(--on-tertiary-container); }
 .catch__demo { display: grid; gap: 12px; width: 100%; }

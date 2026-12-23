@@ -6,26 +6,68 @@ import { debounce, downloadText, esc, fmtNumber, html, setHtml } from "../ui/dom
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { copyButton, errorBox, highlight, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
-import { langName, openProject } from "./shared.js";
+import { langName, openProject, patiently } from "./shared.js";
 
+// `app` marks the files of phone apps; one String Catalog holds every language
 const FORMATS = [
   { id: "json", name: "JSON", ext: "json" },
   { id: "flat-json", name: "Flat JSON", ext: "json" },
   { id: "csv", name: "CSV", ext: "csv" },
   { id: "po", name: "PO", ext: "po" },
   { id: "xliff", name: "XLIFF", ext: "xlf" },
+  { id: "android-xml", name: "Android", ext: "xml", app: true },
+  { id: "ios-strings", name: "iOS", ext: "strings", app: true },
+  { id: "xcstrings", name: "String Catalog", ext: "xcstrings", app: true },
+  { id: "arb", name: "Flutter", ext: "arb", app: true },
 ];
-const FORMAT_NAME = { json: "JSON", csv: "CSV", po: "PO", xliff: "XLF" };
+const formatOf = (id) => FORMATS.find((f) => f.id === id);
+const FORMAT_NAME = { json: "JSON", csv: "CSV", po: "PO", xliff: "XLF", "android-xml": "XML", "ios-strings": "iOS", xcstrings: "iOS", arb: "ARB" };
 // lines of an export that are shown; the file always holds all of them
 const SHOWN_LINES = 400;
+const SHOWN_LEFT_OUT = 100;
 
 function detectFormat(name) {
   const n = name.toLowerCase();
   if (n.endsWith(".csv")) return "csv";
   if (n.endsWith(".po") || n.endsWith(".pot")) return "po";
   if (n.endsWith(".xlf") || n.endsWith(".xliff")) return "xliff";
-  return "json";
+  return FORMATS.find((f) => f.app && n.endsWith(`.${f.ext}`))?.id || "json";
 }
+
+// Text files are UTF-8, but Xcode long wrote .strings files in UTF-16, which starts with a mark.
+// `strict` refuses other encodings, whose letters would come out wrong.
+async function textOf(file, strict = false) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const mark = `${bytes[0]} ${bytes[1]}`;
+  try {
+    return new TextDecoder({ "255 254": "utf-16le", "254 255": "utf-16be" }[mark] || "utf-8", { fatal: strict }).decode(bytes);
+  } catch {
+    throw new Error(`${file.name} is not in UTF-8. Save it as UTF-8, then try again.`);
+  }
+}
+
+// The languages of a String Catalog: those the project has, by its tags, and the others. Null for a
+// file that cannot be read; the server says what is wrong with it.
+export function catalogLanguages(text, tags) {
+  try {
+    const { sourceLanguage, strings } = JSON.parse(text);
+    const held = new Set([sourceLanguage, ...Object.values(strings).flatMap((entry) => Object.keys(entry.localizations || {}))]);
+    const plain = (tag) => String(tag).replace(/_/g, "-").toLowerCase();
+    const known = new Map(tags.map((tag) => [plain(tag), tag]));
+    const found = [...held].map((tag) => known.get(plain(tag)));
+    return { tags: tags.filter((tag) => found.includes(tag)), others: [...held].filter((_, i) => !found[i]) };
+  } catch {
+    return null;
+  }
+}
+
+// What a file has that the other side has no place for, and why.
+const leftOutNote = (list) =>
+  list.length
+    ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${fmtNumber(list.length)} left out</summary><ul tabindex="0" aria-label="Left out">${list
+        .slice(0, SHOWN_LEFT_OUT)
+        .map((x) => html`<li><b>${x.key}</b><span>${x.reason}</span></li>`)}${list.length > SHOWN_LEFT_OUT ? html`<li>${fmtNumber(list.length - SHOWN_LEFT_OUT)} more</li>` : ""}</ul></details>`
+    : "";
 
 // A dot or path segment that is a locale and nothing else: a language with a script and region
 // written as such (en_US, zh-Hant-TW, es-419), or all in lower case after a two-letter language
@@ -124,11 +166,14 @@ export async function render(ctx) {
         <section class="tile out" aria-label="Take out">
           <div class="out__top"><h2 class="t-display">Take out</h2><div data-out-langs></div></div>
           <pre class="codebox" tabindex="0" aria-label="What the file holds" data-body></pre>
-          <div class="out__set"><div class="group" role="group" aria-label="Format">${FORMATS.map(
-            (f, i) => html`<button type="button" class="btn" data-format="${f.id}" aria-pressed="${String(i === 0)}">${f.name}</button>`,
-          )}</div><label class="mini-field">Namespace<input name="namespace" placeholder="all" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" data-out-ns /></label></div>
+          <div class="out__set">${["Format", "Format of an app"].map(
+            (label, app) =>
+              html`<div class="group" role="group" aria-label="${label}">${FORMATS.filter((f) => Boolean(f.app) === Boolean(app)).map(
+                (f) => html`<button type="button" class="btn" data-format="${f.id}" aria-pressed="${String(f.id === "json")}">${f.name}</button>`,
+              )}</div>`,
+          )}<label class="mini-field">Namespace<input name="namespace" placeholder="all" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" data-out-ns /></label></div>
           ${errorBox({ box: true, attrs: "data-out-oops" })}
-          <div class="row"><button type="button" class="btn btn--primary btn--lg" data-save disabled>${icon("download")}<span data-file></span></button><span data-command></span></div>
+          <div class="row"><button type="button" class="btn btn--primary btn--lg" data-save disabled>${icon("download")}<span data-file></span></button><span data-command></span><span class="out__left" data-out-left></span></div>
         </section>
       </div>`,
   );
@@ -138,6 +183,7 @@ export async function render(ctx) {
 
   const into = $("[data-in]");
   let file = null;
+  let catalog = null;
   let to = base?.tag;
   let namespace = "default";
   // a file on its way goes once, as what it was sent as: nothing about it can change until it is in
@@ -147,7 +193,7 @@ export async function render(ctx) {
     for (const x of into.querySelectorAll("button, input")) if (x.type !== "submit") x.disabled = on;
   };
 
-  const chooser = html`<input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".json,.csv,.po,.pot,.xlf,.xliff,application/json,text/csv" data-chooser />`;
+  const chooser = html`<input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".json,.csv,.po,.pot,.xlf,.xliff,.xml,.strings,.xcstrings,.arb,application/json,text/csv" data-chooser />`;
   const pad = (inside, shape) =>
     html`<button type="button" class="drop__pad" data-choose aria-label="Choose a file"><span class="shape s-${shape}">${inside}</span></button>`;
 
@@ -155,31 +201,40 @@ export async function render(ctx) {
     setHtml(
       into,
       html`${wave(26, "xl")}<h2 class="t-display">Drop in</h2>${pad(icon("upload"), "arch")}
-        <div class="row"><button type="button" class="btn btn--lang btn--lg" data-choose>Choose file</button><span class="t-label">JSON, CSV, PO, XLIFF<br />2,000 strings a file</span></div>${chooser}`,
+        <div class="row"><button type="button" class="btn btn--lang btn--lg" data-choose>Choose file</button><span class="t-label">JSON, CSV, PO, XLIFF, Android, iOS, Flutter<br />2,000 strings a file</span></div>${chooser}`,
     );
+  // a catalog goes in for each of its languages that the project has; any other file is one language
+  const whichLanguage = () =>
+    catalog
+      ? html`<p class="t-sub">${catalog.tags.length ? "Languages in it" : "None of its languages is in this project"}</p>${catalog.tags.length ? html`<div class="deck deck--s">${catalog.tags.map((tag) => html`<span class="lang ${langClass(tag)}" role="img" aria-label="${tagLabel(tag, nameOf(tag))}" data-tip="${nameOf(tag)}">${langShape(tag, { own: false })}</span>`)}</div>` : ""}${catalog.others.length ? html`<p class="t-label">Not in this project: ${catalog.others.map((tag) => langName({ tag })).join(", ")}</p>` : ""}`
+      : html`<p class="t-sub">Which language is it?</p><div data-in-langs>${deck(languages, to, "Language of the file")}</div>`;
+  const importLabel = () => (catalog && catalog.tags.length !== 1 ? `Import ${catalog.tags.length} languages` : `Import as ${nameOf(catalog ? catalog.tags[0] : to)}`);
   const paintReady = () =>
     setHtml(
       into,
       html`${wave(26, "xl")}<h2 class="t-head drop__name">${file.name}</h2>${pad(html`<b>${FORMAT_NAME[detectFormat(file.name)]}</b>`, "cookie4")}
-        <div class="stack"><p class="t-sub">Which language is it?</p><div data-in-langs>${deck(languages, to, "Language of the file")}</div>
+        <div class="stack">${whichLanguage()}
           <label class="mini-field">Namespace<input name="namespace" value="${namespace}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
           ${errorBox({ box: true })}
-          <div class="row"><button type="submit" class="btn btn--lang btn--lg"><span data-as>Import as ${nameOf(to)}</span></button><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${chooser}`,
+          <div class="row"><button type="submit" class="btn btn--lang btn--lg"${catalog && !catalog.tags.length ? html` disabled` : ""}><span data-as>${importLabel()}</span></button><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${chooser}`,
     );
   const paintDone = (res) => {
     const figure = (n, name) => html`<div><dt>${name}</dt><dd class="num">${fmtNumber(n)}</dd></div>`;
     setHtml(
       into,
       html`${wave(100, "xl")}<h2 class="t-display" tabindex="-1">${fmtNumber(res.total_entries)} ${res.total_entries === 1 ? "string" : "strings"} in</h2>${pad(icon("check"), "cookie12")}
-        <div class="stack"><dl class="tally">${figure(res.inserted, "new")}${figure(res.updated, "changed")}${figure(res.unchanged, "same")}${res.created_keys && res.created_keys !== res.inserted ? figure(res.created_keys, res.created_keys === 1 ? "key added" : "keys added") : ""}</dl>
+        <div class="stack"><dl class="tally">${figure(res.inserted, "new")}${figure(res.updated, "changed")}${figure(res.unchanged, "same")}${res.created_keys && res.created_keys !== res.inserted ? figure(res.created_keys, res.created_keys === 1 ? "key added" : "keys added") : ""}${res.languages > 1 ? figure(res.languages, "languages") : ""}</dl>${leftOutNote(res.left_out || [])}
           <div class="row"><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">See strings</a><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${chooser}`,
     );
     into.querySelector("h2").focus({ preventScroll: true });
   };
 
-  const take = (f) => {
+  const take = async (f) => {
     if (!f || sending) return;
     file = f;
+    const held = detectFormat(f.name) === "xcstrings" ? catalogLanguages(await textOf(f).catch(() => ""), languages.map((l) => l.tag)) : null;
+    if (file !== f || ctx.signal.aborted) return;
+    catalog = held;
     to = detectLanguage(f.name, languages.map((l) => l.tag)) || to;
     paintReady();
     into.querySelector('button[type="submit"]').focus({ preventScroll: true });
@@ -195,7 +250,7 @@ export async function render(ctx) {
     if (btn.dataset.tag) {
       to = btn.dataset.tag;
       press(btn.parentElement, btn);
-      into.querySelector("[data-as]").textContent = `Import as ${nameOf(to)}`;
+      into.querySelector("[data-as]").textContent = importLabel();
     } else if ("reset" in btn.dataset) {
       file = null;
       paintIdle();
@@ -220,28 +275,35 @@ export async function render(ctx) {
     const oops = into.querySelector(".oops");
     const water = into.querySelector(".wave").style;
     const { name } = file;
-    const sent = { language: to, namespace, format: detectFormat(name) };
+    const sent = { namespace, format: detectFormat(name) };
+    const tags = catalog ? catalog.tags : [to];
     showErrorBox(oops, null);
     setBusy(btn, true, "Importing");
     hold(true);
     water.setProperty("--level", 72);
     try {
-      let data = await file.text();
+      let data = await textOf(file, Boolean(formatOf(sent.format).app));
       if (sent.format === "json") {
         try {
           data = JSON.parse(data);
         } catch {
-          throw new Error(`${name} is not valid JSON. Files can be JSON, CSV, PO or XLIFF.`);
+          throw new Error(`${name} is not valid JSON. Files can be JSON, CSV, PO, XLIFF, or the string files of Android, iOS and Flutter.`);
         }
       }
-      const res = await api(projectPath(slug, "/import"), { method: "POST", body: { ...sent, data } });
-      invalidateProject(slug);
-      if (ctx.signal.aborted) return;
+      const sum = { languages: tags.length, total_entries: 0, inserted: 0, updated: 0, unchanged: 0, created_keys: 0, left_out: [] };
+      for (const language of tags) {
+        const res = await patiently(() => api(projectPath(slug, "/import"), { method: "POST", body: { ...sent, language, data } }), { going: () => !ctx.signal.aborted });
+        invalidateProject(slug);
+        if (!res || ctx.signal.aborted) return;
+        for (const n of ["inserted", "updated", "unchanged", "created_keys"]) sum[n] += res[n];
+        sum.total_entries = Math.max(sum.total_entries, res.total_entries);
+        sum.left_out.push(...(res.left_out || []));
+      }
       sending = false;
-      paintDone(res);
+      paintDone(sum);
       // what went in is what comes out: the other side turns to the same language
       kept.clear();
-      out.tag = sent.language;
+      out.tag = tags.at(-1);
       press($("[data-out-langs] .deck"), $(`[data-out-langs] [data-tag="${CSS.escape(out.tag)}"]`));
       show();
     } catch (err) {
@@ -262,15 +324,28 @@ export async function render(ctx) {
   const outOops = $("[data-out-oops]");
   setHtml($("[data-out-langs]"), deck(languages, out.tag, "Language to take out"));
 
-  const fileName = () => `${out.namespace ? `${out.namespace}.` : ""}${out.tag}.${FORMATS.find((f) => f.id === out.format).ext}`;
+  // named as the apps look for them: Flutter reads the language from the name, and Xcode the table
+  const fileName = () => {
+    const { ext } = formatOf(out.format);
+    if (ext === "xcstrings") return `${out.namespace || "Localizable"}.${ext}`;
+    if (ext === "arb") return `${out.namespace || "app"}_${out.tag.replace(/-/g, "_")}.${ext}`;
+    return `${out.namespace ? `${out.namespace}.` : ""}${out.tag}.${ext}`;
+  };
   const command = () =>
-    `locodeck pull --project ${slug} --lang ${out.tag}${out.format === "json" ? "" : ` --format ${out.format}`}${out.namespace ? ` --namespace ${out.namespace}` : ""}`;
+    `locodeck pull --project ${slug}${out.format === "xcstrings" ? "" : ` --lang ${out.tag}`}${out.format === "json" ? "" : ` --format ${out.format}`}${out.namespace ? ` --namespace ${out.namespace}` : ""}`;
 
-  const load = async (query) => kept.set(query, await apiText(projectPath(slug, `/export?${query}`), { signal: ctx.signal }));
+  const load = async (query) => {
+    const asked = Object.fromEntries(new URLSearchParams(query));
+    const { signal } = ctx;
+    if (formatOf(asked.format).app) kept.set(query, await api(projectPath(slug, "/export"), { method: "POST", body: asked, signal }));
+    else kept.set(query, { data: await apiText(projectPath(slug, `/export?${query}`), { signal }), left_out: [] });
+  };
   const draw = () => {
-    const lines = kept.get(body.dataset.query).split("\n");
+    const { data, left_out: leftOut } = kept.get(body.dataset.query);
+    const lines = data.split("\n");
+    setHtml($("[data-out-left]"), leftOutNote(leftOut));
     const shown = lines.slice(0, SHOWN_LINES).join("\n");
-    body.innerHTML = highlight(shown, out.format.endsWith("json") ? "json" : "") + (lines.length > SHOWN_LINES ? `\n<i>${esc(`${fmtNumber(lines.length - SHOWN_LINES)} more lines`)}</i>` : "");
+    body.innerHTML = highlight(shown, /json|xcstrings|arb/.test(out.format) ? "json" : "") + (lines.length > SHOWN_LINES ? `\n<i>${esc(`${fmtNumber(lines.length - SHOWN_LINES)} more lines`)}</i>` : "");
   };
   const paintSave = () => {
     if (saveBtn.dataset.busy) return;
@@ -281,8 +356,11 @@ export async function render(ctx) {
   // The newest question wins: an answer that comes late for an older one is kept, not shown.
   async function show() {
     out.namespace = $("[data-out-ns]").value.trim();
-    const query = new URLSearchParams({ language: out.tag, format: out.format, ...(out.namespace ? { namespace: out.namespace } : {}) }).toString();
+    const everyLanguage = out.format === "xcstrings";
+    const query = new URLSearchParams({ ...(everyLanguage ? {} : { language: out.tag }), format: out.format, ...(out.namespace ? { namespace: out.namespace } : {}) }).toString();
     body.dataset.query = query;
+    $("[data-out-langs]").hidden = everyLanguage;
+    setHtml($("[data-out-left]"), "");
     setHtml($("[data-command]"), copyButton(command(), { label: "Copy command", withLabel: true, variant: "text", size: "lg" }));
     showErrorBox(outOops, null);
     paintSave();
@@ -313,7 +391,7 @@ export async function render(ctx) {
     setBusy(saveBtn, true, name);
     try {
       await load(query);
-      downloadText(kept.get(query), name);
+      downloadText(kept.get(query).data, name);
       if (body.dataset.query === query) draw();
     } catch (err) {
       if (ctx.signal.aborted) return;
@@ -332,7 +410,7 @@ export async function render(ctx) {
       if (btn === saveBtn) save();
       return;
     }
-    press(btn.parentElement, btn);
+    press(btn.closest(".out__top, .out__set"), btn);
     show();
   });
   $("[data-out-ns]").addEventListener(

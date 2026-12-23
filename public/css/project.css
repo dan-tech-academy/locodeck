@@ -149,11 +149,19 @@ a.slip:hover { border-radius: 64px; }
 .tally div { display: flex; flex-direction: column-reverse; }
 .tally dd { font-size: 4rem; font-weight: 830; letter-spacing: -0.06em; line-height: 1; }
 .tally dt { font-weight: 650; }
+.left summary { cursor: pointer; list-style: none; }
+.left summary::-webkit-details-marker { display: none; }
+.left ul { display: grid; gap: 10px; max-height: 200px; margin: 12px 0 0; padding: 16px 20px; overflow: auto; border-radius: var(--r-m); background: color-mix(in srgb, var(--block) 70%, transparent); list-style: none; }
+.left li { display: flex; flex-wrap: wrap; gap: 2px 12px; overflow-wrap: anywhere; }
+.left[open] { flex: 1 1 100%; }
+.out__left { display: contents; }
+.out .left ul { background: var(--fill); }
 .out__top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
 .out .lang[aria-pressed="false"] .shape { background: var(--fill); color: var(--on-surface); }
 .out .codebox { height: 420px; padding: 28px 32px; overflow: auto; border-radius: 36px; font-size: 1rem; overflow-wrap: normal; white-space: pre; transition: opacity 0.2s var(--fade); }
 .out .codebox[aria-busy="true"] { opacity: 0.7; }
 .out__set { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.out__set .btn { padding: 0 20px; }
 
 /* ---------- strings: a cell is empty, then pale, then in full color once approved ---------- */
 

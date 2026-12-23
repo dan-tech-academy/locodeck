@@ -121,18 +121,39 @@ export function languageMenu({ exclude = [], first = [], picked = null, onPick }
 
 // ---------- texts ----------
 
-// A text with its {placeholders} drawn as the holes they are. `draw` can turn the parts of it into
+// {name}, what opens a plural or a select, any other brace, and the placeholders of Android and iOS
+// texts, such as %s, %1$d and %@ (the same ones as the checks, worker/qa.ts).
+const MARKS =
+  /\{\s*[\w.-]+\s*(\}|,\s*(?:plural|select|selectordinal)\s*,)|[{}]|%%|%(?!\([^\s()]+\))(\d+\$)?[-+#0,(]*(?:\d+|\*)?(?:\.\d+)?(?:hh|h|ll|l|q|z|t|j|L)?[@sSdDiuUxXoOfFeEgGcCaApb]/g;
+
+// The text in parts, every second one a hole that the app fills in. The cases of a plural or select
+// are words to translate: in {n, plural, one {file} other {files}}, {file} is no hole.
+function partsOf(text) {
+  const s = String(text ?? "");
+  const parts = [];
+  const open = []; // for every brace open here, whether it belongs to a plural or select
+  let at = 0;
+  for (const m of s.matchAll(MARKS)) {
+    const [mark, end] = m;
+    if (mark === "}") open.pop();
+    else if (mark === "{" || (end && end !== "}")) open.push(mark !== "{");
+    else if (end ? !open.at(-1) : mark !== "%%" && (m[2] || !/\d/.test(s[m.index - 1] ?? ""))) {
+      parts.push(s.slice(at, m.index), mark);
+      at = m.index + mark.length;
+    }
+  }
+  return [...parts, s.slice(at)];
+}
+
+// A text with its placeholders drawn as the holes they are. `draw` can turn the parts of it into
 // markup of their own, such as what a search found.
 export function withHoles(text, draw = (part) => part) {
-  return String(text ?? "")
-    .split(/(\{\s*[\w.-]+\s*\})/g)
-    .map((part, i) => (i % 2 ? html`<span class="hole">${draw(part)}</span>` : html`${draw(part)}`));
+  return partsOf(text).map((part, i) => (i % 2 ? html`<span class="hole">${draw(part)}</span>` : html`${draw(part)}`));
 }
 
 export function placeholdersOf(text) {
-  const found = new Set();
-  for (const m of String(text || "").matchAll(/\{\s*([\w.]+)\s*\}/g)) found.add(`{${m[1]}}`);
-  return [...found];
+  const holes = partsOf(text).filter((_, i) => i % 2);
+  return [...new Set(holes.map((hole) => hole.replace(/^\{\s*|\s*\}$/g, (brace) => brace.trim())))];
 }
 
 // What a check found, in two or three words (GET /qa).
@@ -207,6 +228,23 @@ async function pause(ms, keepGoing) {
   }
 }
 
+// Asks the server for something, and waits when it says to: a short rate limit (seconds) is waited
+// out, while the daily cap and other errors are thrown. Null when it was stopped meanwhile.
+export async function patiently(ask, { going, onWait = () => {} }) {
+  for (let waits = 0; going(); ) {
+    try {
+      return await ask();
+    } catch (err) {
+      const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
+      if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
+      onWait(true);
+      await pause(wait * 1000, going);
+      onWait(false);
+    }
+  }
+  return null;
+}
+
 // Fills what is missing in one language, some strings at a time so the page can show it happen; with
 // `only` in that namespace alone. `onStep` hears of each answer and `onWait` of a pause the server
 // asked for, when it begins and when it is over; `keepGoing` is asked before each request. Resolves
@@ -222,20 +260,9 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
     const namespace = only || (await namespaceToFill(slug, tag, done, signal));
     if (namespace === null || done.has(namespace)) break;
     done.add(namespace);
-    for (let waits = 0; going(); ) {
-      let res;
-      try {
-        res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit }, signal });
-        waits = 0;
-      } catch (err) {
-        // a short rate limit (seconds) is waited out; the daily cap and other errors stop the run
-        const wait = err?.code === "rate_limited" ? Number(err.details?.retry_after) : NaN;
-        if (!(wait > 0 && wait <= 60) || ++waits > 5) throw err;
-        onWait(true);
-        await pause(wait * 1000, going);
-        onWait(false);
-        continue;
-      }
+    for (;;) {
+      const res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit }, signal }), { going, onWait });
+      if (!res) break;
       failed += res.failed_keys?.length || 0;
       onStep(res);
       if (!res.remaining_missing || !res.translated) break;
