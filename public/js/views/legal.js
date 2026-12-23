@@ -41,7 +41,7 @@ export function terms(site) {
 }
 
 const VIEWERS = [
-  ["loco", "locodeck", "peri", "To run the service, and for nothing else."],
+  ["loco", "locodeck", "peri", "To run the service and see which pages are read, and for nothing else."],
   ["team", "Your team", "lime", "Only in the projects you share."],
   ["cf", "Cloudflare", "amber", "Hosts locodeck, sends its emails, counts page views and runs the AI translation. Your words don’t train it."],
   ["polar", "Polar", "violet", "Sells the plans and credits."],
@@ -96,8 +96,8 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
       ${doors ? clause({ span: 7, palette: "sky", shape: mark("cookie9", "user"), title: `${names(ways.providers)}, if you like.`, big: false, body: html`<p>When you log in that way, locodeck reads only your account id, name, user name and email addresses there. They learn that you came here.</p>` }) : ""}
       ${clause({ span: 5, big: false, palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
       ${clause({ span: doors ? 4 : 7, big: false, palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you log in or pay, what that step needs.</p>` })}
-      ${clause({ span: doors ? 4 : 7, big: false, palette: "coral", shape: mark("gem", "search"), title: "Page views are counted.", body: html`<p>Cloudflare Web Analytics notes the page, the site you came from, your country, browser and device, and how fast it loaded. Not your account, nor which project you open.</p>` })}
-      ${clause({ span: doors ? 4 : 5, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}
+      ${clause({ span: doors ? 4 : 6, big: false, palette: "coral", shape: mark("gem", "search"), title: "Page views are counted.", body: html`<p>Cloudflare Web Analytics notes the page, the one you came from, your country, browser and device, and how fast it all was. Not your account, nor which project you open. locodeck can look back six months.</p>` })}
+      ${clause({ span: doors ? 4 : 6, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}
     </div>`;
 }
 
