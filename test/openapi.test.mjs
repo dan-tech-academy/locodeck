@@ -20,6 +20,10 @@ const ROUTES_MARKER = "__LOCODECK_ROUTES__";
 function registeredRoutes() {
   const entry = pathToFileURL(`${ROOT}worker/index.ts`).href;
   const code = [
+    // wrangler bundles these files as text (the rules in wrangler.jsonc)
+    `const { registerHooks } = await import("node:module");`,
+    `const { readFileSync } = await import("node:fs");`,
+    `registerHooks({ load: (url, context, next) => (/\\.(html|md)$/.test(url) ? { format: "module", shortCircuit: true, source: "export default " + JSON.stringify(readFileSync(new URL(url), "utf8")) } : next(url, context)) });`,
     `const { app } = await import(${JSON.stringify(entry)});`,
     `const routes = app.routes.filter((r) => r.method !== "ALL").map((r) => ({ method: r.method, path: r.path }));`,
     `process.stdout.write(${JSON.stringify(ROUTES_MARKER)} + JSON.stringify(routes) + "\\n", () => process.exit(0));`,
