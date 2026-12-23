@@ -44,7 +44,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
 - **Translation history** — every write is recorded with old/new text and actor
 - **Scoped API keys** — project-level keys with `read` / `write` / `translate` scopes for CI and agents
 - **Teams** — invite people by email into the projects you own; they work in them as members, with a Team page to manage who works where
-- **Accounts** — email and password, a reset link by email when the password is lost, and deletion that takes everything the account owns with it
+- **Accounts** — email and password, a [code by email, Google or GitHub](#signing-in-without-a-password) instead of one, a reset link by email when the password is lost, and deletion that takes everything the account owns with it
 - **Zero-build dashboard** — static HTML + vanilla ES modules served from the Worker, no bundler, no framework build step. Light and dark themes, a Connect page (AI agents, CLI, in-context editing, API, tokens and signed-in apps) and a built-in API reference that sends the calls you fill in
 - **Public pages** — a landing page, prices, terms and privacy for an instance that is open to everyone, [off until it says who runs it](#show-public-pages)
 - **Agent-friendly** — consistent error envelopes, cursor pagination, natural-key addressing (`namespace` + `key` + `language`, no internal IDs needed), `--json` output on every CLI command
@@ -75,7 +75,7 @@ Runs entirely on Cloudflare: Workers (API + static dashboard), D1 (storage), R2 
           └─────────┘ └───────┘ └──────────┘
 ```
 
-- `worker/` — TypeScript API (Hono), bundled by wrangler's esbuild in milliseconds. `worker/team.ts` holds teams and invites, `worker/password-reset.ts` and `worker/account.ts` password resets and account deletion, `worker/mcp.ts` is the MCP server, `worker/oauth.ts` the OAuth authorization server, `worker/openapi.ts` the API description, `worker/cli-dist.ts` the CLI installers
+- `worker/` — TypeScript API (Hono), bundled by wrangler's esbuild in milliseconds. `worker/team.ts` holds teams and invites, `worker/login-code.ts`, `worker/identities.ts` and `worker/providers.ts` signing in without a password, `worker/password-reset.ts` and `worker/account.ts` password resets and account deletion, `worker/mcp.ts` is the MCP server, `worker/oauth.ts` the OAuth authorization server, `worker/openapi.ts` the API description, `worker/cli-dist.ts` the CLI installers
 - `public/` — dashboard and public pages: hand-written HTML/CSS/JS modules, served as Worker static assets. Colors, shapes and motion are tokens in `public/css/tokens.css`; the one typeface, Google Sans Flex, is served from `public/fonts/` with its license (OFL-1.1)
 - `cli/` — dependency-free Node.js CLI (`node cli/bin/locodeck.mjs`)
 - `migrations/` — D1 SQL migrations (tracked in `d1_migrations`)
@@ -141,6 +141,9 @@ A copy installed from an address that the instance had before keeps working. To 
 ```bash
 # authenticate (user PAT)
 locodeck login --email you@example.com --password '…'
+# or without a password, with the 6 digits this sends to your address
+locodeck login --email you@example.com
+locodeck login --code 123456
 # or save a project API key for that project only (kept in ~/.locodeck/config.json)
 locodeck login --api-key ldk_prj_… --project my-app
 # or get a key for one project by approving it in a browser where you are signed in:
@@ -392,14 +395,20 @@ The full reference is the OpenAPI 3.1 document at `GET /v1/openapi.json` (no aut
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/v1/auth/config` | instance settings: `{turnstile_site_key, billing, password_reset, site}`; the site key is null unless [bot protection](#turn-on-bot-protection-at-sign-up) is on, `billing` is true when [plans and billing](#plans-and-billing) are on, `password_reset` when the instance [can email a reset link](#turn-on-password-reset-by-email), and `site` says who runs the instance, `{operator, contact, country}`, null unless it [shows public pages](#show-public-pages) |
+| GET | `/v1/auth/config` | instance settings: `{turnstile_site_key, billing, password_reset, email_code, providers, site}`; the site key is null unless [bot protection](#turn-on-bot-protection-at-sign-up) is on, `billing` is true when [plans and billing](#plans-and-billing) are on, `password_reset` when the instance [can email a reset link](#turn-on-password-reset-by-email), `email_code` when it can email a login code, `providers` lists where to start [with Google and GitHub](#turn-on-google-and-github), `[{id, name, authorize_url}]`, and `site` says who runs the instance, `{operator, contact, country}`, null unless it [shows public pages](#show-public-pages) |
 | POST | `/v1/auth/signup` | `{email, password, name?, turnstile_token?}` → `{user, token}` |
 | POST | `/v1/auth/login` | `{email, password}` → `{user, token}` |
+| POST | `/v1/auth/code` | `{email, signup?, name?, turnstile_token?}` → emails a [6-digit code](#signing-in-without-a-password) and answers `{request, expires_in}`, the same whether an account has the address or not |
+| POST | `/v1/auth/code/verify` | `{request, code, other_access?}` → `{user, token, created}`; 403 `wrong_code` with the tries left, 410 `expired`, and 409 `confirm_access` when the person has to say whether the other ways into the account are theirs (`keep` or `end`) |
+| GET | `/v1/auth/providers/:provider/callback` | where Google (`google`) and GitHub (`github`) send the browser; passes their answer on to the dashboard |
+| POST | `/v1/auth/providers/:provider` | `{code, code_verifier}` → `{user, token, created}`; 409 `account_exists` when the address has an account the provider is not connected to |
+| GET | `/v1/auth/methods` | the ways into the signed-in account: `{email, password, email_code, providers}` |
+| POST/DELETE | `/v1/auth/methods/:provider` | connect Google or GitHub with `{code, code_verifier}`, which takes a sign-in from the last 15 minutes (403 `sign_in_again`), or disconnect it; 409 `last_method` for the only way in |
 | POST | `/v1/auth/logout` | revoke current token |
 | POST | `/v1/auth/password/forgot` | `{email}` → emails a link to [choose a new password](#resetting-a-password); the answer is `{ok: true}` whether an account has the address or not |
 | POST | `/v1/auth/password/reset` | `{token, password}` with the token of that link → `{user, token}`; ends every other sign-in of the account; 410 `expired` for an old or used link |
 | GET | `/v1/me` | current user |
-| DELETE | `/v1/me` | `{password}` → [deletes the account](#deleting-an-account) and everything it owns, at once; 403 for a wrong password, 502 when Polar cannot end the subscription (nothing is deleted) |
+| DELETE | `/v1/me` | `{password}`, `{request, code}` of a login code, or, in an account without a password, `{provider, code, code_verifier}` → [deletes the account](#deleting-an-account) and everything it owns, at once; 403 for a wrong one, 502 when Polar cannot end the subscription (nothing is deleted) |
 | GET/POST/DELETE | `/v1/auth/tokens[/:id]` | manage extra PATs |
 | POST | `/v1/auth/device` | `{project, client_name?}` → start a sign-in that the project's owner or a member approves in the browser (no auth): `{device_code, user_code, verification_uri, verification_uri_complete, expires_in, interval}` |
 | POST | `/v1/auth/device/token` | `{device_code}` → 202 while pending, 200 with a new project API key once approved (handed out once), 403 `access_denied` when denied or when the member who approved it has no access now (no key is made), 410 `expired` |
@@ -522,8 +531,11 @@ Cloudflare bills the requests a Worker answers, the D1 rows it writes and the Wo
 
 | What | Allowance | Counted per |
 |---|---|---|
-| Sign-in attempts, failed ones included, together with setting a new password and deleting an account | 10 a minute | client address |
+| Sign-in attempts of every kind, failed ones included, together with setting a new password and deleting an account | 10 a minute | client address |
 | Sign-ups | 5 a minute | client address |
+| Login codes asked for | 5 a minute, and 20 in 24 hours | client address |
+| Login codes asked for | 1 every 30 seconds and 10 in 24 hours; 30 in 24 hours from all client addresses together | email address, with an account or without |
+| Login codes sent | 200 in 24 hours, half of them at most for sign-ups; past that, asking answers 429 `quota_exceeded` and the Worker logs it | the whole instance |
 | Password reset links asked for | 5 a minute | client address |
 | Password reset links sent | 1 every 2 minutes and 5 in 24 hours; more requests get the usual answer and send nothing | account |
 | Password reset links sent | 100 in 24 hours; past that too, requests get the usual answer and send nothing, and the Worker logs it | the whole instance |
@@ -615,9 +627,23 @@ With billing off, as on an instance without Polar, teams are unlimited and nobod
 
 ## Accounts
 
+### Signing in without a password
+
+The sign-up and log-in pages offer what the instance has turned on, next to the password:
+
+- **A code by email**, on an instance that [can send email](#turn-on-password-reset-by-email). Someone gives their address and types in the 6 digits they get. A code works once, for 10 minutes and 5 tries, and only in the browser or terminal that asked for it. Asking answers the same whether an account has the address or not.
+- **Google and GitHub**, once the instance has [an app at each](#turn-on-google-and-github). locodeck reads the account's id, name and email addresses there, and keeps the id and what to show for it: the address at Google, the login at GitHub. It keeps no token of theirs.
+
+An account made in one of these ways has no password. **Sign-in** in the account menu shows the ways into an account, connects and disconnects Google and GitHub, and emails a link to set or change the password. One way in always stays. Connecting takes a sign-in from the last 15 minutes and asks for one otherwise, so that whoever gets hold of an older session or a personal token cannot connect an account of their own.
+
+Signing up with a password does not prove that the address is one's own, so two things happen only to the person who can read its mail:
+
+- When the address of a new Google or GitHub sign-in already has an account, locodeck does not join the two. The person logs in to the account once, and the provider is connected then.
+- The first code that opens an account made in another way asks **Did you make this account?** The answer **No, lock them out** removes its password, sign-ins, personal tokens, connected apps, Google and GitHub, and leaves the projects. Project API keys keep working, so look through them after that.
+
 ### Resetting a password
 
-On an instance that [can send email](#turn-on-password-reset-by-email), the log-in page offers **Forgot password?**. It takes an address and emails its account a link that sets a new password. The page answers the same whether an account has the address or not. A link works once, for an hour. Setting the password signs the account out everywhere, since whoever knew the old one may have made those sign-ins: its sessions, personal tokens and other reset links stop working, and connected apps have to be connected again. Project API keys keep working.
+On an instance that [can send email](#turn-on-password-reset-by-email), the log-in page offers **Forgot password?**. It takes an address and emails its account a link that sets a new password. The page answers the same whether an account has the address or not. A link works once, for an hour. Setting the password signs the account out everywhere, since whoever knew the old one may have made those sign-ins: its sessions, personal tokens and other reset links stop working, and connected apps, Google and GitHub have to be connected again. Project API keys keep working.
 
 On an instance that sends no email, whoever runs it can make a link by hand and pass it on. From a checkout with `wrangler` logged in to the Cloudflare account:
 
@@ -631,13 +657,13 @@ echo "https://<instance>/#/reset?token=$token"
 
 ### Deleting an account
 
-**Delete account** in the account menu asks for the password and deletes at once, with no way back:
+**Delete account** in the account menu asks for the password, or, in an account without one, for a code by email. Only where the instance sends no email does Google or GitHub confirm it instead. It deletes at once, with no way back:
 
 - every project the account owns, with its keys, translations, history, screenshots, API keys and webhooks. The people who work in those projects lose them too, so export first what anyone still needs;
-- its team and invites, its place in other people's projects, and all its sign-ins, tokens and connected apps;
+- its team and invites, its place in other people's projects, and all its sign-ins, tokens, connected apps, and connections to Google and GitHub;
 - its plan and AI credits. The subscription ends at once, nothing more is charged and nothing is refunded. Polar keeps the records of past payments, which it has to as the seller, without the person's email and billing address, and without their name unless they gave a tax ID. When Polar cannot end the subscription at that moment, the account and its plan stay as they were, and the person can try again.
 
-What stays is part of other people's projects: the translations the person wrote there, and the API keys and webhooks they made there, on hold. They carry the account's random id, which leads to no name any more. An invite someone else sent to the address stays until they cancel it. A list of deleted ids is kept for 30 days, so that a checkout paid after the account is gone ends at once too. The address is free to sign up again, and that account starts with nothing.
+What stays is part of other people's projects: the translations the person wrote there, and the API keys and webhooks they made there, on hold. They carry the account's random id, which leads to no name any more. An invite someone else sent to the address stays until they cancel it. A list of deleted ids is kept for 30 days, so that a checkout paid after the account is gone ends at once too. Login codes asked for the address keep it for the rest of their 24 hours, so that deleting an account does not reset their limits. The address is free to sign up again, and that account starts with nothing.
 
 ## Review workflow
 
@@ -668,7 +694,7 @@ npx wrangler deploy
 
 When you upgrade an existing instance, run step 3 again before `npx wrangler deploy`, so new tables and columns (such as the OAuth tables behind the MCP endpoint) exist before the new code needs them. Migration `0013_drop_admin_and_enterprise.sql` goes the other way: it drops columns that the code before it reads, so deploy first and apply it after, as [No account manages another](#no-account-manages-another) describes.
 
-`wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses, password reset links older than a day, images of deleted screenshots that R2 did not delete at once, and daily usage totals and ids of deleted accounts older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them. Its `vars` hold the daily limits (`MT_DAILY_CHAR_LIMIT`, `ACCOUNT_DAILY_WRITE_LIMIT`, `DAILY_WRITE_LIMIT`, `RESET_EMAIL_DAILY_LIMIT`); on the Workers Free plan, lower the write budgets as [Rate limits and costs](#rate-limits-and-costs) describes.
+`wrangler.jsonc` also declares an hourly Cron Trigger, which removes expired OAuth requests, codes and tokens, apps nobody uses, password reset links and login codes older than a day, images of deleted screenshots that R2 did not delete at once, and daily usage totals and ids of deleted accounts older than 30 days, and three Rate Limiting bindings (`OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER`) with the allowances in [Rate limits and costs](#rate-limits-and-costs). `wrangler deploy` sets them up. Each binding's `namespace_id` must be unique within your Cloudflare account, so change the numbers if another Worker of yours already uses them. Its `vars` hold the daily limits (`MT_DAILY_CHAR_LIMIT`, `ACCOUNT_DAILY_WRITE_LIMIT`, `DAILY_WRITE_LIMIT`, `RESET_EMAIL_DAILY_LIMIT`, `CODE_EMAIL_DAILY_LIMIT`); on the Workers Free plan, lower the write budgets as [Rate limits and costs](#rate-limits-and-costs) describes.
 
 ### Give it its own address
 
@@ -720,13 +746,31 @@ The texts say what the instance at the top of this page does: what it stores and
 
 ### Turn on password reset by email
 
-[Resetting a password](#resetting-a-password) needs an address to send the links from. Until `EMAIL_FROM` holds one, the log-in page does not offer it, and `POST /v1/auth/password/forgot` answers 503 `email_unavailable`.
+[Resetting a password](#resetting-a-password) and [logging in with a code](#signing-in-without-a-password) need an address to send from. Until `EMAIL_FROM` holds one, the log-in page offers neither, and `POST /v1/auth/password/forgot` and `POST /v1/auth/code` answer 503 `email_unavailable`.
 
 1. Turn on [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/) for a domain in your Cloudflare account, or a subdomain of one: `npx wrangler email sending enable mail.example.com`. This adds the DNS records that sending needs (MX, SPF, DKIM and DMARC).
 2. Store an address on that domain, such as `no-reply@mail.example.com`, with `npx wrangler secret put EMAIL_FROM`, which asks for it. `wrangler.jsonc` already declares the `EMAIL` binding.
 3. Deploy.
 
-On the Workers Free plan, Cloudflare delivers only to addresses verified in your own account; sending to anyone needs the Workers Paid plan. All the email of a Cloudflare account counts against one daily quota, so an instance sends at most 100 reset links in 24 hours: change that with `RESET_EMAIL_DAILY_LIMIT` under `vars` in `wrangler.jsonc`, or set it to `0` to turn password reset off. When a link cannot be sent, the Worker logs Cloudflare's error code, never the address. `wrangler dev` sends nothing: it prints the path of a file with each email, link included.
+On the Workers Free plan, Cloudflare delivers only to addresses verified in your own account; sending to anyone needs the Workers Paid plan. All the email of a Cloudflare account counts against one daily quota, so an instance sends at most 100 reset links and 200 login codes in 24 hours: change that with `RESET_EMAIL_DAILY_LIMIT` and `CODE_EMAIL_DAILY_LIMIT` under `vars` in `wrangler.jsonc`, or set one to `0` to turn password reset or login codes off. When an email cannot be sent, the Worker logs Cloudflare's error code, never the address. `wrangler dev` sends nothing: it prints the path of a file with each email, link or code included.
+
+### Turn on Google and GitHub
+
+Each one turns on when both of its settings are stored, and the sign-up and log-in pages then show its button.
+
+1. Make the app there, with the address of your instance:
+   - Google: in the [Google Cloud console](https://console.cloud.google.com/auth/clients), create an OAuth client of the type **Web application** with the authorized redirect URI `https://<instance>/v1/auth/providers/google/callback`. Under **Audience**, publish the app: while it is in testing, only the test users you list can come in. It asks for `openid`, `email` and `profile`, which need no review by Google.
+   - GitHub: under [Settings > Developer settings > OAuth Apps](https://github.com/settings/developers), register an app with the authorization callback URL `https://<instance>/v1/auth/providers/github/callback`.
+2. Store what they gave you. Each command asks for its value:
+
+   ```bash
+   npx wrangler secret put GOOGLE_CLIENT_ID
+   npx wrangler secret put GOOGLE_CLIENT_SECRET
+   npx wrangler secret put GITHUB_CLIENT_ID
+   npx wrangler secret put GITHUB_CLIENT_SECRET
+   ```
+
+An instance that [moves to another address](#give-it-its-own-address) needs the new callback address in both apps. Deleting a secret turns its button off. People who came in only that way can still get in with a login code or a reset link, if the instance sends email.
 
 ### Turn on plans and billing with Polar
 
@@ -821,7 +865,7 @@ npm run dev     # wrangler dev --local on :8787
 npm test        # real workerd + real local D1 + local R2, plus CLI and MCP end-to-end, then a second server with billing on
 ```
 
-Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner or an active member decides, once, before it expires, and the key is handed out once), cover teams with billing off (invites, what members may and may not do, removal and Leave), reset passwords with the links in the emails `wrangler dev` writes to files, delete an account and look for anything left of it, and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. All of these run with billing off, as an instance without Polar does. A second server then starts with billing on, on port 8789 with its own state in `.wrangler/test-state-billing` and its Polar API (`POLAR_API_URL`) pointed at a stand-in for Polar on port 8790 with fake products. Against it, the plans suite checks each plan limit on each write path, the 402 `plan_limit` envelope and the hourly cron's word counts, the billing suite checks checkout, each account's customer in Polar, plans paid by the month and by the year, switches between them, webhooks and purchases Polar never reported, the seats suite checks buying seats, the seats Polar reports, suspension and what members write, and the account-billing suite checks that a deleted account pays nothing more; these three serve the Polar stand-in in `test/polar-stand-in.mjs`, which sells Plus and Pro per seat, by the month and by the year. The plan-page suite opens the Plan page in Chromium and checks what its buttons ask and what it waits for. It is skipped without Playwright, which is no dependency of this repository; to run it, first do `npm install --no-save playwright && npx playwright install chromium`. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
+Tests use their own local state in `.wrangler/test-state` (so the dev database survives), apply migrations fresh, boot the worker on port 8788 and run `node --test` suites covering auth, projects, languages, keys, translations, all five file formats, review transitions, screenshot roundtrips through R2, real webhook delivery with HMAC verification against a local receiver, stats, scoped API keys, namespaces, pagination, error envelopes, and the CLI (`login`/`init`/`pull`/`push`/`keys`/`stats`/`set`/`review`/`shot`/`webhooks`, `--json` modes, exit codes, the served installer). Newer suites drive the MCP endpoint with the official MCP SDK client (Streamable HTTP and the `locodeck mcp` stdio bridge), walk the whole OAuth flow (discovery, registration, PKCE, refresh rotation and reuse detection per sign-in, revocation, rate limits, the scheduled cleanup, client ID metadata documents), check the browser sign-in for the CLI (only the project's owner or an active member decides, once, before it expires, and the key is handed out once), cover teams with billing off (invites, what members may and may not do, removal and Leave), reset passwords with the links in the emails `wrangler dev` writes to files, sign in with the codes in them and with a stand-in for Google and GitHub (`test/providers-stand-in.mjs`, on port 8791), delete an account and look for anything left of it, and compare every route with the OpenAPI document. The limits suite sends client addresses to exercise the sign-in, API and MCP limits, and sets the daily counters to check the machine translation cap, the write budgets and the CLI's retries; it runs after the others because it fills the instance-wide counters. All of these run with billing off, as an instance without Polar does. A second server then starts with billing on, on port 8789 with its own state in `.wrangler/test-state-billing` and its Polar API (`POLAR_API_URL`) pointed at a stand-in for Polar on port 8790 with fake products. Against it, the plans suite checks each plan limit on each write path, the 402 `plan_limit` envelope and the hourly cron's word counts, the billing suite checks checkout, each account's customer in Polar, plans paid by the month and by the year, switches between them, webhooks and purchases Polar never reported, the seats suite checks buying seats, the seats Polar reports, suspension and what members write, and the account-billing suite checks that a deleted account pays nothing more; these three serve the Polar stand-in in `test/polar-stand-in.mjs`, which sells Plus and Pro per seat, by the month and by the year. The plan-page suite opens the Plan page in Chromium and checks what its buttons ask and what it waits for, and the sign-in-page suite signs in there in every way. Both are skipped without Playwright, which is no dependency of this repository; to run them, first do `npm install --no-save playwright && npx playwright install chromium`. Two suites need no server: the dashboard's language detection and setup snippets, and the Turnstile check against a stand-in for Cloudflare.
 
 ## Agent integration
 

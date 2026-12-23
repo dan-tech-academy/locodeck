@@ -1,6 +1,6 @@
 # Safe sync for CI, and Android, iOS and Flutter files
 
-Status: both parts built and tested on `claude/peaceful-gauss-waai4l`. Not deployed.
+Status: both parts are on `main` (27c83f9) and live on locodeck.dantech.app since 2026-12-23 as version 0.3.0 (Worker version 9bae2bb7).
 
 ## Outcome
 
