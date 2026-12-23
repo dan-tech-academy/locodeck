@@ -660,21 +660,30 @@ Polar tries an event ten times within about half an hour. Once ten events in a r
 1. Under Settings > Webhooks in Polar, see that the endpoint is enabled, and redeliver the `subscription.*`, `order.paid` and `order.refunded` events that failed or were skipped.
 2. If the endpoint was off, look through Polar's subscriptions and orders for what was bought in that time, and get it to the accounts as follows.
 
-For a plan, change the subscription's metadata. Polar then reports the subscription again, nobody is charged, and the account has its plan, credits and seats within seconds. The access token needs the scope `subscriptions:write`, and a subscription is only reported when the text is a new one:
+For a plan, change the subscription's metadata. Polar then reports the subscription again, nobody is charged, and the account whose ID is the external ID of its customer has the plan, the credits and the seats within seconds. Two cases are different:
+
+- The customer has no external ID. Then only `user_id` in the metadata names the account, and this would replace it. If that account was deleted, cancel the subscription in Polar.
+- The customer has two live subscriptions. An account follows the one reported last, so cancel and refund the other one first.
+
+Make an access token with the scope `subscriptions:write` under Settings > Access Tokens, and delete it afterwards. Polar reports the subscription only when the text is a new one:
 
 ```bash
 curl -X PATCH "https://api.polar.sh/v1/subscriptions/<subscription ID>" -H "authorization: Bearer <access token>" -H "content-type: application/json" -d '{"metadata": {"reported_again": "<date and time>"}}'
 ```
 
-The new metadata replaces the old, so the account is the one whose ID is the external ID of the subscription's customer.
+To see that it arrived:
 
-A credit pack cannot be reported again. Record its order and add the credits `POLAR_CREDIT_PACKS` gives the product, less the share that was refunded. Copy both IDs from the order in Polar, where the account's ID is the external ID of the customer:
+```bash
+npx wrangler d1 execute locodeck --remote --command "SELECT user_id, plan FROM account_plans WHERE subscription_id = '<subscription ID>'"
+```
+
+A credit pack cannot be reported again. For an order that was paid and not refunded, record it and add the credits `POLAR_CREDIT_PACKS` gives the product. Copy both IDs from the order in Polar, where the account's ID is the external ID of the customer:
 
 ```bash
 npx wrangler d1 execute locodeck --remote --command "INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note) VALUES ('<order ID>', '<account ID>', 'purchase', <credits>, '<order ID>', 'Entered by hand'); UPDATE account_plans SET purchased_credits = purchased_credits + <credits> WHERE user_id = '<account ID>'"
 ```
 
-When it fails with `UNIQUE constraint failed`, the order is recorded already. With `FOREIGN KEY constraint failed`, the account is gone. Nothing changes in either case. Orders of subscriptions need no entry.
+`UNIQUE constraint failed` means that the order is recorded already, and `FOREIGN KEY constraint failed` that no account has this ID: copy it again, and if it is right, the account was deleted. Nothing changes in either case. Refund the rest of an order that was refunded in part, so that the person can buy the pack again. Orders of subscriptions need no entry.
 
 ## Development & testing
 
