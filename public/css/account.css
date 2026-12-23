@@ -40,6 +40,7 @@
 .bill__price .num:empty { display: none; }
 .bill__price small { font-size: 1.125rem; font-weight: 640; }
 .bill__mine { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 64px; padding: 8px 20px; border-radius: 32px; background: var(--l-wave); font-size: 1.125rem; font-weight: 680; line-height: 1.25; }
+.bill__now [data-do] { display: grid; gap: 10px; }
 .bill__mine .icon { flex: none; width: 22px; height: 22px; }
 .bill__note:empty { display: none; }
 .bill__note .wait { flex-wrap: wrap; padding: 12px 24px; border-radius: 36px; background: var(--block); color: var(--on-surface); font-size: 1.125rem; }

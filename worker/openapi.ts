@@ -2211,10 +2211,11 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       expected: {
         type: "string",
-        enum: ["checkout", "now", "next_period"],
+        enum: ["checkout", "now", "next_period", "keep"],
         description: text(
           "Optional: what the user was told the plan does. checkout opens a payment page, now switches the",
-          "subscription and charges its card, next_period switches it at the next renewal. When it would do",
+          "subscription and charges its card, next_period switches it at the next renewal, keep calls off the",
+          "switch that waits for the renewal. When it would do",
           "something else by now, the request gets 409 with details.effective, and nothing is changed, charged or",
           "opened. Left out, it does what the account's subscription calls for. A credit pack takes none.",
         ),
@@ -2240,17 +2241,20 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       {
         type: "object",
-        description: "A live subscription switched, or will; the account changes when Polar confirms it.",
+        description: text(
+          "A live subscription switched, will, or no longer does. After now, the account changes when Polar",
+          "confirms it; after the others, GET /v1/billing shows it already.",
+        ),
         required: ["changed", "effective"],
         properties: {
           changed: OK_TRUE,
           effective: {
             type: "string",
-            enum: ["now", "next_period"],
+            enum: ["now", "next_period", "keep"],
             description: text(
               "now for a switch that takes nothing away (a plan as large or larger, for as long or longer), whose",
               "difference is billed at once; next_period for one that waits for the next renewal: a smaller plan,",
-              "or the month instead of the year.",
+              "or the month instead of the year; keep when such a switch was called off, so the plan goes on.",
             ),
           },
         },
@@ -2802,7 +2806,7 @@ const responses: Record<ResponseName, JsonObject> = {
   CheckoutConflict: {
     description: text(
       "Nothing was bought or switched (code conflict; the message says why): the account is on that plan and",
-      "interval, its subscription already changes to them, or it is set to end; the plan would do something else",
+      "interval with no switch that waits, its subscription already changes to them, or it is set to end; the plan would do something else",
       "now than expected says (details.effective), or a switch that applies at once finds other member seats in",
       "Polar than seats says (details.purchased), so confirm it again; the card could not be charged for",
       "a switch that applies at once, so choose another in the customer portal, then send the request again; or",
@@ -4904,7 +4908,8 @@ const paths: JsonObject = {
         "subscription (active, trialing or past_due), plus and pro",
         "switch it instead, and the answer is changed with effective. A switch that takes nothing away (Plus to",
         "Pro, the month to the year, or both) applies now and Polar bills the difference; any other (Pro to Plus,",
-        "or the year to the month) applies at the next renewal, and replaces one that waits already. The member",
+        "or the year to the month) applies at the next renewal, and replaces one that waits already. The plan and",
+        "interval the account has, sent while a switch waits, call that switch off, and nothing is billed. The member",
         "seats stay. A switch is decided from the subscription as Polar has it just before (read and applied",
         "first), so a change made in Polar's portal counts before its webhook arrives: a subscription set to end or",
         "already on the plan and interval gets 409, and one that ended is bought with a checkout. When the card",
@@ -4912,7 +4917,7 @@ const paths: JsonObject = {
         "it made one, the answer is 502 with details.unconfirmed. A client that asked",
         "its user to confirm sends expected, and seats for a switch that applies now: when the plan would do",
         "something else by now, or bill for other seats, the answer is 409 and nothing changes. The plan and",
-        "interval the account is already on (or already switching to), a subscription",
+        "interval the account is already on, with no switch that waits, or is already switching to, a subscription",
         "set to end, and an account whose email address Polar does not take get 409. 400 for an interval the plan",
         "is not sold by, and for interval, expected or seats sent with a credit pack. Not idempotent. Apps",
         "connected through OAuth cannot call this operation.",
@@ -4922,12 +4927,13 @@ const paths: JsonObject = {
         plan: { summary: "A plan, paid as the account pays now or by the month", value: { product: "pro" } },
         yearly: { summary: "A plan paid by the year", value: { product: "pro", interval: "year" } },
         confirmed: { summary: "A switch the user confirmed to be charged now, for 2 member seats", value: { product: "plus", interval: "year", expected: "now", seats: 2 } },
+        keep: { summary: "The plan the account has, to call off the switch to another", value: { product: "pro", interval: "month", expected: "keep" } },
         creditPack: { summary: "A credit pack", value: { product: POLAR_PRODUCT_ID } },
       }),
       errors: [400, 403],
       responses: {
         "200": {
-          description: "A checkout to open, or a subscription switched.",
+          description: "A checkout to open, or a subscription switched or kept.",
           content: {
             "application/json": {
               schema: schemaRef("CheckoutResult"),
@@ -4935,6 +4941,7 @@ const paths: JsonObject = {
                 checkout: { summary: "Checkout", value: { url: "https://polar.sh/checkout/polar_c_example" } },
                 upgrade: { summary: "Subscription switched now", value: { changed: true, effective: "now" } },
                 downgrade: { summary: "Subscription switches at its next renewal", value: { changed: true, effective: "next_period" } },
+                keep: { summary: "Subscription goes on, the switch called off", value: { changed: true, effective: "keep" } },
               },
             },
           },

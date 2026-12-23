@@ -396,6 +396,7 @@ test("the button of a plan fits where the subscription is going", () => {
   // a switch down that waits for the end of the period
   const down = { plan: { id: "pro" }, portal: true, subscription: { ...sub, plan: "plus" } };
   assert.ok(say(down, pro).includes(`Your plan until ${fmtDay(end)}`));
+  assert.match(say(down, pro), /data-action="plan" data-product="pro"><span data-word>Keep Pro</);
   assert.ok(say(down, plus).includes(`Yours from ${fmtDay(end)}`));
   assert.ok(!say(down, plus).includes("<button"));
   // set to end: kept first, in Polar's portal, before another plan can be taken
@@ -421,6 +422,11 @@ test("the button of a plan fits how it is paid, by the month or by the year", ()
   };
   const offers = (account, plan, interval, label) =>
     assert.ok(say(account, plan, interval).includes(`data-pays="${interval}" data-action="plan" data-product="${plan.id}"><span data-word>${label}</span>`), `${plan.id} by the ${interval}: ${say(account, plan, interval)}`);
+  // the account's own plan while a change waits: until when it runs, and the way to call the change off
+  const keeps = (account, plan, label) => {
+    assert.ok(say(account, plan, "year").includes(`<span>Your plan until ${till}</span>`), say(account, plan, "year"));
+    offers(account, plan, "year", label);
+  };
 
   // paid by the year: the other way to pay, and the other plan both ways
   const yearly = on("plus", "year");
@@ -437,18 +443,18 @@ test("the button of a plan fits how it is paid, by the month or by the year", ()
 
   // on its way to the other way to pay
   const toMonthly = on("plus", "year", { interval: "month" });
-  said(toMonthly, plus, "year", `Your plan until ${till}`);
+  keeps(toMonthly, plus, "Keep yearly");
   said(toMonthly, plus, "month", `Yours from ${till}`);
   offers(toMonthly, pro, "month", "Switch to Pro");
   // to another plan
   const toPlus = on("pro", "year", { plan: "plus" });
-  said(toPlus, pro, "year", `Your plan until ${till}`);
+  keeps(toPlus, pro, "Keep Pro");
   said(toPlus, plus, "year", `Yours from ${till}`);
   offers(toPlus, plus, "month", "Switch to Plus");
   offers(toPlus, pro, "month", "Switch to monthly");
   // and to both at once
   const toBoth = on("pro", "year", { plan: "plus", interval: "month" });
-  said(toBoth, pro, "year", `Your plan until ${till}`);
+  keeps(toBoth, pro, "Keep Pro");
   said(toBoth, plus, "month", `Yours from ${till}`);
   offers(toBoth, plus, "year", "Switch to Plus");
 
@@ -497,6 +503,13 @@ test("a change is charged at once for a plan as large or larger that is not paid
   }
   // no day to name
   assert.equal(planOrder({ plan: { id: "pro", interval: "month" }, subscription: { status: "past_due" } }, "plus", "month").ask, "From the next renewal?");
+
+  // the plan as the account has it, while a change waits: that is called off, which charges nothing and
+  // needs no question, but is refused when the account has moved on
+  for (const waits of [{ plan: "plus", interval: "year" }, { plan: "pro", interval: "month" }, { plan: "plus", interval: "month" }]) {
+    const account = { plan: { id: "pro", interval: "year" }, subscription: { status: "active", current_period_end, ...waits }, seats: { purchased: 2 } };
+    assert.deepEqual(planOrder(account, "pro", "year"), { ask: "", body: { product: "pro", interval: "year", expected: "keep" } }, JSON.stringify(waits));
+  }
 
   // without a live subscription Polar's page opens, which the request says too: a page older than the
   // account asks no question, and must not switch what it does not know of

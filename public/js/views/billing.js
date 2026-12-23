@@ -133,13 +133,21 @@ function nextPlan(account) {
 export const appliesNow = (account, plan, interval) =>
   planRank(plan) >= planRank(account.plan?.id) && !(paidBy(account) === "year" && interval === "month");
 
+// Whether a press on the account's own plan, paid as it is, calls off the change that waits for the
+// renewal. A subscription that is set to end is kept in Polar's portal instead.
+const callsOff = (account, product, interval) => {
+  const next = nextPlan(account);
+  return Boolean(next) && next.id !== "free" && product === account.plan?.id && interval === paidBy(account);
+};
+
 // What a press on a plan's button does, as this page knows the account: the question the button asks
-// first, none when Polar's payment page opens, and the request. The request names that outcome
+// first, none when Polar's payment page opens or a change is called off, and the request. The request names that outcome
 // (`expected`) and, when the card is charged, the seats the price was for, so when the account has
 // changed since and the press would do something else, the server refuses it.
 export function planOrder(account, product, interval) {
   const order = (ask, expected, priced) => ({ ask, body: { product, interval, expected, ...priced } });
   if (!isLive(account)) return order("", "checkout");
+  if (callsOff(account, product, interval)) return order("", "keep");
   if (appliesNow(account, product, interval)) return order("Charge the card now?", "now", { seats: boughtSeats(account) });
   const end = fmtDay(account.subscription?.current_period_end);
   return order(end ? `From ${end}?` : "From the next renewal?", "next_period");
@@ -148,8 +156,9 @@ export function planOrder(account, product, interval) {
 // "22 Dec 2027": a day of another year is written short, so that it stays in one line with what it says
 const shortDay = (at) => fmtDay(at).replace(/^(\d+ \p{L}{3})\p{L}* (\d{4})$/u, "$1 $2");
 
-// What stands where the plan's button goes: the account's own plan and how long it runs, a change
-// already on its way, or the way to this plan, paid by the month or by the year.
+// What stands where the plan's button goes: the account's own plan and how long it runs, with the way
+// to keep it when a change waits, a change already on its way, or the way to this plan, paid by the
+// month or by the year.
 export function planDo(account, plan, interval = "month") {
   const current = account.plan?.id;
   const paid = paidBy(account);
@@ -159,8 +168,11 @@ export function planDo(account, plan, interval = "month") {
   const go = (label, attrs, glyph = "") => html`<button type="button" class="btn btn--lang btn--lg btn--wide" ${attrs}><span data-word>${label}</span>${glyph ? icon(glyph) : ""}</button>`;
 
   if (plan.id === current && (!paid || interval === paid)) {
-    if (next) return said(end ? `Your plan until ${end}` : "Your plan");
-    return said(paid && end ? `Your plan, renews ${end}` : "Your plan");
+    if (!next) return said(paid && end ? `Your plan, renews ${end}` : "Your plan");
+    const until = said(end ? `Your plan until ${end}` : "Your plan");
+    if (!callsOff(account, plan.id, interval)) return until;
+    const kept = next.id === current ? INTERVAL_WORDS[interval] : planName(current);
+    return html`${until}${go(`Keep ${kept}`, html`data-pays="${interval}" data-action="plan" data-product="${plan.id}"`)}`;
   }
   if (plan.id === next?.id && (plan.id === "free" || interval === next.interval)) return said(end ? `Yours from ${end}` : "Yours next");
   // Back to Free is a cancellation, which Polar's portal handles.
@@ -509,15 +521,17 @@ export async function render(ctx) {
       return true;
     }
     if (!res?.changed) throw new Error("The server did not say how to continue. Reload the page and try again.");
-    if (res.effective === "next_period") {
+    if (["next_period", "keep"].includes(res.effective)) {
       const { product, interval: pays } = order;
-      // the account reports it once Polar's webhook has come; the API has already said it is so
+      const kept = res.effective === "keep";
+      // what changes at the renewal, or no longer does: the plan, or only how it is paid
+      const onlyPay = samePlan(kept ? account.subscription?.plan : product);
       account = { ...account, subscription: { ...account.subscription, plan: product, interval: pays } };
       paint();
       const end = fmtDay(account.subscription?.current_period_end);
       const word = INTERVAL_WORDS[pays];
-      const name = samePlan(product) ? word[0].toUpperCase() + word.slice(1) : nameOf(product);
-      toast(end ? `${name} from ${end}` : `${name} is next`);
+      const name = onlyPay ? word[0].toUpperCase() + word.slice(1) : nameOf(product);
+      toast(kept ? `${name} stays` : end ? `${name} from ${end}` : `${name} is next`);
     } else awaitSwitch(order);
     return false;
   }
@@ -566,7 +580,8 @@ export async function render(ctx) {
     const { ask, body } = planOrder(account, product, pays);
     if (ask && !sure(btn, "", ask)) return;
     setChanging(true);
-    await checkout(btn, body, ask ? "Switching" : "Opening checkout", () => `Still on ${nameOf(account.plan?.id)}`);
+    const keep = body.expected === "keep";
+    await checkout(btn, body, keep ? "Keeping" : ask ? "Switching" : "Opening checkout", () => (keep ? "Nothing changed" : `Still on ${nameOf(account.plan?.id)}`));
     setChanging(false);
   };
 

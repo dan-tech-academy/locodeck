@@ -55,6 +55,7 @@ import {
   setSubscriptionSeats,
   subscriptionSeats,
   switchSubscription,
+  keepSubscription,
   verifyWebhook,
 } from "./polar.ts";
 import type { Price } from "./polar.ts";
@@ -285,23 +286,23 @@ billingRoutes.get("/", async (c) => {
 
 const RANK: Record<SubscriptionPlanId, number> = { plus: 1, pro: 2 };
 
-// `now`: the switch applies at once and Polar bills the difference; otherwise at the next renewal.
-type PlanSwitch = { subscriptionId: string; now: boolean };
-
-// What choosing a plan does: a payment page opens, the subscription changes and is billed now, or it
-// changes at the next renewal.
-const OUTCOMES = ["checkout", "now", "next_period"] as const;
+// What choosing a plan does: a payment page opens, the subscription changes and is billed now, it
+// changes at the next renewal, or it stays as it is and the change that waits for the renewal is
+// called off.
+const OUTCOMES = ["checkout", "now", "next_period", "keep"] as const;
 type Outcome = (typeof OUTCOMES)[number];
+type PlanSwitch = { subscriptionId: string; outcome: Exclude<Outcome, "checkout"> };
 const isOutcome = (value: unknown): value is Outcome => OUTCOMES.includes(value as Outcome);
 
 /**
  * How the account's subscription switches in place to `plan` paid by `interval`. It switches now when
  * the account loses nothing it has: to a plan of the same or a higher rank, paid the same way or by
  * the year instead of the month. A smaller plan, or the month instead of the year, waits for the next
- * renewal, so the account keeps until then what it paid for. Null when the account has no live
- * subscription, so the plan is bought with a checkout. 409 for what it is on or already switching to,
- * and while the subscription is set to end: it is resumed in the portal before its plan changes, so a
- * switch never bills for, or waits on, a subscription that is about to stop.
+ * renewal, so the account keeps until then what it paid for; the plan and interval it has, chosen while
+ * such a change waits, call that off. Null when the account has no live subscription, so the plan is
+ * bought with a checkout. 409 for what it is on or already switching to, and while the subscription is
+ * set to end: it is resumed in the portal before its plan changes, so a switch never bills for, or
+ * waits on, a subscription that is about to stop.
  */
 function planSwitch(account: AccountPlan, plan: SubscriptionPlanId, interval: BillingInterval): PlanSwitch | null {
   const subscriptionId = account.subscription_id;
@@ -309,10 +310,12 @@ function planSwitch(account: AccountPlan, plan: SubscriptionPlanId, interval: Bi
   const current = isSubscriptionPlan(account.plan) ? account.plan : account.subscription_plan;
   const paid = paidInterval(account);
   const name = PLANS[plan].name;
-  if (plan === current && interval === paid) {
+  const has = plan === current && interval === paid;
+  const renewsOn = plan === account.subscription_plan && interval === nextInterval(account);
+  if (has && renewsOn) {
     throw err(409, "conflict", `This account is already on ${name}, paid by the ${interval}.`);
   }
-  if (plan === account.subscription_plan && interval === nextInterval(account)) {
+  if (renewsOn) {
     throw err(409, "conflict", `The subscription already changes to ${name}, paid by the ${interval}, at the end of this period.`);
   }
   if (account.cancel_at_period_end) {
@@ -322,9 +325,10 @@ function planSwitch(account: AccountPlan, plan: SubscriptionPlanId, interval: Bi
       "The subscription ends at the end of this period. Keep it on the Plan page first, then change the plan.",
     );
   }
+  if (has) return { subscriptionId, outcome: "keep" };
   const smaller = current !== null && RANK[plan] < RANK[current];
   const shorter = paid === "year" && interval === "month";
-  return { subscriptionId, now: !smaller && !shorter };
+  return { subscriptionId, outcome: smaller || shorter ? "next_period" : "now" };
 }
 
 /**
@@ -362,7 +366,7 @@ billingRoutes.post("/checkout", async (c) => {
     throw err(400, "validation", "interval must be month or year", { field: "interval" });
   }
   if (expected !== undefined && !isOutcome(expected)) {
-    throw err(400, "validation", "expected must be checkout, now or next_period: what the plan was confirmed to do", { field: "expected" });
+    throw err(400, "validation", "expected must be checkout, now, next_period or keep: what the plan was confirmed to do", { field: "expected" });
   }
   if (seats !== undefined && !isSeatsBought(seats)) {
     throw err(
@@ -397,7 +401,7 @@ billingRoutes.post("/checkout", async (c) => {
     }
     // The person may have confirmed it on a page older than the account, and one that promises a
     // payment page does not ask before a charge.
-    const outcome: Outcome = !decision.change ? "checkout" : decision.change.now ? "now" : "next_period";
+    const outcome: Outcome = decision.change?.outcome ?? "checkout";
     if (expected !== undefined && expected !== outcome) {
       throw err(
         409,
@@ -407,10 +411,22 @@ billingRoutes.post("/checkout", async (c) => {
       );
     }
     if (decision.change) {
-      const { subscriptionId, now } = decision.change;
-      // only a switch billed now has a price to confirm, and it is one for these seats
-      if (now && seats !== undefined && seats !== purchased) throw otherSeats(purchased);
-      await switchSubscription(c.env, subscriptionId, decision.productId, now ? "invoice" : "next_period");
+      const { subscriptionId } = decision.change;
+      if (outcome === "now") {
+        // only a switch billed now has a price to confirm, and it is one for these seats
+        if (seats !== undefined && seats !== purchased) throw otherSeats(purchased);
+        // the account changes when Polar's webhook confirms it
+        await switchSubscription(c.env, subscriptionId, decision.productId, "invoice");
+      } else {
+        // What waits for the renewal, or no longer does, shows before that webhook comes: a change can
+        // be called off only once the account knows of it.
+        const askedAt = nowIso();
+        const updated =
+          outcome === "keep"
+            ? await keepSubscription(c.env, subscriptionId)
+            : await switchSubscription(c.env, subscriptionId, decision.productId, "next_period");
+        await applySubscriptionState(c.env, config, "subscription.updated", { ...updated, id: subscriptionId }, askedAt);
+      }
       return json({ changed: true, effective: outcome });
     }
     productId = decision.productId;
