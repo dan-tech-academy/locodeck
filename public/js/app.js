@@ -49,6 +49,7 @@ defineRoute("/p/:slug/checks", view("checks"), { section: "strings" });
 defineRoute("/p/:slug/glossary", view("glossary"), { section: "strings" });
 defineRoute("/p/:slug/trash", view("trash"), { section: "strings" });
 defineRoute("/p/:slug/io", view("io"), { section: "files" });
+defineRoute("/p/:slug/delivery", view("delivery"), { section: "files" });
 defineRoute("/p/:slug/settings", view("settings"), { section: "settings" });
 
 defineRoute("/team", view("team"), { section: "team" });

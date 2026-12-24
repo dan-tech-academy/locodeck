@@ -139,7 +139,7 @@ function checksTile(slug, base, found, more) {
 
 function shipTile(slug) {
   return html`<section class="tile tile--ink ship"><h2 class="t-head">Ship it.</h2>${codeBlock("locodeck pull", { label: "Copy the command" })}
-    <div class="row row--tight"><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/io">${icon("download")}<span>Files</span></a><a class="btn btn--text btn--lg" href="#/developers">${icon("plug")}<span>Connect</span></a></div>
+    <div class="row row--tight"><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/io">${icon("download")}<span>Files</span></a><a class="btn btn--ink btn--lg" href="#/p/${enc(slug)}/delivery">${icon("send")}<span>Delivery</span></a><a class="btn btn--text btn--lg" href="#/developers">${icon("plug")}<span>Connect</span></a></div>
   </section>`;
 }
 
