@@ -2399,16 +2399,19 @@ commands.trash = async ({ flags, positional, jsonMode }) => {
   out(all, jsonMode);
 };
 
-const MEMBERS_USAGE = "usage: locodeck members [list], or locodeck members set <email> --can view|translate|review|edit|manage [--lang <tags>]";
+const MEMBERS_USAGE = "usage: locodeck members [list], or locodeck members set <email> --can view|translate|review|edit|manage [--lang <tags>|all]";
+
+// The rights that can hold for some languages only. The others are for every one.
+const HELD_TO_LANGUAGES = ["translate", "review", "edit"];
 
 // What somebody may do in the project, as --can and --lang say. One that was mistyped must not give more
 // than was meant, so flags that are not known are refused, and so is an instance that would pass them over.
 function rightOf(command, usage, flags, jsonMode) {
   onlyFlags(command, flags, ["can", "lang", ...GLOBAL_FLAGS], jsonMode);
   if (flags.can === undefined) die(usage, 2, jsonMode);
-  return { permission: flags.can, languages: flags.lang === undefined ? null : listed(flags.lang) };
+  return { permission: flags.can, languages: flags.lang === undefined || flags.lang === "all" ? null : listed(flags.lang) };
 }
-const inLanguages = (languages) => (languages ? ` in ${words(languages, "and")}` : "");
+const inLanguages = ({ permission, languages }) => (languages ? ` in ${words(languages, "and")}` : HELD_TO_LANGUAGES.includes(permission) ? " in every language" : "");
 
 commands.members = async ({ flags, positional, jsonMode }) => {
   const [sub = "list", email, ...rest] = positional;
@@ -2447,12 +2450,20 @@ commands.members = async ({ flags, positional, jsonMode }) => {
     }
   }
   if (!person) die(`only the owner of project '${project}' says what people may do in it`, 1, jsonMode, { code: "forbidden" });
+  // --can alone would let somebody who works in some languages write in every one
+  if (flags.lang === undefined && person.languages && HELD_TO_LANGUAGES.includes(right.permission)) {
+    const now = person.languages.length ? words(person.languages, "and") : "no language of this project";
+    die(`${email} can ${person.permission} in ${now} only. Say which languages: ${person.languages.length ? `--lang ${person.languages.join(",")} keeps them, and ` : ""}--lang all gives every one`, 2, jsonMode, {
+      code: "languages_required",
+      details: { languages: person.languages },
+    });
+  }
   const res = await call("PUT", `${path}/${encodeURIComponent(person.user_id)}`, { token, baseUrl, jsonMode, body: right });
-  if (!jsonMode) process.stdout.write(`${email} can ${res.permission}${inLanguages(res.languages)} in '${project}'\n`);
+  if (!jsonMode) process.stdout.write(`${email} can ${res.permission}${inLanguages(res)} in '${project}'\n`);
   out(res, jsonMode);
 };
 
-const INVITE_USAGE = "usage: locodeck invite <email> --can view|translate|review|edit|manage [--lang <tags>]";
+const INVITE_USAGE = "usage: locodeck invite <email> --can view|translate|review|edit|manage [--lang <tags>|all]";
 
 commands.invite = async ({ flags, positional, jsonMode }) => {
   const [email, ...rest] = positional;
@@ -2464,7 +2475,7 @@ commands.invite = async ({ flags, positional, jsonMode }) => {
   const res = await call("POST", "/v1/team/invites", { token, baseUrl, jsonMode, body: { email, projects: [{ slug: project, ...right }] } });
   if (!jsonMode) {
     const [given] = res.projects;
-    process.stdout.write(`invited ${res.email}, who can ${given.permission}${inLanguages(given.languages)} in '${project}' after accepting\n`);
+    process.stdout.write(`invited ${res.email}, who can ${given.permission}${inLanguages(given)} in '${project}' after accepting\n`);
     process.stdout.write(`no email is sent, so send them this link: ${res.url}\n`);
   }
   out(res, jsonMode);
@@ -2711,7 +2722,8 @@ commands:
   trash                                              list deleted strings, which stay for 30 days
   trash restore <id or key>... [--as name]           bring them back
   members                                            list the people of the project and what they can do
-  members set <email> --can translate [--lang vi]    say what somebody can do: view, translate, review, edit or manage
+  members set <email> --can translate [--lang vi]    say what somebody can do: view, translate, review, edit or manage;
+                                                     --lang all is every language
   invite <email> --can translate [--lang vi]         make a link that invites somebody to the project
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
