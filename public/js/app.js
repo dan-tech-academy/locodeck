@@ -45,6 +45,7 @@ defineRoute("/p/:slug", view("overview"), { section: "project" });
 defineRoute("/p/:slug/languages", view("overview"), { section: "project" });
 defineRoute("/p/:slug/translations", view("translations"), { section: "strings" });
 defineRoute("/p/:slug/glossary", view("glossary"), { section: "strings" });
+defineRoute("/p/:slug/trash", view("trash"), { section: "strings" });
 defineRoute("/p/:slug/io", view("io"), { section: "files" });
 defineRoute("/p/:slug/settings", view("settings"), { section: "settings" });
 
