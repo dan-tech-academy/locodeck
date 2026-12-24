@@ -587,6 +587,30 @@ test("webhooks tell of a new comment, without names, and of a thread that is clo
   ]);
 });
 
+test("an app that somebody connected comments under its own name, within its scopes", { skip: NO_SQLITE }, async () => {
+  const { comments } = await routes();
+  const db = stocked();
+  const app = (scopes) => ({ ...user("user-2"), scopes, oauthClientId: "app-1", oauthClientName: "Helper" });
+  const send = (method, path, body, actor) => run(comments, db, method, path, body, actor);
+  const { id } = (await send("POST", "/comments", { key: "a", text: "@Core, see this" }, app(["read", "write"]))).body;
+  const [thread] = (await send("GET", "/comments", undefined, user("user-1"))).body.data;
+  assert.deepEqual(thread.comments[0].by, { type: "oauth_app", name: "Helper" });
+  // the person whose app it is does not hear of it, and whoever is named does
+  await send("POST", "/comments", { thread: id, text: "@Two, done" }, app(["read", "write"]));
+  assert.deepEqual(db.sqlite.prepare("SELECT user_id, kind FROM notifications").all().map((n) => [n.user_id, n.kind]), [["user-1", "mention"]]);
+  for (const [scopes, method, path, body] of [
+    [["read"], "POST", "/comments", { key: "a", text: "x" }],
+    [["read"], "PATCH", `/comments/${id}`, { resolved: true }],
+    [["read"], "DELETE", `/comments/${id}`, undefined],
+    [["write"], "GET", "/comments", undefined],
+    // the answer has the whole thread in it, which takes reading
+    [["write"], "POST", "/comments", { thread: id, text: "x" }],
+  ]) {
+    assert.deepEqual(problem(await send(method, path, body, app(scopes))), [403, "forbidden"], `${method} with ${scopes}`);
+  }
+  assert.equal((await send("GET", "/comments", undefined, app(["read"]))).status, 200);
+});
+
 test("an account writes 500 comments a day, and a key counts for the project's owner", { skip: NO_SQLITE }, async () => {
   const { comments } = await routes();
   const db = stocked();

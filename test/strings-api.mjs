@@ -19,7 +19,7 @@ export async function call(token, method, path, body) {
 let people = 0;
 /** Somebody new. The address has the name in it where that can stand in one. */
 export async function signUp(name) {
-  const email = /^[\w-]+$/.test(name) ? `${name}-${people++}-${RUN}@example.com` : `person-${people++}-${RUN}@example.com`;
+  const email = /^[\w-]+$/.test(name) ? `${name.toLowerCase()}-${people++}-${RUN}@example.com` : `person-${people++}-${RUN}@example.com`;
   const { status, body } = await call(null, "POST", "/v1/auth/signup", { email, password: "password123", name });
   assert.equal(status, 201, JSON.stringify(body));
   return { id: body.user.id, email, token: body.token };

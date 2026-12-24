@@ -102,6 +102,7 @@ test("setup: an owner with two projects, and somebody with each right in the fir
   for (const right of RIGHTS) state[right] = await join(state.app, right);
 });
 
+const threadOn = (language) => (at) => post(at("/comments"), { key: "home.title", language, text: "Is this right?" }, state.owner.token);
 const tagged = (at, id) => post(at("/keys"), { key: `tagged.${id}`, tags: [`old-${id}`] }, state.owner.token);
 // A string that the owner made and deleted: its id in the trash, and the operation that put it there.
 async function thrownAway(at, id) {
@@ -132,6 +133,13 @@ const ROUTES = [
   ["GET /tags", "view", (at, token) => get(at("/tags"), token)],
   ["GET /trash", "view", (at, token) => get(at("/trash"), token)],
   ["GET /operations", "view", (at, token) => get(at("/operations"), token)],
+  ["GET /comments", "view", (at, token) => get(at("/comments?key=home.title"), token)],
+  ["POST /comments", "view", (at, token) => post(at("/comments"), { key: "home.title", language: "vi", text: "What is this?" }, token)],
+  ["POST /comments in a thread", "view", (at, token, _id, thread) => post(at("/comments"), { thread: thread.id, text: "Yes" }, token), { once: threadOn("vi") }],
+  ["PATCH /comments/{id} to close a thread of the owner", "translate", (at, token, _id, thread) => patch(at(`/comments/${thread.id}`), { resolved: true }, token), { once: threadOn("vi") }],
+  ["PATCH /comments/{id} to close one on a base text", "edit", (at, token, _id, thread) => patch(at(`/comments/${thread.id}`), { resolved: true }, token), { once: threadOn("en"), language: "en" }],
+  ["PATCH /comments/{id} to close one on the whole string", "edit", (at, token, _id, thread) => patch(at(`/comments/${thread.id}`), { resolved: true }, token), { once: threadOn(undefined) }],
+  ["DELETE /comments/{id} of the owner", "manage", (at, token, _id, thread) => del(at(`/comments/${thread.id}`), token), { once: threadOn("vi") }],
   ["PUT /translations", "translate", (at, token) => put(at("/translations"), { key: "home.start", language: "vi", text: "Bắt đầu" }, token)],
   ["PUT /translations of an empty text", "translate", (at, token) => put(at("/translations"), { key: "home.start", language: "vi", text: "" }, token)],
   ["PUT /translations/batch", "translate", (at, token) => put(at("/translations/batch"), { items: [{ key: "home.start", language: "vi", text: "Khởi hành" }] }, token)],
