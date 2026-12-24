@@ -45,7 +45,8 @@ An app that ships its texts as [files](/docs/cli) does not ask locodeck for anyt
 
 Cloudflare keeps the history of the database for 30 days, with [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/). It is there for a failure of the service.
 
-- It puts back the whole database, for everyone at once. A single project, language or text that was deleted cannot be brought back alone.
+- It puts back the whole database, for everyone at once. A single project or language that was deleted cannot be brought back alone.
+- A deleted string needs no backup. It stays in [the trash](/docs/bulk-actions#the-trash) for 30 days.
 - Screenshots are not in the database, so it does not cover them.
 - A text that was changed needs no backup. Its [history](/docs/review-and-qa#history) shows the last 50 changes.
 

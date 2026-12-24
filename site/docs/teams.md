@@ -1,49 +1,65 @@
 ---
 title: Teams, invites, seats, sign-in and account deletion
-description: Invite people with a link, see what members can and cannot do, and how seats work. Also how to sign in, reset a password and delete your account.
+description: Invite people with a link, say what each may do and in which languages, and see how seats work. Also sign-in, passwords and deleting your account.
 heading: Bring people. Keep the keys.
 label: Teams and accounts
-summary: Invites, roles, seats, sign-in, passwords.
+summary: Invites, rights, seats, sign-in, passwords.
 updated: 2026-12-24
 next: /docs/plans-and-limits, /docs/review-and-qa, /pricing
 ---
 
-On the Team page, type someone's email address, choose the projects to share and send them the link you get. They join with an account that has that address, and work in those projects as you do, except for a few things only the owner can do.
+On the Team page, type someone's email address, choose the projects to share, say what they can do there and send them the link you get. They join with an account that has that address.
 
 ## Invite someone
 
 1. Open Team and press Invite. On the hosted instance, this needs a free [seat](#seats).
-2. Type the email address, choose the projects and press Make a link.
+2. Type the email address, choose the projects, and for each one what the person [can do](#what-members-can-do) and in which languages. Then press Make a link.
 3. Press Copy invite link and send it to the person yourself. locodeck sends no email for an invite.
 
 They open the link, sign in or sign up with the invited address, and press Join. The link holds a secret, so nobody gets in by signing up with an address that is not theirs. Without the link, they see the invite in the dashboard and can only decline it.
 
-While an invite waits, you can change its projects, copy its link again or cancel it. Later, you can share more projects with the person, take projects away or remove them from the team, which ends their access to all your projects at once. People in a project's settings does the same for one project.
+While an invite waits, you can change its projects and rights, copy its link again or cancel it. Later, you can share more projects with the person, change what they can do, take projects away or remove them from the team, which ends their access to all your projects at once. People in a project's settings does the same for one project.
+
+In a terminal, `locodeck invite ana@example.com --can translate --lang vi` prints such a link for the project of the folder, and `locodeck members` lists [who can do what](/docs/cli#people).
 
 To leave a project, choose Leave project in its settings or Leave in its menu on Projects. Whoever leaves the last project of an owner is off that owner's team.
 
 ## What members can do
 
-There is one role, member. A member does everything in your project that you do: keys, languages, translations, the glossary, files, AI translation, screenshots, webhooks, API keys, and approving `locodeck login --project`. Four things stay with the owner:
+You choose one of five rights for each person in each project. Each one has everything of those above it:
+
+| In the dashboard | In the API and the CLI | What it adds |
+|---|---|---|
+| Can view | `view` | Reading everything, and exporting files |
+| Can translate | `translate` | Writing and clearing translations, also with AI |
+| Can review | `review` | Approving translations and taking that back |
+| Can edit | `edit` | Texts of the base language, and adding, renaming, tagging, moving, deleting and restoring keys. The glossary, screenshots, API keys of their own, and approving `locodeck login --project` |
+| Can manage | `manage` | Languages, the project's settings, webhooks, everyone's API keys, and emptying the trash |
+
+Can translate, Can review and Can edit can hold for some languages only: somebody who translates Vietnamese then writes nothing in Japanese. Without a choice, they hold for every language, also one you add later. Everyone in the project reads all languages.
+
+Four things stay with the owner:
 
 - renaming the project
 - deleting it
-- managing its members
+- saying who works in it, and what they can do
 - paying for it
 
-A member who tries gets 403 `forbidden`. Members see your projects in their own list with your name, and the CLI and the MCP server work on them with the member's own login. The names of the other members show, their email addresses do not.
+What someone cannot do is not in their dashboard. The API, the CLI and agents get 403 `forbidden`, and the message names what is missing. A change holds at once.
+
+People who were on a team before version 0.8.0 can manage, as they could until then. Members see your projects in their own list with your name, and the CLI and the MCP server work on them with the member's own login. The names of the other members show, their email addresses do not.
 
 What members write counts against your plan: your words, your AI credits and your API keys. Their [daily changes](/docs/plans-and-limits#rate-limits) are their own.
 
 ## Keys and webhooks of someone who left
 
-An API key or a webhook remembers who made it, and one that a member made works only while that member has access to the project.
+An API key or a webhook remembers who made it, and one that a member made works only while that member has access to the project. An API key also does no more than its maker can do at the time: when you change someone's right, their keys follow. A webhook goes on while its maker is in the project.
 
 - When they leave or are removed, their keys get 401 `unauthorized` and nothing is sent to their webhooks. While their seat is suspended, the keys get 403 `seat_suspended`.
 - Nothing is deleted. Once they have access again, both work again. The project's settings show who made each one and which are on hold.
 - When they delete their account, both stay on hold as made by "Deleted account" until you delete them.
 - A webhook belongs to whoever last changed its address. If a member points your webhook at their server, it stops when they leave. Point it somewhere else, and it is yours again.
-- A `locodeck login --project` they approved gives no key any more.
+- A `locodeck login --project` they approved gives no key any more. The same holds once they can no longer edit the project.
 
 What you made as the owner always works. For a build server, make the key yourself.
 

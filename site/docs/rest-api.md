@@ -21,6 +21,8 @@ The full reference, with every field, is the OpenAPI 3.1 document at [/v1/openap
 
 A project API key has one or more scopes: `read`, `write` and `translate`. `translate` lets it run [AI translation](/docs/ai-translation). An app connected to the [MCP server](/docs/mcp) gets a token of its own kind, which does not work here.
 
+In someone else's project, a token also does no more than [your right](/docs/teams#what-members-can-do) there allows, and so does a project API key you made in it. `GET /v1/projects/:slug` shows both under `access`.
+
 The key itself is shown once, when you make it. The time it was last used is written every five minutes at most.
 
 ## A worked example
@@ -81,7 +83,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 | 400 | `validation` | Fix the request. `details.field` often names the field. |
 | 401 | `unauthorized` | The token is missing, wrong or revoked, or a member who made it has left the project |
 | 402 | `plan_limit` | The owner's [plan](/docs/plans-and-limits#what-happens-at-a-plan-limit) has no room for this |
-| 403 | `forbidden`, `seat_suspended` | The token may not do this |
+| 403 | `forbidden`, `seat_suspended` | The token may not do this. When a right is missing, `details.permission` names the one it takes, and `details.language` the language it is missing in. |
 | 404 | `not_found`, `billing_disabled` | It does not exist, or you cannot see it |
 | 409 | `conflict` | It exists already, or something changed meanwhile |
 | 410 | `expired` | A code, a link or a sign-in request ran out |
@@ -90,7 +92,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 
 ## Lists
 
-Lists of translations, keys and QA issues come in pages. `limit` is 1 to 200 and 50 without it. When `next_cursor` is not null, send it as `cursor` to get the next page. A page of QA issues can be short or empty and still have a next one.
+Lists of translations, keys, QA issues and deleted keys come in pages. `limit` is 1 to 200 and 50 without it. When `next_cursor` is not null, send it as `cursor` to get the next page. A page of QA issues can be short or empty and still have a next one.
 
 ## Limits
 
@@ -100,7 +102,9 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 |---|---|
 | Texts in one batch | 500, in up to 10 pairs of language and namespace |
 | Strings in one import | 2,000 |
-| Keys in one delete | 500 |
+| Keys in one delete, one request of a bulk action or one restore | 500 |
+| Keys named in one export | 2,000 |
+| Tags | 20 on a key and 500 in a project, each up to 60 characters |
 | Languages in one matrix request | 10 |
 | Keys in one AI translation call | 100 |
 | Screenshot | 5 MB |
@@ -123,10 +127,10 @@ In every table, `:slug` is the ID of the project.
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/v1/projects` | Your projects and those you are a member of, each with `role`, `owner` and `suspended` |
+| GET | `/v1/projects` | Your projects and those you are a member of, each with `role`, `permission`, `languages`, `owner` and `suspended` |
 | POST | `/v1/projects` | Make a project: `{name, slug?, base_language?}`. Without `slug`, its ID comes from the name, with a number when that one is taken, and the answer has it in `slug`. A `slug` that is taken gets 409. |
-| GET | `/v1/projects/:slug` | One project. `access.scopes` says what your token may do in it. |
-| PATCH | `/v1/projects/:slug` | Rename it (owner only), set `auto_mt`, or say what your app is in `about`, which AI translation reads. Needs a personal token. |
+| GET | `/v1/projects/:slug` | One project. `access` says what your token may do in it: `{scopes, permission, languages}`. |
+| PATCH | `/v1/projects/:slug` | Rename it (owner only), set `auto_mt`, or say what your app is in `about`, which AI translation reads. Needs a personal token and the right to manage. |
 | DELETE | `/v1/projects/:slug` | Delete it with everything in it (owner only) |
 | GET | `/v1/projects/:slug/stats` | Progress of every language. `namespace` looks at one namespace. |
 | GET, POST | `/v1/projects/:slug/languages` | List languages, or add one: `{tag, name?}` |
@@ -157,33 +161,85 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 
 | Method | Path | What it does |
 |---|---|---|
-| GET, POST | `/v1/projects/:slug/keys` | List keys, filtered by `namespace` and `q`, or create one |
-| DELETE | `/v1/projects/:slug/keys` | Delete up to 500 at once: `{keys, namespace?}`. Names that do not exist are passed over. |
-| PATCH, DELETE | `/v1/projects/:slug/keys/:key?namespace=` | Rename, move or describe a key, or delete it |
-| GET | `/v1/projects/:slug/translations?language=` | One language with `base_text`, filtered by `missing=1`, `state`, `q` and `namespace` |
-| GET | `/v1/projects/:slug/translations/matrix?languages=en,vi` | Up to 10 languages side by side. `search` finds a text in the key, the base text or any of them. |
+| GET, POST | `/v1/projects/:slug/keys` | List keys, filtered by `namespace`, `tag` and `q`, or create one: `{key, namespace?, description?, tags?}` |
+| DELETE | `/v1/projects/:slug/keys` | Move up to 500 to [the trash](#tags-and-the-trash): `{keys, namespace?}`. Names that do not exist are passed over. |
+| PATCH, DELETE | `/v1/projects/:slug/keys/:key?namespace=` | Rename, move, describe or tag a key, or move it to the trash |
+| GET | `/v1/projects/:slug/translations?language=` | One language with `base_text`, filtered by `missing=1`, `state`, `tag`, `q` and `namespace` |
+| GET | `/v1/projects/:slug/translations/matrix?languages=en,vi` | Up to 10 languages side by side. `search` finds a text in the key, the base text or any of them, and `count=1` adds the `total`. |
 | PUT | `/v1/projects/:slug/translations` | Write one text of a key that exists: `{key, language, text, namespace?, state?}` |
-| PUT | `/v1/projects/:slug/translations/batch` | Write up to 500 texts and create missing keys: `{items: [{key, language, text, namespace?}]}` |
+| PUT | `/v1/projects/:slug/translations/batch` | Write up to 500 texts and create missing keys: `{items: [{key, language, text, namespace?}], tags?}` |
 | POST | `/v1/projects/:slug/translations/review` | Approve or reject: `{key, language, action}` |
 | GET | `/v1/projects/:slug/translations/history` | The last 50 changes of one key in one language, with who made each |
 | GET | `/v1/projects/:slug/qa?language=` | [QA issues](/docs/review-and-qa#qa-checks). `missing=0` leaves out keys without a translation. |
 
+`state` takes several states with commas between, and `tag` a [filter of tags](/docs/bulk-actions#tags) such as `release-*,-old`. Where you send `tags` for a key, they replace the ones it has. An import and a batch put theirs on the keys they create.
+
 In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translation. A text that did not change keeps its state, and a changed one goes back to `translated`.
+
+## Many strings at once
+
+| Method | Path | What it does |
+|---|---|---|
+| POST | `/v1/projects/:slug/bulk` | Do one action on many keys: `{action, keys or filter, languages?, from?, only_missing?, tags?, namespace?, dry_run?, operation?, cursor?}` |
+| GET | `/v1/projects/:slug/operations` | What can be taken back: the bulk actions, deletions and AI runs of the last 24 hours |
+| POST | `/v1/projects/:slug/operations/:id/undo` | Take one back. The answer is `{undone, kept, next_cursor}`. |
+
+This approves every Vietnamese text of a release that waits for a review:
+
+```bash
+curl -X POST "$API/bulk" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"action": "approve", "languages": ["vi"], "filter": {"tag": "release-2", "state": "translated"}}'
+```
+
+```json
+{
+  "action": "approve",
+  "operation": "be76f075-0fab-449d-ba0f-9fa8cccf4393",
+  "matched": 3,
+  "changed": 3,
+  "changed_keys": 3,
+  "skipped": [],
+  "next_cursor": null,
+  "undo_until": "2026-12-25T09:30:00.000Z"
+}
+```
+
+- `action` is `approve`, `unapprove`, `copy`, `clear`, `tag`, `untag`, `move` or `delete`. [Tags and bulk actions](/docs/bulk-actions#change-many-strings) says what each one does and which right it takes.
+- Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing` and `languages`. An empty `filter` is every key of the project.
+- One request goes over 500 keys. While `next_cursor` is not null, send the same request with it as `cursor` and with the `operation` of the answer. All of them are then one action, which one undo takes back.
+- `dry_run: true` counts all keys at once and changes nothing. It needs the `read` scope too, and so does a filter.
+- `skipped` names the keys the action could not be done on, each with a `reason`: `not_found`, `name_taken` or `too_many_tags`.
+
+An undo works for 24 hours. When its answer has a `next_cursor`, send it again with that as `cursor`. `kept` counts what somebody changed since, which stays. When a key came back under another name because its own was taken, `renamed` lists it.
+
+## Tags and the trash
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/projects/:slug/tags` | The tags, and how many keys have each |
+| PATCH | `/v1/projects/:slug/tags/:tag` | Rename it everywhere: `{tag}`. One that exists already takes its keys in. |
+| DELETE | `/v1/projects/:slug/tags/:tag` | Take it off every key |
+| GET | `/v1/projects/:slug/trash` | Deleted keys, newest first. `search` finds a text in the key or its translations. |
+| POST | `/v1/projects/:slug/trash/restore` | Bring keys back: `{ids}`. With one ID, `key` and `namespace` give it another name. |
+| DELETE | `/v1/projects/:slug/trash` | Delete for good: `{ids}`, or `{all: true}` for everything in it |
+
+A deleted key stays in the trash for 30 days with its translations, history, tags and screenshots. The answer of a deletion has an `operation`, which can be undone like a bulk action.
 
 ## Files and AI translation
 
 | Method | Path | What it does |
 |---|---|---|
-| POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, only_missing?, create_keys?, dry_run?}` |
-| GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, and `download=1` to get it as a download |
-| POST | `/v1/projects/:slug/export` | Write into the file a phone app has: `{format, language?, namespace?, data?, source?}` |
-| POST | `/v1/projects/:slug/translate` | Fill missing translations with AI: `{language, namespace?, keys?, skip_keys?, limit?}` |
+| POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, tags?, only_missing?, create_keys?, dry_run?}` |
+| GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, `tag`, `state`, and `download=1` to get it as a download |
+| POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file a phone app has: `{format, language?, namespace?, tag?, state?, keys?, data?, source?}` |
+| POST | `/v1/projects/:slug/translate` | Fill missing translations with AI: `{language, namespace?, keys?, only_missing?, skip_keys?, limit?, operation?}` |
 
 An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. For PO, XLIFF and the files of phone apps, `left_out` lists what did not go in: `{key, language, reason}`.
 
-The POST export is for `android-xml`, `ios-strings`, `xcstrings` and `arb`. `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
+The POST export takes every format, and `keys` picks the strings by name. For `android-xml`, `ios-strings`, `xcstrings` and `arb`, `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
 
-`translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`. Its `details.scope` says which of the two it was, `account` or `instance`, and `details.metric` is `mt_characters`, or `writes` when the daily [database rows](/docs/plans-and-limits#what-happens-at-a-rate-limit) ran out instead.
+`translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `operation` is what an [undo](#many-strings-at-once) takes back. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`. Its `details.scope` says which of the two it was, `account` or `instance`, and `details.metric` is `mt_characters`, or `writes` when the daily [database rows](/docs/plans-and-limits#what-happens-at-a-rate-limit) ran out instead.
 
 ## Screenshots
 
@@ -198,29 +254,29 @@ The POST export is for `android-xml`, `ios-strings`, `xcstrings` and `arb`. `dat
 | Method | Path | What it does |
 |---|---|---|
 | GET, POST | `/v1/projects/:slug/api-keys` | List keys, or make one: `{name, scopes}`. `scopes` is one string, such as `"read,write"`. |
-| DELETE | `/v1/projects/:slug/api-keys/:id` | Revoke a key |
+| DELETE | `/v1/projects/:slug/api-keys/:id` | Revoke a key. Someone else's takes the right to manage. |
 | GET, POST | `/v1/projects/:slug/webhooks` | List [webhooks](/docs/webhooks), or make one: `{url, events, secret?}` |
 | PATCH, DELETE | `/v1/projects/:slug/webhooks/:id` | Change `url`, `events` or `active`, or delete it |
 | POST | `/v1/projects/:slug/webhooks/:id/test` | Send a test |
 | GET | `/v1/projects/:slug/webhooks/:id/deliveries` | The last deliveries and how they went |
 
-API keys need a personal token. Both lists show `created_by` and `paused`: what a member made is on hold while that member has no access. An API key that lists webhooks gets no names. The address of a webhook is stored in the form `new URL(url).href` gives it.
+API keys need a personal token and the right to edit. Without the right to manage, you see only your own. Webhooks take the right to manage. Both lists show `created_by` and `paused`: what a member made is on hold while that member has no access. An API key that lists webhooks gets no names. The address of a webhook is stored in the form `new URL(url).href` gives it.
 
 ## Teams
 
-Changing a team or answering an invite needs a personal token, not a project API key or a connected app. [Teams and accounts](/docs/teams) explains seats and roles.
+Changing a team or answering an invite needs a personal token, not a project API key or a connected app. [Teams and accounts](/docs/teams) explains seats and rights.
 
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/v1/team` | Your team: `{seats, members, invites}`, members in the order of their seats, with `suspended` |
-| POST | `/v1/team/invites` | Invite someone: `{email, projects}`. The answer has the `url` to send them. 409 for your own address, someone on the team, or an address that has an invite. |
-| PATCH, DELETE | `/v1/team/invites/:id` | Change the projects of an invite, or cancel it |
-| PATCH, DELETE | `/v1/team/members/:userId` | Change someone's `projects`, where an empty list keeps their seat, or put them ahead of others in the seats with `keep: true`. DELETE takes them off the team. |
+| POST | `/v1/team/invites` | Invite someone: `{email, projects}`. A project is its slug, which gives the right to manage it, or `{slug, permission, languages?}`. The answer has the `url` to send them. 409 for your own address, someone on the team, or an address that has an invite. |
+| PATCH, DELETE | `/v1/team/invites/:id` | Change the `projects` of an invite, or cancel it |
+| PATCH, DELETE | `/v1/team/members/:userId` | Change someone's `projects` and rights, where an empty list keeps their seat and a slug alone keeps their right, or put them ahead of others in the seats with `keep: true`. DELETE takes them off the team. |
 | GET | `/v1/invites` | Invites to your address, without their links |
 | POST | `/v1/invites/:id/accept` | Accept with `{token}`, the `t` in the invite link. The answer is `{projects}`. |
 | POST | `/v1/invites/:id/decline` | Decline it |
-| GET | `/v1/projects/:slug/members` | The people of a project. Only the owner sees email addresses. |
-| PUT, DELETE | `/v1/projects/:slug/members/:userId` | Add someone from your team, or remove a member. Remove yourself to leave. |
+| GET | `/v1/projects/:slug/members` | The people of a project, with `permission` and `languages`. Only the owner sees email addresses. |
+| PUT, DELETE | `/v1/projects/:slug/members/:userId` | Say what someone from your team may do here, `{permission, languages?}`, which also adds them, or remove a member. Remove yourself to leave. |
 
 ## Sign-in and account
 

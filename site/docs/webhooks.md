@@ -1,14 +1,14 @@
 ---
 title: Translation webhooks: events, payloads, signatures
-description: Get an HTTP request when a string or translation changes. The six events and their data, how to check the signature in Node.js, and where to see deliveries.
+description: Get an HTTP request when a string or translation changes. The eight events and their data, how to check the signature in Node.js, and where to see deliveries.
 heading: Know the moment a text changes.
 label: Webhooks
-summary: Six events, sent to your address, signed.
-updated: 2026-12-23
+summary: Eight events, sent to your address, signed.
+updated: 2026-12-24
 next: /docs/rest-api, /docs/github-actions, /docs/teams
 ---
 
-Give a project an address, and locodeck sends it a signed POST request when something changes: a key, a translation, an import or an AI run. Use it to start a build, post to a chat or keep a copy up to date.
+Give a project an address, and locodeck sends it a signed POST request when something changes: a key, a translation, a bulk action, an import or an AI run. Use it to start a build, post to a chat or keep a copy up to date.
 
 ## Add a webhook
 
@@ -31,12 +31,14 @@ The address starts with `http://` or `https://`, has 1,000 characters at most an
 |---|---|---|
 | `key.created` | A key was added | `{key, namespace, description}` |
 | `key.updated` | A key was renamed, moved or described | `{key, namespace, previous_key, previous_namespace}` |
-| `key.deleted` | A key was deleted | `{key, namespace}`, or `{namespace, keys}` when several went at once |
+| `key.deleted` | A key went to the trash | `{key, namespace}`, or `{namespace, keys}` when several went at once |
+| `key.restored` | Keys came back from the trash | `{keys}`, a list of `{namespace, key}` with the names they have now |
 | `translation.updated` | One text was saved, approved or rejected, or filled in by automatic translation | `{key, namespace, language, text, state}`, and `review` with `approve` or `reject` |
+| `bulk.completed` | A [bulk action](/docs/bulk-actions) changed something, or was taken back | `{action, operation, languages, matched, changed}`, where `action` is `undo` for the latter |
 | `import.completed` | A file or a batch of texts went in | `language`, `namespace` and the counters, such as `created_keys`, `inserted`, `updated` and `unchanged` |
 | `translate.completed` | An AI run wrote at least one text | The answer of the [AI translation](/docs/ai-translation#call-the-api) call |
 
-An import sends one event and not one for each string. A batch sends one `import.completed` for each language and namespace in it.
+An import sends one event and not one for each string. So does a bulk action, for each 500 strings it goes over, and a bulk deletion sends `key.deleted` for each namespace too. A batch sends one `import.completed` for each language and namespace in it.
 
 ## What arrives
 
@@ -75,7 +77,7 @@ Press the address in the project's settings to see the last 50 deliveries, each 
 - Sending happens in the background and never slows down the change itself.
 - A redirect is logged with its status and not followed. Use the address that answers.
 
-A webhook can be paused with its switch. One that a team member made is on hold while that member has no access to the project, as [Teams and accounts](/docs/teams#keys-and-webhooks-of-someone-who-left) explains. A webhook belongs to whoever last changed its address.
+Seeing and changing webhooks takes the right to [manage the project](/docs/teams#what-members-can-do). A webhook can be paused with its switch. One that a team member made is on hold while that member has no access to the project, as [Teams and accounts](/docs/teams#keys-and-webhooks-of-someone-who-left) explains. A webhook belongs to whoever last changed its address.
 
 ## With the API
 

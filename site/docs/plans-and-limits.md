@@ -33,7 +33,7 @@ Your words are those of every text stored in every project you own: the base lan
 - An ICU message counts as it is written. `Hello {name}` is 2 words, and `{count, plural, one {# item} other {# items}}` is 6.
 - The tags of an XLIFF text, such as `<x id="1"/>`, count nothing.
 - Descriptions, the glossary and what a project says about its app count nothing.
-- Deleting a key, a language or a project frees its words. So does shortening or clearing a text.
+- Deleting a key, a language or a project frees its words. So does shortening or clearing a text. A key in [the trash](/docs/bulk-actions#the-trash) counts nothing, and counts again once it is back.
 
 ## What happens at a plan limit
 
@@ -88,7 +88,7 @@ These hold on every plan and protect the instance.
 | What | How much | Counted for |
 |---|---|---|
 | REST API and MCP requests | 100 units per 10 seconds: a read costs 1, a write 2 | Your account with all its tokens and apps, or one API key |
-| Work a request did | 1 more unit per 20 rows an import changed, 5 keys deleted at once, 2 texts translated by AI or 256 KB of a screenshot | The same |
+| Work a request did | 1 more unit per 20 rows an import or a bulk action changed, 5 keys deleted or restored at once, 2 texts translated by AI or 256 KB of a screenshot | The same |
 | Database rows written | 200,000 a day | Your account. An API key, and collecting one with `login --project`, count for the project's owner. |
 | Database rows written | 1,000,000 a day | The whole instance |
 | AI translation | 600,000 characters of base text a day, about 100,000 words. Each language counts them again. Where AI has much more to read than the texts, such as long descriptions, that counts too. | The account that owns the project |
@@ -113,4 +113,4 @@ Reads with an API key count for each visitor and not for the key, so a key in a 
 - 429 `quota_exceeded`: the day's characters or rows are used up, or the login codes of 24 hours. The day's figures start again at 00:00 UTC. For those two, `details.metric` says `mt_characters` or `writes`, and `details.scope` says `account` or `instance`.
 - Too many password reset links: the page says the same as always, and no email comes.
 
-When the rows of a day are used up, reading, deleting, logging in and logging out still work. A new key with its text writes about 12 rows, a new translation 8, a changed one 4, a new project 8 and one that did not change none. While the whole instance is out, sign-ups and new `login --project` requests wait too. A request that started before the limit runs to its end.
+When the rows of a day are used up, reading, deleting, logging in and logging out still work. Undoing an action and restoring keys from the trash work until twice the rows are used. A new key with its text writes about 12 rows, a new translation 8, a changed one 4, a new project 8 and one that did not change none. While the whole instance is out, sign-ups and new `login --project` requests wait too. A request that started before the limit runs to its end.
