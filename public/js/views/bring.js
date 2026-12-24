@@ -7,7 +7,7 @@ import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { chip, errorBox, showErrorBox } from "../ui/widgets.js";
 import { langName, languageOffers } from "./shared.js";
 import { agentSetupDialog } from "./agent-setup.js";
-import { fileInput, importFile, languageInName, leftOutNote, lookInto } from "./io.js";
+import { fileInput, importFile, languageInName, leftOutNote, lookInto, staysOut } from "./io.js";
 
 export const bring = () => html`<section class="bring" aria-label="Bring your words">
     <div class="tile tile--lang l-peri in" style="--n: 0" data-bring="file"></div>
@@ -24,14 +24,15 @@ const asking = (file, languages) =>
   html`${arch}<div class="bring__say"><h2 class="t-head">${file.name}</h2><p class="t-sub">Which language is it?</p><div class="deck deck--s" role="group" aria-label="Language of the file">${languages.map(
     (l) => html`<button type="button" class="lang ${langClass(l.tag)}" data-into="${l.tag}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
   )}</div></div><button type="button" class="btn btn--text btn--icon bring__no" data-back aria-label="Another file">${icon("x")}</button>`;
-const partly = (sum, others) =>
-  html`${wave(100, "xl")}<span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("check")}</span><div class="bring__say"><h2 class="t-head" tabindex="-1">${plural(sum.total_entries, "string")} in</h2>${others.length ? html`<p class="t-sub">Not in this project: ${namesOf(others)}</p>` : ""}${leftOutNote(sum.left_out)}<button type="button" class="btn btn--lang btn--lg" data-on>${icon("arrow-right")}<span>Go on</span></button></div>`;
+const partly = (sum, others, shut) =>
+  html`${wave(100, "xl")}<span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("check")}</span><div class="bring__say"><h2 class="t-head" tabindex="-1">${plural(sum.total_entries, "string")} in</h2>${others.length ? html`<p class="t-sub">${staysOut(others, shut)}</p>` : ""}${leftOutNote(sum.left_out)}<button type="button" class="btn btn--lang btn--lg" data-on>${icon("arrow-right")}<span>Go on</span></button></div>`;
 
 const namesOf = (tags) => tags.map((tag) => langName({ tag })).join(", ");
 
-// A file can be dropped anywhere on the page. `onKeys` runs once the strings of a file or of the
-// agent are in; of a file it gets how many.
-export function wireBring(root, slug, { languages, signal, onKeys }) {
+// A file can be dropped anywhere on the page, for one of `languages`. `others` are those of the project
+// that whoever drops it may not write, and with `mayAdd` the project gets a language it has not. `onKeys`
+// runs once the strings of a file or of the agent are in; of a file it gets how many.
+export function wireBring(root, slug, { languages, others: shut = [], mayAdd = true, signal, onKeys }) {
   const tile = root.querySelector('[data-bring="file"]');
   let file = null;
   let fresh = null;
@@ -57,7 +58,7 @@ export function wireBring(root, slug, { languages, signal, onKeys }) {
       if (!sum) return;
       // what the project has no place for is said before the page moves on
       if ((!sum.left_out.length && !others.length) || !tile.isConnected) return onKeys(sum.total_entries);
-      paint(partly(sum, others));
+      paint(partly(sum, others, shut));
       tile.querySelector("h2").focus({ preventScroll: true });
       tile.querySelector("[data-on]").addEventListener("click", () => onKeys(sum.total_entries));
     } catch (err) {
@@ -70,14 +71,14 @@ export function wireBring(root, slug, { languages, signal, onKeys }) {
     const tags = languages.map((l) => l.tag);
     const { catalog, tag } = await lookInto(given, tags);
     if (file !== given || signal.aborted) return;
-    if (catalog && !catalog.tags.length) return back(`This project has none of its languages: ${namesOf(catalog.others) || "it names none"}.`);
+    if (catalog && !catalog.tags.length) return back(`${shut.length ? "You can write none" : "This project has none"} of its languages: ${namesOf(catalog.others) || "it names none"}.`);
     if (catalog) return put(catalog.tags, { others: catalog.others });
     if (tag) return put([tag]);
     // a name can tell a language that the project does not have, also one much like one it has (zh-CN
     // beside zh-Hans, en-GB beside en-US): which of them it is for is not ours to say
     const named = languageInName(given.name, languageOffers("", { exclude: tags }).map((o) => o.tag));
-    fresh = named && !tags.includes(named) && languageOffers(named, { first: [named] }).find((o) => o.tag === named);
-    if (languages.length === 1 && !fresh) return put(tags);
+    fresh = mayAdd && named && !tags.includes(named) && languageOffers(named, { first: [named] }).find((o) => o.tag === named);
+    if (languages.length === 1 && !fresh && (mayAdd || !named)) return put(tags);
     paint(asking(given, fresh ? [fresh, ...languages] : languages));
     tile.querySelector("[data-into]").focus({ preventScroll: true });
   };
