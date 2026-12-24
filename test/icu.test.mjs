@@ -54,19 +54,19 @@ const LONG_STANDING = [
   ["{count, plural, one {# file} other {# files}}", ["count"], "2 files"],
   ["{count,plural,one{# file}other{# files}}", ["count"], "2 files"],
   ["{ count , plural , =2 {both} other {#} } of {name}", ["count", "name"], "both of Ana"],
-  ["{count, plural, =2 {l'{name}} other {l'ami}}", ["count"], "l'Ana"],
-  ["{count, plural, one {'{name}' has # file} other {'{name}' has # files}}", ["count"], "'Ana' has 2 files"],
-  ["{n, plural, one {'#'# of l'{name}} other {#}}", ["n"], "#1 of l'Ana"],
-  ["{n, plural, one {{name}: '{' '}'} other {{file}}}", ["n"], "Ana: '{' '}'"],
+  ["{count, plural, =2 {l'{name}} other {l'ami}}", ["count", "name"], "l'Ana"],
+  ["{count, plural, one {'{name}' has # file} other {'{name}' has # files}}", ["count", "name"], "'Ana' has 2 files"],
+  ["{n, plural, one {'#'# of l'{name}} other {#}}", ["n", "name"], "#1 of l'Ana"],
+  ["{n, plural, one {{name}: '{' '}'} other {{file}}}", ["file", "n", "name"], "Ana: '{' '}'"],
   ["{n, plural, one {a} few {b} many {c} two {d} zero {e} other {f}}", ["n"], "a"],
   ["{n, plural, ein {x} other {y}}", ["n"], "y"],
   ["{gone, plural, one {# x} other {# y}} {name}", ["gone", "name"], "{gone, plural, one {# x} other {# y}} Ana"],
   ["{n, plural}", [], "{n, plural}"],
   ["{n, plural, other {'{'} few {'}'} one {x}}", ["n"], "x"],
   ["{who, select, he {He} other {They}} {name}", ["name", "who"], "{who, select, he {He} other {They}} Ana"],
-  ["{who,select,he{He likes {name}}other{They like '{name}'}}", ["who"], "{who,select,he{He likes Ana}other{They like 'Ana'}}"],
+  ["{who,select,he{He likes {name}}other{They like '{name}'}}", ["name", "who"], "{who,select,he{He likes Ana}other{They like 'Ana'}}"],
   ["{who, select, a_1 {x}, other {y}} l'{name}", ["name", "who"], "{who, select, a_1 {x}, other {y}} l'Ana"],
-  ["{who, select, il {l'{name}} other {{count, plural, other {# x}}}}", ["count", "who"], "{who, select, il {l'Ana} other {2 x}}"],
+  ["{who, select, il {l'{name}} other {{count, plural, other {# x}}}}", ["count", "name", "who"], "{who, select, il {l'Ana} other {2 x}}"],
   ["{g, select}", [], "{g, select}"],
   ["{gone, selectordinal, один {#-й} other {#-й}} l'{name}", ["gone", "name"], "{gone, selectordinal, один {#-й} other {#-й}} l'Ana"],
 ];
@@ -114,7 +114,7 @@ test("a quoted brace is a brace where the braces do not work out otherwise", () 
     ["It''s '{{' for l'{name}", ["name"], "It's {{ for l'Ana"],
     ["'{''{' for {name}", ["name"], "{'{ for Ana"],
     ["{n, plural, one {'{' # '#'} other {'}'}}", ["n"], "{ 1 #"],
-    ["{n, plural, offset:1 one {'{#' #} other {# '{' '#' {name}}}", ["n"], "0 { # Ana"],
+    ["{n, plural, offset:1 one {'{#' #} other {# '{' '#' {name}}}", ["n", "name"], "0 { # Ana"],
   ]) {
     validateIcu(text);
     assert.deepEqual(extractVars(text), vars, text);
@@ -239,4 +239,13 @@ test("a check names a plural form that no language has", () => {
   assert.deepEqual(found("{n, plural, one {# file} other {# files}}", "{n, plural, eins {# Datei} other {# Dateien}}", "de"), ["unknown_plural_form eins", "missing_plural_form one"]);
   assert.deepEqual(found("{n, plural, =0 {no} one {# file} other {# files}}", "{n, plural, =0 {no} other {# files}}", "vi"), []);
   assert.deepEqual(found("{n}", "{n, selectordinal, один {#-й} other {#-й}}", "ru"), ["unknown_plural_form один"]);
+});
+
+test("placeholders count wherever they stand: in the cases of a plural or outside of it", () => {
+  const source = "{who} sent you {n, plural, one {a ticket} other {# tickets}}";
+  assert.deepEqual(found(source, "{n, plural, other {{who} gửi bạn # vé}}", "vi"), []);
+  assert.deepEqual(found(source, "{n, plural, other {Bạn có # vé}}", "vi"), ["missing_placeholder {who}"]);
+  assert.deepEqual(found("{n, plural, one {{who} left} other {# left}}", "{n, plural, other {# đã đi}}", "vi"), ["missing_placeholder {who}"]);
+  // {He} is a text and no placeholder
+  assert.deepEqual(found("{who, select, he {He} other {They}} left", "{who, select, he {Anh} other {Họ}} đã đi", "vi"), []);
 });

@@ -51,7 +51,7 @@ const MAX_FORMS_KEPT = 500;
 
 // The forms that a language has. Only whole numbers up to 200 count: they reach every form that people
 // meet, and leave out the French, Spanish, Italian and Portuguese "many", which is for millions.
-function formsOf(langTag: string): Forms {
+export function formsOf(langTag: string): Forms {
   const kept = formsKept.get(langTag);
   if (kept) return kept;
   const forms: Forms = { cardinal: new Map(), ordinal: new Map() };
