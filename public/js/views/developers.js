@@ -1,6 +1,7 @@
 // Connect: four ways in. An agent sets itself up from one prompt, a terminal from three lines, a page
 // of your app from one script, anything else from one call. Every line is made from this instance's
-// address and the project chosen, so it runs as it stands. Below them: tokens, and what is signed in.
+// address and the project chosen, so it runs as it stands, and does only what whoever reads it may do
+// there. Below them: tokens, and what is signed in.
 import { api, authFetch, enc } from "../api.js";
 import { getProject, lastProject, listProjects } from "../session.js";
 import { navigate, setPath, setQuery } from "../router.js";
@@ -14,6 +15,7 @@ import { agentSetupPrompt, cliInstall, cliLines, mcpApps, restCurl, sdkSnippet }
 import { watchForStrings } from "./agent-setup.js";
 import { ageLine, freshSecret, makerForm, owned, ownedTile, scopeIcons } from "./owned.js";
 import { exampleFacts } from "./shared.js";
+import { may, writable } from "../rights.js";
 import { twinId } from "../team.js";
 
 const WAYS = [
@@ -30,6 +32,10 @@ const SYSTEMS = [
   { id: "windows", label: "Windows" },
   { id: "file", label: "One file" },
 ];
+
+// What a way or a third line takes that not everybody may do. A key of the project is made by whoever
+// may edit it, and only that lets a page in, or a terminal without a token of one's own.
+const TAKES = { app: "edit", push: "edit", set: "translate", translate: "translate", review: "review", languages: "manage", shot: "edit", webhooks: "manage", ci: "edit" };
 
 // rows of the signed-in list before "Show all"
 const MAX_SIGNED = 6;
@@ -80,8 +86,8 @@ function toolsMarkup(tools) {
   })}`;
 }
 
-const chat = html`<p class="bubble bubble--me in">Fill the gaps in Japanese</p>
-  <div class="bubble bubble--it in" style="--n:1">4 strings filled<div class="chips" lang="ja"><span class="chip">通知する</span><span class="chip">停留所一覧</span><span class="chip">空席あり</span><span class="chip">きっぷ</span></div></div>
+const chat = (writes) => html`${writes ? html`<p class="bubble bubble--me in">Fill the gaps in Japanese</p>
+  <div class="bubble bubble--it in" style="--n:1">4 strings filled<div class="chips" lang="ja"><span class="chip">通知する</span><span class="chip">停留所一覧</span><span class="chip">空席あり</span><span class="chip">きっぷ</span></div></div>` : ""}
   <p class="bubble bubble--me in" style="--n:2">Any slips?</p>
   <div class="bubble bubble--it in" style="--n:3">1 in Deutsch<div class="chips">${chip("{min} missing", "warn", { icon: "alert-triangle" })}</div></div>`;
 
@@ -93,13 +99,13 @@ const agentWay = (s) => {
   const app = mcpApps()[s.app];
   return html`<section class="tile tile--lang l-violet way" aria-labelledby="way-title">
     <div class="way__say">
-      <h2 class="t-display" id="way-title">Your agent sets it up</h2>
-      <div class="stack">
+      <h2 class="t-display" id="way-title">${s.can("edit") ? "Your agent sets it up" : "Your agent works here"}</h2>
+      ${s.can("edit") ? html`<div class="stack">
         ${s.project
           ? html`<button type="button" class="btn btn--lang btn--xl btn--wide" data-prompt>${icon(s.asked ? "check" : "copy")}<span>${s.asked ? "Copied, paste it" : "Copy setup prompt"}</span></button>
             <div data-asked ${s.asked ? "" : html`hidden`}><p class="wait" role="status" data-wait></p><p class="t-sub">It shows you a code. Approve only when the page shows the same one.</p></div>`
           : html`<a class="btn btn--lang btn--xl btn--wide" href="#/projects/new">${icon("deck")}<span>New project first</span></a>`}
-      </div>
+      </div>` : ""}
       <div class="stack">
         <div class="group group--lang" role="group" aria-label="App">${mcpApps().map((a, i) => html`<button type="button" class="btn" aria-pressed="${String(i === s.app)}" data-app="${i}">${a.label}</button>`)}</div>
         <div class="stack" data-code>${appCode(app)}</div>
@@ -115,12 +121,22 @@ const agentWay = (s) => {
 const cliLine = (n, code, said) =>
   html`<span class="shape s-cookie12" aria-hidden="true"><span class="num">${n}</span></span><pre class="codebox" tabindex="0"><b>${code}</b><i>${said}</i></pre><button type="button" class="btn btn--icon" data-copy="${code}" aria-label="Copy line ${n}">${icon("copy")}</button>`;
 
+// the lines of this person, by their name
+const linesOf = (s) => {
+  const { login, ...rest } = cliLines(s.facts, s.os);
+  const token = s.os === "file" ? "node locodeck.mjs login --token ldk_pat_..." : "locodeck login --token ldk_pat_...";
+  return {
+    login: s.can("edit") ? { code: login, said: "opens a page here, you press Same, let it in" } : { code: token, said: "a token from below" },
+    ...Object.fromEntries(Object.entries(rest).filter(([id]) => s.can(TAKES[id] || "view"))),
+  };
+};
+
 const cliWay = (s) => {
-  const lines = cliLines(s.facts, s.os);
+  const lines = linesOf(s);
   const line = (n, code, said) => html`<li class="in" style="--n:${n - 1}">${cliLine(n, code, said)}</li>`;
   return html`<section class="tile tile--ink way way--one" aria-labelledby="way-title">
     <div class="way__head"><h2 class="t-display" id="way-title">Three lines</h2><div class="group group--ink" role="group" aria-label="System">${SYSTEMS.map((o) => html`<button type="button" class="btn" aria-pressed="${String(o.id === s.os)}" data-os="${o.id}">${o.label}</button>`)}</div></div>
-    <ol class="lines">${line(1, cliInstall()[s.os], "needs Node.js 18")}${line(2, lines.login, "opens a page here, you press Same, let it in")}${line(3, lines[s.cmd].code, lines[s.cmd].said)}</ol>
+    <ol class="lines">${line(1, cliInstall()[s.os], "needs Node.js 18")}${line(2, lines.login.code, lines.login.said)}${line(3, lines[s.cmd].code, lines[s.cmd].said)}</ol>
     <div class="chips way__cmds" role="group" aria-label="Third line">${Object.keys(lines)
       .filter((id) => id !== "login")
       .map((id) => html`<button type="button" class="chip chip--tap mono" aria-pressed="${String(id === s.cmd)}" data-cmd="${id}">${id}</button>`)}</div>
@@ -178,6 +194,8 @@ export async function render(ctx) {
   const s = {
     way: start,
     project: null,
+    // without a project the lines show an example
+    can: (needed) => !s.project || may(s.project.access, needed),
     facts: null,
     app: 0,
     asked: null,
@@ -195,7 +213,7 @@ export async function render(ctx) {
   const paintTalk = () => {
     const box = at("[data-talk]");
     if (!box) return;
-    setHtml(box, !s.showTools ? chat : s.tools ? toolsMarkup(s.tools) : s.toolsError ? html`${errorBox({ box: true })}` : bones(3));
+    setHtml(box, !s.showTools ? chat(s.can("translate")) : s.tools ? toolsMarkup(s.tools) : s.toolsError ? html`${errorBox({ box: true })}` : bones(3));
     if (s.showTools && s.toolsError) showErrorBox(box.querySelector(".oops"), s.toolsError);
   };
   const loadTools = () => {
@@ -235,7 +253,7 @@ export async function render(ctx) {
       pageBar({
         title: "Connect",
         actions: html`${projects.length > 1 ? html`<button type="button" class="btn btn--block btn--lg connect__project" data-projects aria-haspopup="menu" aria-expanded="false" aria-label="Project: ${s.project.name}"><span class="truncate">${s.project.name}</span>${icon("chevron-down")}</button>` : ""}
-          <div class="group connect__ways" role="group" aria-label="Way to connect">${WAYS.map((w) => html`<button type="button" class="btn btn--lg" aria-pressed="${String(w.id === s.way)}" data-go="${w.id}">${icon(w.icon)}<span>${w.label}</span></button>`)}</div>`,
+          <div class="group connect__ways" role="group" aria-label="Way to connect">${WAYS.filter((w) => s.can(TAKES[w.id] || "view")).map((w) => html`<button type="button" class="btn btn--lg" aria-pressed="${String(w.id === s.way)}" data-go="${w.id}">${icon(w.icon)}<span>${w.label}</span></button>`)}</div>`,
       }),
     );
   };
@@ -252,7 +270,12 @@ export async function render(ctx) {
       const project = slug ? await getProject(slug, { force: true }) : null;
       const facts = await exampleFacts(project, signal);
       if (signal.aborted || mine !== picks) return false;
+      // a line that writes names a language that this person writes in
+      const theirs = project ? writable(project.access, project.languages) : [];
+      if (theirs.length && !theirs.some((l) => l.tag === facts.lang)) facts.lang = (theirs.find((l) => !l.is_base) || theirs[0]).tag;
       Object.assign(s, { project, facts, asked: null, answer: "" });
+      if (!s.can(TAKES[s.way] || "view")) s.way = "agent";
+      if (!s.can(TAKES[s.cmd] || "view")) s.cmd = "pull";
     } catch (err) {
       if (mine === picks) throw err;
       return false;
@@ -327,7 +350,7 @@ export async function render(ctx) {
       } else if (d.cmd) {
         s.cmd = d.cmd;
         for (const b of ctx.root.querySelectorAll("[data-cmd]")) b.setAttribute("aria-pressed", String(b === btn));
-        const { code, said } = cliLines(s.facts, s.os)[s.cmd];
+        const { code, said } = linesOf(s)[s.cmd];
         setHtml(at(".lines li:last-child"), cliLine(3, code, said));
       } else if (btn.matches("[data-edit]")) {
         s.editing = !s.editing;

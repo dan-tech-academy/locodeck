@@ -10,6 +10,7 @@ import { openMenu } from "../ui/menu.js";
 import { chip, coverageParts, emptyState, pageBar, share } from "../ui/widgets.js";
 import { confirmDialog } from "../ui/dialog.js";
 import { toast } from "../ui/toast.js";
+import { rightMarkup } from "../rights.js";
 import { isMemberProject, twinId } from "../team.js";
 import { shareTitle } from "./invites.js";
 
@@ -57,7 +58,7 @@ function card(p, stats, i, twin) {
         ? html`<button type="button" class="btn btn--text btn--icon proj__more" data-action="more" data-slug="${p.slug}" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${p.name}">${icon("more-horizontal")}</button>`
         : ""
     }</div>
-    ${member || twin ? html`<div class="chips">${member ? chip(`${ownerOf(p)}’s`) : ""}${twin ? html`<span class="chip mono">${twin}</span>` : ""}</div>` : ""}
+    ${member || twin ? html`<div class="chips">${member ? html`${chip(`${ownerOf(p)}’s`)}${p.suspended ? "" : html`<span class="chip">${rightMarkup(p)}</span>`}` : ""}${twin ? html`<span class="chip mono">${twin}</span>` : ""}</div>` : ""}
     ${figure(p, stats)}
     ${stats && !p.suspended ? deck(stats) : ""}
   </article>`;
