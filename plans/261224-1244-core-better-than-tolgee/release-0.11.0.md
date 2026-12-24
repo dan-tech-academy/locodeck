@@ -1,6 +1,6 @@
 # 0.11.0: strings delivered to the app, the React package, the comparison
 
-Status: planned. Part of [plan.md](plan.md). Publishing the package waits for the npm organization `locodeck` and the repository secret `NPM_TOKEN` from the owner; everything else does not.
+Status: planned; the React package is written, on the branch `wt/react` until its turn comes. Part of [plan.md](plan.md). Publishing the package waits for the npm organization `locodeck` and the repository secret `NPM_TOKEN` from the owner; everything else does not.
 
 ## Done means
 
@@ -12,8 +12,8 @@ Status: planned. Part of [plan.md](plan.md). Publishing the package waits for th
 ## Delivery
 
 - A configuration: `{ id, name, address, format, languages, namespaces, state, tag, auto, version, published_at }`. `state` is `translated,reviewed` unless set otherwise, so unfinished texts never reach an app. `format` is any text format of the export.
-- Address: `https://cdn.locodeck.app/p/<24 random characters>/<language>.<extension>`, with the namespace as a folder when there is more than `default`, and `index.json` beside them: version, time, languages, files with their hashes. The address is no secret and says so; a new one can be made, which ends the old one.
-- Served by storage and not by the Worker, so apps get their strings also while locodeck is down: an R2 bucket of its own with the domain, `access-control-allow-origin: *`, an ETag and `cache-control: public, max-age=15, stale-while-revalidate=60`. An instance without that domain serves the same files at `/p/…` from the bucket it has.
+- Address: `https://cdn.locodeck.app/p/<24 random characters>/<language>.<extension>`, and `<namespace>/<language>.<extension>` for each namespace other than `default`, which keeps its place when a second one is added; `index.json` beside them: version, time, languages, and `files`, an object from path to hash. The address is no secret and says so; a new one can be made, which ends the old one.
+- Served by storage and not by the Worker, so apps get their strings also while locodeck is down: an R2 bucket of its own with the domain, `access-control-allow-origin: *` also on 404 and 304, an ETag and `cache-control: public, max-age=15, stale-while-revalidate=60`. An instance without that domain serves the same files at `/p/…` from the bucket it has.
 - After a change: the configurations it touches are marked; after a pause of a few seconds without further changes, and at most 20 seconds after the first, the last request that marked them publishes, after its own answer. A job each minute picks up what was missed. Only files whose content differs are written.
 - Each publication is a version with its files, kept for the last 50. Bringing one back publishes its files as a new version and stops publishing by itself until somebody presses Publish or turns it on again, since the next edit would undo it otherwise.
 - `edit` sees and publishes, `manage` makes and changes configurations. Deleting a project or a configuration ends its address at once.
@@ -35,6 +35,10 @@ t("pay_button", { amount: 12 })
 - Editing on the live site: hold Alt and press a text. The code for it is loaded then and not before. A small window of locodeck.app opens, where the person signs in, sees which site asks, and edits; the page tells it only which string was pressed and gets back only the new text. The page never holds a token, and the window saves nothing that was not pressed there.
 - The page finds the string of a text by what it rendered, without invisible characters in the text. Where one text belongs to several strings, the window lists them.
 - Measured with esbuild, minified and compressed with gzip, React left out: the same small app with `@locodeck/react`, and with `@tolgee/react` and `@tolgee/format-icu`. The script stays in the repository.
+
+### The window that edits
+
+`/edit` in the dashboard, by `packages/react/EDITING.md` of the package. It refuses to stand in a frame, sends no Cross-Origin-Opener-Policy, shows which site asks, saves only what was typed in it, and tells the site only new texts that the delivery shows to everybody. Signing in with Google or GitHub inside of it has to be tried: it can cut the window off from the page.
 
 ## Pages
 
