@@ -563,7 +563,7 @@ const TOOLS: Tool[] = [
     name: "import_translations",
     title: "Import translations",
     description:
-      "Import a translation file for one language (at most 2000 entries). Keys that do not exist yet are created. Texts that differ from the file are overwritten, unless only_missing is true. For the files of phone apps (android-xml, ios-strings, xcstrings, arb), left_out names the strings that could not be read, with the reason.",
+      "Import a translation file for one language (at most 2000 entries). Keys that do not exist yet are created. Texts that differ from the file are overwritten, unless only_missing is true. For the files of phone apps (android-xml, ios-strings, xcstrings, arb), left_out names the strings that could not be read, with the reason; for po and xliff, the entries that are not translated yet (fuzzy, or without a target).",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(

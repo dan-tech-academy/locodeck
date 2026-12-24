@@ -4,7 +4,7 @@ description: Translate PO files with AI, an agent or by hand. msgid is the key, 
 heading: msgid in. msgstr out.
 label: Gettext .po
 summary: Simple catalogs, without msgid_plural.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/file-formats, /blog/icu-plurals-by-language, /formats/json
 ---
 
@@ -46,8 +46,19 @@ msgstr "Nächster Bus"
 ## What gets lost
 
 - Comments and source references. Run `msgmerge de.po messages.pot -o de.po` after a pull to put the references back.
-- Flags. An entry marked `fuzzy` comes in like a finished translation.
-- `msgctxt`. Two entries with the same `msgid` in different contexts become one, and the last one wins.
+- Flags. An entry marked `fuzzy` is left out and named, as `msgfmt` does it, and locodeck keeps the text it has.
+
+## The same msgid twice
+
+A `msgctxt` becomes part of the key, so two entries with one `msgid` stay apart. This one has the key `menu␄Open`, and `pull` writes its `msgctxt` back:
+
+```po
+msgctxt "menu"
+msgid "Open"
+msgstr "Open"
+```
+
+The sign in the middle is U+2404. gettext itself uses a character that cannot be seen.
 
 ## Plural entries
 

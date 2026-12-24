@@ -1529,7 +1529,7 @@ test("sign-in settings: no browser check unless the instance turns Turnstile on,
   assert.equal(signup.status, 201, JSON.stringify(signup.body));
 });
 
-test("gettext plural entries are refused, and msgctxt lines stay out of keys and texts", async () => {
+test("gettext plural entries are refused, and the context of an entry is part of its key", async () => {
   const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "PO edges", slug: "po-edges" } });
   assert.equal(created.status, 201);
   const po = [
@@ -1552,7 +1552,7 @@ test("gettext plural entries are refused, and msgctxt lines stay out of keys and
   const ok = await api("/v1/projects/po-edges/import", { method: "POST", token: state.token, body: { language: "en", format: "po", data: po } });
   assert.equal(ok.status, 200, JSON.stringify(ok.body));
   const exported = await api("/v1/projects/po-edges/export?language=en&format=flat-json", { token: state.token, raw: true });
-  assert.deepEqual(JSON.parse(exported.text), { "po.open": "Open", "po.save": "Save" });
+  assert.deepEqual(JSON.parse(exported.text), { "menu␄po.open": "Open", "toolbar␄po.save": "Save" });
 
   const plural = [
     'msgid "po.files"',
@@ -1571,9 +1571,71 @@ test("gettext plural entries are refused, and msgctxt lines stay out of keys and
   assert.equal(refused.body.error.details.plural_entries, 1);
   // nothing from the refused file was written
   const keys = await api("/v1/projects/po-edges/keys", { token: state.token });
-  assert.deepEqual(keys.body.data.map((k) => k.key).sort(), ["po.open", "po.save"]);
+  assert.deepEqual(keys.body.data.map((k) => k.key).sort(), ["menu␄po.open", "toolbar␄po.save"]);
 
   assert.equal((await api("/v1/projects/po-edges", { method: "DELETE", token: state.token })).status, 200);
+});
+
+test("PO and XLIFF imports name what is not translated yet, and keep what the project has for it", async () => {
+  const at = "/v1/projects/left-out";
+  const post = async (path, body) => {
+    const res = await api(path, { method: "POST", token: state.token, body });
+    assert.ok(res.status < 300, JSON.stringify(res.body));
+    return res.body;
+  };
+  const texts = async (language) => (await api(`${at}/export?language=${language}&format=flat-json`, { token: state.token })).body;
+  await post("/v1/projects", { name: "Left out", slug: "left-out", base_language: "en" });
+  await post(`${at}/languages`, { tag: "vi" });
+  await post(`${at}/import`, { language: "en", format: "flat-json", data: { open: "Open", shut: "Shut", old: "Old" } });
+  await post(`${at}/import`, { language: "vi", format: "flat-json", data: { open: "Mở", shut: "Đóng" } });
+
+  const po = '#, python-format, fuzzy\nmsgid "open"\nmsgstr "Mở?"\n\nmsgid "shut"\nmsgstr "Đóng lại"\n\n#, fuzzy\nmsgid "new"\nmsgstr "Mới?"\n';
+  const poLeftOut = [
+    { key: "open", language: "vi", reason: "is marked fuzzy" },
+    { key: "new", language: "vi", reason: "is marked fuzzy" },
+  ];
+  const poDry = await post(`${at}/import`, { language: "vi", format: "po", data: po, dry_run: true });
+  assert.deepEqual([poDry.new_keys, poDry.absent_keys, poDry.left_out], [[], ["old"], poLeftOut]);
+  const poDone = await post(`${at}/import`, { language: "vi", format: "po", data: po });
+  assert.deepEqual([poDone.total_entries, poDone.created_keys, poDone.updated, poDone.left_out], [1, 0, 1, poLeftOut]);
+  assert.deepEqual(await texts("vi"), { open: "Mở", shut: "Đóng lại" });
+
+  const xlf = `<?xml version="1.0" encoding="UTF-8"?>
+<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2"><file source-language="en" datatype="plaintext" original="ng"><body>
+  <trans-unit id="open"><source>Open</source></trans-unit>
+  <trans-unit id="hi"><source>Hi <x id="1" equiv-text="{{name}}"/></source></trans-unit>
+</body></file></xliff>`;
+  const xliffLeftOut = ["open", "hi"].map((key) => ({ key, language: "vi", reason: "has no <target>" }));
+  const xliffDry = await post(`${at}/import`, { language: "vi", format: "xliff", data: xlf, dry_run: true });
+  assert.deepEqual([xliffDry.total_entries, xliffDry.new_keys, xliffDry.absent_keys, xliffDry.left_out], [0, [], ["old", "shut"], xliffLeftOut]);
+  const xliffDone = await post(`${at}/import`, { language: "vi", format: "xliff", data: xlf });
+  assert.deepEqual([xliffDone.created_keys, xliffDone.updated, xliffDone.left_out], [0, 0, xliffLeftOut]);
+  assert.deepEqual(await texts("vi"), { open: "Mở", shut: "Đóng lại" });
+  // the same file brings the texts of the base language
+  const base = await post(`${at}/import`, { language: "en", format: "xliff", data: xlf });
+  assert.deepEqual([base.created_keys, base.unchanged, base.left_out], [1, 1, []]);
+  assert.equal((await texts("en")).hi, 'Hi <x id="1" equiv-text="{{name}}"/>');
+
+  // the answer for a format that leaves nothing out has no such list
+  const csv = await post(`${at}/import`, { language: "vi", format: "csv", data: "key,text\nopen,Mở\n" });
+  assert.ok(!("left_out" in csv));
+
+  const later = await api(`${at}/import`, {
+    method: "POST",
+    token: state.token,
+    body: { language: "vi", format: "xliff", data: '<xliff xmlns="urn:oasis:names:tc:xliff:document:2.0" version="2.0"><file id="f"/></xliff>' },
+  });
+  assert.deepEqual([later.status, later.body.error.code], [400, "validation"]);
+  assert.match(later.body.error.message, /XLIFF 2\.0, and only 1\.2 is read/);
+
+  // both of two keys where one begins the other are in a nested file, and that file changes nothing
+  await post(`${at}/import`, { language: "vi", format: "flat-json", data: { "open.all": "Mở hết" } });
+  const nested = (await api(`${at}/export?language=vi&format=json`, { token: state.token })).body;
+  assert.deepEqual(nested, { open: "Mở", "open.all": "Mở hết", shut: "Đóng lại" });
+  const again = await post(`${at}/import`, { language: "vi", format: "json", data: nested });
+  assert.deepEqual([again.created_keys, again.unchanged], [0, 3]);
+
+  assert.equal((await api(at, { method: "DELETE", token: state.token })).status, 200);
 });
 
 test("translations batch: many languages and namespaces in one request", async () => {

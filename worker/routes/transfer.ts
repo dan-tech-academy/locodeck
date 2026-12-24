@@ -28,7 +28,7 @@ import {
 import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat } from "../formats.ts";
 import { validateIcu } from "../icu.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
-import type { MobileFormat, Strings } from "../mobile/index.ts";
+import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
 
@@ -60,19 +60,21 @@ transferRoutes.post("/:slug/import", async (c) => {
   if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
-  // A phone app's file has strings that belong to the app alone, so what cannot be read there is
-  // named, and the rest goes in. Any other file goes in as a whole or not at all.
-  const mobile = isMobileFormat(format) ? readMobileFile(format, fileText(body["data"], format), lang.tag) : null;
-  const parsed = isMobileFormat(format) ? mobile!.entries : parseEntries(format, body["data"]);
+  // A phone app's file has strings that belong to the app alone, and PO and XLIFF files have entries
+  // that are not translated yet: those are named, and the rest goes in. Apart from that, a file that is
+  // not one of a phone app goes in as a whole or not at all.
+  const file = isMobileFormat(format)
+    ? readMobileFile(format, fileText(body["data"], format), lang.tag)
+    : parseEntries(format, body["data"], lang.is_base === 1);
 
-  const byKey = new Map<string, string>();
-  for (const e of parsed) {
+  const byKey = new Map<string, FileStrings["entries"][number]>();
+  for (const e of file.entries) {
     checkKey(e.key);
     if (e.key === "") continue;
     validateIcu(e.text);
-    byKey.set(e.key, e.text);
+    byKey.set(e.key, e);
   }
-  const entries = [...byKey.entries()];
+  const entries = [...byKey.values()];
   if (entries.length > 2000) {
     throw err(400, "validation", "Too many entries in one request (max 2000); split the file and import in chunks");
   }
@@ -84,7 +86,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   const written = await writeCells(
     c.env.DB,
     project.id,
-    entries.map(([key, text]) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0 })),
+    entries.map(({ key, text }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0 })),
     actorLabel(a),
     wordsAccount(c.env, project, originOf(c)),
     { onlyMissing, createKeys, dryRun },
@@ -102,7 +104,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     ...(onlyMissing ? { kept: counts.kept } : {}),
     ...(createKeys ? {} : { skipped: counts.skipped }),
   };
-  const leftOut = mobile ? { left_out: mobile.unread.map(({ key, reason }) => ({ key, language: lang.tag, reason })) } : {};
+  const leftOut = file.unread ? { left_out: file.unread.map(({ key, reason }) => ({ key, language: lang.tag, reason })) } : {};
   if (dryRun) {
     const rows = await c.env.DB
       .prepare("SELECT key FROM keys WHERE project_id = ? AND namespace = ? ORDER BY key")
@@ -113,7 +115,7 @@ transferRoutes.post("/:slug/import", async (c) => {
       ...summary,
       dry_run: true,
       new_keys: [...byKey.keys()].filter((key) => !known.has(key)),
-      absent_keys: [...known].filter((key) => !byKey.has(key) && !mobile?.has(key)),
+      absent_keys: [...known].filter((key) => !byKey.has(key) && !file.has?.(key)),
       ...leftOut,
     });
   }
