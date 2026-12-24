@@ -511,6 +511,25 @@ test("bulk fill has the AI write what is missing, language by language, as one o
   }
 });
 
+test("a run of translate is one action, however many calls it takes, and undo takes all of it back", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  for (let i = 0; i < 130; i++) addString(db, "default", `k${String(i).padStart(3, "0")}`, { en: `Text ${i}` });
+  const stored = () => db.sqlite.prepare("SELECT count(*) AS n FROM translations WHERE language_id = 'lang-vi' AND text <> ''").get().n;
+  const { me, asked, close } = await instance(db, model({}));
+  try {
+    const said = await me.text("translate", "--lang", "vi");
+    assert.ok(said.startsWith("vi: 130 translated, 0 still missing\nto undo it within 24 hours: locodeck undo "), said);
+    assert.deepEqual([asked.length, stored()], [2, 130]);
+    assert.equal(await me.text("undo"), "undid fill: 130 texts\n");
+    assert.equal(stored(), 0);
+
+    const { operation, translated } = await me.json("translate", "--lang", "vi");
+    assert.deepEqual([translated, (await me.json("undo", operation)).undone], [130, 130]);
+  } finally {
+    close();
+  }
+});
+
 test("bulk fill stops when the model is down, and leaves the rest where the day's limit ends", { skip: NO_SQLITE }, async () => {
   const filled = (count) => {
     const db = database();

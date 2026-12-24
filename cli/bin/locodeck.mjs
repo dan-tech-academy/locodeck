@@ -1648,15 +1648,19 @@ commands.translate = async ({ flags, jsonMode }) => {
   const failed = new Set();
   let total = 0;
   let left = Infinity;
+  // every call adds to what the first one began, so that one undo takes the whole run back; null on an
+  // instance without undo
+  let operation = null;
   let res;
   for (let calls = 0; calls < TRANSLATE_CALLS && failed.size <= TRANSLATE_SKIPPED; calls++) {
     const known = failed.size;
-    const answer = await translate({ language: lang, namespace, limit: TRANSLATE_KEYS, skip_keys: [...failed] });
+    const answer = await translate({ language: lang, namespace, limit: TRANSLATE_KEYS, skip_keys: [...failed], ...(operation ? { operation } : {}) });
     if (answer.stopped_at !== undefined) {
       failed.add(answer.stopped_at);
       continue;
     }
     res = answer;
+    operation = res.operation ?? operation;
     total += res.translated;
     for (const key of res.failed_keys ?? []) failed.add(key);
     // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
@@ -1676,6 +1680,7 @@ commands.translate = async ({ flags, jsonMode }) => {
       remaining_missing: res.remaining_missing,
       failed_keys: names,
       deferred_keys: deferred,
+      operation,
       mt_quota: res.mt_quota,
       credits: res.credits ?? null,
     },
@@ -1683,6 +1688,7 @@ commands.translate = async ({ flags, jsonMode }) => {
   );
   if (jsonMode) return;
   process.stdout.write(`${lang}: ${total} translated, ${res.remaining_missing} still missing\n`);
+  if (operation) process.stdout.write(undoHint(operation));
   if (names.length) {
     process.stdout.write(`${count(names.length, "key")} could not be translated. Another run tries again:\n`);
     for (const key of names.slice(0, LEFT_OUT_SHOWN)) process.stdout.write(`  ${key}\n`);
@@ -1996,6 +2002,7 @@ function chosenStrings(flags, jsonMode) {
 }
 
 const undoWith = (operation) => `locodeck undo ${operation}`;
+const undoHint = (operation) => `to undo it within 24 hours: ${undoWith(operation)}\n`;
 // "80 texts in 40 strings", or "40 strings" for an action on the strings themselves
 const amount = (texts, { changed, changed_keys: keys }) => (texts ? `${count(changed, "text")}${keys === undefined ? "" : ` in ${count(keys, "string")}`}` : count(changed, "string"));
 // The same out of the strings that were looked at, some of which had nothing to change
@@ -2081,7 +2088,7 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
     if (dryRun) process.stdout.write("dry run: nothing was changed\n");
     else if (res.operation) {
       if (action === "delete") process.stdout.write("they stay in the trash for 30 days: locodeck trash\n");
-      process.stdout.write(`to undo it within 24 hours: ${undoWith(res.operation)}\n`);
+      process.stdout.write(undoHint(res.operation));
     }
   }
   const { note, ...answer } = res;
