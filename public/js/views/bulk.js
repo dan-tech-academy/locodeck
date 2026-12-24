@@ -19,6 +19,7 @@ import { KEPT_DAYS, daysLeft, doneMessage, saysDone } from "./undo.js";
 
 // what one request takes
 const MOST_NAMED = 500;
+const MOST_TEXTS = 5000;
 const MOST_FILLED = 100;
 const MOST_EXPORTED = 2000;
 const MOST_LISTED = 200;
@@ -131,11 +132,15 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   // ---------- asking the API ----------
 
   const bulk = (body, how = {}) => api(projectPath(slug, "/bulk"), { method: "POST", body, ...how });
-  const parts = () => (choice.everything ? [{ filter: list.filter() }] : chunks(choice.items.map(nameOf), MOST_NAMED).map((keys) => ({ keys })));
+  // for an action on texts, as many strings at a time as their texts in these languages allow
+  const parts = ({ languages = [] }) => {
+    const size = Math.max(1, Math.min(MOST_NAMED, Math.floor(MOST_TEXTS / Math.max(1, languages.length))));
+    return choice.everything ? [{ filter: list.filter() }] : chunks(choice.items.map(nameOf), size).map((keys) => ({ keys }));
+  };
   // What an action would change, without doing it.
   const measure = async (body, away) => {
     const sum = { changed: 0, skipped: [] };
-    for (const part of parts()) {
+    for (const part of parts(body)) {
       const res = await patiently(() => bulk({ ...body, ...part, dry_run: true }, { signal: away }), { going: () => !away.aborted });
       if (!res) return null;
       sum.changed += res.changed;
@@ -189,7 +194,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     if (bar.running) return;
     const { action } = body;
     // what is chosen now, whatever is pressed while it runs
-    const [queue, everything] = filter ? [[{ filter }], true] : [parts(), choice.everything];
+    const [queue, everything] = filter ? [[{ filter }], true] : [parts(body), choice.everything];
     const sum = { changed: 0, skipped: [], operation: null, stopped: false, error: null };
     await bar.run({ say: DOING[action], total }, async ({ going, step, wait }) => {
       let cursor = null;

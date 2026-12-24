@@ -86,6 +86,14 @@ test("the trash by page and by search, and whose names a key learns", async () =
   const by = async (as) => (await p.ok("GET", "/trash", undefined, as)).data.map((k) => k.by);
   assert.deepEqual(await by(), [...Array(3).fill({ type: "user", name: "trash" }), { type: "api_key", name: null }]);
   assert.deepEqual(await by(reader), [...Array(3).fill({ type: "user", name: null }), { type: "api_key", name: null }]);
+  // a key that only reads may stand in a public page: its visitors see the strings, not what was deleted or who did what
+  const visitor = await p.key("read");
+  await p.ok("GET", "/keys", undefined, visitor);
+  for (const path of ["/trash", "/operations"]) {
+    const refused = await p.api("GET", path, undefined, visitor);
+    assert.deepEqual([refused.status, refused.body.error.code], [403, "forbidden"], path);
+    await p.ok("GET", path, undefined, await p.key("read,translate"));
+  }
 });
 
 test("a string whose name is taken comes back under the next free one, or under the one that was chosen", async () => {
@@ -253,6 +261,29 @@ test("a big trash is emptied at once for whoever looks, and the hourly job does 
   assert.equal(counts(db, TRASH).trashed_keys, 6000);
   assert.deepEqual((await ok(db, trashRoutes, "POST", "/trash/restore", { ids: ["k8000"] })).restored, []);
   assert.deepEqual([await purgeTrash(db), await purgeTrash(db), await purgeTrash(db), await purgeTrash(db)], [2000, 2000, 2000, 0]);
+});
+
+test("undoing a deletion ends when the trash was emptied since, and brings back what was deleted after that", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  const add = (n, name) =>
+    db.sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${n})
+      INSERT INTO keys (id, project_id, namespace, key) SELECT '${name}' || i, 'project-1', 'default', '${name}' || i FROM n`);
+  const clear = async (operation) => {
+    let cursor = null;
+    do {
+      const answer = await ok(db, bulkRoutes, "POST", "/bulk", { action: "delete", filter: {}, cursor, operation });
+      ({ operation, next_cursor: cursor } = answer);
+    } while (cursor);
+    return operation;
+  };
+  add(3000, "a");
+  const operation = await clear();
+  assert.deepEqual(await ok(db, trashRoutes, "DELETE", "/trash", { all: true }), { deleted: 3000 });
+  assert.equal(counts(db, TRASH).trashed_keys, 1000, "for the hourly job");
+  add(10, "z");
+  assert.equal(await clear(operation), operation);
+  assert.deepEqual(await ok(db, bulkRoutes, "POST", `/operations/${operation}/undo`, {}), { undone: 10, kept: 0, next_cursor: null });
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM keys").get().n, 10);
 });
 
 test("two requests at once: a name that is taken meanwhile, the same string restored twice, or gone", { skip: NO_SQLITE }, async () => {

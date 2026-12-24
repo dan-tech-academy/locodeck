@@ -1,8 +1,9 @@
-// One action on many strings: those a request names, or everything a filter finds, 500 strings a request.
+// One action on many strings: those a request names, or everything a filter finds, 500 strings a request,
+// or fewer when it writes their texts in more than ten languages.
 // What each action does, and how it is taken back, is in worker/operations.ts.
 
 import { Hono } from "hono";
-import { hasScope, requireScope, type Actor } from "../auth.ts";
+import { hasScope, requireInsider, requireScope, type Actor } from "../auth.ts";
 import { actorLabel, actorView, getLanguage, getLanguages, getProjectForActor, type Language, type Project } from "../core.ts";
 import { after, checkSearch, findNames, keysWhere, namesField, parseStates, type KeyFilter } from "../filters.ts";
 import { checkTagRoom, parseTagFilter, tagPatternsField, tagsField } from "../key-tags.ts";
@@ -10,9 +11,11 @@ import { chargeWork, workUnits } from "../limits.ts";
 import {
   RIGHT_FOR,
   STRING_ACTIONS,
+  TEXTS_AT_ONCE,
   TEXT_ACTIONS,
   changeStrings,
   changeTexts,
+  countLanguages,
   countStringChange,
   countTextChange,
   deleteStrings,
@@ -20,6 +23,7 @@ import {
   notMovedBy,
   openOperation,
   readOperation,
+  stringsAtOnce,
   undoOperation,
   undoSince,
   undoUntil,
@@ -106,8 +110,9 @@ async function readRequest(db: D1Database, project: Project, body: Body): Promis
 
 const FILTER_FIELDS = ["namespace", "q", "search", "tag", "state", "missing", "languages"];
 
-// The filter of the lists (GET /translations/matrix), as JSON. A field that is not known is refused: passed
-// over, it would mean more strings than the caller wanted. `languages` are the ones looked at by default.
+// The filter of the lists (GET /translations/matrix), as JSON. A field that is not known, or that says
+// nothing, is refused: passed over, it would mean more strings than the caller wanted, and often every one.
+// `languages` are the ones looked at by default.
 async function readFilter(db: D1Database, project: Project, raw: unknown, languages: Language[] | null): Promise<KeyFilter> {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw err(400, "validation", "filter must be an object; {} means every string", { field: "filter" });
@@ -125,6 +130,11 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
     states: parseStates(optString(filter, "state", 100)),
     missing: optBoolean(filter, "missing", false),
   };
+  const says = { namespace: read.namespace, q: read.q?.trim(), search: read.search?.trim(), tag: read.tag, state: read.states?.length };
+  const empty = Object.entries(says).find(([field, value]) => Object.hasOwn(filter, field) && !value);
+  if (empty) {
+    throw err(400, "validation", `filter.${empty[0]} is empty. Leave it out to look at strings whatever theirs is; {} means every string`, { field: `filter.${empty[0]}` });
+  }
   if (!read.search && !read.states?.length && !read.missing) return read;
   const named = filter.languages == null ? languages : await getLanguages(db, project.id, tagList(filter.languages, "filter.languages"));
   if (named) return { ...read, languages: named.map((l) => l.id) };
@@ -133,6 +143,9 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
 }
 
 // ---------- doing it ----------
+
+// what writing one text comes to in database rows: the text, its history, and their indexes
+const ROWS_PER_TEXT = 9;
 
 bulkRoutes.post("/:slug/bulk", async (c) => {
   const a = requireScope(actor(c), "write");
@@ -152,6 +165,15 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
   const given = optString(body, "operation", 100) || null;
   const names = byName ? namesField(body, D1_LIST_CHUNK) : null;
   const filter = byName ? null : await readFilter(db, project, body.filter, request.languages);
+
+  const atOnce = stringsAtOnce(request.languages?.length ?? (request.action === "delete" ? await countLanguages(db, project.id) : 1));
+  if (names && request.languages && names.length > atOnce) {
+    const texts = `${names.length} strings in ${request.languages.length} languages`;
+    throw err(400, "validation", `A request changes at most ${TEXTS_AT_ONCE} texts, and these are ${texts}. Send at most ${atOnce} strings, and the rest in further requests with the operation of the first answer`, {
+      field: "keys",
+      max: atOnce,
+    });
+  }
 
   const named = names ? await findNames(db, project.id, names) : null;
   const missing = (named?.missing ?? []).map((name) => ({ ...name, reason: "not_found" }));
@@ -180,8 +202,8 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
     const more = request.action === "move" ? sql`${notMovedBy(operation)} AND ` : sql``;
     const { results } = await sql`SELECT k.id, k.namespace, k.key FROM keys k
       WHERE ${more}${after(cursor ? decodeKeyCursor(cursor) : null)} AND ${keysWhere(project.id, filter)}
-      ORDER BY k.namespace, k.key LIMIT ${D1_LIST_CHUNK + 1}`.on(db).all<{ id: string; namespace: string; key: string }>();
-    const page = results.slice(0, D1_LIST_CHUNK);
+      ORDER BY k.namespace, k.key LIMIT ${atOnce + 1}`.on(db).all<{ id: string; namespace: string; key: string }>();
+    const page = results.slice(0, atOnce);
     ids = page.map((k) => k.id);
     const last = page[page.length - 1];
     if (results.length > page.length) next = encodeKeyCursor(last.namespace, last.key);
@@ -197,6 +219,7 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
     for (const { namespace, key } of deleted) byNamespace.set(namespace, [...(byNamespace.get(namespace) ?? []), key]);
     for (const [namespace, keys] of byNamespace) events.push({ event: "key.deleted", data: { namespace, keys: keys.sort() } });
   } else if (ids.length && request.action !== "delete") {
+    if (request.languages) await c.get("writeMeter")?.reserve(c.env, a, ids.length * request.languages.length * ROWS_PER_TEXT);
     done = request.languages ? await changeTexts(db, account, operation, ids, request.change) : await changeStrings(db, operation, ids, request.change);
   }
   const { changed, changed_keys, skipped } = done;
@@ -232,7 +255,7 @@ async function look(db: D1Database, projectId: string, request: Request, selecti
 // ---------- taking it back ----------
 
 bulkRoutes.get("/:slug/operations", async (c) => {
-  const a = requireScope(actor(c), "read");
+  const a = requireInsider(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const { results } = await sql`SELECT o.id, o.action, o.languages, o.changed, o.created_at, o.undone_at, o.user_id,
       o.actor_type, o.actor_id, o.actor_name, u.name AS user_name

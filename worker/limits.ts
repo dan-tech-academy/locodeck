@@ -385,10 +385,18 @@ function writeBudgetExceeded(
   );
 }
 
-// Adds rows to today's totals of the given metrics, in one statement.
+// Adds rows to today's totals of the given metrics, in one statement. Fewer than none are rows that were
+// taken ahead (WriteMeter.reserve) and not written.
 export async function recordWrites(db: D1Database, metrics: string[], rows: number, now = new Date()): Promise<void> {
-  if (rows < 1 || metrics.length === 0) return;
+  if (!rows || metrics.length === 0) return;
   const day = utcDay(now);
+  if (rows < 0) {
+    await db
+      .prepare(`UPDATE usage_daily SET used = max(0, used + ?) WHERE day = ? AND metric IN (${metrics.map(() => "?").join(", ")})`)
+      .bind(rows, day, ...metrics)
+      .run();
+    return;
+  }
   await db
     .prepare(
       `INSERT INTO usage_daily (day, metric, used) VALUES ${metrics.map(() => "(?, ?, ?)").join(", ")}
@@ -437,10 +445,33 @@ export class WriteMeter {
     );
   }
 
+  // Takes `rows` from today's budgets before a request writes about that many. checkWriteBudget reads what is
+  // written already, so of many large requests sent at the same time each would pass it, and together they
+  // would go far past the budget. What the request writes in the end replaces them when it finishes.
+  async reserve(env: Bindings, actor: Actor, rows: number, now = new Date()): Promise<void> {
+    const limits = writeLimits(env);
+    const [instance, account] = writeMetrics(actor);
+    const budgets = JSON.stringify([{ metric: instance, limit: limits.instance }, { metric: account, limit: limits.account }]);
+    const taken = await this.db
+      .prepare(
+        `INSERT INTO usage_daily (day, metric, used)
+         SELECT ?1, json_extract(value, '$.metric'), ?2 FROM json_each(?3)
+         WHERE NOT EXISTS (
+           SELECT 1 FROM json_each(?3) l JOIN usage_daily u ON u.day = ?1 AND u.metric = json_extract(l.value, '$.metric')
+           WHERE u.used >= json_extract(l.value, '$.limit'))
+         ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
+      )
+      .bind(utcDay(now), rows, budgets)
+      .run();
+    // used up since the request began, which this says as it says it at the beginning
+    if (!taken.meta?.changes) return checkWriteBudget(this.db, env, actor, { now });
+    this.rows -= rows;
+  }
+
   finish(): void {
     if (this.finished) return;
     this.finished = true;
-    if (this.rows > 0) this.waitUntil(this.flush());
+    if (this.rows) this.waitUntil(this.flush());
   }
 
   private async flush(): Promise<void> {

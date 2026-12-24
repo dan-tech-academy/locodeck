@@ -205,6 +205,17 @@ export function requireScope(actor: Actor | null, scope: "read" | "write" | "tra
   return actor;
 }
 
+// For what people deleted and did, which a project's strings do not show any more. A key that only reads
+// can stand in a public page, for in-context editing (site/docs/in-context-editing.md), where every visitor
+// has it.
+export function requireInsider(actor: Actor | null): Actor {
+  const a = requireScope(actor, "read");
+  if (a.type === "api_key" && !hasScope(a, "write") && !hasScope(a, "translate")) {
+    throw err(403, "forbidden", "An API key that only reads cannot see this, as such a key may be public. Use a key that may also write, or sign in.");
+  }
+  return a;
+}
+
 // What a personal token is made on: the password the person just proved they know, by the hash it
 // was checked against, the Google or GitHub account they just signed in with, or the session that asks.
 export type TokenGround = { passwordHash: string } | { provider: string; subject: string } | { tokenId: string };

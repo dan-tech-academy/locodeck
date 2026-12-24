@@ -2,7 +2,7 @@
 // for good. How strings get there and back is in worker/deletion.ts.
 
 import { Hono } from "hono";
-import { requireScope, type Actor } from "../auth.ts";
+import { requireInsider, requireScope, type Actor } from "../auth.ts";
 import { actorView, getProjectForActor } from "../core.ts";
 import { deleteNotedImages, deleteTrashed, deletesAt, emptyTrash, restoreKeys, trashSince } from "../deletion.ts";
 import { checkSearch, searchIn } from "../filters.ts";
@@ -44,7 +44,7 @@ function showsText(search: string): Sql {
 }
 
 trashRoutes.get("/:slug/trash", async (c) => {
-  const a = requireScope(actor(c), "read");
+  const a = requireInsider(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const url = new URL(c.req.url);
   const limit = limitParam(url);

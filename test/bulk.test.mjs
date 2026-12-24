@@ -53,6 +53,8 @@ test("approve and send back: only texts in that state change, and undo puts the 
 
   const back = await p.ok("POST", "/bulk", { action: "unapprove", languages: ["vi"], filter: {} });
   assert.deepEqual([back.matched, back.changed], [5, 2]);
+  // a cursor that no answer gave would skip what it passes over, and close the operation
+  assert.deepEqual(problem(await p.api("POST", `/operations/${back.operation}/undo`, { cursor: "999999" })), [400, "validation"]);
   assert.deepEqual(await p.ok("POST", `/operations/${back.operation}/undo`, {}), { undone: 2, kept: 0, next_cursor: null });
   assert.deepEqual(await strings(p), after);
   // the entry of the action before it is no change of somebody else's
@@ -291,6 +293,51 @@ test("more strings than one request does: the same operation goes on, and is tak
   assert.deepEqual((await p.ok("GET", "/operations")).data.map((o) => [o.action, typeof o.undone_at]), [["delete", "string"], ["move", "string"], ["copy", "string"]]);
 });
 
+test("texts in many languages: fewer strings a request, by filter, by name and on the way back", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  db.sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 98)
+    INSERT INTO languages (id, project_id, tag, name, is_base) SELECT 'lang-' || i, 'project-1', 'x-' || i, 'Language ' || i, 0 FROM n`);
+  db.sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 120)
+    INSERT INTO keys (id, project_id, namespace, key) SELECT 'key-' || i, 'project-1', 'default', printf('k%03d', i) FROM n`);
+  db.sqlite.exec("INSERT INTO translations (id, key_id, language_id, text, state) SELECT 'en-' || id, id, 'lang-en', 'Text', 'reviewed' FROM keys");
+  const languages = db.sqlite.prepare("SELECT tag FROM languages WHERE is_base = 0").all().map((l) => l.tag);
+  assert.equal(languages.length, 99);
+
+  const run = async (body) => {
+    const matched = [];
+    let more = {};
+    do {
+      const answer = await bulk(db, { ...body, ...more });
+      matched.push(answer.matched);
+      more = { cursor: answer.next_cursor, operation: answer.operation };
+    } while (more.cursor);
+    return { matched, operation: more.operation };
+  };
+  const copy = { action: "copy", from: "en", languages };
+  assert.deepEqual((await run({ ...copy, filter: {} })).matched, [50, 50, 20]);
+
+  const keys = Array.from({ length: 51 }, (_, i) => ({ key: `k${String(i + 1).padStart(3, "0")}` }));
+  for (const dry_run of [false, true]) {
+    const refused = await send(db, bulkRoutes, "POST", "/bulk", { ...copy, keys, dry_run });
+    assert.deepEqual([...problem(refused), refused.body.error.details], [400, "validation", { field: "keys", max: 50 }]);
+  }
+  assert.equal((await bulk(db, { ...copy, keys: keys.slice(1) })).matched, 50);
+  // strings themselves are as many as ever
+  assert.equal((await bulk(db, { action: "tag", tags: ["x"], keys })).matched, 51);
+
+  const deleted = await run({ action: "delete", filter: {} });
+  assert.deepEqual(deleted.matched, [50, 50, 20]);
+  const back = [];
+  for (let cursor = null; back.length < 9; ) {
+    const { body } = await send(db, bulkRoutes, "POST", `/operations/${deleted.operation}/undo`, { cursor });
+    back.push(body.undone);
+    cursor = body.next_cursor;
+    if (!cursor) break;
+  }
+  assert.deepEqual(back, [50, 50, 20]);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM translations").get().n, 120 * 100);
+});
+
 test("texts that somebody changed since stay, also in the trash, and a second undo is refused", async () => {
   const p = await shop("bulk-kept");
   const { operation } = await p.ok("POST", "/bulk", { action: "clear", languages: ["vi"], filter: {} });
@@ -343,6 +390,12 @@ test("requests that say too little, too much or something unknown are refused", 
     "an unknown field of the filter": { action: "delete", filter: { tags: ["x"] } },
     "a filter that is a list": { action: "delete", filter: [] },
     "an unknown state": { action: "delete", filter: { state: "done" } },
+    ...Object.fromEntries(
+      [{ tag: "" }, { tag: " , " }, { tag: null }, { search: "" }, { search: " " }, { namespace: "" }, { state: "" }, { state: "," }, { q: null }, { namespace: "shop", tag: "" }].map((filter) => [
+        `a field of the filter that says nothing: ${JSON.stringify(filter)}`,
+        { action: "delete", filter },
+      ]),
+    ),
     "no languages": { action: "approve", keys },
     "languages for strings": { action: "delete", languages: ["vi"], keys },
     "no tags": { action: "tag", keys },
@@ -476,8 +529,15 @@ test("500 strings in 10 languages, of a project with many more, take a small par
   for (const [action, changed] of [[{ action: "clear", languages }, 5000], [{ action: "delete" }, 500]]) {
     const start = performance.now();
     const done = await bulk(db, { ...action, keys });
-    const undone = (await takeBack(db, done.operation)).body;
-    assert.deepEqual([done.changed, undone], [changed, { undone: changed, kept: 0, next_cursor: null }]);
+    // back in two requests for the strings, which have room for a text in each of the project's 12 languages
+    let undone = 0;
+    for (let cursor = null; ; ) {
+      const { body } = await send(db, bulkRoutes, "POST", `/operations/${done.operation}/undo`, { cursor });
+      undone += body.undone;
+      cursor = body.next_cursor;
+      if (!cursor) break;
+    }
+    assert.deepEqual([done.changed, undone], [changed, changed]);
     // a tenth of a second here; a statement that reads the whole project for each string takes many
     assert.ok(performance.now() - start < 3000, `${action.action} and back took ${Math.round(performance.now() - start)} ms`);
   }
