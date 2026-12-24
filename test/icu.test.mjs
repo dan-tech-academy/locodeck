@@ -1,0 +1,164 @@
+// How messages are read: which ones are refused, their placeholders, what is formatted from them in
+// the Worker (worker/icu.ts) and in the browser (public/sdk/locodeck.js). Runs without a server.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import { extractPluralBlocks, extractVars, formatIcu, otherCases, usableAnswer, validateIcu } from "../worker/icu.ts";
+
+// Locodeck.t of the SDK, for a text and its values in a language. The page it runs in is empty.
+const page = { window: {}, document: { getElementById: () => ({}) }, Intl };
+vm.runInNewContext(readFileSync(new URL("../public/sdk/locodeck.js", import.meta.url), "utf8"), page);
+function inBrowser(text, vars, language) {
+  page.window.Locodeck.init({ baseUrl: "https://locodeck.test", project: "p", apiKey: "k", language, edit: false });
+  return page.window.Locodeck.t("key", text, vars);
+}
+
+// The text with its values, the same from both.
+function format(text, vars, language = "en") {
+  const out = formatIcu(text, vars, language);
+  assert.equal(inBrowser(text, vars, language), out, `the SDK formats ${text} like the Worker`);
+  return out;
+}
+
+const refused = (text, message) => assert.throws(() => validateIcu(text), { status: 400, code: "validation", message }, text);
+
+// Texts of apps that quote nothing and of apps that do, with the placeholders they have and what they
+// print. Whoever has them in a project counts on that, so none of it may change.
+const VALUES = { name: "Ana", count: 2, n: 1, min: 5, file: "x.txt" };
+const LONG_STANDING = [
+  ["", [], ""],
+  ["Hello {name}", ["name"], "Hello Ana"],
+  ["l'{name}", ["name"], "l'Ana"],
+  ["L'{ name } est là, l'ami", ["name"], "L'Ana est là, l'ami"],
+  ["File '{name}' not found", ["name"], "File 'Ana' not found"],
+  ["'{name}' and '{file}'", ["file", "name"], "'Ana' and 'x.txt'"],
+  ["Don't open '{file}', {name}", ["file", "name"], "Don't open 'x.txt', Ana"],
+  ["dell'{name} e l'{file}", ["file", "name"], "dell'Ana e l'x.txt"],
+  ["It''s {name}'s", ["name"], "It''s Ana's"],
+  ["''{name}''", ["name"], "''Ana''"],
+  ["'{'{name}'}'", ["name"], "'{'Ana'}'"],
+  ["Use '{' and '}' around {name}", ["name"], "Use '{' and '}' around Ana"],
+  ["Write '{name}' or '{}'", ["name"], "Write 'Ana' or '{}'"],
+  ["{{name}} %{name} ${name}", ["name"], "{Ana} %Ana $Ana"],
+  ["{0} of {1}", [], "{0} of {1}"],
+  ["{ }", [], "{ }"],
+  ["{'name'}", [], "{'name'}"],
+  ["{user.name} {name}", ["name"], "{user.name} Ana"],
+  ["{name, number} {when, date, short}", [], "{name, number} {when, date, short}"],
+  ["{ {name} }", ["name"], "{ Ana }"],
+  ["' { ' {name} } '", ["name"], "' { ' Ana } '"],
+  ["100% '#' # {name}", ["name"], "100% '#' # Ana"],
+  ["{count, plural, one {# file} other {# files}}", ["count"], "2 files"],
+  ["{count,plural,one{# file}other{# files}}", ["count"], "2 files"],
+  ["{ count , plural , =2 {both} other {#} } of {name}", ["count", "name"], "both of Ana"],
+  ["{count, plural, =2 {l'{name}} other {l'ami}}", ["count"], "l'Ana"],
+  ["{count, plural, one {'{name}' has # file} other {'{name}' has # files}}", ["count"], "'Ana' has 2 files"],
+  ["{n, plural, one {'#'# of l'{name}} other {#}}", ["n"], "#1 of l'Ana"],
+  ["{n, plural, one {{name}: '{' '}'} other {{file}}}", ["n"], "Ana: '{' '}'"],
+  ["{n, plural, one {a} few {b} many {c} two {d} zero {e} other {f}}", ["n"], "a"],
+  ["{n, plural, ein {x} other {y}}", ["n"], "y"],
+  ["{gone, plural, one {# x} other {# y}} {name}", ["gone", "name"], "{gone, plural, one {# x} other {# y}} Ana"],
+  ["{n, plural}", [], "{n, plural}"],
+  ["{n, plural, other {'{'} few {'}'} one {x}}", ["n"], "x"],
+  ["{who, select, he {He} other {They}} {name}", ["name", "who"], "{who, select, he {He} other {They}} Ana"],
+  ["{who,select,he{He likes {name}}other{They like '{name}'}}", ["who"], "{who,select,he{He likes Ana}other{They like 'Ana'}}"],
+  ["{who, select, a_1 {x}, other {y}} l'{name}", ["name", "who"], "{who, select, a_1 {x}, other {y}} l'Ana"],
+  ["{who, select, il {l'{name}} other {{count, plural, other {# x}}}}", ["count", "who"], "{who, select, il {l'Ana} other {2 x}}"],
+  ["{g, select}", [], "{g, select}"],
+  ["{gone, selectordinal, один {#-й} other {#-й}} l'{name}", ["gone", "name"], "{gone, selectordinal, один {#-й} other {#-й}} l'Ana"],
+];
+
+test("a text that was fine stays fine, with its placeholders and what it prints", () => {
+  for (const [text, vars, printed] of LONG_STANDING) {
+    assert.doesNotThrow(() => validateIcu(text), text);
+    assert.deepEqual(extractVars(text), vars, text);
+    assert.equal(format(text, VALUES), printed, text);
+  }
+});
+
+test("a text with braces or plurals that do not work out is refused", () => {
+  for (const text of ["{name", "name}", "}{", "l'{name", "File '{name' not found", "L'{name est l'ami de {name}", "Use '{"]) {
+    refused(text, "Unbalanced braces in translation text");
+  }
+  refused("{n, plural, one {x}}", "Plural block for 'n' must include an 'other' case");
+  for (const text of ["{n, plural, один {x} other {y}}", "{n, plural, one {x}, other {y}}", "{n, plural, one other {y}}", "{n, plural, offset:x other {y}}", "{n, plural, other {y} z}"]) {
+    refused(text, "Malformed plural block for 'n'");
+  }
+});
+
+test("a select and an ordinal need an other case, like a plural", () => {
+  refused("{g, select, male {he} female {she}}", "Select block for 'g' must include an 'other' case");
+  refused("{n, selectordinal, one {#st}}", "Selectordinal block for 'n' must include an 'other' case");
+  // also inside another one
+  refused("{n, plural, other {{g, select, male {his} female {her}}}}", /^Select block for 'g'/);
+  validateIcu("{g, select, male {{n, plural, one {his file} other {his files}}} other {{n, plural, other {their files}}}}");
+});
+
+test("a plural with an offset: # and the form are about what is left, an exact case is about the number", () => {
+  const text = "{n, plural, offset:1 =0 {no one} one {you} other {you and # more}}";
+  validateIcu(text);
+  assert.deepEqual(extractVars(text), ["n"]);
+  assert.deepEqual([0, 1, 2, 3].map((n) => format(text, { n })), ["no one", "you and 0 more", "you", "you and 2 more"]);
+  const polish = "{n, plural, offset: 2 =2 {Ty i Ala} one {# osoba} few {# osoby} many {# osób} other {# osoby}}";
+  assert.deepEqual([2, 3, 4, 7].map((n) => format(polish, { n }, "pl")), ["Ty i Ala", "1 osoba", "2 osoby", "5 osób"]);
+  assert.equal(extractPluralBlocks(text)[0].offset, 1);
+});
+
+test("a quoted brace is a brace where the braces do not work out otherwise", () => {
+  for (const [text, vars, printed] of [
+    ["Use '{' to start", [], "Use { to start"],
+    ["Press '}' to close {name}", ["name"], "Press } to close Ana"],
+    ["It''s '{{' for l'{name}", ["name"], "It's {{ for l'Ana"],
+    ["'{''{' for {name}", ["name"], "{'{ for Ana"],
+    ["{n, plural, one {'{' # '#'} other {'}'}}", ["n"], "{ 1 #"],
+    ["{n, plural, offset:1 one {'{#' #} other {# '{' '#' {name}}}", ["n"], "0 { # Ana"],
+  ]) {
+    validateIcu(text);
+    assert.deepEqual(extractVars(text), vars, text);
+    assert.equal(format(text, VALUES), printed, text);
+  }
+  // the parts of a message are those of the text itself, with its quotes
+  const text = "'{' {n, plural, one {'{'} other {'}' #}}";
+  const [block] = extractPluralBlocks(text);
+  assert.deepEqual(block.cases, { one: "'{'", other: "'}' #" });
+  assert.equal(text.slice(block.start, block.end), "{n, plural, one {'{'} other {'}' #}}");
+  assert.deepEqual(block.bodies.map((body) => text.slice(body.start, body.end)), ["'{'", "'}' #"]);
+  assert.equal(otherCases(text), "'{' '}' %d");
+});
+
+test("every plural of a text is filled in", () => {
+  const text = "{a, plural, one {# cat} other {# cats}} and {b, plural, one {# dog} other {# dogs}}";
+  assert.equal(format(text, { a: 2, b: 1 }), "2 cats and 1 dog");
+  assert.equal(format(text, { a: 1 }), "1 cat and {b, plural, one {# dog} other {# dogs}}");
+  assert.equal(format("{g, select, a {{n, plural, one {# x} other {# xs}}} other {{n, plural, one {# y} other {# ys}}}}", { n: 2 }), "{g, select, a {2 xs} other {2 ys}}");
+});
+
+test("an ordinal is filled in by the forms that count places", () => {
+  const text = "{n, selectordinal, =4 {Last} one {#st} two {#nd} few {#rd} other {#th}} stop";
+  assert.deepEqual([1, 2, 3, 4, 11, 22].map((n) => format(text, { n })), ["1st stop", "2nd stop", "3rd stop", "Last stop", "11th stop", "22nd stop"]);
+  assert.equal(format("{n, selectordinal, offset:1 one {#st} other {#th}}", { n: 2 }), "1st");
+});
+
+test("an empty case prints nothing", () => {
+  assert.equal(format("{n, plural, =0 {} other {# new}}", { n: 0 }), "");
+  assert.equal(format("Bus{n, plural, one {} other {es}}", { n: 1 }), "Bus");
+});
+
+test("reading a long hostile text takes no time", () => {
+  for (const text of ["{a,select,b{".repeat(8000) + "}}".repeat(8000), "{a,plural,other{".repeat(6000) + "}}".repeat(6000), "'{".repeat(50_000), "''{".repeat(30_000), `{a,select,${"b ".repeat(50_000)}{x}}`]) {
+    const start = performance.now();
+    extractVars(text);
+    usableAnswer(text);
+    assert.ok(performance.now() - start < 2000, `${text.slice(0, 20)} took ${Math.round(performance.now() - start)} ms`);
+  }
+});
+
+// ---------- machine translation ----------
+
+test("an answer of the model that no app could show counts as none", () => {
+  for (const text of ["Xin chào {name}", "{n, plural, =0 {không} one {một} other {# xe}}", "l'{name}"]) assert.equal(usableAnswer(text), text);
+  for (const text of [undefined, "", "{name", "{count, plural, one {%d x} other}", "{n, plural, eins {x} other {y}}", "{n, plural, one {x} andere {y}}", "{n, selectordinal, erste {x} other {y}}", "{g, select, er {x} sie {y}}"]) {
+    assert.equal(usableAnswer(text), "", String(text));
+  }
+});

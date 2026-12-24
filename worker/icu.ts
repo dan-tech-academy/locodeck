@@ -1,67 +1,147 @@
-// Minimal ICU MessageFormat support: simple {var} placeholders and
-// one-level {var, plural, one{...} other{...}} blocks (no nesting).
+// Minimal ICU MessageFormat support: simple {var} placeholders and one-level
+// {var, plural, one{...} other{...}} and {var, selectordinal, ...} blocks (no nesting), with an
+// offset:1 too. A {var, select, ...} is checked and never formatted.
 // validateIcu runs at write time so malformed messages are rejected early;
-// formatIcu is used by the SDK and by QA tooling.
+// formatIcu does what the SDK does in the browser (public/sdk/locodeck.js): change both together.
 import { err } from "./util.ts";
 
 // `bodies` are the places in the text of what the cases hold
-type PluralBlock = { name: string; start: number; end: number; cases: Record<string, string>; bodies: { start: number; end: number }[] };
+type Block = {
+  kind: "plural" | "selectordinal" | "select";
+  name: string;
+  offset: number;
+  start: number;
+  end: number;
+  cases: Record<string, string>;
+  bodies: { start: number; end: number }[];
+};
 
-// Extract plural blocks with brace matching (regexes alone cannot nest).
-export function extractPluralBlocks(text: string): PluralBlock[] {
-  const blocks: PluralBlock[] = [];
-  const re = /\{\s*([A-Za-z_][\w]*)\s*,\s*plural\s*,/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    const start = m.index;
-    let i = m.index + m[0].length;
-    let depth = 1;
-    const cases: Record<string, string> = {};
-    const bodies: PluralBlock["bodies"] = [];
-    // parse "selector{body}" pairs until the block closes
-    while (i < text.length && depth > 0) {
-      while (i < text.length && /\s/.test(text[i])) i++;
-      const sel = /^([A-Za-z]+|=\d+)\s*\{/.exec(text.slice(i));
-      if (!sel) {
-        // next closing brace ends the block
-        if (text[i] === "}") {
-          depth--;
-          i++;
-          continue;
-        }
-        throw err(400, "validation", `Malformed plural block for '${m[1]}'`);
-      }
-      const caseName = sel[1];
-      i += sel[0].length;
-      depth++;
-      const bodyStart = i;
-      while (i < text.length && depth > 1) {
-        if (text[i] === "{") depth++;
-        else if (text[i] === "}") depth--;
-        i++;
-      }
-      if (depth !== 1) throw err(400, "validation", `Unbalanced braces in plural block for '${m[1]}'`);
-      cases[caseName] = text.slice(bodyStart, i - 1);
-      bodies.push({ start: bodyStart, end: i - 1 });
-    }
-    if (depth !== 0) throw err(400, "validation", `Unbalanced braces in plural block for '${m[1]}'`);
-    blocks.push({ name: m[1], start, end: i, cases, bodies });
+// ---------- apostrophes ----------
+
+// ICU reads '{' as a plain brace. Most apps do not: l'{name} and File '{name}' not found have a
+// placeholder in them. So an apostrophe is an apostrophe wherever the braces work out that way. Only
+// in a text where they do not are quotes looked for, and only those that hold signs: a word in
+// '{name' is more likely a placeholder that lost its brace, which is what the check is there to find.
+const QUOTES = /''|'[{}](?:[^'\w\u0080-\uffff]|'')*'(?!')/g;
+
+// What stands in a quote is no syntax. These characters, which no text has, take the place of the
+// mark itself and of { } # ' in it, one for one, so that places in the text stay the same.
+const HIDDEN = ["\uFDD0", "\uFDD1", "\uFDD2", "\uFDD3", "\uFDD4"];
+const SHOWN = ["", "{", "}", "#", "'"];
+const hide = (sign: string) => HIDDEN[SHOWN.indexOf(sign)];
+const hideQuotes = (text: string) =>
+  text.replace(QUOTES, (quote) =>
+    quote === "''" ? hide("") + hide("'") : hide("") + quote.slice(1, -1).replace(/''/g, hide("") + hide("'")).replace(/[{}#]/g, hide) + hide(""),
+  );
+const showQuotes = (text: string) => text.replace(/[\uFDD0-\uFDD4]/g, (mark) => SHOWN[HIDDEN.indexOf(mark)]);
+
+// The text as it is to be read: as it stands, or with its quotes hidden where only that works out.
+function readable(text: string): string {
+  if (!/'[{}]/.test(text) || worksOut(text)) return text;
+  const hidden = hideQuotes(text);
+  return worksOut(hidden) ? hidden : text;
+}
+
+function worksOut(read: string): boolean {
+  try {
+    checkBlocks(read, ["plural"]);
+    return true;
+  } catch {
+    return false;
   }
+}
+
+// ---------- blocks ----------
+
+const HEAD = /\{\s*([A-Za-z_]\w*)\s*,\s*(plural|selectordinal|select)\s*,(?:\s*offset:\s*(\d+))?/y;
+
+// Every plural and select of a text, also those inside another one, in one pass over the braces
+// (regexes alone cannot nest). What the cases hold is cut from `text`, which `read` stands for.
+// Only a plural has to be well formed: odd names in the others have always been let through.
+function blocksOf(read: string, text = read): Block[] {
+  const blocks: Block[] = [];
+  // the braces open here, each with the block it begins and the case it holds
+  const open: { block: Block | null; within: Block | null; caseName: string; start: number }[] = [];
+  let from = 0;
+  for (const m of read.matchAll(/[{}]/g)) {
+    const at = m.index;
+    const within = open.at(-1)?.block ?? null;
+    const label = within ? read.slice(from, at).trim() : "";
+    from = at + 1;
+    if (m[0] === "}") {
+      if (within?.kind === "plural" && label) throw malformed(within);
+      const closed = open.pop();
+      if (closed?.block) closed.block.end = from;
+      if (closed?.within) {
+        closed.within.cases[closed.caseName] = text.slice(closed.start, at);
+        closed.within.bodies.push({ start: closed.start, end: at });
+      }
+      continue;
+    }
+    if (within?.kind === "plural" && !/^(?:[A-Za-z]+|=\d+)$/.test(label)) throw malformed(within);
+    HEAD.lastIndex = at;
+    const head = HEAD.exec(read);
+    let block: Block | null = null;
+    if (head) {
+      block = { kind: head[2] as Block["kind"], name: head[1], offset: Number(head[3] ?? 0), start: at, end: read.length, cases: {}, bodies: [] };
+      blocks.push(block);
+      from = HEAD.lastIndex;
+    }
+    open.push({ block, within, caseName: label.split(/[\s,]+/).pop()!, start: at + 1 });
+  }
+  const left = open.find(({ block }) => block?.kind === "plural")?.block;
+  if (left) throw err(400, "validation", `Unbalanced braces in plural block for '${left.name}'`);
   return blocks;
 }
 
-export function validateIcu(text: string): void {
+const malformed = (block: Block) => err(400, "validation", `Malformed plural block for '${block.name}'`);
+
+function checkBlocks(read: string, kinds: Block["kind"][]): void {
   let depth = 0;
-  for (const ch of text) {
+  for (const ch of read) {
     if (ch === "{") depth++;
     else if (ch === "}") depth--;
-    if (depth < 0) throw err(400, "validation", "Unbalanced braces in translation text");
+    if (depth < 0) break;
   }
   if (depth !== 0) throw err(400, "validation", "Unbalanced braces in translation text");
-  for (const b of extractPluralBlocks(text)) {
-    if (!("other" in b.cases)) {
-      throw err(400, "validation", `Plural block for '${b.name}' must include an 'other' case`);
+  for (const b of blocksOf(read)) {
+    if (kinds.includes(b.kind) && !("other" in b.cases)) {
+      throw err(400, "validation", `${b.kind[0].toUpperCase()}${b.kind.slice(1)} block for '${b.name}' must include an 'other' case`);
     }
+  }
+}
+
+export function validateIcu(text: string): void {
+  checkBlocks(readable(text), ["plural", "selectordinal", "select"]);
+}
+
+export function extractPluralBlocks(text: string): Block[] {
+  return blocksOf(readable(text), text).filter((b) => b.kind === "plural");
+}
+
+// The blocks that choose by a number: plurals and ordinals.
+export function countedBlocks(text: string): Block[] {
+  return blocksOf(readable(text), text).filter((b) => b.kind !== "select");
+}
+
+// the forms that a number can lead to, in the order of CLDR
+export const CATEGORIES = ["zero", "one", "two", "few", "many", "other"];
+
+// The names in plurals and ordinals that no number leads to, such as a translated "andere".
+export function unknownForms(text: string): string[] {
+  const names = countedBlocks(text).flatMap((b) => Object.keys(b.cases));
+  return [...new Set(names)].filter((name) => !CATEGORIES.includes(name) && !/^=\d+$/.test(name));
+}
+
+// What machine translation gave for a text, or "" when no app could show it: the model breaks plurals,
+// for example by translating "one" and "other". It then counts as no answer.
+export function usableAnswer(text: string | undefined): string {
+  if (!text) return "";
+  try {
+    validateIcu(text);
+    return unknownForms(text).length ? "" : text;
+  } catch {
+    return "";
   }
 }
 
@@ -71,7 +151,7 @@ export function extractVars(text: string): string[] {
   const out = new Set<string>();
   // for every open brace, whether it belongs to a plural or a select
   const open: boolean[] = [];
-  for (const m of text.matchAll(/\{\s*([A-Za-z_]\w*)\s*(?:\}|,\s*(plural|select|selectordinal)\s*,)|[{}]/g)) {
+  for (const m of readable(text).matchAll(/\{\s*([A-Za-z_]\w*)\s*(?:\}|,\s*(plural|select|selectordinal)\s*,)|[{}]/g)) {
     if (m[0] === "}") open.pop();
     else if (m[2] || !m[1]) open.push(Boolean(m[2]));
     else if (open.includes(true)) continue;
@@ -92,30 +172,34 @@ export function otherCases(text: string): string {
   return out + text.slice(at);
 }
 
-function selectPlural(count: number, langTag: string): string {
+function selectPlural(count: number, langTag: string, kind: Block["kind"]): string {
   try {
-    return new Intl.PluralRules(langTag).select(count);
+    return new Intl.PluralRules(langTag, { type: kind === "plural" ? "cardinal" : "ordinal" }).select(count);
   } catch {
     return count === 1 ? "one" : "other";
   }
 }
 
-// One-level formatting: plural blocks first (with var substitution inside),
-// then simple placeholders. # inside a plural case renders the count, and '#' a plain #.
+const fillVars = (text: string, vars: Record<string, unknown>) =>
+  text.replace(/\{\s*([A-Za-z_][\w]*)\s*\}/g, (_, n) => (vars[n] === undefined ? `{${n}}` : String(vars[n])));
+
+// One-level formatting: plurals and ordinals first (with var substitution inside), then simple
+// placeholders. An exact case is about the number itself. The form and #, which prints it, are about
+// what the offset leaves of it. '#' is a plain #.
 export function formatIcu(text: string, vars: Record<string, unknown>, langTag: string): string {
-  let out = text;
-  for (const b of extractPluralBlocks(text)) {
+  const read = readable(text);
+  let out = "";
+  let at = 0;
+  for (const b of blocksOf(read)) {
     const raw = vars[b.name];
     const count = typeof raw === "number" ? raw : Number(raw);
-    if (!Number.isFinite(count)) continue;
-    const exact = b.cases[`=${count}`];
-    const body = exact ?? b.cases[selectPlural(count, langTag)] ?? b.cases["other"] ?? "";
-    const rendered = body.replace(/'#'|#/g, (mark) => (mark === "#" ? String(count) : "#")).replace(/\{\s*([A-Za-z_][\w]*)\s*\}/g, (_, n) =>
-      vars[n] === undefined ? `{${n}}` : String(vars[n]),
-    );
-    out = out.slice(0, b.start) + rendered + out.slice(b.end);
+    // one inside another is left as it is
+    if (b.kind === "select" || b.start < at || !Number.isFinite(count)) continue;
+    const rest = count - b.offset;
+    const body = b.cases[`=${count}`] ?? b.cases[selectPlural(rest, langTag, b.kind)] ?? b.cases["other"] ?? "";
+    out += read.slice(at, b.start) + fillVars(body.replace(/'#'|#/g, (mark) => (mark === "#" ? String(rest) : "#")), vars);
+    at = b.end;
   }
-  return out.replace(/\{\s*([A-Za-z_][\w]*)\s*\}/g, (_, n) =>
-    vars[n] === undefined ? `{${n}}` : String(vars[n]),
-  );
+  out = fillVars(out + read.slice(at), vars);
+  return read === text ? out : showQuotes(out);
 }

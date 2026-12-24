@@ -422,7 +422,7 @@ test("a translation goes only when its string is gone, not when the project coul
   assert.throws(() => write("android-xml", vi, project, ["vi"], "en", "<resources>\n<a"), /source, the file of the base language, is not valid XML \(line 2\)/);
 
   // translations that the project refuses stay, though it has their keys
-  const arb = '{"hi": "Chào", "brace": "Dùng \'{\' để mở", "days": "{n, plural, one{ngày}}", "empty": "x"}';
+  const arb = '{"hi": "Chào", "brace": "Dùng { để mở", "days": "{n, plural, one{ngày}}", "empty": "x"}';
   const keys = { hi: "Hi", brace: "Open", days: "Days", empty: "Empty" };
   assert.equal(write("arb", arb, { en: keys, vi: { hi: "Chào" } }, ["vi"], "en", "{}").data, arb.replace(', "empty": "x"', ""));
   const strings = '"hi" = "Chào";\n"brace" = "Mở {";\n';
@@ -539,12 +539,44 @@ test("a large file is read and written in a moment", () => {
   });
 });
 
+test("a plural with an offset is left out of every format, which would print the wrong number", () => {
+  const text = "{n, plural, offset:1 =0 {no one} one {you} other {you and # more}}";
+  const plain = "{n, plural, offset:1 other {you}}";
+  const reason = (platform) => `has a plural with an offset, which ${platform} has no place for`;
+  const left = (platform) => ({ a: reason(platform), b: reason(platform) });
+
+  const android = write("android-xml", null, { en: { a: text, b: plain, c: "Hi" } });
+  assert.deepEqual(android.reasons, left("Android"));
+  assert.ok(!android.data.includes("you") && android.data.includes("Hi"));
+  const plurals = '<resources>\n    <plurals name="a">\n        <item quantity="other">%d people</item>\n    </plurals>\n</resources>\n';
+  const kept = write("android-xml", plurals, { en: { a: text } });
+  assert.deepEqual([kept.data, kept.reasons], [plurals, { a: reason("Android") }]);
+
+  const catalog = write("xcstrings", null, { en: { a: text, b: plain, c: "Hi" } });
+  assert.deepEqual(catalog.reasons, left("iOS"));
+  assert.ok(!catalog.data.includes("you") && catalog.data.includes("Hi"));
+
+  const strings = write("ios-strings", "", { en: { a: text, c: "Hi" } });
+  assert.deepEqual([strings.data, strings.reasons], ['"c" = "Hi";\n', { a: "is a plural or a select, which a .strings file has no place for" }]);
+});
+
+test("a quoted brace comes from a phone app's file and goes back as it is", () => {
+  const file = `<resources>\n    <plurals name="a">\n        <item quantity="one">\\'{\\' %d</item>\n        <item quantity="other">%d</item>\n    </plurals>\n</resources>\n`;
+  const { texts } = read("android-xml", file);
+  assert.equal(texts.a, "{count, plural, one {'{' %d} other {%d}}");
+  const next = write("android-xml", file, { en: { a: "{count, plural, one {'{' %d} other {# '}'}}" } });
+  assert.deepEqual(changes(file, next.data), ['- <item quantity="other">%d</item>', `+ <item quantity="other">%d \\'}\\'</item>`]);
+  // forms that would be read as others, once they are one message
+  const mixed = `<resources><plurals name="a"><item quantity="one">\\'{\\'</item><item quantity="few">\\'}\\'</item><item quantity="other">x</item></plurals></resources>`;
+  assert.deepEqual(read("android-xml", mixed).reasons, { a: "has quoted braces that cannot be told from those of a plural" });
+});
+
 test("'#' in a plural case is a plain # and # the count", () => {
   assert.equal(formatIcu("{n, plural, one {'#'1} other {# files, '#'{n}}}", { n: 3 }, "en"), "3 files, #3");
 });
 
 test("checks compare the placeholders of phone apps by place and kind", () => {
-  const found = (source, target) => qaPair(source, target).map((issue) => `${issue.code === "missing_placeholder" ? "-" : "+"}${issue.detail}`);
+  const found = (source, target) => qaPair(source, target, "vi").map((issue) => `${issue.code === "missing_placeholder" ? "-" : "+"}${issue.detail}`);
   assert.deepEqual(found("%s has %d", "%2$d của %1$s"), []);
   assert.deepEqual(found("%s has %d", "%s có"), ["-%d"]);
   assert.deepEqual(found("%1$s", "%1$d"), ["-%1$s", "+%1$d"]);
@@ -560,5 +592,5 @@ test("checks compare the placeholders of phone apps by place and kind", () => {
 
 test("the words of a select are no placeholders", () => {
   assert.deepEqual(extractVars("{name}: {who, select, he {He} other {{x} They}} {n, plural, one {file} other {#}}"), ["n", "name", "who"]);
-  assert.deepEqual(qaPair("{who, select, he {He} other {They}}", "{who, select, he {Anh} other {Họ}}"), []);
+  assert.deepEqual(qaPair("{who, select, he {He} other {They}}", "{who, select, he {Anh} other {Họ}}", "vi"), []);
 });
