@@ -1,6 +1,7 @@
 /*
  * Many strings at once: the boxes that choose them, the bar that floats while some are chosen, tags, the
- * actions of the last day, and the trash. The strings themselves are in project.css.
+ * actions of the last day, and the trash; what stands with a text: what the checks found and what the memory
+ * has; and the page of the checks. The strings themselves are in project.css.
  */
 
 /* ---------- choosing: a soft square turns into a cookie ---------- */
@@ -30,6 +31,79 @@
 .cell--read .paper[data-size="m"] { font-size: 1.25rem; letter-spacing: -0.02em; line-height: 1.35; }
 .cell--read .paper[data-size="s"] { font-size: 1.0625rem; font-weight: 620; letter-spacing: -0.005em; line-height: 1.45; }
 .cell--read:focus-visible { outline-offset: 0; }
+
+/* ---------- what the checks found ---------- */
+
+/* under a text in the list: the first of them in a line or two, calm for a warning */
+.cell__say { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1 1 auto; gap: 3px; min-width: 0; }
+.flawed { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; font-size: 0.875rem; font-weight: 600; letter-spacing: 0; line-height: 1.35; }
+.flawed .icon { flex: none; width: 16px; height: 16px; }
+.flawed__say { display: -webkit-box; min-width: 0; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.flawed b { flex: none; }
+.flawed--error { justify-self: start; padding: 1px 10px 1px 7px; margin-inline-start: -7px; border-radius: 10px; background: var(--error-container); color: var(--on-error-container); }
+.src__say > .flawed { color: var(--on-surface-variant); }
+.src__say > .flawed--error { color: var(--on-error-container); }
+
+/* under one that is open: they keep their place while somebody types, only paler */
+.flaws { display: grid; gap: 4px; transition: opacity 0.2s var(--fade); }
+.flaws:empty { display: none; }
+.flaws.is-old .flaw__say { opacity: 0.62; }
+.flaw { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-width: 0; min-height: 48px; padding: 2px 4px 2px 0; border-radius: 18px; background: color-mix(in srgb, var(--block) 58%, transparent); font-size: 1rem; font-weight: 600; line-height: 1.35; }
+.flaw--error { background: var(--error-container); color: var(--on-error-container); }
+.flaw__say { appearance: none; display: flex; flex: 1 1 200px; align-items: center; gap: 10px; min-width: 0; min-height: 44px; padding: 6px 4px 6px 14px; border: 0; border-radius: 16px; background: none; color: inherit; font: inherit; text-align: start; overflow-wrap: anywhere; }
+button.flaw__say { cursor: pointer; }
+button.flaw__say:hover { background: color-mix(in srgb, currentColor 8%, transparent); }
+.flaw__say .icon { flex: none; width: 20px; height: 20px; }
+.flaw__say > span:last-child { min-width: 0; }
+.flaw__do { display: inline-flex; flex: none; gap: 2px; margin-inline-start: auto; }
+.flaw .btn { padding: 0 16px; }
+.flaw .btn--block { gap: 7px; background: var(--l-wave); color: var(--l-on); }
+.flaw .btn--block:hover { background: var(--l-strong); color: var(--l-on-strong); }
+.flaw--error .btn--block { background: var(--error); color: var(--on-error); }
+.flaw .btn--text { color: inherit; }
+
+/* how much of the characters a text may have it takes */
+.limit { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 6px; font-size: 0.875rem; }
+.limit i { position: relative; width: 72px; height: 8px; overflow: hidden; border-radius: 4px; background: color-mix(in srgb, currentColor 16%, transparent); }
+.limit i::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--full, 0%); border-radius: inherit; background: currentColor; transition: width 0.3s var(--spring-fast); }
+.limit b { font-weight: 680; }
+.limit.is-over i { background: var(--error); }
+.limit.is-over i::before { display: none; }
+.limit.is-over b { padding: 1px 10px; border-radius: 11px; background: var(--error); color: var(--on-error); }
+
+/* what stands under the text makes the cell tall: the others keep their height, and the source stays in sight */
+.srow.is-open { align-items: start; }
+.srow.is-open > .src:not(.is-open) { position: sticky; top: 92px; }
+.strings--many .srow.is-open { align-items: stretch; }
+.strings--many .srow.is-open > .src { position: relative; top: auto; }
+
+/* ---------- what the memory has ---------- */
+
+.matches { display: grid; gap: 4px; }
+.match { appearance: none; display: flex; align-items: center; gap: 14px; min-width: 0; width: 100%; min-height: 72px; padding: 8px 14px 8px 8px; border: 0; border-radius: 24px; background: color-mix(in srgb, var(--block) 58%, transparent); color: inherit; font: inherit; text-align: start; cursor: pointer; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade); }
+.match:hover { border-radius: 32px; background: var(--block); }
+.match[aria-pressed="true"] { border-radius: 32px; background: var(--l-bg); }
+.match__score { position: relative; display: grid; flex: none; place-items: center; width: 56px; height: 56px; overflow: hidden; background: var(--l-bg); clip-path: var(--shape-cookie12); }
+.match[aria-pressed="true"] .match__score { background: var(--block); }
+.match__score b { position: relative; font-size: 0.9375rem; font-weight: 780; letter-spacing: -0.03em; }
+.match__say { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; gap: 2px; min-width: 0; }
+.match__text, .match__source { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.match__text { font-size: 1.1875rem; font-weight: 700; letter-spacing: -0.015em; line-height: 1.3; }
+.match__source { font-size: 0.9375rem; font-weight: 560; line-height: 1.4; -webkit-line-clamp: 2; }
+.match__source mark { padding: 0.02em 0.18em; border-radius: 0.3em; background: color-mix(in srgb, currentColor 15%, transparent); color: inherit; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.match__source mark:empty { display: inline-block; width: 7px; height: 1em; margin-inline: 2px; padding: 0; vertical-align: -0.12em; }
+.match__from { font-size: 0.875rem; font-weight: 560; line-height: 1.4; overflow-wrap: anywhere; }
+.match__from .icon { display: inline-block; width: 16px; height: 16px; margin-inline-end: 6px; vertical-align: -3px; }
+.match__from > span:first-child { margin-inline-end: 6px; }
+.match__from > span:last-child { opacity: 0.78; white-space: nowrap; }
+.match__take { flex: none; scale: 0; transition: scale 0.35s var(--spring-fast); }
+.match__take .icon { width: 24px; height: 24px; }
+.match[aria-pressed="true"] .match__take { scale: 1; }
+
+/* what AI read for a text */
+.hist__read { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: 0.875rem; font-weight: 560; }
+.hist li:has(.hist__read) { flex-wrap: wrap; }
+.hist li > .hist__read .icon { width: 16px; height: 16px; margin-inline-end: 5px; vertical-align: -3px; }
 
 /* ---------- tags ---------- */
 
@@ -176,6 +250,114 @@ body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); 
 .gone__who .did__in { justify-content: flex-end; }
 .gone > .btn { flex: none; }
 
+/* ---------- the checks of a project ---------- */
+
+.kinds { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.kinds + .kinds, [data-out] > .kinds { margin-top: 28px; }
+.kinds h2 { display: flex; align-items: center; gap: 12px; padding-inline-start: 6px; }
+.kinds h2 .icon { width: 28px; height: 28px; }
+.kinds > .btn--block { justify-self: start; }
+.kinds > .btn--block .icon:last-child { transition: rotate 0.35s var(--spring-fast); }
+.kinds > .btn--block[aria-expanded="true"] .icon:last-child { rotate: 180deg; }
+.kinds > ul { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.kind { position: relative; display: flex; align-items: center; gap: 10px 18px; min-width: 0; min-height: 88px; padding: 10px 20px 10px 14px; border-radius: 30px; background: var(--block); scroll-margin-block: 24px 120px; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade); }
+.kind:hover { border-radius: 44px; background: var(--fill-high); }
+.kind > .shape { --size: 68px; flex: none; background: var(--attention-container); color: var(--on-attention-container); font-size: 1.375rem; font-weight: 800; letter-spacing: -0.03em; }
+.kind > .shape b[data-size="s"] { font-size: 1rem; }
+.kind--error > .shape { background: var(--error); color: var(--on-error); }
+.kind__name { flex: 1 1 200px; min-width: 0; font-size: 1.375rem; font-weight: 720; letter-spacing: -0.025em; line-height: 1.25; overflow-wrap: anywhere; }
+/* the whole row leads to the strings; what stands in it is pressed by itself */
+.kind__name::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.kind__name:focus-visible { outline: none; }
+.kind:has(.kind__name:focus-visible) { outline: 3px solid var(--primary); outline-offset: 3px; }
+.kind > :is(.kind__in, .btn) { position: relative; z-index: 1; }
+.kind__in { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; min-width: 0; }
+.kind__lang { display: inline-flex; align-items: center; gap: 7px; min-width: 44px; height: 44px; padding: 0 14px; border-radius: 16px; background: var(--l-bg); color: var(--l-on); font-size: 0.9375rem; font-weight: 600; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade); }
+.kind__lang b { font-size: 0.8125rem; font-weight: 760; }
+a.kind__lang:hover { border-radius: 22px; background: var(--l-wave); }
+.kind > .btn { flex: none; min-width: 112px; }
+.kind__go { flex: none; display: grid; color: var(--on-surface-variant); }
+.kind__go .icon { width: 24px; height: 24px; transition: translate 0.35s var(--spring-fast); }
+.kind:hover .kind__go .icon { translate: 4px 0; }
+.kept { display: flex; align-items: center; gap: 14px; min-width: 0; min-height: 68px; padding: 8px 12px 8px 20px; border-radius: 24px; background: var(--block); }
+.kept__say { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.kept__say b { display: block; font-size: 1.0625rem; font-weight: 640; line-height: 1.35; }
+.kept__say:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.kept > .btn { flex: none; }
+.kinds__more { padding-inline-start: 20px; }
+.looking { display: flex; align-items: center; gap: 12px; padding: 14px 20px; color: var(--on-surface-variant); font-weight: 620; }
+
+/* in the settings: what each of them is worth */
+.set > .set__checks { grid-column: 1 / -1; }
+.set__checks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; scroll-margin-top: 20px; }
+.set__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; min-height: 48px; }
+.set__head .btn .shape { --size: 36px; margin-inline-start: -14px; }
+.set__checks:focus-visible { outline: none; }
+.set__checks [data-scope]:is([class*=" l-"]) { background: var(--l-bg); color: var(--l-on); }
+.set__checks [data-scope]:is([class*=" l-"]):hover { background: var(--l-wave); }
+.rules { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); gap: 6px 28px; }
+.rule { display: flex; align-items: center; gap: 4px 10px; min-width: 0; min-height: 52px; }
+.rule > b { flex: 1 1 0; min-width: 0; font-size: 1.0625rem; font-weight: 640; letter-spacing: -0.01em; line-height: 1.25; }
+.rule__own { display: flex; flex: none; gap: 3px; }
+.rule__at { display: flex; flex: none; gap: 4px; width: 210px; }
+.rule__is { position: relative; display: inline-flex; flex: 0 0 44px; align-items: center; justify-content: center; gap: 8px; min-width: 0; height: 44px; overflow: hidden; border-radius: 12px; background: var(--fill); color: var(--on-surface-variant); font-size: 0.9375rem; font-weight: 680; cursor: pointer; transition: flex-grow 0.35s var(--spring-fast), border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade); }
+.rule__is:first-child { border-start-start-radius: 22px; border-end-start-radius: 22px; }
+.rule__is:last-child { border-start-end-radius: 22px; border-end-end-radius: 22px; }
+.rule__is:hover { background: var(--fill-high); }
+.rule__is .icon { flex: none; width: 20px; height: 20px; }
+.rule__is > span { display: none; }
+.rule__is:has(input:checked) { flex-grow: 1; border-radius: 22px; background: var(--fill-highest); color: var(--on-surface); }
+.rule__is:has(input:checked) > span { display: inline; }
+.rule__is--error:has(input:checked) { background: var(--error-container); color: var(--on-error-container); }
+.rule__is--warning:has(input:checked) { background: var(--attention-container); color: var(--on-attention-container); }
+.rule__is:has(input:focus-visible) { outline: 3px solid var(--primary); outline-offset: 2px; }
+.rules__all { display: none; }
+
+/* what somebody has to know who translates into a language, and what the memory gives and gets */
+.set > .set__notes { grid-column: span 7; }
+.set > .set__memory { grid-column: span 5; }
+.set > .set__notes:not(:has(+ .set__memory)), .set > .set__memory:not(.set__notes + .set__memory) { grid-column: 1 / -1; }
+.set__notes { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 18px; }
+.notes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 8px; }
+.note { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0 14px; min-width: 0; padding: 12px 14px; border-radius: 26px; background: var(--l-bg); color: var(--l-on); transition: background-color 0.2s var(--fade); }
+form.note:is(:hover, :focus-within) { background: var(--l-wave); }
+form.note:is(:hover, :focus-within) .shape { background: var(--l-bg); }
+.note .shape { --size: 44px; grid-row: 1 / 3; align-self: start; }
+.note :is(label, dt) { font-size: 0.875rem; font-weight: 680; line-height: 1.3; }
+.note :is(textarea, dd) { grid-column: 2; width: 100%; margin: 0; font-size: 1.0625rem; font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+.note textarea { appearance: none; min-height: 1.4em; padding: 0; border: 0; background: transparent; color: inherit; outline: 0; resize: none; field-sizing: content; }
+.note:has(textarea:focus-visible) { outline: 3px solid var(--primary); outline-offset: 2px; }
+.note textarea::placeholder { color: inherit; opacity: 0.6; }
+.note dd { white-space: pre-wrap; }
+.note > .btn { grid-column: 3; grid-row: 1 / 3; }
+.set__memory { display: grid; align-content: space-between; gap: 28px; }
+.set__flips { display: grid; gap: 8px; }
+.set__flip { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 68px; padding: 12px 18px 12px 22px; border-radius: 26px; background: color-mix(in srgb, var(--block) 58%, transparent); }
+.set__flip b { min-width: 0; font-size: 1.0625rem; font-weight: 660; letter-spacing: -0.01em; line-height: 1.3; }
+
+/* ---------- the memory of an account ---------- */
+
+.memo { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) minmax(0, 190px); align-items: center; gap: 6px 20px; min-width: 0; min-height: 76px; padding: 12px 22px 12px 10px; border-radius: 28px; background: var(--block); scroll-margin-block: 104px 120px; }
+.memo:has(.tick[aria-checked="true"]) { background: var(--primary-container); color: var(--on-primary-container); }
+.memo > :is(.memo__from, .memo__text) { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: 1.0625rem; line-height: 1.35; overflow-wrap: anywhere; }
+.memo__from > span, .memo__text > b { flex: 1 1 0; min-width: 0; }
+.memo__text { font-size: 1.125rem; letter-spacing: -0.01em; }
+.memo__text > b { font-weight: 680; }
+.memo__file { display: grid; justify-items: end; gap: 2px; min-width: 0; color: var(--on-surface-variant); text-align: end; overflow-wrap: anywhere; }
+.memo:has(.tick[aria-checked="true"]) .memo__file { color: inherit; }
+.brought { display: grid; gap: 24px; margin-bottom: 12px; }
+.brought > .btn { justify-self: start; }
+.brought h2 { overflow-wrap: anywhere; }
+.brought__out { display: grid; gap: 4px; font-weight: 600; }
+.texts.is-over { border-radius: 44px; background: var(--primary-container); }
+
+/* what spelling and grammar ask before they begin */
+.reads { width: min(560px, 100vw - 24px); padding: 24px; }
+.reads .asks { flex-direction: column; align-items: stretch; }
+.reads .asks__in { flex: none; }
+.reads .asks__do { width: 100%; margin: 0; }
+.reads .asks__do .chip { margin-inline-end: auto; padding-inline: 18px; background: var(--fill); }
+
 /* ---------- in other places ---------- */
 
 .bar__ways { display: flex; gap: 0; margin-inline-start: 4px; color: var(--on-surface-variant); }
@@ -194,6 +376,7 @@ body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); 
 }
 
 @media (max-width: 920px) {
+  .set > :is(.set__notes, .set__memory) { grid-column: 1 / -1; }
   .tag { height: 32px; padding: 0 12px; border-radius: 11px; font-size: 0.875rem; }
   .tags { gap: 8px; margin-block: 8px 4px; }
   button.tag::after { inset: -6px -4px; }
@@ -241,4 +424,29 @@ body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); 
   .gone__say { flex: 1 1 calc(100% - 124px); }
   .gone__who { flex: 1 1 0; justify-items: start; padding-inline-start: 10px; text-align: start; }
   .gone__who .did__in { justify-content: flex-start; }
+
+  .bar > [data-out] { padding: 0 20px; }
+  .bar > [data-out] > span { display: none; }
+  .memo { grid-template-columns: auto minmax(0, 1fr); padding-inline-end: 16px; }
+  .memo > .tick { grid-row: 1 / 4; }
+  .memo > :not(.tick) { grid-column: 2; }
+  .memo__file { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 0 12px; text-align: start; }
+  .kind { flex-wrap: wrap; gap: 10px 12px; padding: 12px; }
+  .rules { gap: 14px; }
+  .rule { flex-wrap: wrap; }
+  .rule > b { flex: 1 1 auto; }
+  .rule__own .btn { margin-block: -8px; }
+  .rule__at { flex: 1 1 100%; }
+  .set__checks:not(.is-all) .rule:nth-child(n + 7) { display: none; }
+  .set__checks:not(.is-all) .rules__all { display: flex; }
+  .kind > .shape { --size: 60px; }
+  .kind__name { flex: 1 1 calc(100% - 114px); font-size: 1.25rem; }
+  .kind__go { order: 1; width: 28px; }
+  .kind > .kind__in { order: 2; flex: 1 1 0; justify-content: flex-start; }
+  .kind__lang { padding: 0 10px; }
+  .kind > .btn { order: 3; min-width: 0; margin-inline-start: auto; }
+  .kept { flex-wrap: wrap; gap: 8px 12px; padding: 12px; }
+  .kept__say { flex: 1 1 calc(100% - 60px); }
+  .kept > .btn { margin-inline-start: auto; }
+  .reads { padding: 20px; }
 }

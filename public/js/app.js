@@ -44,6 +44,7 @@ defineRoute("/p/:slug", view("overview"), { section: "project" });
 // the languages are on the project's page
 defineRoute("/p/:slug/languages", view("overview"), { section: "project" });
 defineRoute("/p/:slug/translations", view("translations"), { section: "strings" });
+defineRoute("/p/:slug/checks", view("checks"), { section: "strings" });
 defineRoute("/p/:slug/glossary", view("glossary"), { section: "strings" });
 defineRoute("/p/:slug/trash", view("trash"), { section: "strings" });
 defineRoute("/p/:slug/io", view("io"), { section: "files" });

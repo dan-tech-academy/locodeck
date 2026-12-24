@@ -144,7 +144,7 @@ const chosen = (groups) =>
 // triggers to the database; it runs last, so no other suite's writes meet them. The checks-api, dashboard, formats,
 // icu, memory-api, memory-core, mobile-formats, pages, proofread, qa, status, translate and turnstile suites need no server.
 const parallel = ["api", "bulk", "checks-api", "cli", "cli-strings", "dashboard", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "proofread", "qa", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
-const runs = chosen([parallel, ["account", "core", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]]);
+const runs = chosen([parallel, ["account", "core", "dashboard-checks", "dashboard-memory", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]]);
 let status = 0;
 const dev = runs.length ? startServer({ port: PORT, state: STATE, vars: VARS }) : null;
 if (dev) {
@@ -189,7 +189,7 @@ for (const names of billingRuns) {
   status ||= result;
 }
 if (billing) await stopped(billing);
-const known = [...parallel, "account", "core", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
+const known = [...parallel, "account", "core", "dashboard-checks", "dashboard-memory", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
 const unknown = wanted.filter((name) => !known.includes(name));
 if (unknown.length) {
   console.error(`no suite in test/run.mjs is called ${unknown.join(", ")}`);

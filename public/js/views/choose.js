@@ -1,5 +1,5 @@
 // Choosing from a list: one by one, a range with Shift, all that are shown, and everything that a filter
-// finds, also what is not on the page yet. The strings page and the trash choose with it.
+// finds, also what is not on the page yet. The strings page, the trash and the memory choose with it.
 import { el, fmtNumber, html } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
@@ -141,6 +141,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
     el: bar,
     /** `total` is everything the filter finds, when that is more than what is shown; 0 when there is nothing to offer. */
     paint({ size, everything, total = 0 }) {
+      if (!size && !running) free(bar);
       bar.hidden = !size && !running;
       $("[data-n]").textContent = everything ? `All ${fmtNumber(size)}` : fmtNumber(size);
       if (size !== shown && size && !bar.hidden) replay($("[data-n]"), "is-new");
@@ -216,6 +217,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
         return await job({ going: () => !mine.stopped && !signal.aborted, step, wait: (on) => run.classList.toggle("is-waiting", on) });
       } finally {
         running = null;
+        free(run);
         run.hidden = true;
         row.hidden = false;
       }
@@ -246,6 +248,12 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
     else onOver();
   });
   return self;
+}
+
+// Lets go of the keyboard before something hides. The browser does that too, but only with the next frame, and
+// a page that is done sooner would not see that the keyboard needs a place.
+function free(node) {
+  if (node.contains(document.activeElement)) document.activeElement.blur();
 }
 
 // Plays a class's animation once more.

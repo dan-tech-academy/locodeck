@@ -45,7 +45,8 @@ export async function translateLine(slug, line, tag, { look = false, until = 0, 
     const text = await storedText(slug, line, tag, signal);
     if (text) return text;
   }
-  const res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace: line.namespace, keys: [line.key] }, signal }), { going });
+  // the memory may have filled it meanwhile, which costs nothing and stays
+  const res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace: line.namespace, keys: [line.key], only_missing: true }, signal }), { going });
   if (!res) return "";
   if (res.credits) onCredits(res.credits);
   return storedText(slug, line, tag, signal);

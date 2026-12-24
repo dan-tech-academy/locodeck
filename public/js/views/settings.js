@@ -1,22 +1,23 @@
-// A project's settings: its name, its glossary, what AI knows about the app and whether it fills new
-// strings, API keys, webhooks, who works in it and what each may do, and the way out. Members of the
-// owner's team see what they may change, read what they may not, and leave the project instead of
-// deleting it.
+// A project's settings: its name, its glossary, what AI knows about the app and each language, whether
+// it fills new strings, what the memory gives and gets, what the checks are worth, API keys, webhooks,
+// who works in it and what each may do, and the way out. Members of the owner's team see what they may
+// change, read what they may not, and leave the project instead of deleting it.
 import { api, isRefused, projectPath, enc } from "../api.js";
 import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects } from "../session.js";
 import { navigate } from "../router.js";
-import { fmtDay, fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { el, fmtDay, fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
-import { personShape, wave } from "../ui/look.js";
+import { langClass, langShape, personShape, wave } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
 import { may, rightMarkup, rightSays, startingRight } from "../rights.js";
 import { creatorLabel, isMemberProject, personLabel } from "../team.js";
+import { checksTile, hasChecks, wireChecks } from "./check-settings.js";
 import { SCOPES, ageLine, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
 import { openRight, storeRight } from "./right-control.js";
-import { openProject } from "./shared.js";
+import { langName, languageName, openProject, sameAsTag } from "./shared.js";
 
 const EVENTS = [
   { id: "translation.updated", label: "Text changes" },
@@ -315,6 +316,39 @@ const aboutRead = (project) => (project.about ? html`<section class="tile set__a
 const autoTile = (on) =>
   html`<section class="tile tile--lang set__auto ${on ? "l-mint" : "l-off"}" data-auto>${wave(on ? 100 : 0, "xl")}<h2 class="t-head">Auto-fill new strings</h2><div class="row">${switchButton({ checked: on, label: "Auto-fill new strings", size: "xl", cls: "switch--lang" })}<b class="t-title" data-word>${on ? "On" : "Off"}</b></div></section>`;
 
+// ---------- a note for each language ----------
+
+// languages that have a field each; of more only those with a note, and the others are in a menu
+const NOTES = 6;
+
+// The languages that can have one. A server from before the notes says nothing of them.
+const notable = (project) => project.languages.filter((l) => !l.is_base && typeof l.note === "string");
+
+const noteField = (l) => {
+  const id = nextId("note");
+  return html`<form class="note ${langClass(l.tag)}" data-note="${l.tag}" novalidate>${langShape(l.tag)}<label for="${id}">${langName(l)}</label><textarea id="${id}" name="note" rows="1" maxlength="500" placeholder="Informal, short words" lang="en" dir="auto">${l.note}</textarea><button type="submit" class="btn btn--lang btn--sm" hidden><span>Save</span></button></form>`;
+};
+
+const notesTile = (project) => {
+  const all = notable(project);
+  const shown = all.length > NOTES ? all.filter((l) => l.note) : all;
+  return html`<section class="tile set__notes" data-notes><div class="set__head"><h2 class="t-head">Notes on languages</h2>${all.length > shown.length ? html`<button type="button" class="btn btn--lg" data-more-notes aria-haspopup="menu" aria-expanded="false">${icon("plus")}<span>Add</span></button>` : ""}</div><div class="notes">${shown.map(noteField)}</div><p class="t-label">AI reads them before it translates.</p></section>`;
+};
+
+const notesRead = (project) => {
+  const noted = notable(project).filter((l) => l.note);
+  return noted.length ? html`<section class="tile set__notes"><h2 class="t-head">Notes on languages</h2><dl class="notes">${noted.map((l) => html`<div class="note ${langClass(l.tag)}">${langShape(l.tag)}<dt>${langName(l)}</dt><dd dir="auto">${l.note}</dd></div>`)}</dl></section>` : "";
+};
+
+// ---------- the memory ----------
+
+const memoryTile = (project, isOwner) =>
+  html`<section class="tile tile--lang l-amber set__memory" data-memory><div class="set__head"><h2 class="t-head">Memory</h2>${isOwner ? html`<a class="btn btn--lang btn--icon btn--lg" href="#/memory" aria-label="Open the memory" data-tip="Open">${icon("library")}</a>` : ""}</div>
+    <div class="set__flips">${[
+      ["memory_fill", "Fills what was approved before"],
+      ["shares_memory", "Gives its texts to other projects"],
+    ].map(([field, label]) => html`<div class="set__flip"><b>${label}</b>${switchButton({ checked: project[field], label, cls: "switch--lang", attrs: `data-field="${field}"` })}</div>`)}</div></section>`;
+
 export async function render(ctx) {
   const { slug } = ctx.params;
   ctx.setTitle("Settings");
@@ -339,6 +373,9 @@ export async function render(ctx) {
       ${nameTile(project, nameId, isOwner)}
       ${glossaryTile(slug)}
       ${manages ? html`${aboutTile(project, nextId("about"))}${autoTile(project.auto_mt)}` : aboutRead(project)}
+      ${!manages ? notesRead(project) : notable(project).length ? notesTile(project) : ""}
+      ${manages && project.memory_fill !== undefined ? memoryTile(project, isOwner) : ""}
+      ${manages && hasChecks(project) ? checksTile(project) : ""}
       ${edits ? ownedTile({ id: "keys", title: "API keys" }) : ""}
       ${manages ? ownedTile({ id: "hooks", title: "Webhooks" }) : ""}
       <section class="tile tile--lang l-coral set__people"><h2 class="t-head">People</h2><div class="crew" data-crew>${bones(1)}</div>${isOwner ? html`<a class="btn btn--lang btn--lg" href="#/team?project=${enc(slug)}">${icon("user-plus")}<span>Invite</span></a>` : ""}</section>
@@ -351,11 +388,12 @@ export async function render(ctx) {
 
   // A field with a Save of its own, which is there only while something changed. Escape takes back what
   // was typed. With `leaves`, what was typed is also saved when the page is left, as an open string is.
-  const savedField = (form, { name, needed = false, leaves = false, onSaved = () => {}, failed }) => {
+  // `of` is what it belongs to, the project or one of its languages, which stands under `path`.
+  const savedField = (form, { name, of = project, path = projectPath(slug), needed = false, leaves = false, onSaved = () => {}, failed }) => {
     const input = form.elements[name];
     const save = form.querySelector("button");
     // a text field writes every line break as \n
-    const stored = () => (project[name] || "").replace(/\r\n?/g, "\n");
+    const stored = () => (of[name] || "").replace(/\r\n?/g, "\n");
     const check = () => {
       const now = input.value.trim();
       save.hidden = now === stored() || (needed && !now);
@@ -368,7 +406,7 @@ export async function render(ctx) {
         const now = input.value.trim();
         if (now === (sent ? sent.text : stored())) return;
         await sent?.answer.catch(() => {});
-        api(projectPath(slug), { method: "PATCH", body: { [name]: now } }).then(
+        api(path, { method: "PATCH", body: { [name]: now } }).then(
           () => invalidateProject(slug),
           // whoever deleted the project or logged out has left more than this
           (err) => ([401, 403, 404].includes(err.status) && !isRefused(err)) || toastError(err, failed),
@@ -394,9 +432,9 @@ export async function render(ctx) {
         if (save.hidden || save.dataset.busy) return;
         setBusy(save, true, "Saving");
         try {
-          sent = { text: now, answer: api(projectPath(slug), { method: "PATCH", body: { [name]: now } }) };
+          sent = { text: now, answer: api(path, { method: "PATCH", body: { [name]: now } }) };
           await sent.answer;
-          project[name] = now;
+          of[name] = now;
           input.defaultValue = now;
           invalidateProject(slug);
           onSaved(now);
@@ -425,6 +463,42 @@ export async function render(ctx) {
     });
   }
   if (manages) savedField($("[data-about]"), { name: "about", leaves: true, failed: "Didn’t save" });
+
+  const notes = $("[data-notes]");
+  const wireNote = (form) => {
+    const of = project.languages.find((l) => l.tag === form.dataset.note);
+    savedField(form, { name: "note", of, path: projectPath(slug, `/languages/${enc(of.tag)}`), leaves: true, failed: `The note on ${languageName(of.tag)} didn’t save` });
+  };
+  for (const form of ctx.root.querySelectorAll("form[data-note]")) wireNote(form);
+  notes?.querySelector("[data-more-notes]")?.addEventListener("click", (e) => {
+    const btn = e.currentTarget;
+    const there = new Set([...notes.querySelectorAll("[data-note]")].map((form) => form.dataset.note));
+    openMenu(btn, {
+      align: "end",
+      label: "Languages",
+      search: true,
+      searchPlaceholder: "Name or tag",
+      items: notable(project)
+        .filter((l) => !there.has(l.tag))
+        .map((l) => {
+          const english = languageName(l.tag);
+          return {
+            label: langName(l),
+            description: sameAsTag(english, langName(l)) ? "" : english,
+            keywords: l.tag,
+            lead: langShape(l.tag),
+            onSelect: () => {
+              const form = el(noteField(l));
+              notes.querySelector(".notes").append(form);
+              wireNote(form);
+              btn.hidden = notes.querySelectorAll("[data-note]").length === notable(project).length;
+              // the menu gives the focus back to its button first
+              setTimeout(() => form.elements.note.focus());
+            },
+          };
+        }),
+    });
+  });
 
   // ---------- glossary ----------
 
@@ -462,6 +536,28 @@ export async function render(ctx) {
     },
     { signal },
   );
+
+  // ---------- the memory, the checks ----------
+
+  $("[data-memory]")?.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-field]");
+    if (!btn) return;
+    const { field } = btn.dataset;
+    const next = !project[field];
+    project[field] = next;
+    btn.setAttribute("aria-checked", String(next));
+    try {
+      await api(projectPath(slug), { method: "PATCH", body: { [field]: next } });
+      invalidateProject(slug);
+    } catch (err) {
+      project[field] = !next;
+      if (signal.aborted) return;
+      btn.setAttribute("aria-checked", String(!next));
+      toastError(err, "Didn’t change");
+    }
+  }, { signal });
+  const checks = $("[data-checks]");
+  if (checks) wireChecks(checks, { project, signal });
 
   // ---------- keys, webhooks ----------
 
@@ -594,6 +690,12 @@ export async function render(ctx) {
     });
   }, { signal });
   shutEnd(false);
+
+  // a link from the page of the checks leads to theirs, and what loads above them must not push them away
+  if (ctx.query.get("at") === "checks" && checks) {
+    checks.scrollIntoView();
+    checks.focus({ preventScroll: true });
+  }
 
   await Promise.all([countWords(), keys?.load(), hooks?.load(), loadPeople()]);
 }
