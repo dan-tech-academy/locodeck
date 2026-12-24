@@ -20,7 +20,7 @@ Objective: ten features that a small app team uses daily, each better than Tolge
 | Context for AI | Pictures, descriptions, language notes, memory. Nearby strings need its SDK | All of those and the older translations, without an SDK, and it shows what was read |
 | QA | 19 checks, from Optimise. Spelling by dictionary, off by default | All 19 on every plan, spelling and grammar read by AI, CI goes red on errors |
 | CDN | One configuration free, more from Optimise, up to 15 minutes | Several on every plan, live in 60 seconds, one press back to an older version |
-| Tags and bulk actions | There. The docs name no undo, and no export by tag | There, with export by tag and Undo right after |
+| Tags and bulk actions | There, with export by tag. The docs name no undo | There, with export by tag, and Undo right after |
 | Trash | 7 days. A name that is taken blocks restoring | 30 days. Restores under another name then |
 | Comments | With mentions and email. Not in its MCP tools | With mentions and email, from MCP and the CLI too |
 | Rights by language | Ready-made roles. Single rights from Manage | Five roles and languages chosen for each person, on every plan with more people |
@@ -50,3 +50,4 @@ Details of each release: [release-0.8.0.md](release-0.8.0.md). The others are wr
 - People who are on a team already keep every right they have.
 - Existing API clients that invite without naming a right give what they gave before.
 - The database is backed up before each migration.
+- Tolgee's page on tags says that they cannot choose what is exported, its page on exports says how they do (read on 2026-12-24). The second one counts, so export by tag is no point in locodeck's favour.
