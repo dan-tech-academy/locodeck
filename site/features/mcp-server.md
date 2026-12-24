@@ -31,7 +31,7 @@ Claude and ChatGPT on the web take the same address as a custom connector. You s
 | Did you lose a placeholder? | `run_qa` |
 | Approve the ones I just read. | `review_translation` |
 
-There are 17 tools. One `set_translations` call writes up to 500 texts, all of them or none.
+There are 25 tools. One `set_translations` call writes up to 500 texts, all of them or none.
 
 ## Why let an agent translate
 

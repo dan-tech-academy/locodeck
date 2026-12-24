@@ -16,7 +16,6 @@ Pick Crowdin when many translators, a community or outside agencies work on your
 
 - A small team: at 100,000 words it costs less than Crowdin Pro up to 9 people
 - In-context editing and webhooks on every plan; in Crowdin they start with Team
-- One role: everyone you invite can edit keys, texts and files, not translate only
 - Self-hosting under MIT
 
 ## Pick Crowdin for
@@ -32,9 +31,9 @@ Pick Crowdin when many translators, a community or outside agencies work on your
 | 5 people, 100,000 words | $45 a month on Plus | $89 a month on Pro, $108 from 6 languages |
 | 20 people, 100,000 words | $180 a month on Plus | The same $89 or $108 a month |
 | What counts | Words in every language, base included | Source words times target languages |
-| People | $9 each, one role for all | Translators free; managers are extra on Pro, 5 included on Team |
+| People | $9 each, whatever [they may do](/docs/teams#what-members-can-do) | Translators free; managers are extra on Pro, 5 included on Team |
 | AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
-| MCP server | 17 tools, sign in or use a key | Yes, sign in or use a token |
+| MCP server | 25 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Team, $450 a month billed yearly |
 | QA checks | Every plan | Every plan; custom checks from Team |
 | Glossary | Every plan, up to 500 words | Every plan |

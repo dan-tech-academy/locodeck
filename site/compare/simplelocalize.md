@@ -33,7 +33,7 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 | 20 people, 100,000 words | $180 a month on Plus | $39 a month on Team, for 6,000 keys |
 | What counts | Words in every language, and people | Keys, whatever the number of languages |
 | AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
-| MCP server | 17 tools, sign in or use a key | Every plan, sign in or use a key |
+| MCP server | 25 tools, sign in or use a key | Every plan, sign in or use a key |
 | In-context editing | JavaScript SDK | Chrome extension |
 | QA checks | Every plan: placeholders, plural forms, braces, spaces, length | From Developer: over 30 kinds, with AI fixes |
 | Glossary | Every plan, up to 500 words | From Developer |
