@@ -3,6 +3,7 @@ import { requireScope } from "../auth.ts";
 import type { Actor } from "../auth.ts";
 import { getProjectForActor, getKey } from "../core.ts";
 import { chargeWork, workUnits } from "../limits.ts";
+import { requirePermission } from "../permissions.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { err, json, uuid } from "../util.ts";
 
@@ -40,6 +41,7 @@ screenshotRoutes.post("/:slug/keys/:key/screenshots", async (c) => {
   const a = requireScope(actor(c), "write");
   const bucket = requireR2(c);
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "edit");
   const url = new URL(c.req.url);
   const namespace = url.searchParams.get("namespace") || "default";
   const keyRow = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
@@ -128,6 +130,7 @@ screenshotRoutes.delete("/:slug/screenshots/:id", async (c) => {
   const a = requireScope(actor(c), "write");
   const bucket = requireR2(c);
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "edit");
   const row = await c.env.DB
     .prepare("SELECT * FROM screenshots WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)

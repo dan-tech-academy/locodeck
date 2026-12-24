@@ -6,18 +6,21 @@
 // device code it kept to itself. Nobody copies a key, so none ends up in a prompt, a chat or a log.
 // The key counts against the owner's plan and records who approved it as its creator: one a member
 // approved works only while that member has access to the project (creatorAccess in worker/core.ts),
-// and is not made at all when they have lost it before the CLI collects it.
+// does at most what they may do there, and is not made at all when they have lost their access, or the
+// right to make keys, before the CLI collects it.
 //
 // Mounted at /v1/auth/device. Starting and collecting need no credentials: the device code is the
 // credential. Looking a code up and deciding need a signed-in session, and only the project's
-// owner and its active members may decide.
+// owner and its active members may decide. Approving makes an API key, so it takes the right to edit
+// (worker/permissions.ts); anyone in the project may deny.
 
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { requireSessionUser } from "./auth.ts";
-import { CREATOR_COLUMNS_SQL, creatorAccess, creatorJoinsSql, getProjectForActor } from "./core.ts";
+import { CREATOR_COLUMNS_SQL, creatorAccess, creatorJoinsSql, creatorRights, getProjectForActor } from "./core.ts";
 import type { CreatorRow } from "./core.ts";
 import { checkSignupBudget, limitAuthAttempt, limitCodeCheck } from "./limits.ts";
+import { may, requirePermission } from "./permissions.ts";
 import { apiKeyLimit, apiKeysExceeded, billingEnabled, checkApiKeys } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, cleanName, err, json, nowIso, optString, randomToken, reqString, sha256hex, uuid } from "./util.ts";
@@ -159,9 +162,13 @@ deviceRoutes.post("/", async (c) => {
 const APPROVER_GONE_MESSAGE =
   "The person who approved this sign-in request no longer has access to the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner or one of its members to approve it.";
 
+const APPROVER_RIGHT_MESSAGE =
+  "The person who approved this sign-in request can no longer make API keys for the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner, or a member who can edit the project, to approve it.";
+
 // Only reads until the request is approved, so checking often costs the instance no writes. The read
-// also tells whether whoever approved the request has access to the project now, as a key's lookup
-// tells it for the key's creator (the approver is the device_logins row's user_id).
+// also tells whether whoever approved the request has access to the project now, and what they may do
+// there, as a key's lookup tells it for the key's creator (the approver is the device_logins row's
+// user_id).
 deviceRoutes.post("/token", async (c) => {
   const db = c.env.DB;
   const body = await c.req.json().catch(() => ({}));
@@ -195,11 +202,14 @@ deviceRoutes.post("/token", async (c) => {
   // A key whose creator has no access to the project would be refused at once, so none is made for
   // an approver who was removed, left or is suspended since: it takes none of the project's keys, and
   // the request is answered as a denied one. It stays approved, so it still gives a key if they get
-  // access back before it expires. A project deleted since is left to the insert below (410). Were
-  // the approver removed between this read and the insert, the key would be made but refused like
-  // any other key of theirs.
-  if (row.owner_id && creatorAccess({ ...row, owner_id: row.owner_id }, billingEnabled(c.env)) !== "active") {
-    throw err(403, "access_denied", APPROVER_GONE_MESSAGE);
+  // access back before it expires. The same goes for an approver who may no longer make keys. A project
+  // deleted since is left to the insert below (410). Were the approver removed, or their right taken,
+  // between this read and the insert, the key would be made but refused, or held to what they may do,
+  // like any other key of theirs.
+  if (row.owner_id) {
+    const approver = { ...row, owner_id: row.owner_id };
+    if (creatorAccess(approver, billingEnabled(c.env)) !== "active") throw err(403, "access_denied", APPROVER_GONE_MESSAGE);
+    if (!may(creatorRights(approver), "edit")) throw err(403, "access_denied", APPROVER_RIGHT_MESSAGE);
   }
 
   // Approved: the key is made now and handed out this once. One transaction creates it and removes
@@ -261,8 +271,8 @@ deviceRoutes.get("/:code", async (c) => {
   const user = requireSessionUser(c.get("actor"));
   await limitCodeCheck(c, user.userId);
   const row = await requestByCode(c, c.req.param("code"));
-  // the project shows only to those who may decide: its owner and its active members; for anyone
-  // else it is as if it did not exist
+  // the project shows only to its owner and its active members; for anyone else it is as if it did
+  // not exist
   const project = await getProjectForActor(c.env, user, row.project_slug).catch((e: unknown) => {
     if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return null;
     throw e;
@@ -286,8 +296,10 @@ async function decide(c: Ctx, status: "approved" | "denied"): Promise<Response> 
   const row = await requestByCode(c, c.req.param("code") ?? "");
   if (row.status !== "pending") throw decided(row.status);
   // the project's owner and its active members decide: anyone else gets 404, as for the project
-  // itself, and a member whose seat is suspended 403 seat_suspended
+  // itself, and a member whose seat is suspended 403 seat_suspended. Approving makes an API key, which
+  // takes the right to edit; turning a request away gives nobody anything, so any member may.
   const project = await getProjectForActor(c.env, user, row.project_slug);
+  if (status === "approved") requirePermission(project, "edit");
   // With plans on, approving a key the project has no room for is refused, so the owner learns it
   // here rather than the client when it collects. Denying is always possible.
   if (status === "approved") await checkApiKeys(db, c.env, project, new URL(c.req.url).origin);
