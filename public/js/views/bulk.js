@@ -575,11 +575,33 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     delete() {
       const form = shell("Delete", html`<p class="asks__days">${daysLeft(KEPT_DAYS)}<span>in the trash</span></p>`, loud("Delete", "trash", "danger"));
       const yes = form.querySelector('[type="submit"]');
+      let said = 0;
       const count = async (away) => {
         const sum = await measure({ action: "delete" }, away);
-        if (!away.aborted) tell(yes, sum?.changed, "string");
+        if (away.aborted) return;
+        said = sum?.changed;
+        tell(yes, said, "string");
       };
-      return { form, count, go: () => change({ action: "delete" }, { detail: `In the trash for ${KEPT_DAYS} days` }) };
+      const go = async () => {
+        // Others may have added strings since the button was read: it says the new number before they go.
+        if (choice.everything) {
+          const [before, { turn }] = [said, choice];
+          yes.disabled = true;
+          try {
+            await count(signal);
+          } catch (err) {
+            if (!signal.aborted) showErrorBox(form.querySelector(".oops"), err);
+            return;
+          }
+          if (signal.aborted || !form.isConnected || choice.turn !== turn) return;
+          if (said !== before) {
+            announce(yes.textContent.trim());
+            return;
+          }
+        }
+        change({ action: "delete" }, { detail: `In the trash for ${KEPT_DAYS} days` });
+      };
+      return { form, count, go };
     },
     export() {
       const languages = list.languages();
@@ -623,8 +645,10 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     const { form, first } = panel;
     // A text that is typed in a cell meanwhile is stored first: it is about these strings too, and what is
     // taken back later is what was typed last.
+    // It is about what is chosen now: with another choice by then, the panel counts anew and asks again.
     const go = async (how) => {
-      if ((await settle()) && !signal.aborted && form.isConnected) panel.go(how);
+      const { turn } = choice;
+      if ((await settle()) && !signal.aborted && form.isConnected && choice.turn === turn) panel.go(how);
     };
     form.addEventListener("submit", (e) => {
       e.preventDefault();

@@ -139,6 +139,11 @@ test("deleting for good: named strings, the whole trash, and a project with it",
   }
   assert.deepEqual(await p.ok("DELETE", "/trash", { ids: [first.id] }), { deleted: 1 });
   assert.equal((await p.ok("GET", "/trash")).total, 2);
+  // a filter that is passed over would not keep the others
+  for (const more of [{ search: "pay" }, { namespace: "shop" }, { dry_run: true }]) {
+    const { status, body } = await p.api("DELETE", "/trash", { all: true, ...more });
+    assert.deepEqual([status, body.error.code, body.error.details.field], [400, "validation", Object.keys(more)[0]]);
+  }
   assert.deepEqual(await p.ok("DELETE", "/trash", { all: true }), { deleted: 2 });
   assert.deepEqual(await p.ok("GET", "/trash"), { data: [], total: 0, next_cursor: null });
 

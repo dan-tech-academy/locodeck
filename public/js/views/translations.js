@@ -141,7 +141,11 @@ export async function render(ctx) {
   const tags = projectTags(slug, ctx.signal);
   // strings that show all their tags
   const unfolded = new Set();
-  const choice = chooser({ idOf: (row) => row.key_id, shown: () => rows });
+  // Strings that stand on the page though the list does not find them, since somebody is at them. Their box
+  // is hidden behind the form, so nothing may choose them along with the others.
+  let beside = new Set();
+  const listed = () => rows.filter((row) => !beside.has(row));
+  const choice = chooser({ idOf: (row) => row.key_id, shown: listed, beside: (row) => beside.has(row) });
 
   const textOf = (row, tag) => (tag === base.tag ? row.base_text : row.translations[tag]?.text) || "";
   const stateOf = (row, tag) => {
@@ -314,7 +318,7 @@ export async function render(ctx) {
   };
   const paintChoice = () => {
     for (const row of rows) paintPick(row);
-    paintTopBox($('[data-action="pick-shown"]'), choice, rows.length);
+    paintTopBox($('[data-action="pick-shown"]'), choice, listed().length);
     bulk.paint();
   };
   const paintRow = (row) => {
@@ -428,7 +432,7 @@ export async function render(ctx) {
   const paintHits = () => {
     const slot = $("[data-hits]");
     slot.hidden = !q;
-    slot.textContent = `${fmtNumber(rows.length)}${cursor ? "+" : ""}`;
+    slot.textContent = `${fmtNumber(listed().length)}${cursor ? "+" : ""}`;
   };
   const paint = () => {
     paintRows();
@@ -535,16 +539,19 @@ export async function render(ctx) {
     if (how === "more") {
       const have = new Set(rows);
       rows = [...rows, ...now.filter((r) => !have.has(r))];
+      for (const row of now) beside.delete(row);
     } else {
       // where they were; in another list on top, where they are seen
       const stay = inUse(how).filter((row) => !now.includes(row));
       if (how === "new") now.unshift(...stay);
       else for (const row of stay) now.splice(Math.min(rows.indexOf(row), now.length), 0, row);
       rows = now;
+      beside = new Set(stay);
       choice.keep();
     }
     paint();
-    if (how === "new") announce(rows.length === 1 ? "1 string" : `${fmtNumber(rows.length)}${cursor ? " and more" : ""} strings`);
+    const found = listed().length;
+    if (how === "new") announce(found === 1 ? "1 string" : `${fmtNumber(found)}${cursor ? " and more" : ""} strings`);
   };
   // One string as the server has it now.
   const loadRow = async (row, tags = shown) => {
@@ -566,6 +573,7 @@ export async function render(ctx) {
       if (now) {
         const row = merge(now, askedAt);
         rows.unshift(row);
+        beside.add(row);
         paint();
         return row;
       }
@@ -1235,6 +1243,7 @@ export async function render(ctx) {
     // another list: what was chosen in the one before is not all in sight any more
     choice.clear();
     bulk.forget();
+    paintChoice();
     if (next.ns !== undefined && next.ns !== ns) {
       ns = next.ns;
       // what the machine could not do was said of other strings
