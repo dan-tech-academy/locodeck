@@ -2,7 +2,7 @@
 // filling with machine translation, and loading the project a page is about.
 import { api, projectPath, enc } from "../api.js";
 import { getProject, ensureListed, invalidateProject } from "../session.js";
-import { fmtNumber, fold, html, setHtml } from "../ui/dom.js";
+import { fmtNumber, fold, html, setHtml, slugify } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape } from "../ui/look.js";
 import { toast } from "../ui/toast.js";
@@ -186,6 +186,42 @@ export function markWords(words, draw = (part) => part) {
     }
     return [...out, draw(part.slice(from))];
   };
+}
+
+// ---------- a string without a key ----------
+
+// Names that Java, Kotlin, Dart or JavaScript keep for themselves: an app with a string called
+// `continue` does not build.
+const RESERVED = new Set(
+  ("abstract as assert async await boolean break byte case catch char class const continue covariant default delete do double dynamic else enum export extends " +
+    "extension external factory false final finally float for function get goto hide if implements import in instanceof int interface is late let library long " +
+    "mixin native new null object on operator package part private protected public required rethrow return set short show static super switch sync synchronized " +
+    "this throw throws transient true try typedef typeof val var void volatile when while with yield").split(" "),
+);
+const KEY_WORDS = 5;
+
+// "good_morning" for "Good morning": the first words of a text, in letters that every format and
+// every app can name a string with.
+export function keyFor(text) {
+  const words = slugify(String(text ?? "").replace(/\{\s*[\w.-]+\s*,\s*(plural|select|selectordinal)\s*,/g, " "));
+  const key = words.split("-", KEY_WORDS).join("_");
+  if (!key || /^\d/.test(key)) return key ? `text_${key}` : "text";
+  return RESERVED.has(key) ? `${key}_text` : key;
+}
+
+// Adds a string and answers with it. One without a `key` gets it from its text, with a number when
+// another string has that one.
+export async function addString(slug, { key = "", text = "", ...rest }) {
+  const own = key || keyFor(text);
+  for (let n = 1; ; n++) {
+    // where many are the same, as all those without a Latin letter are, any free number will do
+    const name = n === 1 ? own : `${own}_${n < 5 ? n : Math.floor(1000 + Math.random() * 9000)}`;
+    try {
+      return await api(projectPath(slug, "/keys"), { method: "POST", body: { ...rest, key: name } });
+    } catch (err) {
+      if (key || err?.status !== 409 || n > 12) throw err;
+    }
+  }
 }
 
 // ---------- checks ----------

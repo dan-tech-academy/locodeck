@@ -13,7 +13,7 @@ import { join } from "node:path";
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
 const { catalogLanguages, detectLanguage } = await import("../public/js/views/io.js");
-const { fillLanguage, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
+const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -216,6 +216,53 @@ test("a daily limit says what is used up and by whom, and AI is not taken for ch
     assert.equal(title, "Enough changes for today");
     assert.ok(detail.startsWith(err.message), detail);
   }
+});
+
+test("a string gets its key from the first words of its text, in a form that every app can use", () => {
+  const cases = {
+    "Good morning": "good_morning",
+    "Buy ticket!": "buy_ticket",
+    "Your ticket is valid until midnight, on every bus": "your_ticket_is_valid_until",
+    "Hello, {name}": "hello_name",
+    "Chào buổi sáng": "chao_buoi_sang",
+    "Đặt vé": "dat_ve",
+    "{count, plural, one {# seat left} other {# seats left}}": "one_seat_left_other_seats",
+    // an Android resource, a Dart getter and a Java field cannot be called these, nor start with a digit
+    Continue: "continue_text",
+    New: "new_text",
+    "Continue now": "continue_now",
+    "2 seats left": "text_2_seats_left",
+    "おはよう": "text",
+    "🎉": "text",
+    "": "text",
+  };
+  for (const [text, key] of Object.entries(cases)) {
+    assert.equal(keyFor(text), key, text);
+    assert.match(keyFor(text), /^[a-z][a-z0-9_]*$/);
+  }
+});
+
+test("a key made from a text takes a number when it is in use, and a key someone wrote does not", async (t) => {
+  const asked = [];
+  const used = new Set(["good_morning", "good_morning_2"]);
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const { key } = JSON.parse(init.body);
+    asked.push(key);
+    const body = used.has(key) ? { error: { code: "conflict", message: `Key '${key}' already exists` } } : { id: "k1", namespace: "default", key };
+    return new Response(JSON.stringify(body), { status: used.has(key) ? 409 : 201, headers: { "Content-Type": "application/json" } });
+  });
+  assert.equal((await addString("bus", { text: "Good morning" })).key, "good_morning_3");
+  assert.deepEqual(asked, ["good_morning", "good_morning_2", "good_morning_3"]);
+  asked.length = 0;
+  await assert.rejects(addString("bus", { key: "good_morning", text: "Good morning" }), { status: 409 });
+  assert.deepEqual(asked, ["good_morning"]);
+  // where the small numbers are gone too, it does not walk through all of them
+  for (let n = 1; n < 100; n++) used.add(n === 1 ? "text" : `text_${n}`);
+  asked.length = 0;
+  assert.match((await addString("bus", { text: "おはよう" })).key, /^text_\d{4}$/);
+  assert.ok(asked.length < 8);
 });
 
 test("a String Catalog tells its languages, as the project names them", () => {
@@ -1388,7 +1435,7 @@ test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());
   // parts that views share have none of their own
-  const parts = ["agent-setup.js", "bring.js", "email-code.js", "legal.js", "owned.js", "shared.js", "string-editor.js", "string-pictures.js"];
+  const parts = ["agent-setup.js", "bring.js", "email-code.js", "first-line.js", "legal.js", "owned.js", "shared.js", "string-editor.js", "string-pictures.js"];
   for (const name of names) {
     const mod = await import(`../public/js/views/${name}`);
     if (!parts.includes(name)) assert.ok(Object.keys(mod).some((k) => /^render/.test(k)), name);

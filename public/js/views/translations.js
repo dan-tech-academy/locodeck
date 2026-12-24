@@ -8,9 +8,9 @@ import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, chip, copyText, coverageParts, emptyState, errorBox, errorState, pageBar, setBusy, showFormError } from "../ui/widgets.js";
+import { announce, chip, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
 import { isPlanLimit } from "../plans.js";
-import { fillAllMarkup, fillAllState, findSlips, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
+import { addString, fillAllMarkup, fillAllState, findSlips, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
 import { stringEditor } from "./string-editor.js";
 import { firstPicture, picturesDialog } from "./string-pictures.js";
@@ -329,8 +329,8 @@ export async function render(ctx) {
     $(".tools").hidden = empty;
     if (rows.length) setHtml(slot, "");
     else if (empty) {
-      setHtml(slot, bring(slug, { typing: false }));
-      wireBring(slot, slug, { onKeys: () => ctx.rerender() });
+      setHtml(slot, bring());
+      wireBring(slot, slug, { languages: stats.languages, signal: ctx.signal, onKeys: () => ctx.rerender() });
       if (!$("[data-new] form")) openNew({ focus: false });
     } else {
       const done = !q && FILTERS.find((f) => f.id === filter)?.none;
@@ -809,8 +809,9 @@ export async function render(ctx) {
       if (submit.disabled) return;
       showFormError(form, oops, null);
       const values = read();
-      if (!values.key) {
-        showFormError(form, oops, Object.assign(new Error("Give it a key, like home.buy."), { details: { field: "key" } }));
+      // a new string gets its key from its text; one that has a key does not lose it
+      if (!values.key && (row || !values.text.trim())) {
+        showFormError(form, oops, fieldError(row ? "key" : "text", row ? "Give it a key, like home.buy." : "Type its text first."));
         return;
       }
       setBusy(submit, true);
@@ -833,6 +834,11 @@ export async function render(ctx) {
         form.requestSubmit();
       }
     });
+    if (!row) {
+      text.addEventListener("input", () => {
+        key.placeholder = text.value.trim() ? keyFor(text.value) : "home.buy";
+      });
+    }
     form.querySelector("[data-cancel]")?.addEventListener("click", onClose);
     return form;
   };
@@ -861,11 +867,11 @@ export async function render(ctx) {
     const form = stringForm({
       onClose: close,
       onSave: async ({ key, text, namespace, description }) => {
-        let row = half?.key === key && half.namespace === namespace ? half : null;
+        let row = half?.asked === key && half.row.namespace === namespace ? half.row : null;
         if (!row) {
-          const made = await atKey(api(projectPath(slug, "/keys"), { method: "POST", body: { key, namespace, ...(description ? { description } : {}) } }));
+          const made = await atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}) }));
           row = { key_id: made.id, namespace: made.namespace, key: made.key, description: made.description || null, base_text: null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
-          half = row;
+          half = { asked: key, row };
           insert(row);
         }
         if (text) await storeSource(row, text);
@@ -873,8 +879,10 @@ export async function render(ctx) {
         // what was typed for the next one meanwhile stays
         const sent = Object.entries({ key, text, description }).filter(([name, value]) => form.elements[name].value.trim() === value.trim());
         for (const [name] of sent) form.elements[name].value = "";
-        if (sent.length === 3) form.elements.key.focus({ preventScroll: true });
-        announce(`${key} added`);
+        if (!form.elements.text.value) form.elements.key.placeholder = "home.buy";
+        // whoever leaves the key to the text goes on with the next text
+        if (sent.length === 3) form.elements[key ? "key" : "text"].focus({ preventScroll: true });
+        announce(`${row.key} added`);
       },
     });
     slot.replaceChildren(form);
