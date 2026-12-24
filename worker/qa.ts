@@ -1,5 +1,6 @@
 // QA checks comparing base text against a target translation.
 import { CATEGORIES, countedBlocks, extractVars, otherCases, unknownForms, validateIcu } from "./icu.ts";
+import { withoutInlineTags } from "./tags.ts";
 import { ApiError } from "./util.ts";
 
 export type QaIssue = { code: string; detail: string };
@@ -87,13 +88,16 @@ function missingForms(text: string, langTag: string): string[] {
 }
 
 // `langTag` is the language of the target.
-export function qaPair(source: string, target: string, langTag: string): QaIssue[] {
+export function qaPair(sourceText: string, targetText: string, langTag: string): QaIssue[] {
   const issues: QaIssue[] = [];
-  if (source && target === "") {
+  if (sourceText && targetText === "") {
     issues.push({ code: "empty_target", detail: "Source has text but target is empty" });
     return issues;
   }
-  if (!source || !target) return issues;
+  if (!sourceText || !targetText) return issues;
+  // what stands in <x id="1" equiv-text="{{ name }}"/> is no part of the message
+  const source = withoutInlineTags(sourceText);
+  const target = withoutInlineTags(targetText);
 
   const fault = faultOf(target);
   if (fault) issues.push({ code: "malformed_text", detail: fault });
@@ -128,10 +132,10 @@ export function qaPair(source: string, target: string, langTag: string): QaIssue
   }
 
   const trailing = (s: string) => /\s$/.test(s);
-  if (trailing(source) !== trailing(target)) {
+  if (trailing(sourceText) !== trailing(targetText)) {
     issues.push({
       code: "trailing_space_mismatch",
-      detail: trailing(source) ? "Target missing trailing whitespace of source" : "Target has trailing whitespace the source does not",
+      detail: trailing(sourceText) ? "Target missing trailing whitespace of source" : "Target has trailing whitespace the source does not",
     });
   }
 

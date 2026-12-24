@@ -46,7 +46,7 @@ msgstr "Nächster Bus"
 ## What gets lost
 
 - Comments and source references. Run `msgmerge de.po messages.pot -o de.po` after a pull to put the references back.
-- Flags. An entry marked `fuzzy` is left out and named, as `msgfmt` does it, and locodeck keeps the text it has.
+- Flags. An entry marked `fuzzy` is left out and named, as `msgfmt` does it, and locodeck keeps the text it has. The next `pull` writes the file without that entry, so check your fuzzy entries first.
 
 ## The same msgid twice
 
@@ -59,6 +59,8 @@ msgstr "Open"
 ```
 
 The sign in the middle is U+2404. gettext itself uses a character that cannot be seen.
+
+Up to version 0.4.1 such an entry had the key `Open`. That key stays in your project with its translations, also with `--prune`, and the new one starts empty. Copy the translations over, then delete the old key.
 
 ## Plural entries
 

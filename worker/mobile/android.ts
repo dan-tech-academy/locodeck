@@ -1,5 +1,6 @@
 // Android string resources (res/values*/strings.xml), read and written by the rules of aapt2, the
 // tool that compiles them (ResourceParser.cpp and ResourceUtils.cpp in the Android sources).
+import { attributesDiffer, pairTags } from "../tags.ts";
 import { err } from "../util.ts";
 import {
   QUANTITIES,
@@ -16,7 +17,7 @@ import {
   removeLines,
 } from "./shared.ts";
 import type { Edit, FileStrings, IsGone, LeftOut, Strings, Unread, WrittenFile } from "./shared.ts";
-import { NAMED, NODE, attributesDiffer, decodeEntities, pairTags, readXml } from "./xml.ts";
+import { NAMED, NODE, decodeEntities, readXml } from "./xml.ts";
 import type { Element, Entities } from "./xml.ts";
 
 // ---------- entities ----------

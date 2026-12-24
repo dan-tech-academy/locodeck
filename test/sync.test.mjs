@@ -280,6 +280,18 @@ test("push --prune deletes what its dry run listed, and nothing in another names
   assert.deepEqual(await p.all(), after);
 });
 
+test("push --prune keeps the key that an entry with a context had before", async () => {
+  // as an earlier version stored the file below: without its contexts
+  const p = await project("sync-context", { en: { Open: "Open", Home: "Home", old: "Old" }, vi: { Open: "Mở", Home: "Nhà", old: "Cũ" } });
+  const repo = repository(p, await p.key("read,write"));
+  repo.write("en.po", 'msgctxt "menu"\nmsgid "Open"\nmsgstr "Open"\n\nmsgid "Home"\nmsgstr "Home"\n');
+  const pushed = await repo.json("push", "--missing", "--prune");
+  assert.deepEqual(pushed.pruned_keys, ["old"]);
+  const after = await p.all();
+  assert.deepEqual(after.keys.map((k) => k.key).sort(), ["Home", "Open", "menu␄Open"].sort());
+  assert.deepEqual(after.vi, { Home: "Nhà", Open: "Mở" });
+});
+
 test("a dry run counts what the push then does, whatever the switches", async () => {
   for (const [i, switches] of [[], ["--missing"], ["--prune"], ["--missing", "--prune"]].entries()) {
     const p = await project(`sync-count-${i}`, { en: { a: "A", b: "B", c: "C", d: "D", old: "Old" }, vi: { a: "Một", b: "", old: "Cũ" } });
@@ -559,13 +571,13 @@ test("a push that stops half-way says how much is in and that it can run again",
     assert.deepEqual(instance.parts.map(({ data }) => Object.keys(data).length), [2000, 2000, 2000, 1000], "a part that had to wait goes up again");
 
     instance.parts.length = 0;
-    refusal = { status: 400, body: { error: { code: "validation", message: "Unbalanced braces in translation text.", details: { key: "k4000" } } } };
+    refusal = { status: 400, body: { error: { code: "validation", message: "Text of 'k4000': Unbalanced braces in translation text", details: { key: "k4000" } } } };
     const error = await repo.fails(1, "push");
-    assert.deepEqual(error, { code: "validation", message: `locales/en.json: Unbalanced braces in translation text. ${HALF}`, details: { key: "k4000" } });
+    assert.deepEqual(error, { code: "validation", message: `locales/en.json: Text of 'k4000': Unbalanced braces in translation text. ${HALF}`, details: { key: "k4000" } });
 
     // before anything is in, there is nothing to say about it
     instance.parts.length = 3;
-    assert.equal((await repo.fails(1, "push")).message, "locales/en.json: Unbalanced braces in translation text.");
+    assert.equal((await repo.fails(1, "push")).message, "locales/en.json: Text of 'k4000': Unbalanced braces in translation text");
   } finally {
     instance.close();
   }

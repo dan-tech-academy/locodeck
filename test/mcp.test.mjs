@@ -441,6 +441,9 @@ test("2026-07-28: a version the server does not speak is answered with those it 
   assert.deepEqual([refused.body.id, refused.body.error.code, refused.body.error.data], [7, -32022, { supported: VERSIONS, requested: "2099-01-01" }]);
   const byHeader = await rpc(state.token, { jsonrpc: "2.0", id: 8, method: "ping" }, { headers: other });
   assert.deepEqual([byHeader.status, byHeader.body.id, byHeader.body.error.code], [400, 8, -32022]);
+  // in a body it can be anything, even what cannot be turned into a text
+  const odd = await rpc(state.token, { jsonrpc: "2.0", id: 9, method: "ping", params: { _meta: { [`${META}protocolVersion`]: { toString: 1, valueOf: 1 } } } });
+  assert.deepEqual([odd.status, odd.body.id, odd.body.error.code, odd.body.error.data.requested], [400, 9, -32022, '{"toString":1,"valueOf":1}']);
   // a client that opens with a handshake speaks one of the versions that have it
   const init = await rpc(state.token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: MODERN, capabilities: {}, clientInfo: { name: "x", version: "1" } } });
   assert.equal(init.body.result.protocolVersion, "2025-11-25");

@@ -4,7 +4,7 @@ description: What Free, Plus and Pro include, how words and AI credits are count
 heading: What fits, and what happens when it does not.
 label: Plans and limits
 summary: Words, credits, rate limits and upgrades.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /pricing, /docs/teams, /docs/ai-translation
 ---
 
@@ -31,6 +31,7 @@ Your words are those of every text stored in every project you own: the base lan
 
 - Each text is split at the word boundaries of its language, so Japanese, Chinese and Thai count the words a dictionary has. Spaces and punctuation count nothing.
 - An ICU message counts as it is written. `Hello {name}` is 2 words, and `{count, plural, one {# item} other {# items}}` is 6.
+- The tags of an XLIFF text, such as `<x id="1"/>`, count nothing.
 - Deleting a key, a language or a project frees its words. So does shortening or clearing a text.
 
 ## What happens at a plan limit

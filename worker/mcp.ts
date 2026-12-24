@@ -900,8 +900,10 @@ export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Re
   const version = headerVersion ?? inBody;
   if (!differ && version !== undefined && !MCP_PROTOCOL_VERSIONS.includes(version as string)) {
     const supported = MCP_PROTOCOL_VERSIONS;
-    const message = `Unsupported protocol version: ${version} (supported: ${supported.join(", ")})`;
-    return json(rpcError(idOf(body), UNSUPPORTED_PROTOCOL_VERSION, message, { supported, requested: String(version) }), 400);
+    // in a body it can be anything
+    const requested = typeof version === "string" ? version : JSON.stringify(version);
+    const message = `Unsupported protocol version: ${requested} (supported: ${supported.join(", ")})`;
+    return json(rpcError(idOf(body), UNSUPPORTED_PROTOCOL_VERSION, message, { supported, requested }), 400);
   }
   if (differ || REQUEST_VERSIONS.includes(version as string)) return handleRequest(ctx, body, (name) => c.req.header(name) || undefined);
 

@@ -1647,6 +1647,12 @@ test("PO and XLIFF imports name what is not translated yet, and keep what the pr
   assert.deepEqual([base.created_keys, base.unchanged, base.left_out], [1, 1, []]);
   assert.equal((await texts("en")).hi, 'Hi <x id="1" equiv-text="{{name}}"/>');
 
+  // a text that no app could show stops the file, and the answer says which
+  const broken = await api(`${at}/import`, { method: "POST", token: state.token, body: { language: "en", format: "flat-json", data: { fine: "Fine", who: "{g, select, male {He}}" } } });
+  assert.equal(broken.status, 400);
+  assert.deepEqual(broken.body.error, { code: "validation", message: "Text of 'who': Select block for 'g' must include an 'other' case", details: { key: "who" } });
+  assert.ok(!("fine" in (await texts("en"))));
+
   // the answer for a format that leaves nothing out has no such list
   const csv = await post(`${at}/import`, { language: "vi", format: "csv", data: "key,text\nopen,Mở\n" });
   assert.ok(!("left_out" in csv));

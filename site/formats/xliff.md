@@ -33,7 +33,7 @@ Only strings that have a translation are in the file. Fill the gaps with machine
 - The `id` becomes the key and the `<target>` becomes the text.
 - An empty `<target/>` means not translated, and clears the text in locodeck. Add `--missing` to keep it.
 - A unit without any `<target>` is left out and named, and locodeck keeps the text it has. In the file of your base language, the `<source>` is the text.
-- Inline tags such as `<x id="1"/>` and `<g id="2">` stay in the text as they are written, and an export writes them back as tags. The [QA checks](/docs/review-and-qa#qa-checks) do not look for a lost one.
+- Inline tags such as `<x id="1"/>` and `<g id="2">` stay in the text as they are written, and an export writes them back as tags. The [QA checks](/docs/review-and-qa#qa-checks) do not look for a lost one. A machine translation that changed or lost a tag is not stored.
 - CDATA sections and entities such as `&#233;` are read as their characters.
 - Notes, states and the marks of translation tools, such as `<mrk mtype="seg">`, are ignored. The text inside a mark is kept.
 

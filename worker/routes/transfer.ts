@@ -30,7 +30,7 @@ import { usableAnswer, validateIcu } from "../icu.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
 import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
+import { ApiError, err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -71,7 +71,12 @@ transferRoutes.post("/:slug/import", async (c) => {
   for (const e of file.entries) {
     checkKey(e.key);
     if (e.key === "") continue;
-    validateIcu(e.text);
+    try {
+      validateIcu(e.text);
+    } catch (error) {
+      if (error instanceof ApiError) throw err(error.status, error.code, `Text of '${e.key}': ${error.message}`, { key: e.key });
+      throw error;
+    }
     byKey.set(e.key, e);
   }
   const entries = [...byKey.values()];
@@ -428,7 +433,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
             target_lang: tgtLang,
           })) as { translated_text?: string };
           // an answer that no app could show is as good as none, and does not mean that the model is down
-          const text = usableAnswer(result?.translated_text);
+          const text = usableAnswer(result?.translated_text, r.source_text);
           if (text) {
             items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
             translatedChars += mtChars(r.source_text);

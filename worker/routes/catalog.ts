@@ -875,7 +875,7 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
               target_lang: t.tag.split("-")[0].toLowerCase(),
             })) as { translated_text?: string };
             // a text that no app could show is as good as none: the language stays missing
-            mtText = usableAnswer(result?.translated_text);
+            mtText = usableAnswer(result?.translated_text, src.text);
           } finally {
             if (!mtText) await refundMt(env, reservation, reservation.chars);
           }

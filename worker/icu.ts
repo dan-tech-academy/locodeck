@@ -3,6 +3,7 @@
 // offset:1 too. A {var, select, ...} is checked and never formatted.
 // validateIcu runs at write time so malformed messages are rejected early;
 // formatIcu does what the SDK does in the browser (public/sdk/locodeck.js): change both together.
+import { inlineTags, withoutInlineTags } from "./tags.ts";
 import { err } from "./util.ts";
 
 // `bodies` are the places in the text of what the cases hold
@@ -112,7 +113,7 @@ function checkBlocks(read: string, kinds: Block["kind"][]): void {
 }
 
 export function validateIcu(text: string): void {
-  checkBlocks(readable(text), ["plural", "selectordinal", "select"]);
+  checkBlocks(readable(withoutInlineTags(text)), ["plural", "selectordinal", "select"]);
 }
 
 export function extractPluralBlocks(text: string): Block[] {
@@ -121,7 +122,8 @@ export function extractPluralBlocks(text: string): Block[] {
 
 // The blocks that choose by a number: plurals and ordinals.
 export function countedBlocks(text: string): Block[] {
-  return blocksOf(readable(text), text).filter((b) => b.kind !== "select");
+  const message = withoutInlineTags(text);
+  return blocksOf(readable(message), message).filter((b) => b.kind !== "select");
 }
 
 // the forms that a number can lead to, in the order of CLDR
@@ -133,13 +135,14 @@ export function unknownForms(text: string): string[] {
   return [...new Set(names)].filter((name) => !CATEGORIES.includes(name) && !/^=\d+$/.test(name));
 }
 
-// What machine translation gave for a text, or "" when no app could show it: the model breaks plurals,
-// for example by translating "one" and "other". It then counts as no answer.
-export function usableAnswer(text: string | undefined): string {
+// What machine translation gave for `source`, or "" when no app could show it: the model breaks plurals,
+// for example by translating "one" and "other", and tags such as <x id="1"/>. It then counts as no answer.
+export function usableAnswer(text: string | undefined, source: string): string {
   if (!text) return "";
+  const tags = (of: string) => inlineTags(of).map(([tag]) => tag).sort().join();
   try {
     validateIcu(text);
-    return unknownForms(text).length ? "" : text;
+    return unknownForms(text).length || tags(text) !== tags(source) ? "" : text;
   } catch {
     return "";
   }

@@ -128,7 +128,11 @@ msgctxt "only a context"
 msgid ""
 msgstr "Không có msgid"
 `;
-  const { texts, reasons } = read("po", file);
+  const { texts, reasons, has } = read("po", file);
+  // a project of an earlier version has the entry of a context under its msgid alone
+  const menu = read("po", 'msgctxt "menu"\nmsgid "Close"\nmsgstr "Đóng"\n#, fuzzy\nmsgctxt "menu"\nmsgid "Quit"\nmsgstr "Thoát?"\n');
+  assert.deepEqual(["menu␄Close", "Close", "Quit", "Open"].map(menu.has), [true, true, true, false]);
+  assert.ok(has("Open") && !has("door"));
   assert.deepEqual(texts, { Open: "Mở", 'door "A"␄Open': "Đang mở", "␄Open": "Trống", "only a context␄": "Không có msgid" });
   assert.deepEqual(reasons, {});
   assert.equal(write("po", texts), file);

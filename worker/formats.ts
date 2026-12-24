@@ -1,7 +1,8 @@
 import { MOBILE_FORMATS, isMobileFormat } from "./mobile/index.ts";
 import type { FileStrings, MobileFormat } from "./mobile/index.ts";
-import { NAMED, NODE, attributeNames, attributesDiffer, decodeEntities, pairTags, readXml } from "./mobile/xml.ts";
+import { NAMED, NODE, decodeEntities, readXml } from "./mobile/xml.ts";
 import type { Element } from "./mobile/xml.ts";
+import { INLINE, inlineTags } from "./tags.ts";
 import { err } from "./util.ts";
 
 export type Entry = { key: string; text: string; source?: string; ns?: string };
@@ -179,6 +180,7 @@ export function parsePo(data: string): FileStrings {
   const entries: Entry[] = [];
   const leftOut = new Map<string, string>();
   const plurals: string[] = [];
+  const withContext = new Set<string>();
   let entry: { msgctxt?: string; msgid?: string; msgstr?: string; plural?: boolean; fuzzy?: boolean } = {};
   // the text that a line with nothing but a string goes on with; those of the plural forms go nowhere
   let current: "msgctxt" | "msgid" | "msgstr" | null = null;
@@ -190,6 +192,7 @@ export function parsePo(data: string): FileStrings {
     // an empty context is one too, and the header has none
     const key = msgctxt === undefined ? msgid : msgctxt + CONTEXT_END + msgid;
     if (key === "") return;
+    if (msgctxt !== undefined) withContext.add(msgid);
     if (entry.fuzzy) leftOut.set(key, "is marked fuzzy");
     else if (entry.plural) plurals.push(key);
     else entries.push({ key, text: msgstr ?? "" });
@@ -237,7 +240,10 @@ export function parsePo(data: string): FileStrings {
       { plural_entries: plurals.length },
     );
   }
-  return fileStrings(entries, leftOut);
+  // Up to 0.4.1 the key of an entry with a context was its msgid alone, and a project can still have its
+  // translations there. The file does not lack that key, or `push --prune` would delete them.
+  const file = fileStrings(entries, leftOut);
+  return { ...file, has: (key) => file.has!(key) || withContext.has(key) };
 }
 
 // ---------- XLIFF 1.2 (minimal trans-unit catalog) ----------
@@ -249,38 +255,6 @@ function xmlEscape(s: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
-}
-
-// The inline elements of XLIFF 1.2 stand in a text as they are written: Hi <x id="1"/>. <mrk> is not among
-// them: translation tools put it around a sentence or a term, and it is no part of the app's text. This
-// finds what looks like one and can stand in a file as it is: no prefix and no namespace, which the new
-// file would not declare, and no & or < in a value.
-const INLINE = new Set(["g", "x", "bx", "ex", "bpt", "ept", "ph", "it", "sub"]);
-const VALUE = ['"', "'"].map((quote) => `${quote}(?:[^${quote}<&]|&(?:amp|lt|gt|quot|apos|#\\d+|#x[\\da-fA-F]+);)*${quote}`).join("|");
-const INLINE_TAG = new RegExp(`<(/?)(${[...INLINE].join("|")})((?:\\s+(?!xmlns\\b)(?:xml:)?[A-Za-z_][\\w.-]*\\s*=\\s*(?:${VALUE}))*)\\s*(/?)>`, "g");
-// what tells an inline element from a tag of HTML
-const hasId = (attrs: string) => attributeNames(attrs).includes("id");
-// those that hold code of the app, where <sub>, which has no id in XLIFF, marks a text to translate
-const CODE = new Set(["bpt", "ept", "ph", "it"]);
-
-// The tags of a text that are inline elements, each closed in its turn. Others are plain characters.
-function inlineTags(text: string): RegExpExecArray[] {
-  const found = ([...text.matchAll(INLINE_TAG)] as RegExpExecArray[]).filter((tag) => attributesDiffer(tag[3]));
-  const pairs = pairTags(found);
-  const elements = new Set<RegExpExecArray>();
-  // the elements around a tag, the innermost last
-  const around: { name: string; end: number }[] = [];
-  for (const tag of found) {
-    const end = pairs.get(tag);
-    if (!end) continue;
-    while (around.length && around[around.length - 1].end < tag.index) around.pop();
-    const [, , name, attrs] = tag;
-    const inCode = name === "sub" && CODE.has(around[around.length - 1]?.name);
-    if (!inCode && !hasId(attrs)) continue;
-    elements.add(tag).add(end);
-    if (end !== tag) around.push({ name, end: end.index });
-  }
-  return found.filter((tag) => elements.has(tag));
 }
 
 // A text as the content of a <source> or <target>

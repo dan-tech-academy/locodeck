@@ -148,10 +148,10 @@ test("an empty case prints nothing", () => {
 });
 
 test("reading a long hostile text takes no time", () => {
-  for (const text of ["{a,select,b{".repeat(8000) + "}}".repeat(8000), "{a,plural,other{".repeat(6000) + "}}".repeat(6000), "'{".repeat(50_000), "''{".repeat(30_000), `{a,select,${"b ".repeat(50_000)}{x}}`]) {
+  for (const text of ["{a,select,b{".repeat(8000) + "}}".repeat(8000), "{a,plural,other{".repeat(6000) + "}}".repeat(6000), "'{".repeat(50_000), "''{".repeat(30_000), `{a,select,${"b ".repeat(50_000)}{x}}`, "<x ".repeat(30_000), `<x${' a="{"'.repeat(15_000)}`, '<g id="1">'.repeat(10_000), "</g>".repeat(25_000)]) {
     const start = performance.now();
     qaPair(text, text, "ar");
-    usableAnswer(text);
+    usableAnswer(text, text);
     assert.ok(performance.now() - start < 2000, `${text.slice(0, 20)} took ${Math.round(performance.now() - start)} ms`);
   }
 });
@@ -159,10 +159,17 @@ test("reading a long hostile text takes no time", () => {
 // ---------- machine translation ----------
 
 test("an answer of the model that no app could show counts as none", () => {
-  for (const text of ["Xin chào {name}", "{n, plural, =0 {không} one {một} other {# xe}}", "l'{name}"]) assert.equal(usableAnswer(text), text);
+  for (const text of ["Xin chào {name}", "{n, plural, =0 {không} one {một} other {# xe}}", "l'{name}"]) assert.equal(usableAnswer(text, text), text);
   for (const text of [undefined, "", "{name", "{count, plural, one {%d x} other}", "{n, plural, eins {x} other {y}}", "{n, plural, one {x} andere {y}}", "{n, selectordinal, erste {x} other {y}}", "{g, select, er {x} sie {y}}"]) {
-    assert.equal(usableAnswer(text), "", String(text));
+    assert.equal(usableAnswer(text, "Hello"), "", String(text));
   }
+  // the tags have to be those of the source, in any order
+  const source = 'Hi <g id="1">you</g> <x id="2"/>';
+  assert.equal(usableAnswer('<x id="2"/> <g id="1">bạn</g> ơi', source), '<x id="2"/> <g id="1">bạn</g> ơi');
+  for (const text of ["Chào bạn", 'Chào <g id="1">bạn</g> <x id="2"/ >', 'Chào <g id="1">bạn <x id="2"/>', 'Chào <g id="1">bạn</g> <x id="3"/>']) {
+    assert.equal(usableAnswer(text, source), "", text);
+  }
+  assert.equal(usableAnswer('Chào <x id="1"/>', "Hi"), "");
 });
 
 // ---------- checks ----------
@@ -214,6 +221,18 @@ test("a check names the plural forms that a language needs and a translation lac
   assert.deepEqual(forms("{n, selectordinal, one {#st} other {#th}}", "en", "{n}"), ["missing_plural_form two", "missing_plural_form few"]);
   assert.deepEqual(forms("{n, selectordinal, other {#.}}", "de", "{n}"), []);
   assert.deepEqual(forms("{n, plural, other {# b}} {m, plural, other {# c}}", "en", "{n} {m}"), ["missing_plural_form one"]);
+});
+
+test("what stands in a tag of XLIFF is no part of the message", () => {
+  const icu = (end) => `Updated <x id="ICU" equiv-text="{minutes, plural, =0 {just now} other {{{minutes}} minutes ago}}"/>${end}`;
+  assert.deepEqual(found(icu(""), icu(""), "ru"), []);
+  validateIcu('Hi <x id="INTERPOLATION" equiv-text="{{ &apos;}&apos; }}"/>');
+  refused('Hi <x id="1" equiv-text="{"/> {', "Unbalanced braces in translation text");
+  // a translation tool may shorten the tag, and move it to the end
+  assert.deepEqual(found('Hi <x id="1" equiv-text="{{ name }}, %d"/> you', 'You, hi <x id="1"/>', "en"), []);
+  // a plural beside a tag is still looked at
+  const stops = "{n, plural, one {# stop} other {# stops}}";
+  assert.deepEqual(found(`<x id="1"/>${stops}`, `<x id="1"/>${stops}`, "pl"), ["missing_plural_form few", "missing_plural_form many"]);
 });
 
 test("a check names a plural form that no language has", () => {

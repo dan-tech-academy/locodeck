@@ -1,5 +1,5 @@
 // XML as translation files have it (Android's strings.xml, XLIFF): every element with its place in the
-// file, the entities, and the tags of a text that can stand in a file as elements.
+// file, and the entities.
 import { Unfit, invalidFile } from "./shared.ts";
 
 export type Element = {
@@ -88,43 +88,4 @@ export function decodeEntities(text: string, entities: Entities, keepUnknown = f
     const code = parseInt(dec ?? hex, dec ? 10 : 16);
     return isCharacter(code) ? String.fromCodePoint(code) : all;
   });
-}
-
-// ---------- tags in a text ----------
-
-// The tags of a text that can be elements in XML, each start tag with the end tag that closes it in its
-// turn, and one that is empty (<x/>) with itself. The rest are plain characters. `tags` are matches of a
-// pattern whose groups are the slash of an end tag, the name, the attributes and the slash of an empty one.
-export function pairTags(tags: RegExpExecArray[]): Map<RegExpExecArray, RegExpExecArray> {
-  const pairs = new Map<RegExpExecArray, RegExpExecArray>();
-  const open: RegExpExecArray[] = [];
-  const waiting = new Map<string, number>();
-  const count = (name: string, by: number) => waiting.set(name, (waiting.get(name) ?? 0) + by);
-  for (const tag of tags) {
-    const [, closing, name, attrs, alone] = tag;
-    if (!closing) {
-      if (alone) pairs.set(tag, tag);
-      else {
-        open.push(tag);
-        count(name, 1);
-      }
-    } else if (!attrs && !alone && waiting.get(name)) {
-      for (;;) {
-        const last = open.pop()!;
-        count(last[2], -1);
-        if (last[2] !== name) continue;
-        pairs.set(last, tag);
-        break;
-      }
-    }
-  }
-  return pairs;
-}
-
-export const attributeNames = (attrs: string): string[] => [...attrs.matchAll(/([\w.:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].map((m) => m[1]);
-
-// Whether no attribute of a tag is there twice, which XML does not take
-export function attributesDiffer(attrs: string): boolean {
-  const names = attributeNames(attrs);
-  return new Set(names).size === names.length;
 }

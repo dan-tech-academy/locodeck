@@ -294,6 +294,9 @@ test("words are counted with the language's word boundaries", () => {
   assert.equal(countWords("สวัสดีครับ", "th"), 2);
   // ICU messages count as written
   assert.equal(countWords("{count, plural, one {# item} other {# items}}", "en"), 6);
+  // a tag of XLIFF is no word, whatever its attributes say; one of HTML counts as written
+  assert.equal(countWords('Hello <x id="INTERPOLATION" equiv-text="{{ user.name }}"/>, <g id="1" ctype="x-a">see you</g>', "en"), 3);
+  assert.equal(countWords("Hello <b>you</b>", "en"), 4);
   // a tag the API accepts that is no valid locale counts with the root locale's boundaries
   assert.equal(countWords("Find your bus", "en-a1"), 3);
 });
