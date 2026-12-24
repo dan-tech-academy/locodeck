@@ -1353,16 +1353,22 @@ commands.qa = async ({ flags, jsonMode }) => {
   if (!lang) die("usage: locodeck qa --lang <tag> [--namespace ns]", 2, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
-  const qs =
-    `?language=${encodeURIComponent(lang)}` +
-    (namespace ? `&namespace=${encodeURIComponent(namespace)}` : "");
-  const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa${qs}`, { token, baseUrl, jsonMode });
-  if (jsonMode) return out(res, jsonMode);
-  if (res.data.length === 0) {
+  // a page of 200 findings looks at up to 1,000 keys, so a large project takes few requests
+  const data = [];
+  let res;
+  let cursor = null;
+  do {
+    const qs = new URLSearchParams({ language: lang, limit: "200", ...(namespace ? { namespace } : {}), ...(cursor ? { cursor } : {}) });
+    res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa?${qs}`, { token, baseUrl, jsonMode });
+    data.push(...res.data);
+    cursor = res.next_cursor;
+  } while (cursor);
+  if (jsonMode) return out({ ...res, data }, jsonMode);
+  if (data.length === 0) {
     process.stdout.write(`no issues for ${lang}\n`);
     return;
   }
-  for (const row of res.data) {
+  for (const row of data) {
     process.stdout.write(`${row.key} [${row.language}]\n`);
     for (const i of row.issues) process.stdout.write(`  ${i.code}: ${i.detail}\n`);
   }

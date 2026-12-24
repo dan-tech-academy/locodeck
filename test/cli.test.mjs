@@ -1501,3 +1501,28 @@ test("cli push --file takes a .po file in a repository linked to JSON files", as
   assert.equal(error.code, "validation");
   assert.match(error.message, /Gettext plural entries are not supported/);
 });
+
+// ---------- commands that take more than one request ----------
+
+test("cli qa checks every key of a project, however many there are", async () => {
+  await api("/v1/projects", { method: "POST", token: state.token, body: { name: "CLI QA", slug: "cli-qa", base_language: "en" } });
+  await api("/v1/projects/cli-qa/languages", { method: "POST", token: state.token, body: { tag: "vi", name: "Tiếng Việt" } });
+  const names = Array.from({ length: 1100 }, (_, i) => `k${String(i).padStart(4, "0")}`);
+  const load = (language, text) =>
+    api("/v1/projects/cli-qa/import", { method: "POST", token: state.token, body: { language, format: "flat-json", data: Object.fromEntries(names.map((key) => [key, text(key)])) } });
+  assert.equal((await load("en", () => "Hi {name}")).status, 200);
+  // one lost placeholder at the start, one at the very end, and more findings in between than a page holds
+  const lost = ["k0000", ...names.slice(300, 560), "k1099"];
+  assert.equal((await load("vi", (key) => (lost.includes(key) ? "Chào" : "Chào {name}"))).status, 200);
+
+  const report = cliJson(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir);
+  assert.deepEqual(Object.keys(report), ["language", "data", "next_cursor"]);
+  assert.deepEqual([report.language, report.next_cursor], ["vi", null]);
+  assert.deepEqual(report.data.map((row) => row.key), lost);
+  assert.deepEqual(report.data[0].issues, [{ code: "missing_placeholder", detail: "{name}" }]);
+  const shown = cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir);
+  assert.ok(shown.stdout.endsWith("k1099 [vi]\n  missing_placeholder: {name}\n"), shown.stdout.slice(-200));
+
+  assert.equal((await load("vi", () => "Chào {name}")).status, 200);
+  assert.equal(cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir).stdout, "no issues for vi\n");
+});
