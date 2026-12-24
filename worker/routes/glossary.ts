@@ -30,6 +30,11 @@ const fold = (term: string) => term.normalize("NFC").toLowerCase().replaceAll("Ï
 // Terms, notes and translations are one line each.
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
+// Whether an entry is one that a change of the glossary names, by its ID or by its term.
+export function namesEntry(change: { id?: string; term?: string }, entry: { id: string; term: string }): boolean {
+  return change.id === undefined ? fold(oneLine(change.term ?? "")) === fold(entry.term) : change.id === entry.id;
+}
+
 async function readGlossary(db: D1Database, projectId: string): Promise<Glossary> {
   const [project, languages, terms, texts] = await db.batch<any>([
     db.prepare("SELECT glossary_revision FROM projects WHERE id = ?").bind(projectId),

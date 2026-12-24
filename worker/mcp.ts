@@ -8,6 +8,7 @@ import { hasScope, internalActors, pausedKeyError, type Actor } from "./auth.ts"
 import { OAUTH_SCOPES, resolveMcpActor } from "./oauth.ts";
 import { chargeRequest } from "./limits.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat } from "./mobile/index.ts";
+import { GLOSSARY_MAX_CHANGES, namesEntry } from "./routes/glossary.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { VERSION, json } from "./util.ts";
 
@@ -41,6 +42,7 @@ const INSTRUCTIONS = [
   "locodeck is a translation management system: projects hold languages, keys (grouped in namespaces, default \"default\") and one translation per key and language.",
   "Start with list_projects, then get_project for its languages and progress.",
   "Read strings with list_translations (missing: true lists keys still untranslated in the languages you pass; base_text is the source).",
+  "Before you write or judge translations, read get_glossary: its words are translated one way everywhere, or never.",
   "Write with set_translations, which creates missing keys. Texts use ICU MessageFormat: keep placeholders such as {name} and plural blocks such as {count, plural, one {# item} other {# items}} intact.",
   "Check work with run_qa, and mark translations reviewed with review_translation.",
   "A tool error with code quota_exceeded means a daily limit is used up until 00:00 UTC: stop the writes it names and tell the user instead of retrying.",
@@ -80,7 +82,8 @@ type Schema = {
   description?: string;
   properties?: Record<string, Schema>;
   required?: string[];
-  additionalProperties?: boolean;
+  // a schema is what every property without one of its own has to be
+  additionalProperties?: boolean | Schema;
   items?: Schema;
   enum?: unknown[];
   minLength?: number;
@@ -105,15 +108,12 @@ function validate(schema: Schema, value: unknown, path: string): string | null {
       }
       for (const [name, v] of Object.entries(obj)) {
         // own properties only: "constructor" or "toString" are unknown arguments, not inherited schemas
-        const sub = Object.hasOwn(props, name) ? props[name] : undefined;
-        if (!sub) {
-          if (schema.additionalProperties === false) {
-            const allowed = Object.keys(props);
-            return `Unknown argument: ${path ? `${path}.` : ""}${name}${allowed.length ? ` (accepted: ${allowed.join(", ")})` : ""}`;
-          }
-          continue;
+        const sub = Object.hasOwn(props, name) ? props[name] : schema.additionalProperties;
+        if (sub === false) {
+          const allowed = Object.keys(props);
+          return `Unknown argument: ${path ? `${path}.` : ""}${name}${allowed.length ? ` (accepted: ${allowed.join(", ")})` : ""}`;
         }
-        if (v === undefined || v === null) continue;
+        if (typeof sub !== "object" || v === undefined || v === null) continue;
         const problem = validate(sub, v, path ? `${path}.${name}` : name);
         if (problem) return problem;
       }
@@ -294,7 +294,7 @@ const TOOLS: Tool[] = [
     name: "get_project",
     title: "Get project",
     description:
-      "Show a project: its languages (the base language first) with translation progress per language, key count and whether automatic machine translation is on.",
+      "Show a project: its languages (the base language first) with translation progress per language, key count, whether automatic machine translation is on, and about: what the project says its app is, for whom, and how it speaks to them. Read about before you write translations.",
     scope: "read",
     annotations: read,
     inputSchema: obj({ project: PROJECT }),
@@ -306,6 +306,7 @@ const TOOLS: Tool[] = [
         id: project.id,
         slug: project.slug,
         name: project.name,
+        about: project.about,
         auto_mt: project.auto_mt,
         key_count: project.key_count,
         languages: stats.languages,
@@ -334,13 +335,20 @@ const TOOLS: Tool[] = [
   {
     name: "update_project",
     title: "Update project",
-    description: "Rename a project, or turn automatic machine translation of new base-language strings on or off.",
+    description:
+      "Rename a project, say what its app is (about), or turn automatic machine translation of new base-language strings on or off. Machine translation reads about, so write it before the first run, from what you know about the app.",
     scope: "write",
     userOnly: true,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj({
       project: PROJECT,
       name: { type: "string", minLength: 1, maxLength: 200, description: "New display name." },
+      about: {
+        type: "string",
+        maxLength: 500,
+        description:
+          'What the app is, who uses it and how it speaks to them, e.g. "A bus ticket app for students. Friendly and short." An empty text clears it.',
+      },
       auto_mt: {
         type: "boolean",
         description:
@@ -348,7 +356,7 @@ const TOOLS: Tool[] = [
       },
     }),
     async run(ctx, a) {
-      return api(ctx, "PATCH", await projectPath(ctx, a), { body: { name: a.name, auto_mt: a.auto_mt } });
+      return api(ctx, "PATCH", await projectPath(ctx, a), { body: { name: a.name, about: a.about, auto_mt: a.auto_mt } });
     },
   },
   {
@@ -367,6 +375,57 @@ const TOOLS: Tool[] = [
     ),
     async run(ctx, a) {
       return api(ctx, "POST", `${await projectPath(ctx, a)}/languages`, { body: { tag: a.tag, name: a.name } });
+    },
+  },
+  {
+    name: "get_glossary",
+    title: "Get glossary",
+    description:
+      "Show the project's glossary: words that are translated one way everywhere (translations, by language tag), or never (keep: true), such as the name of the product; note says what a word means. Read it before you write or review translations yourself, and use its words in the grammatical form the sentence needs. machine_translate follows it by itself.",
+    scope: "read",
+    annotations: read,
+    inputSchema: obj({ project: PROJECT }),
+    async run(ctx, a) {
+      return api(ctx, "GET", `${await projectPath(ctx, a)}/glossary`);
+    },
+  },
+  {
+    name: "update_glossary",
+    title: "Update glossary",
+    description:
+      "Add, change or remove glossary entries: up to 100 to set and 100 to remove, all of them or none. Use it when the user settles how a word is translated or that a name stays as it is, and when you find one word translated in several ways. An entry is found by its term, whatever the case of its letters, or by its id, which also lets you change the term; one that is not there is added. Fields you leave out stay as they are. Translations that exist do not change by themselves: write those that should follow with set_translations or machine_translate. Returns the entries that were set.",
+    scope: "write",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: obj({
+      project: PROJECT,
+      set: {
+        type: "array",
+        maxItems: GLOSSARY_MAX_CHANGES,
+        description: "Entries to add or change. Each needs a term or an id.",
+        items: obj({
+          id: { type: "string", minLength: 1, maxLength: 100, description: "ID of an entry from get_glossary, to change its term." },
+          term: { type: "string", minLength: 1, maxLength: 100, description: 'The word or phrase in the base language, e.g. "stop".' },
+          note: { type: "string", maxLength: 200, description: 'What it means here, e.g. "where a bus halts". An empty text clears it.' },
+          keep: { type: "boolean", description: "true: never translated, as for a product name. Such an entry has no translations." },
+          translations: {
+            type: "object",
+            description: 'Its translation for each language tag, e.g. {"vi": "trạm", "de": "Haltestelle"}. Languages you leave out stay; an empty text takes one away.',
+            additionalProperties: { type: "string", maxLength: 100 },
+          },
+        }),
+      },
+      remove: {
+        type: "array",
+        maxItems: GLOSSARY_MAX_CHANGES,
+        items: { type: "string", minLength: 1, maxLength: 100 },
+        description: "Terms or ids of entries to delete. One that is not there is no error.",
+      },
+    }),
+    async run(ctx, a) {
+      if (!a.set?.length && !a.remove?.length) throw new ToolFailure("Nothing to change: pass set or remove");
+      const set = ((a.set ?? []) as Args[]).map(dropNulls);
+      const { data, limit } = await api(ctx, "PATCH", `${await projectPath(ctx, a)}/glossary`, { body: { set, remove: a.remove } });
+      return { data: data.filter((entry: { id: string; term: string }) => set.some((change) => namesEntry(change, entry))), limit };
     },
   },
   {
@@ -422,7 +481,7 @@ const TOOLS: Tool[] = [
     name: "set_translations",
     title: "Set translations",
     description:
-      "Create or update translations in bulk: up to 500 items in at most 10 language and namespace combinations. Keys that do not exist yet are created. A changed text becomes 'translated'; an unchanged one keeps its state, so approvals survive. An empty text clears the translation. Everything is written in one transaction: when the call fails, nothing is written. When the project translates automatically and you have the translate scope, changed base-language texts are machine translated in the background into the languages where their translation is empty, at most 40 model calls per call, one per empty translation; auto_mt.skipped_keys counts the keys left for machine_translate.",
+      "Create or update translations in bulk: up to 500 items in at most 10 language and namespace combinations. Keys that do not exist yet are created. A changed text becomes 'translated'; an unchanged one keeps its state, so approvals survive. An empty text clears the translation. Everything is written in one transaction: when the call fails, nothing is written. When the project translates automatically and you have the translate scope, changed base-language texts are machine translated in the background into the languages where their translation is empty, at most 40 texts per call, one per empty translation; auto_mt.skipped_keys counts the keys left for machine_translate.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
@@ -463,7 +522,7 @@ const TOOLS: Tool[] = [
   {
     name: "update_key",
     title: "Update key",
-    description: "Rename a key, move it to another namespace, or set its description (context shown to translators).",
+    description: "Rename a key, move it to another namespace, or set its description: context that translators see and machine translation reads.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
@@ -510,7 +569,7 @@ const TOOLS: Tool[] = [
     name: "machine_translate",
     title: "Machine translate",
     description:
-      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. Results are marked as machine translations for review. failed_keys lists keys the model gave no answer for, or one with broken braces or plurals: nothing is stored for them and they would fail again, so write them with set_translations. The instance caps the characters sent to the model per UTC day: the result's mt_quota shows the limit and what is used, deferred_keys lists keys left for after the reset, and a quota_exceeded error means nothing fits until 00:00 UTC. On an instance with plans, each string also costs the project owner's AI credits, one per word of its source text: credits shows what is left, deferred_keys also lists keys the credits did not cover, and a plan_limit error means the credits cover none.",
+      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. Results are marked as machine translations for review. The model reads each key's description (update_key), what the project says about its app (update_project) and the glossary (update_glossary): fill these in first, and the texts fit the app. failed_keys lists keys without an answer an app could show, for example because it lost a placeholder: nothing is stored for them and they are likely to fail again, so write them with set_translations. The characters sent to the model per UTC day are capped for the account that owns the project and for the instance: the result's mt_quota shows the limit with less left and what is used, deferred_keys lists keys left for after the reset, and a quota_exceeded error means nothing fits until 00:00 UTC. On an instance with plans, each string also costs the project owner's AI credits, one per word of its source text: credits shows what is left, deferred_keys also lists keys the credits did not cover, and a plan_limit error means the credits cover none.",
     scope: "translate",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: obj(
