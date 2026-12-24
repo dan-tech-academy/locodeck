@@ -249,9 +249,10 @@ async function correctMt(env: Bindings, { day, metrics }: MtReservation, chars: 
 
 // The model reads more than the text: how to translate, the key and its description, the words of the
 // glossary, and all of it again when an answer was wrong. For ordinary texts that comes to fewer tokens
-// than these for each character, and a token it writes costs as much as three that it reads. What costs more,
-// such as thousands of short texts with long descriptions, counts for as many characters as it costs, or the
-// limits would not bound the bill: at these numbers 1,000,000 characters are about $0.80.
+// than these for each character, and to about a tenth more when pictures, near strings and memory go along.
+// A token it writes costs as much as three that it reads. What costs more, such as thousands of short texts
+// with long descriptions, counts for as many characters as it costs, or the limits would not bound the bill:
+// at these numbers 1,000,000 characters are about $0.80.
 const READ_TOKENS_PER_CHAR = 8;
 const READ_TOKENS_PER_WRITTEN = 3;
 

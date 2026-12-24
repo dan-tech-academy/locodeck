@@ -1009,7 +1009,7 @@ const model = (answer) => {
     asked: 0,
     async run(_name, { messages }) {
       ai.asked++;
-      const translations = JSON.parse(messages[1].content).map(({ n }) => ({ n, text: answer }));
+      const translations = JSON.parse(messages[1].content).texts.map(({ n }) => ({ n, text: answer }));
       return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
     },
   };
