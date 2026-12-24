@@ -223,6 +223,36 @@ function withMark(answer: string, sample: Sample | null): string {
   return plain.replace(NUMBER, (all, written) => (written && numberOf(written) === sample.number ? sample.mark : all));
 }
 
+// ---------- apostrophes ----------
+
+// Libraries for ICU messages take an apostrophe right before one of these signs for the start of a quote: of
+// "d'{name}" they print the braces, of "l'<b>app</b>" the tags, and "qu'#" in a plural they cannot read at
+// all. worker/icu.ts reads them as people mean them, so no check finds that. French and Italian have such
+// apostrophes all the time, and ’ means nothing to a library. The number of a sample becomes a sign as well.
+const SIGNS = "[{}<#]";
+const SIGNS_AND_DIGITS = "[{}<#\\p{Nd}]";
+const quotesBefore = (signs: string) => ({
+  // the first part of each keeps the attributes of a tag out of it
+  pair: new RegExp(`(<\\/?[A-Za-z\\d][^<>]*>)|(?<![\\p{L}\\p{M}'])'(?=${signs})([^']*)'(?![\\p{L}\\p{M}'])`, "gu"),
+  any: new RegExp(`(<\\/?[A-Za-z\\d][^<>]*>)|(?<!')'(?=${signs})`, "gu"),
+  inWord: new RegExp(`(<\\/?[A-Za-z\\d][^<>]*>)|(?<=[\\p{L}\\p{M}])'(?=${signs}(?!'))`, "gu"),
+});
+const QUOTES = quotesBefore(SIGNS);
+const QUOTES_AND_DIGITS = quotesBefore(SIGNS_AND_DIGITS);
+
+// An answer without quotes that its text does not have. Where the text has some, as in "File '{name}'", an app
+// shows them, and only an apostrophe inside of a word changes.
+function withoutQuotes({ job, text, sample }: Piece, answer: string): string {
+  if (!answer.includes("'")) return answer;
+  const { pair, any, inWord } = sample ? QUOTES_AND_DIGITS : QUOTES;
+  const curl = (all: string, tag?: string) => tag ?? "’";
+  const out = /'[{}<#]/.test(text)
+    ? answer.replace(inWord, curl)
+    : answer.replace(pair, (all, tag, inside) => tag ?? `‘${inside}’`).replace(any, curl);
+  // the end of a case stands before its brace
+  return text === job.text.trim() ? out : out.replace(/(?<!')'$/, "’");
+}
+
 // ---------- what an answer has to keep ----------
 
 // also the numbered ones of react-i18next: <0>
@@ -635,7 +665,7 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
           continue;
         }
         try {
-          const said = await askModel(ai, call, answers, context, ms);
+          const said = (await askModel(ai, call, answers, context, ms)).map((answer, i) => withoutQuotes(call[i].piece, answer));
           answered = true;
           const alone = !said.some(Boolean);
           call.forEach(({ piece }, i) => {

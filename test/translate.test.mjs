@@ -188,6 +188,39 @@ test("a number that the answer writes as a word is asked for again, unless the f
   assert.deepEqual(await translate(russian, "{n, plural, one {# seat} other {# seats}}", { target: "ru" }), [""]);
 });
 
+test("an apostrophe before a sign of a message starts no quote in the libraries that read it", async () => {
+  const seats = "{count, plural, one {# stop left} other {# stops left}}";
+  // [text, answer, what is stored]
+  const cases = [
+    ["Profile of {name}", "Profil d'{name}", "Profil d’{name}"],
+    ["Open the <b>app</b>, it's new", "Ouvre l'<b>app</b>, c'est nouveau", "Ouvre l’<b>app</b>, c'est nouveau"],
+    ["Hi {{name}}", "Coucou l'{{name}}", "Coucou l’{{name}}"],
+    ["{who, select, she {She likes it} other {They like it}}", "Rock'n'", "{who, select, she {Rock'n’} other {Rock'n’}}"],
+    // quotes that the text does not have
+    ['No file "{name}"', "Pas de fichier '{name}'", "Pas de fichier ‘{name}’"],
+    // and what its app shows as it is
+    ["File '{name}' of {owner}", "Fichier '{name}' d'{owner}", "Fichier '{name}' d’{owner}"],
+    ["It''s {name}", "C''est l''{name}", "C''est l''{name}"],
+    ["Read <a href='/{lang}'>it</a>", "Lis-<a href='/{lang}'>le</a>", "Lis-<a href='/{lang}'>le</a>"],
+    ["Read <a href='/faq'>it</a>", "Lis l'<a href='/faq'>article</a>", "Lis l’<a href='/faq'>article</a>"],
+    ["%s of %d", "d'%s de %d", "d'%s de %d"],
+  ];
+  for (const [text, answer, stored] of cases) {
+    const ai = model(() => answer);
+    assert.deepEqual(await translate(ai, text, { target: "fr" }), [stored], text);
+    assert.equal(ai.calls.length, 1, text);
+  }
+  const plural = model(({ text }) => (/^1/.test(text) ? "Plus qu'1 arrêt" : "Plus que '3' arrêts"));
+  assert.deepEqual(await translate(plural, seats, { target: "fr" }), ["{count, plural, one {Plus qu’# arrêt} other {Plus que ‘#’ arrêts}}"]);
+  // a # that is no number keeps its own quotes
+  const line = model(({ text }) => (/3/.test(text) ? "Ligne d'#5 : 3 bus" : "Ligne d'#5 : 1 bus"));
+  assert.deepEqual(await translate(line, "Line #5: {n, plural, one {# bus} other {# buses}}", { target: "fr" }), ["{n, plural, one {Ligne d’'#'5 : # bus} other {Ligne d’'#'5 : # bus}}"]);
+  // a message that goes out whole
+  const both = "{a, plural, one {# bus} other {# buses}} of {b, plural, one {# stop} other {# stops}}";
+  const whole = model(() => "{a, plural, one {# bus} other {# bus}} {b, plural, one {d'# arrêt} other {d'# arrêts}}");
+  assert.deepEqual(await translate(whole, both, { target: "fr" }), ["{a, plural, one {# bus} other {# bus}} {b, plural, one {d’# arrêt} other {d’# arrêts}}"]);
+});
+
 test("a message with several plurals goes out whole, and is taken only with every form", async () => {
   const text = "{a, plural, one {# bus} other {# buses}} at {b, plural, one {# stop} other {# stops}}";
   const ai = model(({ text }) => text);
