@@ -88,12 +88,13 @@ const row = ({ tag, keys }, filter, edits) => {
   return html`<li class="tagrow${has ? (has.not ? " is-not" : " is-on") : ""}" data-name="${tag}">
     <button type="button" class="tagrow__with" data-with aria-pressed="${String(Boolean(has) && !has.not)}">${icon(has ? (has.not ? "minus" : "check") : "tag")}<span class="tagrow__name">${tag}</span><span class="num">${keys === null ? "" : fmtNumber(keys)}</span></button>
     <button type="button" class="btn btn--text btn--icon btn--sm" data-without aria-pressed="${String(Boolean(has?.not))}" aria-label="Without ${tag}" data-tip="Without">${icon("eye-off")}</button>
-    ${edits && !open ? html`<button type="button" class="btn btn--text btn--icon btn--sm" data-edit aria-label="Rename ${tag}, or take it off" data-tip="Rename">${icon("pencil")}</button>` : ""}
+    ${edits && !open && keys !== null ? html`<button type="button" class="btn btn--text btn--icon btn--sm" data-edit aria-label="Rename ${tag}, or take it off" data-tip="Rename">${icon("pencil")}</button>` : ""}
   </li>`;
 };
 
-// `filter()` is what holds now and `onFilter` gets another one. With `edits` a tag can be renamed
-// (`onRenamed(from, to)`) and taken off every string (`onTakeOff(tag, strings)`), which closes this.
+// `filter()` is what holds now and `onFilter` gets another one; it answers once the page has taken it. With
+// `edits` a tag can be renamed (`onRenamed(from, to)`) and taken off every string (`onTakeOff(tag,
+// strings)`), which closes this unless it answers false.
 export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = false, onRenamed, onTakeOff, signal }) {
   const surface = openSurface(trigger, {
     label: "Tags",
@@ -106,34 +107,44 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
   const list = box.querySelector("[data-tags]");
   const none = box.querySelector(".menu__empty");
   let known = null;
+  // What was pressed last, until the page has taken it: that can wait for a text to be stored, and what is
+  // pressed next goes on from here.
+  let wanted = null;
+  const held = () => wanted || filter();
 
   const paint = () => {
     const typed = search.value.trim();
     const q = fold(typed);
-    const now = filter();
+    const now = held();
     const found = known.filter((t) => fold(t.tag).includes(q));
     // what is chosen stays at hand, also a start such as release-* and a tag that no string has any more
-    const held = now.filter((f) => !known.some((t) => sameTag(t.tag, f.tag)) && fold(f.tag).includes(q)).map((f) => ({ tag: f.tag, keys: null }));
+    const others = now.filter((f) => !known.some((t) => sameTag(t.tag, f.tag)) && fold(f.tag).includes(q)).map((f) => ({ tag: f.tag, keys: null }));
     // a start that several tags have filters by all of them, also by those that are still to come
     const start = typed.replace(/\*$/, "");
     const alike = start ? known.filter((t) => plain(t.tag).startsWith(plain(start))) : [];
-    const open = alike.length > 1 && !tagProblem(start) && !held.some((t) => sameTag(t.tag, `${start}*`)) ? [{ tag: `${start}*`, keys: null }] : [];
-    const rows = [...open, ...held, ...found];
+    const open = alike.length > 1 && !tagProblem(start) && !others.some((t) => sameTag(t.tag, `${start}*`)) ? [{ tag: `${start}*`, keys: null }] : [];
+    const rows = [...open, ...others, ...found];
     setHtml(list, html`${rows.map((t) => row(t, now, edits))}`);
     none.hidden = rows.length > 0;
     none.textContent = known.length ? "No match" : "No tags yet";
-    search.parentElement.hidden = !known.length && !held.length;
+    search.parentElement.hidden = !known.length && !others.length;
   };
-  const press = (name, not) => {
-    const now = filter();
+  const press = async (name, not) => {
+    const now = held();
     const has = now.find((f) => sameTag(f.tag, name));
     const next = without(now, name);
     if (!has || has.not !== not) next.push({ tag: name, not });
-    onFilter(next);
+    wanted = next;
+    const taken = onFilter(next);
     paint();
     announce(has && has.not === not ? `${name} let go` : `${not ? "Without" : "Only"} ${name}`);
     const again = list.querySelector(`[data-name="${CSS.escape(name)}"]`);
     again?.querySelector(not ? "[data-without]" : "[data-with]").focus({ preventScroll: true });
+    await taken;
+    if (wanted !== next || surface.signal.aborted) return;
+    wanted = null;
+    // the text could not be stored, so the list is still the one before
+    if (writeTags(filter()) !== writeTags(next)) paint();
   };
 
   // the row turns into a field with its name
@@ -193,10 +204,7 @@ export function openTagFilter(trigger, { slug, tags, filter, onFilter, edits = f
         showErrorBox(oops, err);
       }
     });
-    form.querySelector("[data-off]").addEventListener("click", () => {
-      surface.close();
-      onTakeOff(name, keys);
-    });
+    form.querySelector("[data-off]").addEventListener("click", () => onTakeOff(name, keys) !== false && surface.close());
   };
 
   list.addEventListener("click", (e) => {
