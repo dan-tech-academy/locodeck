@@ -19,7 +19,7 @@ The full reference, with every field, is the OpenAPI 3.1 document at [/v1/openap
 | Project API key, `ldk_prj_...` | The project's settings, API keys | One project, within its scopes |
 | Personal token, `ldk_pat_...` | Connect, Tokens, or the answer to a login | Everything your account can do |
 
-A project API key has one or more scopes: `read`, `write` and `translate`. `translate` lets it run [AI translation](/docs/ai-translation). A key with `read` alone may stand in a public page, so it sees neither the trash nor the list of bulk actions, and gets 403 `forbidden` there. An app connected to the [MCP server](/docs/mcp) gets a token of its own kind, which does not work here.
+A project API key has one or more scopes: `read`, `write` and `translate`. `translate` lets it run [AI translation](/docs/ai-translation). A key with `read` alone may stand in a public page, so it sees neither comments nor the trash nor the list of bulk actions, and gets 403 `forbidden` there. An app connected to the [MCP server](/docs/mcp) gets a token of its own kind, which does not work here.
 
 In someone else's project, a token also does no more than [your right](/docs/teams#what-members-can-do) there allows, and so does a project API key you made in it. `GET /v1/projects/:slug` shows both under `access`.
 
@@ -92,7 +92,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 
 ## Lists
 
-Lists of translations, keys, QA issues and deleted keys come in pages. `limit` is 1 to 200 and 50 without it. When `next_cursor` is not null, send it as `cursor` to get the next page. A page of QA issues can be short or empty and still have a next one.
+Lists of translations, keys, QA issues and deleted keys come in pages. `limit` is 1 to 200 and 50 without it. When `next_cursor` is not null, send it as `cursor` to get the next page. A page of QA issues can be short or empty and still have a next one. Comments and notifications come in pages of 100 at most, newest first.
 
 ## Limits
 
@@ -117,6 +117,8 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 | Glossary of a project | 500 terms, of which one request changes 100 and deletes 100 |
 | Glossary term, and its word in each language | 100 characters |
 | Glossary note | 200 characters |
+| Comment | 5,000 characters, naming up to 20 people |
+| Answers in one thread | 100 |
 
 ## Use it from a browser
 
@@ -164,10 +166,10 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 
 | Method | Path | What it does |
 |---|---|---|
-| GET, POST | `/v1/projects/:slug/keys` | List keys, filtered by `namespace`, `tag` and `q`, or create one: `{key, namespace?, description?, tags?, max_length?}`. `max_length` is the most characters a text of it may have. |
+| GET, POST | `/v1/projects/:slug/keys` | List keys, filtered by `namespace`, `tag`, `q` and `comments=open`, or create one: `{key, namespace?, description?, tags?, max_length?}`. `max_length` is the most characters a text of it may have. |
 | DELETE | `/v1/projects/:slug/keys` | Move up to 500 to [the trash](#tags-and-the-trash): `{keys, namespace?}`. Names that do not exist are passed over. |
 | PATCH, DELETE | `/v1/projects/:slug/keys/:key?namespace=` | Rename, move, describe, tag or limit a key, or move it to the trash |
-| GET | `/v1/projects/:slug/translations?language=` | One language with `base_text`, filtered by `missing=1`, `state`, `tag`, `q` and `namespace` |
+| GET | `/v1/projects/:slug/translations?language=` | One language with `base_text`, filtered by `missing=1`, `state`, `tag`, `q`, `namespace` and `comments=open` |
 | GET | `/v1/projects/:slug/translations/matrix?languages=en,vi` | Up to 10 languages side by side. `search` finds a text in the key, the base text or any of them, and `count=1` adds the `total`. |
 | PUT | `/v1/projects/:slug/translations` | Write one text of a key that exists: `{key, language, text, namespace?, state?}` |
 | PUT | `/v1/projects/:slug/translations/batch` | Write up to 500 texts and create missing keys: `{items: [{key, language, text, namespace?}], tags?}` |
@@ -178,13 +180,15 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 
 In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translation. A text that did not change keeps its state, and a changed one goes back to `translated`.
 
+`comments` is the number of open [threads](#comments-and-notifications) on each row. In the matrix it is an object with a number for each language, and under `""` for the string as a whole. `comments=open` keeps the strings that have one, about a language you ask for or as a whole. The checks and both exports take it too.
+
 ## Checks and memory
 
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/v1/projects/:slug/qa?language=` | What the [checks](/docs/review-and-qa#qa-checks) find in a language, the base language too. `missing=0` leaves out keys without a translation, and `ignored=1` adds what was ignored. |
 | PUT | `/v1/projects/:slug/qa/ignored` | Ignore a finding, or bring it back: `{key, language, code, detail, ignored, namespace?}` |
-| POST | `/v1/projects/:slug/qa/read` | Have AI read up to 20 texts for spelling and grammar: `{language, keys?, namespace?, tag?, limit?, cursor?}`. With `dry_run: true` it says how many are left and what they cost. |
+| POST | `/v1/projects/:slug/qa/read` | Have AI read up to 20 texts for spelling and grammar: `{language, keys?, namespace?, tag?, comments?, limit?, cursor?}`. With `dry_run: true` it says how many are left and what they cost. |
 | GET | `/v1/projects/:slug/memory?language=` | What [the memory](/docs/translation-memory) has for a `key` or a `text`, best first |
 | GET, DELETE | `/v1/memory` | List the entries that came from files, filtered by `search` and `language`, or delete some: `{ids}` or `{all: true}` |
 | POST | `/v1/memory/import` | Import a TMX file: `{data, name, conflict?, source_language?}`, where `conflict` is `keep` or `replace` |
@@ -226,7 +230,7 @@ curl -X POST "$API/bulk" -H "Authorization: Bearer $KEY" \
 ```
 
 - `action` is `approve`, `unapprove`, `copy`, `clear`, `fix`, `tag`, `untag`, `move` or `delete`. [Tags and bulk actions](/docs/bulk-actions#change-many-strings) says what each one does and which right it takes.
-- Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing` and `languages`. An empty `filter` is every key of the project. A field in it that says nothing, such as `"tag": ""`, is a 400. So are `languages` without `state`, `missing` or `search`, because they only say where those look, and a field of the request that does not exist, such as `dryRun`.
+- Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing`, `comments` and `languages`. An empty `filter` is every key of the project. A field in it that says nothing, such as `"tag": ""`, is a 400. So are `languages` without `state`, `missing`, `search` or `comments`, because they only say where those look, and a field of the request that does not exist, such as `dryRun`.
 - One request goes over 500 keys at most, and over fewer when it writes texts in more than 10 languages. A `filter` is cut to that for you. More in `keys` is a 400, and `details.max` says how many fit.
 - While `next_cursor` is not null, send the same request with it as `cursor` and with the `operation` of the answer. All of them are then one action, which one undo takes back.
 - `fix` puts right what the checks in `codes` find in `languages`, where there is one right answer. It checks 1,000 texts a request.
@@ -253,8 +257,8 @@ A deleted key stays in the trash for 30 days with its translations, history, tag
 | Method | Path | What it does |
 |---|---|---|
 | POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, tags?, only_missing?, create_keys?, dry_run?}` |
-| GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, `tag`, `state`, and `download=1` to get it as a download |
-| POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file a phone app has: `{format, language?, namespace?, tag?, state?, keys?, data?, source?}` |
+| GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, `tag`, `state`, `comments`, and `download=1` to get it as a download |
+| POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file a phone app has: `{format, language?, namespace?, tag?, state?, comments?, keys?, data?, source?}` |
 | POST | `/v1/projects/:slug/translate` | Fill missing translations from the memory and with AI: `{language, namespace?, keys?, only_missing?, skip_keys?, limit?, operation?}` |
 
 An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. For PO, XLIFF and the files of phone apps, `left_out` lists what did not go in: `{key, language, reason}`.
@@ -262,6 +266,32 @@ An import answers with counters: `inserted`, `updated`, `unchanged` and `created
 The POST export takes every format, and `keys` picks the strings by name. For `android-xml`, `ios-strings`, `xcstrings` and `arb`, `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
 
 `translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `operation` is what an [undo](#many-strings-at-once) takes back. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`. Its `details.scope` says which of the two it was, `account` or `instance`, and `details.metric` is `mt_characters`, or `writes` when the daily [database rows](/docs/plans-and-limits#what-happens-at-a-rate-limit) ran out instead.
+
+## Comments and notifications
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/projects/:slug/comments` | Threads of [comments](/docs/comments), newest first, filtered by `key`, `namespace`, `language` and `state`, which is `open` or `resolved`. An empty `language=` finds those about a string as a whole. |
+| POST | `/v1/projects/:slug/comments` | Begin a thread: `{key, text, namespace?, language?, mentions?}`, or answer in one: `{thread, text, mentions?}`. The answer is `{id, thread, not_found}`. |
+| PATCH | `/v1/projects/:slug/comments/:id` | Change your comment with `{text, mentions?}`, or close its thread with `{resolved: true}` and open it again with `false` |
+| DELETE | `/v1/projects/:slug/comments/:id` | Delete a comment. `thread` is what is left, or null. |
+| GET | `/v1/notifications` | What is new for you in all your projects: `{data, unread, next_cursor}`. `unread=1` leaves out what you have read. |
+| POST | `/v1/notifications/read` | Mark as read: `{ids}` or `{all: true}` |
+| GET, PATCH | `/v1/notifications/settings` | Which emails you get, and which projects you hear of: `{email: {mention, reply}, projects: {"my-app": "none"}}`. `email_status` says whether they reach you. |
+| GET, POST | `/v1/notifications/unsubscribe?t=` | The page behind the link in an email, and turning these emails off. They need no token. |
+
+This asks Ana about a text:
+
+```bash
+curl -X POST "$API/comments" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"key": "home.title", "language": "vi", "text": "@Ana, is this a heading?"}'
+```
+
+- `not_found` lists the names that reached nobody. When two people share a name, send the `user_id` of the one you mean in `mentions`. `GET /v1/projects/:slug/members` has it.
+- Writing takes the scopes `read` and `write`. A project API key names nobody, so with one the text above stays as it is and `@Ana` is in `not_found`. Use a personal token to name people.
+- To close a thread, send the ID of its first comment, which is the ID of the thread. For an answer you get a 400 with the right one in `details.thread`.
+- Notifications belong to a person, so they take a personal token.
 
 ## Screenshots
 

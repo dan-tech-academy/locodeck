@@ -47,6 +47,10 @@ From elsewhere, use `locodeck review home.title approve --lang vi` in [the CLI](
 
 The project's page and `locodeck stats` count how many texts of each language are translated, reviewed and from AI.
 
+## Ask about a text
+
+When the key does not say enough, write [a comment](/docs/comments) on the string and name whoever knows. They get an email, and the thread stays with the string until somebody closes it. `locodeck qa --comments` checks only the strings with an open thread.
+
 ## History
 
 Each text keeps its history. Press History in an open text to see the last 50 changes, each with the old and the new text, the time and who made it: a person, AI, [the memory](/docs/translation-memory), an API key or a connected app. An approval is an entry too. A text of AI also says [what was read for it](/docs/ai-translation#what-ai-reads), such as two pictures and the note of the language.

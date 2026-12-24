@@ -543,11 +543,13 @@ test("answers about comments and notifications have the fields that the document
   }
 });
 
-test("the document names every webhook event that can be chosen, and shows the ones about comments as they are sent", async () => {
+test("the document and the docs name every webhook event that can be chosen, and the document shows the ones about comments as they are sent", async () => {
   const doc = await fetchDocument();
   const { WEBHOOK_EVENTS } = await import("../worker/webhooks.ts");
   const { WebhookEvent } = doc.components.schemas;
   assert.deepEqual([...WebhookEvent.enum].sort(), [...WEBHOOK_EVENTS].sort());
+  const page = readFileSync(`${ROOT}site/docs/webhooks.md`, "utf8");
+  assert.deepEqual([...page.matchAll(/^\| `(\w+\.\w+)` \| /gm)].map(([, event]) => event).sort(), [...WEBHOOK_EVENTS].sort());
   const examples = Object.values(doc.webhooks.projectEvent.post.requestBody.content["application/json"].examples).map(({ value }) => value);
   const fields = (event) => Object.keys(examples.find((example) => example.event === event).data);
   assert.deepEqual([fields("comment.created"), fields("comment.resolved")], [["id", "thread", "namespace", "key", "language", "text"], ["thread", "namespace", "key", "language"]]);

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -130,6 +131,13 @@ test("initialize negotiates the latest protocol and lists every tool for a signe
   const changing = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort();
   assert.deepEqual(changing, ["bulk_update", "delete_key", "invite_member", "set_member_access", "undo_operation", "update_glossary"]);
   await client.close();
+});
+
+test("the docs list every tool with its scope, and count them", async () => {
+  const page = readFileSync(new URL("../site/docs/mcp.md", import.meta.url), "utf8");
+  const listed = [...page.matchAll(/^\| `(\w+)` \| (?:read|write|translate|write or translate) \| /gm)].map(([, name]) => name);
+  assert.deepEqual(listed.sort(), ALL_TOOLS);
+  assert.ok(page.includes(`all ${ALL_TOOLS.length} tools`), `there are ${ALL_TOOLS.length}`);
 });
 
 test("tools cover the translation workflow end to end", async () => {
