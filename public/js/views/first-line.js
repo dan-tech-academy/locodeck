@@ -12,20 +12,20 @@ import { addString, composing, langName, mtErrorMessage, patiently, stringsHref,
 
 // languages translated side by side
 const AT_ONCE = 4;
-// A project that translates every new text by itself is looked at this often and this many times:
-// longer than its work can take (GIVE_UP_MS in worker/auto-translate.ts).
+// A project that translates every new text by itself is looked at this often and for this long, which
+// is longer than its work can take (GIVE_UP_MS in worker/auto-translate.ts).
 const LOOK_EVERY = 1500;
-const LOOKS = 19;
+const UNASKED_MS = 28_000;
 // more languages than this stand closer together
 const FEW = 6;
 // languages to pick from where the project has none
 const OFFERED = 3;
 
 // What is typed on the page, kept while the page is drawn anew around it: the text in the field,
-// the string of each line, and the line on show. One typed before it is still translated, only not
-// shown any more. `on` once a line was sent: from then on the page stays, though the project has
-// strings.
-export const firstLines = () => ({ on: false, text: "", lines: new Map(), current: null, storing: false, targets: [] });
+// the key and the string of each line, and the line on show. One typed before it is still translated,
+// only not shown any more. `on` once a line was sent: from then on the page stays, though the project
+// has strings.
+export const firstLines = () => ({ on: false, text: "", keys: new Map(), lines: new Map(), current: null, storing: false, targets: [] });
 
 const storedText = async (slug, line, tag, signal) => {
   const { data } = await api(projectPath(slug, `/translations/matrix?languages=${enc(tag)}&namespace=${enc(line.namespace)}&q=${enc(line.key)}&limit=200`), { signal });
@@ -34,12 +34,14 @@ const storedText = async (slug, line, tag, signal) => {
 
 // What a line says in a language, "" when the model has no answer. The model writes a named string
 // again although it has a translation, and that costs its credits again. So a translation that may be
-// there by now is looked for first: once, or `looks` times with a pause before each. And what is stored
-// counts, not what the answer says, which tells nothing new when the model writes the same words again.
-export async function translateLine(slug, line, tag, { looks = 0, every = LOOK_EVERY, signal, onCredits = () => {} } = {}) {
+// there by now is looked for first (`look`), until the time `until` where one is on its way. And what is
+// stored counts, not what the answer says, which tells nothing new when the model writes the same words
+// again.
+export async function translateLine(slug, line, tag, { look = false, until = 0, every = LOOK_EVERY, signal, onCredits = () => {} } = {}) {
   const going = () => !signal?.aborted;
-  for (let n = 0; n < looks && going(); n++) {
-    if (looks > 1) await new Promise((resolve) => setTimeout(resolve, every));
+  for (let more = look; more && going(); ) {
+    more = Date.now() < until;
+    if (more) await new Promise((resolve) => setTimeout(resolve, every));
     const text = await storedText(slug, line, tag, signal);
     if (text) return text;
   }
@@ -100,7 +102,7 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, type
     if (focused) (cell.querySelector("a, button") || cell).focus({ preventScroll: true });
   };
   const showNext = () => {
-    const next = root.querySelector("[data-next]");
+    const next = root.querySelector(".first [data-next]");
     if (next) setHtml(next, html`<a class="btn btn--primary btn--lg" href="${stringsHref(slug)}"><span>${`See ${plural(typed.lines.size, "string")}`}</span>${icon("arrow-right")}</a>`);
   };
 
@@ -113,17 +115,22 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, type
 
   const store = async (text) => {
     if (typed.lines.has(text)) return typed.lines.get(text);
-    const { key, namespace } = await addString(slug, { text });
+    const { key, namespace } = typed.keys.get(text) || (await addString(slug, { text }));
+    typed.keys.set(text, { key, namespace });
     try {
       await api(projectPath(slug, "/translations"), { method: "PUT", body: { namespace, key, language: base.tag, text } });
     } catch (err) {
-      // a string without its text is of no use, and the next line gets a key of its own
-      await api(projectPath(slug, `/keys/${enc(key)}?namespace=${enc(namespace)}`), { method: "DELETE" }).catch(() => {});
+      // A string whose text was refused is of no use. Without an answer the text may be stored, and
+      // sending it again uses the same key.
+      if (err.status >= 400 && err.status < 500) {
+        typed.keys.delete(text);
+        await api(projectPath(slug, `/keys/${enc(key)}?namespace=${enc(namespace)}`), { method: "DELETE" }).catch(() => {});
+      }
       throw err;
     }
     // its translations by language, "" where there was none to be had, the languages asked for now, and
-    // those that a project which translates by itself does without being asked
-    const line = { key, namespace, done: new Map(), asked: new Set(), unasked: new Set(project.auto_mt ? targets.map((l) => l.tag) : []) };
+    // those that a project which translates by itself does without being asked, `until` then
+    const line = { key, namespace, done: new Map(), asked: new Set(), unasked: new Set(project.auto_mt ? targets.map((l) => l.tag) : []), until: Date.now() + UNASKED_MS };
     typed.lines.set(text, line);
     invalidateProject(slug);
     return line;
@@ -132,9 +139,9 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, type
   const fill = async (line, l) => {
     const paint = (state) => typed.current === line && going() && show(l, state);
     // whoever tries again may have it already, and a project that fills itself is given the time
-    const looks = line.done.has(l.tag) ? 1 : line.unasked.has(l.tag) ? LOOKS : 0;
+    const look = line.done.has(l.tag) || line.unasked.has(l.tag);
     try {
-      const text = await translateLine(slug, line, l.tag, { looks, signal, onCredits });
+      const text = await translateLine(slug, line, l.tag, { look, until: line.unasked.has(l.tag) ? line.until : 0, signal, onCredits });
       line.done.set(l.tag, text);
       paint(text ? { mode: "in", text, line } : { mode: "again" });
     } catch (err) {

@@ -7,7 +7,7 @@ import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { chip, errorBox, showErrorBox } from "../ui/widgets.js";
 import { langName, languageOffers } from "./shared.js";
 import { agentSetupDialog } from "./agent-setup.js";
-import { detectLanguage, fileInput, importFile, leftOutNote, lookInto } from "./io.js";
+import { fileInput, importFile, languageInName, leftOutNote, lookInto, sameLanguage } from "./io.js";
 
 export const bring = () => html`<section class="bring" aria-label="Bring your words">
     <div class="tile tile--lang l-peri in" style="--n: 0" data-bring="file"></div>
@@ -74,9 +74,10 @@ export function wireBring(root, slug, { languages, signal, onKeys }) {
     if (catalog) return put(catalog.tags, { others: catalog.others });
     if (tag) return put([tag]);
     // a name can tell a language that the project does not have yet
-    const others = languageOffers("", { exclude: tags });
-    const named = detectLanguage(given.name, others.map((o) => o.tag));
-    fresh = others.find((o) => o.tag === named) || null;
+    const named = languageInName(given.name, languageOffers("", { exclude: tags }).map((o) => o.tag));
+    const known = named && tags.find((t) => sameLanguage(t, named));
+    if (known) return put([known]);
+    fresh = named && languageOffers(named, { first: [named] }).find((o) => o.tag === named);
     if (languages.length === 1 && !fresh) return put(tags);
     paint(asking(given, fresh ? [fresh, ...languages] : languages));
     tile.querySelector("[data-into]").focus({ preventScroll: true });

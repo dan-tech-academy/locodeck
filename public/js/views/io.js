@@ -101,16 +101,19 @@ function isLanguage(part, projectLanguages) {
 // Chamorro, and en-CA.json is not Catalan. In other segments (messages_fr, app_en_GB) a run of "_"
 // or "-" separated parts starts at a language, left to right, and is tried longest first, so
 // app_en_GB.json picks en-GB over en; a region or script after a language starts no run.
-export function detectLanguage(name, tags) {
-  const byLower = new Map(tags.map((t) => [t.toLowerCase(), t]));
-  const tagOf = (parts) => byLower.get(parts.join("-").toLowerCase());
-  const projectLanguages = new Set(tags.map((t) => t.split("-")[0].toLowerCase()));
-  const segments = name
+const segmentsOf = (name) =>
+  name
     .replace(/\.[^.]+$/, "")
     .split(/[./\\]/)
     .filter(Boolean)
     .reverse()
     .map((segment) => segment.split(/[_-]/).filter(Boolean));
+
+export function detectLanguage(name, tags) {
+  const byLower = new Map(tags.map((t) => [t.toLowerCase(), t]));
+  const tagOf = (parts) => byLower.get(parts.join("-").toLowerCase());
+  const projectLanguages = new Set(tags.map((t) => t.split("-")[0].toLowerCase()));
+  const segments = segmentsOf(name);
   for (const parts of segments) {
     const tag = tagOf(parts);
     if (tag) return tag;
@@ -128,6 +131,27 @@ export function detectLanguage(name, tags) {
     }
   }
   return null;
+}
+
+// a segment that is a locale of any language or ends in one (ka, zh_TW, app_zh_Hant), and the lower
+// case that people write for the languages they split by region (to-do.json is not Tongan)
+const ENDS_IN_LOCALE = /(?:^|-)([a-z]{2}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?)$/;
+const LOWER_LOCALE = /^(?:en|es|fr|pt|zh)-[a-z]{2}$/;
+// The language that a file name names whatever the project has, as a tag, or null: any language that
+// stands there as a locale, or one of `common` where detectLanguage finds it.
+export function languageInName(name, common) {
+  for (const parts of segmentsOf(name)) {
+    const segment = parts.join("-");
+    const tag = LOWER_LOCALE.test(segment) ? segment : ENDS_IN_LOCALE.exec(segment)?.[1];
+    if (tag && languageNames?.of(tag.slice(0, 2))) return Intl.getCanonicalLocales(tag)[0];
+  }
+  return detectLanguage(name, common);
+}
+
+// Whether two tags are one language in one script, as zh-CN and zh-Hans are and zh-TW is not.
+export function sameLanguage(a, b) {
+  const [x, y] = [a, b].map((tag) => new Intl.Locale(tag).maximize());
+  return x.language === y.language && x.script === y.script;
 }
 
 export const fileInput = html`<input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".json,.csv,.po,.pot,.xlf,.xliff,.xml,.strings,.xcstrings,.arb,application/json,text/csv" data-chooser />`;
