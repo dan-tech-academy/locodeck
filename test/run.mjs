@@ -144,7 +144,7 @@ const chosen = (groups) =>
 // triggers to the database; it runs last, so no other suite's writes meet them. These need no server:
 // auto-translate, checks-api, context-api, dashboard, file-formats, formats, icu, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, status, translate, turnstile.
-const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-comments", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "file-formats", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-routes", "pages", "pictures", "proofread", "qa", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
+const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "file-formats", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-routes", "pages", "pictures", "proofread", "qa", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
 const runs = chosen([parallel, ["account", "core", "dashboard-checks", "dashboard-memory", "dashboard-people", "dashboard-strings", "device", "notifications", "oauth", "sign-in", "sign-in-page", "sites", "team"], ["limits"], ["writes"]]);
 let status = 0;
 const dev = runs.length ? startServer({ port: PORT, state: STATE, vars: VARS }) : null;

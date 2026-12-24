@@ -18,7 +18,7 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes", "ignored", "spelling", "fix", "undo", "comments"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes", "ignored", "spelling", "fix", "undo", "comments", "manual", "automatic", "new-address"]);
 
 // flags whose value can be several, with commas between
 const LIST_FLAGS = ["tag", "lang", "keys", "state", "events", "code", "checks"];
@@ -54,7 +54,7 @@ function parseArgs(argv) {
 // Of a flag that comes twice the last value counts, so that a script can be called with another one. Where that
 // would take strings the other value leaves out, neither can be passed over: `--tag old --tag=-keep` is not
 // every string without the tag keep.
-const CHANGES_MANY = ["bulk", "trash", "undo", "members", "invite", "comment"];
+const CHANGES_MANY = ["bulk", "trash", "undo", "members", "invite", "comment", "delivery"];
 function refuseTwice(twice, cmd, jsonMode) {
   const found = twice.find(([name]) => LIST_FLAGS.includes(name) || CHANGES_MANY.includes(cmd));
   if (!found) return;
@@ -1408,13 +1408,15 @@ const PUSH_FLAGS = [...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespac
 // The first version whose import knows these switches, the first one that reads the files of phone
 // apps, the first one with a glossary and a text about the app, the first one with tags, actions on many
 // strings, the trash and rights, the first one with the translation memory, notes of languages and checks that
-// are errors or warnings, the first one with comments and an inbox, and the keys one request deletes at most.
+// are errors or warnings, the first one with comments and an inbox, the first one with deliveries and sites, and
+// the keys one request deletes at most.
 const SAFE_PUSH_VERSION = "0.3.0";
 const APP_FILES_VERSION = "0.3.0";
 const GLOSSARY_VERSION = "0.6.0";
 const TAGS_VERSION = "0.8.0";
 const MEMORY_VERSION = "0.9.0";
 const COMMENTS_VERSION = "0.10.0";
+const DELIVERY_VERSION = "0.11.0";
 const DELETE_KEYS_MAX = 500;
 
 // Where a mistyped flag would do more than was meant, it stops the command instead of being passed over.
@@ -3239,6 +3241,180 @@ function inboxLine(line, baseUrl) {
   return `${whoIs(line.by)} ${TOLD[line.kind]} on ${stringOf(line)} in ${projectIn(line.project)}${when}${indented(line.text)}`;
 }
 
+// ---------- deliveries, and the sites of a project ----------
+
+const DELIVERY_USAGE =
+  "usage: locodeck delivery [list], delivery add [name] [--format f] [--lang <tags>] [--namespace <names>] [--tag <tags>] [--state <states>] [--manual], " +
+  "delivery set <delivery> with these flags, --name, --automatic or --new-address, delivery publish [delivery], delivery versions [delivery], " +
+  "delivery back <version> [delivery], or delivery rm <delivery>. A delivery is named by its name, its ID or its address";
+const DELIVERY_VALUES = ["format", "lang", "namespace", "tag", "state"];
+const DELIVERY_SWITCHES = ["manual", "automatic", "new-address", "yes"];
+// How many words stand after each, and the flags it takes.
+const DELIVERY_SUBS = {
+  list: { words: [0, 0] },
+  add: { words: [0, 1], flags: [...DELIVERY_VALUES, "manual"] },
+  set: { words: [1, 1], flags: [...DELIVERY_VALUES, "name", ...DELIVERY_SWITCHES] },
+  publish: { words: [0, 1] },
+  versions: { words: [0, 1] },
+  back: { words: [1, 2] },
+  rm: { words: [1, 1], flags: ["yes"] },
+};
+
+commands.delivery = async ({ flags, positional, jsonMode }) => {
+  const [sub = "list", ...given] = positional;
+  const takes = Object.hasOwn(DELIVERY_SUBS, sub) ? DELIVERY_SUBS[sub] : null;
+  // a name that is there but empty, as from a variable that is not set, is not "the only one"
+  if (!takes || given.length < takes.words[0] || given.length > takes.words[1] || given.includes("")) die(DELIVERY_USAGE, 2, jsonMode);
+  onlyFlags(`delivery ${sub}`, flags, [...(takes.flags ?? []), ...GLOBAL_FLAGS], jsonMode);
+  switchesOnly(flags, DELIVERY_SWITCHES, jsonMode);
+  needValues(flags, [...DELIVERY_VALUES, "name"], jsonMode);
+  if (flags.manual && flags.automatic) die("--manual and --automatic do not go together", 2, jsonMode);
+  if (sub === "back" && !/^\d+$/.test(given[0])) die(`'${given[0]}' is not the number of a version, which \`locodeck delivery versions\` shows`, 2, jsonMode);
+  const body = deliveryBody(flags);
+  if (sub === "set" && !Object.keys(body).length) die(`nothing to change: ${DELIVERY_USAGE}`, 2, jsonMode);
+
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(DELIVERY_VERSION, "delivery", { baseUrl, jsonMode });
+  const path = `/v1/projects/${encodeURIComponent(project)}/deliveries`;
+  // a saved key that only reads makes none, and the login takes its place
+  const ask = async (method, rest = "", body) => (await callAs(auth, method, `${path}${rest}`, { baseUrl, jsonMode, body })).res;
+
+  if (sub === "add") {
+    const { res: made, token } = await callAs(auth, "POST", path, { baseUrl, jsonMode, body: { name: given[0], ...body } });
+    if (jsonMode) return out(made, jsonMode);
+    printDelivery(made, "made ");
+    // the first version names its files; a key that may only write does not see it
+    const versions = await call("GET", `${path}/${encodeURIComponent(made.id)}/versions`, { token, baseUrl, jsonMode, allow: [403] });
+    const files = versions?.data[0]?.changed ?? [];
+    const file = files.find((name) => !name.includes("/")) ?? files[0];
+    const place = file ? file.split("/").map(encodeURIComponent).join("/") : `<language>.${made.extension}`;
+    process.stdout.write(`  anybody can get its files: curl ${inShell(`${plainLine(made.url)}/${place}`)}\n`);
+    return;
+  }
+  const { data } = await ask("GET");
+  if (sub === "list") {
+    if (jsonMode) return out({ data }, jsonMode);
+    for (const delivery of data) printDelivery(delivery);
+    if (!data.length) process.stdout.write("no deliveries. `locodeck delivery add` puts the strings at a public address\n");
+    return;
+  }
+
+  const before = namedDelivery(data, sub === "back" ? given[1] : given[0], project, jsonMode);
+  const one = `/${encodeURIComponent(before.id)}`;
+  const [name, url] = [plainLine(before.name), plainLine(before.url)];
+  const sure = async (what, after) => {
+    if (flags.yes || (await confirmed(what, jsonMode, { after: `${after}. `, or: `. ${after}` }))) return;
+    die("nothing was changed", 1, jsonMode, { code: "cancelled" });
+  };
+  if (sub === "versions") {
+    const res = await ask("GET", `${one}/versions`);
+    if (jsonMode) return out(res, jsonMode);
+    const rows = res.data.map((row) => ({
+      ...row,
+      live: row.live ? "yes" : "",
+      published: minuteOf(row.created_at),
+      by: row.by.type === "delivery" ? "itself" : whoIs(row.by),
+      texts: row.strings,
+      changed: `${row.changed.slice(0, 3).map(plainLine).join(", ")}${row.changed_files > 3 ? ` and ${row.changed_files - 3} more` : ""}`,
+    }));
+    printTable(rows, ["version", "live", "published", "by", "files", "texts", "bytes", "changed"]);
+    return;
+  }
+  if (sub === "rm") {
+    await sure(`delete the delivery '${name}', and take ${url} away from every app that uses it`, "This cannot be undone");
+    const res = await ask("DELETE", one);
+    if (!jsonMode) process.stdout.write(`deleted ${name}. Its address is gone within a minute\n`);
+    return out(res, jsonMode);
+  }
+
+  if (body.new_address) await sure(`give '${name}' another address, and take ${url} away from every app that uses it`, "The old address does not come back");
+  const after = await (sub === "set" ? ask("PATCH", one, body) : ask("POST", sub === "publish" ? `${one}/publish` : `${one}/versions/${given[0]}/live`));
+  if (jsonMode) return out(after, jsonMode);
+  const isNew = after.live_version !== before.live_version;
+  printDelivery(after, { set: "changed ", publish: isNew ? "published " : "nothing new in ", back: `version ${after.live_version} is back in ` }[sub]);
+  if (body.new_address) process.stdout.write("  the old address is gone within a minute\n");
+};
+
+// What the flags say of a delivery, as the API takes it. The word `all` takes a limit away.
+function deliveryBody({ format, lang, namespace, tag, state, name, manual, automatic, "new-address": moves }) {
+  const unless = (value, list) => (value === undefined ? undefined : value === "all" ? null : list(value));
+  const body = {
+    name,
+    format,
+    languages: unless(lang, listed),
+    namespaces: unless(namespace, listedNames),
+    tag: unless(tag, String),
+    state,
+    automatic: manual || automatic ? !!automatic : undefined,
+    new_address: moves,
+  };
+  return Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined));
+}
+
+// The delivery that a word means: its ID, its address or the key in it, or else its name. Without a word it is
+// the only one of the project.
+function namedDelivery(all, word, project, jsonMode) {
+  if (!all.length) die(`project '${project}' has no delivery: \`locodeck delivery add\` makes one`, 1, jsonMode, { code: "not_found" });
+  const key = /\/p\/([\w-]+)/.exec(word ?? "")?.[1] ?? word;
+  const exact = all.filter(({ id, url }) => id === word || url.endsWith(`/p/${key}`));
+  const found = word === undefined ? all : exact.length ? exact : all.filter(({ name }) => name === word);
+  if (found.length === 1) return found[0];
+  const which = (found.length ? found : all).map(({ id, name }) => `${plainLine(name)} (${id})`).join(", ");
+  if (!found.length) die(`project '${project}' has no delivery '${word}'. It has ${which}`, 1, jsonMode, { code: "not_found" });
+  const several = word === undefined ? `project '${project}' has ${found.length} deliveries. Say which one` : `${found.length} deliveries are called '${word}'. Say which one by its ID`;
+  die(`${several}: ${which}`, 1, jsonMode, { code: "ambiguous" });
+}
+
+function printDelivery(delivery, done = "") {
+  const { id, url, format, languages, namespaces, tag, state, automatic, version, live_version: live, held, pending, published_at: at, files, strings, bytes, missing_strings: left, missing, error } = delivery;
+  const name = plainLine(delivery.name);
+  const publish = `\`locodeck delivery publish ${inShell(name)}\``;
+  const line = (text) => process.stdout.write(`  ${text}\n`);
+  process.stdout.write(`${done}${name}: ${plainLine(url)}\n`);
+  line(
+    [
+      format,
+      languages ? inWords(languages) : "every language",
+      namespaces ? `${namespaces.length === 1 ? "namespace" : "namespaces"} ${namespaces.map(plainLine).join(", ")}` : "every namespace",
+      ...(tag ? [`tag ${plainLine(tag)}`] : []),
+      `${words(state.split(","), "and")} texts`,
+      ...(automatic ? [] : ["published by hand only"]),
+    ].join("; "),
+  );
+  line(at ? `version ${live}, ${minuteOf(at)}: ${count(strings, "text")} in ${count(files, "file")}, ${bytes} bytes` : "not published yet");
+  line(`ID ${id}`);
+  if (held) line(`it stays at version ${live}, though ${version} is the newest: ${publish} goes on with what the project has now`);
+  else if (pending) line(automatic ? "changes since then follow by themselves" : `changes since then wait: ${publish} brings them`);
+  if (error) line(`the last publishing failed: ${plainLine(error)}`);
+  if (left) line(`${count(left, "text")} left out:`);
+  for (const it of missing) line(`  ${stringOf(it)}: ${plainLine(it.reason)}`);
+  if (left > missing.length) line(`  and ${left - missing.length} more`);
+}
+
+const SITES_USAGE = "usage: locodeck sites [list], locodeck sites add <origin>, or locodeck sites rm <origin>. An origin is https://example.com";
+
+commands.sites = async ({ flags, positional, jsonMode }) => {
+  onlyFlags("sites", flags, GLOBAL_FLAGS, jsonMode);
+  const [sub = "list", origin, ...rest] = positional;
+  if (!["list", "add", "rm"].includes(sub) || rest.length || !origin !== (sub === "list")) die(SITES_USAGE, 2, jsonMode);
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(DELIVERY_VERSION, "sites", { baseUrl, jsonMode });
+  const ask = async (method, rest = "", body) => (await callAs(auth, method, `/v1/projects/${encodeURIComponent(project)}/sites${rest}`, { baseUrl, jsonMode, body })).res;
+  if (sub === "list") {
+    const res = await ask("GET");
+    if (jsonMode) return out(res, jsonMode);
+    printTable(res.data.map((site) => ({ origin: plainLine(site.origin), added: site.created_at.slice(0, 10) })), ["origin", "added"]);
+    return;
+  }
+  const res = await (sub === "add" ? ask("POST", "", { origin }) : ask("DELETE", `?origin=${encodeURIComponent(origin)}`));
+  if (!jsonMode) process.stdout.write(sub === "add" ? `${plainLine(res.origin)} is on the list\n` : `${origin} is off the list\n`);
+  out(res, jsonMode);
+};
+
 // ---------- mcp: stdio bridge to the instance's remote MCP endpoint ----------
 
 // For agents that launch MCP servers as local commands (Claude Desktop, Cursor, Windsurf, ...).
@@ -3506,6 +3682,18 @@ commands:
   inbox read <id>... | --all                         mark it as read
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
+  delivery [list]                                    the strings at a public address, where an app gets them without a key
+  delivery add [name]                                make one of every translated and reviewed text; for less, or in another way:
+    [--format json] [--lang vi,ja] [--namespace web] [--tag <tags>] [--state reviewed] [--manual]
+                                                     --manual publishes it when you say so, not with each change
+  delivery set <delivery> [the same] [--name n]      change it; --lang all, --namespace all or --tag all takes that limit away
+    --automatic | --new-address [--yes]              publish each change again, or give it another address and end the old one
+  delivery publish [delivery]                        publish what the project has now
+  delivery versions [delivery]                       list what was published before
+  delivery back <version> [delivery]                 show an older version, until you publish again
+  delivery rm <delivery> [--yes]                     delete it and end its address
+                                                     <delivery>: its name, ID or address; not needed where there is one only
+  sites | sites add <origin> | sites rm <origin>     the sites that show the strings of the project
   webhooks list|add|delete|test|deliveries           manage project webhooks
   mcp [--project <slug>]                             MCP server on stdio for AI agents (Claude Desktop, Cursor, ...)
 
