@@ -1583,15 +1583,24 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   out({ project, ...(dryRun ? { dry_run: true } : {}), results, ...(prune ? { pruned_keys: pruned } : {}), ...(operation ? { operation } : {}) }, jsonMode);
 };
 
+// An older instance would pass over --tag, and answer with everything.
+async function tagFilter(command, flags, { baseUrl, jsonMode }) {
+  needValues(flags, ["tag"], jsonMode);
+  if (flags.tag === undefined) return {};
+  await requireInstanceVersion(TAGS_VERSION, `${command} --tag`, { baseUrl, jsonMode });
+  return { tag: flags.tag };
+}
+
 commands.keys = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const project = resolveProject(flags, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
+  const only = await tagFilter("keys", flags, { baseUrl, jsonMode });
   let cursor = null;
   const all = [];
   do {
-    const qs = new URLSearchParams();
+    const qs = new URLSearchParams(only);
     if (namespace) qs.set("namespace", namespace);
     if (flags.q) qs.set("q", flags.q);
     qs.set("limit", "200");
@@ -1762,12 +1771,13 @@ commands.qa = async ({ flags, jsonMode }) => {
   if (!lang) die("usage: locodeck qa --lang <tag> [--namespace ns]", 2, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
+  const only = await tagFilter("qa", flags, { baseUrl, jsonMode });
   // a page of 200 findings looks at up to 1,000 keys, so a large project takes few requests
   const data = [];
   let res;
   let cursor = null;
   do {
-    const qs = new URLSearchParams({ language: lang, limit: "200", ...(namespace ? { namespace } : {}), ...(cursor ? { cursor } : {}) });
+    const qs = new URLSearchParams({ language: lang, limit: "200", ...only, ...(namespace ? { namespace } : {}), ...(cursor ? { cursor } : {}) });
     res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa?${qs}`, { token, baseUrl, jsonMode });
     data.push(...res.data);
     cursor = res.next_cursor;
@@ -2676,10 +2686,10 @@ commands:
     --prune [--force]                                delete the keys the base language's file no longer has
     --tag <tags>                                     tag the strings that the push creates
     --dry-run                                        show what a push would do and change nothing
-  keys [--q text] [--namespace ns]                   list keys
+  keys [--q text] [--namespace ns] [--tag <tags>]    list keys
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys, and name those that fail
-  qa --lang vi                                       report QA issues of every key (placeholder/brace/trailing-space mismatches)
+  qa --lang vi [--tag <tags>]                        report QA issues of every key (placeholder/brace/trailing-space mismatches)
   glossary                                           list the words that are translated one way everywhere, or never
   glossary set <term> [--lang vi --text "..."]       add a term, or change it: how it is translated,
     [--keep] [--note "..."]                          that it never is (a product name), what it means
