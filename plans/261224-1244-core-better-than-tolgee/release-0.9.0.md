@@ -1,6 +1,6 @@
 # 0.9.0: translation memory, AI that reads the context, every check
 
-Status: the core of the three parts is written and wired into the server; the instructions for AI are still being tuned. Part of [plan.md](plan.md).
+Status: all parts are put together and under review. Item 3 below is not reached: 60.3% in place of 70%. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -40,6 +40,25 @@ type TranslationContext = { source: string; target: string; about: string; terms
 - The set to judge with is written by somebody else and stays closed to whoever works on the prompts, who writes a set of their own to try things on.
 - Old: the version of 0.7.0, with everything that it reads. New: the same strings with the new fields.
 - The judge gets the source, what the string means, and the two answers in random order, without their names. It answers A, B or same.
+- Fixed before any verdict was read: "same" counts as not picked, and the result is the mean of two judges who each see every pair, with A and B the other way round for the second.
+
+Result of 2026-12-24, on 80 strings in 4 languages that nobody who worked on the prompts had seen, run once with the version that is released:
+
+| | Judge 1 | Judge 2 | Mean |
+|---|---|---|---|
+| New version picked | 71 of 116 | 69 of 116 | 60.3% |
+| Old version picked | 19 | 20 | 16.8% |
+| Same | 26 | 27 | 22.8% |
+
+- Not reached. 116 of the 320 pairs differ, and the new version was picked in 60.3% of them, below the 70% that was agreed. Without "same" it is 78.2%. The two judges say the same about 110 of the 116.
+- The older set, 40 strings in 8 languages, is stored in full: 320 of 320.
+- The new version reads and writes about three times as many tokens as the old one. In texts of about four words, 1,000 words cost about 0.01 USD in place of 0.003.
+
+### What the version that is released does
+
+- It writes drafts as before, and then looks at them again in a second call with all that is known: at most two pictures, three near strings, two entries of the memory, what the text was before, the notes. A model that got all of it in the first call gave worse answers than one that got it for a draft.
+- When the second call fails or comes too late, the drafts stay. The history names only what was read for the answer that was stored.
+- Translation by itself gives the second look the time that is left of the 23 seconds after a response.
 
 ### Kept
 
