@@ -211,7 +211,7 @@ test("the settings hold a note for each language and what the memory gives and g
   await s.page.locator('[data-note="vi"] [type=submit]').click();
   await until(() => sent.length, Boolean);
   assert.deepEqual(sent, [["vi", "Say “bạn”."]]);
-  assert.ok(await s.page.locator('[data-note="vi"] [type=submit]').isHidden());
+  await s.page.locator('[data-note="vi"] [type=submit]').waitFor({ state: "hidden" });
   // what is typed and not saved is kept when the page is left
   await s.page.getByLabel("日本語", { exact: true }).fill("Short.");
   await s.page.evaluate(() => (location.hash = "#/projects"));
