@@ -10,10 +10,15 @@ import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
 import { isPlanLimit } from "../plans.js";
-import { addString, composing, fillAllMarkup, fillAllState, findSlips, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
+import { may, mayWrite, writable } from "../rights.js";
+import { addString, composing, fillAllMarkup, fillAllState, findSlips, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, patiently, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
+import { bulkBar } from "./bulk.js";
+import { chooser, paintTopBox, pickBox, topBox } from "./choose.js";
 import { stringEditor } from "./string-editor.js";
 import { firstPicture, picturesDialog } from "./string-pictures.js";
+import { filterChips, openTagFilter, projectTags, readTags, sameTag, sameTags, tagChips, tagField, writeTags } from "./tags.js";
+import { doneMessage, openLastActions } from "./undo.js";
 
 const PAGE = 100;
 // the API lists up to ten languages side by side
@@ -34,10 +39,11 @@ const FILTERS = [
 const unreviewed = (state) => state === "translated" || state === "machine";
 const FITS = { all: () => true, missing: (state) => state === "missing", review: unreviewed, done: (state) => state === "reviewed" };
 const STATE_FILTER = { untranslated: "missing", translated: "review", reviewed: "done" };
+const STATES = { review: "translated", done: "reviewed" };
 const filterOf = (query) => (query.get("missing") === "1" ? "missing" : STATE_FILTER[query.get("state")] || "all");
 
 // where the keyboard goes in a string that has no better place for it: its text
-const FIRST = '[data-nav]:not([data-nav="namespace"])';
+const FIRST = '[data-nav="text"]';
 
 const MARKS = { missing: "plus", translated: "check", machine: "sparkle", reviewed: "check-double" };
 const SAY = { missing: "missing", translated: "translated", machine: "translated by AI", reviewed: "approved" };
@@ -66,13 +72,16 @@ export async function render(ctx) {
   ctx.setTitle("Strings");
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Strings" })}<div class="texts"><div class="strings" style="--tracks: minmax(0, 4fr) minmax(0, 5fr)" aria-hidden="true">${Array.from({ length: 7 }, () => html`<div class="srow"><div class="src bone"></div><div class="slot"><div class="cell bone"></div></div></div>`)}</div></div>`,
+    html`${pageBar({ title: "Strings" })}<div class="texts"><div class="strings" style="--tracks: minmax(0, 1fr) minmax(0, 1fr)" aria-hidden="true">${Array.from({ length: 7 }, () => html`<div class="srow"><div class="src bone"></div><div class="slot"><div class="cell bone"></div></div></div>`)}</div></div>`,
   );
   const loaded = await openProject(ctx, statsPath());
   if (!loaded) return;
   const [project] = loaded;
   let stats = loaded[1];
   const base = baseLanguage(project);
+  const { access } = project;
+  const edits = may(access, "edit");
+  const writesBase = mayWrite(access, base);
   ctx.setTitle("Strings", project.name);
   let me = null;
   getMe().then(
@@ -100,6 +109,7 @@ export async function render(ctx) {
 
   let q = (ctx.query.get("q") || "").trim();
   let filter = filterOf(ctx.query);
+  let tagged = readTags(ctx.query.get("tag"));
 
   // ---------- strings ----------
 
@@ -122,6 +132,11 @@ export async function render(ctx) {
   const waits = new Set();
   // string id → the address of its first picture
   const pictures = new Map();
+  // the tags of the project, asked for once somebody wants to pick one
+  const tags = projectTags(slug, ctx.signal);
+  // strings that show all their tags
+  const unfolded = new Set();
+  const choice = chooser({ idOf: (row) => row.key_id, shown: () => rows });
 
   const textOf = (row, tag) => (tag === base.tag ? row.base_text : row.translations[tag]?.text) || "";
   const stateOf = (row, tag) => {
@@ -135,22 +150,35 @@ export async function render(ctx) {
   // whether the figures on the page are about this string too
   const counted = (row) => !ns || row.namespace === ns;
   const noStrings = () => !stats.total_keys && !ns;
+  const writes = (tag, needed) => mayWrite(access, find(tag), needed);
+  // what the machine may fill for this person, of the languages that are shown
+  const fillable = () => writable(access, shown.map(find));
 
   // ---------- the page ----------
 
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Strings", actions: html`<div class="deck deck--s" data-deck role="group" aria-label="Languages shown"></div><span data-all></span>` })}
+    html`${pageBar({
+      title: "Strings",
+      before: html`<div class="bar__ways">
+        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/glossary" aria-label="Glossary" data-tip="Glossary">${icon("book-open")}</a>
+        <button type="button" class="btn btn--text btn--icon" data-action="lately" aria-haspopup="dialog" aria-expanded="false" aria-label="Last actions" data-tip="Last actions">${icon("history")}</button>
+        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/trash" aria-label="Trash" data-tip="Trash">${icon("trash")}</a>
+      </div>`,
+      actions: html`<div class="deck deck--s" data-deck role="group" aria-label="Languages shown"></div><span data-all></span>`,
+    })}
     <div class="texts">
     <div class="tools">
+      ${topBox}
       <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
-      <span class="tools__ns" data-ns></span>
+      <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="Tags" data-tip="Tags">${icon("tag")}</button>
       <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}">${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
-      <a class="btn btn--block" href="#/p/${enc(slug)}/glossary" data-tip="Glossary">${icon("book-open")}<span>Glossary</span></a>
-      <button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>
+      ${edits ? html`<button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>` : ""}
+      <div class="tools__held" data-held hidden></div>
     </div>
     <div data-new></div>
-    <div class="strings" role="grid" aria-label="Strings"></div>
+    <div class="strings" role="grid" aria-label="Strings" aria-multiselectable="true"></div>
+    <div data-dock></div>
     <div data-none></div>
     <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-action="more-rows">More</button></div>
     </div>`,
@@ -176,7 +204,7 @@ export async function render(ctx) {
       if (!slot.querySelector(".lang--more")) {
         slot.insertAdjacentHTML(
           "beforeend",
-          String(html`${targets().length > DECK ? html`<button type="button" class="lang lang--more" data-action="langs" aria-haspopup="menu" aria-expanded="false" aria-label="Languages shown" data-tip="Languages shown"><span class="shape s-cookie12" aria-hidden="true">${icon("chevrons-up-down")}</span></button>` : ""}<a class="lang lang--more" href="#/p/${enc(slug)}?add=1" aria-label="Add language" data-tip="Add language"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span></a>`),
+          String(html`${targets().length > DECK ? html`<button type="button" class="lang lang--more" data-action="langs" aria-haspopup="menu" aria-expanded="false" aria-label="Languages shown" data-tip="Languages shown"><span class="shape s-cookie12" aria-hidden="true">${icon("chevrons-up-down")}</span></button>` : ""}${may(access, "manage") ? html`<a class="lang lang--more" href="#/p/${enc(slug)}?add=1" aria-label="Add language" data-tip="Add language"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span></a>` : ""}`),
         );
       }
       if (focused) slot.querySelector(`[data-tag="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
@@ -189,16 +217,19 @@ export async function render(ctx) {
       btn.querySelector(".wave").style.setProperty("--level", level);
     }
   };
-  const paintNamespace = () => {
-    const slot = $("[data-ns]");
-    if (slot.dataset.ns === ns) return;
-    slot.dataset.ns = ns;
-    setHtml(slot, ns ? html`<button type="button" class="btn" data-action="namespace-off" aria-pressed="true" aria-label="Only ${ns}, show all"><span class="truncate">${ns}</span>${icon("x")}</button>` : "");
+  // the namespace and the tags that the list is held to
+  const paintHeld = () => {
+    const slot = $("[data-held]");
+    const now = JSON.stringify([ns, tagged]);
+    if (slot.dataset.now === now) return;
+    slot.dataset.now = now;
+    slot.hidden = !ns && !tagged.length;
+    setHtml(slot, html`${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="Only ${ns}, show all">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
   };
   // The figures of what is on the page: the water in the languages, the filters and the loud button.
   const paintCounts = () => {
     paintDeck();
-    paintNamespace();
+    paintHeld();
     const langs = (shown.length ? shown : [base.tag]).map(find).map(coverageParts);
     const sum = (of) => langs.reduce((n, c) => n + of(c), 0);
     const counts = { all: stats.total_keys, missing: sum((c) => c.missing), review: sum((c) => c.translated - c.reviewed), done: sum((c) => c.reviewed) };
@@ -207,14 +238,17 @@ export async function render(ctx) {
       btn.querySelector(".count").textContent = fmtNumber(counts[btn.dataset.filter]);
     }
     const slot = $("[data-all]");
-    if (!stats.total_keys || (targets().length && !shown.length)) {
+    const mine = fillable();
+    if (!stats.total_keys || (targets().length ? !mine.length : !may(access, "manage"))) {
       setHtml(slot, "");
       delete slot.dataset.next;
     } else if (!targets().length) {
       if (slot.dataset.next !== "add") setHtml(slot, html`<a class="btn btn--primary btn--lg" href="#/p/${enc(slug)}?add=1">${icon("plus")}<span>Add a language</span></a>`);
       slot.dataset.next = "add";
     } else {
-      swapControl(slot, fillAllState(shown.map(find), filler.mode), fillAllMarkup);
+      const next = fillAllState(mine, filler.mode);
+      // that nothing is missing is said of all that is shown, also of what others fill
+      swapControl(slot, next.mode === "done" && langs.some((l) => l.missing) ? { mode: "none", text: "" } : next, fillAllMarkup);
     }
   };
 
@@ -227,10 +261,11 @@ export async function render(ctx) {
   // when it is pressed. Without them, or in the one that is shown, there is nothing to say.
   let several = false;
   const nsLabel = (row) => (several && row.namespace !== ns ? row.namespace : "");
-  const sourceMarkup = (row, picture, tag, words) => html`<div class="src__say">
+  const sourceMarkup = (row, picture, tag, words) => html`${pickBox({ on: choice.has(row), label: row.key, attrs: html`data-nav="pick" data-action="pick" tabindex="-1"` })}<div class="src__say">
       <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="Show only ${row.namespace}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
       <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span class="${tag ? langClass(tag) : ""}" lang="${base.tag}" dir="auto">${withHoles(row.base_text, markWords(words, found))}</span>` : html`<span class="muted">No text yet</span>`}</button>
       ${row.description ? html`<span class="src__note">${row.description}</span>` : ""}
+      ${tagChips(row.tags, { filter: tagged, all: unfolded.has(row.key_id) })}
     </div>
     <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${row.key}">${icon("more-horizontal")}</button>
     ${picture ? html`<button type="button" class="thumb" data-nav="picture" data-action="pictures" tabindex="-1" aria-label="Pictures of ${row.key}"><img src="${picture}" alt="" /></button>` : ""}`;
@@ -239,6 +274,10 @@ export async function render(ctx) {
     if (state === "loading") return html`<div class="cell bone"></div>`;
     const text = textOf(row, tag);
     const look = state === "missing" ? " is-missing" : state === "reviewed" ? " is-done" : "";
+    // what somebody else has to write has nothing to open yet
+    if (state === "missing" && !writes(tag)) {
+      return html`<div class="cell ${langClass(tag)} is-missing is-shut" data-nav="${tag}" tabindex="-1"><span class="sr-only">${languageName(tag)}, </span><span>Missing</span><span class="cell__end"><span aria-hidden="true">${tag.toUpperCase()}</span></span></div>`;
+    }
     return html`<button type="button" class="cell ${langClass(tag)}${look}${long(text)}${arrived ? " is-new" : ""}" data-nav="${tag}" data-action="open" tabindex="-1">
       <span class="sr-only">${languageName(tag)}, ${SAY[state]}${text ? ": " : ""}</span>
       ${text ? html`<span class="cell__text" lang="${tag}" dir="auto">${withHoles(text, found)}</span>` : waiting ? html`<span class="wiggle" aria-hidden="true"></span>` : html`<span aria-hidden="true">Missing</span>`}
@@ -257,6 +296,18 @@ export async function render(ctx) {
     drawn.set(box, now);
     if (focused) (box.querySelector(`[data-nav="${CSS.escape(focused)}"]`) || box.querySelector(FIRST))?.focus({ preventScroll: true });
   };
+  // Whether a string is chosen is said on what is there, so the box can change its shape.
+  const paintPick = (row, line = lines.get(row.key_id)) => {
+    const on = String(choice.has(row));
+    if (line.getAttribute("aria-selected") !== on) line.setAttribute("aria-selected", on);
+    const box = line.querySelector('[data-nav="pick"]');
+    if (box && box.getAttribute("aria-checked") !== on) box.setAttribute("aria-checked", on);
+  };
+  const paintChoice = () => {
+    for (const row of rows) paintPick(row);
+    paintTopBox($('[data-action="pick-shown"]'), choice, rows.length);
+    bulk.paint();
+  };
   const paintRow = (row) => {
     let line = lines.get(row.key_id);
     if (!line) {
@@ -267,7 +318,10 @@ export async function render(ctx) {
     const editing = open?.row === row ? open.tag : "";
     const picture = editing ? pictures.get(row.key_id) || "" : "";
     const words = editing ? wordsFor(row, editing) : [];
-    if (editing !== base.tag) draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words], () => sourceMarkup(row, picture, editing, words));
+    if (editing !== base.tag) {
+      draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id)], () => sourceMarkup(row, picture, editing, words));
+    }
+    paintPick(row, line);
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
     let last = source;
     for (const tag of shown) {
@@ -310,7 +364,7 @@ export async function render(ctx) {
   // The languages stand beside the source as long as each has the width a sentence needs. In the row
   // with an open cell that cell takes the width it needs from the others.
   const tracks = (at = -1) => {
-    const sizes = [4, ...shown.map(() => 5)];
+    const sizes = [1, ...shown.map(() => 1)];
     const all = sizes.reduce((a, b) => a + b, 0);
     const width = grid.clientWidth;
     const wide = Math.min(OPEN_WIDTH, width * OPEN_SHARE);
@@ -329,11 +383,18 @@ export async function render(ctx) {
     $(".tools").hidden = empty;
     if (rows.length) setHtml(slot, "");
     else if (empty) {
-      setHtml(slot, bring());
-      wireBring(slot, slug, { languages: stats.languages, signal: ctx.signal, onKeys: () => ctx.rerender() });
+      setHtml(slot, edits ? bring() : emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: "No strings yet" }));
+      if (!edits) return;
+      wireBring(slot, slug, {
+        languages: writable(access, stats.languages),
+        others: stats.languages.filter((l) => !mayWrite(access, l)),
+        mayAdd: may(access, "manage"),
+        signal: ctx.signal,
+        onKeys: () => ctx.rerender(),
+      });
       if (!$("[data-new] form")) openNew({ focus: false });
     } else {
-      const done = !q && FILTERS.find((f) => f.id === filter)?.none;
+      const done = !q && !tagged.length && FILTERS.find((f) => f.id === filter)?.none;
       setHtml(
         slot,
         emptyState({
@@ -365,15 +426,28 @@ export async function render(ctx) {
     paintMore();
     paintHits();
     paintCounts();
+    paintChoice();
   };
 
   // ---------- loading ----------
 
-  const listPath = (limit, from) =>
+  // whether the filter looks at texts, and so at the languages that are shown
+  const looksAtTexts = () => filter !== "all" || Boolean(q);
+  const looked = () => (shown.length ? shown : [base.tag]);
+  const listPath = (limit, from, languages = null) =>
     projectPath(
       slug,
-      `/translations/matrix?languages=${enc((shown.length ? shown : [base.tag]).join(","))}&limit=${limit}${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${from ? `&cursor=${enc(from)}` : ""}`,
+      `/translations/matrix?languages=${enc((languages && !looksAtTexts() ? languages.slice(0, MOST_SHOWN) : looked()).join(","))}&limit=${limit}${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}${from ? `&cursor=${enc(from)}` : ""}`,
     );
+  // the same filter as the actions on many strings take it
+  const listFilter = () => ({
+    ...(ns ? { namespace: ns } : {}),
+    ...(q ? { search: q } : {}),
+    ...(tagged.length ? { tag: writeTags(tagged) } : {}),
+    ...(filter === "missing" ? { missing: true } : {}),
+    ...(STATES[filter] ? { state: STATES[filter] } : {}),
+    ...(looksAtTexts() ? { languages: looked() } : {}),
+  });
   let listing = null;
   ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
 
@@ -391,7 +465,10 @@ export async function render(ctx) {
     grid.setAttribute("aria-busy", "true");
     try {
       do {
-        const page = await api(listPath(Math.min(200, Math.max(PAGE, want - got.length)), next), { signal: request.signal });
+        const size = Math.min(200, Math.max(PAGE, want - got.length));
+        // an action on many strings can use up what one may ask in ten seconds
+        const page = await patiently(() => api(listPath(size, next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        if (!page) return;
         got.push(...page.data);
         next = page.next_cursor || "";
       } while (next && got.length < want);
@@ -431,7 +508,7 @@ export async function render(ctx) {
     const older = (what) => at[what] >= askedAt;
     for (const [tag, tr] of Object.entries(r.translations)) if (!older(tag)) row.translations[tag] = tr;
     if (!older(base.tag)) row.base_text = r.base_text;
-    if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description });
+    if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, tags: r.tags });
     return row;
   };
   const take = (got, how, askedAt) => {
@@ -443,6 +520,7 @@ export async function render(ctx) {
       // the string that is open stays where it is, whatever the filter says of it now
       if (open && !now.includes(open.row)) now.splice(Math.min(Math.max(rows.indexOf(open.row), 0), now.length), 0, open.row);
       rows = now;
+      choice.keep();
     }
     paint();
     if (how === "new") announce(rows.length === 1 ? "1 string" : `${fmtNumber(rows.length)}${cursor ? " and more" : ""} strings`);
@@ -480,7 +558,7 @@ export async function render(ctx) {
   const refreshStats = async () => {
     const of = ns;
     try {
-      const now = await api(projectPath(slug, statsPath()), { signal: ctx.signal });
+      const now = await patiently(() => api(projectPath(slug, statsPath()), { signal: ctx.signal }), { going: () => !ctx.signal.aborted });
       // figures of a namespace that is not the one shown any more
       if (ctx.signal.aborted || of !== ns) return;
       const stuck = new Set(stats.languages.filter((l) => l.stuck).map((l) => l.tag));
@@ -694,7 +772,7 @@ export async function render(ctx) {
     paintRow(row);
     holdTab();
     if (leaving) return;
-    const next = nextAfter(done, how);
+    const next = writes(tag) && nextAfter(done, how);
     if (next) openCell(next, tag, { top, part: how === "approve" ? "approve" : "text" });
     else if (how !== "leave") focusOn(row, tag === base.tag ? "text" : tag);
   };
@@ -722,6 +800,8 @@ export async function render(ctx) {
       slips: slipsFor(row, tag),
       words: wordsFor(row, tag),
       me,
+      mayWrite: writes(tag),
+      mayReview: writes(tag, "review"),
       signal: ctx.signal,
       save: (text) => store(row, tag, text),
       review: (approve) => decide(row, tag, approve),
@@ -764,6 +844,7 @@ export async function render(ctx) {
     picturesDialog({
       slug,
       row,
+      edits,
       onChange: () => {
         forgetPicture(row);
         if (open?.row === row) showPicture(row);
@@ -774,10 +855,11 @@ export async function render(ctx) {
 
   const formMarkup = (row) => html`<form class="newrow in" novalidate aria-label="${row ? `Edit ${row.key}` : "New string"}">
     <label class="field field--block"><span class="field__label">Key</span><input class="mono" name="key" value="${row?.key}" placeholder="home.buy" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
-    <label class="field field--block"><span class="field__label">${langName(base)}</span><textarea name="text" rows="1" lang="${base.tag}" dir="auto" placeholder="Buy ticket" maxlength="100000"></textarea></label>
+    ${writesBase ? html`<label class="field field--block"><span class="field__label">${langName(base)}</span><textarea name="text" rows="1" lang="${base.tag}" dir="auto" placeholder="Buy ticket" maxlength="100000"></textarea></label>` : ""}
     <button type="submit" class="btn btn--primary btn--lg">${row ? "Save" : "Add"}</button>
     <div class="newrow__more">
       <label class="mini-field">Namespace<input name="namespace" value="${row?.namespace || ns || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+      <div data-tags></div>
       <label class="mini-field mini-field--text">Note<textarea name="description" rows="1" placeholder="Where it appears" maxlength="1000"></textarea></label>
       ${row ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>Cancel</button>` : ""}
     </div>
@@ -793,14 +875,24 @@ export async function render(ctx) {
 
   // `onSave` gets what is in the form and what was in it at first, and answers once it is stored;
   // `onClose` runs when it is closed without that.
+  // a new string gets the tags that the list is held to, or it would not be in it
+  const filterTags = () => tagged.filter((f) => !f.not && !f.tag.endsWith("*")).map((f) => f.tag);
   const stringForm = ({ row = null, onSave, onClose }) => {
     const form = el(formMarkup(row));
-    const { key, text, namespace, description } = form.elements;
+    const { key, namespace, description } = form.elements;
+    // whoever may not write the source language adds strings without a text
+    const text = form.elements.text || { value: "" };
+    const field = tagField({ tags: row ? row.tags : filterTags(), known: tags.get, quiet: true });
+    form.querySelector("[data-tags]").replaceWith(field.el);
     const submit = form.querySelector('[type="submit"]');
     const oops = form.querySelector(".oops");
-    text.value = row?.base_text || "";
-    description.value = row?.description || "";
-    const read = () => ({ key: key.value.trim(), text: text.value, namespace: namespace.value.trim() || "default", description: description.value.trim() });
+    text.defaultValue = row?.base_text || "";
+    description.defaultValue = row?.description || "";
+    const read = () => ({ key: key.value.trim(), text: text.value, namespace: namespace.value.trim() || "default", description: description.value.trim(), tags: field.tags });
+    // What is stored is what the fields begin with from then on, so the page can tell what was only typed.
+    form.stored = (...names) => {
+      for (const name of names) if (form.elements[name]) form.elements[name].defaultValue = form.elements[name].value;
+    };
     // A field changes some of what it is given, line breaks above all. So an edit is what differs from
     // what the fields held at first, not from what is stored.
     const was = read();
@@ -808,10 +900,12 @@ export async function render(ctx) {
       e.preventDefault();
       if (submit.disabled) return;
       showFormError(form, oops, null);
+      if (!field.read()) return;
       const values = read();
       // a new string gets its key from its text; one that has a key does not lose it
       if (!values.key && (row || !values.text.trim())) {
-        showFormError(form, oops, fieldError(row ? "key" : "text", row ? "Give it a key, like home.buy." : "Type its text first."));
+        const named = row || !writesBase;
+        showFormError(form, oops, fieldError(named ? "key" : "text", named ? "Give it a key, like home.buy." : "Type its text first."));
         return;
       }
       setBusy(submit, true);
@@ -834,7 +928,7 @@ export async function render(ctx) {
         form.requestSubmit();
       }
     });
-    if (!row) {
+    if (!row && writesBase) {
       text.addEventListener("input", () => {
         key.placeholder = text.value.trim() ? keyFor(text.value) : "home.buy";
       });
@@ -855,6 +949,7 @@ export async function render(ctx) {
   const openNew = ({ focus = true } = {}) => {
     const slot = $("[data-new]");
     const flip = $('[data-action="new"]');
+    if (!flip) return;
     const close = () => {
       if (noStrings()) return;
       slot.replaceChildren();
@@ -866,22 +961,24 @@ export async function render(ctx) {
     let half = null;
     const form = stringForm({
       onClose: close,
-      onSave: async ({ key, text, namespace, description }) => {
+      onSave: async ({ key, text, namespace, description, tags: given }) => {
         let row = half?.asked === key && half.row.namespace === namespace ? half.row : null;
         if (!row) {
-          const made = await atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}) }));
-          row = { key_id: made.id, namespace: made.namespace, key: made.key, description: made.description || null, base_text: null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
+          const made = await atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}), ...(given.length ? { tags: given } : {}) }));
+          if (given.length) tags.forget();
+          row = { key_id: made.id, namespace: made.namespace, key: made.key, description: made.description || null, tags: made.tags || [], base_text: null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
           half = { asked: key, row };
           insert(row);
         }
         if (text) await storeSource(row, text);
         half = null;
         // what was typed for the next one meanwhile stays
-        const sent = Object.entries({ key, text, description }).filter(([name, value]) => form.elements[name].value.trim() === value.trim());
-        for (const [name] of sent) form.elements[name].value = "";
-        if (!form.elements.text.value) form.elements.key.placeholder = "home.buy";
+        const sent = Object.entries({ key, text, description }).filter(([name, value]) => (form.elements[name]?.value ?? "").trim() === value.trim());
+        for (const [name] of sent) if (form.elements[name]) form.elements[name].value = "";
+        if (!form.elements.text?.value) form.elements.key.placeholder = "home.buy";
+        form.stored("namespace", ...sent.map(([name]) => name));
         // whoever leaves the key to the text goes on with the next text
-        if (sent.length === 3) form.elements[key ? "key" : "text"].focus({ preventScroll: true });
+        if (sent.length === 3) form.elements[key || !writesBase ? "key" : "text"].focus({ preventScroll: true });
         announce(`${row.key} added`);
       },
     });
@@ -902,6 +999,7 @@ export async function render(ctx) {
   const recount = (row, n) => {
     if (counted(row)) stats.total_keys = Math.max(0, stats.total_keys + n);
     for (const l of stats.languages) l.total_keys = stats.total_keys;
+    bulk.forget();
     invalidateProject(slug);
     refreshStatsSoon();
   };
@@ -920,11 +1018,18 @@ export async function render(ctx) {
       onClose: close,
       onSave: async (now, was) => {
         const body = Object.fromEntries(["key", "namespace", "description"].filter((name) => now[name] !== was[name]).map((name) => [name, now[name]]));
+        if (!sameTags(now.tags, was.tags)) body.tags = now.tags;
         if (Object.keys(body).length) {
-          await atKey(api(keyPath(row), { method: "PATCH", body }));
+          const made = await atKey(api(keyPath(row), { method: "PATCH", body }));
           Object.assign(row, body);
+          if (body.tags) {
+            // as the project spells them
+            row.tags = made.tags || body.tags;
+            tags.forget();
+          }
           // stored now, so trying again after a text that was refused does not send it twice
           Object.assign(was, body);
+          form.stored("key", "namespace", "description");
           markStored(row, "key");
           several ||= row.namespace !== "default";
           paintRow(row);
@@ -948,8 +1053,9 @@ export async function render(ctx) {
   const deleteString = async (row) => {
     const line = lines.get(row.key_id);
     line.classList.add("is-going");
+    let operation;
     try {
-      await api(keyPath(row), { method: "DELETE" });
+      ({ operation } = await api(keyPath(row), { method: "DELETE" }));
     } catch (err) {
       line.classList.remove("is-going");
       if (!ctx.signal.aborted) toastError(err, "Didn’t delete");
@@ -961,12 +1067,82 @@ export async function render(ctx) {
     rows = rows.filter((r) => r !== row);
     byId.delete(row.key_id);
     forgetPicture(row);
+    choice.keep();
     recount(row, -1);
     paint();
     const next = rows[Math.min(i, rows.length - 1)];
     if (next) focusOn(next, "more");
-    toast("Deleted", { detail: row.key });
+    doneMessage("In the trash", {
+      detail: row.key,
+      slug,
+      action: "delete",
+      operation,
+      changed: 1,
+      onBack: async () => {
+        await afterMany("undo");
+        const again = rows.find((r) => r.namespace === row.namespace && r.key === row.key);
+        if (again && document.activeElement === document.body) focusOn(again, "more");
+      },
+    });
   };
+
+  // ---------- many strings at once ----------
+
+  const bulk = bulkBar({
+    slug,
+    project,
+    signal: ctx.signal,
+    choice,
+    tags,
+    list: { languages: () => stats.languages, shown: () => shown, rows: () => rows, filter: listFilter, path: listPath, more: () => Boolean(cursor) },
+    settle: () => settle(),
+    onChoice: () => {
+      paintChoice();
+      // the bar is gone, and the keyboard with it
+      if (!choice.size && document.activeElement === document.body) tabbed?.focus({ preventScroll: true });
+    },
+    onStep: () => load("again"),
+    onDone: (action) => afterMany(action),
+  });
+  $("[data-dock]").replaceWith(bulk.el);
+  // The page as it is after an action on many strings, or after one was taken back.
+  const afterMany = async (action) => {
+    if (ctx.signal.aborted) return;
+    const gone = action === "delete" && choice.size > 0;
+    if (gone && open && choice.has(open.row)) dropOpen();
+    if (gone) choice.clear();
+    bulk.forget();
+    tags.forget();
+    invalidateProject(slug);
+    await Promise.all([refreshStats(), load("again")]);
+    if (ctx.signal.aborted) return;
+    if (choice.everything) await bulk.again().catch(() => choice.clear());
+    paintChoice();
+    loadSlips(shown);
+    if (document.activeElement === document.body) (bulk.el.hidden ? tabbed : bulk.el.querySelector("[data-act]"))?.focus({ preventScroll: true });
+  };
+  const choose = (row, range) => {
+    choice.press(row, range);
+    paintChoice();
+    if (range) announce(`${fmtNumber(choice.size)} chosen`);
+  };
+  const tagsOf = (btn) =>
+    openTagFilter(btn, {
+      slug,
+      tags,
+      filter: () => tagged,
+      onFilter: (next) => show({ tagged: next }),
+      edits,
+      onRenamed: (from, to) => {
+        if (tagged.some((f) => sameTag(f.tag, from))) show({ tagged: readTags(writeTags(tagged.map((f) => (sameTag(f.tag, from) ? { ...f, tag: to } : f)))) });
+        else load("again");
+      },
+      onTakeOff: async (tag, strings) => {
+        if (tagged.some((f) => sameTag(f.tag, tag))) await show({ tagged: tagged.filter((f) => !sameTag(f.tag, tag)) });
+        bulk.takeOff(tag, strings);
+      },
+      signal: ctx.signal,
+    });
 
   const rowMenu = (btn, row) =>
     openMenu(btn, {
@@ -981,9 +1157,10 @@ export async function render(ctx) {
             else toast("Didn’t copy", { type: "error" });
           },
         },
-        { label: "Edit", icon: "pencil", onSelect: () => editString(row) },
+        ...(edits ? [{ label: "Edit", icon: "pencil", onSelect: () => editString(row) }] : []),
         { label: "Pictures", icon: "image", onSelect: () => showPictures(row) },
-        { label: "Delete", icon: "trash", danger: true, ask: targets().length ? "Delete in all languages?" : "Sure?", onSelect: () => deleteString(row) },
+        // it goes to the trash, with a way back in the message: nothing to ask about
+        ...(edits ? [{ label: "Delete", icon: "trash", danger: "asks", onSelect: () => deleteString(row) }] : []),
       ],
     });
 
@@ -994,7 +1171,8 @@ export async function render(ctx) {
       q,
       namespace: ns,
       missing: filter === "missing" ? "1" : "",
-      state: { review: "translated", done: "reviewed" }[filter],
+      state: STATES[filter],
+      tag: writeTags(tagged),
       langs: inAddress ? shown.join(",") || base.tag : "",
       open: "",
       new: "",
@@ -1003,6 +1181,10 @@ export async function render(ctx) {
     if (!(await settle())) return;
     if (next.q !== undefined) q = next.q;
     if (next.filter !== undefined) filter = next.filter;
+    if (next.tagged !== undefined) tagged = next.tagged;
+    // another list: what was chosen in the one before is not all in sight any more
+    choice.clear();
+    bulk.forget();
     if (next.ns !== undefined && next.ns !== ns) {
       ns = next.ns;
       // what the machine could not do was said of other strings
@@ -1029,8 +1211,11 @@ export async function render(ctx) {
     inAddress = true;
     if (shown.length) setShownLanguages(slug, shown);
     keepAddress();
+    if (looksAtTexts()) choice.clear();
+    bulk.forget();
     paintCounts();
     paintRows();
+    paintChoice();
     load("again");
     if (!on && !slips.has(tag)) loadSlips([tag]);
   };
@@ -1089,6 +1274,11 @@ export async function render(ctx) {
   });
   grid.addEventListener("keydown", (e) => {
     const node = e.target.closest("[data-nav]");
+    if (e.key === " " && e.shiftKey && node?.dataset.nav === "pick") {
+      e.preventDefault();
+      choose(rowOf(node), true);
+      return;
+    }
     if (!node || e.altKey || e.metaKey || e.shiftKey) return;
     const all = [...grid.children].filter((line) => !line.classList.contains("is-editing"));
     const line = all.indexOf(node.closest(".srow"));
@@ -1135,6 +1325,9 @@ export async function render(ctx) {
     to?.focus({ preventScroll: true });
     to?.scrollIntoView({ block: "nearest" });
   });
+
+  // a press with Shift takes a range, and marks no text on its way
+  grid.addEventListener("mousedown", (e) => e.shiftKey && e.target.closest('[data-nav="pick"]') && e.preventDefault());
 
   search.addEventListener("input", searchSoon);
   search.addEventListener("keydown", (e) => {
@@ -1187,7 +1380,36 @@ export async function render(ctx) {
           break;
         case "all":
           search.value = "";
-          show({ q: "", filter: "all", ns: "" });
+          show({ q: "", filter: "all", ns: "", tagged: [] });
+          break;
+        case "pick":
+          choose(row, e.shiftKey);
+          break;
+        case "pick-shown":
+          choice.flipShown();
+          paintChoice();
+          announce(choice.size ? `${fmtNumber(choice.size)} chosen` : "None chosen");
+          break;
+        case "tags":
+          tagsOf(btn);
+          break;
+        case "tag": {
+          const { name } = btn.dataset;
+          const others = tagged.filter((f) => f.not && !sameTag(f.tag, name));
+          show({ tagged: btn.getAttribute("aria-pressed") === "true" ? others : [...others, { tag: name, not: false }] });
+          break;
+        }
+        case "tag-off":
+          show({ tagged: tagged.filter((f) => !sameTag(f.tag, btn.dataset.name)) });
+          search.focus({ preventScroll: true });
+          break;
+        case "tags-all":
+          unfolded.add(row.key_id);
+          paintRow(row);
+          lines.get(row.key_id).querySelector(".tag:nth-child(4)")?.focus({ preventScroll: true });
+          break;
+        case "lately":
+          openLastActions(btn, { slug, project, signal: ctx.signal, onBack: () => afterMany("undo") });
           break;
         case "namespace":
           show({ ns: row.namespace });
@@ -1203,7 +1425,7 @@ export async function render(ctx) {
           openNew();
           break;
         case "fill-all":
-          filler.run(shown.filter((t) => !find(t).stuck && coverageParts(find(t)).missing), ns);
+          filler.run(fillable().filter((l) => !l.stuck && coverageParts(l).missing).map((l) => l.tag), ns);
           break;
         case "stop":
           filler.stop();

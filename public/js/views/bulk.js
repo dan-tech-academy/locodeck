@@ -1,0 +1,626 @@
+// What can be done with the strings that are chosen, or with everything that the filter finds: the bar's
+// buttons, what each of them has to know first, and doing it, 500 strings a request as one action that
+// can be stopped and taken back (worker/routes/bulk.ts).
+import { api, projectPath } from "../api.js";
+import { creditsLeft } from "../plans.js";
+import { isMemberProject } from "../team.js";
+import { may, writable } from "../rights.js";
+import { debounce, downloadText, el, fmtNumber, html, plural, setHtml } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
+import { langClass, langShape, tagLabel } from "../ui/look.js";
+import { openMenu } from "../ui/menu.js";
+import { toast, toastError } from "../ui/toast.js";
+import { announce, errorBox, showErrorBox, switchButton } from "../ui/widgets.js";
+import { chosenBar } from "./choose.js";
+import { FORMATS, OUT_STATES, everyLanguage, exportName } from "./io.js";
+import { langName, mtErrorMessage, patiently } from "./shared.js";
+import { tagField } from "./tags.js";
+import { KEPT_DAYS, daysLeft, doneMessage, saysDone, undo } from "./undo.js";
+
+// what one request takes
+const MOST_NAMED = 500;
+const MOST_FILLED = 100;
+const MOST_EXPORTED = 2000;
+const MOST_LISTED = 200;
+
+// `needs` is the right it takes, and `texts` says that it writes texts, in languages one may write
+const ACTS = [
+  { id: "approve", name: "Approve", icon: "check-double", needs: "review", texts: true },
+  { id: "fill", name: "Fill", icon: "sparkle", needs: "translate", texts: true },
+  { id: "tag", name: "Tag", icon: "tag", needs: "edit" },
+  { id: "move", name: "Move", icon: "folder-input", needs: "edit" },
+  { id: "copy", name: "Copy from", icon: "copy", needs: "translate", texts: true },
+  { id: "clear", name: "Clear", icon: "eraser", needs: "translate", texts: true },
+  { id: "delete", name: "Delete", icon: "trash", needs: "edit" },
+  { id: "export", name: "Export", icon: "download", needs: "view" },
+];
+// buttons that a phone has room for; the others are in a menu there
+const ON_PHONE = 4;
+
+const DOING = { approve: "Approving", unapprove: "Sending back", copy: "Copying", clear: "Clearing", tag: "Tagging", untag: "Untagging", move: "Moving", delete: "Deleting" };
+const FAILED = { approve: "Didn’t approve", unapprove: "Didn’t send back", copy: "Didn’t copy", clear: "Didn’t clear", tag: "Didn’t tag", untag: "Didn’t take off", move: "Didn’t move", delete: "Didn’t delete" };
+
+// how long after a panel opened a press on its button is still the one that opened it
+const ARM_MS = 350;
+
+const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+const nameOf = ({ namespace, key }) => ({ namespace, key });
+const sentence = (parts) => parts.filter(Boolean).join(". ");
+
+// The strings that an action passed over, in words.
+function leftOut(skipped, namespace) {
+  const say = (reason, one, many) => {
+    const found = skipped.filter((s) => s.reason === reason);
+    return !found.length ? "" : found.length === 1 ? `${found[0].key} ${one}` : `${fmtNumber(found.length)} ${many}`;
+  };
+  return sentence([
+    say("name_taken", `stays, as ${namespace} has a string of that name`, `stay, as ${namespace} has strings of those names`),
+    say("too_many_tags", "would have more than 20 tags", "would have more than 20 tags"),
+    say("not_found", "is gone already", "are gone already"),
+  ]);
+}
+
+const deck = (languages, chosen, label) =>
+  html`<div class="deck deck--s" role="group" aria-label="${label}">${languages.map(
+    (l) =>
+      html`<button type="button" class="lang ${langClass(l.tag)}" data-tag="${l.tag}" aria-pressed="${String(chosen.includes(l.tag))}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
+  )}</div>`;
+const pressed = (group) => [...group.querySelectorAll('[aria-pressed="true"]')].map((b) => b.dataset.tag);
+const pressOnly = (group, btn) => {
+  for (const b of group.querySelectorAll("[aria-pressed]")) b.setAttribute("aria-pressed", String(b === btn));
+};
+
+/**
+ * The bar of the strings page. `choice` is its chooser, and `list` what it shows: `languages()` with their
+ * figures, `shown()` the tags beside the source, `rows()`, `filter()` as the API takes it,
+ * `path(limit, cursor, languages)` to read it, and `more()`, whether it goes on past what is shown. `settle()`
+ * stores the text that is open and is false when that has to stay. `onChoice` runs when the choice is
+ * another one, `onStep` while texts are being filled, and `onDone(action, sum)` after an action.
+ */
+export function bulkBar({ slug, project, signal, choice, list, tags, settle, onChoice, onStep, onDone }) {
+  const { access } = project;
+  const base = project.languages.find((l) => l.is_base);
+  // The source texts are what everything else is made from, so none of this writes them.
+  const targets = (needs) => writable(access, list.languages(), needs).filter((l) => !l.is_base);
+  const has = (act) => may(access, act.needs) && (!act.texts || targets(act.needs).length > 0);
+
+  const acts = ACTS.filter(has);
+  const late = acts.length > ON_PHONE ? acts.slice(ON_PHONE - 1) : [];
+  const act = (a, cls = "") => html`<button type="button" class="act${cls}" data-act="${a.id}" aria-expanded="false">${icon(a.icon)}<span>${a.name}</span></button>`;
+  const bar = chosenBar({
+    label: "Chosen strings",
+    signal,
+    acts: html`${acts.map((a) => act(a, late.includes(a) ? " act--late" : ""))}${late.length ? html`<button type="button" class="act act--more" data-more-acts aria-haspopup="menu" aria-expanded="false">${icon("more-horizontal")}<span>More</span></button>` : ""}`,
+    onOver: () => {
+      choice.clear();
+      onChoice();
+    },
+    onEverything: () => {
+      choice.takeEverything(found);
+      announce(`All ${fmtNumber(found)} chosen`);
+      onChoice();
+    },
+  });
+
+  // ---------- everything the filter finds ----------
+
+  // how many that are, once somebody has chosen all that are shown and there are more; null until then
+  let found = null;
+  let asked = null;
+  const howMany = async () => (await api(`${list.path(1, "")}&count=1`, { signal })).total;
+  const count = async () => {
+    const mine = {};
+    asked = mine;
+    try {
+      const total = await howMany();
+      if (asked !== mine) return;
+      found = total;
+      paint();
+    } catch {
+      // the ones that are shown can still be chosen
+    }
+  };
+  // which choice the open panel has counted
+  let measured = "";
+  const paint = () => {
+    const offer = choice.size > 0 && !choice.everything && choice.state === "all" && list.more();
+    if (offer && !asked) count();
+    bar.paint({ size: choice.size, everything: choice.everything, total: offer ? found || 0 : 0 });
+    const now = `${choice.everything} ${choice.size}`;
+    if (now !== measured && bar.asking) recount();
+    measured = now;
+  };
+
+  // ---------- asking the API ----------
+
+  const bulk = (body, how = {}) => api(projectPath(slug, "/bulk"), { method: "POST", body, ...how });
+  const parts = () => (choice.everything ? [{ filter: list.filter() }] : chunks(choice.items.map(nameOf), MOST_NAMED).map((keys) => ({ keys })));
+  // What an action would change, without doing it.
+  const measure = async (body, away) => {
+    const sum = { changed: 0, skipped: [] };
+    for (const part of parts()) {
+      const res = await patiently(() => bulk({ ...body, ...part, dry_run: true }, { signal: away }), { going: () => !away.aborted });
+      if (!res) return null;
+      sum.changed += res.changed;
+      sum.skipped.push(...res.skipped);
+    }
+    return sum;
+  };
+
+  // The strings themselves, for what takes no filter. Those of a filter are read first; `languages` says
+  // which texts to bring along, where the filter leaves that open.
+  const strings = async ({ going, wait }, languages) => {
+    if (!choice.everything) return choice.items;
+    const all = [];
+    for (let cursor = ""; cursor !== null; ) {
+      const page = await patiently(() => api(list.path(MOST_LISTED, cursor, languages), { signal }), { going, onWait: wait });
+      if (!page) return null;
+      all.push(...page.data);
+      cursor = page.next_cursor;
+    }
+    return all;
+  };
+
+  // ---------- doing it ----------
+
+  const show = ({ total }, job) => (bar.running ? job({ step() {} }) : bar.run({ say: "Taking back", total, stop: false, back: true }, job).finally(paint));
+  // Says what came of it, with a way back, and brings the page up to date.
+  const over = async (action, sum, { detail = "", failed = "" } = {}) => {
+    const left = sum.stopped ? "Stopped before the rest" : "";
+    if (sum.changed) {
+      doneMessage(saysDone(action, sum.changed), {
+        detail: sentence([left, detail]),
+        slug,
+        action,
+        operation: sum.operation,
+        changed: sum.changed,
+        show,
+        onBack: (back) => !signal.aborted && onDone("undo", back),
+      });
+    } else if (!sum.error) toast("Nothing changed", { type: "info", detail: sentence([left, detail]) });
+    if (sum.error) {
+      if (action === "translate") {
+        const m = mtErrorMessage(sum.error);
+        toast(m.title, { type: "error", detail: sum.changed ? m.detail.replace("Your strings are unchanged.", "The rest is unchanged.") : m.detail, error: sum.error });
+      } else toastError(sum.error, sum.changed ? "Stopped before the rest" : failed);
+    }
+    if (!signal.aborted) await onDone(action, sum);
+  };
+
+  // `filter` is what it is about, with the number of strings it finds, when that is not what is chosen.
+  const change = async (body, { filter = null, total = choice.size } = {}) => {
+    if (bar.running) return;
+    const { action } = body;
+    // what is chosen now, whatever is pressed while it runs
+    const [queue, everything] = filter ? [[{ filter }], true] : [parts(), choice.everything];
+    const sum = { changed: 0, skipped: [], operation: null, stopped: false, error: null };
+    await bar.run({ say: DOING[action], total }, async ({ going, step, wait }) => {
+      let cursor = null;
+      let matched = 0;
+      try {
+        do {
+          const part = everything ? { ...queue[0], ...(cursor ? { cursor } : {}) } : queue.shift();
+          const res = await patiently(() => bulk({ ...body, ...part, ...(sum.operation ? { operation: sum.operation } : {}) }), { going, onWait: wait });
+          if (!res) {
+            sum.stopped = true;
+            return;
+          }
+          sum.changed += res.changed;
+          sum.skipped.push(...res.skipped);
+          sum.operation = res.operation || sum.operation;
+          matched += everything ? res.matched : part.keys.length;
+          cursor = res.next_cursor;
+          step(matched);
+        } while (everything ? cursor : queue.length);
+      } catch (err) {
+        sum.error = err;
+      }
+    });
+    paint();
+    await over(action, sum, { detail: leftOut(sum.skipped, body.namespace), failed: FAILED[action] });
+  };
+
+  // Fills what is empty, language by language, as many strings at a time as let one see it happen.
+  const fill = async (languages) => {
+    if (bar.running) return;
+    const sum = { changed: 0, operation: null, stopped: false, error: null };
+    let failed = 0;
+    await bar.run({ say: "Filling", total: 0 }, async ({ going, step, wait }) => {
+      const send = async (language, namespace, names) => {
+        const skip = [];
+        let down = false;
+        for (let left = names; left.length && going(); ) {
+          let res;
+          try {
+            res = await patiently(
+              () =>
+                api(projectPath(slug, "/translate"), {
+                  method: "POST",
+                  body: { language, namespace, keys: left, only_missing: true, limit: MOST_FILLED, ...(sum.operation ? { operation: sum.operation } : {}) },
+                }),
+              { going, onWait: wait },
+            );
+          } catch (err) {
+            // one string can be too much for the model; when it fails at the next one too, it is down
+            const key = err?.code === "mt_unavailable" && err.details?.key;
+            if (!key || down) throw err;
+            down = true;
+            skip.push(key);
+            left = left.filter((k) => k !== key);
+            continue;
+          }
+          if (!res) break;
+          down = false;
+          sum.changed += res.translated;
+          sum.operation = res.operation || sum.operation;
+          skip.push(...res.failed_keys);
+          if (res.credits && !isMemberProject(project)) credits = creditsLeft(res.credits);
+          // what no credits or characters were left for: asked for again, the server says which it was
+          left = res.deferred_keys || [];
+        }
+        failed += skip.length;
+      };
+      let credits = null;
+      try {
+        const rows = await strings({ going, wait }, languages);
+        const jobs = !rows
+          ? []
+          : languages.flatMap((language) => {
+              // a text that is not on the page may be missing: the server knows, and leaves alone what is there
+              const empty = rows.filter((row) => row.base_text && !row.translations[language]?.text);
+              const size = Math.min(MOST_FILLED, Math.max(10, Math.ceil(empty.length / 5)));
+              const spaces = [...new Set(empty.map((row) => row.namespace))];
+              return spaces.flatMap((namespace) => {
+                const keys = empty.filter((row) => row.namespace === namespace).map((row) => row.key);
+                return chunks(keys, size).map((names) => ({ language, namespace, names }));
+              });
+            });
+        const total = jobs.reduce((n, job) => n + job.names.length, 0);
+        let done = 0;
+        step(0, "", total);
+        for (const { language, namespace, names } of jobs) {
+          if (!going()) break;
+          const before = sum.changed;
+          await send(language, namespace, names);
+          done += names.length;
+          step(done, credits === null ? "" : `${fmtNumber(credits)} credits`, total);
+          if (sum.changed > before) onStep();
+        }
+        sum.stopped = !going();
+      } catch (err) {
+        sum.error = err;
+      }
+    });
+    paint();
+    await over("translate", sum, { detail: failed ? `${plural(failed, "text stays", "texts stay")} missing, as the AI had no answer` : "" });
+  };
+
+  const save = async ({ format, language, state }) => {
+    if (bar.running) return;
+    const names = [];
+    try {
+      const done = await bar.run({ say: "Exporting", total: choice.size }, async ({ going, step, wait }) => {
+        const { namespace, tag, ...others } = choice.everything ? list.filter() : {};
+        // the export knows a namespace and tags; what else the filter holds to has to be named
+        const whole = choice.everything && !Object.keys(others).length;
+        const files = whole ? [{ namespace, tag }] : chunks(((await strings({ going, wait })) || []).map(nameOf), MOST_EXPORTED).map((keys) => ({ keys }));
+        let n = 0;
+        for (const [i, part] of files.entries()) {
+          const body = { format, ...(everyLanguage(format) ? {} : { language }), ...(state ? { state } : {}), ...part };
+          const res = await patiently(() => api(projectPath(slug, "/export"), { method: "POST", body, signal }), { going, onWait: wait });
+          if (!res) return false;
+          const name = exportName({ format, tag: language, namespace, part: files.length > 1 ? i + 1 : 0 });
+          downloadText(res.data, name);
+          names.push(name);
+          n += part.keys ? part.keys.length : choice.size;
+          step(n);
+        }
+        return true;
+      });
+      paint();
+      if (names.length) toast("Saved", { detail: names.length === 1 ? names[0] : `${names[0]} and ${plural(names.length - 1, "more file", "more files")}` });
+      if (!done && !names.length) toast("Nothing saved", { type: "info" });
+    } catch (err) {
+      if (signal.aborted) return;
+      paint();
+      toastError(err, "Didn’t export");
+    }
+  };
+
+  // ---------- what an action has to know ----------
+
+  // The panel that is open: { count }, which finds out what the buttons say.
+  let panel = null;
+  let counting = null;
+  const recountSoon = debounce(() => {
+    if (!panel || !bar.asking) return;
+    counting?.abort();
+    const away = new AbortController();
+    counting = away;
+    const oops = panel.form.querySelector(".oops");
+    showErrorBox(oops, null);
+    panel.form.setAttribute("aria-busy", "true");
+    panel.count(away.signal).then(
+      () => !away.signal.aborted && panel.form.removeAttribute("aria-busy"),
+      (err) => {
+        if (away.signal.aborted) return;
+        panel.form.removeAttribute("aria-busy");
+        showErrorBox(oops, err);
+      },
+    );
+  }, 180);
+  const recount = () => {
+    // a number that holds no more is not acted on
+    for (const btn of panel.form.querySelectorAll("[data-verb]")) btn.disabled = true;
+    recountSoon();
+  };
+  signal.addEventListener("abort", () => (recountSoon.cancel(), counting?.abort()), { once: true });
+
+  // The button that does it says how many it is about: without a number there is nothing to press.
+  const loud = (verb, ic, tone = "primary") => html`<button type="submit" class="btn btn--${tone} btn--lg" data-verb="${verb}" disabled>${icon(ic)}<span data-word>${verb}</span></button>`;
+  const quiet = (verb, ic, name) => html`<button type="button" data-how="${name}" class="btn btn--veil btn--lg" data-verb="${verb}" disabled hidden>${icon(ic)}<span data-word>${verb}</span></button>`;
+  const tell = (btn, n, unit = "") => {
+    btn.disabled = !n;
+    btn.querySelector("[data-word]").textContent = n ? `${btn.dataset.verb} ${unit ? plural(n, unit) : fmtNumber(n)}` : n === 0 ? `Nothing to ${btn.dataset.verb.toLowerCase()}` : btn.dataset.verb;
+  };
+  const shell = (label, inside, buttons) =>
+    el(html`<form class="asks" novalidate aria-label="${label}"><div class="asks__in">${inside}</div><div class="asks__do"><span class="chip chip--warn" data-warn hidden></span>${buttons}</div>${errorBox({ box: true })}</form>`);
+  const warn = (form, text) => {
+    const slot = form.querySelector("[data-warn]");
+    slot.hidden = !text;
+    slot.textContent = text;
+  };
+  // the languages that are shown, of those one may write; all of them when none is shown
+  const firstOf = (languages) => {
+    const seen = languages.filter((l) => list.shown().includes(l.tag));
+    return (seen.length ? seen : languages).map((l) => l.tag);
+  };
+  // a deck of languages that are switched on and off
+  const langDeck = (form, onChange) => {
+    const group = form.querySelector("[data-to]");
+    group.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-tag]");
+      if (!btn) return;
+      btn.setAttribute("aria-pressed", String(btn.getAttribute("aria-pressed") !== "true"));
+      onChange();
+    });
+    return () => pressed(group);
+  };
+  const to = (needs) => {
+    const languages = targets(needs);
+    return html`<div data-to>${deck(languages, firstOf(languages), "Languages")}</div>`;
+  };
+
+  const PANELS = {
+    approve() {
+      const form = shell("Approve", to("review"), html`${quiet("Send back", "undo", "unapprove")}${loud("Approve", "check-double")}`);
+      const languages = langDeck(form, recount);
+      const [back, yes] = form.querySelectorAll("[data-verb]");
+      return {
+        form,
+        async count(away) {
+          const body = { languages: languages() };
+          const [up, down] = body.languages.length ? await Promise.all([measure({ action: "approve", ...body }, away), measure({ action: "unapprove", ...body }, away)]) : [null, null];
+          if (away.aborted) return;
+          tell(yes, up?.changed);
+          tell(back, down?.changed);
+          back.hidden = !down?.changed;
+        },
+        go: (how) => change({ action: how === "unapprove" ? "unapprove" : "approve", languages: languages() }),
+      };
+    },
+    fill() {
+      const form = shell("Fill", to("translate"), loud("Fill", "sparkle"));
+      const languages = langDeck(form, recount);
+      const yes = form.querySelector('[type="submit"]');
+      return {
+        form,
+        async count(away) {
+          // the empty ones that have a source text are the ones that copying it would fill
+          const sum = languages().length ? await measure({ action: "copy", from: base.tag, languages: languages(), only_missing: true }, away) : null;
+          if (!away.aborted) tell(yes, sum?.changed);
+        },
+        go: () => fill(languages()),
+      };
+    },
+    tag() {
+      const form = shell("Tag", html`<div data-field></div>`, html`${quiet("Take off", "minus", "untag")}${loud("Tag", "tag")}`);
+      const field = tagField({ known: tags.get, onChange: () => recount() });
+      form.querySelector("[data-field]").replaceWith(field.el);
+      const [off, yes] = form.querySelectorAll("[data-verb]");
+      return {
+        form,
+        first: field.input,
+        async count(away) {
+          const body = { tags: field.tags };
+          const [on, less] = body.tags.length ? await Promise.all([measure({ action: "tag", ...body }, away), measure({ action: "untag", ...body }, away)]) : [null, null];
+          if (away.aborted) return;
+          tell(yes, on?.changed);
+          tell(off, less?.changed);
+          off.hidden = !less?.changed;
+          const full = on?.skipped.filter((s) => s.reason === "too_many_tags").length;
+          warn(form, full ? `${fmtNumber(full)} would have more than 20` : "");
+        },
+        go(how) {
+          const read = field.read();
+          return read ? change({ action: how === "untag" ? "untag" : "tag", tags: read }) : false;
+        },
+      };
+    },
+    move() {
+      const spaces = [...new Set(["default", ...list.rows().map((r) => r.namespace)])].sort();
+      const from = new Set(choice.everything ? [list.filter().namespace] : choice.items.map((r) => r.namespace));
+      const others = spaces.filter((name) => from.size > 1 || !from.has(name));
+      const form = shell(
+        "Move",
+        html`<label class="field field--block"><span class="field__label">Namespace</span><input name="namespace" placeholder="checkout" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>${others.length ? html`<div class="chips">${others.map((name) => html`<button type="button" class="chip chip--tap" data-space="${name}" aria-pressed="false"><span class="truncate">${name}</span></button>`)}</div>` : ""}`,
+        loud("Move", "folder-input"),
+      );
+      const { namespace } = form.elements;
+      const yes = form.querySelector('[type="submit"]');
+      const sync = () => {
+        for (const chip of form.querySelectorAll("[data-space]")) chip.setAttribute("aria-pressed", String(chip.dataset.space === namespace.value.trim()));
+        recount();
+      };
+      namespace.addEventListener("input", sync);
+      form.addEventListener("click", (e) => {
+        const chip = e.target.closest("[data-space]");
+        if (!chip) return;
+        namespace.value = chip.dataset.space;
+        sync();
+      });
+      return {
+        form,
+        first: namespace,
+        async count(away) {
+          const name = namespace.value.trim();
+          const sum = name ? await measure({ action: "move", namespace: name }, away) : null;
+          if (away.aborted) return;
+          tell(yes, sum?.changed);
+          const taken = sum?.skipped.filter((s) => s.reason === "name_taken").length;
+          warn(form, taken ? `${plural(taken, "name is", "names are")} taken there` : "");
+        },
+        go: () => change({ action: "move", namespace: namespace.value.trim() }),
+      };
+    },
+    copy() {
+      let from = base.tag;
+      const form = shell(
+        "Copy from",
+        html`<div data-from>${deck(list.languages(), [from], "Copy from")}</div><span class="asks__to" aria-hidden="true">${icon("arrow-right")}</span>${to("translate")}
+          <label class="asks__switch"><span>Empty ones only</span>${switchButton({ checked: true, label: "Empty ones only", attrs: "data-empty" })}</label>`,
+        loud("Copy", "copy"),
+      );
+      const chosen = langDeck(form, recount);
+      const empty = form.querySelector("[data-empty]");
+      const yes = form.querySelector('[type="submit"]');
+      const into = () => chosen().filter((tag) => tag !== from);
+      // a language cannot be copied into itself
+      const sync = () => {
+        for (const btn of form.querySelectorAll("[data-to] [data-tag]")) btn.hidden = btn.dataset.tag === from;
+      };
+      sync();
+      form.querySelector("[data-from]").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-tag]");
+        if (!btn) return;
+        from = btn.dataset.tag;
+        pressOnly(btn.parentElement, btn);
+        sync();
+        recount();
+      });
+      empty.addEventListener("click", () => {
+        empty.setAttribute("aria-checked", String(empty.getAttribute("aria-checked") !== "true"));
+        recount();
+      });
+      const onlyMissing = () => empty.getAttribute("aria-checked") === "true";
+      const body = () => ({ action: "copy", from, languages: into(), only_missing: onlyMissing() });
+      return {
+        form,
+        async count(away) {
+          const now = body();
+          const [sum, fresh] = now.languages.length ? await Promise.all([measure(now, away), now.only_missing ? null : measure({ ...now, only_missing: true }, away)]) : [null, null];
+          if (away.aborted) return;
+          tell(yes, sum?.changed);
+          const replaced = fresh ? sum.changed - fresh.changed : 0;
+          warn(form, replaced ? `${plural(replaced, "text is", "texts are")} replaced` : "");
+        },
+        go: () => change(body()),
+      };
+    },
+    clear() {
+      const form = shell("Clear", to("translate"), loud("Clear", "eraser", "danger"));
+      const languages = langDeck(form, recount);
+      const yes = form.querySelector('[type="submit"]');
+      return {
+        form,
+        async count(away) {
+          const sum = languages().length ? await measure({ action: "clear", languages: languages() }, away) : null;
+          if (!away.aborted) tell(yes, sum?.changed, "text");
+        },
+        go: () => change({ action: "clear", languages: languages() }),
+      };
+    },
+    delete() {
+      const form = shell("Delete", html`<p class="asks__days">${daysLeft(KEPT_DAYS)}<span>in the trash</span></p>`, loud("Delete", "trash", "danger"));
+      const yes = form.querySelector('[type="submit"]');
+      const count = async () => tell(yes, choice.size, "string");
+      return { form, count, go: () => change({ action: "delete" }) };
+    },
+    export() {
+      const languages = list.languages();
+      const chosen = { format: "json", language: list.shown()[0] || base.tag, state: "" };
+      const form = shell(
+        "Export",
+        html`<div class="chips" role="group" aria-label="Format" data-formats>${FORMATS.map((f) => html`<button type="button" class="chip chip--tap" data-format="${f.id}" aria-pressed="${String(f.id === chosen.format)}">${f.name}</button>`)}</div>
+          <div data-lang>${deck(languages, [chosen.language], "Language")}</div>
+          <div class="group" role="group" aria-label="Texts">${OUT_STATES.map((s) => html`<button type="button" class="btn" data-state="${s.id}" aria-pressed="${String(!s.id)}">${icon(s.icon)}<span>${s.name}</span></button>`)}</div>`,
+        loud("Export", "download"),
+      );
+      const yes = form.querySelector('[type="submit"]');
+      form.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[aria-pressed]");
+        if (!btn) return;
+        const { format, tag, state } = btn.dataset;
+        if (format) chosen.format = format;
+        else if (tag) chosen.language = tag;
+        else chosen.state = state;
+        pressOnly(btn.parentElement, btn);
+        form.querySelector("[data-lang]").hidden = everyLanguage(chosen.format);
+      });
+      const count = async () => tell(yes, choice.size);
+      return { form, count, go: () => save(chosen) };
+    },
+  };
+
+  const openPanel = async (id) => {
+    const btn = bar.el.querySelector(`[data-act="${id}"]`);
+    if (btn.getAttribute("aria-expanded") === "true") {
+      bar.close({ focus: true });
+      return;
+    }
+    if (!(await settle()) || signal.aborted || !choice.size) return;
+    panel = PANELS[id]();
+    const { form, first, go } = panel;
+    const openedAt = Date.now();
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      // a key that is held down opened it, and does not answer it
+      if (Date.now() - openedAt > ARM_MS) go();
+    });
+    form.addEventListener("click", (e) => {
+      const other = e.target.closest("[data-how]");
+      if (other) go(other.dataset.how);
+    });
+    bar.open(form, btn);
+    recount();
+    (first || form.querySelector("button:not([disabled]), input"))?.focus({ preventScroll: true });
+  };
+  bar.el.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act], [data-more-acts]");
+    if (!btn || bar.running) return;
+    if (btn.dataset.act) openPanel(btn.dataset.act);
+    else openMenu(btn, { align: "end", label: "More", items: late.map((a) => ({ label: a.name, icon: a.icon, onSelect: () => openPanel(a.id) })) });
+  });
+
+  return {
+    el: bar.el,
+    paint,
+    /** Another filter, or other strings in it: how many it finds is not known any more. */
+    forget() {
+      found = null;
+      asked = null;
+    },
+    /** After an action on everything: how many of them the filter still finds. */
+    async again() {
+      const total = await howMany();
+      if (choice.everything) choice.takeEverything(total);
+    },
+    /** Takes a tag off every string that has it, which can be undone too. */
+    takeOff: (tag, total) => change({ action: "untag", tags: [tag] }, { filter: { tag }, total }),
+    undo: ({ operation, action, changed }) => undo({ slug, operation, action, changed, show, onBack: (back) => !signal.aborted && onDone("undo", back) }),
+    show,
+    get running() {
+      return bar.running;
+    },
+  };
+}
