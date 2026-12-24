@@ -84,7 +84,9 @@ const choose = (user, product, interval) => post("/v1/billing/checkout", { produ
 const requests = (mark) => polar.since(mark).map((r) => `${r.method} ${r.path}`);
 const customerPath = (user) => `/v1/customers/external/${user.id}`;
 
-const grantsOf = (user) => d1(`SELECT kind, credits, external_id, note FROM credit_grants WHERE user_id = ${literal(user.id)} ORDER BY created_at, rowid`);
+// what every account starts with, beside what it buys
+const WELCOME = 1000;
+const grantsOf = (user) => d1(`SELECT kind, credits, external_id, note FROM credit_grants WHERE user_id = ${literal(user.id)} AND kind <> 'welcome' ORDER BY created_at, rowid`);
 
 const order = (user, fields = {}) => ({
   id: `order_${randomUUID()}`,
@@ -271,7 +273,7 @@ test("GET /v1/auth/config says billing is on, and GET /v1/billing shows a new ac
     plan: { id: "free", name: "Free", interval: null },
     limits: { words: 20000, monthly_credits: 100, api_keys_per_project: 1 },
     usage: { words: 0 },
-    credits: { plan_left: 100, plan_allowance: 100, purchased: 0, period_start: view.credits.period_start, period_end: view.credits.period_end },
+    credits: { plan_left: 100, plan_allowance: 100, purchased: WELCOME, period_start: view.credits.period_start, period_end: view.credits.period_end },
     subscription: null,
     seats: { allowed: 0, used: 0, purchased: 0, for_sale: false },
     portal: false,
@@ -960,6 +962,7 @@ test("a change billed at once is unconfirmed only when Polar's answer leaves ope
 
 test("the customer portal opens for an account Polar knows, and GET /v1/billing says which accounts those are", { skip: SKIP }, async () => {
   await startPolar();
+  // the credits every account starts with are no purchase
   const stranger = await newUser("portal-none");
   assert.equal((await billing(stranger)).portal, false);
   const none = await post("/v1/billing/portal", undefined, { token: stranger.token });
@@ -1091,7 +1094,7 @@ test("subscription.active sets Plus with its period and credits", { skip: SKIP }
     {
       plan: { id: "plus", name: "Plus", interval: "month" },
       limits: { words: 100000, monthly_credits: 1000, api_keys_per_project: 5 },
-      credits: { plan_left: 1000, plan_allowance: 1000, purchased: 0, period_start: PERIOD.current_period_start, period_end: PERIOD.current_period_end },
+      credits: { plan_left: 1000, plan_allowance: 1000, purchased: WELCOME, period_start: PERIOD.current_period_start, period_end: PERIOD.current_period_end },
       subscription: { status: "active", plan: "plus", interval: "month", cancel_at_period_end: false, current_period_end: PERIOD.current_period_end },
     },
   );
@@ -1123,7 +1126,7 @@ test("a plan paid by the year gets its credits month by month, the first request
     { plan: view.plan, credits: view.credits, subscription: view.subscription },
     {
       plan: { id: "plus", name: "Plus", interval: "year" },
-      credits: { plan_left: 1000, plan_allowance: 1000, purchased: 0, period_start: month[0], period_end: month[1] },
+      credits: { plan_left: 1000, plan_allowance: 1000, purchased: WELCOME, period_start: month[0], period_end: month[1] },
       subscription: { status: "active", plan: "plus", interval: "year", cancel_at_period_end: false, current_period_end: paid.current_period_end },
     },
   );
@@ -1752,7 +1755,8 @@ async function orderedUnreported(name, fields = {}) {
   polar.orders.set(bought.id, bought);
   return { ...u, order: bought };
 }
-const purchasedCredits = async (user) => (await billing(user)).credits.purchased;
+// the credits an account that has spent none holds of its packs, beside those it started with
+const purchasedCredits = async (user) => (await billing(user)).credits.purchased - WELCOME;
 
 test("a credit pack whose purchase Polar never reported comes with the hourly task, once, less what was refunded", { skip: SKIP }, async () => {
   const paid = await orderedUnreported("unreported-pack");
@@ -1837,22 +1841,48 @@ test("a paid credit pack adds its credits once, however often Polar reports it",
   const u = await newUser("pack");
   const paid = order(u);
   const first = await webhook("order.paid", paid);
-  assert.equal((await billing(u)).credits.purchased, 5000);
+  assert.equal((await billing(u)).credits.purchased, WELCOME + 5000);
   // the same delivery again, and the same order in a new delivery
   await webhook("order.paid", paid, { id: first.id });
   await webhook("order.paid", paid);
-  assert.equal((await billing(u)).credits.purchased, 5000);
+  assert.equal(await purchasedCredits(u), 5000);
   assert.deepEqual(grantsOf(u), [{ kind: "purchase", credits: 5000, external_id: paid.id, note: "Credit pack prod_pack_5k" }]);
   // an order for a subscription adds nothing: renewals arrive as subscription events
   await webhook("order.paid", order(u, { product_id: "prod_plus", billing_reason: "subscription_cycle" }));
-  assert.equal((await billing(u)).credits.purchased, 5000);
+  assert.equal(await purchasedCredits(u), 5000);
+});
+
+test("a pack paid for by an account without a row gives it the row, the credits it starts with and the pack's, once", { skip: SKIP }, async () => {
+  const u = await newUser("pack-late-row");
+  d1(`DELETE FROM credit_grants WHERE user_id = ${literal(u.id)}; DELETE FROM account_plans WHERE user_id = ${literal(u.id)}`);
+  const paid = order(u);
+  await Promise.all([webhook("order.paid", paid), webhook("order.paid", paid)]);
+  const { credits } = await billing(u);
+  assert.deepEqual([credits.plan_left, credits.purchased], [100, WELCOME + 5000]);
+  assert.deepEqual(
+    d1(`SELECT kind, credits, external_id FROM credit_grants WHERE user_id = ${literal(u.id)} ORDER BY kind`),
+    [{ kind: "purchase", credits: 5000, external_id: paid.id }, { kind: "welcome", credits: WELCOME, external_id: `welcome:${u.id}` }],
+  );
+});
+
+test("a refunded pack leaves the credits the account started with, as far as they were not spent", { skip: SKIP }, async () => {
+  const u = await newUser("refund-welcome");
+  const paid = order(u);
+  const back = { ...paid, status: "refunded", refunded_amount: 500 };
+  await webhook("order.paid", paid);
+  // 400 of the 6,000 were spent meanwhile
+  setAccount(u, { purchased_credits: WELCOME + 5000 - 400 });
+  await webhook("order.refunded", back);
+  await webhook("order.refunded", back);
+  assert.equal((await billing(u)).credits.purchased, WELCOME - 400);
+  assert.deepEqual(grantsOf(u).map((g) => [g.kind, g.credits]), [["purchase", 5000], ["refund", -5000]]);
 });
 
 test("a refunded credit pack takes its credits back, never below 0", { skip: SKIP }, async () => {
   const u = await newUser("refund");
   const small = order(u);
   await webhook("order.paid", small);
-  // 3,800 of the pack's credits were spent meanwhile
+  // 4,800 of the 6,000 credits it then had were spent meanwhile
   setAccount(u, { purchased_credits: 1200 });
   await webhook("order.refunded", { ...small, status: "refunded", refunded_amount: 500 });
   assert.equal((await billing(u)).credits.purchased, 0);
@@ -1895,7 +1925,7 @@ test("a refunded credit pack takes its credits back, never below 0", { skip: SKI
 
 test("a refund Polar delivers before its purchase is taken off the purchase, which ends the same on replays", { skip: SKIP }, async () => {
   const u = await newUser("refund-early");
-  const purchased = async () => (await billing(u)).credits.purchased;
+  const purchased = () => purchasedCredits(u);
   // another pack's 5,000 credits, which the refunds must leave alone
   await webhook("order.paid", order(u));
 
@@ -1944,7 +1974,6 @@ test("a refund Polar delivers before its purchase is taken off the purchase, whi
 test("a refund never takes credits its order did not add: another account's order, a pack resized in between", { skip: SKIP }, async () => {
   const u = await newUser("refund-owner");
   const v = await newUser("refund-other");
-  const purchased = async (user) => (await billing(user)).credits.purchased;
   await webhook("order.paid", order(u));
   await webhook("order.paid", order(v));
 
@@ -1953,11 +1982,11 @@ test("a refund never takes credits its order did not add: another account's orde
   await webhook("order.paid", bought);
   const refund = { ...bought, status: "refunded", refunded_amount: 2000 };
   await webhook("order.refunded", { ...refund, customer: { id: `cus_${v.id}`, external_id: v.id } });
-  assert.equal(await purchased(v), 5000);
+  assert.equal(await purchasedCredits(v), 5000);
   assert.equal(grantsOf(v).filter((g) => g.kind === "refund").length, 0);
-  assert.equal(await purchased(u), 30000);
+  assert.equal(await purchasedCredits(u), 30000);
   await webhook("order.refunded", refund);
-  assert.equal(await purchased(u), 5000);
+  assert.equal(await purchasedCredits(u), 5000);
 
   // a refund recorded first for a pack of 30,000 credits, which is resized to 25,000 before its
   // purchase arrives: the purchase adds nothing and leaves the account's other credits alone
@@ -1967,7 +1996,7 @@ test("a refund never takes credits its order did not add: another account's orde
      VALUES (${literal(`grant-${resized.id}`)}, ${literal(u.id)}, 'refund', -30000, ${literal(`refund:${resized.id}:2000`)}, 'Refund', ${literal(new Date().toISOString())})`,
   );
   await webhook("order.paid", resized);
-  assert.equal(await purchased(u), 5000);
+  assert.equal(await purchasedCredits(u), 5000);
 });
 
 test("two partial refunds of one order processed at once take back the pack's credits at most", { skip: SKIP }, async () => {
@@ -1975,23 +2004,23 @@ test("two partial refunds of one order processed at once take back the pack's cr
   await webhook("order.paid", order(u));
   const large = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
   await webhook("order.paid", large);
-  assert.equal((await billing(u)).credits.purchased, 30000);
+  assert.equal(await purchasedCredits(u), 30000);
   const refundsOf = (o) => [
     webhook("order.refunded", { ...o, status: "partially_refunded", refunded_amount: 1000 }),
     webhook("order.refunded", { ...o, status: "refunded", refunded_amount: 2000 }),
   ];
   await Promise.all(refundsOf(large));
   // the other pack's 5,000 credits stay
-  assert.equal((await billing(u)).credits.purchased, 5000);
+  assert.equal(await purchasedCredits(u), 5000);
   const refunds = grantsOf(u).filter((g) => g.kind === "refund");
   assert.equal(refunds.reduce((sum, g) => sum + g.credits, 0), -25000);
 
   // the same before Polar reports the purchase, which then adds nothing
   const early = order(u, { product_id: "prod_pack_25k", net_amount: 2000 });
   await Promise.all(refundsOf(early));
-  assert.equal((await billing(u)).credits.purchased, 5000);
+  assert.equal(await purchasedCredits(u), 5000);
   await webhook("order.paid", early);
-  assert.equal((await billing(u)).credits.purchased, 5000);
+  assert.equal(await purchasedCredits(u), 5000);
   assert.equal(grantsOf(u).filter((g) => g.kind === "refund").reduce((sum, g) => sum + g.credits, 0), -50000);
 });
 
@@ -2010,7 +2039,7 @@ test("no route changes another account's plan or credits", { skip: SKIP }, async
     assert.equal(res.body.error.code, "not_found");
   }
   const view = await billing(other);
-  assert.deepEqual([view.plan.id, view.credits.purchased], ["free", 0]);
+  assert.deepEqual([view.plan.id, view.credits.purchased], ["free", WELCOME]);
   assert.equal(d1(`SELECT COUNT(*) AS n FROM pragma_table_info('users') WHERE name = 'is_admin'`)[0].n, 0);
 });
 

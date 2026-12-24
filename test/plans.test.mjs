@@ -108,7 +108,7 @@ function segmentWords(text, tag) {
   return n;
 }
 
-test("sign-up starts the account on Free with this month's credits", { skip: NEEDS_STATE }, async () => {
+test("sign-up starts the account on Free with this month's credits and 1,000 that do not expire", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("signup");
   const row = account(u);
   assert.deepEqual(
@@ -125,11 +125,27 @@ test("sign-up starts the account on Free with this month's credits", { skip: NEE
       plan: "free",
       words_used: 0,
       plan_credits: 100,
-      purchased_credits: 0,
+      purchased_credits: 1000,
       ...month(),
       subscription_id: null,
     },
   );
+  const grants = () => d1(`SELECT kind, credits, external_id FROM credit_grants WHERE user_id = ${literal(u.id)}`);
+  const welcome = [{ kind: "welcome", credits: 1000, external_id: `welcome:${u.id}` }];
+  assert.deepEqual(grants(), welcome);
+
+  // reading the account gives them no second time, nor does the hourly task
+  for (let i = 0; i < 2; i++) assert.equal((await get("/v1/billing", { token: u.token })).body.credits.purchased, 1000);
+  assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
+  assert.deepEqual([credits(u).purchased_credits, grants()], [1000, welcome]);
+});
+
+test("an account without a row, as one made while billing was off, gets it with the welcome credits once, whoever asks first", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("late-row");
+  d1(`DELETE FROM credit_grants WHERE user_id = ${literal(u.id)}; DELETE FROM account_plans WHERE user_id = ${literal(u.id)}`);
+  const views = await Promise.all(Array.from({ length: 4 }, () => get("/v1/billing", { token: u.token })));
+  assert.deepEqual(views.map((view) => [view.status, view.body.credits?.plan_left, view.body.credits?.purchased]), Array(4).fill([200, 100, 1000]));
+  assert.deepEqual(d1(`SELECT kind, credits FROM credit_grants WHERE user_id = ${literal(u.id)}`), [{ kind: "welcome", credits: 1000 }]);
 });
 
 test("every write stores its words, counted with each language's word boundaries, for the project's owner", { skip: NEEDS_STATE }, async () => {
@@ -505,7 +521,7 @@ test("an ended Free period renews with the full allowance; a subscription's wait
 
   // Plus and Pro follow the billing period of a live Polar subscription: until Polar renews it, the
   // credits stay used up
-  setAccount(u, { ...LONG_AGO, plan: "plus", subscription_id: `sub_${RUN}`, subscription_status: "active", plan_credits: 0 });
+  setAccount(u, { ...LONG_AGO, plan: "plus", subscription_id: `sub_${RUN}`, subscription_status: "active", plan_credits: 0, purchased_credits: 0 });
   assertPlanLimit(await run(), { limit: "credits", plan: "plus", used: 1000, allowed: 1000, needed: 1 });
   assert.equal(account(u).period_end, LONG_AGO.period_end);
 });

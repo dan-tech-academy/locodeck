@@ -23,7 +23,7 @@ import {
   type MemberSeat,
 } from "../plans.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, inBackground, json, reqString, optString, uuid, slugify, randomToken, sha256hex, checkLangTag } from "../util.ts";
+import { MAX_SLUG_LENGTH, err, inBackground, json, reqString, optString, uuid, slugsFor, randomToken, sha256hex, checkLangTag } from "../util.ts";
 
 export const projectRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -82,33 +82,37 @@ projectRoutes.post("/", async (c) => {
   requireScope(actor, "write");
   const body = await c.req.json().catch(() => ({}));
   const name = reqString(body, "name", 200);
-  let slug = optString(body, "slug", 64);
-  if (slug) {
-    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(slug)) {
-      throw err(
-        400,
-        "validation",
-        "Slug must be lowercase letters, digits and hyphens, and start and end with a letter or digit",
-        { field: "slug" },
-      );
-    }
-  } else {
-    slug = slugify(name) || "project";
+  const wanted = optString(body, "slug", MAX_SLUG_LENGTH);
+  if (wanted && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(wanted)) {
+    throw err(
+      400,
+      "validation",
+      "Slug must be lowercase letters, digits and hyphens, and start and end with a letter or digit",
+      { field: "slug" },
+    );
   }
   const baseTag = optString(body, "base_language", 20) || "en";
   checkLangTag(baseTag);
 
-  const taken = await c.env.DB.prepare("SELECT id FROM projects WHERE slug = ?").bind(slug).first();
-  if (taken) throw err(409, "conflict", `Slug '${slug}' is already taken`, { slug });
-
+  // The insert itself takes the first slug that is free, so that requests at the same moment never want
+  // the same one. It writes nothing when none is, and then there is no project to add the language to.
+  const slugs = wanted ? [wanted] : slugsFor(name);
   const id = uuid();
-  const langId = uuid();
-  await c.env.DB.batch([
-    c.env.DB.prepare("INSERT INTO projects (id, slug, name, owner_id) VALUES (?, ?, ?, ?)").bind(id, slug, name, actor.userId),
+  const [made] = await c.env.DB.batch<{ slug: string }>([
     c.env.DB
-      .prepare("INSERT INTO languages (id, project_id, tag, name, is_base) VALUES (?, ?, ?, ?, 1)")
-      .bind(langId, id, baseTag, baseTag),
+      .prepare(
+        `INSERT INTO projects (id, slug, name, owner_id)
+         SELECT ?1, s.value, ?2, ?3 FROM json_each(?4) s
+         WHERE NOT EXISTS (SELECT 1 FROM projects p WHERE p.slug = s.value) ORDER BY s.key LIMIT 1
+         RETURNING slug`,
+      )
+      .bind(id, name, actor.userId, JSON.stringify(slugs)),
+    c.env.DB
+      .prepare("INSERT INTO languages (id, project_id, tag, name, is_base) SELECT ?1, id, ?3, ?3, 1 FROM projects WHERE id = ?2")
+      .bind(uuid(), id, baseTag),
   ]);
+  const slug = made.results[0]?.slug;
+  if (!slug) throw err(409, "conflict", `Slug '${slugs[0]}' is already taken`, { slug: slugs[0] });
   return json(
     { id, slug, name, base_language: baseTag, created_at: new Date().toISOString() },
     201,

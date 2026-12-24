@@ -116,6 +116,11 @@ test("tools cover the translation workflow end to end", async () => {
   const created = await ok(client, "create_project", { name: "MCP Demo", slug: "mcp-demo", base_language: "en" });
   assert.equal(created.slug, "mcp-demo");
   const project = "mcp-demo";
+  // without an ID a second one of the same name is numbered, and with one that is taken it is refused
+  assert.equal((await ok(client, "create_project", { name: "MCP Demo" })).slug, "mcp-demo-2");
+  const taken = await client.callTool({ name: "create_project", arguments: { name: "MCP Demo", slug: "mcp-demo" } });
+  assert.equal(taken.isError, true);
+  assert.match(taken.content[0].text, /already taken/);
 
   const listed = await ok(client, "list_projects");
   assert.ok(listed.data.some((p) => p.slug === project));

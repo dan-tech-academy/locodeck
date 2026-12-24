@@ -1007,7 +1007,9 @@ const schemas: Record<SchemaName, JsonObject> = {
         pattern: SLUG_PATTERN,
         description: text(
           "URL identifier, unique on this instance: lowercase letters, digits and hyphens, starting and ending with",
-          "a letter or digit. Derived from name when omitted (falls back to project).",
+          "a letter or digit. When omitted it comes from name (project for a name without a Latin letter or a",
+          "digit), with a number when that one is taken: metro-bus, then metro-bus-2 to metro-bus-9, then random",
+          "digits as in metro-bus-4821.",
         ),
       },
       base_language: {
@@ -1923,7 +1925,7 @@ const schemas: Record<SchemaName, JsonObject> = {
                 minimum: 0,
                 description: "Credits left of the plan's allowance this month; null when the plan's credits are unlimited.",
               },
-              purchased: { ...COUNT, description: "Purchased credits left. They never expire and are spent after the plan's." },
+              purchased: { ...COUNT, description: "Credits left that never expire: bought ones and those an account starts with. They are spent after the plan's." },
               period_end: { ...TIMESTAMP, description: "When the plan's credits renew." },
             },
           },
@@ -2486,7 +2488,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         properties: {
           plan_left: { ...NULLABLE_COUNT, description: "Plan credits left this month (they do not roll over); null when unlimited." },
           plan_allowance: { ...NULLABLE_COUNT, description: "The plan's credits each month; null when unlimited." },
-          purchased: { ...COUNT, description: "Purchased credits left; they never expire and are spent after the plan's." },
+          purchased: { ...COUNT, description: "Credits left that never expire: bought ones and those an account starts with. They are spent after the plan's." },
           period_start: { ...TIMESTAMP, description: "When this month of the plan's credits started." },
           period_end: {
             ...TIMESTAMP,
@@ -3975,8 +3977,9 @@ const paths: JsonObject = {
       summary: "Create a project",
       description: text(
         "Creates a project owned by the user together with its base language (default en).",
-        "When slug is omitted it is derived from the name. Returns 409 when the slug is taken by any project on",
-        "this instance. Not idempotent.",
+        "When slug is omitted it is derived from the name, with a number when another project on this instance",
+        "has that one; read it from the answer. Returns 409 only for a slug that was sent and is taken by any",
+        "project on this instance. Not idempotent.",
       ),
       access: USER_ONLY,
       requestBody: jsonBody("ProjectCreateRequest", { name: "Demo App", slug: "demo-app", base_language: "en" }),
@@ -6030,10 +6033,11 @@ function describeApi(origin: string): string {
       "An instance that sells locodeck as a service limits each account by its plan; a self-hosted instance",
       "without billing has no plan limits. A plan sets the words stored in all of the account's projects (the",
       "words of every translation, in every language, machine output included), the AI credits it gets each",
-      "month (one credit is one source word machine translated into one language; purchased credits never",
-      "expire and are spent after the plan's), the API keys it may have per project, and the seats for the",
-      "people on its team (see Teams). Whoever writes to a project (its owner, a member of the owner's team, a",
-      "project API key or a connected app) uses the owner's plan.",
+      "month (one credit is one source word machine translated into one language), the API keys it may have per",
+      "project, and the seats for the people on its team (see Teams). Every account also starts with 1,000 AI",
+      "credits. Those and purchased credits never expire and are spent after the plan's. Whoever writes to a",
+      "project (its owner, a member of the owner's team, a project API key or a connected app) uses the owner's",
+      "plan.",
     ),
     text(
       "A request that needs more than the plan allows gets 402 `plan_limit` and changes nothing.",

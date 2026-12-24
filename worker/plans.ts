@@ -20,12 +20,13 @@
 //
 // One AI credit is one source word machine translated into one language. The plan's credits renew
 // each month, also on a plan paid by the year, and do not roll over; purchased credits never expire
-// and are spent after the plan's.
+// and are spent after the plan's. The credits an account starts with (WELCOME_CREDITS) are in the
+// purchased balance too, so what tells a purchase is its grant (credit_grants.kind), never the balance.
 
 import { writeLimits } from "./limits.ts";
 import { withoutInlineTags } from "./tags.ts";
 import type { Bindings } from "./types.ts";
-import { ApiError, err } from "./util.ts";
+import { ApiError, err, uuid } from "./util.ts";
 
 // ---------- plans ----------
 
@@ -41,6 +42,11 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = {
   plus: { id: "plus", name: "Plus", words: 100_000, monthly_credits: 1_000, api_keys_per_project: 5 },
   pro: { id: "pro", name: "Pro", words: null, monthly_credits: 10_000, api_keys_per_project: null },
 };
+
+// The AI credits every account gets once, to try the translation on a small app: the plan's 100 a month
+// do not cover one. They are in the balance that does not expire. The dashboard's pricing page says the
+// same number (WELCOME_CREDITS in public/js/plans.js).
+export const WELCOME_CREDITS = 1_000;
 
 const isPlanId = (value: unknown): value is PlanId => typeof value === "string" && (PLAN_IDS as readonly string[]).includes(value);
 
@@ -235,18 +241,39 @@ function toAccountPlan(row: AccountPlanRow, enforced: boolean): AccountPlan {
   };
 }
 
-// A new account's row: Free, with this month's credits. While billing is on, sign-up sends it in the
-// same batch as the user, and code that needs the row and finds none sends it then; it does nothing
-// when the row exists. With billing off sign-up writes no row: the hourly recount adds the rows of
-// those accounts once billing is on (recountWords).
-export function accountPlanInsert(db: D1Database, userId: string, now = new Date()): D1PreparedStatement {
+/**
+ * The statements that make a new account's row, for a batch: Free, with this month's credits and the
+ * welcome credits. While billing is on, sign-up sends them in the same batch as the user, and code
+ * that needs the row and finds none sends them then; they do nothing when the row exists. With billing
+ * off sign-up writes no row: the hourly recount adds the rows of those accounts once billing is on
+ * (recountWords). It passes null for `userId`, which stands for every account without a row.
+ *
+ * The welcome credits are recorded first, as a grant whose external ID an account can have only once,
+ * and the row then holds what this batch recorded, found by the grant's ID. So an account whose grant
+ * is there already gets no second one, whatever became of its row. Accounts whose row is older than
+ * the welcome credits have them from migration 0018.
+ */
+export function accountPlanInserts(db: D1Database, userId: string | null, now = new Date()): D1PreparedStatement[] {
   const month = calendarMonth(now);
-  return db
-    .prepare(
-      `INSERT INTO account_plans (user_id, plan, period_start, period_end, plan_credits, updated_at)
-       SELECT id, 'free', ?2, ?3, ?4, ?5 FROM users WHERE id = ?1 ON CONFLICT (user_id) DO NOTHING`,
-    )
-    .bind(userId, month.start, month.end, PLANS.free.monthly_credits ?? 0, now.toISOString());
+  const stamp = now.toISOString();
+  const batch = `${uuid()}:`;
+  const withoutRow = `${userId === null ? "" : "u.id = ?1 AND "}NOT EXISTS (SELECT 1 FROM account_plans a WHERE a.user_id = u.id)`;
+  return [
+    db
+      .prepare(
+        `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
+         SELECT ?2 || u.id, u.id, 'welcome', ?3, 'welcome:' || u.id, 'Credits to start with', ?4 FROM users u
+         WHERE ${withoutRow} ON CONFLICT (external_id) DO NOTHING`,
+      )
+      .bind(userId, batch, WELCOME_CREDITS, stamp),
+    db
+      .prepare(
+        `INSERT INTO account_plans (user_id, plan, period_start, period_end, plan_credits, purchased_credits, updated_at)
+         SELECT u.id, 'free', ?3, ?4, ?5, COALESCE((SELECT g.credits FROM credit_grants g WHERE g.id = ?2 || u.id), 0), ?6 FROM users u
+         WHERE ${withoutRow}`,
+      )
+      .bind(userId, batch, month.start, month.end, PLANS.free.monthly_credits ?? 0, stamp),
+  ];
 }
 
 const readRow = (db: D1Database, userId: string) =>
@@ -310,7 +337,7 @@ async function renewPeriod(db: D1Database, row: AccountPlanRow, period: { start:
 export async function getAccountPlan(db: D1Database, env: Bindings, userId: string, now = new Date()): Promise<AccountPlan> {
   let row = await readRow(db, userId);
   if (!row) {
-    await accountPlanInsert(db, userId, now).run();
+    await db.batch(accountPlanInserts(db, userId, now));
     row = await readRow(db, userId);
     if (!row) throw new Error("account_plans: the account's row could not be created");
   }
@@ -1084,17 +1111,10 @@ export async function forgetWordsCursor(db: D1Database): Promise<void> {
 // Sets every account's words to the sum over its projects, where it drifted: rows the cron counted
 // after their account's total was set, totals from while billing was off, and anything a failed
 // statement left. Rows not counted yet add nothing. One statement, so it reads one state. Accounts
-// that signed up while billing was off get their Free row first, in the same batch.
+// that signed up while billing was off get their Free row and welcome credits first, in the same batch.
 export async function recountWords(db: D1Database, now = new Date()): Promise<void> {
-  const month = calendarMonth(now);
   await db.batch([
-    db
-      .prepare(
-        `INSERT INTO account_plans (user_id, plan, period_start, period_end, plan_credits, updated_at)
-         SELECT u.id, 'free', ?, ?, ?, ? FROM users u
-         WHERE NOT EXISTS (SELECT 1 FROM account_plans a WHERE a.user_id = u.id)`,
-      )
-      .bind(month.start, month.end, PLANS.free.monthly_credits ?? 0, now.toISOString()),
+    ...accountPlanInserts(db, null, now),
     db.prepare(
       `UPDATE account_plans SET words_used = totals.words
        FROM (SELECT a.user_id, COALESCE(SUM(t.words), 0) AS words FROM account_plans a

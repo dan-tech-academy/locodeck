@@ -162,15 +162,31 @@ export function cleanName(raw: unknown, fallback: string): string {
   return [...name].slice(0, 100).join("") || fallback;
 }
 
+export const MAX_SLUG_LENGTH = 64;
+
+// The same as slugify in public/js/ui/dom.js, which shows an ID while a name is typed.
 export function slugify(name: string): string {
   return name
     .toLowerCase()
-    .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d") // a letter of its own, not a d with a mark
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 64)
+    .slice(0, MAX_SLUG_LENGTH)
     .replace(/-+$/, ""); // cutting at 64 can leave a trailing hyphen
+}
+
+/**
+ * The slugs a project may get by its name, the best one first: the name itself, with a number from 2 to
+ * 9, then with a random one of four digits. The last has ten digits, for a name so common that most of
+ * its four-digit numbers are taken.
+ */
+export function slugsFor(name: string): string[] {
+  const base = slugify(name) || "project";
+  const random = (digits: number) => Math.floor((1 + Math.random() * 9) * 10 ** (digits - 1));
+  const numbers = [2, 3, 4, 5, 6, 7, 8, 9, ...Array.from({ length: 20 }, () => random(4)), random(10)];
+  return [base, ...numbers.map((n) => `${base.slice(0, MAX_SLUG_LENGTH - 1 - String(n).length).replace(/-+$/, "")}-${n}`)];
 }
 
 export function checkLangTag(tag: string): void {

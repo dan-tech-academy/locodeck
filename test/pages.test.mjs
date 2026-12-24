@@ -8,8 +8,8 @@ import { KIND_IDS, PATHS, anchorsOf, library, plain } from "../worker/pages/libr
 import { minutesOf, parseBlocks, parsePage, pieces, questionsOf, textOf, withLinks } from "../worker/pages/markdown.ts";
 import { HOME_FAQ } from "../public/js/views/landing.js";
 import { PRICING_FAQ } from "../public/js/views/pricing.js";
-import { priceLabel, priceList } from "../public/js/plans.js";
-import { PLANS } from "../worker/plans.ts";
+import { WELCOME_CREDITS as WELCOME_SHOWN, priceLabel, priceList } from "../public/js/plans.js";
+import { PLANS, WELCOME_CREDITS } from "../worker/plans.ts";
 import { RECORD, cards } from "../scripts/share-images.mjs";
 
 const ROOT = new URL("../", import.meta.url);
@@ -79,7 +79,9 @@ test("the prices in the questions are those of the plans", () => {
   const home = HOME_FAQ.find(({ question }) => question === "What does it cost?").answer;
   assert.equal(home, `Free for one person up to ${words("free")} words, with every feature. Plus is $${month("plus")} a month for ${words("plus")} words, and Pro is $${month("pro")} a month without a word limit.`);
   const answers = PRICING_FAQ.map(({ answer }) => answer);
-  assert.ok(answers[0].includes(`${words("free")} words and ${PLANS.free.monthly_credits} AI credits`), answers[0]);
+  assert.equal(WELCOME_SHOWN, WELCOME_CREDITS, "the pricing page tells what the Worker gives");
+  const start = WELCOME_CREDITS.toLocaleString("en-US");
+  assert.ok(answers[0].includes(`${words("free")} words and ${PLANS.free.monthly_credits} AI credits a month for one person, ${start} more credits to start with`), answers[0]);
   assert.ok(answers[3].includes(`$${listed.plus.seat_price.amount / 100} a month`), answers[3]);
   const both = (id) => `$${month(id)} a month or ${priceLabel(listed[id].yearly.price)}`;
   assert.equal(answers[4], `Yes, by ${100 - Math.round((listed.pro.yearly.price.amount / listed.pro.price.amount / 12) * 100)}%. Plus is ${both("plus")}, and Pro is ${both("pro")}.`);

@@ -907,6 +907,13 @@ test("a plan paid by the year costs what is paid at once", () => {
   assert.deepEqual(planPrice(seatPlans[1], 0, "year"), { amount: "", line: "Price not available" }, "nor does a monthly price stand in for a yearly one");
 });
 
+test("the Free card tells the credits an account starts with", () => {
+  const { planCard } = plans;
+  const [free, plus] = seatPlans.map((plan) => String(planCard({ ...plan, monthly_credits: 100 })));
+  assert.match(free, /<b>100<\/b><span>AI credits a month, 1,000 to start<\/span>/);
+  assert.match(plus, /<b>100<\/b><span>AI credits a month<\/span>/);
+});
+
 test("a card for more than one person carries the price of all of them, and Free says it is for one", () => {
   const { planCard } = plans;
   const team = String(planCard(seatPlans[1], { people: 3, cta: "Go" }));
