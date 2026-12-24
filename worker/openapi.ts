@@ -3,10 +3,12 @@
 // (test/openapi.test.mjs checks both directions). Field limits, enums and status codes mirror the
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
+import { QA_CODES } from "./findings.ts";
 import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
 import { MOBILE_FORMATS } from "./mobile/index.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS, type Permission } from "./permissions.ts";
+import { DEFAULT_SEVERITIES } from "./qa.ts";
 import { GLOSSARY_MAX_CHANGES, GLOSSARY_MAX_ENTRIES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
 import { MODEL } from "./translate.ts";
@@ -28,6 +30,8 @@ type Tag =
   | "Bulk actions"
   | "Trash"
   | "Translations"
+  | "QA checks"
+  | "Translation memory"
   | "Import and export"
   | "Machine translation"
   | "Screenshots"
@@ -141,9 +145,26 @@ type SchemaName =
   | "ReviewRequest"
   | "ReviewResult"
   | "HistoryEntry"
+  | "QACode"
+  | "QASeverity"
+  | "QASeverities"
+  | "QASeverityChanges"
   | "QAIssue"
   | "QAKeyReport"
   | "QAReport"
+  | "QAIgnoreRequest"
+  | "QAIgnored"
+  | "QAReadRequest"
+  | "QAReadResult"
+  | "QAReadCost"
+  | "ReadingContext"
+  | "MemoryMatch"
+  | "MemoryEntry"
+  | "MemoryPage"
+  | "MemoryImportRequest"
+  | "MemoryImportResult"
+  | "MemoryDeleteRequest"
+  | "MemoryDeleted"
   | "FileFormat"
   | "ImportRequest"
   | "ImportResult"
@@ -219,7 +240,9 @@ type ParameterName =
   | "Cursor"
   | "MissingOnly"
   | "TagFilter"
-  | "StateFilter";
+  | "StateFilter"
+  | "WithIssues"
+  | "WithIgnored";
 
 type ResponseName =
   | "Ok"
@@ -432,6 +455,15 @@ const REQUEST_LANGUAGES: JsonObject = {
 };
 const TAG_LIST: JsonObject = { ...arrayOf({ type: "string" }), description: "The tags of the key, by name." };
 const TAGS_FIELD: JsonObject = { ...arrayOf(schemaRef("TagName")), maxItems: TAGS_PER_KEY };
+const MAX_LENGTH: JsonObject = {
+  type: ["integer", "null"],
+  minimum: 1,
+  maximum: 100000,
+  description: "The most characters a text of this key may have, for a place with little room; the check too_long reports longer ones. null for no limit.",
+};
+const LANGUAGE_NOTE: JsonObject = { type: "string", description: "What a translator into this language has to know. Machine translation reads it. Empty when there is none." };
+const LANGUAGE_CHECKS: JsonObject = { $ref: "#/components/schemas/QASeverities", description: "The checks that have a severity of their own in this language, by their code; the others go by the project." };
+const ISSUES: JsonObject = { ...arrayOf(schemaRef("QAIssue")), description: "With checks=1: what the checks find in this text. Empty where they find nothing, and where there is no text." };
 const NEXT_CURSOR: JsonObject = { type: ["string", "null"], description: "Cursor for the next page; null on the last page." };
 const USER_CODE_LETTERS = "[BCDFGHJKLMNPQRSTVWXZ]";
 
@@ -467,6 +499,17 @@ const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
 const INVITE_TOKEN = "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
 const RESET_TOKEN = "Hq7wE2rT9yU4iO1pA6sD3fG8hJ5kL0zXcV2bN7mQwEr";
+const MEMORY_ID = "e6f8a0b2-4c5d-4e7f-9a1b-2c3d4e5f6a79";
+const EXAMPLE_TMX = `<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4">
+  <header creationtool="old-tool" creationtoolversion="1" segtype="block" o-tmf="old-tool" adminlang="en" srclang="en" datatype="plaintext"/>
+  <body>
+    <tu>
+      <tuv xml:lang="en"><seg>Find your buses</seg></tuv>
+      <tuv xml:lang="vi"><seg>Tìm xe buýt của bạn</seg></tuv>
+    </tu>
+  </body>
+</tmx>`;
 const OPERATION_ID = "d5e7f9a1-3b4c-4d6e-8f0a-1b2c3d4e5f68";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
 
@@ -507,6 +550,7 @@ const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   language: "vi",
   namespace: "default",
   translated: 2,
+  from_memory: 0,
   failed_keys: [],
   deferred_keys: [],
   remaining_missing: 0,
@@ -544,7 +588,21 @@ const tags: Json[] = [
   { name: "Trash", description: "Deleted keys stay in the trash for 30 days with everything they had, and can be brought back." },
   {
     name: "Translations",
-    description: "Read and write translations, review them, inspect their history and run QA checks.",
+    description: "Read and write translations, review them and inspect their history.",
+  },
+  {
+    name: "QA checks",
+    description: text(
+      "What is wrong with a text, or may be: lost placeholders and tags, missing plural forms, numbers, spaces and",
+      "more, and spelling and grammar that AI reads. See QA checks in the API description.",
+    ),
+  },
+  {
+    name: "Translation memory",
+    description: text(
+      "What was translated before for the same text or one like it: in the projects of one owner, and in TMX files",
+      "that they imported. See Translation memory in the API description.",
+    ),
   },
   {
     name: "Import and export",
@@ -1150,7 +1208,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Project: {
     type: "object",
-    required: ["id", "slug", "name", "about", "auto_mt", "languages", "key_count", "access", "role", "owner"],
+    required: ["id", "slug", "name", "about", "auto_mt", "memory_fill", "shares_memory", "checks", "languages", "key_count", "access", "role", "owner"],
     properties: {
       id: UUID,
       slug: { type: "string" },
@@ -1163,6 +1221,12 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "boolean",
         description: "When true, base-language edits are machine translated into empty target languages.",
       },
+      memory_fill: {
+        type: "boolean",
+        description: "When true, an empty translation gets what people approved for the same text before, without AI and without credits.",
+      },
+      shares_memory: { type: "boolean", description: "When true, the memory gives the texts of this project to the owner's other projects." },
+      checks: { $ref: "#/components/schemas/QASeverities", description: "How much each check matters in this project, for every check." },
       languages: { ...arrayOf(schemaRef("LanguageSummary")), description: "Base language first, then by tag." },
       key_count: COUNT,
       access: schemaRef("ProjectAccess"),
@@ -1215,6 +1279,15 @@ const schemas: Record<SchemaName, JsonObject> = {
           "whose translation is still empty.",
         ),
       },
+      memory_fill: {
+        type: "boolean",
+        description: text(
+          "Whether an empty translation is filled when people approved one for the same base text before, in this project",
+          "or in another one of the owner that shares its texts. It needs no AI and costs no credits.",
+        ),
+      },
+      shares_memory: { type: "boolean", description: "Whether the memory gives the texts of this project to the owner's other projects." },
+      checks: { $ref: "#/components/schemas/QASeverityChanges", description: "How much checks matter, by their code. Those that are left out stay as they are; null puts one back to its default." },
     },
   },
   Stats: {
@@ -1315,20 +1388,24 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   LanguageSummary: {
     type: "object",
-    required: ["tag", "name", "is_base"],
+    required: ["tag", "name", "is_base", "note", "checks"],
     properties: {
       tag: { type: "string" },
       name: { type: "string" },
       is_base: { type: "boolean", description: "true for the base language." },
+      note: LANGUAGE_NOTE,
+      checks: LANGUAGE_CHECKS,
     },
   },
   Language: {
     type: "object",
-    required: ["tag", "name", "is_base", "created_at"],
+    required: ["tag", "name", "is_base", "note", "checks", "created_at"],
     properties: {
       tag: { type: "string" },
       name: { type: "string" },
       is_base: { type: "boolean", description: "true for the base language." },
+      note: LANGUAGE_NOTE,
+      checks: LANGUAGE_CHECKS,
       created_at: TIMESTAMP,
     },
   },
@@ -1342,12 +1419,13 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   LanguageCreated: {
     type: "object",
-    required: ["id", "tag", "name", "is_base"],
+    required: ["id", "tag", "name", "is_base", "note"],
     properties: {
       id: UUID,
       tag: { type: "string" },
       name: { type: "string" },
       is_base: { type: "boolean", description: "true when this became the base language (first language of the project)." },
+      note: LANGUAGE_NOTE,
     },
   },
   LanguageUpdateRequest: {
@@ -1358,6 +1436,15 @@ const schemas: Record<SchemaName, JsonObject> = {
       is_base: {
         type: "boolean",
         description: "true makes this language the base language (the previous base becomes a target); false is ignored.",
+      },
+      note: {
+        type: "string",
+        maxLength: 500,
+        description: "What a translator into this language has to know, such as: Say bạn, never quý khách. Machine translation reads it. An empty text takes it away.",
+      },
+      checks: {
+        $ref: "#/components/schemas/QASeverityChanges",
+        description: "How much checks matter in this language, by their code. Those that are left out stay as they are; null goes back to what the project says.",
       },
     },
   },
@@ -1448,12 +1535,13 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Key: {
     type: "object",
-    required: ["id", "namespace", "key", "description", "tags", "created_at"],
+    required: ["id", "namespace", "key", "description", "max_length", "tags", "created_at"],
     properties: {
       id: UUID,
       namespace: { type: "string" },
       key: { type: "string" },
       description: { type: "string", description: "Context for translators; empty string when unset." },
+      max_length: MAX_LENGTH,
       tags: TAG_LIST,
       created_at: TIMESTAMP,
     },
@@ -1473,17 +1561,19 @@ const schemas: Record<SchemaName, JsonObject> = {
       key: schemaRef("KeyName"),
       namespace: schemaRef("Namespace"),
       description: { type: "string", maxLength: 1000, description: "Context for translators." },
+      max_length: MAX_LENGTH,
       tags: { ...TAGS_FIELD, description: "Tags for the key." },
     },
   },
   KeyCreated: {
     type: "object",
-    required: ["id", "namespace", "key", "description", "tags"],
+    required: ["id", "namespace", "key", "description", "max_length", "tags"],
     properties: {
       id: UUID,
       namespace: { type: "string" },
       key: { type: "string" },
       description: { type: "string" },
+      max_length: MAX_LENGTH,
       tags: { ...TAG_LIST, description: "The tags of the key, as the project spells them." },
     },
   },
@@ -1499,6 +1589,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: "Namespace to move the key to.",
       },
       description: { type: "string", maxLength: 1000, description: "New description; an empty string clears it." },
+      max_length: { ...MAX_LENGTH, description: "The most characters a text of this key may have; null takes the limit away." },
       tags: { ...TAGS_FIELD, description: "All tags of the key: they replace the ones it has. An empty array takes them off." },
     },
   },
@@ -1594,22 +1685,24 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       action: {
         type: "string",
-        enum: ["approve", "unapprove", "copy", "clear", "tag", "untag", "move", "delete"],
+        enum: ["approve", "unapprove", "copy", "clear", "fix", "tag", "untag", "move", "delete"],
         description: text(
           "On the texts of languages: approve (translated becomes reviewed), unapprove (the other way), copy (the",
-          "texts of from into languages) and clear (texts become empty). On the keys themselves: tag, untag, move",
+          "texts of from into languages), clear (texts become empty) and fix (what the checks in codes find is put",
+          "right, where there is one right answer). On the keys themselves: tag, untag, move",
           "(to namespace) and delete (into the trash). To fill texts with AI, use POST /v1/projects/{slug}/translate.",
         ),
       },
       languages: {
         ...arrayOf(schemaRef("LanguageTag")),
         minItems: 1,
-        description: "The languages whose texts approve, unapprove, copy and clear change; required for these, and refused (400) for the others.",
+        description: "The languages whose texts approve, unapprove, copy, clear and fix change; required for these, and refused (400) for the others.",
       },
-      keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 500, description: "The keys by name. For approve, unapprove, copy and clear fewer than 500 with more than 10 languages, see above." },
+      keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 500, description: "The keys by name. For approve, unapprove, copy and clear fewer than 500 with more than 10 languages, and for fix with more than 2, see above." },
       filter: schemaRef("KeyFilter"),
       from: { $ref: "#/components/schemas/LanguageTag", description: "copy: the language whose texts are copied. A key without a text in it is passed over." },
       only_missing: { type: "boolean", default: false, description: "copy: write only where the text is empty." },
+      codes: { ...arrayOf(schemaRef("QACode")), minItems: 1, description: "fix: the checks whose findings are put right; required for it." },
       tags: {
         ...arrayOf({ type: "string" }),
         minItems: 1,
@@ -1619,7 +1712,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         ),
       },
       namespace: { type: "string", minLength: 1, maxLength: 200, description: "move: the namespace the keys go to." },
-      dry_run: { type: "boolean", default: false, description: "true changes nothing and answers with what the action would do, for all keys at once." },
+      dry_run: { type: "boolean", default: false, description: "true changes nothing and answers with what the action would do, for all keys at once. A fix checks every text to know that, so its dry run goes on with next_cursor as the fix does." },
       operation: { type: "string", description: "operation of an earlier answer, to add to that one, so that both are taken back together." },
       cursor: { type: "string", description: "With filter: next_cursor of the answer before, for the keys after those." },
     },
@@ -1651,7 +1744,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: "The action, for the next request and for taking it back. null when nothing has changed yet and on a dry run.",
       },
       dry_run: { type: "boolean", const: true, description: "Present on a dry run: nothing was changed." },
-      matched: { ...COUNT, description: "Keys that this request looked at: at most 500, and all of them on a dry run." },
+      matched: { ...COUNT, description: "Keys that this request looked at: at most 500, and all of them on a dry run of another action than fix." },
       changed: { ...COUNT, description: "Texts that changed; for tag, untag, move and delete, keys." },
       changed_keys: { ...COUNT, description: "Keys that changed." },
       skipped: { ...arrayOf(schemaRef("SkippedKey")), description: "Keys the action could not be done on, at most 500 besides those not found." },
@@ -1677,7 +1770,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       id: UUID,
       action: {
         type: "string",
-        enum: ["approve", "unapprove", "copy", "clear", "tag", "untag", "move", "delete", "translate"],
+        enum: ["approve", "unapprove", "copy", "clear", "fix", "tag", "untag", "move", "delete", "translate"],
         description: "The action; translate is filling with AI. Deleting a key by itself is a delete too.",
       },
       languages: { type: ["array", "null"], items: { type: "string" }, description: "The languages whose texts it changed; null for an action on keys." },
@@ -1788,12 +1881,13 @@ const schemas: Record<SchemaName, JsonObject> = {
       "One key in one language. text, state, mt and updated_at are null when the key has no translation",
       "in this language yet.",
     ),
-    required: ["key_id", "namespace", "key", "description", "tags", "text", "state", "mt", "updated_at"],
+    required: ["key_id", "namespace", "key", "description", "max_length", "tags", "text", "state", "mt", "updated_at"],
     properties: {
       key_id: UUID,
       namespace: { type: "string" },
       key: { type: "string" },
       description: { type: "string" },
+      max_length: MAX_LENGTH,
       tags: TAG_LIST,
       text: { type: ["string", "null"] },
       state: nullable(schemaRef("TranslationState")),
@@ -1806,6 +1900,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "language; null when the base text does not exist.",
         ),
       },
+      issues: ISSUES,
     },
   },
   TranslationPage: {
@@ -1829,18 +1924,24 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   MatrixRow: {
     type: "object",
-    required: ["key_id", "namespace", "key", "description", "tags", "base_text", "translations"],
+    required: ["key_id", "namespace", "key", "description", "max_length", "tags", "base_text", "translations"],
     properties: {
       key_id: UUID,
       namespace: { type: "string" },
       key: { type: "string" },
       description: { type: "string" },
+      max_length: MAX_LENGTH,
       tags: TAG_LIST,
       base_text: { type: ["string", "null"], description: "Text in the base language; null when missing." },
       translations: {
         type: "object",
         description: "One entry per requested language tag; null when the key has no translation in that language.",
         additionalProperties: nullable(schemaRef("MatrixCell")),
+      },
+      issues: {
+        type: "object",
+        description: "With checks=1: what the checks find, by language tag, for the requested languages. Without it the field is not there.",
+        additionalProperties: arrayOf(schemaRef("QAIssue")),
       },
     },
   },
@@ -1928,7 +2029,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   TranslationBatchResult: {
     type: "object",
-    required: ["results", "auto_mt"],
+    required: ["results", "auto_mt", "from_memory"],
     properties: {
       results: {
         ...arrayOf(schemaRef("ImportResult")),
@@ -1963,6 +2064,13 @@ const schemas: Record<SchemaName, JsonObject> = {
           "credential lacks the translate scope or the project has no other language.",
         ),
       },
+      from_memory: {
+        ...COUNT,
+        description: text(
+          "Empty translations that this request filled with what people approved for the same base text before (memory_fill",
+          "of the project), at most 5,000. They are not among the counters of results.",
+        ),
+      },
     },
   },
   ReviewRequest: {
@@ -1991,16 +2099,16 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   HistoryEntry: {
     type: "object",
-    required: ["old_text", "new_text", "actor_type", "actor_name", "user", "created_at"],
+    required: ["old_text", "new_text", "actor_type", "actor_name", "user", "context", "created_at"],
     properties: {
       old_text: { type: ["string", "null"], description: "Text before the change; null for the first write." },
       new_text: { type: "string", description: "Text after the change. Equals old_text for review decisions." },
       actor_type: {
         type: "string",
-        enum: ["user", "api_key", "oauth_app", "machine"],
+        enum: ["user", "api_key", "oauth_app", "machine", "memory"],
         description: text(
           "Who made the change: the user (signed in or with a PAT), a project API key, an app the user connected",
-          "through OAuth (for example an AI agent over MCP), or machine translation.",
+          "through OAuth (for example an AI agent over MCP), machine translation, or the translation memory.",
         ),
       },
       actor_name: {
@@ -2017,43 +2125,63 @@ const schemas: Record<SchemaName, JsonObject> = {
           "account. null for every other actor_type, and for all of them when a project API key asks.",
         ),
       },
+      context: { ...nullable(schemaRef("ReadingContext")), description: "What AI had read beside the base text when it wrote this one; null for every other text, and for one from before this was kept." },
       created_at: TIMESTAMP,
     },
   },
 
   // ----- QA -----
+  QACode: {
+    type: "string",
+    enum: QA_CODES,
+    description: text(
+      "Errors by default. missing_placeholder and extra_placeholder: a {placeholder}, a plural variable or a placeholder",
+      "of code (%1$s, %@, {{name}}) differs from the base text, in the text or in a form of a plural that stands for more than",
+      "one number. malformed_text: braces, a plural or a select that no app can read. brace_mismatch: the braces do not match",
+      "those of the base text. missing_plural_form and unknown_plural_form: a plural lacks a form that the language uses for",
+      "whole numbers from 0 to 200, or has one that no language has. missing_tag and extra_tag: an HTML tag or an inline",
+      "element of XLIFF differs from the base text. broken_tag: a tag that is not closed, not opened, or closed in the wrong",
+      "order. too_long: longer than max_length of the key.",
+      "Warnings by default. empty_target: the base text has no translation. trailing_space_mismatch: only one of the texts",
+      "ends with a space. space_mismatch: spaces at the start, two in a row, or one that breaks where the base text has one",
+      "that does not. untrimmed: a base text starts or ends with a space or a line break. line_mismatch: line breaks are",
+      "missing or too many. case_mismatch: the first letter. missing_number: a number of the base text is not there.",
+      "punctuation_mismatch: the mark at the end, by the rules of the language. bracket_mismatch and unbalanced_brackets:",
+      "brackets against the base text, and within the text. symbol_mismatch: %, currency, arrows, emoji and the like.",
+      "link_mismatch: a URL or an email address. repeated_word: the same word twice in a row. length_outlier: longer than 5",
+      "times the base text plus 40 characters. glossary_term: a word of the glossary whose translation is not used.",
+      "spelling and grammar: what AI found when it was asked to read the text.",
+    ),
+  },
+  QASeverity: { type: "string", enum: ["error", "warning", "off"], description: "error: it breaks the app or loses a part of the text. warning: worth a look. off: not checked." },
+  QASeverities: {
+    type: "object",
+    description: "A severity for each code.",
+    propertyNames: schemaRef("QACode"),
+    additionalProperties: schemaRef("QASeverity"),
+  },
+  QASeverityChanges: {
+    type: "object",
+    propertyNames: schemaRef("QACode"),
+    additionalProperties: nullable(schemaRef("QASeverity")),
+  },
   QAIssue: {
     type: "object",
-    required: ["code", "detail"],
+    required: ["code", "severity", "detail", "ignored"],
     properties: {
-      code: {
-        type: "string",
-        enum: [
-          "empty_target",
-          "malformed_text",
-          "missing_placeholder",
-          "extra_placeholder",
-          "missing_plural_form",
-          "unknown_plural_form",
-          "brace_mismatch",
-          "trailing_space_mismatch",
-          "length_outlier",
-        ],
-        description: text(
-          "empty_target: the base text exists but the translation is empty or absent.",
-          "malformed_text: braces, a plural or a select of the translation that no app can read (detail says why).",
-          "missing_placeholder and extra_placeholder: a {placeholder}, a plural variable or a placeholder of an",
-          "Android or iOS text (%1$s, %@) differs from the base text (detail names it).",
-          "missing_plural_form: a plural or selectordinal lacks a form that the language uses for whole numbers",
-          "from 0 to 200 and that no exact cases such as =1 cover (detail is the form, such as few).",
-          "unknown_plural_form: a plural or selectordinal has a form that no language has, such as eins for one",
-          "(detail is its name).",
-          "brace_mismatch: brace structure differs.",
-          "trailing_space_mismatch: only one of the texts ends with whitespace.",
-          "length_outlier: the translation is longer than 5 times the base text plus 40 characters.",
-        ),
+      code: schemaRef("QACode"),
+      severity: { type: "string", enum: ["error", "warning"], description: "As the project, or the language, has it." },
+      detail: { type: "string", description: "What is wrong, in a short sentence. Its words tell this finding from others of the same code." },
+      form: { type: "string", description: "The form of a plural, or the case of a select, that it stands in." },
+      at: {
+        type: "array",
+        items: COUNT,
+        minItems: 2,
+        maxItems: 2,
+        description: "Where it stands in the text: from the first position to before the second, in UTF-16 units, as JavaScript counts them.",
       },
-      detail: { type: "string" },
+      fix: { type: "string", description: "The whole text with this finding put right, only where there is one right answer." },
+      ignored: { type: "boolean", description: "true when somebody ignored it, which only ignored=1 lists." },
     },
   },
   QAKeyReport: {
@@ -2079,6 +2207,185 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
     },
   },
+
+  QAIgnoreRequest: {
+    type: "object",
+    required: ["key", "language", "code", "detail", "ignored"],
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      language: schemaRef("LanguageTag"),
+      code: schemaRef("QACode"),
+      detail: { type: "string", minLength: 1, description: "detail of the finding, as the check says it." },
+      ignored: { type: "boolean", description: "true puts the finding out of sight, false brings it back." },
+    },
+  },
+  QAIgnored: {
+    type: "object",
+    required: ["ok", "namespace", "key", "language", "code", "detail", "ignored"],
+    properties: {
+      ok: OK_TRUE,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      language: { type: "string" },
+      code: schemaRef("QACode"),
+      detail: { type: "string" },
+      ignored: { type: "boolean" },
+    },
+  },
+  QAReadRequest: {
+    type: "object",
+    required: ["language"],
+    properties: {
+      language: { $ref: "#/components/schemas/LanguageTag", description: "The language whose texts AI reads; the base language too." },
+      keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 20, description: "Only the texts of these keys. Left out for every one." },
+      namespace: { type: "string", maxLength: 200, description: "Only keys of this namespace." },
+      tag: { type: "string", description: "Only keys that these tags pick, as in the tag parameter of the lists." },
+      limit: { type: "integer", minimum: 1, maximum: 20, default: 20, description: "Texts to read in this request." },
+      cursor: { type: ["string", "null"], description: "next_cursor of the answer before." },
+      dry_run: { type: "boolean", default: false, description: "true reads nothing and says how many texts are unread and what they cost, whatever limit and cursor say." },
+    },
+  },
+  QAReadResult: {
+    type: "object",
+    required: ["language", "read", "failed_keys", "data", "next_cursor", "mt_quota", "credits_spent", "credits"],
+    properties: {
+      language: { type: "string" },
+      read: { ...COUNT, description: "Texts that this request read. Those that were read before, and have not changed since, are passed over." },
+      failed_keys: {
+        ...arrayOf(schemaRef("KeyReference")),
+        description: "Keys whose texts got no answer from the model, or not in time. They cost nothing. The next page does not try them again: send them as keys.",
+      },
+      data: { ...arrayOf(schemaRef("QAKeyReport")), description: "What all checks find in the texts that this request read, for keys with at least one finding." },
+      next_cursor: { type: ["string", "null"], description: "Cursor for the texts after these; null once every text was read." },
+      mt_quota: { $ref: "#/components/schemas/TranslateResult/properties/mt_quota" },
+      credits_spent: { ...NULLABLE_COUNT, description: "AI credits that this request took, one per word of the texts it read. null on an instance without plans." },
+      credits: { $ref: "#/components/schemas/TranslateResult/properties/credits" },
+    },
+  },
+  QAReadCost: {
+    type: "object",
+    required: ["language", "dry_run", "texts", "credits"],
+    properties: {
+      language: { type: "string" },
+      dry_run: { type: "boolean", const: true },
+      texts: { ...COUNT, description: "Texts that AI has not read as they are now." },
+      credits: { ...NULLABLE_COUNT, description: "What reading all of them costs; null on an instance without plans." },
+    },
+  },
+  ReadingContext: {
+    type: "object",
+    required: ["pictures", "near", "earlier", "memory", "note", "about", "description", "terms"],
+    properties: {
+      pictures: { ...COUNT, description: "Screenshots of the key on which AI found the text." },
+      near: { ...arrayOf({ type: "string" }), description: "Keys whose texts stood beside this one, since they are near it in the app or alike." },
+      earlier: { type: "boolean", description: "Whether AI saw the translation that was there before." },
+      memory: { ...COUNT, description: "Translations of similar texts from the memory." },
+      note: { type: "boolean", description: "Whether the language has a note." },
+      about: { type: "boolean", description: "Whether the project says what its app is." },
+      description: { type: "boolean", description: "Whether the key has a description." },
+      terms: { ...COUNT, description: "Entries of the glossary that the text has." },
+    },
+  },
+
+  // ----- translation memory -----
+  MemoryMatch: {
+    type: "object",
+    required: ["source", "text", "score", "state", "updated_at", "from"],
+    properties: {
+      source: { type: "string", description: "The text in the base language that was translated then." },
+      text: { type: "string", description: "Its translation." },
+      score: { type: "number", minimum: 0.5, maximum: 1, description: "How alike source and the text asked about are. 1 only for the same text." },
+      state: { type: "string", enum: ["translated", "reviewed"], description: "reviewed when somebody approved it. Entries of files count as approved." },
+      updated_at: TIMESTAMP,
+      from: {
+        description: "Where it comes from: a string of a project, or a TMX file.",
+        oneOf: [
+          {
+            type: "object",
+            required: ["type", "project", "name", "namespace", "key"],
+            properties: {
+              type: { type: "string", const: "string" },
+              project: { type: "string", description: "Slug of the project." },
+              name: { type: "string", description: "Name of the project." },
+              namespace: { type: "string" },
+              key: { type: "string" },
+            },
+          },
+          {
+            type: "object",
+            required: ["type", "name"],
+            properties: { type: { type: "string", const: "file" }, name: { type: "string", description: "Name of the file." } },
+          },
+        ],
+      },
+    },
+  },
+  MemoryEntry: {
+    type: "object",
+    required: ["id", "source_language", "source", "language", "text", "file", "updated_at"],
+    properties: {
+      id: UUID,
+      source_language: { type: "string" },
+      source: { type: "string" },
+      language: { type: "string", description: "Language of text." },
+      text: { type: "string" },
+      file: { type: "string", description: "Name of the file it came in." },
+      updated_at: { ...TIMESTAMP, description: "When the file says it was changed, else when it was imported." },
+    },
+  },
+  MemoryPage: {
+    type: "object",
+    required: ["data", "next_cursor", "total", "max"],
+    properties: {
+      data: { ...arrayOf(schemaRef("MemoryEntry")), description: "Newest first." },
+      next_cursor: NEXT_CURSOR,
+      total: { ...COUNT, description: "Entries that fit, on every page." },
+      max: { ...COUNT, description: "How many entries an account may have." },
+    },
+  },
+  MemoryImportRequest: {
+    type: "object",
+    required: ["data", "name"],
+    properties: {
+      data: { type: "string", minLength: 1, description: "The content of a TMX file, with at most 10,000 translations." },
+      name: { type: "string", minLength: 1, maxLength: 200, description: "Name of the file, which its entries carry." },
+      conflict: {
+        type: "string",
+        enum: ["keep", "replace"],
+        default: "keep",
+        description: "What becomes of an entry with the same source text and languages, but another translation: keep it, or replace it with that of the file.",
+      },
+      source_language: { type: "string", maxLength: 20, description: "Language that was translated from, for a file that does not say so." },
+    },
+  },
+  MemoryImportResult: {
+    type: "object",
+    required: ["name", "added", "replaced", "kept", "unread", "unformatted", "total"],
+    properties: {
+      name: { type: "string" },
+      added: COUNT,
+      replaced: COUNT,
+      kept: { ...COUNT, description: "Entries that were there already, with the same translation or with another one that stayed." },
+      unread: {
+        type: "array",
+        description: "What was left out, by reason. A reason goes on after the word it, such as: has no translation.",
+        items: { type: "object", required: ["reason", "count"], properties: { reason: { type: "string" }, count: COUNT } },
+      },
+      unformatted: { ...COUNT, description: "Texts that lost their formatting, since the file does not hold its code." },
+      total: { ...COUNT, description: "Entries that the account has now." },
+    },
+  },
+  MemoryDeleteRequest: {
+    type: "object",
+    description: "Exactly one of the two.",
+    oneOf: [{ required: ["ids"] }, { required: ["all"] }],
+    properties: {
+      ids: { ...arrayOf({ type: "string" }), minItems: 1, maxItems: 500, description: "IDs of entries. One that is not there is passed over." },
+      all: { type: "boolean", const: true, description: "Every entry of the account." },
+    },
+  },
+  MemoryDeleted: { type: "object", required: ["deleted"], properties: { deleted: { ...COUNT, description: "Entries that went." } } },
 
   // ----- import, export, machine translation -----
   FileFormat: {
@@ -2284,6 +2591,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "language",
       "namespace",
       "translated",
+      "from_memory",
       "failed_keys",
       "deferred_keys",
       "remaining_missing",
@@ -2294,7 +2602,8 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       language: { type: "string" },
       namespace: { type: "string" },
-      translated: { ...COUNT, description: "Translations written by this call." },
+      translated: { ...COUNT, description: "Translations written by this call, with those from the memory." },
+      from_memory: { ...COUNT, description: "Those of translated that people approved for the same base text before. They cost no credits and no characters." },
       failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model gave no answer for that an app could show, for example because it lost a placeholder. Nothing is stored for them." },
       deferred_keys: {
         ...arrayOf({ type: "string" }),
@@ -2302,6 +2611,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "Keys this call left untranslated because their base text did not fit what is left of today's machine",
           "translation limit (mt_quota), or, on an instance with plans, the AI credits the project's owner has",
           "left (credits). They can be translated after mt_quota.resets_at, or once the owner has more credits.",
+          "When translated and from_memory are the same, AI did nothing in this call: the next one says why.",
         ),
       },
       remaining_missing: {
@@ -2357,18 +2667,22 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- screenshots -----
   Screenshot: {
     type: "object",
-    required: ["id", "filename", "content_type", "size", "created_at"],
+    required: ["id", "filename", "content_type", "size", "seen", "created_at"],
     properties: {
       id: UUID,
       filename: { type: "string" },
       content_type: { type: "string", enum: SCREENSHOT_TYPES },
       size: { ...COUNT, description: "Size in bytes." },
+      seen: {
+        type: ["string", "null"],
+        description: "What AI sees of the text on the picture, in one or two English sentences, for its translations. null until it looked, and empty when the text is not on it.",
+      },
       created_at: TIMESTAMP,
     },
   },
   ScreenshotCreated: {
     type: "object",
-    required: ["id", "key", "namespace", "filename", "content_type", "size"],
+    required: ["id", "key", "namespace", "filename", "content_type", "size", "seen"],
     properties: {
       id: UUID,
       key: { type: "string" },
@@ -2376,6 +2690,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       filename: { type: "string" },
       content_type: { type: "string", enum: SCREENSHOT_TYPES },
       size: { ...COUNT, description: "Size in bytes." },
+      seen: { type: "null", description: "AI has not looked at it yet." },
     },
   },
 
@@ -2396,8 +2711,8 @@ const schemas: Record<SchemaName, JsonObject> = {
       "key.created, key.updated and key.deleted: key changes.",
       "key.restored: keys came back from the trash.",
       "translation.updated: a translation text or state changed (also for review decisions and auto-MT).",
-      "bulk.completed: a bulk action, or taking one back, changed something. It comes once for each request, and",
-      "in place of an event for each text; deleted keys are announced with key.deleted too.",
+      "bulk.completed: a bulk action, taking one back, or the memory changed something. It comes once for each request,",
+      "and in place of an event for each text; deleted keys are announced with key.deleted too.",
       "import.completed: an import finished (sent even when nothing changed).",
       "translate.completed: a machine translation call wrote at least one text.",
     ),
@@ -2524,7 +2839,8 @@ const schemas: Record<SchemaName, JsonObject> = {
           "keys, an array of their names. key.restored: keys, an array of { namespace, key } with the names they have",
           "now. translation.updated: key, namespace, language, text, state",
           "and, for review decisions, review (approve or reject). bulk.completed: action (that of the BulkRequest, or",
-          "undo), operation, languages (null for an action on keys), matched and changed. import.completed: the",
+          "undo), operation, languages (null for an action on keys), matched and changed; for empty translations that a",
+          "batch filled from the memory, action is memory and operation is null. import.completed: the",
           "ImportResult.",
           "translate.completed: the TranslateResult. test: message.",
         ),
@@ -3264,6 +3580,20 @@ const parameters: Record<ParameterName, JsonObject> = {
     ),
     schema: { type: "string" },
     example: "release-2,-old",
+  },
+  WithIssues: {
+    name: "checks",
+    in: "query",
+    required: false,
+    description: "Set to 1 to get what the checks find in each text (issues). Other values are ignored.",
+    schema: { type: "string", enum: ["1"] },
+  },
+  WithIgnored: {
+    name: "ignored",
+    in: "query",
+    required: false,
+    description: "Set to 1 to list the findings too that somebody ignored. In a list of translations it goes with checks=1. Other values are ignored.",
+    schema: { type: "string", enum: ["1"] },
   },
   StateFilter: {
     name: "state",
@@ -4483,6 +4813,89 @@ const paths: JsonObject = {
       },
     }),
   },
+  "/v1/memory": {
+    get: operation({
+      operationId: "listMemoryEntries",
+      tag: "Translation memory",
+      summary: "List the entries that came from files",
+      description: text(
+        "Lists the entries of the memory that the signed-in user imported from TMX files, newest first. The texts of",
+        "their projects are in the memory too, but not in this list. No side effects.",
+      ),
+      access: USER_ONLY,
+      parameters: [
+        { name: "search", in: "query", required: false, description: "Only entries with this in one of their two texts.", schema: { type: "string", maxLength: 500 }, example: "bus" },
+        { name: "language", in: "query", required: false, description: "Only translations into this language.", schema: { type: "string" }, example: "vi" },
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
+      errors: [400],
+      responses: {
+        "200": jsonResponse("One page of entries.", schemaRef("MemoryPage"), {
+          data: [{ id: MEMORY_ID, source_language: "en", source: "Find your buses", language: "vi", text: "Tìm xe buýt của bạn", file: "old-tool.tmx", updated_at: T1 }],
+          next_cursor: null,
+          total: 1,
+          max: 50000,
+        }),
+      },
+    }),
+    delete: operation({
+      operationId: "deleteMemoryEntries",
+      tag: "Translation memory",
+      summary: "Delete entries that came from files",
+      description: "Deletes entries by their IDs, or all of the signed-in user's. Cannot be undone; an export keeps a copy. The texts of projects are not touched.",
+      access: USER_ONLY,
+      requestBody: jsonBodyExamples("MemoryDeleteRequest", {
+        some: { summary: "One entry", value: { ids: [MEMORY_ID] } },
+        all: { summary: "Every entry", value: { all: true } },
+      }),
+      errors: [400, 403],
+      responses: { "200": jsonResponse("How many went.", schemaRef("MemoryDeleted"), { deleted: 1 }) },
+    }),
+  },
+  "/v1/memory/import": {
+    post: operation({
+      operationId: "importMemory",
+      tag: "Translation memory",
+      summary: "Import a TMX file",
+      description: text(
+        "Puts the translations of a TMX 1.4 file into the memory of the signed-in user, where they count as approved. They",
+        "are for all of the user's projects, and for everybody who works in one. A file has at most 10,000 translations",
+        "(400) and an account 50,000 entries: a file that would pass that returns 409, and nothing of it is stored. Of",
+        "several translations of one text into one language, the newest counts. Idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("MemoryImportRequest", { data: EXAMPLE_TMX, name: "old-tool.tmx", conflict: "keep" }),
+      errors: [400, 403, 409],
+      responses: {
+        "200": jsonResponse("What became of the file.", schemaRef("MemoryImportResult"), { name: "old-tool.tmx", added: 1, replaced: 0, kept: 0, unread: [], unformatted: 0, total: 1 }),
+      },
+    }),
+  },
+  "/v1/memory/export": {
+    get: operation({
+      operationId: "exportMemory",
+      tag: "Translation memory",
+      summary: "Export the memory as a TMX file",
+      description: text(
+        "Writes a TMX 1.4 file with the approved translations of the signed-in user's projects that share their texts,",
+        "and the entries that came from files. With project it has the approved translations of that project alone, which",
+        "only its owner gets (403). No side effects. It costs four requests of the rate limit.",
+      ),
+      access: USER_ONLY,
+      parameters: [
+        { name: "project", in: "query", required: false, description: "Slug of a project of the caller.", schema: { type: "string" }, example: "demo-app" },
+        { name: "language", in: "query", required: false, description: "Only translations into this language.", schema: { type: "string", maxLength: 20 }, example: "vi" },
+      ],
+      errors: [400, 403, 404],
+      responses: {
+        "200": {
+          description: "The file, as an attachment named after the project, or memory.tmx.",
+          content: { "application/x-tmx+xml": { schema: { type: "string" }, example: EXAMPLE_TMX } },
+        },
+      },
+    }),
+  },
   "/v1/projects/{slug}": {
     parameters: [slugParameter],
     get: operation({
@@ -4502,9 +4915,12 @@ const paths: JsonObject = {
           name: "Demo App",
           about: "A bus ticket app for students. Friendly and short.",
           auto_mt: false,
+          memory_fill: true,
+          shares_memory: true,
+          checks: { ...DEFAULT_SEVERITIES, spelling: "error" },
           languages: [
-            { tag: "en", name: "English", is_base: true },
-            { tag: "vi", name: "Tiếng Việt", is_base: false },
+            { tag: "en", name: "English", is_base: true, note: "", checks: {} },
+            { tag: "vi", name: "Tiếng Việt", is_base: false, note: "Say bạn, never quý khách.", checks: { case_mismatch: "off" } },
           ],
           key_count: 2,
           access: { scopes: ["read", "write"], permission: "manage", languages: null },
@@ -4518,13 +4934,14 @@ const paths: JsonObject = {
       tag: "Projects",
       summary: "Update project settings",
       description: text(
-        "Renames the project, says what its app is (about) or turns auto_mt on or off. Send at least one of these",
+        "Renames the project, says what its app is (about), turns auto_mt on or off, says what the memory does with its",
+        "texts (memory_fill, shares_memory) or how much its checks matter (checks). Send at least one of these",
         "fields; an empty name counts as absent. The slug cannot be changed. Members with the right to manage may",
-        "change about and auto_mt; renaming takes the owner (403 forbidden otherwise). Idempotent.",
+        "change all of it but the name; renaming takes the owner (403 forbidden otherwise). Idempotent.",
       ),
       access: USER_ONLY,
       right: "manage",
-      requestBody: jsonBody("ProjectUpdateRequest", { about: "A bus ticket app for students. Friendly and short.", auto_mt: true }),
+      requestBody: jsonBody("ProjectUpdateRequest", { about: "A bus ticket app for students. Friendly and short.", auto_mt: true, checks: { missing_number: "off", spelling: null } }),
       errors: [400, 403, 404],
       responses: OK_RESPONSE,
     }),
@@ -4718,8 +5135,8 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("The project's languages.", listOf("Language"), {
           data: [
-            { tag: "en", name: "English", is_base: true, created_at: T1 },
-            { tag: "vi", name: "Tiếng Việt", is_base: false, created_at: T2 },
+            { tag: "en", name: "English", is_base: true, note: "", checks: {}, created_at: T1 },
+            { tag: "vi", name: "Tiếng Việt", is_base: false, note: "Say bạn, never quý khách.", checks: { case_mismatch: "off" }, created_at: T2 },
           ],
         }),
       },
@@ -4742,6 +5159,7 @@ const paths: JsonObject = {
           tag: "vi",
           name: "Tiếng Việt",
           is_base: false,
+          note: "",
         }),
       },
     }),
@@ -4751,14 +5169,15 @@ const paths: JsonObject = {
     patch: operation({
       operationId: "updateLanguage",
       tag: "Languages",
-      summary: "Rename a language or make it the base",
+      summary: "Rename or describe a language, or make it the base",
       description: text(
-        "Renames the language and/or makes it the base language (is_base: true; the previous base language",
+        "Renames the language, says what a translator into it has to know (note), says how much checks matter in it",
+        "(checks) and/or makes it the base language (is_base: true; the previous base language",
         "becomes a target). Send at least one field. Translations are kept. Idempotent.",
       ),
       access: projectKey("write"),
       right: "manage",
-      requestBody: jsonBody("LanguageUpdateRequest", { name: "Vietnamese" }),
+      requestBody: jsonBody("LanguageUpdateRequest", { note: "Say bạn, never quý khách.", checks: { case_mismatch: "off" } }),
       errors: [400, 404],
       responses: OK_RESPONSE,
     }),
@@ -4840,10 +5259,11 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.title",
               description: "Main heading on the home screen",
+              max_length: 40,
               tags: ["release-2"],
               created_at: T1,
             },
-            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", tags: [], created_at: T1 },
+            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", max_length: null, tags: [], created_at: T1 },
           ],
           next_cursor: KEY_ID_2_CURSOR,
         }),
@@ -4860,7 +5280,7 @@ const paths: JsonObject = {
       ),
       access: projectKey("write"),
       right: "edit",
-      requestBody: jsonBody("KeyCreateRequest", { key: "home.title", description: "Main heading on the home screen", tags: ["release-2"] }),
+      requestBody: jsonBody("KeyCreateRequest", { key: "home.title", description: "Main heading on the home screen", max_length: 40, tags: ["release-2"] }),
       errors: [400, 404, 409],
       responses: {
         "201": jsonResponse("Key created.", schemaRef("KeyCreated"), {
@@ -4868,6 +5288,7 @@ const paths: JsonObject = {
           namespace: "default",
           key: "home.title",
           description: "Main heading on the home screen",
+          max_length: 40,
           tags: ["release-2"],
         }),
       },
@@ -4904,9 +5325,9 @@ const paths: JsonObject = {
     patch: operation({
       operationId: "updateKey",
       tag: "Keys",
-      summary: "Rename, move, describe or tag a key",
+      summary: "Rename, move, describe, limit or tag a key",
       description: text(
-        "Renames the key, moves it to another namespace, replaces its description and/or its tags. The namespace query",
+        "Renames the key, moves it to another namespace, replaces its description, the most characters of its texts and/or its tags. The namespace query",
         "parameter selects the key to change. Translations, history and screenshots stay attached.",
         "Fires the key.updated webhook. Returns 409 when the target name already exists in the target namespace.",
       ),
@@ -4992,12 +5413,13 @@ const paths: JsonObject = {
       description: text(
         "Approves, copies or clears texts, or tags, moves or deletes keys: those named in keys, or everything filter",
         "finds. One request goes over at most 500 keys, in one transaction, and approve, unapprove, copy and clear go over",
-        `at most ${TEXTS_AT_ONCE} texts, which is keys times languages. With filter, the page gets smaller by itself; more in keys`,
+        `at most ${TEXTS_AT_ONCE} texts, which is keys times languages, and fix over 1000. With filter, the page gets smaller by itself; more in keys`,
         "get 400, with details.field keys and the number of keys that fit in details.max. With filter, send it again with next_cursor",
         "as cursor and with operation until next_cursor is null: all requests with the same operation are one action,",
         "which POST /v1/projects/{slug}/operations/{id}/undo takes back for 24 hours. dry_run counts everything at",
-        "once and changes nothing. A key that a request cannot do its action on is passed over and listed in skipped.",
-        "The rights: translate for copy and clear, review for approve and unapprove, both in every language of",
+        "once and changes nothing. fix leaves a text alone that changed since it was checked, and one in which somebody",
+        "ignored a finding of the same check; an approved text that it changes needs a review again. A key that a request cannot do its action on is passed over and listed in skipped.",
+        "The rights: translate for copy, clear and fix, review for approve and unapprove, both in every language of",
         "languages (and edit for the base language), and edit for tag, untag, move and delete. A project API key needs",
         "read as well with filter or dry_run, since the answer tells which keys there are. Fires bulk.completed when",
         "something changed, and key.deleted for deleted keys. On an instance with plans, a copy that would take the",
@@ -5010,6 +5432,7 @@ const paths: JsonObject = {
         approve: { summary: "Approve everything with a tag", value: { action: "approve", languages: ["vi"], filter: { tag: "release-2", state: "translated" } } },
         copy: { summary: "Copy the base texts where German is empty", value: { action: "copy", from: "en", languages: ["de"], only_missing: true, filter: {} } },
         tag: { summary: "Tag keys by name", value: { action: "tag", tags: ["release-2"], keys: [{ key: "home.title" }, { namespace: "errors", key: "e.404" }] } },
+        fix: { summary: "Put right what has one right answer", value: { action: "fix", languages: ["vi"], codes: ["space_mismatch", "trailing_space_mismatch"], filter: {} } },
         remove: { summary: "Count what a deletion would take", value: { action: "delete", filter: { namespace: "old" }, dry_run: true } },
         next: { summary: "Go on", value: { action: "approve", languages: ["vi"], filter: {}, operation: OPERATION_ID, cursor: KEY_ID_2_CURSOR } },
       }),
@@ -5198,7 +5621,7 @@ const paths: JsonObject = {
       description: text(
         "Returns one row per key with its translation in the requested language and the base-language text as",
         "context (base_text). Keys without a translation in that language have null text, state, mt and",
-        "updated_at. Filters combine: namespace, q, tag, missing=1 and state. Cursor paginated. No side effects.",
+        "updated_at. Filters combine: namespace, q, tag, missing=1 and state. checks=1 adds what the checks find in each text. Cursor paginated. No side effects.",
       ),
       access: projectKey("read"),
       parameters: [
@@ -5208,6 +5631,8 @@ const paths: JsonObject = {
         parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
+        parameterRef("WithIssues"),
+        parameterRef("WithIgnored"),
         parameterRef("Limit"),
         parameterRef("Cursor"),
       ],
@@ -5221,6 +5646,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.title",
               description: "Main heading on the home screen",
+              max_length: 40,
               tags: ["release-2"],
               text: "Tìm xe buýt",
               state: "translated",
@@ -5233,6 +5659,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.start",
               description: "",
+              max_length: null,
               tags: [],
               text: null,
               state: null,
@@ -5254,7 +5681,8 @@ const paths: JsonObject = {
         "The text is validated as an ICU message. An empty text clears the translation (state untranslated).",
         "Without state, unchanged text keeps its state, so review approvals survive, and changed text becomes",
         "translated. Idempotent: changed is false when nothing changed. A change is recorded in the history and",
-        "fires translation.updated. When the project has auto_mt on and this is the base language, empty",
+        "fires translation.updated. Where the project has memory_fill on and this is the base language, empty",
+        "translations get what people approved for the same text before, in the background. When the project has auto_mt on and this is the base language, empty",
         "translations in the other languages are machine translated in the background (only for user PATs and",
         "API keys that also have the translate scope). That work ends about half a minute after the response:",
         "languages it did not reach stay missing, for POST /v1/projects/{slug}/translate. On an instance with plans, a text that would take the",
@@ -5296,6 +5724,8 @@ const paths: JsonObject = {
         "request fails, nothing is written. 409 means other requests kept creating the same keys meanwhile; send",
         "the request again. Idempotent: unchanged texts keep their review state and changed texts become",
         "translated. Changes are recorded in the history, and each language and namespace fires import.completed.",
+        "Where the project has memory_fill on, a changed base text also fills its empty translations with what people",
+        "approved for the same text before: from_memory counts them, and they fire one bulk.completed (action memory).",
         "When the project has auto_mt on and the credential may translate, changed base-language texts are",
         "machine translated in the background, up to 40 texts per request, one per empty translation:",
         "auto_mt says how many keys were queued and how many were left out. On an instance with plans, a batch",
@@ -5321,6 +5751,7 @@ const paths: JsonObject = {
             { language: "vi", namespace: "errors", total_entries: 1, created_keys: 0, inserted: 0, updated: 1, unchanged: 0 },
           ],
           auto_mt: { queued_keys: 1, skipped_keys: 0 },
+          from_memory: 0,
         }),
       },
     }),
@@ -5335,7 +5766,7 @@ const paths: JsonObject = {
         "Returns one row per key with an entry per requested language (null when the key has no translation in",
         "that language) and the base-language text. Filters apply across the selected languages: missing=1 keeps",
         "keys missing in at least one of them, state keeps keys where at least one of them is in that state. With",
-        "count=1 the answer also has total, the number of keys that fit.",
+        "count=1 the answer also has total, the number of keys that fit, and with checks=1 each row has what the checks find.",
         "Cursor paginated. No side effects.",
       ),
       access: projectKey("read"),
@@ -5359,6 +5790,8 @@ const paths: JsonObject = {
         parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
+        parameterRef("WithIssues"),
+        parameterRef("WithIgnored"),
         {
           name: "count",
           in: "query",
@@ -5379,6 +5812,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.title",
               description: "Main heading on the home screen",
+              max_length: 40,
               tags: ["release-2"],
               base_text: "Find your bus",
               translations: {
@@ -5391,6 +5825,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.start",
               description: "",
+              max_length: null,
               tags: [],
               base_text: "Start",
               translations: { en: { text: "Start", state: "translated", mt: 0, updated_at: T1 }, vi: null },
@@ -5405,15 +5840,14 @@ const paths: JsonObject = {
     parameters: [slugParameter],
     get: operation({
       operationId: "listQaIssues",
-      tag: "Translations",
+      tag: "QA checks",
       summary: "Run QA checks on a language",
       description: text(
-        "Compares each non-empty base-language text with its translation in the requested language and returns",
-        "the keys that have issues (see QAIssue for the checks). Returns at most limit keys, scanning up to",
-        "5 times limit keys that have base text, ordered by namespace and key name. A page can therefore be",
-        "short or empty while next_cursor says that more keys are left to check.",
-        "The language must not be the base language (400); a project without a base language returns 409.",
-        "No side effects.",
+        "Checks the texts of a language and returns the keys that have findings (see QACode for the checks). A",
+        "translation is compared with its base text, and a text of the base language is checked by itself. Returns at",
+        "most limit keys, scanning up to 5 times limit keys that have a base text, ordered by namespace and key name. A page can therefore be",
+        "short or empty while next_cursor says that more keys are left to check. A check that is off finds nothing.",
+        "A project without a base language returns 409. No side effects.",
       ),
       access: projectKey("read"),
       parameters: [
@@ -5427,6 +5861,7 @@ const paths: JsonObject = {
           description: "Set to 0 to leave out keys whose translation is empty or absent. Other values are ignored.",
           schema: { type: "string", enum: ["0"] },
         },
+        parameterRef("WithIgnored"),
         parameterRef("Limit"),
         parameterRef("Cursor"),
       ],
@@ -5440,17 +5875,150 @@ const paths: JsonObject = {
               namespace: "default",
               tags: [],
               language: "vi",
-              issues: [{ code: "missing_placeholder", detail: "{minutes}" }],
+              issues: [{ code: "missing_placeholder", severity: "error", detail: "{minutes} is missing", ignored: false }],
             },
             {
-              key: "home.start",
+              key: "home.title",
               namespace: "default",
-              tags: [],
+              tags: ["release-2"],
               language: "vi",
-              issues: [{ code: "empty_target", detail: "Source has text but target is empty" }],
+              issues: [{ code: "space_mismatch", severity: "warning", detail: "There are 2 spaces in a row", at: [3, 5], fix: "Tìm xe buýt", ignored: false }],
             },
           ],
           next_cursor: null,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/qa/ignored": {
+    parameters: [slugParameter],
+    put: operation({
+      operationId: "ignoreQaIssue",
+      tag: "QA checks",
+      summary: "Ignore a finding, or bring it back",
+      description: text(
+        "Puts one finding out of sight for everybody in the project, or brings it back (ignored: false). A finding is",
+        "known by the key, the language, the code and the first 500 characters of detail, so it stays ignored when the",
+        "text changes and the check says the same thing again. Returns 404 when the checks do not find it now. While a",
+        "finding is ignored, the others of the same code in that text offer no fix, as it would put that one right too.",
+        "The right has to hold for the language; in the base language it takes the right to edit. Idempotent.",
+      ),
+      access: projectKey("write"),
+      right: "translate",
+      requestBody: jsonBody("QAIgnoreRequest", { key: "trip.eta", language: "vi", code: "missing_placeholder", detail: "{minutes} is missing", ignored: true }),
+      errors: [400, 404, 409],
+      responses: {
+        "200": jsonResponse("What is ignored now, or no longer.", schemaRef("QAIgnored"), {
+          ok: true,
+          namespace: "default",
+          key: "trip.eta",
+          language: "vi",
+          code: "missing_placeholder",
+          detail: "{minutes} is missing",
+          ignored: true,
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/qa/read": {
+    parameters: [slugParameter],
+    post: operation({
+      operationId: "readWithAi",
+      tag: "QA checks",
+      summary: "Have AI read texts for spelling and grammar",
+      description: text(
+        "Workers AI reads the texts of a language that it has not read as they are now, at most 20 texts and 20,000",
+        "characters a request, and what it finds is among the findings of the checks (spelling, grammar) until the text",
+        "changes. Send it again with next_cursor as cursor until that is null. After 30 seconds a request answers with",
+        "what was read by then, and failed_keys names the texts that were not. It misses mistakes and can be wrong.",
+        "dry_run: true reads nothing and says how many texts are unread and how many credits they cost.",
+        "The texts count against the same daily limits as machine translation (mt_quota). On an instance with plans,",
+        "each text costs the project owner's AI credits, one per word of it: 402 plan_limit when they cover none. A text",
+        "without an answer, or that somebody changed meanwhile, costs nothing. 502 when nothing could be read. The",
+        "right has to hold for the language; for the base language it takes the right to edit.",
+      ),
+      access: projectKey("read", "translate"),
+      right: "translate",
+      requestBody: jsonBodyExamples("QAReadRequest", {
+        cost: { summary: "What it costs to read the rest", value: { language: "vi", dry_run: true } },
+        read: { summary: "Read the first 20 texts", value: { language: "vi" } },
+        again: { summary: "Try one again", value: { language: "vi", keys: [{ namespace: "default", key: "home.start" }] } },
+      }),
+      errors: [400, 402, 404, 409],
+      extraResponses: {
+        "502": responseRef("MachineTranslationFailed"),
+        "503": responseRef("MachineTranslationUnavailable"),
+      },
+      responses: {
+        "200": {
+          description: "What was read and what AI and the other checks find in it, or with dry_run what is left to read.",
+          content: {
+            "application/json": {
+              schema: { oneOf: [schemaRef("QAReadResult"), schemaRef("QAReadCost")] },
+              examples: {
+                read: {
+                  summary: "Two texts were read",
+                  value: {
+                    language: "de",
+                    read: 2,
+                    failed_keys: [],
+                    data: [
+                      {
+                        key: "home.street",
+                        namespace: "default",
+                        tags: [],
+                        language: "de",
+                        issues: [{ code: "spelling", severity: "warning", detail: '"Strase" should be "Straße": a rule', at: [4, 10], fix: "Die Straße ist lang", ignored: false }],
+                      },
+                    ],
+                    next_cursor: null,
+                    mt_quota: EXAMPLE_TRANSLATE_RESULT.mt_quota,
+                    credits_spent: 6,
+                    credits: EXAMPLE_TRANSLATE_RESULT.credits,
+                  },
+                },
+                cost: { summary: "A dry run", value: { language: "vi", dry_run: true, texts: 120, credits: 430 } },
+              },
+            },
+          },
+        },
+      },
+    }),
+  },
+  "/v1/projects/{slug}/memory": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "searchMemory",
+      tag: "Translation memory",
+      summary: "Find what was translated before for a text like this",
+      description: text(
+        "Returns at most 5 translations of the same text or of ones that are at least half alike, best first: texts that",
+        "people approved or wrote, in this project, in the owner's other projects that share their texts and that the",
+        "caller can open, and in TMX files of the owner. Texts of AI that nobody approved are not among them. A project",
+        "API key sees its own project and the files. Send either key, whose base text is looked up, or text. The base",
+        "language returns 400. No side effects. It costs four requests of the rate limit.",
+      ),
+      access: INSIDER,
+      parameters: [
+        { ...(parameters.LanguageQuery as JsonObject), description: "The language of the translations to look for." },
+        { name: "key", in: "query", required: false, description: "A key of the project.", schema: schemaRef("KeyName"), example: "home.title" },
+        parameterRef("NamespaceSelector"),
+        { name: "text", in: "query", required: false, description: "A text of the base language, in place of a key.", schema: { type: "string", minLength: 1 } },
+      ],
+      errors: [400, 404, 409],
+      responses: {
+        "200": jsonResponse("What the memory has, best first.", listOf("MemoryMatch"), {
+          data: [
+            {
+              source: "Find a bus",
+              text: "Tìm xe buýt",
+              score: 0.64,
+              state: "reviewed",
+              updated_at: T2,
+              from: { type: "string", project: "demo-app", name: "Demo App", namespace: "default", key: "home.search" },
+            },
+            { source: "Find your buses", text: "Tìm xe buýt của bạn", score: 0.6, state: "reviewed", updated_at: T1, from: { type: "file", name: "old-tool.tmx" } },
+          ],
         }),
       },
     }),
@@ -5490,7 +6058,7 @@ const paths: JsonObject = {
       summary: "Get the history of a translation",
       description: text(
         "Returns the latest 50 changes of one key in one language, newest first, with the old and new text and",
-        "the kind of actor. Review decisions appear as entries whose old and new text are equal. No side effects.",
+        "the kind of actor, and for a text of AI what it had read (context). Review decisions appear as entries whose old and new text are equal. No side effects.",
       ),
       access: projectKey("read"),
       parameters: [
@@ -5509,8 +6077,16 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("Changes, newest first.", listOf("HistoryEntry"), {
           data: [
-            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "oauth_app", actor_name: "Claude", user: null, created_at: T3 },
-            { old_text: null, new_text: "Tìm xe buýt", actor_type: "machine", actor_name: null, user: null, created_at: T2 },
+            { old_text: "Tìm xe buýt", new_text: "Tìm xe buýt", actor_type: "oauth_app", actor_name: "Claude", user: null, context: null, created_at: T3 },
+            {
+              old_text: null,
+              new_text: "Tìm xe buýt",
+              actor_type: "machine",
+              actor_name: null,
+              user: null,
+              context: { pictures: 1, near: ["home.start"], earlier: false, memory: 2, note: true, about: true, description: true, terms: 1 },
+              created_at: T2,
+            },
           ],
         }),
       },
@@ -5807,7 +6383,10 @@ const paths: JsonObject = {
       summary: "Machine translate missing translations",
       description: text(
         `Fills translations of the target language from the base language with Workers AI (${MODEL}).`,
-        "The model reads each key's description, what the project says about its app (about) and the glossary, and it",
+        "Where the project has memory_fill on, an empty translation first gets what people approved for the same base",
+        "text before, without credits (from_memory), and AI writes the others.",
+        "The model reads each key's description, the screenshots of the key, the texts near it, what the memory has for",
+        "texts like it, the note of the language, what the project says about its app (about) and the glossary, and it",
         "follows the glossary. Without keys it takes up to limit keys of the namespace whose target text is",
         "missing and whose base text is not; call it again, with the keys that failed in skip_keys, until",
         "nothing is translated, nothing fails and remaining_missing stays as it was. With keys it translates those",
@@ -5829,7 +6408,8 @@ const paths: JsonObject = {
         "lists the others in deferred_keys, and when none fits it returns 402 plan_limit without calling the",
         "model. Credits of strings that failed are given back, and all of them when the",
         "output would take the owner's words over the plan's limit (402 plan_limit, nothing stored). credits in",
-        "the result is the balance after the call (null without plans).",
+        "the result is the balance after the call (null without plans). Where only the memory filled something and AI",
+        "cannot work, the call still answers 200, and the next one says why AI does not.",
       ),
       access: projectKey("translate"),
       right: "translate",
@@ -5883,6 +6463,7 @@ const paths: JsonObject = {
           filename: "home.png",
           content_type: "image/png",
           size: 48213,
+          seen: null,
         }),
       },
     }),
@@ -5899,7 +6480,7 @@ const paths: JsonObject = {
       errors: [404],
       responses: {
         "200": jsonResponse("Screenshot metadata.", listOf("Screenshot"), {
-          data: [{ id: SCREENSHOT_ID, filename: "home.png", content_type: "image/png", size: 48213, created_at: T1 }],
+          data: [{ id: SCREENSHOT_ID, filename: "home.png", content_type: "image/png", size: 48213, seen: "The heading above a map, in large letters.", created_at: T1 }],
         }),
       },
     }),
@@ -6967,6 +7548,24 @@ function describeApi(origin: string): string {
       "same `operation` add to the same action. For 24 hours, `POST /v1/projects/{slug}/operations/{id}/undo` takes all of",
       "it back, except what somebody changed since. Deleting a key and machine translation answer with an `operation`",
       "too. Deleted keys stay in the trash for 30 days (`GET /v1/projects/{slug}/trash`), then they go for good.",
+    ),
+    "## QA checks",
+    text(
+      "`GET /v1/projects/{slug}/qa` checks the texts of one language, and `checks=1` adds the findings to the lists of",
+      "translations. Each check has a code and a severity: an `error` breaks the app or loses a part of the text, a",
+      "`warning` is worth a look, and `off` switches the check off, for the project or for one language (`checks`). Where a",
+      "finding has one right answer, `fix` is the text put right, and `POST /v1/projects/{slug}/bulk` with the action `fix` writes it",
+      "for many keys at once. `PUT /v1/projects/{slug}/qa/ignored` puts a finding out of sight that is no mistake.",
+      "`POST /v1/projects/{slug}/qa/read` has AI read texts for spelling and grammar, for one AI credit per word on an",
+      "instance with plans.",
+    ),
+    "## Translation memory",
+    text(
+      "The memory has the texts of all projects of one owner, and the entries of TMX files that they imported",
+      "(`/v1/memory`). `GET /v1/projects/{slug}/memory` finds what was translated before for a text like the one at hand.",
+      "Where a project has `memory_fill` on, an empty translation is filled when people approved one for the same base",
+      "text, without AI and without credits. The text can come from another project of the owner, also from one that a member",
+      "of this project cannot open; a project with `shares_memory` off keeps its texts to itself.",
     ),
     "## Pagination",
     text(

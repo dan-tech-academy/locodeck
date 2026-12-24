@@ -299,6 +299,12 @@ function caller(doc, problems) {
   };
 }
 
+// The example of an operation: what it is sent, and what it answers.
+function operationExample(doc, id) {
+  const { op } = [...pathOperations(doc)].find((o) => o.op.operationId === id);
+  return { request: op.requestBody.content["application/json"].example, answer: op.responses[200].content["application/json"].example };
+}
+
 const newAccount = async (call, name) => {
   const body = { email: `openapi-${name}@example.com`, password: "password123", name };
   return { email: body.email, token: (await call("signup", undefined, { body }, 201)).token };
@@ -384,6 +390,75 @@ test("answers about keys, tags, bulk actions, the trash and people have the fiel
   await may("view");
   await theirs("deleteApiKey", { path: { id: (await own("listApiKeys")).data.find((key) => key.id !== id).id } }, 403);
   await theirs("deleteApiKey", { path: { id } });
+  assertNoProblems([...problems], "The document and the answers differ");
+});
+
+test("answers about the checks, the memory and the limits of keys have the fields that the document names", async () => {
+  const doc = await fetchDocument();
+  const problems = new Set();
+  const call = caller(doc, problems);
+  const { token } = await newAccount(call, "memory");
+  const slug = "openapi-memory";
+  await call("createProject", token, { body: { name: "Memory", slug } }, 201);
+  const own = (id, rest = {}, expected = 200) => call(id, token, { ...rest, path: { slug, ...rest.path } }, expected);
+  for (const tag of ["vi", "de"]) await own("createLanguage", { body: { tag } }, 201);
+
+  await own("updateProject", { body: { memory_fill: true, shares_memory: false, checks: { spelling: "error", missing_number: "off" } } });
+  await own("updateProject", { body: { checks: { spelling: null } } });
+  await own("updateLanguage", { path: { tag: "vi" }, body: { checks: { case_mismatch: "off" } } });
+  await own("updateProject", { body: { checks: { nothing: "off" } } }, 400);
+  const { checks, languages } = await own("getProject");
+  const { QACode, QASeverity } = doc.components.schemas;
+  assert.deepEqual(Object.keys(checks).sort(), [...QACode.enum].sort(), "the document names every check");
+  assert.ok(Object.values(checks).every((severity) => QASeverity.enum.includes(severity)));
+  assert.deepEqual([checks.spelling, checks.missing_number, languages.find(({ tag }) => tag === "vi").checks], ["warning", "off", { case_mismatch: "off" }]);
+  await own("listLanguages");
+
+  assert.equal((await own("createKey", { body: { key: "hello", max_length: 5 } }, 201)).max_length, 5);
+  await own("createKey", { body: { key: "save" } }, 201);
+  await own("updateKey", { path: { key: "save" }, body: { max_length: null } });
+  const texts = { hello: ["Hello {name}", "Xin  chào"], save: ["Save changes", "Lưu thay đổi"] };
+  await own("upsertTranslationsBatch", {
+    body: { items: Object.entries(texts).flatMap(([key, [en, vi]]) => [{ key, language: "en", text: en }, { key, language: "vi", text: vi }]) },
+  });
+  await own("reviewTranslation", { body: { key: "save", language: "vi", action: "approve" } });
+  assert.equal((await own("upsertTranslationsBatch", { body: { items: [{ key: "again", language: "en", text: "Save changes" }] } })).from_memory, 1);
+  await own("getTranslationHistory", { query: { key: "again", language: "vi" } });
+
+  await own("listKeys");
+  await own("listTranslations", { query: { language: "vi", checks: "1", ignored: "1" } });
+  await own("getTranslationMatrix", { query: { languages: "en,vi,de", checks: "1" } });
+  await own("listQaIssues", { query: { language: "en" } });
+  const [{ issues }] = (await own("listQaIssues", { query: { language: "vi", missing: "0" } })).data;
+  assert.deepEqual(issues.map(({ code }) => code).sort(), ["missing_placeholder", "space_mismatch", "too_long"]);
+  const { code, detail } = issues[0];
+  await own("ignoreQaIssue", { body: { key: "hello", language: "vi", code, detail, ignored: true } });
+  assert.ok((await own("listQaIssues", { query: { language: "vi", ignored: "1" } })).data[0].issues.some((issue) => issue.ignored));
+  await own("ignoreQaIssue", { body: { key: "hello", language: "vi", code, detail: "Nothing like it", ignored: true } }, 404);
+  await own("bulkUpdate", { body: { action: "fix", codes: ["space_mismatch"], languages: ["vi"], filter: {}, dry_run: true } });
+  assert.equal((await own("bulkUpdate", { body: { action: "fix", codes: ["space_mismatch"], languages: ["vi"], filter: {} } })).changed, 1);
+  await own("bulkUpdate", { body: { action: "fix", languages: ["vi"], filter: {} } }, 400);
+  await own("listOperations");
+  assert.equal((await own("readWithAi", { body: { language: "vi", dry_run: true } })).texts, 3);
+
+  const importing = operationExample(doc, "importMemory");
+  assert.deepEqual(await call("importMemory", token, { body: importing.request }), importing.answer, "the example says what happens");
+  await own("searchMemory", { query: { language: "vi", key: "save" } });
+  const alike = (await own("searchMemory", { query: { language: "vi", text: "Find your bus" } })).data;
+  assert.deepEqual(alike.map(({ from }) => from), [{ type: "file", name: "old-tool.tmx" }]);
+  await own("searchMemory", { query: { language: "vi" } }, 400);
+  const { data } = await call("listMemoryEntries", token, { query: { search: "bus", language: "vi", limit: "1" } });
+  await call("deleteMemoryEntries", token, { body: { ids: [data[0].id] } });
+  await call("deleteMemoryEntries", token, { body: { all: true } });
+  const file = await fetch(new URL("/v1/memory/export", BASE), { headers: { authorization: `Bearer ${token}` } });
+  const { content } = doc.paths["/v1/memory/export"].get.responses[200];
+  assert.deepEqual([file.status, Object.keys(content)], [200, [file.headers.get("content-type").split(";")[0]]]);
+
+  // what stands in a public page gets nothing from the memory, and no project key the account's files
+  const { key } = await own("createApiKey", { body: { name: "read", scopes: "read" } }, 201);
+  await call("searchMemory", key, { path: { slug }, query: { language: "vi", key: "save" } }, 403);
+  await call("listMemoryEntries", key, {}, 401);
+  await call("importMemory", key, { body: importing.request }, 403);
   assertNoProblems([...problems], "The document and the answers differ");
 });
 
