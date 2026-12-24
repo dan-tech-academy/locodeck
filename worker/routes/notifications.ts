@@ -1,0 +1,215 @@
+// The bell (worker/notifications.ts): what somebody is told, what of it they have read, and which emails and
+// projects they want to hear of. For people, and for apps they connected, but not for project API keys,
+// which are nobody. Turning the emails off from the link in one of them needs no sign-in.
+
+import { Hono } from "hono";
+import { requireScope, requireSessionUser, requireUser, type Actor } from "../auth.ts";
+import { COMMENTS, THERE, type PlacedRow } from "../comments.ts";
+import { byView, peopleOf, written, type People, type Reader } from "../mentions.ts";
+import { commentMailer, markLines, openProjects, readLines, type OpenProject } from "../notifications.ts";
+import { inList, sql, type Sql } from "../sql.ts";
+import type { Bindings, Variables } from "../types.ts";
+import { decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso } from "../util.ts";
+
+export const notificationRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
+
+type User = Extract<Actor, { type: "user" }>;
+function requireReader(actor: Actor | null): User {
+  const user = requireUser(actor);
+  requireScope(user, "read");
+  return user;
+}
+
+type Row = PlacedRow & { kind: string; told_at: string; read_at: string | null };
+
+const rowView = (row: Row, project: OpenProject, reader: Reader) => ({
+  id: row.id,
+  kind: row.kind,
+  project: { slug: project.slug, name: project.name },
+  namespace: row.namespace,
+  key: row.key,
+  language: row.language,
+  thread: row.thread_id ?? row.id,
+  by: byView(row.actor_type, row.actor_id, row.actor_name, reader),
+  text: written(row, reader).text,
+  created_at: row.told_at,
+  read_at: row.read_at,
+});
+
+// On the first page, invites and texts that wait come first, however many there are; then what was said,
+// newest first. `unread` counts all there is, whatever the page and the filter.
+notificationRoutes.get("/", async (c) => {
+  const actor = requireReader(c.get("actor"));
+  const db = c.env.DB;
+  const url = new URL(c.req.url);
+  const unread = url.searchParams.get("unread") === "1";
+  const limit = limitParam(url, 50, 100);
+  const sent = url.searchParams.get("cursor");
+  const cursor = sent ? decodeKeyCursor(sent) : null;
+  const projects = await openProjects(c.env, [actor.userId]);
+  const heard = projects.filter((p) => !p.muted).map((p) => p.id);
+  const mine = sql`FROM notifications n JOIN ${COMMENTS} ON c.id = n.comment_id
+    WHERE n.user_id = ${actor.userId} AND c.project_id IN ${inList(heard)} AND ${THERE}`;
+  const onlyUnread = sql`AND n.read_at IS NULL`;
+  const [rows, count] = await db.batch<Row & { n: number }>([
+    sql`SELECT c.*, k.namespace, k.key, l.tag AS language, n.kind, n.created_at AS told_at, n.read_at ${mine}
+      ${unread ? onlyUnread : sql``} ${cursor ? sql`AND (n.created_at, n.comment_id) < (${cursor[0]}, ${cursor[1]})` : sql``}
+      ORDER BY n.created_at DESC, n.comment_id DESC LIMIT ${limit + 1}`.on(db),
+    sql`SELECT COUNT(*) AS n ${mine} ${onlyUnread}`.on(db),
+  ]);
+  const lines = await readLines(db, actor.userId, projects);
+  const page = rows.results.slice(0, limit);
+  const people = page.length ? await peopleOf(db, [...new Set(page.map((row) => row.project_id))]) : new Map<string, People>();
+  const byId = new Map(projects.map((p) => [p.id, p]));
+  const last = page[page.length - 1];
+  return json({
+    data: [
+      ...(cursor ? [] : lines.filter((line) => !unread || line.read_at === null)),
+      ...page.map((row) => rowView(row, byId.get(row.project_id)!, { actor, people: people.get(row.project_id)! })),
+    ],
+    unread: count.results[0].n + lines.filter((line) => line.read_at === null).length,
+    next_cursor: rows.results.length > limit ? encodeKeyCursor(last.told_at, last.id) : null,
+  });
+});
+
+const MAX_IDS = 500;
+
+function idsField(body: Record<string, unknown>): string[] | null {
+  const { ids, all } = body;
+  if ((all === true) === (ids != null)) throw err(400, "validation", "Send either ids or all: true", { field: "ids" });
+  if (ids == null) return null;
+  if (!Array.isArray(ids) || ids.length > MAX_IDS || !ids.every((id) => typeof id === "string" && id.length <= 200)) {
+    throw err(400, "validation", `ids must be a list of at most ${MAX_IDS} ids of notifications`, { field: "ids" });
+  }
+  return ids;
+}
+
+notificationRoutes.post("/read", async (c) => {
+  const actor = requireReader(c.get("actor"));
+  requireScope(actor, "write");
+  const db = c.env.DB;
+  const ids = idsField(await jsonObject(c));
+  const chosen = ids ? sql`comment_id IN ${inList(ids)}` : sql`true`;
+  const statements = [sql`UPDATE notifications SET read_at = ${nowIso()} WHERE user_id = ${actor.userId} AND read_at IS NULL AND ${chosen}`];
+  // the id of a comment has no colon, and that of any other line has one
+  if (!ids || ids.some((id) => id.includes(":"))) {
+    const lines = await readLines(db, actor.userId, await openProjects(c.env, [actor.userId]));
+    const read = lines.filter((line) => line.read_at === null && (!ids || ids.includes(line.id)));
+    if (read.length) statements.push(markLines(actor.userId, read));
+  }
+  await db.batch(statements.map((statement) => statement.on(db)));
+  return json({ ok: true });
+});
+
+// ---------- settings ----------
+
+type Settings = {
+  email: { mention: boolean; reply: boolean };
+  // whether these emails reach the person: not while nobody proved that the address is theirs, nor from an
+  // instance that sends none
+  email_status: "on" | "unconfirmed" | "unavailable";
+  projects: Record<string, "all" | "none">;
+};
+
+async function readSettings(env: Bindings, userId: string): Promise<Settings> {
+  const row = await sql`SELECT u.email_confirmed_at, s.email_mention, s.email_reply
+    FROM users u LEFT JOIN notification_settings s ON s.user_id = u.id WHERE u.id = ${userId}`
+    .on(env.DB)
+    .first<{ email_confirmed_at: string | null; email_mention: number | null; email_reply: number | null }>();
+  if (!row) throw err(401, "unauthorized", "Missing or invalid credentials");
+  const projects = (await openProjects(env, [userId])).sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  return {
+    email: { mention: row.email_mention !== 0, reply: row.email_reply !== 0 },
+    email_status: !commentMailer(env) ? "unavailable" : row.email_confirmed_at === null ? "unconfirmed" : "on",
+    projects: Object.fromEntries(projects.map((p) => [p.slug, p.muted ? "none" : "all"])),
+  };
+}
+
+notificationRoutes.get("/settings", async (c) => json(await readSettings(c.env, requireReader(c.get("actor")).userId)));
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+// Settings are the person's own, so a connected app does not change them.
+notificationRoutes.patch("/settings", async (c) => {
+  const { userId } = requireSessionUser(c.get("actor"));
+  const db = c.env.DB;
+  const { email = {}, projects = {}, ...others } = await jsonObject(c);
+  const unknown = Object.keys(others)[0]?.slice(0, 100);
+  if (unknown !== undefined) throw err(400, "validation", `There is no setting '${unknown}' (supported: email, projects)`, { field: unknown });
+  if (!isObject(email) || !Object.entries(email).every(([kind, on]) => (kind === "mention" || kind === "reply") && typeof on === "boolean")) {
+    throw err(400, "validation", "email must be { mention, reply }, each true or false", { field: "email" });
+  }
+  if (!isObject(projects) || !Object.values(projects).every((value) => value === "all" || value === "none")) {
+    throw err(400, "validation", 'projects must be { <slug>: "all" or "none" }', { field: "projects" });
+  }
+  const statements: Sql[] = [];
+  if (Object.keys(email).length) {
+    // null leaves what is there
+    const [mention, reply] = [email.mention, email.reply].map((on) => (on === undefined ? null : Number(on)));
+    statements.push(sql`INSERT INTO notification_settings (user_id, email_mention, email_reply)
+      VALUES (${userId}, COALESCE(${mention}, 1), COALESCE(${reply}, 1))
+      ON CONFLICT (user_id) DO UPDATE SET email_mention = COALESCE(${mention}, email_mention), email_reply = COALESCE(${reply}, email_reply)`);
+  }
+  if (Object.keys(projects).length) {
+    const open = new Map((await openProjects(c.env, [userId])).map((p) => [p.slug, p.id]));
+    const chosen = Object.entries(projects).map(([slug, value]) => {
+      const id = open.get(slug);
+      // the same for one that is somebody else's and one that does not exist
+      if (id === undefined) throw err(404, "not_found", `Project '${slug.slice(0, 100)}' not found`, { field: "projects", slug: slug.slice(0, 100) });
+      return { id, value };
+    });
+    const ids = (value: string) => inList(chosen.filter((p) => p.value === value).map((p) => p.id));
+    statements.push(
+      sql`DELETE FROM notification_mutes WHERE user_id = ${userId} AND project_id IN ${ids("all")}`,
+      sql`INSERT INTO notification_mutes (user_id, project_id) SELECT ${userId}, id FROM projects WHERE id IN ${ids("none")} ON CONFLICT DO NOTHING`,
+    );
+  }
+  if (!statements.length) throw err(400, "validation", "Nothing to update (supported: email, projects)");
+  await db.batch(statements.map((statement) => statement.on(db)));
+  return json(await readSettings(c.env, userId));
+});
+
+// ---------- the link in the emails ----------
+
+const STYLE = `body{font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;max-width:27rem;margin:15vh auto;padding:0 1.5rem;color:#1a1f30}
+h1{font-size:1.75rem;line-height:1.15}p{color:#55596a}
+button{font:inherit;font-weight:700;padding:1rem 1.75rem;border:0;border-radius:999px;background:#0056e9;color:#fff;cursor:pointer}`;
+
+// A page of its own, without the dashboard: whoever opens it may be signed in as somebody else, or not at
+// all. The link says whose emails it is about, by a secret that opens nothing else.
+function page(title: string, body: string, status = 200): Response {
+  const html = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} - locodeck</title><style>${STYLE}</style></head>
+<body><h1>${title}</h1>${body}</body>
+</html>
+`;
+  return new Response(html, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "x-robots-tag": "noindex",
+    },
+  });
+}
+
+// Opening the link changes nothing: programs that check the links in an email open it too.
+notificationRoutes.get("/unsubscribe", () =>
+  page(
+    "Turn off emails about comments",
+    '<p>In the app you still see when somebody names you or answers you.</p><form method="post"><button>Turn them off</button></form>',
+  ),
+);
+
+// The button of that page, and what a mail program sends when somebody presses "Unsubscribe" in it (RFC
+// 8058), which comes without a sign-in.
+notificationRoutes.post("/unsubscribe", async (c) => {
+  const secret = (new URL(c.req.url).searchParams.get("t") ?? "").slice(0, 100);
+  const { meta } = await sql`UPDATE notification_settings SET email_mention = 0, email_reply = 0 WHERE unsubscribe = ${secret}`.on(c.env.DB).run();
+  if (!meta.changes) return page("This link does not work", "<p>It may be cut off, or its account is gone. You can turn these emails off in the app too.</p>", 404);
+  return page("These emails are off", "<p>You get none about comments any more. In the app you can turn them on again.</p>");
+});

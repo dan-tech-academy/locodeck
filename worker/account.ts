@@ -2,13 +2,15 @@
 // sent to their address, or, where they can do neither, with Google or GitHub once more. Then
 // everything of theirs goes at once: the projects they own with every key, translation, screenshot,
 // API key and webhook in them and all that is in their trash, their team and its invites, their place in other people's projects,
-// their sign-ins, tokens and connected apps, and their plan and credits. Nothing is kept to undo it.
+// their sign-ins, tokens and connected apps, what they were told at the bell and their settings for it, and
+// their plan and credits. Nothing is kept to undo it.
 //
 // With plans, Polar goes first: it ends the subscription at once and removes the customer's personal
 // details, and nothing is refunded. If Polar cannot do that now, nothing is deleted, so nobody keeps
 // paying for an account that is gone. Once begun, a deletion goes on when the person closes the page.
 //
-// What stays belongs to someone else. In other people's projects the translations remain, and the API
+// What stays belongs to someone else. In other people's projects the translations remain, and so do the
+// comments the person wrote, without their name (worker/mentions.ts), and the API
 // keys and webhooks the person made there stay on hold, as when a member leaves (creatorAccess in
 // worker/core.ts), until the project's owner deletes them or points a webhook elsewhere. They and the
 // history hold the account's random id, which leads to no name any more. For 30 days that id stays in
@@ -22,6 +24,7 @@ import { requireSessionUser, verifyPassword } from "./auth.ts";
 import { deleteNotedImages, deleteProjects } from "./deletion.ts";
 import { provenPerson } from "./identities.ts";
 import { limitAuthAttempt } from "./limits.ts";
+import { forgetNotificationsOf } from "./notifications.ts";
 import { checkCode, codeMailer, endCodesOf } from "./login-code.ts";
 import { LIVE_SUBSCRIPTION_STATUSES, billingEnabled } from "./plans.ts";
 import { endCustomer } from "./polar.ts";
@@ -115,6 +118,7 @@ async function deleteEverything(env: Bindings, userId: string, ended: string | n
       "DELETE FROM credit_grants WHERE user_id = ?1",
       "DELETE FROM account_plans WHERE user_id = ?1",
     ].map((sql) => db.prepare(sql).bind(userId)),
+    ...forgetNotificationsOf(db, userId),
     endCodesOf(db, userId),
     db.prepare("INSERT INTO deleted_accounts (id, deleted_at) VALUES (?1, ?2) ON CONFLICT (id) DO NOTHING").bind(userId, nowIso()),
     db.prepare("DELETE FROM users WHERE id = ?1").bind(userId),
