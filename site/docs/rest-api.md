@@ -81,11 +81,13 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 | Status | Codes | What to do |
 |---|---|---|
 | 400 | `validation` | Fix the request. `details.field` often names the field. |
+| 400 | `too_large` | The delivery is larger than it [may be](/docs/delivery#limits). Make two of it. |
 | 401 | `unauthorized` | The token is missing, wrong or revoked, or a member who made it has left the project |
 | 402 | `plan_limit` | The owner's [plan](/docs/plans-and-limits#what-happens-at-a-plan-limit) has no room for this |
 | 403 | `forbidden`, `seat_suspended` | The token may not do this. When a right is missing, `details.permission` names the one it takes, and `details.language` the language it is missing in. |
 | 404 | `not_found`, `billing_disabled` | It does not exist, or you cannot see it |
 | 409 | `conflict` | It exists already, or something changed meanwhile |
+| 409 | `limit_reached` | The project has as many deliveries or sites as it may, which `details.limit` says |
 | 410 | `expired` | A code, a link or a sign-in request ran out |
 | 429 | `rate_limited`, `quota_exceeded` | Wait. See [limits](#limits). |
 | 502, 503 | `mt_unavailable`, `billing_unavailable`, `database_unavailable`, `read_only` and others | A service behind the instance does not answer, or is turned off |
@@ -119,6 +121,8 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 | Glossary note | 200 characters |
 | Comment | 5,000 characters, naming up to 20 people |
 | Answers in one thread | 100 |
+| Deliveries of a project | 10, each with up to 25 MB in 2,000 files |
+| Sites of a project | 20 |
 
 ## Use it from a browser
 
@@ -292,6 +296,33 @@ curl -X POST "$API/comments" -H "Authorization: Bearer $KEY" \
 - Writing takes the scopes `read` and `write`. A project API key names nobody, so with one the text above stays as it is and `@Ana` is in `not_found`. Use a personal token to name people.
 - To close a thread, send the ID of its first comment, which is the ID of the thread. For an answer you get a 400 with the right one in `details.thread`.
 - Notifications belong to a person, so they take a personal token.
+
+## Deliveries and sites
+
+| Method | Path | What it does |
+|---|---|---|
+| GET, POST | `/v1/projects/:slug/deliveries` | List [deliveries](/docs/delivery), or make one: `{name?, format?, languages?, namespaces?, tag?, state?, automatic?}`. It is published before the answer. |
+| PATCH, DELETE | `/v1/projects/:slug/deliveries/:id` | Change it with the same fields, where null takes a limit away and `{new_address: true}` ends the old address, or delete it |
+| POST | `/v1/projects/:slug/deliveries/:id/publish` | Publish what the project has now |
+| GET | `/v1/projects/:slug/deliveries/:id/versions` | What was published, newest first |
+| POST | `/v1/projects/:slug/deliveries/:id/versions/:version/live` | Show an older version again, until you publish |
+| GET, POST | `/v1/projects/:slug/sites` | List the sites that show the strings of the project, or add one: `{origin}` |
+| DELETE | `/v1/projects/:slug/sites?origin=` | Take a site off the list |
+| POST | `/v1/edit` | The strings that somebody picked on a site, with their texts and what this person may do with each: `{origin, address, languages, strings}`. It takes a personal token. |
+
+This puts the approved texts of two languages at an address:
+
+```bash
+curl -X POST "$API/deliveries" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Website", "languages": ["en", "vi"], "state": "reviewed"}'
+```
+
+- The files are at `url` in the answer: `<url>/vi.json`, without a token.
+- Changing deliveries and sites takes the right to manage, and `write` with a project API key.
+- `held` says that an older version was brought back, `pending` that something changed since the newest one, and `error` why the last publishing by itself failed. `missing_strings` counts the texts that the format cannot hold.
+- While somebody else publishes the same delivery, a call waits for up to 10 seconds and then answers 409 `conflict`. Try again.
+- When a change makes a delivery too large, the answer is 400 `too_large`. The new settings are kept, and the address shows what it did before.
 
 ## Screenshots
 

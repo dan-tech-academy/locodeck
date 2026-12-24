@@ -24,7 +24,7 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 - AI translation with a choice of models
 - Snapshots that bring back one project
 - Figma, Shopify, Slack, VS Code and IntelliJ integrations
-- Translations served from a CDN, with SDKs that update mobile apps
+- SDKs that update the translations of mobile apps from a CDN
 
 | | locodeck | SimpleLocalize |
 |---|---|---|
