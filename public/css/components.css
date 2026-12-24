@@ -322,6 +322,10 @@ code.inline { padding: 0.1em 0.4em; border-radius: 0.45em; background: color-mix
 
 .list { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; }
 .list__top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 64px; }
+@media (max-width: 359px) {
+  .list__top > .btn--lg { padding: 0 16px; }
+  .list__top > .t-head { font-size: 1.625rem; }
+}
 .list ul { display: grid; gap: 8px; }
 .list li { display: flex; align-items: center; gap: 16px; padding: 14px 12px 14px 16px; border-radius: 32px; background: var(--surface); }
 .list li .shape { --size: 56px; }

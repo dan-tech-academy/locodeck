@@ -21,8 +21,10 @@ function host() {
 
 const ICONS = { success: "check", error: "alert-triangle", info: "info" };
 
-// `error` is the API error a toast reports, if any: a plan_limit error gets the way to Billing.
+// `error` is the API error a toast reports, if any: a plan_limit error gets the way to Billing, and one that
+// was told already (api.js) is not told again.
 export function toast(title, { type = "success", detail = "", action = null, duration, error = null } = {}) {
+  if (error?.told) return () => {};
   if (!action && isPlanLimit(error)) action = { label: planLimitActionLabel(error), onClick: () => navigate(BILLING_HREF) };
   const c = host();
   const ms = duration ?? (type === "error" ? 7000 : 4500);
@@ -41,13 +43,17 @@ export function toast(title, { type = "success", detail = "", action = null, dur
   let timer = null;
   let remaining = ms;
   let started = 0;
+  const leaving = () => node.classList.contains("is-leaving");
   const dismiss = () => {
     clearTimeout(timer);
-    if (!node.isConnected) return;
+    if (!node.isConnected || leaving()) return;
     node.classList.add("is-leaving");
+    // the keyboard is free at once: a page that is done sooner than this is gone sees that it has no place
+    if (node.contains(document.activeElement)) document.activeElement.blur();
     setTimeout(() => node.remove(), 180);
   };
   const run = () => {
+    if (leaving()) return;
     started = Date.now();
     timer = setTimeout(dismiss, remaining);
   };
@@ -61,6 +67,8 @@ export function toast(title, { type = "success", detail = "", action = null, dur
   node.addEventListener("focusout", run);
   node.querySelector("[data-toast-close]").addEventListener("click", dismiss);
   node.querySelector("[data-toast-action]")?.addEventListener("click", () => {
+    // the second press of a double click finds it on its way out
+    if (leaving()) return;
     action.onClick?.();
     dismiss();
   });
