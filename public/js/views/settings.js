@@ -23,6 +23,8 @@ const EVENTS = [
   { id: "key.created", label: "Key added" },
   { id: "key.updated", label: "Key renamed" },
   { id: "key.deleted", label: "Key deleted" },
+  { id: "key.restored", label: "Key restored" },
+  { id: "bulk.completed", label: "Many at once" },
   { id: "import.completed", label: "Import done" },
   { id: "translate.completed", label: "AI done" },
 ].map((e) => ({ ...e, tip: e.id }));

@@ -211,9 +211,6 @@ a.lang--more:hover .shape { --s: var(--shape-circle); }
 .tools::after { content: ""; position: absolute; top: 100%; right: 0; left: 0; height: 16px; background: linear-gradient(var(--surface), transparent); pointer-events: none; }
 .tools .btn { --h: 56px; }
 .tools .icon { width: 20px; height: 20px; }
-.tools__ns { max-width: 220px; }
-.tools__ns .btn { max-width: 100%; }
-.tools__ns:empty { display: none; }
 .search .spinner { font-size: 0.9375rem; color: var(--on-surface-variant); }
 .search__hits { flex: none; color: var(--on-surface-variant); font-weight: 700; }
 .search .spinner:not([hidden]) ~ .search__hits { display: none; }
@@ -238,9 +235,9 @@ a.lang--more:hover .shape { --s: var(--shape-circle); }
 .srow.is-editing > :not(.srow__form) { display: none; }
 .srow.in { animation-name: pop; }
 
-.src { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; align-items: center; gap: 4px 8px; min-width: 0; min-height: 78px; padding: 12px 10px 12px 24px; border-radius: 30px 12px 12px 30px; background: var(--block); }
+.src { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; align-items: center; gap: 4px 6px; min-width: 0; min-height: 78px; padding: 12px 10px; border-radius: 30px 12px 12px 30px; background: var(--block); }
 .src > .btn { color: var(--on-surface-variant); }
-.src__say { display: grid; justify-items: start; min-width: 0; }
+.src__say { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; min-width: 0; }
 .src__key { max-width: 100%; color: var(--on-surface-variant); font-size: 0.875rem; font-weight: 570; line-height: 1.4; overflow-wrap: anywhere; }
 .src__ns { appearance: none; position: relative; z-index: 1; max-width: 100%; margin-inline-end: 6px; padding: 1px 8px 2px; border: 0; border-radius: 8px; background: var(--fill); color: inherit; font: inherit; text-align: start; overflow-wrap: anywhere; cursor: pointer; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade), color 0.2s var(--fade); }
 .src__ns::after { content: ""; position: absolute; inset: -11px -6px; }
@@ -254,7 +251,7 @@ a.lang--more:hover .shape { --s: var(--shape-circle); }
 :is(.src__text, .cell__text) mark, .src__key mark { border-radius: 0.3em; background: var(--attention-container); color: var(--on-attention-container); }
 /* a word of the glossary, in the color of the language that is open */
 .src__text .term { padding: 0.02em 0.22em; border-radius: 0.35em; background: var(--l-wave); color: var(--l-on); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
-.thumb { appearance: none; grid-column: 1 / -1; justify-self: start; width: min(220px, 100%); margin: 8px 0 4px -8px; padding: 8px; border: 0; border-radius: 24px; background: var(--fill); cursor: zoom-in; transition: border-radius 0.35s var(--spring-fast); animation: pop 0.45s var(--spring-fast); }
+.thumb { appearance: none; grid-column: 2 / -1; justify-self: start; width: min(220px, 100%); margin: 8px 0 4px -8px; padding: 8px; border: 0; border-radius: 24px; background: var(--fill); cursor: zoom-in; transition: border-radius 0.35s var(--spring-fast); animation: pop 0.45s var(--spring-fast); }
 .thumb:hover { border-radius: 16px; }
 .thumb img { width: 100%; max-height: 180px; border-radius: 16px; object-fit: cover; object-position: top; }
 
@@ -449,16 +446,15 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
 
 /* ---------- smaller screens ---------- */
 
-/* the tools stay on one line as long as they can: the way to the glossary is its icon */
+/* the tools stay on one line as long as they can: the filters have names and need no icons for that */
 @media (max-width: 1439px) {
   .tools .search { flex-basis: 160px; }
-  .tools > a.btn { width: var(--h); padding: 0; }
-  .tools > a.btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tools .group .icon { display: none; }
 }
 
 /* then the filters stand below the search and the buttons */
 @media (max-width: 1180px) {
-  .tools > :is(.btn, .tools__ns) { order: 1; }
+  .tools > .btn { order: 1; }
   .tools .group { flex: 1 1 100%; order: 2; }
 }
 
@@ -541,7 +537,6 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .tools > .btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tools .group { flex-wrap: nowrap; }
   .tools .group .btn { --h: 52px; flex: 1 1 auto; gap: 6px; padding: 0 6px; font-size: 0.9375rem; }
-  .tools .group .icon { display: none; }
   .newrow { grid-template-columns: minmax(0, 1fr); }
   .newrow > .btn { --h: 60px; order: 5; }
   .newrow > .oops { order: 4; }
