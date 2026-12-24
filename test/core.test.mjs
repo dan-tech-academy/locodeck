@@ -1382,6 +1382,78 @@ test("machine translation keeps the credits of the strings it stored, gives back
   assert.deepEqual(balances(full), { plan_credits: 4, purchased_credits: 10 });
 });
 
+// what the model makes of a plural, more often than not
+const BROKEN = "{count, plural, một {# xe} khác}";
+
+test("a text that no app could show is not stored: its key failed, and its credits and characters go back", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  translatable(db);
+  // the first one too: the model did answer, so it is not down
+  const ai = model({ [SOURCES.a]: BROKEN, [SOURCES.b]: "{n, plural, eins {x} other {y}}" });
+  const res = await translate(db, ai);
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual([res.body.translated, res.body.failed_keys, res.body.remaining_missing], [1, ["a", "b"], 2]);
+  assert.deepEqual(ai.calls, Object.values(SOURCES));
+  assert.deepEqual(machineCells(db), { c: `vi: ${SOURCES.c}` });
+  // c has one word, paid by the plan's credits
+  assert.deepEqual(balances(db), { plan_credits: 3, purchased_credits: 10 });
+  assert.equal(charsUsed(db), SOURCES.c.length);
+
+  // nothing but broken texts: no error either, and nothing is spent
+  const none = database();
+  translatable(none);
+  const all = await translate(none, model(Object.fromEntries(Object.values(SOURCES).map((text) => [text, BROKEN]))));
+  assert.deepEqual([all.status, all.body.translated, all.body.failed_keys], [200, 0, ["a", "b", "c"]]);
+  assert.deepEqual([balances(none), charsUsed(none)], [{ plan_credits: 4, purchased_credits: 10 }, 0]);
+
+  // a translation that is there stays when the new one is broken
+  await writeCells(db, "project-1", [cell("a", "vi", "một hai")], ACTOR, null);
+  const again = await translate(db, model({ [SOURCES.a]: BROKEN }), { language: "vi", keys: ["a"] });
+  assert.deepEqual([again.body.translated, again.body.failed_keys, machineCells(db).a], [0, ["a"], "một hai"]);
+});
+
+test("strings that fail every time do not keep the ones after them from their turn", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  translatable(db);
+  const ai = model({ [SOURCES.a]: BROKEN, [SOURCES.b]: "" });
+  const page = (body) => translate(db, ai, { language: "vi", limit: 1, ...body });
+  assert.deepEqual((await page()).body.failed_keys, ["a"]);
+  assert.deepEqual((await page()).body.failed_keys, ["a"], "a call by itself starts with the same one");
+  assert.deepEqual((await page({ skip_keys: ["a"] })).body.failed_keys, ["b"]);
+  const last = await page({ skip_keys: ["a", "b"] });
+  assert.deepEqual([last.body.translated, last.body.failed_keys, last.body.remaining_missing], [1, [], 2]);
+  const none = await page({ skip_keys: ["a", "b"] });
+  assert.deepEqual([none.status, none.body.translated, none.body.failed_keys], [200, 0, []]);
+
+  // the model has an error for the first string: the call says for which one, so that the next can pass it over
+  const down = await translate(db, model({ [SOURCES.a]: new Error("no backend") }));
+  assert.deepEqual([down.status, down.body.error.details], [502, { key: "a" }]);
+
+  for (const skip_keys of ["a", [1], Array.from({ length: 1001 }, (_, i) => `k${i}`)]) {
+    const bad = await page({ skip_keys });
+    assert.deepEqual([bad.status, bad.body.error.details], [400, { field: "skip_keys" }]);
+  }
+});
+
+test("automatic translation leaves a language missing when no app could show the text, and gives everything back", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  db.sqlite.exec(`
+    UPDATE projects SET auto_mt = 1;
+    INSERT INTO languages (id, project_id, tag, name, is_base) VALUES ('lang-zu', 'project-1', 'zu', 'Zulu', 0);
+    INSERT INTO keys (id, project_id, namespace, key) VALUES ('key-1', 'project-1', 'default', 'a');
+  `);
+  planRow(db, { plan_credits: 100, purchased_credits: 0, words_used: 0 });
+  // the first language gets a broken text, the second a good one
+  const calls = [];
+  const ai = { run: async (_name, input) => (calls.push(input.target_lang), { translated_text: calls.length === 1 ? BROKEN : "good" }) };
+  const res = await inProject(routeModules.catalogRoutes, db, ai, "PUT", "/translations", { key: "a", language: "en", text: "one two" });
+  assert.deepEqual([res.status, res.body], [200, { ok: true, changed: true }]);
+  assert.equal(calls.length, 2);
+  const texts = db.sqlite.prepare("SELECT l.tag, t.text FROM translations t JOIN languages l ON l.id = t.language_id WHERE l.is_base = 0").all().map((r) => ({ ...r }));
+  assert.deepEqual(texts, [{ tag: calls[1], text: "good" }]);
+  assert.deepEqual([balances(db).plan_credits, charsUsed(db)], [98, "one two".length]);
+});
+
 test("the checks of a language go on past a text that cannot be read", { skip: NO_ROUTE }, async () => {
   const db = database();
   await writeCells(

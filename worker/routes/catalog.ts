@@ -12,7 +12,7 @@ import {
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { deleteKeys, deleteNotedImages } from "../deletion.ts";
-import { validateIcu } from "../icu.ts";
+import { usableAnswer, validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, mtChars, refundMt, reserveMt, workUnits } from "../limits.ts";
@@ -874,7 +874,8 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
               source_lang: srcLang,
               target_lang: t.tag.split("-")[0].toLowerCase(),
             })) as { translated_text?: string };
-            mtText = result?.translated_text ?? "";
+            // a text that no app could show is as good as none: the language stays missing
+            mtText = usableAnswer(result?.translated_text);
           } finally {
             if (!mtText) await refundMt(env, reservation, reservation.chars);
           }

@@ -13,7 +13,7 @@ import { join } from "node:path";
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
 const { catalogLanguages, detectLanguage } = await import("../public/js/views/io.js");
-const { placeholdersOf, slipText, withHoles } = await import("../public/js/views/shared.js");
+const { fillLanguage, placeholdersOf, slipText, withHoles } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -139,6 +139,50 @@ test("what a check found is said in a few words", () => {
     "Unknown form andere": { code: "unknown_plural_form", detail: "andere" },
   };
   for (const [words, issue] of Object.entries(said)) assert.equal(slipText(issue), words);
+});
+
+// Plays POST /translate for a namespace: `strings` holds what the model makes of each one that is
+// missing, "ok", "broken" or "error". `asked` lists the keys that each call sent to the model.
+function translating(t, strings) {
+  const missing = new Map(Object.entries(strings));
+  const asked = [];
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (_path, { body }) => {
+    const { limit, skip_keys = [] } = JSON.parse(body);
+    const page = [...missing.keys()].filter((key) => !skip_keys.includes(key)).slice(0, limit);
+    asked.push(page);
+    if (asked.length > 50) throw new Error("it goes round and round");
+    if (missing.get(page[0]) === "error") {
+      return Response.json({ error: { code: "mt_unavailable", message: "Machine translation backend failed", details: { key: page[0] } } }, { status: 502 });
+    }
+    const failed_keys = page.filter((key) => missing.get(key) !== "ok");
+    for (const key of page) if (missing.get(key) === "ok") missing.delete(key);
+    return Response.json({ translated: page.length - failed_keys.length, failed_keys, deferred_keys: [], remaining_missing: missing.size });
+  });
+  return { asked, missing };
+}
+const keysOf = (n, how, name) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`${name}${i}`, how]));
+
+test("filling a language gets past the strings that the model cannot do, and asks for each of them once", async (t) => {
+  // more broken ones than a page holds, before the good ones
+  const { asked, missing } = translating(t, { ...keysOf(12, "broken", "bad"), ...keysOf(15, "ok", "good"), last: "broken" });
+  const steps = [];
+  const failed = await fillLanguage("app", "vi", { missing: 28, only: "default", onStep: (res) => steps.push(res.translated) });
+  assert.equal(failed, 13);
+  assert.deepEqual([...missing.keys()], [...Object.keys(keysOf(12, "", "bad")), "last"]);
+  const sent = asked.flat();
+  assert.equal(new Set(sent).size, sent.length, "no string goes to the model twice");
+  assert.deepEqual(steps, [0, 8, 7, 0]);
+});
+
+test("one string that stops the model does not stop the others, and a model that is down does", async (t) => {
+  const one = translating(t, { bad: "error", good: "ok" });
+  assert.equal(await fillLanguage("app", "vi", { only: "default" }), 1);
+  assert.deepEqual([...one.missing.keys()], ["bad"]);
+  const down = translating(t, keysOf(30, "error", "a"));
+  await assert.rejects(fillLanguage("app", "vi", { only: "default" }), { code: "mt_unavailable", status: 502 });
+  assert.equal(down.asked.length, 2);
 });
 
 test("a String Catalog tells its languages, as the project names them", () => {
