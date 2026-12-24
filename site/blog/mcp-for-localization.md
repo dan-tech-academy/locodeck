@@ -5,7 +5,7 @@ heading: Give the translator your source code.
 label: MCP for localization
 summary: Why an agent with context translates better.
 published: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/mcp, /features/mcp-server, /blog/translate-flutter-app-claude-code
 ---
 
@@ -30,9 +30,9 @@ Take the text `Open`. In German it is "Öffnen" on a button and "Geöffnet" on t
 | How you translated the same word before | no | yes, it can look it up |
 | That `few` is missing or a placeholder got lost | no | yes, if it runs a check |
 
-locodeck has both, which makes the difference easy to see. Its `machine_translate` tool sends the source text and two language codes to a translation model, and nothing else. With `set_translations`, the agent writes the text itself, after it has read whatever it wanted.
+locodeck has something in between, and an agent can use either. Its `machine_translate` tool sends the text to a language model with the key, the description, what the project says about the app, and the words of the glossary. It does not see the code or your other translations. With `set_translations`, the agent writes the text itself, after it has read whatever it wanted.
 
-A bare call is still the right choice for a first draft of many plain sentences. It is quick and cheap, and somebody reads the result anyway.
+The first is the right choice for a draft of many plain sentences. It is quick and cheap, and somebody reads the result anyway.
 
 ## What a localization server should offer
 
@@ -40,13 +40,14 @@ A bare call is still the right choice for a first draft of many plain sentences.
 |---|---|---|
 | Read a part, not everything | 5,000 strings do not fit in a conversation | `list_translations`, 50 a page, by language, namespace or only what is missing |
 | Show context | The agent cannot see your screen | The description comes with each key, and `update_key` writes one |
+| Know your own words | A product name must not be translated | `get_glossary` and `update_glossary` |
 | Write many at once | One call for each string is slow and stops halfway | `set_translations`, up to 500 texts, all or none |
 | Refuse broken texts, and say why | The agent can then fix them itself | An error that names the item and the reason |
 | Check a whole language | Placeholders get lost in long lists | `run_qa` |
 | Show who changed what | You will want to undo something | `get_translation_history`, old and new text |
 | Have limits, and explain them | An agent in a loop does not get tired | 100 units in 10 seconds, where a read costs 1 and a write 2 |
 
-The fourth row matters most. An agent sent this Polish text for the key `stopsLeft`:
+The row about broken texts matters most. An agent sent this Polish text for the key `stopsLeft`:
 
 ```text
 {count, plural, one {Został # przystanek} few {Zostały # przystanki}}
@@ -66,7 +67,7 @@ An agent that can write can also write nonsense, 500 texts at a time. Four thing
 
 ### Give it the smallest access
 
-A localization server should separate reading, writing and spending money. In locodeck these are the scopes `read`, `write` and `translate`. An agent sees only the tools its access allows: 6 with a key that reads, 12 with one that also writes, 15 when you sign in with your account and allow everything. A project key reaches that one project.
+A localization server should separate reading, writing and spending money. In locodeck these are the scopes `read`, `write` and `translate`. An agent sees only the tools its access allows: 7 with a key that reads, 14 with one that also writes, 17 when you sign in with your account and allow everything. A project key reaches that one project.
 
 ### Keep a person in the loop
 

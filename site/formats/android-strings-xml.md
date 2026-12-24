@@ -45,7 +45,7 @@ Polish needs four plural forms, so `values-pl/strings.xml` gets four:
 </plurals>
 ```
 
-In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} …}`. The machine can break that syntax, and locodeck does not store a broken one, so write plurals yourself or let [an agent](/features/mcp-server) do it.
+In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} …}`. AI writes a sentence for every form the language has, so an English `one` and `other` become the four of Polish.
 
 ## What stays as it is
 
@@ -75,7 +75,7 @@ Yes. `push` reads every `values-<lang>/strings.xml`. Add the languages first, wi
 
 ### Is AI good enough to translate an Android app?
 
-Good enough for a first draft. The built-in model is small and sees one string at a time, so have a person read the result before you ship.
+Good enough for a first draft. It reads the key, your notes and your glossary but never sees the screen, so have a person read the result before you ship.
 
 ### How large can strings.xml be?
 

@@ -29,7 +29,7 @@ stop.wait [ja]
 | Space at the end | `Save` | `Lưu` with a space after it |
 | Much longer | `OK` | 51 characters or more |
 
-Moving `%1$s` and `%2$d` around is fine, since they are numbered. For the length, a translation may have five times the characters of its source plus 40.
+Moving `%1$s` and `%2$d` around is fine, since they are numbered. A placeholder inside the forms of a plural is compared too. For the length, a translation may have five times the characters of its source plus 40.
 
 Some mistakes never get that far. A text with a brace that does not close, or a plural or `select` without `other`, is refused when you save it. One that is in your project from before is listed as broken.
 
@@ -46,7 +46,7 @@ The checks advise. They do not block a save, a push or a pull.
 - Meaning, spelling and tone. That is what [review](/features/review) is for.
 - Tags such as `<b>`.
 - Placeholders written as `%(name)s` or `:name`.
-- A `{name}` inside the forms of a plural. There, only the count and placeholders such as `%s` are compared.
+- [Your glossary](/docs/glossary). A translation that uses another word than yours is not reported.
 
 ## Questions
 
@@ -64,4 +64,4 @@ No. They run on every project and every plan, whenever you open a language or as
 
 ### Do the checks find AI mistakes?
 
-They find a placeholder that the model dropped or changed, and a plural form it left out. They cannot tell a wrong word from a right one.
+A built-in AI translation that lost a placeholder or a plural form is not stored in the first place. The checks find those slips in what an agent or a person wrote. They cannot tell a wrong word from a right one.

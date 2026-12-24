@@ -21,9 +21,10 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 
 ## Pick Lokalise for
 
-- AI translation that picks between GPT, Claude and Gemini and uses your glossary
+- AI translation that picks between GPT, Claude and Gemini
 - Unlimited translators, reviewers and stored words on every paid plan
-- Tasks, a glossary and translation memory, and branching from Advanced
+- Tasks and translation memory, and branching from Advanced
+- Support around the clock, and snapshots that bring back one project
 - Figma, GitHub, GitLab, Jira and other integrations
 - SOC 2 Type II, ISO 27001 and ISO 27017
 
@@ -34,19 +35,23 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 | Free plan | 20,000 words, 1 person | 14-day trial |
 | What counts | Words stored, in every language | Words processed: first imports, translations and updates |
 | People | $9 each | Translators free; 5 other seats on Explorer, 10 on Growth |
-| AI translation | m2m100, a small open model that sees the text alone | GPT, Claude and Gemini with context; Google and DeepL |
-| MCP server | 15 tools, sign in or use a key | Yes, sign in or use a token |
+| AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | GPT, Claude and Gemini with context; Google and DeepL |
+| MCP server | 17 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Growth |
 | QA checks | Placeholders, plural forms, braces, spaces, length | Also HTML, links, numbers, spelling and grammar |
-| Glossary and memory | No | From Growth |
+| Glossary | Every plan, up to 500 words | From Growth |
+| Translation memory | No | From Growth |
 | Self-hosting | MIT, on your Cloudflare account | Not supported |
+| Support | Email on every plan, within 2 working days; no SLA | 24/7 on every paid plan, priority on Enterprise |
+| [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.lokalise.com/) |
+| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | Snapshots of a project, by hand or, from Advanced, every day |
 | Compliance | No certificates, no single sign-on | SOC 2 Type II, ISO 27001; SAML on Enterprise |
 
 Why Growth: Explorer costs $149 a month, billed yearly, with 60,000 processed words a year. Importing 100,000 words counts as processing them. Growth holds 225,000 and comes to $4,548 a year. locodeck costs $378 or $1,512 by the year.
 
 ## Moving from Lokalise
 
-Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings` or ARB. Downloads use no processed words. locodeck [reads all of these](/docs/file-formats). Import the base language first. Glossary, memory and tasks stay behind.
+Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings` or ARB. Downloads use no processed words. locodeck [reads all of these](/docs/file-formats). Import the base language first. The glossary is not in these files, so [add its words again](/docs/glossary). Memory and tasks stay behind.
 
 ## Sources
 
@@ -57,6 +62,7 @@ Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings`
 - [QA checks](https://docs.lokalise.com/en/articles/2564656-qa-checks)
 - [Security, and no on-premises version](https://lokalise.com/product/security/)
 - [File formats](https://docs.lokalise.com/en/collections/2909229-supported-file-formats)
+- Read on 24 December 2026: [support in each plan](https://docs.lokalise.com/en/articles/5159153-available-plans-and-payment-methods), [status page](https://status.lokalise.com/), [snapshots](https://docs.lokalise.com/en/articles/1400540-project-snapshots)
 
 ## Questions
 
@@ -70,4 +76,4 @@ Words that are imported for the first time, translated or updated, while words t
 
 ### Is locodeck's AI translation as good as Lokalise's?
 
-No. locodeck uses a small open model without context, while Lokalise's Pro AI uses large models with your glossary and key descriptions.
+That was not measured. locodeck uses one open model, Gemma 4, while Lokalise's Pro AI picks between GPT, Claude and Gemini. Both read your glossary and key descriptions.

@@ -4,7 +4,7 @@ description: Connect Claude, ChatGPT, Cursor or VS Code to your app strings. The
 heading: Ask your agent for Japanese.
 label: MCP server
 summary: Claude or ChatGPT writes the strings.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/mcp, /docs/agent-setup, /blog/mcp-for-localization
 art: agent
 ---
@@ -26,16 +26,17 @@ Claude and ChatGPT on the web take the same address as a custom connector. You s
 | You say | The agent uses |
 |---|---|
 | Which Japanese strings are missing? | `list_translations` |
-| Translate them. We say 停留所, not バス停. | `set_translations` |
+| We say 停留所 for a stop. Remember that. | `update_glossary` |
+| Translate what is missing. | `get_glossary`, `set_translations` |
 | Did you lose a placeholder? | `run_qa` |
 | Approve the ones I just read. | `review_translation` |
 
-There are 15 tools. One `set_translations` call writes up to 500 texts, all of them or none.
+There are 17 tools. One `set_translations` call writes up to 500 texts, all of them or none.
 
 ## Why let an agent translate
 
-- It can open your code and see which screen a string is on. The built-in [AI translation](/features/ai-translation) sees one text at a time.
-- It can follow your glossary and tone, because you can tell it.
+- It can open your code and see which screen a string is on. The built-in [AI translation](/features/ai-translation) sees only the text, its key and what you wrote about it.
+- It can read [your glossary](/docs/glossary) and the translations you have.
 - It writes plural messages with every form a language needs.
 - It spends no AI credits. Those are for the built-in translation only.
 

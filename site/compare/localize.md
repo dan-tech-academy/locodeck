@@ -32,13 +32,17 @@ Pick Localize (localizejs.com) when you want a whole website or web app translat
 | 20 people, 100,000 words | $180 a month or $1,512 a year on Plus | From $25,000 a year, by quote |
 | What counts | Words stored and people | Content volume, page views, languages, projects and more |
 | How texts get in | String files, CLI, API or typing | A script on your pages, files, CLI or API |
-| AI translation | m2m100, a small open model that sees the text alone | Claude, GPT and DeepL, with a quality score |
+| AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | Claude, GPT and DeepL, with a quality score |
 | Human translators | No | Yes, billed separately |
-| MCP server | 15 tools | None found in its docs |
+| MCP server | 17 tools | None found in its docs |
 | In-context editing | On texts you mark with `data-lk` | On-Page Editor on your live site |
 | QA | Checks for placeholders, plural forms, braces, spaces and length | A Translation QA step before publishing |
-| Glossary and memory | No | Both |
+| Glossary | Every plan, up to 500 words | Yes |
+| Translation memory | No | Yes |
 | Self-hosting | MIT, on your Cloudflare account | Cloud-based |
+| Support | Email on every plan, within 2 working days; no SLA | Email for everyone; chat, priority and screen sharing on Advanced Platform |
+| [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://localizestatus.com/) |
+| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | None found in its docs; a history of each translation |
 | Compliance | No certificates, no single sign-on | SOC 2 Type II, HIPAA, SAML single sign-on |
 
 ## Moving from Localize
@@ -54,6 +58,7 @@ This is more than an export. Localize knows a text by its source sentence and an
 - [Translation QA](https://help.localizejs.com/docs/translation-qa)
 - [Security and compliance](https://localizejs.com/features/security-compliance)
 - [Import and export](https://developers.localizejs.com/docs/import-export-for-web), [PO files](https://developers.localizejs.com/docs/po-import-export) and [CLI](https://developers.localizejs.com/docs/localize-cli)
+- Read on 24 December 2026: support on the pricing page, [status page](https://localizestatus.com/), [translation history](https://help.localizejs.com/docs/translation-history)
 
 ## Questions
 
@@ -67,4 +72,4 @@ No. locodeck's script works on texts you marked with a key, while Localize finds
 
 ### Does Localize have an MCP server?
 
-Its docs named none on 23 December 2026. locodeck has one with 15 tools.
+Its docs named none on 23 December 2026. locodeck has one with 17 tools.

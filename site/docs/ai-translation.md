@@ -5,7 +5,7 @@ heading: Mind the gaps. Then fill them.
 label: AI translation
 summary: Fill the gaps once, or on every change.
 updated: 2026-12-24
-next: /features/ai-translation, /docs/review-and-qa, /docs/plans-and-limits
+next: /docs/glossary, /docs/review-and-qa, /docs/plans-and-limits
 ---
 
 Press Fill on a language, run `locodeck translate --lang vi` or call the API, and AI writes every translation that is missing. It works from your base language, leaves texts that are there alone, and marks what it wrote so a person can check it.
@@ -21,9 +21,24 @@ The command, the tool and the API fill one namespace at a time, and the dashboar
 
 ## What you get
 
-A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Placeholders can come back changed, and the [QA checks](/docs/review-and-qa#qa-checks) find those. A plural that comes back broken is not stored: the text stays missing.
+A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Read it before you ship it.
 
-The model is `@cf/meta/m2m100-1.2b` on Cloudflare Workers AI. It gets the text and the two languages, and nothing about your app. It knows only the main part of a language tag: Brazilian Portuguese (`pt-BR`) is asked for as Portuguese. Read the result before you ship it.
+The model is Gemma 4, `@cf/google/gemma-4-26b-a4b-it`, on Cloudflare Workers AI. It does not see your screens or your code.
+
+- A plural gets a sentence for every form the language has, so an English text with `one` and `other` comes back in Polish with `few` and `many` too.
+- An answer that lost a placeholder, a tag or a plural form is asked for once more. If it is still wrong, nothing is stored and the text stays missing.
+- Each language speaks to people in one way, such as "vous" in French.
+- Brazilian Portuguese (`pt-BR`) and European Portuguese (`pt-PT`) are asked for as what they are, and so is every other region.
+
+## Tell it about your app
+
+The model gets each text with its key, the key's description, what the project says about its app, and the words of the glossary that the text holds. You can write all of them:
+
+1. Say what your app is, for whom, and how it speaks. In Settings, that is About this app, up to 500 characters. In a terminal, it is `locodeck settings --about "Bus tickets for commuters. Friendly, short sentences."`
+2. Describe a key that can be read in two ways, in the menu of its row on Strings. "Button that opens the ticket" settles what `Open` means. The model reads the first 500 characters.
+3. Put names and your own terms into [the glossary](/docs/glossary).
+
+To be formal in German or say "tu" in French, name that form in the text about your app. All of this holds from the next translation on. For a text that is there, open it and press Fill.
 
 ## Translate every change by itself
 
@@ -37,8 +52,8 @@ From then on, when someone saves a text in the base language, AI fills the langu
 
 - It starts when a text is saved in the dashboard, by `locodeck set`, by the API or by an agent, with a login or a key that has the `translate` scope.
 - It does not start for files: `locodeck push`, an import and a file dropped on Files. Fill the languages after those.
-- One batch of changes starts up to 40 translations. The rest stay missing until the next run.
-- It stops without a message when credits, words or the daily limit run out. The texts stay missing, like any other.
+- One batch of changes starts up to 40 translations, which have about half a minute. The rest stay missing until the next run.
+- It stops without a message when credits, words or a daily limit run out. The texts stay missing, like any other.
 
 In a pipeline, add one line for each language after the push, with a key that has the `translate` scope:
 
@@ -52,7 +67,7 @@ locodeck translate --lang ja
 
 One AI credit is one word of your base text translated into one language. "Find your bus" has 3 words, so it costs 3 credits for each language. Free gives you 100 credits a month, Plus 1,000 and Pro 10,000, and [credit packs](/docs/plans-and-limits#ai-credits) add more.
 
-Credits for a text that failed, came back empty or came back broken return to you. A project spends the credits of its owner, whoever starts the run.
+Credits for a text that is not stored return to you. A project spends the credits of its owner, whoever starts the run.
 
 ## Call the API
 
@@ -75,9 +90,9 @@ curl -X POST https://locodeck.app/v1/projects/my-app/translate \
 |---|---|
 | `translated` | How many texts were written |
 | `remaining_missing` | How many are still missing. Call again until only keys that failed are left. |
-| `failed_keys` | Keys the model gave no answer for, or a broken one. Nothing is stored for them, so write them yourself. |
+| `failed_keys` | Keys without an answer an app could show. Nothing is stored for them, so try again or write them yourself. |
 | `deferred_keys` | Keys that did not fit today's limit or the credits |
-| `mt_quota` | The instance's daily limit: `limit`, `used` and `resets_at` |
+| `mt_quota` | The daily limit with less left, yours or the instance's: `limit`, `used` and `resets_at` |
 | `credits` | What the owner has left: `plan`, `purchased` and `period_end`. Null on an instance without plans. |
 
 ## When it stops
@@ -85,7 +100,7 @@ curl -X POST https://locodeck.app/v1/projects/my-app/translate \
 | Answer | Why | What to do |
 |---|---|---|
 | 402 `plan_limit` | No text fits the credits, or the result would not fit the words of the plan | Buy a pack, upgrade, or wait for the next month |
-| 429 `quota_exceeded` | The instance has sent its 300,000 characters for today | Go on after 00:00 UTC |
+| 429 `quota_exceeded` | The [characters of the day](/docs/plans-and-limits#rate-limits) are used up, for the account or for the instance | Go on after 00:00 UTC |
 | 429 `rate_limited` | Too many calls in a short time | Wait as long as `Retry-After` says. The CLI does it for you. |
 | 502 or 503 `mt_unavailable` | The model does not answer, or AI translation is turned off | Try again later, or ask who runs the instance |
 
