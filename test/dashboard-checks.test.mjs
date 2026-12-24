@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { call } from "./strings-api.mjs";
-import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
+import { SKIP, contrast, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.location ??= { origin: "https://locodeck.test", hash: "" };
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
@@ -276,7 +276,7 @@ test("the checks are counted by kind, lead to their strings, and one press puts 
   const s = await open(world.owner, world.slug, "/checks");
   const kind = (id) => s.page.locator(`[data-kind="${id}"]`);
   await kind("warning:space_mismatch").waitFor();
-  await until(() => s.text('[data-kind="warning:space_mismatch"] .num'), (n) => n === "4");
+  await until(() => s.text('[data-kind="warning:space_mismatch"] .shape .num'), (n) => n === "4");
   assert.deepEqual(await s.texts(".kinds h2"), ["Errors", "Warnings"]);
   assert.deepEqual(await kind("warning:space_mismatch").locator(".kind__lang").allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, " "))), ["VI 3", "JA 1"]);
   assert.match(await kind("error:missing_placeholder").locator(".kind__name").getAttribute("href"), /translations\?langs=vi&fix=missing_placeholder/);
@@ -293,7 +293,7 @@ test("the checks are counted by kind, lead to their strings, and one press puts 
   // a language alone
   await s.page.locator('[data-deck] [data-tag="ja"]').click();
   await until(() => s.page.locator(".kind").count(), (n) => n === 1);
-  assert.equal(await s.text(".kind .num"), "1");
+  assert.equal(await s.text(".kind .shape .num"), "1");
   await kind("warning:space_mismatch").locator(".kind__name").click();
   await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 1);
   assert.match(s.page.url(), /langs=ja&fix=space_mismatch/);
@@ -384,6 +384,14 @@ test("a reading stops when somebody says so or when it cannot go on, and says wh
   await down.message("AI is not answering");
   assert.match((await down.texts(".toast:not(.is-leaving)")).join(" | "), /20 texts read Stopped before the rest/);
   await down.close();
+
+  // a reading fills nothing, so its failure does not say so
+  const none = await open(world.owner, world.slug, "/checks?langs=vi", { before: (page) => reader(page, { vi: 60, ja: 1, en: 4 }, { meanwhile: () => refusal("internal", "Something went wrong", 500) }) });
+  const last = await proofread(none);
+  await last.filter({ hasText: "Read 60 texts" }).waitFor();
+  await last.click();
+  await none.message("Didn’t read");
+  await none.close();
 });
 
 test("each check is an error, a warning or off, for all languages or for one", { skip: SKIP, timeout: 90_000 }, async () => {
@@ -408,6 +416,341 @@ test("each check is an error, a warning or off, for all languages or for one", {
   assert.deepEqual(await until(own, (all) => !all.space_mismatch), {});
   assert.ok(await rule("space_mismatch").locator('input[value="off"]').isChecked());
   assert.equal(await s.page.evaluate(() => document.activeElement.value), "off", "the keyboard stays in the row");
+
+  // two presses that both fail leave what the server has
+  await s.page.route("**/languages/vi", (route) => (route.request().method() === "PATCH" ? route.abort() : route.fallback()));
+  const stored = await own();
+  await rule("case_mismatch").locator(".rule__is--off").click();
+  await rule("case_mismatch").locator(".rule__is--warning").click();
+  await s.message("Capital letter didn’t change");
+  await until(() => rule("case_mismatch").locator("input:checked").inputValue(), (level) => level === "error");
+  assert.equal(await rule("case_mismatch").locator("input:checked").inputValue(), "error");
+  assert.deepEqual(await own(), stored);
+  await s.close();
+});
+
+// The keys of the rows in the list, from top to bottom.
+const listed = (s) => s.page.locator('.srow[data-id] [data-nav="pick"]').evaluateAll((all) => all.map((b) => b.getAttribute("aria-label")));
+// Waits for a list of these, and says what it has when they do not come.
+const lists = async (s, keys) => assert.deepEqual(await until(() => listed(s), (now) => now.join() === keys.join()), keys);
+const broken = { status: 500, json: { error: { code: "internal", message: "Something went wrong" } } };
+
+test("what is to fix in the source text counts the same on every page, for whoever may change it", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld({ "a.next": { en: "Next  stop", vi: "Trạm tới", ja: "次の停留所" }, "b.pay": { en: "Pay now", vi: "Trả  ngay" }, "c.go": { en: "Go", vi: "Đi" } });
+  const s = await open(world.owner, world.slug, "");
+  assert.match(await until(() => s.text("[data-checks]"), (text) => /to fix/.test(text)), /^2 to fix in 2 languages/);
+  await s.page.locator("[data-checks] a").click();
+  const kind = s.page.locator('[data-kind="warning:space_mismatch"]');
+  await until(() => s.text('[data-kind="warning:space_mismatch"] .shape .num'), (n) => n === "2");
+  assert.equal(await s.text('[data-kind="warning:space_mismatch"] .shape .num'), "2");
+  assert.deepEqual((await s.texts(".kind__lang")).sort(), ["EN 1", "VI 1"]);
+  await kind.locator(".kind__name").click();
+  await lists(s, ["a.next", "b.pay"]);
+  await s.page.reload();
+  await lists(s, ["a.next", "b.pay"]);
+  // each language leads to as many as it says
+  await s.page.goBack();
+  await kind.locator('.kind__lang[aria-label*="Vietnamese"]').click();
+  await lists(s, ["b.pay"]);
+  await s.page.goBack();
+  await kind.locator('.kind__lang[aria-label*="English"]').click();
+  await lists(s, ["a.next"]);
+
+  // the panel of a list of source texts is about those
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.page.locator('[data-act="fix"]').click();
+  const pressed = () => s.page.locator('.asks [aria-pressed="true"]').evaluateAll((all) => all.map((b) => b.dataset.tag));
+  await s.page.locator(".asks [type=submit]").filter({ hasText: "Fix 1 text" }).waitFor();
+  assert.deepEqual(await pressed(), ["en"]);
+  await s.page.locator(".asks [type=submit]").click();
+  await s.message("1 text put right");
+  assert.deepEqual([(await world.texts("en"))["a.next"], (await world.texts("vi"))["b.pay"]], ["Next stop", "Trả  ngay"]);
+  await s.undo("1 text back");
+  // no other action writes a source text, so there is nothing to begin with
+  await lists(s, ["a.next"]);
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.page.locator('[data-act="approve"]').click();
+  await s.page.locator('.asks[aria-label="Approve"]').waitFor();
+  assert.deepEqual(await pressed(), []);
+  await s.close();
+
+  // in the list of all strings and in one that goes by the state of translations
+  const all = await open(world.owner, world.slug, "/translations?langs=vi");
+  for (const filter of ["All", "Review", "To fix"]) {
+    await all.page.getByRole("button", { name: filter, exact: false }).and(all.page.locator("[data-filter]")).click();
+    await all.row("a.next").locator(".src .flawed").waitFor();
+  }
+  // a limit that the source text breaks is said at once
+  await all.page.locator('[data-filter="all"]').click();
+  await all.row("c.go").locator('[data-nav="more"]').click();
+  await all.page.getByRole("menuitem", { name: "Edit" }).click();
+  await all.page.locator('.srow__form [name="max_length"]').fill("1");
+  await all.page.locator(".srow__form [type=submit]").click();
+  assert.match(await all.row("c.go").locator(".src .flawed--error").innerText(), /2 characters, and 1 is the limit/);
+  await all.close();
+
+  // for a translator the source text is nothing to fix
+  const tam = await world.join("tam", "translate", ["vi"]);
+  const t = await open(tam, world.slug, "");
+  assert.match(await until(() => t.text("[data-checks]"), (text) => /to fix/.test(text)), /^2 to fix in Tiếng Việt/);
+  await t.page.goto(t.page.url() + "/translations?langs=vi&fix=1");
+  await lists(t, ["c.go", "b.pay"]);
+  assert.equal(await t.page.locator(".src .flawed").count(), 0);
+  await t.page.goto(t.page.url().replace("langs=vi", "langs=en"));
+  await t.page.reload();
+  await t.page.locator(".state__title", { hasText: "Nothing to fix" }).waitFor();
+  await t.close();
+});
+
+test("a language that cannot be looked through hides no other, and is asked for again where that is said", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(FLAWED);
+  let down = true;
+  const s = await open(world.owner, world.slug, "/checks", { before: (page) => page.route("**/qa?language=ja*", (route) => (down ? route.fulfill(broken) : route.fallback())) });
+  await s.page.locator('[data-kind="warning:space_mismatch"]').waitFor();
+  const missed = s.page.locator(".looking--off");
+  assert.match(await missed.innerText(), /Didn’t look through 日本語\s+Something went wrong\s+Try again/);
+  assert.equal(await s.page.locator(".looking .spinner").count(), 0, "nothing goes on by itself");
+  down = false;
+  await missed.getByRole("button", { name: "Try again" }).press("Enter");
+  await missed.waitFor({ state: "detached" });
+  await until(() => s.page.locator(".looking").count(), (n) => n === 0);
+  assert.equal(await s.page.locator('[data-kind="warning:space_mismatch"]').count(), 1);
+  assert.ok(await s.page.evaluate(() => document.activeElement !== document.body), "the keyboard keeps a place");
+  await s.close();
+
+  // where nothing else was found the page says that it did not load
+  down = true;
+  const clean = await newWorld({ "a.ok": { en: "Stop", vi: "Trạm", ja: "停留所" } });
+  const t = await open(clean.owner, clean.slug, "/checks", { before: (page) => page.route("**/qa?language=ja*", (route) => (down ? route.fulfill(broken) : route.fallback())) });
+  await t.page.locator(".state__title", { hasText: "Didn’t load" }).waitFor();
+  down = false;
+  await t.page.getByRole("button", { name: "Try again" }).click();
+  await t.page.locator(".state__title", { hasText: "Nothing to fix" }).waitFor();
+  await t.close();
+});
+
+test("when the rest of what there is to fix does not come, the list says so and goes on when it is told to", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ ...FLAWED, "z.last": { en: "Go home", vi: "Về  nhà" } });
+  let down = true;
+  const warnings = [];
+  const s = await open(world.owner, world.slug, "/translations?langs=vi&fix=1", {
+    before: (page) =>
+      page.route("**/translations/matrix?*findings=warning*", (route) => {
+        warnings.push(down);
+        return down ? route.fulfill(broken) : route.fallback();
+      }),
+  });
+  const more = s.page.locator('[data-action="more-rows"]');
+  await more.filter({ hasText: "Try again" }).waitFor();
+  assert.deepEqual([await listed(s), await more.locator(".spinner").count()], [["a.hello"], 0]);
+  await s.page.waitForTimeout(500);
+  assert.equal(warnings.length, 1, "it does not ask in a loop");
+  down = false;
+  await more.click();
+  await lists(s, ["a.hello", "b.pay", "d.bus", "z.last"]);
+  await more.waitFor({ state: "hidden" });
+  await s.close();
+});
+
+// A project with a hundred languages as the API answers it, each with one finding.
+const TAGS = "af am ar az be bg bn bs ca cs cy da de el eo es et eu fa fi fil fr ga gl gu ha he hi hr hu hy id ig is it ja ka kk km kn ko ku ky lb lo lt lv mg mi mk ml mn mr ms mt my nb ne nl ny pa pl ps pt pt-BR ro ru rw sd si sk sl sm sn so sq sr st su sv sw ta te tg th tk tr tt ug uk ur uz vi xh yi yo zh-Hans zh-Hant zu zh fr-CA".split(" ").slice(0, 99);
+const hundred = async (page, slug, asked) => {
+  const widened = (of) => async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const base = body.languages.find((l) => l.is_base);
+    body.languages = [base, ...TAGS.map((tag) => ({ ...base, ...of, id: `l-${tag}`, tag, name: tag, is_base: 0 }))];
+    return route.fulfill({ response: res, json: body });
+  };
+  await page.route(`**/v1/projects/${slug}`, widened({ checks: {} }));
+  await page.route(`**/v1/projects/${slug}/stats*`, widened({ translated: 1, reviewed: 0 }));
+  await page.route("**/qa?language=*", (route) => {
+    const language = new URL(route.request().url()).searchParams.get("language");
+    asked.push(performance.now());
+    return route.fulfill({ json: { language, data: [{ key: "a.stop", namespace: "default", tags: [], language, issues: [{ code: "space_mismatch", severity: "warning", detail: "There are 2 spaces in a row", at: [1, 3], fix: "x", ignored: false }] }], next_cursor: null } });
+  });
+};
+
+test("a hundred languages are looked through without using up what somebody may ask, and all of them are in reach", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld({ "a.stop": { en: "Stop" } });
+  const asked = [];
+  const s = await open(world.owner, world.slug, "/checks", { width: 320, height: 640, touch: true, before: async (page) => (await hundred(page, world.slug, asked), await reader(page, Object.fromEntries(["en", ...TAGS].map((tag) => [tag, 1])))) });
+  await until(() => s.text(".kind .shape .num"), (n) => n === "100", 200);
+  assert.equal(await s.text(".kind .shape .num"), "100");
+  await until(() => s.page.locator(".looking").count(), (n) => n === 0);
+  assert.equal(asked.length, 100);
+  for (const [i, at] of asked.entries()) assert.ok(asked.filter((other) => other >= at && other < at + 9_500).length <= 60, `from the ${i + 1}th on more than 60 at once`);
+
+  // the languages that have no room in the row are behind the number that counts them
+  await s.page.getByRole("button", { name: "Spaces in 96 more languages" }).click();
+  const menu = s.page.getByRole("menu");
+  assert.equal(await menu.getByRole("menuitem").count(), 96);
+  await menu.getByRole("searchbox").fill("zu");
+  assert.match(await menu.locator('.menu__item:not([hidden])').first().getAttribute("href"), /langs=zu&fix=space_mismatch/);
+  await s.page.keyboard.press("Escape");
+  assert.equal(await s.focused(), "Spaces in 96 more languages");
+
+  // every language and the button of the reading, whatever the screen
+  for (const [width, height] of [[320, 640], [390, 844], [768, 1024], [1280, 720]]) {
+    await s.page.setViewportSize({ width, height });
+    await proofread(s);
+    const at = await s.page.locator(".reads").evaluate((panel) => {
+      const inSight = (node) => {
+        const box = node.getBoundingClientRect();
+        return Boolean(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest("button") === node);
+      };
+      const all = [...panel.querySelectorAll(".lang")];
+      const [first, button] = [inSight(all[0]), inSight(panel.querySelector("[type=submit]"))];
+      all.at(-1).scrollIntoView({ block: "nearest" });
+      return { count: all.length, first, button, last: inSight(all.at(-1)), wide: panel.scrollWidth - panel.clientWidth };
+    });
+    assert.deepEqual(at, { count: 100, first: true, button: true, last: true, wide: 0 }, `${width} by ${height}`);
+    await s.page.keyboard.press("Escape");
+  }
+  await s.close();
+});
+
+test("the page of the checks is never wider than the screen", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(FLAWED);
+  const s = await open(world.owner, world.slug, "/checks");
+  await s.page.locator(".kind").first().waitFor();
+  for (const width of [320, 390, 600, 768, 820, 900, 1024, 1280]) {
+    await s.page.setViewportSize({ width, height: 900 });
+    assert.equal(await s.page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, `${width} px`);
+  }
+  await s.close();
+});
+
+test("while somebody types, what was found can still be read, and what is ignored goes at once", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ "a.hi": { en: "Hi {name}.", vi: "chào  bạn", ja: "やあ  {名}" } });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi,ja");
+  for (const tag of ["vi", "ja"]) {
+    const box = await s.write("a.hi", tag);
+    await box.locator("textarea").pressSequentially(" ơi");
+    await box.locator(".flaws.is-old .flaw--error").first().waitFor();
+    for (const colorScheme of ["light", "dark"]) {
+      await s.page.emulateMedia({ colorScheme });
+      const least = await contrast(s.page, ".flaw__say > span:last-child");
+      assert.ok(least >= 4.5, `${tag} ${colorScheme}: ${least.toFixed(2)}`);
+    }
+    await s.page.keyboard.press("Escape");
+  }
+
+  const box = await s.write("a.hi", "vi");
+  await box.locator("textarea").pressSequentially(" ơi");
+  const before = await box.locator(".flaw").count();
+  await box.getByRole("button", { name: "Ignore: There are 2 spaces" }).press("Enter");
+  await s.message("Ignored");
+  await box.getByRole("button", { name: "Ignore: There are 2 spaces" }).waitFor({ state: "detached" });
+  assert.deepEqual([await box.locator(".flaw").count(), await box.locator("[data-busy]").count()], [before - 1, 0]);
+  assert.equal(await box.locator("textarea").inputValue(), "chào  bạn ơi", "what is typed stays");
+  await s.close();
+});
+
+test("the keyboard stays at the ignored ones when one of them comes back", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ "a.pay": { en: "Pay", vi: "Trả  tiền" }, "b.go": { en: "Go", vi: "Đi  nào" }, "c.stop": { en: "Stop", vi: "Dừng  lại" } }, { languages: ["vi"] });
+  for (const { key, issues } of (await world.project.ok("GET", "/qa?language=vi")).data) for (const { code, detail } of issues) await world.project.ok("PUT", "/qa/ignored", { key, language: "vi", code, detail, ignored: true });
+  const s = await open(world.owner, world.slug, "/checks");
+  await s.page.getByRole("button", { name: "3 ignored" }).press("Enter");
+  await s.page.getByRole("button", { name: /^Bring back .*b\.go$/ }).press("Enter");
+  await s.page.getByRole("button", { name: "2 ignored" }).waitFor();
+  await s.page.locator('[data-kind="warning:space_mismatch"]').waitFor();
+  assert.match(await s.focused(), /^Bring back .*c\.stop$/, "the one that stands there now");
+  for (const left of ["1 ignored", ""]) {
+    await s.page.keyboard.press("Enter");
+    await (left ? s.page.getByRole("button", { name: left }).waitFor() : s.page.locator(".kept").waitFor({ state: "detached" }));
+  }
+  await until(() => s.text('[data-kind="warning:space_mismatch"] .shape .num'), (n) => n === "3");
+  assert.equal(await s.text('[data-kind="warning:space_mismatch"] .shape .num'), "3");
+  assert.match(await s.page.evaluate(() => document.activeElement.className), /kind__name/, "with none left it is at what there is to fix");
+  await s.close();
+});
+
+test("an answer that was under way before a fix does not bring the text of then back", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ "a.pay": { en: "Pay now", vi: "Trả  ngay" } }, { languages: ["vi"] });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi");
+  // what is asked about the string once it is stored gets its answer after the fix
+  let letGo;
+  const gate = new Promise((ok) => (letGo = ok));
+  let held = 0;
+  await s.page.route("**/translations/matrix?*q=a.pay*", async (route) => {
+    if (held++) return route.fallback();
+    const res = await route.fetch();
+    await gate;
+    return route.fulfill({ response: res });
+  });
+  await s.page.route("**/bulk", async (route) => {
+    await until(() => held, Boolean);
+    await s.page.waitForTimeout(200);
+    return route.fallback();
+  });
+  const box = await s.write("a.pay", "vi");
+  await box.locator("textarea").pressSequentially(" nhé");
+  await box.getByRole("button", { name: "Fix: There are 2 spaces" }).click();
+  await until(() => box.locator("textarea").inputValue(), (text) => text === "Trả ngay nhé");
+  letGo();
+  await s.page.waitForTimeout(500);
+  assert.equal(await box.locator("textarea").inputValue(), "Trả ngay nhé");
+  assert.equal(await box.locator(".flaw").count(), 0);
+  await s.page.keyboard.press("Escape");
+  await until(() => s.row("a.pay").locator(".cell__text").count(), Boolean);
+  assert.equal(await s.row("a.pay").locator(".cell__text").innerText(), "Trả ngay nhé");
+  await s.close();
+});
+
+test("a fix that worked is said with its way back, also when the text cannot be read after it", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ "a.pay": { en: "Pay now", vi: "Trả  ngay" } }, { languages: ["vi"] });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi");
+  const box = await s.write("a.pay", "vi");
+  await box.getByRole("button", { name: "Fix: There are 2 spaces" }).waitFor();
+  await s.page.route("**/translations/matrix?*q=a.pay*", (route) => route.fulfill(broken));
+  await box.getByRole("button", { name: "Fix: There are 2 spaces" }).click();
+  await s.message("Put right");
+  await until(() => box.locator("textarea").inputValue(), (text) => text === "Trả ngay");
+  assert.equal(await box.locator("textarea").inputValue(), "Trả ngay");
+  assert.equal(await box.locator(".oops:not([hidden])").count(), 0);
+  await s.page.unroute("**/translations/matrix?*q=a.pay*");
+  await s.undo("1 text back");
+  assert.equal((await world.texts("vi"))["a.pay"], "Trả  ngay");
+  await s.close();
+});
+
+test("a finding that is gone by now cannot be ignored, which is said in plain words", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld({ "a.pay": { en: "Pay now", vi: "Trả  ngay" } }, { languages: ["vi"] });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi");
+  const box = await s.write("a.pay", "vi");
+  await box.getByRole("button", { name: "Ignore: There are 2 spaces" }).waitFor();
+  await world.write({ "a.pay": { vi: "Trả ngay nhé" } });
+  await box.getByRole("button", { name: "Ignore: There are 2 spaces" }).click();
+  assert.match(await s.message("Nothing to ignore any more"), /The text has changed/);
+  await box.locator(".flaw").waitFor({ state: "detached" });
+  assert.equal(await box.locator("textarea").inputValue(), "Trả ngay nhé");
+  assert.equal(await box.locator(".oops:not([hidden])").count(), 0);
+  await s.close();
+});
+
+test("a text that cannot be stored while its page is left is in its string again", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ "a.pay": { en: "Pay now", vi: "Trả ngay" } }, { languages: ["vi"] });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi");
+  let refused = 0;
+  await s.page.route("**/translations", (route) => (route.request().method() === "PUT" ? (refused++, route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Busy" } } })) : route.fallback()));
+  const box = await s.write("a.pay", "vi");
+  await box.locator("textarea").fill("Trả tiền ngay");
+  await s.page.evaluate(() => (location.hash = "#/projects"));
+  await s.message("Didn’t save");
+  await s.page.waitForTimeout(300);
+  assert.deepEqual([refused, await s.page.locator(".toast").count()], [1, 1], "asked once and said once");
+  await s.page.locator(".toast [data-toast-action]", { hasText: "Open" }).click();
+  await s.page.locator(".cell--open textarea").waitFor();
+  assert.equal(await s.page.locator(".cell--open textarea").inputValue(), "Trả tiền ngay");
+  assert.equal((await world.texts("vi"))["a.pay"], "Trả ngay");
+  await s.page.unroute("**/translations");
+  await s.page.keyboard.press("Control+Enter");
+  await until(() => world.texts("vi"), (texts) => texts["a.pay"] === "Trả tiền ngay");
+  assert.equal((await world.texts("vi"))["a.pay"], "Trả tiền ngay");
+  // once it is stored nothing waits there any more
+  await s.write("a.pay", "vi");
+  assert.equal(await s.page.locator(".cell--open [type=submit]").isDisabled(), true);
   await s.close();
 });
 
