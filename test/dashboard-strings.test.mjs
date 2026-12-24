@@ -277,6 +277,8 @@ test("texts are approved, sent back, copied and cleared, each with its number be
   await s.page.getByRole("button", { name: "Send back 3" }).click();
   await s.message("3 texts sent back");
   assert.equal((await world.states("vi"))["a.buy"], "translated");
+  await s.undo("3 texts back");
+  assert.equal((await world.states("vi"))["a.buy"], "reviewed");
 
   // copying fills what is empty, and says what it would replace before it does
   await s.act("copy");
@@ -385,6 +387,28 @@ test("thousands of strings go through as one action that shows how far it is, ca
   await surface.getByText("Undone").first().waitFor();
   assert.deepEqual((await world.project.ok("GET", "/tags")).data, []);
   await s.close();
+});
+
+test("while the list and the trash are on their way, their shapes stand there and nothing can be pressed", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript((token) => localStorage.setItem("locodeck_token", token), world.owner.token);
+  for (const [path, late] of [["/translations", "**/translations/matrix**"], ["/trash", "**/trash**"]]) {
+    const page = await context.newPage();
+    let release;
+    const held = new Promise((ok) => (release = ok));
+    await page.route((url) => url.pathname.startsWith("/v1/") && new RegExp(late.replaceAll("**", "")).test(url.pathname), async (route) => (await held, route.continue()));
+    await page.goto(`${BASE}/#/p/${world.slug}${path}`);
+    // the tools come before the rows, and the shapes stay under them
+    if (path === "/translations") await page.locator('[data-action="tags"]').waitFor();
+    await page.locator(".bone").first().waitFor();
+    assert.equal(await page.locator('[data-nav="pick"], [data-pick], .dock:visible').count(), 0, path);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, path);
+    release();
+    await page.locator(".bone").first().waitFor({ state: "detached" });
+    await page.close();
+  }
+  await context.close();
 });
 
 test("only the empty ones are filled, as one action, and it ends when the credits do", { skip: SKIP }, async () => {

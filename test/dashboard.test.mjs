@@ -180,6 +180,22 @@ test("filling a language gets past the strings that the model cannot do, and ask
   assert.deepEqual(steps, [0, 8, 7, 0]);
 });
 
+test("filling is one action from its first request to its last, also across languages", async (t) => {
+  const named = [];
+  const remaining = [1, 0, 0];
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (_path, { body }) => {
+    const { language, operation } = JSON.parse(body);
+    named.push([language, operation]);
+    return Response.json({ translated: 1, failed_keys: [], deferred_keys: [], remaining_missing: remaining.shift(), operation: operation || "op-1" });
+  });
+  const action = {};
+  await fillLanguage("app", "vi", { missing: 2, only: "default", action });
+  await fillLanguage("app", "ja", { missing: 1, only: "default", action });
+  assert.deepEqual(named, [["vi", undefined], ["vi", "op-1"], ["ja", "op-1"]]);
+});
+
 test("filling a language goes on when someone else fills it at the same time", async (t) => {
   // the first two pages are done by the other one while the model is at them
   const { asked, missing } = translating(t, keysOf(45, "ok", "a"), (page, all) => asked.length < 3 && page.forEach((key) => all.delete(key)));
