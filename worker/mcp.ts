@@ -23,6 +23,7 @@ import {
   type Args,
 } from "./mcp-bulk.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat } from "./mobile/index.ts";
+import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS } from "./permissions.ts";
 import { GLOSSARY_MAX_CHANGES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH, namesEntry } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
@@ -288,6 +289,7 @@ async function projectPath(ctx: ToolCtx, args: Args): Promise<string> {
 const TAG: Schema = { type: "string", minLength: 1, maxLength: TAG_MAX_LENGTH };
 const TAG_FILTER: Schema = {
   type: "string",
+  minLength: 1,
   maxLength: 4000,
   description: 'Only keys with this tag, or with any of several between commas. "release-*" is every tag that starts so, "-old" leaves out keys with the tag old.',
 };
@@ -773,7 +775,7 @@ const TOOLS: Tool[] = [
   {
     name: "bulk_update",
     title: "Change many keys at once",
-    description: `Do one action on many keys: those you name in keys, or everything a filter finds. approve marks translated texts as reviewed and unapprove takes that back; copy puts the texts of the language from into languages; clear empties texts; fill translates empty texts with AI; these need languages. tag and untag need tags, move needs new_namespace, delete puts keys into the trash for 30 days. Call it with dry_run: true first and tell the user the number before you clear, move or delete by a filter. One call does up to ${BULK_REQUESTS * BULK_STRINGS} keys, or about ${FILL_TEXTS} texts with fill: when next_cursor is not null, call it again as note says, with operation, so that all of it stays one action. undo_operation takes the whole operation back for 24 hours. The answer has counts, and the first ${NAMED} keys that were skipped with the reason. For single texts use set_translations and review_translation.`,
+    description: `Do one action on many keys: those you name in keys, or everything a filter finds. approve marks translated texts as reviewed and unapprove takes that back; copy puts the texts of the language from into languages; clear empties texts; fill translates empty texts with AI; these need languages. tag and untag need tags, move needs new_namespace, delete puts keys into the trash for 30 days. Call it with dry_run: true first and tell the user the number before you clear, move or delete by a filter. One call does up to ${BULK_REQUESTS * BULK_STRINGS} keys, or about ${FILL_TEXTS} texts with fill: when next_cursor is not null, call it again as note says, with operation, so that all of it stays one action. With keys, approve, unapprove, copy and clear take at most ${TEXTS_AT_ONCE} texts a call (keys times languages). undo_operation takes the whole operation back for 24 hours. The answer has counts, and the first ${NAMED} keys that were skipped with the reason. For single texts use set_translations and review_translation.`,
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: obj(
@@ -966,7 +968,9 @@ const TOOLS: Tool[] = [
 export const TOOL_NAMES = TOOLS.map((t) => t.name);
 
 function visibleTools(actor: Actor): Tool[] {
-  return TOOLS.filter((t) => [t.scope].flat().some((scope) => hasScope(actor, scope)) && !(t.userOnly && actor.type !== "user"));
+  // the API shows a project key that only reads no deleted keys (requireInsider)
+  const onlyReads = actor.type === "api_key" && !hasScope(actor, "write") && !hasScope(actor, "translate");
+  return TOOLS.filter((t) => [t.scope].flat().some((scope) => hasScope(actor, scope)) && !(t.userOnly && actor.type !== "user") && !(t.name === "list_trash" && onlyReads));
 }
 
 function describeTool(t: Tool) {

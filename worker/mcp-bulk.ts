@@ -2,6 +2,7 @@
 // undo_operation (worker/mcp.ts). They get the API as a function, and answer with counts and a few names, as
 // a model reads every word of an answer.
 
+import { stringsAtOnce } from "./operations.ts";
 import { encodeKeyCursor } from "./util.ts";
 
 // Calls a route as the tool's caller, and throws a ToolFailure when it refuses.
@@ -81,7 +82,21 @@ const goOn = (tool: string, { next, wait }: { next: string | null; wait: number 
         note: `Not all of it is done yet. ${wait ? `Wait ${wait} seconds, as the rate limit is reached, then call` : "Call"} ${tool} again with the same arguments${operation && tool === "bulk_update" ? `, operation "${operation}"` : ""} and cursor "${next}".`,
       };
 
-export async function bulkUpdate(api: Api, path: string, a: Args): Promise<Record<string, unknown>> {
+// The filter as it was meant. An empty text is refused here, as the lists that fill reads pass it over, and every
+// key would fit. Null stands for a field that is not given, as in all tools; a filter with nothing else in
+// it does not say that every key is meant.
+function filterOf(filter: Args | undefined): Args | undefined {
+  if (!filter) return undefined;
+  const given = Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== null && value !== undefined));
+  const says: Args = { namespace: /\S/, q: /\S/, search: /\S/, tag: /[^\s,]/, state: /[^\s,]/ };
+  const empty = Object.keys(says).find((field) => field in given && !says[field].test(given[field]));
+  if (empty) throw new ToolFailure(`filter.${empty} is empty. Leave it out to look at keys whatever theirs is; {} means every key of the project`);
+  if (Object.keys(filter).length && !Object.keys(given).length) throw new ToolFailure("Every field of filter is null. Give one a value, or pass {} for every key of the project");
+  return given;
+}
+
+export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Record<string, unknown>> {
+  const a: Args = { ...args, filter: filterOf(args.filter) };
   const onTexts = TEXT_ACTIONS.includes(a.action);
   if (onTexts && !a.languages) throw new ToolFailure(`${a.action} needs languages: the ones whose texts it changes`);
   if (!a.keys === !a.filter) throw new ToolFailure("Pass either keys or filter; an empty filter, {}, means every key of the project");
@@ -98,16 +113,24 @@ export async function bulkUpdate(api: Api, path: string, a: Args): Promise<Recor
     const base = data.find((l: { is_base: boolean }) => l.is_base)?.tag;
     request = { ...request, action: "copy", from: base, only_missing: true, filter: filter && { ...filter, missing: undefined, languages: [base] } };
   }
-  if (a.dry_run) {
-    const { operation, next_cursor, undo_until, ...seen } = await api("POST", `${path}/bulk`, { body: { ...request, dry_run: true } });
-    return { ...counted(seen), action };
-  }
-
   const all: Required<Bulk> = { operation: a.operation ?? null, matched: 0, changed: 0, changed_keys: 0, skipped: [], undo_until: null };
-  const step = async (cursor: string | null) => {
-    const res = await api("POST", `${path}/bulk`, { body: { ...request, cursor, operation: all.operation } });
+  const add = (res: Args) => {
     for (const name of ["matched", "changed", "changed_keys"] as const) all[name] += res[name];
     all.skipped.push(...res.skipped);
+  };
+  if (a.dry_run) {
+    // The AI goes over its texts bit by bit, so fill may name more keys than one request to copy takes.
+    const most = action === "fill" && keys ? stringsAtOnce(languages.length) : BULK_STRINGS;
+    for (let from = 0; from < (keys?.length ?? 1); from += most) {
+      add(await api("POST", `${path}/bulk`, { body: { ...request, keys: keys?.slice(from, from + most), dry_run: true } }));
+    }
+    const { operation, undo_until, ...seen } = counted(all) as Args;
+    return { action, dry_run: true, ...seen };
+  }
+
+  const step = async (cursor: string | null) => {
+    const res = await api("POST", `${path}/bulk`, { body: { ...request, cursor, operation: all.operation } });
+    add(res);
     all.operation = res.operation ?? all.operation;
     all.undo_until = res.undo_until ?? all.undo_until;
     return res.next_cursor;

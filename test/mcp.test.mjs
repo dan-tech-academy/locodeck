@@ -314,7 +314,6 @@ test("a project API key implies its project and only sees tools its scopes allow
     "list_projects",
     "list_tags",
     "list_translations",
-    "list_trash",
     "run_qa",
   ]);
   const projects = await ok(client, "list_projects");
@@ -336,7 +335,7 @@ test("a project API key implies its project and only sees tools its scopes allow
   const writer = await connect(writeKey.body.key);
   const names = (await writer.client.listTools()).tools.map((t) => t.name);
   assert.ok(names.includes("set_translations") && !names.includes("create_project") && !names.includes("machine_translate"));
-  assert.ok(names.includes("bulk_update") && names.includes("undo_operation") && names.includes("restore_keys"));
+  for (const name of ["bulk_update", "undo_operation", "list_trash", "restore_keys"]) assert.ok(names.includes(name), name);
   assert.ok(!names.some((name) => /member/.test(name)), "people are not the business of a project's key");
   const res = await ok(writer.client, "set_translations", { language: "vi", items: [{ key: "home.subtitle", text: "Chào" }] });
   assert.equal(res.results[0].created_keys, 1);
@@ -419,10 +418,33 @@ test("bulk_update goes over every page, says how to go on, and is taken back as 
   assert.match(await refused({ action: "delete", filter: {}, languages: ["vi"] }), /takes no languages/);
   assert.match(await refused({ action: "copy", languages: ["vi"], from: "xx", filter: {} }), /Language 'xx' not found/);
   assert.match(await refused({ action: "fill", languages: ["vi"], filter: { state: "translated" } }), /leave state and languages out/);
+  // a field that says nothing never comes to mean every key, whichever way the action reads them
+  for (const action of [{ action: "delete" }, { action: "fill", languages: ["vi"], dry_run: true }]) {
+    for (const [field, value] of [["namespace", ""], ["search", " "], ["q", ""], ["tag", " , "], ["state", ","]]) {
+      assert.match(await refused({ ...action, filter: { [field]: value } }), new RegExp(`^filter\\.${field} is empty`), `${action.action} ${field}`);
+    }
+    assert.match(await refused({ ...action, filter: { tag: "" } }), /filter\.tag/);
+    assert.match(await refused({ ...action, filter: { tag: null } }), /^Every field of filter is null/);
+  }
+  assert.equal((await ok(client, "bulk_update", { project, action: "delete", filter: { q: "k000", tag: null }, dry_run: true })).changed, 10);
   // what filling with AI would write, which takes no AI to say
   const empty = await ok(client, "bulk_update", { project, action: "fill", languages: ["vi", "de"], filter: { q: "k000" }, dry_run: true });
   assert.deepEqual([empty.action, empty.changed, empty.changed_keys], ["fill", 18, 10]);
   assert.equal(Object.keys(await texts("en")).length, 1200);
+  await client.close();
+});
+
+test("keys that are named for more texts than one request writes are refused with the most that fit, and fill still counts them", async () => {
+  const { client } = await connect(state.token);
+  const project = "mcp-wide";
+  const languages = ["vi", "de", "fr", "es", "it", "ja", "ko", "nl", "pl", "pt", "sv", "th"];
+  const { write } = await newProject(project, languages);
+  await write("en", numbered(500, (i) => `Text ${i}`));
+  const keys = Object.keys(numbered(500, String)).map((key) => ({ key }));
+  const copy = { project, action: "copy", from: "en", languages, keys };
+  assert.match(await toolError(client, "bulk_update", copy), /at most 5000 texts.*Send at most 416 strings/);
+  const all = await ok(client, "bulk_update", { project, action: "fill", languages, keys, dry_run: true });
+  assert.deepEqual([all.matched, all.changed, all.changed_keys, all.skipped_count], [500, 6000, 500, 0]);
   await client.close();
 });
 
