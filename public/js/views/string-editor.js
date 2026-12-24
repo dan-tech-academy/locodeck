@@ -5,7 +5,7 @@
 import { api, enc, projectPath } from "../api.js";
 import { isPlanLimit } from "../plans.js";
 import { navigate } from "../router.js";
-import { keepText, takeText } from "../session.js";
+import { dropText, keepText, keptText } from "../session.js";
 import { el, fmtNumber, html, modKey, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
@@ -190,7 +190,7 @@ export function stringEditor(options) {
       <button type="submit" class="btn btn--block" data-tip="${modKey} Enter">Save</button>
     </div>
     <div data-history hidden></div>
-    <div class="matches" data-matches role="group" aria-label="From the memory" hidden></div>
+    <div class="matches" data-matches role="group" aria-label="Other texts" hidden></div>
   </form>`);
   const $ = (sel) => box.querySelector(sel);
   const area = $("textarea");
@@ -201,9 +201,15 @@ export function stringEditor(options) {
   const fillBtn = $('[data-do="fill"]');
   // what is stored is what the field begins with, so the page can tell what was typed and not saved
   area.defaultValue = held.text || "";
-  // what was typed here before and could not be stored
-  const kept = takeText(slug, row.key_id, tag);
-  if (kept !== null) area.value = kept;
+  // What was typed here before and could not be stored is in the field again. Once another text was stored
+  // meanwhile it is only offered, as leaving the field would put it in the place of that one.
+  const place = [me?.id, slug, row.key_id, tag];
+  const kept = keptText(place);
+  const isBack = kept !== null && kept.over === (held.text || "");
+  if (isBack) {
+    area.value = kept.text;
+    dropText(place);
+  }
   // the text to translate stands where the translation will
   if (!isBase && row.base_text) area.placeholder = row.base_text;
 
@@ -240,10 +246,17 @@ export function stringEditor(options) {
     tooLong = n > most;
   };
 
-  // What the memory has. A press takes a text in the place of what stands there, and one more brings that
-  // back; it is an edit like any other, so the field's own undo knows it too.
+  // What the memory has, after what was typed here before. A press takes a text in the place of what stands
+  // there, and one more brings that back; it is an edit like any other, so the field's own undo knows it too.
   let matches = [];
   let before = null;
+  const offer = (found) => {
+    matches = [...(kept && !isBack ? [{ text: kept.text, typed: true }] : []), ...found];
+    if (!matches.length) return;
+    setHtml($("[data-matches]"), matchList(matches, { slug, row, tag, base }));
+    $("[data-matches]").hidden = false;
+    showMatches();
+  };
   const showMatches = () => {
     for (const btn of box.querySelectorAll("[data-match]")) btn.setAttribute("aria-pressed", String(area.value === asTyped(matches[btn.dataset.match].text)));
   };
@@ -316,7 +329,7 @@ export function stringEditor(options) {
   // may not write it any more, or finds no string there, takes it along instead.
   const leftBehind = (err) => {
     const text = area.value;
-    keepText(slug, row.key_id, tag, text);
+    keepText(place, { text, over: held.text || "" });
     const action =
       err?.status === 403 || err?.status === 404
         ? { label: "Copy text", onClick: async () => ((await copyText(text)) ? toast("Copied") : toast("Didn’t copy", { type: "error" })) }
@@ -368,6 +381,7 @@ export function stringEditor(options) {
       if (changed()) {
         held = await save(area.value);
         area.defaultValue = area.value;
+        dropText(place);
       }
       return how === "approve" && held.text ? review(true) : held;
     }).then((ok) => {
@@ -547,15 +561,10 @@ export function stringEditor(options) {
       showWords();
       sync();
       // it counts as typed (app.js), as it is not stored
-      if (kept !== null) area.dispatchEvent(new Event("input", { bubbles: true }));
+      if (isBack) area.dispatchEvent(new Event("input", { bubbles: true }));
+      offer([]);
       recall?.(away.signal).then(
-        (found) => {
-          if (over || !found.length) return;
-          matches = found;
-          setHtml($("[data-matches]"), matchList(matches, { slug, row, tag, base }));
-          $("[data-matches]").hidden = false;
-          showMatches();
-        },
+        (found) => over || offer(found),
         // without the memory a text can still be written
         () => {},
       );

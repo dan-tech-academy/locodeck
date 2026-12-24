@@ -5,9 +5,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { call, newProject, signUp } from "./strings-api.mjs";
+import { BASE, call, newProject, signUp } from "./strings-api.mjs";
 import { BILLING, NO_SQLITE, database, model } from "./sqlite-d1.mjs";
-import { NO_TERMINAL, addString, instance, serve, shell } from "./cli-shell.mjs";
+import { NO_TERMINAL, addString, bodyOf, instance, serve, shell } from "./cli-shell.mjs";
 
 const owner = await signUp("cli-checks");
 const operationIn = (text) => /^to undo it within 24 hours: locodeck undo ([0-9a-f-]{36})$/m.exec(text)?.[1];
@@ -169,6 +169,36 @@ test("qa --fix puts right what has one right answer, and undo takes it back", as
   assert.match((await me.fails(2, "bulk", "fix", "--lang", "vi", "--all")).message, /^bulk fix needs --code/);
   assert.match((await me.fails(2, "bulk", "approve", "--code", "untrimmed", "--lang", "vi", "--all")).message, /^--code goes with bulk fix$/);
   assert.equal((await me.fails(1, "bulk", "fix", "--code", "spaces", "--lang", "vi", "--all")).code, "validation");
+});
+
+test("a look that fails after a fix says what was fixed and how to undo it", async () => {
+  const p = await bus("cli-qa-fix-cut");
+  // the instance as it is, until something was fixed
+  let isFixed = false;
+  const cut = await serve(async (req, res) => {
+    const body = await bodyOf(req);
+    if (isFixed && req.url.includes("/qa?")) {
+      res.writeHead(500, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { code: "internal", message: "Internal error" } }));
+    }
+    const { authorization } = req.headers;
+    const answer = await fetch(BASE + req.url, { method: req.method, headers: { authorization, ...(body ? { "content-type": "application/json" } : {}) }, body });
+    isFixed ||= req.url.endsWith("/bulk");
+    res.writeHead(answer.status, { "content-type": "application/json" });
+    res.end(await answer.text());
+  });
+  try {
+    const me = shell(p, owner, { base: cut.base });
+    const said = await me.run("qa", "--fix");
+    assert.deepEqual([said.status, said.stdout], [1, ""]);
+    assert.match(said.stderr, /^error: Internal error\. 2 texts in 2 strings were fixed before that\. Undo it with: locodeck undo \S+$/m);
+    await shell(p, owner).json("undo");
+    isFixed = false;
+    const { message, details } = await me.fails(1, "qa", "--fix");
+    assert.ok(message.endsWith(`locodeck undo ${details.operation}`), message);
+  } finally {
+    cut.close();
+  }
 });
 
 test("bulk fix goes over more texts than a request checks, as one action", async () => {

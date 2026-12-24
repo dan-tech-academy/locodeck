@@ -543,10 +543,15 @@ export async function render(ctx) {
     };
   };
   // A page of a list that goes by the state of translations, with what the checks find in its source texts:
-  // named in that filter, the source would be one of the languages it looks at.
+  // named in that filter, the source would be one of the languages it looks at. Without an answer about the
+  // source the strings are there all the same.
   const withSource = async (page, signal) => {
     if (!page.data.length) return page;
-    const found = await api(projectPath(slug, `/qa?language=${enc(base.tag)}&missing=0&limit=200&ids=${page.data.map((r) => r.key_id).join(",")}`), { signal });
+    const found = await api(projectPath(slug, `/qa?language=${enc(base.tag)}&missing=0&limit=200&ids=${page.data.map((r) => r.key_id).join(",")}`), { signal }).catch((err) => {
+      if (signal.aborted) throw err;
+      return null;
+    });
+    if (!found) return page;
     const issues = new Map(found.data.map((r) => [`${r.namespace} ${r.key}`, r.issues]));
     for (const r of page.data) r.issues = { ...r.issues, [base.tag]: issues.get(`${r.namespace} ${r.key}`) || [] };
     return page;

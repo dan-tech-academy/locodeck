@@ -2450,7 +2450,8 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
   if (fix) {
     fixed = await fixFindings(report.data, codes, to);
     if (fixed.changed) {
-      report = await findingsOf(languages, where, flags.ignored, to);
+      const after = `${amount(true, fixed)} ${fixed.changed === 1 ? "was" : "were"} fixed before that. Undo it with: ${undoWith(fixed.operation)}`;
+      report = await findingsOf(languages, where, flags.ignored, { ...to, after, operation: fixed.operation });
       // one that somebody changed meanwhile has its finding still
       const left = new Map(report.data.map((row) => [textName(row), row.issues]));
       fixed.texts = fixed.texts.filter((it) => !left.get(textName(it))?.some(({ code, fix }) => fix !== undefined && it.codes.includes(code)));
@@ -2494,7 +2495,7 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
   } else if (!untold) {
     const certain = issues.filter((issue) => issue.fix !== undefined).length;
     // the same part of the project that was looked at, and no more
-    const part = ["lang", "tag", "namespace", "project"].filter((name) => flags[name] !== undefined).map((name) => ` --${name} ${inShell(flags[name])}`).join("");
+    const part = ["lang", "tag", "namespace", "project", "base-url"].filter((name) => flags[name] !== undefined).map((name) => ` --${name} ${inShell(flags[name])}`).join("");
     const hint = certain ? `. ${certain === 1 ? "1 has" : `${certain} have`} one right answer: \`locodeck qa --fix${part}\` puts ${certain === 1 ? "it" : "them"} right` : "";
     process.stdout.write(`${count(errors, "error")} and ${count(warnings, "warning")} in ${inWords(report.languages)}${hint}\n`);
   }
@@ -2508,7 +2509,7 @@ const inShell = (value) => (/^[\w.,:/-]+$/.test(value) ? value : `"${String(valu
 const inWords = (languages) => (languages.length > 8 ? count(languages.length, "language") : words(languages, "and"));
 
 // What the checks find in some languages, with the languages as the project spells them.
-async function findingsOf(languages, where, ignored, { api, token, baseUrl, jsonMode }) {
+async function findingsOf(languages, where, ignored, { api, token, baseUrl, jsonMode, after, operation }) {
   const all = { languages: [], data: [] };
   for (const [i, language] of languages.entries()) {
     let cursor = null;
@@ -2517,7 +2518,7 @@ async function findingsOf(languages, where, ignored, { api, token, baseUrl, json
       progress(`qa: ${language}${languages.length > 1 ? `, ${i + 1} of ${languages.length} languages` : ""}`);
       // a page of 200 findings looks at up to 1,000 keys, so a large project takes few requests
       const query = new URLSearchParams({ language, limit: "200", ...where, ...(ignored ? { ignored: "1" } : {}), ...(cursor ? { cursor } : {}) });
-      res = await call("GET", `${api}/qa?${query}`, { token, baseUrl, jsonMode });
+      res = await call("GET", `${api}/qa?${query}`, { token, baseUrl, jsonMode, after, operation });
       all.data.push(...res.data);
       cursor = res.next_cursor;
     } while (cursor);
