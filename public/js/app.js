@@ -37,6 +37,7 @@ defineRoute("/reset", view("password"), bare);
 defineRoute("/continue", view("continue"), bare);
 defineRoute("/authorize/:id", view("authorize"), bare);
 defineRoute("/device", view("device"), bare);
+defineRoute("/edit", view("edit"), bare);
 
 defineRoute("/projects", view("projects"), { section: "projects" });
 defineRoute("/projects/new", view("new-project"), { layout: "bare" });

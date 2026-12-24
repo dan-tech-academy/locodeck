@@ -211,6 +211,9 @@ app.get("/device", (c) => {
   const code = new URL(c.req.url).searchParams.get("code");
   return c.redirect(code ? `/#/device?code=${encodeURIComponent(code)}` : "/#/device", 302);
 });
+// The window that a site opens to edit its texts in place (public/js/views/edit.js), without a query: the
+// site says there what was pressed.
+app.get("/edit", (c) => c.redirect("/#/edit", 302));
 // The public pages (worker/site.ts): the four of the dashboard, those written in site/, and what search
 // engines and AI assistants read of them.
 app.route("/", pageRoutes);

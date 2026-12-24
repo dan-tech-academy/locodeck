@@ -48,7 +48,7 @@ export function webOrigin(requestUrl: string): string {
 // The pages of site/ and what programs read of them move too, robots.txt alone does not: a search
 // engine asks for it at every host, and would take a redirect as the rules of the other one.
 export const PAGES = [
-  ...["/", "/index.html", "/demo", "/demo.html", "/device", "/pricing", "/terms", "/privacy", "/index.md", "/pricing.md"],
+  ...["/", "/index.html", "/demo", "/demo.html", "/device", "/edit", "/pricing", "/terms", "/privacy", "/index.md", "/pricing.md"],
   ...["docs", "formats", "features", "compare", "blog"].flatMap((kind) => [`/${kind}`, `/${kind}.md`, `/${kind}/:name`]),
   ...["/sitemap.xml", "/llms.txt", "/llms-full.txt"],
 ];

@@ -304,7 +304,7 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
 .strings--many .srow > .slot:last-child > .cell { border-radius: 12px 12px 28px 12px; }
 .strings--many .srow > .slot:nth-child(2):last-child > .cell { border-radius: 12px 12px 28px 28px; }
 
-.srow :is(.slot, .src) > .cell--open, .strings--many .srow > .slot:last-child > .cell--open { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 14px; border-radius: 36px; background: var(--l-wave); cursor: auto; animation: grow 0.45s var(--spring); }
+.srow :is(.slot, .src) > .cell--open, .win .cell--open, .strings--many .srow > .slot:last-child > .cell--open { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; padding: 14px; border-radius: 36px; background: var(--l-wave); cursor: auto; animation: grow 0.45s var(--spring); }
 @keyframes grow { from { transform: scaleY(0.86); } }
 .src.is-open { display: block; padding: 0; border-radius: 36px; background: none; }
 .cell__head { display: flex; align-items: center; gap: 2px; min-width: 0; padding-inline-start: 12px; }
