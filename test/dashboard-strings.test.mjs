@@ -1,0 +1,734 @@
+// The strings of the dashboard: choosing many of them, what can be done with those and how it is taken
+// back, tags, the trash, and what each right leaves of it. The rules of choosing and of tags run in Node,
+// the pages in Chromium through Playwright, which is no dependency of this repository: without it they
+// are skipped.
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { BASE, RUN, call, newProject, signUp } from "./strings-api.mjs";
+
+globalThis.location ??= { origin: "https://locodeck.test", hash: "" };
+globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
+const { chooser } = await import("../public/js/views/choose.js");
+const { readTags, writeTags, tagProblem, sameTag } = await import("../public/js/views/tags.js");
+const { exportName } = await import("../public/js/views/io.js");
+const { byWhom, saysDone, saysRenamed } = await import("../public/js/views/undo.js");
+const { parseTagFilter } = await import("../worker/key-tags.ts");
+
+async function launch() {
+  let playwright;
+  try {
+    playwright = createRequire(import.meta.url)("playwright");
+  } catch {
+    return null;
+  }
+  return playwright.chromium.launch();
+}
+const browser = await launch();
+after(() => browser?.close());
+const SKIP = !browser
+  ? "needs Playwright and its Chromium (npm install --no-save playwright && npx playwright install chromium)"
+  : !process.env.LOCODECK_TEST_BASE && "needs the test server (run through npm test)";
+
+// ---------- choosing ----------
+
+test("strings are chosen one by one, as a range, all that are shown, and all that are found", () => {
+  let rows = ["a", "b", "c", "d", "e"].map((id) => ({ id }));
+  const choice = chooser({ idOf: (row) => row.id, shown: () => rows });
+  const ids = () => choice.items.map((row) => row.id).sort().join("");
+  assert.deepEqual([choice.size, choice.state], [0, "none"]);
+  choice.press(rows[1]);
+  choice.press(rows[3], true);
+  assert.deepEqual([ids(), choice.state], ["bcd", "some"]);
+  // a range takes on what its beginning is, upwards too
+  choice.press(rows[3]);
+  assert.equal(ids(), "bc");
+  choice.press(rows[1], true);
+  assert.equal(ids(), "", "the range is let go like the string it began with");
+  // without a beginning it is one press
+  choice.clear();
+  choice.press(rows[2], true);
+  assert.equal(ids(), "c");
+  choice.flipShown();
+  assert.deepEqual([ids(), choice.state], ["abcde", "all"]);
+  choice.flipShown();
+  assert.equal(choice.size, 0);
+
+  choice.takeEverything(2400);
+  assert.deepEqual([choice.size, choice.everything, choice.state, choice.has({ id: "never seen" })], [2400, true, "all", true]);
+  // one that is let go of leaves the ones on the page
+  choice.press(rows[0]);
+  assert.deepEqual([ids(), choice.everything, choice.size], ["bcde", false, 4]);
+  // and what is gone from the list is not chosen any more
+  rows = rows.slice(3);
+  choice.keep();
+  assert.equal(ids(), "de");
+});
+
+test("a filter by tags reads as the server reads it", () => {
+  for (const text of ["ios", "ios,-old,release-*", " ios , , -old ", "a,-a", "-", "--x", "a*b", "IOS,ios"]) {
+    const mine = readTags(text);
+    // whatever is kept of an address, the server takes
+    assert.doesNotThrow(() => parseTagFilter(writeTags(mine) || null), text);
+    assert.deepEqual(readTags(writeTags(mine)), mine, text);
+  }
+  assert.deepEqual(readTags("ios,-old,release-*"), [{ tag: "ios", not: false }, { tag: "old", not: true }, { tag: "release-*", not: false }]);
+  assert.deepEqual(readTags("a,-a"), [{ tag: "a", not: true }], "named twice, the last one counts");
+  assert.equal(writeTags(readTags("--x,a*b,-")), "");
+  assert.equal(readTags(Array.from({ length: 80 }, (_, i) => `t${i}`).join()).length, 50);
+  assert.ok(sameTag("Release", "release") && !sameTag("Ä", "ä"));
+  assert.deepEqual(["ios", "-ios", "a,b", "a*", "x".repeat(61)].map((tag) => Boolean(tagProblem(tag))), [false, true, true, true, true]);
+});
+
+test("files and actions are named in plain words", () => {
+  assert.equal(exportName({ format: "json", tag: "vi" }), "vi.json");
+  assert.equal(exportName({ format: "arb", tag: "pt-BR", namespace: "" }), "app_pt_BR.arb");
+  assert.equal(exportName({ format: "xcstrings", tag: "vi", part: 2 }), "Localizable.2.xcstrings");
+  assert.equal(exportName({ format: "csv", tag: "vi", namespace: "checkout" }), "checkout.vi.csv");
+  assert.equal(saysDone("approve", 1200), "1,200 texts approved");
+  assert.equal(saysDone("delete", 1), "1 string deleted");
+  assert.equal(byWhom({ type: "user", name: "Ana" }, true), "You");
+  assert.equal(byWhom({ type: "oauth_app", name: "Claude" }), "Claude (connected app)");
+  assert.equal(byWhom({ type: "api_key", name: null }), "API key");
+  assert.equal(saysRenamed([{ key: "buy_2", renamed_from: "buy" }]), "buy is buy_2 now, as its name was taken");
+  assert.equal(saysRenamed([]), "");
+});
+
+// ---------- in a browser ----------
+
+let made = 0;
+// An owner with a project in English, Vietnamese and Japanese. `texts` are by key, for each language.
+async function newWorld(texts, { languages = ["vi", "ja"], tags = {} } = {}) {
+  const n = ++made;
+  const owner = await signUp(`ana-${n}`);
+  const project = await newProject(owner, `strings-${n}`, languages);
+  if (texts) await project.write(Object.fromEntries(Object.entries(texts).map(([key, of]) => [key.includes("/") ? key : `default/${key}`, of])));
+  for (const [tag, keys] of Object.entries(tags)) await project.ok("POST", "/bulk", { action: "tag", tags: [tag], keys: keys.map((key) => ({ namespace: "default", key })) });
+  const join = async (who, permission, held = null) => {
+    const user = await signUp(`${who}-${n}`);
+    const invite = await call(owner.token, "POST", "/v1/team/invites", { email: user.email, projects: [{ slug: project.slug, permission, languages: held }] });
+    assert.equal(invite.status, 201, JSON.stringify(invite.body));
+    const { status } = await call(user.token, "POST", `/v1/invites/${invite.body.id}/accept`, { token: new URLSearchParams(invite.body.url.split("?")[1]).get("t") });
+    assert.ok(status < 300);
+    return user;
+  };
+  const give = (user, permission, held = null) => call(owner.token, "PUT", `/v1/projects/${project.slug}/members/${user.id}`, { permission, languages: held });
+  const texts_ = async (language) => Object.fromEntries((await project.ok("GET", `/translations/matrix?languages=${language}&limit=200`)).data.map((r) => [r.key, r.translations[language]?.text || (language === "en" ? r.base_text : "") || ""]));
+  const states = async (language) => Object.fromEntries((await project.ok("GET", `/translations/matrix?languages=${language}&limit=200`)).data.map((r) => [r.key, r.translations[language]?.state]));
+  const tagsNow = async () => Object.fromEntries((await project.ok("GET", "/translations/matrix?languages=en&limit=200")).data.map((r) => [r.key, r.tags.join()]));
+  const keys = async () => (await project.ok("GET", "/translations/matrix?languages=en&limit=200")).data.map((r) => (r.namespace === "default" ? r.key : `${r.namespace}/${r.key}`)).sort();
+  return { owner, project, slug: project.slug, join, give, texts: texts_, states, tagsNow, keys };
+}
+const TRIP = {
+  "a.buy": { en: "Buy ticket", vi: "Mua vé", ja: "切符を買う" },
+  "b.pay": { en: "Pay now", vi: "Trả ngay" },
+  "c.late": { en: "The bus is late", vi: "Xe buýt trễ", ja: "バスが遅れています" },
+  "d.stop": { en: "Next stop" },
+};
+const many = (n, vi = 0) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k.${String(i).padStart(4, "0")}`, { en: `Text ${i}`, ...(i < vi ? { vi: `Chữ ${i}` } : {}) }]));
+
+async function open(user, slug, path = "/translations", { width = 1280, height = 900, touch = false } = {}) {
+  const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce", serviceWorkers: "block", hasTouch: touch, isMobile: touch, acceptDownloads: true });
+  await context.addInitScript((token) => localStorage.setItem("locodeck_token", token), user.token);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  const asked = [];
+  page.on("pageerror", (err) => errors.push(String(err)));
+  // a refusal that a test is about is an error of the network, and none of the page
+  page.on("console", (m) => m.type() === "error" && !/Failed to load resource/.test(m.text()) && errors.push(m.text()));
+  page.on("request", (r) => r.url().includes("/v1/") && asked.push(`${r.method()} ${r.url().split(/\/v1/)[1]}`));
+  await page.goto(`${BASE}/#/p/${slug}${path}`);
+  if (path.startsWith("/translations")) await page.locator(".srow[data-id] :is(.cell, .src__text), .state").first().waitFor();
+  const text = async (sel) => (await page.locator(sel).last().innerText()).replace(/\s+/g, " ").trim();
+  const row = (key) => page.locator(".srow[data-id]").filter({ has: page.getByRole("checkbox", { name: key, exact: true }) });
+  const self = {
+    page,
+    asked,
+    text,
+    row,
+    box: (key) => page.getByRole("checkbox", { name: key, exact: true }),
+    chosen: () => page.locator('.srow[aria-selected="true"] [data-nav="pick"]').evaluateAll((all) => all.map((b) => b.getAttribute("aria-label"))),
+    count: async () => ((await page.locator(".dock").isVisible()) ? text(".dock__n") : ""),
+    // the loud button of the open panel once it says how many
+    loud: async (says) => {
+      const btn = page.locator(".asks [type=submit]");
+      await btn.filter({ hasText: says }).and(page.locator(":enabled")).waitFor();
+      return btn;
+    },
+    act: (id) => page.locator(`[data-act="${id}"]`).click(),
+    // the newest message, once it says this
+    message: async (says) => {
+      const toast = page.locator(".toast:not(.is-leaving)").filter({ hasText: says }).last();
+      await toast.waitFor();
+      return (await toast.innerText()).replace(/\s+/g, " ").trim();
+    },
+    undo: async (back) => {
+      await page.locator(".toast:not(.is-leaving) [data-toast-action]").last().click();
+      return self.message(back);
+    },
+    focused: () => page.evaluate(() => document.activeElement.getAttribute("aria-label") || document.activeElement.textContent.trim()),
+    async close() {
+      await context.close();
+      assert.deepEqual(errors, []);
+    },
+  };
+  return self;
+}
+
+test("one string, a range, all that are shown and all that are found are chosen, and the choice lasts while the list grows", { skip: SKIP }, async () => {
+  const world = await newWorld(many(230, 40));
+  const s = await open(world.owner, world.slug);
+  assert.deepEqual(s.asked.filter((r) => /\/(tags|operations|bulk|trash)|count=1/.test(r)), [], "nothing is asked for before somebody chooses");
+  await s.box("k.0001").click();
+  assert.equal(await s.count(), "1 chosen");
+  await s.box("k.0004").click({ modifiers: ["Shift"] });
+  assert.deepEqual(await s.chosen(), ["k.0001", "k.0002", "k.0003", "k.0004"]);
+  assert.equal(await s.page.evaluate(() => String(getSelection())), "", "a range marks no text");
+  const top = s.page.locator('[data-action="pick-shown"]');
+  assert.equal(await top.getAttribute("aria-checked"), "mixed");
+
+  // more strings come in, and what was chosen stays so
+  await s.page.locator("[data-more]").scrollIntoViewIfNeeded();
+  await s.row("k.0150").waitFor();
+  assert.equal(await s.count(), "4 chosen");
+  // all that are shown now; and the ones that are not, with their number
+  await s.page.reload();
+  await s.row("k.0000").waitFor();
+  await top.click();
+  assert.equal(await s.count(), "100 chosen");
+  await s.page.getByRole("button", { name: "Choose all 230" }).click();
+  assert.equal(await s.count(), "All 230 chosen");
+  assert.equal(s.asked.filter((r) => r.includes("count=1")).length, 1);
+  await s.page.locator("[data-more]").scrollIntoViewIfNeeded();
+  await s.row("k.0150").waitFor();
+  assert.equal(await s.box("k.0150").getAttribute("aria-checked"), "true", "what comes in later is chosen too");
+  // one that is let go of leaves the ones that are on the page
+  const shown = await s.page.locator(".srow[data-id]").count();
+  await s.box("k.0150").click();
+  assert.equal(await s.count(), `${shown - 1} chosen`);
+
+  // another filter is another list
+  await s.page.locator('[data-filter="missing"]').click();
+  await s.page.locator(".dock").waitFor({ state: "hidden" });
+  assert.equal(await top.getAttribute("aria-checked"), "false");
+  await s.close();
+});
+
+test("choosing works with the keyboard, and the focus stays where one expects it", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  const { page } = s;
+  const { keyboard } = page;
+  await page.getByRole("searchbox", { name: "Search strings" }).focus();
+  await keyboard.press("ArrowDown");
+  await keyboard.press("Home");
+  assert.equal(await s.focused(), "a.buy");
+  await keyboard.press("Space");
+  assert.equal(await s.count(), "1 chosen");
+  assert.equal(await page.evaluate(() => document.activeElement.ariaChecked), "true");
+  await keyboard.press("ArrowDown");
+  await keyboard.press("ArrowDown");
+  await keyboard.press("Shift+Space");
+  assert.deepEqual(await s.chosen(), ["a.buy", "b.pay", "c.late"]);
+  assert.equal(await s.focused(), "c.late");
+  // Tab leads from the list into the bar, and Escape puts away first the question and then the choice
+  await keyboard.press("Tab");
+  assert.equal(await s.focused(), "Approve");
+  await keyboard.press("Enter");
+  await s.loud("Approve 5");
+  assert.equal(await s.focused(), "JA, 日本語");
+  await keyboard.press("Space");
+  await s.loud("Approve 3");
+  await keyboard.press("Escape");
+  assert.equal(await s.focused(), "Approve");
+  await keyboard.press("Enter");
+  await s.loud("Approve 5");
+  await keyboard.press("Tab");
+  await keyboard.press("Tab");
+  assert.equal(await s.focused(), "Approve 5");
+  await keyboard.press("Enter");
+  assert.equal(await s.message("approved"), "5 texts approved Undo");
+  await page.waitForFunction(() => document.activeElement !== document.body);
+  assert.deepEqual(await world.states("vi"), { "a.buy": "reviewed", "b.pay": "reviewed", "c.late": "reviewed", "d.stop": undefined });
+  // the message can be answered without the mouse
+  await keyboard.press("Control+z");
+  await s.message("5 texts back");
+  assert.equal((await world.states("vi"))["a.buy"], "translated");
+  await page.locator("[data-act]").first().focus();
+  await keyboard.press("Escape");
+  await page.locator(".dock").waitFor({ state: "hidden" });
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement.closest(".strings"))), true);
+  await s.close();
+});
+
+test("texts are approved, sent back, copied and cleared, each with its number before and its way back", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  await s.page.locator('[data-action="pick-shown"]').click();
+  const pick = (tag) => s.page.locator(`.asks [data-to] [data-tag="${tag}"]`).click();
+
+  await s.act("approve");
+  await pick("ja");
+  await (await s.loud("Approve 3")).click();
+  await s.message("3 texts approved");
+  assert.equal(await s.count(), "4 chosen", "the same strings can be worked on");
+  await s.act("approve");
+  await s.page.getByRole("button", { name: "Send back 3" }).click();
+  await s.message("3 texts sent back");
+  assert.equal((await world.states("vi"))["a.buy"], "translated");
+
+  // copying fills what is empty, and says what it would replace before it does
+  await s.act("copy");
+  await (await s.loud("Copy 3")).waitFor();
+  await s.page.getByRole("switch", { name: "Empty ones only" }).click();
+  await s.loud("Copy 8");
+  assert.equal(await s.text(".asks [data-warn]"), "5 texts are replaced");
+  await s.page.getByRole("switch", { name: "Empty ones only" }).click();
+  await (await s.loud("Copy 3")).click();
+  await s.message("3 texts copied");
+  assert.deepEqual(await world.texts("ja"), { "a.buy": "切符を買う", "b.pay": "Pay now", "c.late": "バスが遅れています", "d.stop": "Next stop" });
+  await s.undo("3 texts back");
+  assert.equal((await world.texts("ja"))["d.stop"], "");
+
+  await s.act("clear");
+  await (await s.loud("Clear 5 texts")).click();
+  await s.message("5 texts cleared");
+  assert.deepEqual(Object.values(await world.texts("vi")), ["", "", "", ""]);
+  // what somebody wrote since stays, and it is said
+  await world.project.ok("PUT", "/translations", { namespace: "default", key: "a.buy", language: "vi", text: "Mua vé ngay" });
+  assert.equal(await s.undo("4 texts back"), "4 texts back 1 was changed since, so it stays");
+  assert.equal((await world.texts("vi"))["a.buy"], "Mua vé ngay");
+  await s.close();
+});
+
+test("strings are tagged, moved and deleted, and what cannot be is told in plain words", { skip: SKIP }, async () => {
+  const world = await newWorld({ ...TRIP, "shop/a.buy": { en: "Buy" } }, { tags: { ios: ["a.buy"] } });
+  const s = await open(world.owner, world.slug);
+  await s.page.locator(".srow[data-id]").first().waitFor();
+  for (const key of ["b.pay", "c.late"]) await s.box(key).click();
+  await s.box("a.buy").first().click();
+
+  await s.act("tag");
+  const field = s.page.getByRole("combobox", { name: "Tags" });
+  // those of the project are offered, and a new one can be typed
+  await s.page.getByRole("option", { name: "ios" }).click();
+  await s.loud("Tag 2");
+  await field.pressSequentially("release-2.1");
+  await (await s.loud("Tag 3")).click();
+  await s.message("3 strings tagged");
+  assert.deepEqual(await world.tagsNow(), { "a.buy": "", "b.pay": "ios,release-2.1", "c.late": "ios,release-2.1", "d.stop": "" }, "the one in the other namespace is told apart");
+  await s.act("tag");
+  await field.pressSequentially("ios,");
+  await s.page.getByRole("button", { name: "Take off 3" }).click();
+  await s.message("3 strings untagged");
+  await s.undo("3 strings back");
+  assert.equal((await world.tagsNow())["b.pay"], "ios,release-2.1");
+
+  await s.act("move");
+  await s.page.locator('[data-space="shop"]').click();
+  await s.loud("Move 2");
+  assert.equal(await s.text(".asks [data-warn]"), "1 name is taken there");
+  await (await s.loud("Move 2")).click();
+  assert.equal(await s.message("2 strings moved"), "2 strings moved a.buy stays, as shop has a string of that name Undo");
+  assert.deepEqual(await world.keys(), ["a.buy", "d.stop", "shop/a.buy", "shop/b.pay", "shop/c.late"]);
+  await s.undo("2 strings back");
+
+  await s.act("delete");
+  await (await s.loud("Delete 3 strings")).click();
+  assert.equal(await s.message("3 strings deleted"), "3 strings deleted In the trash for 30 days Undo");
+  await s.page.locator(".dock").waitFor({ state: "hidden" });
+  assert.deepEqual(await world.keys(), ["d.stop", "shop/a.buy"]);
+  await s.undo("3 strings back");
+  assert.equal((await world.keys()).length, 5);
+  await s.row("b.pay").waitFor();
+  await s.close();
+});
+
+test("thousands of strings go through as one action that shows how far it is, can be stopped, and is found again", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  for (let from = 0; from < 1200; from += 400) await world.project.ok("POST", "/import", { language: "en", format: "flat-json", data: Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`k.${String(from + i).padStart(4, "0")}`, `Text ${from + i}`])) });
+  const s = await open(world.owner, world.slug);
+  const sent = [];
+  let release = null;
+  await s.page.route("**/bulk", async (route) => {
+    const body = route.request().postDataJSON();
+    if (!body.dry_run) {
+      sent.push(body);
+      // the second request waits until the test has looked
+      if (sent.length === 2 && !release) await new Promise((ok) => (release = ok));
+    }
+    await route.continue();
+  });
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.page.getByRole("button", { name: "Choose all 1,200" }).click();
+  await s.act("tag");
+  await s.page.getByRole("combobox", { name: "Tags" }).fill("big");
+  await (await s.loud("Tag 1,200")).click();
+  const meter = s.page.getByRole("progressbar", { name: "Tagging" });
+  await s.page.waitForFunction(() => document.querySelector(".dock [data-of]").textContent === "500 of 1,200");
+  assert.deepEqual([await meter.getAttribute("aria-valuenow"), await meter.getAttribute("aria-valuemax")], ["500", "1200"]);
+  await s.page.getByRole("button", { name: "Stop" }).click();
+  release();
+  assert.equal(await s.message("1,000 strings tagged"), "1,000 strings tagged Stopped before the rest Undo");
+  assert.equal(sent.length, 2);
+  assert.deepEqual([sent[0].filter, sent[0].operation, Boolean(sent[1].operation), Boolean(sent[1].cursor)], [{}, undefined, true, true]);
+
+  // the message is gone, the action is not
+  await s.page.reload();
+  await s.row("k.0000").waitFor();
+  await s.page.getByRole("button", { name: "Last actions" }).click();
+  const surface = s.page.getByRole("dialog", { name: "Last actions" });
+  assert.equal((await surface.locator(".did__say").first().innerText()).replace(/\s+/g, " "), "1,000 strings tagged You, just now");
+  await surface.getByRole("button", { name: "Undo" }).first().click();
+  await s.message("1,000 strings back");
+  await surface.getByText("Undone").first().waitFor();
+  assert.deepEqual((await world.project.ok("GET", "/tags")).data, []);
+  await s.close();
+});
+
+test("only the empty ones are filled, as one action, and it ends when the credits do", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  // no model runs here: copying the source text stands in for it, which can be undone as well
+  const sent = [];
+  let broke = false;
+  await s.page.route("**/translate", async (route) => {
+    const { language, namespace, keys, only_missing, operation } = route.request().postDataJSON();
+    sent.push({ language, keys, only_missing, operation });
+    if (broke) return route.fulfill({ status: 402, json: { error: { code: "plan_limit", message: "2 credits are needed, and 1 is left.", details: { limit: "credits" } } } });
+    const { body } = await call(world.owner.token, "POST", `/v1/projects/${world.slug}/bulk`, { action: "copy", from: "en", languages: [language], only_missing: true, keys: keys.map((key) => ({ namespace, key })), ...(operation ? { operation } : {}) });
+    return route.fulfill({ json: { translated: body.changed, failed_keys: [], deferred_keys: [], remaining_missing: 0, operation: body.operation, credits: { spent: 2, plan_left: 1240, purchased: 0 } } });
+  });
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.act("fill");
+  await (await s.loud("Fill 3")).click();
+  await s.message("3 texts filled");
+  assert.deepEqual(sent.map(({ operation, ...rest }) => [rest.language, rest.keys.join(), rest.only_missing, Boolean(operation)]), [["ja", "b.pay,d.stop", true, false], ["vi", "d.stop", true, true]]);
+  await s.undo("3 texts back");
+  broke = true;
+  await s.act("fill");
+  await (await s.loud("Fill 3")).click();
+  const said = await s.message("credits");
+  assert.match(said, /2 credits are needed, and 1 is left\./);
+  assert.equal(sent.length, 3, "what stopped one language stops the others");
+  await s.close();
+});
+
+test("the chosen strings, or all that a filter finds, come out as a file", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP, { tags: { ios: ["a.buy", "b.pay"] } });
+  const s = await open(world.owner, world.slug);
+  const file = async (press) => {
+    const [download] = await Promise.all([s.page.waitForEvent("download"), press()]);
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    return [download.suggestedFilename(), Buffer.concat(chunks).toString()];
+  };
+  await s.box("a.buy").click();
+  await s.box("d.stop").click();
+  await s.act("export");
+  await s.page.locator('.asks [data-format="flat-json"]').click();
+  await s.page.locator('.asks [data-lang] [data-tag="vi"]').click();
+  const [name, data] = await file(async () => (await s.loud("Export 2")).click());
+  assert.deepEqual([name, JSON.parse(data)], ["vi.json", { "a.buy": "Mua vé" }]);
+  await s.close();
+
+  // the page of files has the same tags and states, and the command says them
+  await world.project.ok("POST", "/bulk", { action: "approve", languages: ["vi"], keys: [{ namespace: "default", key: "a.buy" }] });
+  const f = await open(world.owner, world.slug, "/io");
+  await f.page.locator('[data-out-langs] [data-tag="vi"]').click();
+  await f.page.locator('[data-state="reviewed"]').click();
+  await f.page.getByRole("button", { name: "Tags" }).click();
+  await f.page.getByRole("button", { name: /^ios/ }).click();
+  await f.page.keyboard.press("Escape");
+  await f.page.waitForFunction(() => document.querySelector("[data-body]").textContent.includes("Mua vé") && !document.querySelector("[data-body]").textContent.includes("Trả ngay"));
+  assert.equal(await f.page.locator("[data-command] [data-copy]").getAttribute("data-copy"), `locodeck pull --project ${world.slug} --lang vi --tag=ios --state reviewed`);
+  await f.close();
+});
+
+test("tags stand under a key, filter the list with one press, and the address keeps the filter", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP, { tags: { ios: ["a.buy", "b.pay"], "release-2.0": ["b.pay"], "release-2.1": ["c.late"] } });
+  const s = await open(world.owner, world.slug);
+  const shown = () => s.page.locator('.srow[data-id] [data-nav="pick"]').evaluateAll((all) => all.map((b) => b.getAttribute("aria-label")).join());
+  const become = (keys) => s.page.waitForFunction((want) => [...document.querySelectorAll('.srow[data-id] [data-nav="pick"]')].map((b) => b.getAttribute("aria-label")).join() === want, keys);
+  await s.row("a.buy").getByRole("button", { name: "Only ios" }).click();
+  await become("a.buy,b.pay");
+  assert.match(s.page.url(), /\?tag=ios$/);
+  assert.equal(await s.row("b.pay").getByRole("button", { name: "Only ios" }).getAttribute("aria-pressed"), "true");
+
+  // several, a start that some share, and without
+  await s.page.getByRole("button", { name: "Tags", exact: true }).click();
+  const surface = s.page.getByRole("dialog", { name: "Tags" });
+  await surface.getByRole("searchbox").fill("release-");
+  await surface.getByRole("button", { name: "release-*", exact: true }).click();
+  await become("a.buy,b.pay,c.late");
+  await surface.getByRole("button", { name: "Without release-2.0" }).click();
+  await become("a.buy,c.late");
+  await s.page.keyboard.press("Escape");
+  assert.equal(await s.focused(), "Tags");
+  assert.equal(decodeURIComponent(s.page.url().split("tag=")[1]), "ios,release-*,-release-2.0");
+  // the address opens the same list, and each part of it can be let go
+  const link = s.page.url().split("/translations")[1];
+  await s.close();
+  const again = await open(world.owner, world.slug, `/translations${link}`);
+  assert.deepEqual(await again.page.locator('.srow[data-id] [data-nav="pick"]').evaluateAll((all) => all.map((b) => b.getAttribute("aria-label"))), ["a.buy", "c.late"]);
+  await again.page.getByRole("button", { name: "Only ios, let go" }).click();
+  await again.row("a.buy").waitFor({ state: "detached" });
+  assert.equal(await again.focused(), "Search strings");
+  assert.equal(await shown().catch(() => "closed"), "closed");
+  // a new string gets the tag that the list is held to
+  await again.page.goto(`${BASE}/#/p/${world.slug}/translations?tag=ios`);
+  await again.row("a.buy").waitFor();
+  await again.page.getByRole("button", { name: "New string" }).click();
+  await again.page.locator('.newrow [name="key"]').fill("e.new");
+  await again.page.getByRole("button", { name: "Add", exact: true }).click();
+  await again.row("e.new").waitFor();
+  assert.equal((await world.tagsNow())["e.new"], "ios");
+  await again.close();
+});
+
+test("a string gets and loses tags on its own form, and a tag is renamed and taken off everywhere", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP, { tags: { ios: ["a.buy", "b.pay"], android: ["b.pay"] } });
+  const s = await open(world.owner, world.slug);
+  const { page } = s;
+  await s.row("a.buy").getByRole("button", { name: "More for a.buy" }).click();
+  await page.getByRole("menuitem", { name: "Edit" }).click();
+  const field = page.getByRole("combobox", { name: "Tags" });
+  await field.pressSequentially("and");
+  await page.getByRole("option", { name: "android" }).waitFor();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Take off ios" }).click();
+  await field.fill("-no");
+  await page.keyboard.press("Enter");
+  assert.equal(await s.text(".tagfield .oops"), "A tag cannot start with a hyphen.");
+  await field.fill("Web");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await s.row("a.buy").getByRole("button", { name: "Only Web" }).waitFor();
+  assert.equal((await world.tagsNow())["a.buy"], "android,Web");
+
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  const surface = page.getByRole("dialog", { name: "Tags" });
+  await surface.getByRole("button", { name: "Rename Web, or take it off" }).click();
+  await page.keyboard.type("website");
+  await page.keyboard.press("Enter");
+  await surface.getByRole("button", { name: /^website/ }).waitFor();
+  await s.row("a.buy").getByRole("button", { name: "Only website" }).waitFor();
+  // taking one off everywhere can be undone like any other action
+  await surface.getByRole("button", { name: "Rename android, or take it off" }).click();
+  await surface.getByRole("button", { name: "Take off 2" }).click();
+  await s.message("2 strings untagged");
+  assert.deepEqual((await world.project.ok("GET", "/tags")).data, [{ tag: "ios", keys: 1 }, { tag: "website", keys: 1 }]);
+  await s.undo("2 strings back");
+  assert.equal((await world.tagsNow())["b.pay"], "android,ios");
+  await s.close();
+});
+
+test("a deleted string goes to the trash, with a way back in the message", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  await s.row("b.pay").getByRole("button", { name: "More for b.pay" }).click();
+  await s.page.getByRole("menuitem", { name: "Delete" }).click();
+  assert.equal(await s.message("In the trash"), "In the trash b.pay Undo");
+  await s.row("b.pay").waitFor({ state: "detached" });
+  assert.equal(await s.focused(), "More for c.late");
+  assert.equal((await world.project.ok("GET", "/trash")).total, 1);
+  await s.undo("1 string back");
+  await s.row("b.pay").waitFor();
+  assert.equal((await world.texts("vi"))["b.pay"], "Trả ngay");
+  await s.close();
+});
+
+test("the trash says what was deleted, by whom and how long it stays, and gives it back", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP, { tags: { ios: ["a.buy"] } });
+  await world.project.ok("POST", "/bulk", { action: "delete", keys: Object.keys(TRIP).map((key) => ({ namespace: "default", key })) });
+  // its name is somebody else's by now
+  await world.project.write({ "default/a.buy": { en: "Buy now" } });
+  const s = await open(world.owner, world.slug);
+  await s.page.getByRole("link", { name: "Trash" }).click();
+  await s.page.locator(".gone[data-id]").nth(3).waitFor();
+  const item = (key) => s.page.locator(".gone[data-id]").filter({ has: s.page.getByRole("button", { name: `Restore ${key}` }) });
+  const said = (await item("a.buy").innerText()).replace(/\s+/g, " ");
+  for (const part of ["30 days", "a.buy", "Buy ticket", "ios", "ana-", "just now", "en", "ja", "vi"]) assert.ok(said.includes(part), `${part}: ${said}`);
+
+  await item("a.buy").getByRole("button", { name: "Restore a.buy" }).click();
+  assert.equal(await s.message("1 string back"), "1 string back a.buy is a.buy_2 now, as its name was taken");
+  assert.deepEqual(await world.keys(), ["a.buy", "a.buy_2"]);
+  // several, found by a search
+  await s.page.getByRole("searchbox", { name: "Search the trash" }).fill("the bus");
+  await item("b.pay").waitFor({ state: "detached" });
+  assert.equal(await s.page.locator(".gone[data-id]").count(), 1);
+  await s.page.getByRole("searchbox", { name: "Search the trash" }).fill("");
+  await item("b.pay").waitFor();
+  await s.page.locator('[data-action="pick-shown"]').click();
+  assert.equal(await s.count(), "3 chosen");
+  await s.box("d.stop").click();
+  await s.page.locator('[data-do="restore"]').click();
+  await s.message("2 strings back");
+  assert.deepEqual(await world.keys(), ["a.buy", "a.buy_2", "b.pay", "c.late"]);
+
+  // for good asks once, and what is empty says so
+  await s.box("d.stop").click();
+  await s.page.locator('[data-do="purge"]').click();
+  assert.equal(await s.text('[data-do="purge"]'), "Delete 1?");
+  assert.equal((await world.project.ok("GET", "/trash")).total, 1, "one press deletes nothing");
+  await s.page.waitForTimeout(400);
+  await s.page.locator('[data-do="purge"]').click();
+  await s.message("1 string deleted for good");
+  await s.page.getByText("Nothing in the trash").waitFor();
+  assert.equal(await s.page.locator("[data-empty]").isVisible(), false);
+  await s.close();
+});
+
+test("the trash is emptied by whoever manages, and only to read for whoever may not edit", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("POST", "/bulk", { action: "delete", keys: [{ namespace: "default", key: "a.buy" }, { namespace: "default", key: "b.pay" }] });
+  const user = await world.join("linh", "translate");
+  const look = async () => {
+    const s = await open(user, world.slug, "/trash");
+    await s.page.locator(".gone[data-id]").first().waitFor();
+    const n = (sel) => s.page.locator(sel).count();
+    const found = { rows: await n(".gone[data-id]"), boxes: await n("[data-pick]"), restore: await n("[data-restore]"), purge: await n('[data-do="purge"]'), empty: await n("[data-empty]") };
+    await s.close();
+    return found;
+  };
+  assert.deepEqual(await look(), { rows: 2, boxes: 0, restore: 0, purge: 0, empty: 0 });
+  await world.give(user, "edit");
+  assert.deepEqual(await look(), { rows: 2, boxes: 2, restore: 2, purge: 0, empty: 0 });
+  await world.give(user, "manage");
+  assert.deepEqual(await look(), { rows: 2, boxes: 2, restore: 2, purge: 1, empty: 1 });
+  const s = await open(user, world.slug, "/trash");
+  await s.page.locator("[data-empty]").click();
+  assert.equal(await s.text("[data-empty]"), "Delete 2?");
+  await s.page.waitForTimeout(400);
+  await s.page.locator("[data-empty]").click();
+  await s.message("2 strings deleted for good");
+  await s.page.getByText("Nothing in the trash").waitFor();
+  await s.close();
+});
+
+// ---------- rights ----------
+
+test("the strings pages have nothing that a right does not allow", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const user = await world.join("linh", "view");
+  // the ones in the middle are held to Vietnamese, but for whoever edits
+  const seen = {
+    view: ["export", { fill: 0, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
+    translate: ["fill,copy,clear,export", { fill: 1, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
+    review: ["approve,fill,copy,clear,export", { fill: 1, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
+    edit: ["approve,fill,tag,move,copy,clear,delete,export", { fill: 1, fresh: 1, add: 0, menu: "Copy key,Edit,Pictures,Delete" }],
+    manage: ["approve,fill,tag,move,copy,clear,delete,export", { fill: 1, fresh: 1, add: 1, menu: "Copy key,Edit,Pictures,Delete" }],
+  };
+  for (const [right, [acts, parts]] of Object.entries(seen)) {
+    await world.give(user, right, { translate: ["vi"], review: ["vi"] }[right]);
+    const s = await open(user, world.slug);
+    const n = (sel) => s.page.locator(sel).count();
+    await s.box("a.buy").click();
+    assert.equal((await s.page.locator("[data-act]").evaluateAll((all) => all.map((b) => b.dataset.act))).join(), acts, right);
+    await s.page.locator('[data-nav="more"]').first().click();
+    const menu = (await s.page.getByRole("menuitem").allInnerTexts()).map((t) => t.trim()).join();
+    await s.page.keyboard.press("Escape");
+    assert.deepEqual({ fill: await n('[data-action="fill-all"]'), fresh: await n('[data-action="new"]'), add: await n('[aria-label="Add language"]'), menu }, parts, right);
+    await s.close();
+  }
+});
+
+test("a translator of Vietnamese reads the other languages and cannot type in them", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const linh = await world.join("linh", "translate", ["vi"]);
+  const s = await open(linh, world.slug);
+  const { page } = s;
+  const cell = (key, tag) => s.row(key).locator(`.slot[data-tag="${tag}"]`);
+  // a text of somebody else opens in full with its history, a gap of somebody else does not open
+  await cell("a.buy", "ja").locator("button.cell").click();
+  await cell("a.buy", "ja").locator(".paper--read").waitFor();
+  assert.equal(await page.locator(".cell--open :is(textarea, input)").count(), 0);
+  await page.getByRole("button", { name: "History" }).click();
+  await page.locator(".cell--open .hist li").first().waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await cell("b.pay", "ja").locator("button").count(), 0);
+  await s.row("a.buy").locator('[data-nav="text"]').click();
+  await page.locator(".src .paper--read").waitFor();
+
+  // their own language they write, and nobody asks them to approve it
+  await cell("d.stop", "vi").locator("button.cell").click();
+  const area = cell("d.stop", "vi").locator("textarea");
+  await area.waitFor();
+  assert.equal(await page.locator('[data-do="approve"]:visible').count(), 0);
+  await area.fill("Trạm kế tiếp");
+  await page.keyboard.press("Control+Enter");
+  await page.locator(".cell--open").waitFor({ state: "detached" });
+  assert.equal((await world.texts("vi"))["d.stop"], "Trạm kế tiếp");
+
+  // many at once offers only their language
+  await page.locator('[data-action="pick-shown"]').click();
+  await s.act("clear");
+  assert.deepEqual(await page.locator(".asks [data-to] [data-tag]").evaluateAll((all) => all.map((b) => b.dataset.tag)), ["vi"]);
+  await (await s.loud("Clear 4 texts")).click();
+  await s.message("4 texts cleared");
+  assert.equal((await world.texts("ja"))["a.buy"], "切符を買う");
+  // pictures are to look at
+  await s.row("a.buy").locator('[data-nav="more"]').click();
+  await page.getByRole("menuitem", { name: "Pictures" }).click();
+  await page.getByRole("dialog", { name: "Pictures" }).getByText("No pictures yet").waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "Pictures" }).locator("input:visible, .shot--add:visible").count(), 0);
+  await s.close();
+});
+
+test("an action that is refused by now draws the page as it is now", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const mia = await world.join("mia", "review");
+  const s = await open(mia, world.slug);
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.act("approve");
+  const loud = await s.loud("Approve 5");
+  await world.give(mia, "translate", ["vi"]);
+  await loud.click();
+  assert.match(await s.message("You can’t do that now"), /You can translate Vietnamese here\./);
+  await s.page.locator('[data-action="pick-shown"][aria-checked="false"]').waitFor();
+  await s.box("a.buy").click();
+  assert.equal(await s.page.locator('[data-act="approve"]').count(), 0);
+  // nothing of the page before is in the way
+  await s.act("clear");
+  await (await s.loud("Clear 1 text")).click();
+  await s.message("1 text cleared");
+  await s.close();
+});
+
+// ---------- a phone ----------
+
+test("on a phone everything is large enough to press, and the bar takes the place of the rail", { skip: SKIP }, async () => {
+  const long = `settings.notifications.${"preferences_".repeat(8)}end`;
+  const world = await newWorld({ ...TRIP, [long]: { en: "A key that is long" } }, { tags: { ios: ["a.buy"], [`tag-${"x".repeat(56)}`]: ["a.buy"] } });
+  const s = await open(world.owner, world.slug, "/translations", { width: 390, height: 844, touch: true });
+  const { page } = s;
+  const wide = () => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  const small = (sel) => page.locator(sel).evaluateAll((all) => all.filter((b) => b.getClientRects().length).map((b) => [b.getAttribute("aria-label") || b.textContent.trim(), b.offsetWidth, b.offsetHeight]).filter(([, w, h]) => w < 44 || h < 44));
+  await s.box("a.buy").tap();
+  assert.equal(await s.count(), "1 chosen");
+  assert.equal(await page.locator(".rail").isVisible(), false);
+  assert.deepEqual(await small('[data-nav="pick"], [data-action="pick-shown"], .dock button'), []);
+  assert.equal(await wide(), 0);
+  // what the bar has no room for is in a menu
+  assert.deepEqual((await page.locator(".dock .act:visible").allInnerTexts()).map((t) => t.trim()), ["Approve", "Fill", "Tag", "More"]);
+  for (const name of ["Move", "Copy from", "Clear", "Export", "Delete"]) {
+    await page.locator("[data-more-acts]").tap();
+    await page.getByRole("menuitem", { name }).tap();
+    await page.locator(".asks").waitFor();
+    assert.equal(await wide(), 0, name);
+    assert.deepEqual(await small(".asks button:not(.switch)"), [], name);
+    const dock = await page.locator(".dock").boundingBox();
+    assert.ok(dock.y >= 0 && dock.y + dock.height <= 844, `${name}: ${JSON.stringify(dock)}`);
+  }
+  await (await s.loud("Delete 1 string")).tap();
+  await s.message("1 string deleted");
+  await page.locator(".rail").waitFor();
+  await page.goto(`${BASE}/#/p/${world.slug}/trash`);
+  await page.locator(".gone[data-id]").waitFor();
+  assert.equal(await wide(), 0);
+  assert.deepEqual(await small(".gone button, .tools button"), []);
+  await page.locator("[data-restore]").tap();
+  await s.message("1 string back");
+  await s.close();
+});
