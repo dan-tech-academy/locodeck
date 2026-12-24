@@ -215,6 +215,18 @@ languages note <tag> ["text"]       what a translator into this language has to 
 - Settings of the project: each check as an error, a warning or off, for all languages or for one; the note of each language; whether the memory fills by itself, and whether other projects get its texts.
 - Account: the memory from files: import and export of TMX, search, delete.
 
+## Reviews
+
+Three people who had not written any of it looked at the whole difference to 0.8.0 on 2026-12-24, each at one part. None of them found something that had to stop the release. What they said to fix before it is fixed:
+
+| Part | Found | Now |
+|---|---|---|
+| Server | A lookup read every base text of the project once for each string that was saved. A fill could be stored for a base text that had changed meanwhile. Automatic translation reached fewer languages than before, since it looked at its drafts again too early. A connected app could delete the memory. | Fixed, each with a test |
+| Checks and CLI | `qa --fix` changed right texts: links of the same page in another language, a "?" that a language leaves out, words that are doubled on purpose. A plural that prints its count was told to be missing a number. One text of 99,000 characters stopped the checks of a whole language. Control characters in a text reached the terminal. | Such findings are said without a fix. The same text takes 0.6 seconds. Nothing reaches the terminal raw, and `--fix` lists what it changed |
+| Dashboard | Proofread could not be used with 100 languages. In a list of base texts Fix changed other languages. Findings of the base text were counted in one place and not in others. A failed request left the page looking for ever. The page Checks was 18 pixels too wide on tablets. | Fixed, each with a test or a new picture |
+
+Measured after that: of 534 fixes that were offered for texts broken on purpose, 415 bring back the very text that was there before. Among 150 good translations in 12 languages two had a finding, and both were true.
+
 ## Pieces
 
 | Piece | Owns |

@@ -24,10 +24,10 @@ A reviewed text that changes goes back to `translated`, and a text saved without
 
 Strings is a grid with one row for each key and one column for each language.
 
-- The filters All, Missing, Review and Done choose what you see, and Search looks in keys and texts.
+- The filters All, Missing, Review, Done and To fix choose what you see, and Search looks in keys and texts.
 - Languages shown chooses the columns.
 - Press the namespace of a string to see only that namespace.
-- The menu of a row copies the key, edits its name and note, holds its pictures and deletes it. A deleted string goes to [the trash](/docs/bulk-actions#the-trash).
+- The menu of a row copies the key, edits its name, note and limit, holds its pictures and deletes it. A deleted string goes to [the trash](/docs/bulk-actions#the-trash).
 - The boxes choose rows, to [approve or change many strings](/docs/bulk-actions#change-many-strings) at once.
 
 Open a text to edit it. The placeholders it has to keep are buttons, and so are the words of [the glossary](/docs/glossary) that its base text holds. Fill asks AI, and what you typed is saved when you leave. Approve marks it as reviewed, and pressing it again takes that back.
@@ -96,7 +96,7 @@ Plural forms are those the language uses for the whole numbers from 0 to 200, so
 
 ### See what they find
 
-In the dashboard, Checks lists the findings of a project by kind, and an open string shows its own under each text. In a terminal, `locodeck qa` checks every string in every language:
+In the dashboard, Checks lists the findings of a project by kind, To fix on Strings lists the texts they are in, and an open string shows its own under each text. Findings in base texts are listed for whoever can edit those. In a terminal, `locodeck qa` checks every string in every language:
 
 ```text
 $ locodeck qa
@@ -162,7 +162,7 @@ This takes the right to manage the project. `locodeck settings` shows what each 
 
 ### A limit for a string
 
-A button has room for a few words. Give a string the most characters a text may have, and `too_long` finds every translation that has more. Set it in the open string, with `max_length` in the [REST API](/docs/rest-api#keys-and-translations), or let an agent do it with `update_key`.
+A button has room for a few words. Give a string the most characters a text may have, and `too_long` finds every text that has more. Choose Edit in the menu of its row, set `max_length` in the [REST API](/docs/rest-api#keys-and-translations), or let an agent do it with `update_key`.
 
 ## Let AI read for spelling and grammar
 
@@ -176,7 +176,7 @@ locodeck qa --lang vi --spelling
 this will read 45 texts in vi with AI, for 134 AI credits
 ```
 
-It asks before it begins. In a script, add `--yes`. What it finds stands with the other findings until the text changes, and a text that was read once is not read again before that. In the dashboard, press Read under Checks.
+It asks before it begins. In a script, add `--yes`. What it finds stands with the other findings until the text changes, and a text that was read once is not read again before that. In the dashboard, press Proofread under Checks.
 
 It misses mistakes, more in some languages than in others. In a trial with mistakes planted on purpose, it found:
 

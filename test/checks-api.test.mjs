@@ -128,6 +128,19 @@ test("the severity of a check, for the project and over that for a language", op
   }
 });
 
+test("the checks can be asked about some strings by their ids, which leave the others out", options, async () => {
+  const db = await project({ a: { en: "Save  it", vi: "Lưu nó" }, b: { en: "Go  on", vi: "Tiếp" }, c: { en: "Back", vi: "Quay  lại" } });
+  const ids = Object.fromEntries(rows(db, "SELECT key, id FROM keys").map(({ key, id }) => [key, id]));
+  const about = async (query) => (await ok(db, "GET", `/qa?${query}`)).data.map((row) => row.key);
+  assert.deepEqual(await about("language=en"), ["a", "b"]);
+  assert.deepEqual(await about(`language=en&ids=${ids.b},${ids.c}`), ["b"]);
+  assert.deepEqual(await about(`language=vi&ids=${ids.a},${ids.c},gone`), ["c"]);
+  assert.deepEqual(await about("language=vi&ids=gone"), []);
+  // it goes along with the other filters
+  assert.deepEqual(await about(`language=en&namespace=shop&ids=${ids.b}`), []);
+  for (const none of ["", ",", Array(201).fill("x").join()]) assert.deepEqual(await problem(db, "GET", `/qa?language=en&ids=${none}`), [400, "validation"], none.slice(0, 5));
+});
+
 test("lists say on request what the checks find in the texts of their page", options, async () => {
   const db = await project({ a: { en: "Save the the file", vi: "Lưu  tệp" }, b: { en: "Open" }, c: { en: "Close", vi: "Đóng" } });
   const plain = await ok(db, "GET", "/translations?language=vi");

@@ -243,7 +243,8 @@ function enoughForToday(err) {
   return { title: "Enough AI for today", detail: `${who} has used its ${fmtNumber(limit)} characters.${time ? ` More at ${time}.` : ""}` };
 }
 
-export function mtErrorMessage(err) {
+// What to say when AI did not do what it was asked for; `title` where the error has no words of its own.
+export function mtErrorMessage(err, title = "Didn’t fill") {
   if (isPlanLimit(err)) return { title: planLimitTitle(err), detail: err.message };
   if (err?.code === "quota_exceeded") return enoughForToday(err);
   if (err?.code === "rate_limited") return { title: "Too fast", detail: err.message };
@@ -251,7 +252,7 @@ export function mtErrorMessage(err) {
     return { title: "AI is not answering", detail: "Your strings are unchanged." };
   }
   if (err?.status === 403) return { title: "Not allowed", detail: err.message };
-  return { title: "Didn’t fill", detail: err?.message || "Unknown error" };
+  return { title, detail: err?.message || "Unknown error" };
 }
 
 // The model works through one namespace at a time, so this finds the first one, not among `done`,
