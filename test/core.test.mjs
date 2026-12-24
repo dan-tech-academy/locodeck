@@ -1628,7 +1628,7 @@ test("automatic translation gives back what it holds when the model fails", { sk
 test("automatic translation is over before Cloudflare ends it, also when the model never answers", { skip: NO_ROUTE }, async (t) => {
   const db = database();
   automatic(db);
-  db.sqlite.exec("INSERT INTO languages (id, project_id, tag, name, is_base) SELECT 'lang-' || value, 'project-1', value, value, 0 FROM json_each('[\"de\", \"fr\", \"ja\"]')");
+  db.sqlite.exec("INSERT INTO languages (id, project_id, tag, name, is_base) SELECT 'lang-' || value, 'project-1', value, value, 0 FROM json_each('[\"de\", \"fr\", \"ja\", \"ko\", \"pl\", \"sv\"]')");
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   let asked = 0;
   let over = false;
@@ -1640,8 +1640,8 @@ test("automatic translation is over before Cloudflare ends it, also when the mod
   }
   await done;
   assert.ok(seconds <= 28, `it took ${seconds} seconds`);
-  // two languages, each asked for twice; the other three did not begin
-  assert.equal(asked, 4);
+  // six languages side by side, each asked for twice; the other two did not begin
+  assert.equal(asked, 12);
   assert.deepEqual([machineTexts(db), balances(db).plan_credits, charsUsed(db)], [[], 100, 0]);
 });
 

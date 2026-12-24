@@ -9,8 +9,9 @@ import { BACKGROUND_CALL_SECONDS, translateTexts } from "./translate.ts";
 import type { Bindings } from "./types.ts";
 import { fireWebhookEvents } from "./webhooks.ts";
 
-// each language can have six calls of the model under way
-const LANGUAGES_AT_ONCE = 2;
+// A Worker holds at most six connections open at a time, and the seconds of a call of the model run also
+// while it waits for one. A language seldom needs more than one call here: a request brings at most 40 texts.
+const LANGUAGES_AT_ONCE = 6;
 // Cloudflare ends what a request does after its response when 30 seconds have passed. A language that is
 // not done by GIVE_UP_MS is given up, so that the credits and characters it holds go back in time. Most
 // calls of the model take less than 8 seconds, so a language that would begin later than LAST_START_MS
@@ -24,8 +25,8 @@ type Gap = { language: { id: string; tag: string }; strings: Source[] };
 const sum = (strings: Source[], of: "credits" | "chars") => strings.reduce((n, s) => n + s[of], 0);
 
 /**
- * Translates the base texts of these keys into every language where they have no translation, a language
- * at a time with all its keys. The number of D1 queries grows with the languages, not with the keys: a
+ * Translates the base texts of these keys into every language where they have no translation, each
+ * language with all its keys at once. The number of D1 queries grows with the languages, not with the keys: a
  * request has a limited number of them, and this work shares it.
  *
  * With plans on, each text costs the project owner's AI credits, one per source word, taken before the
