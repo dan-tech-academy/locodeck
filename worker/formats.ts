@@ -251,14 +251,15 @@ function xmlEscape(s: string): string {
     .replace(/'/g, "&apos;");
 }
 
-// The inline elements of XLIFF 1.2 stand in a text as they are written: Hi <x id="1"/>. This finds what
-// looks like one and can stand in a file as it is: no prefix and no namespace, which the new file would
-// not declare, and no & or < in a value.
-const INLINE = new Set(["g", "x", "bx", "ex", "bpt", "ept", "ph", "it", "sub", "mrk"]);
+// The inline elements of XLIFF 1.2 stand in a text as they are written: Hi <x id="1"/>. <mrk> is not among
+// them: translation tools put it around a sentence or a term, and it is no part of the app's text. This
+// finds what looks like one and can stand in a file as it is: no prefix and no namespace, which the new
+// file would not declare, and no & or < in a value.
+const INLINE = new Set(["g", "x", "bx", "ex", "bpt", "ept", "ph", "it", "sub"]);
 const VALUE = ['"', "'"].map((quote) => `${quote}(?:[^${quote}<&]|&(?:amp|lt|gt|quot|apos|#\\d+|#x[\\da-fA-F]+);)*${quote}`).join("|");
 const INLINE_TAG = new RegExp(`<(/?)(${[...INLINE].join("|")})((?:\\s+(?!xmlns\\b)(?:xml:)?[A-Za-z_][\\w.-]*\\s*=\\s*(?:${VALUE}))*)\\s*(/?)>`, "g");
 // what tells an inline element from a tag of HTML
-const hasId = (name: string, attrs: string) => attributeNames(attrs).some((attr) => (name === "mrk" ? attr === "mid" || attr === "mtype" : attr === "id"));
+const hasId = (attrs: string) => attributeNames(attrs).includes("id");
 // those that hold code of the app, where <sub>, which has no id in XLIFF, marks a text to translate
 const CODE = new Set(["bpt", "ept", "ph", "it"]);
 
@@ -275,7 +276,7 @@ function inlineTags(text: string): RegExpExecArray[] {
     while (around.length && around[around.length - 1].end < tag.index) around.pop();
     const [, , name, attrs] = tag;
     const inCode = name === "sub" && CODE.has(around[around.length - 1]?.name);
-    if (!inCode && !hasId(name, attrs)) continue;
+    if (!inCode && !hasId(attrs)) continue;
     elements.add(tag).add(end);
     if (end !== tag) around.push({ name, end: end.index });
   }
@@ -293,8 +294,8 @@ function writeInline(text: string): string {
   return out + xmlEscape(text.slice(at));
 }
 
-// The other way round. Comments and elements that XLIFF does not have there are passed over, but not
-// the text in them.
+// The other way round. Comments, <mrk> and elements that XLIFF does not have there are passed over, but
+// not the text in an element.
 function readInline(content: string): string {
   let out = "";
   for (let at = 0; at < content.length; at = NODE.lastIndex) {

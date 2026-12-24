@@ -173,7 +173,6 @@ test("XLIFF: inline elements stay as they are written, and are written back as e
     "<bx id='1' ctype=\"x > y\"/>caf&#233;<ex id='1'/>",
     '<bpt id="1">&lt;b&gt;</bpt>fat<ept id="1">&lt;/b&gt;</ept>',
     '<ph id="1">&lt;img alt="<sub>A bus</sub>"&gt;</ph><it id="2" pos="open">{0}</it>',
-    '<mrk mtype="seg" mid="1">One.</mrk> <mrk mtype="protected">Two</mrk >',
     '<g id="1">a<g id="2"><x\n  id="3" /></g></g>',
     // a tag as text beside the same one as an element
     '&lt;g id="1"&gt; <g id="1">b</g> &lt;x <x id="1"/>',
@@ -186,6 +185,8 @@ test("XLIFF: inline elements stay as they are written, and are written back as e
     assert.equal(plain(targetOf(text)), plain(content));
   }
   assert.equal(textOf(contents[0]), contents[0]);
+  // the marks of a translation tool are no part of the text, but what they stand around is
+  assert.equal(textOf('<mrk mtype="seg" mid="1">Hi <x id="1"/>.</mrk> <mrk mtype="protected">Two</mrk >'), 'Hi <x id="1"/>. Two');
   assert.equal(textOf(contents[3]), '<bpt id="1"><b></bpt>fat<ept id="1"></b></ept>');
   // plain characters that read like a whole element become one in the file, and the text stays the same
   assert.equal(textOf('&lt;x id="1"/&gt;'), '<x id="1"/>');
@@ -199,7 +200,7 @@ test("XLIFF: a tag of a text that is no inline element is written as text", () =
     'an <x id="1"> alone',
     "<g>no id</g>",
     "H<sub>2</sub>O",
-    '<mrk id="1">no mid</mrk>',
+    '<mrk mtype="seg" mid="1">One.</mrk>',
     '</g><g id="1">',
     '<x id="1" id="2"/>',
     '<x id="1" title="a & b"/>',
@@ -215,7 +216,7 @@ test("XLIFF: a tag of a text that is no inline element is written as text", () =
     assert.equal(textOf(targetOf(text)), text);
   }
   // each closed in its turn: what crosses is text
-  assert.equal(targetOf('<g id="1">a<mrk mid="2">b</g>c</mrk>'), '<g id="1">a&lt;mrk mid=&quot;2&quot;&gt;b</g>c&lt;/mrk&gt;');
+  assert.equal(targetOf('<g id="1">a<it id="2">b</g>c</it>'), '<g id="1">a&lt;it id=&quot;2&quot;&gt;b</g>c&lt;/it&gt;');
   assert.equal(targetOf('<g id="1"><g>a</g></g>'), '<g id="1">&lt;g&gt;a&lt;/g&gt;</g>');
   assert.equal(targetOf('<ph id="1"><sub>a</sub>'), "&lt;ph id=&quot;1&quot;&gt;&lt;sub&gt;a&lt;/sub&gt;");
 });

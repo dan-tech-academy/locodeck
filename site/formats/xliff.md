@@ -35,9 +35,7 @@ Only strings that have a translation are in the file. Fill the gaps with machine
 - A unit without any `<target>` is left out and named, and locodeck keeps the text it has. In the file of your base language, the `<source>` is the text.
 - Inline tags such as `<x id="1"/>` and `<g id="2">` stay in the text as they are written, and an export writes them back as tags. The [QA checks](/docs/review-and-qa#qa-checks) do not look for a lost one.
 - CDATA sections and entities such as `&#233;` are read as their characters.
-- Notes and states are ignored.
-
-> Tags that only mark a sentence, such as `<mrk mtype="seg">`, stay in the text as well. Ask the agency for a file without them.
+- Notes, states and the marks of translation tools, such as `<mrk mtype="seg">`, are ignored. The text inside a mark is kept.
 
 An export is a new file with one `<file>` element. It does not carry over the names, notes or attributes of a file you imported.
 
