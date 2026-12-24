@@ -203,7 +203,8 @@ test("tools cover the translation workflow end to end", async () => {
   const catalog = await ok(client, "export_translations", { project, format: "xcstrings", namespace: "app" });
   assert.equal(JSON.parse(catalog.content).strings.start.localizations.vi.stringUnit.value, "Đi thôi");
   assert.match(await toolError(client, "export_translations", { project, format: "po" }), /Missing required argument: language/);
-  assert.match(await toolError(client, "export_translations", { project, language: "vi", data: "{}" }), /leave out data/);
+  const nested = await ok(client, "export_translations", { project, language: "vi", format: "json", data: '{\n    "home": { "title": "Cũ" }\n}\n' });
+  assert.ok(nested.content.startsWith('{\n    "home": { "title": "Trang chủ"'), nested.content);
 
   await ok(client, "update_key", { project, key: "home.title", description: "Main heading of the home screen" });
   const keyRow = await ok(client, "list_translations", { project, q: "home.title" });

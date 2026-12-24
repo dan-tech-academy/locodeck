@@ -5,7 +5,7 @@
 
 import { QA_CODES } from "./findings.ts";
 import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
-import { MOBILE_FORMATS } from "./mobile/index.ts";
+import { FORMAT_IDS } from "./formats/index.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS, type Permission } from "./permissions.ts";
 import { DEFAULT_SEVERITIES } from "./qa.ts";
@@ -2392,7 +2392,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- import, export, machine translation -----
   FileFormat: {
     type: "string",
-    enum: ["json", "flat-json", "csv", "po", "xliff", ...MOBILE_FORMATS],
+    enum: [...FORMAT_IDS],
     description: text(
       "json: nested objects, keys joined with dots. A key that begins others (nav, nav.map) stands beside them.",
       "flat-json: one object mapping key to text.",

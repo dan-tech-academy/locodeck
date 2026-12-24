@@ -1798,7 +1798,7 @@ test("sign-in settings: no browser check unless the instance turns Turnstile on,
   assert.equal(signup.status, 201, JSON.stringify(signup.body));
 });
 
-test("gettext plural entries are refused, and the context of an entry is part of its key", async () => {
+test("a gettext plural is one string, and the context of an entry is part of its key", async () => {
   const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "PO edges", slug: "po-edges" } });
   assert.equal(created.status, 201);
   const po = [
@@ -1826,21 +1826,17 @@ test("gettext plural entries are refused, and the context of an entry is part of
   const plural = [
     'msgid "po.files"',
     'msgid_plural "po.files"',
-    'msgstr[0] "{n} file"',
-    'msgstr[1] "{n} files"',
+    'msgstr[0] "%d file"',
+    'msgstr[1] "%d files"',
     "",
     'msgid "po.ok"',
     'msgstr "OK"',
     "",
   ].join("\n");
-  const refused = await api("/v1/projects/po-edges/import", { method: "POST", token: state.token, body: { language: "en", format: "po", data: plural } });
-  assert.equal(refused.status, 400);
-  assert.equal(refused.body.error.code, "validation");
-  assert.match(refused.body.error.message, /^Gettext plural entries are not supported \(1: "po\.files"\)\. Write each as one ICU plural message/);
-  assert.equal(refused.body.error.details.plural_entries, 1);
-  // nothing from the refused file was written
-  const keys = await api("/v1/projects/po-edges/keys", { token: state.token });
-  assert.deepEqual(keys.body.data.map((k) => k.key).sort(), ["menu␄po.open", "toolbar␄po.save"]);
+  const counted = await api("/v1/projects/po-edges/import", { method: "POST", token: state.token, body: { language: "en", format: "po", data: plural } });
+  assert.deepEqual([counted.status, counted.body.created_keys, counted.body.left_out], [200, 2, []]);
+  const all = await api("/v1/projects/po-edges/export?language=en&format=flat-json", { token: state.token });
+  assert.equal(all.body["po.files"], "{count, plural, one {%d file} other {%d files}}");
 
   assert.equal((await api("/v1/projects/po-edges", { method: "DELETE", token: state.token })).status, 200);
 });

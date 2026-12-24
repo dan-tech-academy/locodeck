@@ -3,16 +3,16 @@
 import { editMembers, jsonStyle, readJson, tooManyValues, writeJson } from "../mobile/json-text.ts";
 import type { JsonMember, JsonStyle, JsonTree, JsonValue } from "../mobile/json-text.ts";
 import { applyEdits } from "../mobile/shared.ts";
-import type { Edit, FileStrings, WrittenFile } from "../mobile/shared.ts";
+import type { Edit, FileEntry, FileStrings, WrittenFile } from "../mobile/shared.ts";
 import { err } from "../util.ts";
 import { changesFor, readNested } from "./nested.ts";
 import type { Changes, Dialect, Fresh, Member, Value } from "./nested.ts";
 import { I18NEXT } from "./placeholders.ts";
 import type { Task } from "./types.ts";
 
-export type Entry = { key: string; text: string; source?: string; ns?: string };
+type Entry = Pick<FileEntry, "key" | "text">;
 
-// ---------- nested JSON ----------
+// ---------- reading ----------
 
 // deeper than the groups of any app, and far from where a function can call itself no more
 const MAX_DEPTH = 100;
@@ -20,7 +20,7 @@ const MAX_VALUES = 200_000;
 const tooDeep = () => err(400, "validation", `data has groups more than ${MAX_DEPTH} deep`);
 
 // Refuses a file with more groups in each other, or more texts, before it is read as a whole
-export function checkSize(data: string): void {
+function checkSize(data: string): void {
   let depth = 0;
   let texts = 0;
   for (let at = 0; at < data.length; at++) {
@@ -36,7 +36,7 @@ export function checkSize(data: string): void {
   }
 }
 
-export function flattenJson(obj: unknown, prefix?: string, depth = 0): Entry[] {
+function flattenJson(obj: unknown, prefix?: string, depth = 0): Entry[] {
   if (depth > MAX_DEPTH) throw tooDeep();
   const out: Entry[] = [];
   if (obj === null || typeof obj !== "object" || Array.isArray(obj)) {
@@ -55,29 +55,7 @@ export function flattenJson(obj: unknown, prefix?: string, depth = 0): Entry[] {
   return out;
 }
 
-// A key can be a text or a group, not both. Where a key is the beginning of others (nav, nav.map), it
-// keeps its place and they stand beside it with their dots: {"nav": "...", "nav.map": "..."}. No order
-// of the keys changes that, and flattenJson gives the same keys back.
-// Objects without a prototype: a key such as "__proto__.x" becomes a nested key like any other,
-// instead of reaching Object.prototype, which every request in the isolate shares.
-export function unflattenJson(entries: Entry[]): Record<string, unknown> {
-  const root: Record<string, unknown> = Object.create(null);
-  const keys = new Set(entries.map((e) => e.key));
-  for (const { key, text } of entries) {
-    let node = root;
-    let from = 0;
-    for (let dot = key.indexOf("."); dot >= 0 && !keys.has(key.slice(0, dot)); dot = key.indexOf(".", from)) {
-      node = (node[key.slice(from, dot)] ??= Object.create(null)) as Record<string, unknown>;
-      from = dot + 1;
-    }
-    node[key.slice(from)] = text;
-  }
-  return root;
-}
-
-// ---------- flat JSON ----------
-
-export function parseFlatJson(data: unknown): Entry[] {
+function parseFlatJson(data: unknown): Entry[] {
   if (data === null || typeof data !== "object" || Array.isArray(data)) {
     throw err(400, "validation", "flat-json data must be an object of key -> string");
   }
@@ -89,6 +67,23 @@ export function parseFlatJson(data: unknown): Entry[] {
     out.push({ key: k, text: v });
   }
   return out;
+}
+
+export function parseJson(data: string): unknown {
+  const text = data.replace(/^\uFEFF/, "");
+  checkSize(text);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw err(400, "validation", "data is not valid JSON");
+  }
+}
+
+export function readJsonFile(format: "json" | "flat-json", data: string): FileStrings {
+  const tree = parseJson(data);
+  const entries = format === "json" ? flattenJson(tree) : parseFlatJson(tree);
+  const keys = new Set(entries.map(({ key }) => key));
+  return { entries, unread: [], has: (key) => keys.has(key) };
 }
 
 // ---------- a file edited in place ----------

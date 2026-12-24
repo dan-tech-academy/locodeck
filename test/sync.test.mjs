@@ -112,6 +112,7 @@ test("an import with only_missing fills what is empty and keeps every text that 
     updated: 1,
     unchanged: 0,
     kept: 1,
+    format: "flat-json",
   });
   assert.deepEqual(await p.texts("vi"), { cancel: "Huỷ", save: "Lưu", title: "Tìm xe buýt" });
   assert.deepEqual(await p.history("title", "vi"), before, "a kept text gets no history");
@@ -132,6 +133,7 @@ test("an import with only_missing fills what is empty and keeps every text that 
     inserted: 0,
     updated: 1,
     unchanged: 0,
+    format: "flat-json",
   });
   // a switch in quotes is refused instead of guessed at
   for (const field of ["only_missing", "create_keys", "dry_run"]) {
@@ -161,7 +163,9 @@ test("a dry run writes nothing and names the keys only one side has", async () =
     inserted: 1,
     updated: 1,
     unchanged: 1,
+    format: "flat-json",
     dry_run: true,
+    file_languages: null,
     new_keys: ["save"],
     absent_keys: ["old"],
   });
@@ -588,7 +592,7 @@ test("push sends a file of more than 2,000 strings in parts, and answers as for 
   const done = await repo.json("push", "--prune");
   assert.deepEqual(done.results.map(({ dry_run, ...rest }) => rest), seen.results.map(({ dry_run, ...rest }) => rest));
   const counts = { total_entries: 2501, created_keys: 2500, inserted: 2500, updated: 1, unchanged: 0 };
-  assert.deepEqual(done.results[0], { language: "en", file: join("locales", "en.json"), namespace: "default", ...counts });
+  assert.deepEqual(done.results[0], { language: "en", file: join("locales", "en.json"), namespace: "default", ...counts, format: "json" });
   assert.deepEqual(done.pruned_keys, ["old"]);
   assert.deepEqual(await p.texts("en"), en);
   assert.deepEqual(await p.texts("vi"), { "list.k0000": "Một", "list.k2499": "Cuối" });
@@ -607,6 +611,10 @@ const LARGE = {
     file: "en.csv",
     data: `key,text\r\ntwice,First\r\n"a ""b"", c","One,\r\n\r\n""two"""\r\n${each((key, text) => `${key},${text}\r\n`)}\r\nno text\r\ntwice,Last`,
     texts: { ...many, twice: "Last", 'a "b", c': 'One,\r\n\r\n"two"' },
+    left_out: [
+      { key: "no text", language: "en", reason: "is not translated" },
+      { key: "twice", language: "en", reason: "is in more than one row, and the last one counts" },
+    ],
   },
   po: {
     file: "en.po",

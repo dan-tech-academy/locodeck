@@ -3,7 +3,7 @@ import { asDescription } from "../mobile/shared.ts";
 import type { IsGone, Strings } from "../mobile/shared.ts";
 
 // A string of the project, with its text per language tag. An empty text is not listed.
-export type ProjectString = { key: string; namespace?: string; description?: string; texts: Record<string, string> };
+export type ProjectString = { key: string; namespace?: string; description?: string; maxLength?: number; texts: Record<string, string> };
 
 // What to write into a file with one language in it.
 export type Task = {
@@ -11,6 +11,8 @@ export type Task = {
   strings: Strings;
   // what the project says about a string, by key
   about: ReadonlyMap<string, string>;
+  // how many characters a text may have, by key
+  limits: ReadonlyMap<string, number>;
   language: string;
   base: string;
   isGone: IsGone;

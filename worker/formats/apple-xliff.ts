@@ -5,7 +5,6 @@
 // Xcode passes over a unit that it did not export, so a string that the file does not have is left out.
 import { QUANTITIES, Unfit, applyEdits, asDescription, pluralMessage, pluralOf, reasonOf, refusal } from "../mobile/shared.ts";
 import type { Edit, FileStrings, WrittenFile } from "../mobile/shared.ts";
-import { XML_LIMITS } from "../mobile/xml.ts";
 import { fromMessage, numbered, toMessage, typeIn } from "./apple-format.ts";
 import type { AppleFormat } from "./apple-format.ts";
 import { mergeInto } from "./merge.ts";
@@ -82,7 +81,7 @@ function formatOf(texts: Map<string, string>): AppleFormat {
 // the same source text goes with it. `others` are left alone.
 type Unit = Group & { along: Group[]; others: Group[] };
 function readFile(data: string): { files: XliffFile[]; units: Map<string, Unit> } {
-  const { files, units: all } = readUnits(data, XML_LIMITS);
+  const { files, units: all } = readUnits(data);
   const units = new Map<string, Unit>();
   const sourceOf = (group: Group) => [...group.parts].map(([name, { source }]) => `${name}\n${plainText(data, source)}`).join("\n");
   const groups = groupsOf(all);

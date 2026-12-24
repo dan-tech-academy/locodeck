@@ -19,17 +19,17 @@ async function read(id, data, language = "en", base = "en") {
   return { ...file, texts: byKey(file.entries, "text"), notes: byKey(file.entries, "description"), spaces: byKey(file.entries, "namespace"), reasons: reasonsOf(file.unread) };
 }
 
-// Writes a project given as { language: { key: text } } into a file, with notes and namespaces by key, and
-// with the file of the base language as `source`.
-async function write(id, data, project, languages = ["en"], { base = "en", notes = {}, spaces = {}, source = null } = {}) {
+// Writes a project given as { language: { key: text } } into a file, with notes, namespaces and limits by
+// key, and with the file of the base language as `source`.
+async function write(id, data, project, languages = ["en"], { base = "en", notes = {}, spaces = {}, limits = {}, source = null, namespace } = {}) {
   const strings = new Map();
   for (const [language, texts] of Object.entries(project)) {
     for (const [key, text] of Object.entries(texts)) {
-      if (!strings.has(key)) strings.set(key, { key, namespace: own(spaces, key), description: own(notes, key), texts: Object.create(null) });
+      if (!strings.has(key)) strings.set(key, { key, namespace: own(spaces, key), description: own(notes, key), maxLength: own(limits, key), texts: Object.create(null) });
       if (text) strings.get(key).texts[language] = text;
     }
   }
-  const file = await fileFormat(id).write(data, [...strings.values()], languages, base, source);
+  const file = await fileFormat(id).write(data, [...strings.values()], languages, base, { source, namespace });
   return { ...file, reasons: reasonsOf(file.leftOut) };
 }
 
@@ -179,9 +179,11 @@ const SAMPLES = {
       "%d plant": "{count, plural, one {%d растение} few {%d растения} many {%d растений} other {%d растений}}",
       "menu\u2404Open": "Открыть",
       Help: 'Поливайте рано.\nНе в "полдень".',
+      // an empty text is one that clears a translation, as it always was
+      "Not yet": "",
     },
     notes: { "Good morning, %s!": NOON },
-    reasons: { Frost: /fuzzy/, "Not yet": /not translated/ },
+    reasons: { Frost: /fuzzy/ },
     change: ["menu\u2404Open", 'От"крыть', 'msgstr "Открыть"', 'msgstr "От\\"крыть"'],
   },
   xliff: {
@@ -267,10 +269,10 @@ test("the list of formats is complete, and each says what its files are", () => 
     assert.match(format.contentType, /^(?:text|application)\/[\w.+-]+(?:; charset=utf-8)?$/);
     assert.equal(format.binary, id === "xlsx");
     assert.equal(format.holds, ["csv", "xlsx", "xcstrings"].includes(id) ? "all" : "one");
-    assert.equal(typeof format.languagesOf === "function", format.holds === "all");
+    assert.equal(typeof format.contents === "function", format.holds === "all");
   }
   assert.throws(() => fileFormat("doc"), /format must be one of: json, flat-json, i18next/);
-  assert.throws(() => fileFormat("__proto__"), { status: 400 });
+  assert.throws(() => fileFormat("__proto__"), { status: 400, details: { field: "format" } });
 });
 
 for (const [id, { file, language = "en", texts, notes = {}, reasons = {}, change }] of Object.entries(SAMPLES)) {
@@ -284,14 +286,15 @@ for (const [id, { file, language = "en", texts, notes = {}, reasons = {}, change
     for (const key of [...Object.keys(texts), ...Object.keys(reasons)]) assert.ok(found.has(key), key);
     assert.ok(!found.has("nothing of the kind"));
 
-    // into a file that is not there yet
+    // into a file that is not there yet, which has only the strings with a text
+    const filled = Object.fromEntries(Object.entries(texts).filter(([, text]) => text));
     const project = { en: texts, [language]: texts };
     const more = { notes, spaces: found.spaces };
     const fresh = await write(id, null, project, [language], more);
     assert.deepEqual(fresh.reasons, {});
-    assert.equal(fresh.total, Object.keys(texts).length);
+    assert.equal(fresh.total, Object.keys(filled).length);
     const again = await read(id, fresh.data, language);
-    assert.deepEqual(again.texts, texts);
+    assert.deepEqual(again.texts, filled);
     assert.deepEqual(again.reasons, {});
     assert.deepEqual(again.spaces, found.spaces);
     if (!NO_NOTES.includes(id)) assert.deepEqual(again.notes, id === "arb" ? {} : notes);
@@ -299,7 +302,7 @@ for (const [id, { file, language = "en", texts, notes = {}, reasons = {}, change
     // into the file it came from, which has nothing to change
     const same = await write(id, data, project, [language], more);
     assert.deepEqual(same.data, data);
-    assert.equal(same.total, Object.keys(texts).length);
+    assert.equal(same.total, Object.keys(filled).length);
     if (!change) return;
 
     const [key, to, was, now] = change;
@@ -499,7 +502,7 @@ test("resx: the comment is the description, and what is for the designer is left
 
 test("csv: several languages, in the columns and with the signs that the file has", async () => {
   const data = 'key;en;"vi"\r\na;"x; y";\r\nb;B;"Bê"\r\n';
-  assert.deepEqual(await fileFormat("csv").languagesOf(data), ["en", "vi"]);
+  assert.deepEqual(await fileFormat("csv").contents(data), { languages: ["en", "vi"], total: 2 });
   const vi = await read("csv", data, "vi");
   assert.deepEqual([vi.texts, vi.reasons], [{ b: "Bê" }, { a: "is not translated" }]);
   await assert.rejects(read("csv", data, "ja"), /no column for ja.*en, vi/);
@@ -507,9 +510,14 @@ test("csv: several languages, in the columns and with the signs that the file ha
   assert.equal(more.data, 'key;en;"vi";ja\r\na;"x; y";x;\r\nb;B;"";日\r\nc;C;"=1;2";\r\n');
   assert.equal(more.total, 6);
 
-  // one language, as it always was
-  assert.equal((await write("csv", null, { vi: { a: "1,2", b: 'x"y' } }, ["vi"])).data, 'key,text\na,"1,2"\nb,"x""y"\n');
-  assert.deepEqual((await read("csv", "key,text\na,A\nb,\n", "vi")).texts, { a: "A", b: "" });
+  // one language, as it always was: a list of one is a table that can get others
+  const one = { vi: { a: "1,2", b: 'x"y' } };
+  assert.equal((await write("csv", null, one, "vi", { spaces: { a: "web" }, notes: { a: "First" } })).data, 'key,text\na,"1,2"\nb,"x""y"\n');
+  assert.equal((await write("csv", null, one, ["vi"])).data, 'key,vi\na,"1,2"\nb,"x""y"\n');
+  const twice = await read("csv", "key,text\na,First\nb,\nc\n  \na,A\n", "vi");
+  assert.deepEqual([twice.texts, twice.reasons], [{ a: "A", b: "" }, { a: "is in more than one row, and the last one counts", c: "is not translated" }]);
+  assert.equal((await write("csv", "key,vi\na,First\na,A\n", { vi: { a: "Á" } }, ["vi"])).data, "key,vi\na,First\na,Á\n");
+  assert.deepEqual((await read("csv", " \n", "vi")).texts, {});
   assert.equal((await write("csv", "key,text\na,A\n", { vi: { a: "Á" } }, ["vi"])).data, "key,text\na,Á\n");
 
   await assert.rejects(read("csv", 'key,en\na,"open'), (e) => e.status === 400 && /never closed \(line 2\)/.test(e.message));
@@ -517,6 +525,8 @@ test("csv: several languages, in the columns and with the signs that the file ha
   const spaces = { a: "web" };
   assert.equal((await write("csv", null, { en: { a: "A", b: "B" } }, ["en"], { spaces })).data, "key,namespace,en\na,web,A\nb,default,B\n");
   assert.match((await write("csv", "key,en\n", { en: { a: "A" } }, ["en"], { spaces })).reasons.a, /namespace web/);
+  // a file that names no namespace has the strings of the one that is asked for
+  assert.equal((await write("csv", "key,en\na,Old\n", { en: { a: "A" } }, ["en"], { spaces, namespace: "web" })).data, "key,en\na,A\n");
 });
 
 const partsOf = async (data) => {
@@ -526,7 +536,7 @@ const partsOf = async (data) => {
 
 test("xlsx: only the cells that differ change in a workbook, and each text is a text", async () => {
   const data = new Uint8Array(sample("table.xlsx"));
-  assert.deepEqual(await fileFormat("xlsx").languagesOf(data), ["en", "vi"]);
+  assert.deepEqual(await fileFormat("xlsx").contents(data), { languages: ["en", "vi"], total: 5 });
   const [en, vi] = [await read("xlsx", data), await read("xlsx", data, "vi")];
   assert.deepEqual(vi.texts, { hello: "Chào {name}!", plants: "{count, plural, other {# cây}}", sum: "=1+1", year: "2026" });
   assert.deepEqual(vi.reasons, { quote: "is not translated" });
@@ -644,7 +654,7 @@ test("po: contexts, notes, the fuzzy flag and the header", async () => {
     replaced(old, '"Language: vi\\n"\n', '"Language: vi\\n"\n"Plural-Forms: nplurals=1; plural=0;\\n"\n\n#. In a garden\nmsgid "beds"\nmsgid_plural "%d beds"\nmsgstr[0] "%d luống"\n\nmsgctxt "menu"\nmsgid "Cut"\nmsgstr "Cắt"\n'),
   );
   // in the base language the msgid is the text, unless it is a name
-  assert.deepEqual((await read("po", 'msgid "Open"\nmsgstr ""\n\nmsgid "menu.open"\nmsgstr ""\n')).texts, { Open: "Open" });
+  assert.deepEqual((await read("po", 'msgid "Open"\nmsgstr ""\n\nmsgid "menu.open"\nmsgstr ""\n')).texts, { Open: "Open", "menu.open": "" });
   await assert.rejects(read("po", 'msgid "a"\nmsgstr "x\n'), (e) => e.status === 400 && /line 2/.test(e.message));
   const python = '#, python-format\nmsgid "%(n)d bed"\nmsgid_plural "%(n)d beds"\nmsgstr[0] ""\nmsgstr[1] ""\n';
   assert.match((await write("po", python, { en: { "%(n)d bed": "{n, plural, one {# of # bed} other {# beds}}" } })).data, /msgstr\[0\] "%\(n\)d of %\(n\)d bed"/);
@@ -756,6 +766,12 @@ test("a string that two namespaces have goes in once, and the other is named", a
     if (id === "ios-stringsdict") continue;
     const { data, leftOut } = await format.write(null, strings, ["en"], "en");
     const { entries } = await format.read(data, "en", "en");
+    if (id === "xliff") {
+      assert.deepEqual([byKey(entries, "text"), leftOut], [{ "web:a": "Web", "default:a": "Default", "same:a": "Default" }, []]);
+      const inPlace = await format.write((await write(id, null, { en: { b: "B" } })).data, strings, ["en"], "en");
+      assert.deepEqual(byKey((await format.read(inPlace.data, "en", "en")).entries, "text"), { b: "B", a: "Default" });
+      continue;
+    }
     if (["csv", "xlsx"].includes(id)) {
       assert.deepEqual([entries.map(({ namespace, text }) => [namespace, text]), leftOut], [[["web", "Web"], ["default", "Default"], ["same", "Default"]], []]);
       continue;

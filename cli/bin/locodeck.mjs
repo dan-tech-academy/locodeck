@@ -1567,6 +1567,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
       }
       delete res.new_keys;
       delete res.absent_keys;
+      delete res.file_languages;
     }
     results.push({ language: f.lang, file: f.file, ...res });
     if (!jsonMode) {
