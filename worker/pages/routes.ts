@@ -20,7 +20,7 @@ type Ctx = Context<Env>;
 export const pageRoutes = new Hono<Env>();
 
 // Bundled as text, which only the Worker can load.
-const libraryOf = async ({ origin }: Owner): Promise<Library> => (await import("./content.ts")).siteLibrary(origin);
+const libraryOf = async (owner: Owner): Promise<Library> => (await import("./content.ts")).siteLibrary(owner);
 
 // The addresses in the pages are written with SITE_URL, so every other host the instance answers at
 // names the one address search engines should keep.

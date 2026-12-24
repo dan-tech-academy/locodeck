@@ -28,10 +28,12 @@ export function siteTop({ page = "", tone = "primary", cls = "top--page", site =
   </header>`;
 }
 
-const FOOT = [["/docs", "Docs"], ["/formats", "Formats"], ["/features", "Features"], ["/compare", "Compare"], ["/blog", "Blog"], ["/pricing", "Pricing"], ["/terms", "Terms"], ["/privacy", "Privacy"], [REPO_URL, "GitHub"]];
+const FOOT = [["/docs", "Docs"], ["/formats", "Formats"], ["/features", "Features"], ["/compare", "Compare"], ["/blog", "Blog"], ["/pricing", "Pricing"], ["/terms", "Terms"], ["/privacy", "Privacy"]];
 
-export function siteFoot() {
-  return html`<footer class="foot"><span>locodeck</span>${FOOT.map(([href, label]) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`)}</footer>`;
+// `site` is who runs the instance, with the address of its status page if it has one.
+export function siteFoot(site) {
+  const links = [...FOOT, ...(site?.status_url ? [[site.status_url, "Status"]] : []), [REPO_URL, "GitHub"]];
+  return html`<footer class="foot"><span>locodeck</span>${links.map(([href, label]) => html`<a class="btn btn--text btn--sm" href="${href}">${label}</a>`)}</footer>`;
 }
 
 export const githubButton = (label = "GitHub", cls = "btn--ink btn--lg") => html`<a class="btn ${cls}" href="${REPO_URL}">${icon("github")}<span>${label}</span></a>`;

@@ -21,7 +21,7 @@ export function planHref(plan, { interval = "", signedIn = false } = {}) {
 }
 
 export const PRICING_FAQ = [
-  { question: "Is the free plan really free?", answer: "Yes. 20,000 words and 100 AI credits a month for one person, with every feature, for as long as you like. No card is asked for." },
+  { question: "Is the free plan really free?", answer: "Yes. 20,000 words and 100 AI credits a month for one person, with every feature, glossary included, for as long as you like. No card is asked for." },
   { question: "What counts as a word?", answer: "Every word of every translation you store, in all projects and languages. The texts of the base language count too." },
   { question: "What is an AI credit?", answer: "One credit translates one word into one language. Each plan gets new credits every month, and packs you buy do not expire." },
   { question: "What do the people on my team cost?", answer: "On Plus and Pro each person you invite costs one seat, $9 a month. The Free plan is for one person." },
@@ -51,10 +51,11 @@ function pricesFor({ catalog, account = null, signedIn = false }) {
   return { plans, packs, current, sellsYears, sellsSeats: plans.some((p) => p.seat_price), from, cta };
 }
 
-const framed = (inner, site) => html`<div class="site">${siteTop({ page: "/pricing", site })}${inner}${site ? siteFoot() : ""}</div>`;
+const framed = (inner, site) => html`<div class="site">${siteTop({ page: "/pricing", site })}${inner}${site ? siteFoot(site) : ""}</div>`;
 
-// The page as it looks before anyone touches it, for one person paying by the year.
-export function pricingPage({ catalog, site = true, account = null, signedIn = false }) {
+// The page as it looks before anyone touches it, for one person paying by the year. `site` is who runs
+// the instance, or null where it has no public pages.
+export function pricingPage({ catalog, site = null, account = null, signedIn = false }) {
   const { plans, packs, current, sellsYears, sellsSeats, from, cta } = pricesFor({ catalog, account, signedIn });
   const seen = { people: 1, yearly: sellsYears };
   const packSizes = packRow(packs, PACK_SIZES);
@@ -92,7 +93,7 @@ export async function render(ctx) {
   let catalog = ctx.served ? servedData()?.catalog : null;
   let account = null;
   if (!catalog || getToken()) {
-    const site = Boolean((await getAuthConfig()).site);
+    const { site } = await getAuthConfig();
     if (!ctx.served) root.innerHTML = String(framed(html`<section class="price__head"><h1 class="t-hero">Free, then</h1></section><section class="tile">${bones(4)}</section>`, site));
     try {
       [catalog, account] = await Promise.all([

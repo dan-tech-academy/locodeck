@@ -8,9 +8,9 @@ import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 
 const TERMS_OF = "22 December 2026";
-const PRIVACY_OF = "23 December 2026";
+const PRIVACY_OF = "24 December 2026";
 // the day each was last changed, as the sitemap writes it
-export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-23" };
+export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-24" };
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, "contact email"));
@@ -51,7 +51,7 @@ const dataOf = ({ providers }) => [
   ["Name", "users", "loco team cf"],
   ["Email", "mail", "loco team cf polar"],
   ...(providers.length ? [[`${names(providers)} account`, "user", "loco cf"]] : []),
-  ["Strings and translations", "strings", "loco team cf"],
+  ["Strings, translations and glossary", "strings", "loco team cf"],
   ["Edit history", "history", "loco team cf"],
   ["Screenshots", "image", "loco team cf"],
   ["Plan and credits", "sparkle", "loco cf polar"],
@@ -95,13 +95,14 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
       ${clause({ span: 5, palette: "lime", shape: mark("clover", "download"), title: "Take it with you.", body: html`<p>Export every language, any time. Delete your account from its menu. What you wrote in other people’s projects stays, without your name. For anything else, write to ${contactOf(site)}.</p>` })}
       ${doors ? clause({ span: 7, palette: "sky", shape: mark("cookie9", "user"), title: `${names(ways.providers)}, if you like.`, big: false, body: html`<p>When you log in that way, locodeck reads only your account id, name, user name and email addresses there. They learn that you came here.</p>` }) : ""}
       ${clause({ span: 5, big: false, palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
-      ${clause({ span: doors ? 4 : 7, big: false, palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you log in or pay, what that step needs.</p>` })}
-      ${clause({ span: doors ? 4 : 6, big: false, palette: "coral", shape: mark("gem", "search"), title: "Page views are counted.", body: html`<p>Cloudflare Web Analytics notes the page, the one you came from, your country, browser and device, and how fast it all was. Not your account, nor which project you open. locodeck can look back six months.</p>` })}
-      ${clause({ span: doors ? 4 : 6, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}
+      ${clause({ span: doors ? 5 : 7, big: false, palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you log in or pay, what that step needs.</p>` })}
+      ${clause({ span: doors ? 7 : 4, big: false, palette: "mint", shape: mark("sunny", "sparkle"), title: "What AI reads.", body: html`<p>The text, its key and description, what you say about your app, and the glossary words in the text. The model runs at Cloudflare, which trains no AI on them and keeps nothing of the request after the answer.</p>` })}
+      ${clause({ span: doors ? 6 : 4, big: false, palette: "coral", shape: mark("gem", "search"), title: "Page views are counted.", body: html`<p>Cloudflare Web Analytics notes the page, the one you came from, your country, browser and device, and how fast it all was. Not your account, nor which project you open. locodeck can look back six months.</p>` })}
+      ${clause({ span: doors ? 6 : 4, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}
     </div>`;
 }
 
-export const legalPage = (path, site, ways) => html`<div class="site">${siteTop()}${path === "/terms" ? terms(site) : privacy(site, ways)}${siteFoot()}</div>`;
+export const legalPage = (path, site, ways) => html`<div class="site">${siteTop()}${path === "/terms" ? terms(site) : privacy(site, ways)}${siteFoot(site)}</div>`;
 
 export async function render(ctx) {
   const path = ctx.route.pattern;
