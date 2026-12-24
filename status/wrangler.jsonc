@@ -15,8 +15,8 @@
     {
       "binding": "DB",
       "database_name": "locodeck-status",
-      // what `npx wrangler d1 create locodeck-status` answers (README.md)
-      "database_id": "PUT-THE-DATABASE-ID-HERE",
+      // the one of the hosted instance; for another, what `npx wrangler d1 create locodeck-status` answers (README.md)
+      "database_id": "959f3337-6ce3-4b5e-8392-93931ed06812",
       "migrations_dir": "migrations"
     }
   ],
