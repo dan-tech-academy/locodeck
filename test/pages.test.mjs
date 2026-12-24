@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { KIND_IDS, PATHS, anchorsOf, library, plain } from "../worker/pages/library.ts";
 import { minutesOf, parseBlocks, parsePage, pieces, questionsOf, textOf, withLinks } from "../worker/pages/markdown.ts";
 import { HOME_FAQ } from "../public/js/views/landing.js";
@@ -94,6 +95,39 @@ test("every page has the share image that shows its heading", () => {
   };
   for (const path of Object.keys(now)) assert.deepEqual(sizeOf(`public/og${path}.png`), ["PNG", 1200, 630], path);
   assert.deepEqual(sizeOf("public/icon-512.png"), ["PNG", 512, 512]);
+});
+
+test("everything that tells a version tells the one of the release", () => {
+  const { version } = JSON.parse(read("package.json"));
+  const lock = JSON.parse(read("package-lock.json"));
+  const said = (file, pattern) => pattern.exec(read(file))?.[1];
+  assert.deepEqual(
+    {
+      "package-lock.json": [lock.version, lock.packages[""].version],
+      "cli/package.json": JSON.parse(read("cli/package.json")).version,
+      "server.json": JSON.parse(read("server.json")).version,
+      CLI: said("cli/bin/locodeck.mjs", /^const VERSION = "([^"]+)";$/m),
+      Worker: said("worker/util.ts", /^export const VERSION = "([^"]+)";$/m),
+      SDK: said("public/sdk/locodeck.js", /^ {4}version: "([^"]+)",$/m),
+    },
+    { "package-lock.json": [version, version], "cli/package.json": version, "server.json": version, CLI: version, Worker: version, SDK: version },
+  );
+});
+
+test("the example on top of the SDK runs as it stands, in a classic script", () => {
+  const [, usage] = /<script>\n([\s\S]*?) \*\s+<\/script>/.exec(read("public/sdk/locodeck.js"));
+  const code = usage.replace(/^ \* ?/gm, "");
+  assert.match(code, /Locodeck\.init\(/);
+  const called = [];
+  // a classic script, as the page has it: `await` stands in none
+  runInNewContext(code, { Locodeck: { init: () => called.push("init"), load: () => called.push("load") } });
+  assert.deepEqual(called, ["init", "load"]);
+});
+
+test("the Developers page names the button of the sign-in page as that page does", () => {
+  const button = /data-action="approve"[^>]*>([^<]+)<\/button>/.exec(read("public/js/views/device.js"))[1];
+  assert.ok(read("public/js/views/developers.js").includes(`"opens a page here, you press ${button}"`), button);
+  assert.ok(read("site/docs/cli.md").includes(`press ${button}.`));
 });
 
 test("the MCP Registry gets the hosted server, and IndexNow a key that is served", () => {
