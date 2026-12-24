@@ -74,20 +74,20 @@ const pressOnly = (group, btn) => {
 
 /**
  * The bar of the strings page. `choice` is its chooser, and `list` what it shows: `languages()` with their
- * figures, `shown()` the tags beside the source, `rows()`, `filter()` as the API takes it, `paths()`, which
- * gives a `path(limit, cursor, languages)` that reads what the filter finds now, whatever becomes of the
- * filter, `more()`, whether everything it finds is more than what is shown, and `check()`, the code of the one
- * check that the list is held to, or "". `settle()` stores the text that is open and is false when that has to
- * stay. `onChoice` runs when the choice is another one, `onStep` while texts are being filled, and
- * `onDone(action, sum)` after an action: `sum.turn` is the choice it was about, and `sum.whole` says that it
- * did all of it.
+ * figures, `shown()` the tags beside the source, `source()`, whether it lists what there is to fix in the source
+ * too, `rows()`, `filter()` as the API takes it, `paths()`, which gives a `path(limit, cursor, languages)` that
+ * reads what the filter finds now, whatever becomes of the filter, `more()`, whether everything it finds is more
+ * than what is shown, and `check()`, the code of the one check that the list is held to, or "". `settle()` stores
+ * the text that is open and is false when that has to stay. `onChoice` runs when the choice is another one,
+ * `onStep` while texts are being filled, and `onDone(action, sum)` after an action: `sum.turn` is the choice it
+ * was about, and `sum.whole` says that it did all of it.
  */
 export function bulkBar({ slug, project, signal, choice, list, tags, settle, onChoice, onStep, onDone }) {
   const { access } = project;
   const base = project.languages.find((l) => l.is_base);
-  // The source texts are what everything else is made from, so none of this writes them.
-  const targets = (needs) => writable(access, list.languages(), needs).filter((l) => !l.is_base);
-  const has = (act) => may(access, act.needs) && (!act.texts || targets(act.needs).length > 0);
+  // The source texts are what everything else is made from: a fix writes them too, and nothing else here.
+  const targets = (needs, fixes = false) => writable(access, list.languages(), needs).filter((l) => fixes || !l.is_base);
+  const has = (act) => may(access, act.needs) && (!act.texts || targets(act.needs, act.id === "fix").length > 0);
 
   const acts = ACTS.filter(has);
   const late = acts.length > ON_PHONE ? acts.slice(ON_PHONE - 1) : [];
@@ -416,11 +416,9 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     slot.hidden = !text;
     slot.textContent = text;
   };
-  // the languages that are shown, of those one may write; all of them when none is shown
-  const firstOf = (languages) => {
-    const seen = languages.filter((l) => list.shown().includes(l.tag));
-    return (seen.length ? seen : languages).map((l) => l.tag);
-  };
+  // The languages that are shown, of those one may write, and the source where the list has what there is to fix
+  // in it. Nobody presses the others by accident: what they would change is not in sight.
+  const firstOf = (languages) => languages.filter((l) => (l.is_base ? list.source() : list.shown().includes(l.tag))).map((l) => l.tag);
   // a deck of languages that are switched on and off
   const langDeck = (form, onChange) => {
     const group = form.querySelector("[data-to]");
@@ -432,8 +430,8 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     });
     return () => pressed(group);
   };
-  const to = (needs) => {
-    const languages = targets(needs);
+  const to = (needs, fixes = false) => {
+    const languages = targets(needs, fixes);
     return html`<div data-to>${deck(languages, firstOf(languages), "Languages")}</div>`;
   };
 
@@ -471,7 +469,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     },
     fix() {
       const only = list.check();
-      const form = shell("Fix", html`${to("translate")}${only ? html`<span class="chip chip--big">${checkName(only)}</span>` : ""}`, loud("Fix", "wrench"));
+      const form = shell("Fix", html`${to("translate", true)}${only ? html`<span class="chip chip--big">${checkName(only)}</span>` : ""}`, loud("Fix", "wrench"));
       const languages = langDeck(form, recount);
       const yes = form.querySelector('[type="submit"]');
       // where the list is held to one check, only what that one found is put right
