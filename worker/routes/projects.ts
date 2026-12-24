@@ -144,7 +144,7 @@ projectRoutes.get("/:slug", async (c) => {
   });
 });
 
-const ABOUT_MAX_LENGTH = 500;
+export const ABOUT_MAX_LENGTH = 500;
 
 projectRoutes.patch("/:slug", async (c) => {
   const actor = requireUser(c.get("actor"));

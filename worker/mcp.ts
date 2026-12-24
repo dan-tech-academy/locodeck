@@ -8,7 +8,8 @@ import { hasScope, internalActors, pausedKeyError, type Actor } from "./auth.ts"
 import { OAUTH_SCOPES, resolveMcpActor } from "./oauth.ts";
 import { chargeRequest } from "./limits.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat } from "./mobile/index.ts";
-import { GLOSSARY_MAX_CHANGES, namesEntry } from "./routes/glossary.ts";
+import { GLOSSARY_MAX_CHANGES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH, namesEntry } from "./routes/glossary.ts";
+import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { VERSION, json } from "./util.ts";
 
@@ -345,7 +346,7 @@ const TOOLS: Tool[] = [
       name: { type: "string", minLength: 1, maxLength: 200, description: "New display name." },
       about: {
         type: "string",
-        maxLength: 500,
+        maxLength: ABOUT_MAX_LENGTH,
         description:
           'What the app is, who uses it and how it speaks to them, e.g. "A bus ticket app for students. Friendly and short." An empty text clears it.',
       },
@@ -404,13 +405,13 @@ const TOOLS: Tool[] = [
         description: "Entries to add or change. Each needs a term or an id.",
         items: obj({
           id: { type: "string", minLength: 1, maxLength: 100, description: "ID of an entry from get_glossary, to change its term." },
-          term: { type: "string", minLength: 1, maxLength: 100, description: 'The word or phrase in the base language, e.g. "stop".' },
-          note: { type: "string", maxLength: 200, description: 'What it means here, e.g. "where a bus halts". An empty text clears it.' },
+          term: { type: "string", minLength: 1, maxLength: TERM_MAX_LENGTH, description: 'The word or phrase in the base language, e.g. "stop".' },
+          note: { type: "string", maxLength: NOTE_MAX_LENGTH, description: 'What it means here, e.g. "where a bus halts". An empty text clears it.' },
           keep: { type: "boolean", description: "true: never translated, as for a product name. Such an entry has no translations." },
           translations: {
             type: "object",
             description: 'Its translation for each language tag, e.g. {"vi": "trạm", "de": "Haltestelle"}. Languages you leave out stay; an empty text takes one away.',
-            additionalProperties: { type: "string", maxLength: 100 },
+            additionalProperties: { type: "string", maxLength: TERM_MAX_LENGTH },
           },
         }),
       },

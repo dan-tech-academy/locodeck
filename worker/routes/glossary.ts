@@ -15,8 +15,9 @@ export const glossaryRoutes = new Hono<{ Bindings: Bindings; Variables: Variable
 export const GLOSSARY_MAX_ENTRIES = 500;
 // how many entries one request changes, and how many it takes away
 export const GLOSSARY_MAX_CHANGES = 100;
-const TERM_MAX_LENGTH = 100;
-const NOTE_MAX_LENGTH = 200;
+// also of each translation
+export const TERM_MAX_LENGTH = 100;
+export const NOTE_MAX_LENGTH = 200;
 
 type Language = { id: string; tag: string; is_base: number };
 // `texts` are the translations, by the ID of their language
