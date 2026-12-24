@@ -1,6 +1,6 @@
 # 0.10.0: comments, notifications, every file format
 
-Status: planned; formats in progress ([formats.md](formats.md)). Part of [plan.md](plan.md).
+Status: the core of the formats is written ([formats.md](formats.md)), the server of comments and notifications in progress. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -37,3 +37,8 @@ CLI: `comments [key] [--lang vi] [--all]`, `comment <key> "text" [--lang vi]`, `
 - Email: `mention` and `reply`, on by default, sent within a minute; several within that time are one email. It holds the text of the comment, the string and the project's name, and links to the string and to turning them off (`List-Unsubscribe`, one press, no sign-in). The names in it are what people typed, so they are shown as text and cut at 60 characters. Without email set up, an instance has the bell alone.
 - `GET /v1/notifications?unread=1&cursor=`, `POST /v1/notifications/read` with `{ ids }` or `{ all: true }`, `GET` and `PATCH /v1/notifications/settings` with `{ email: { mention, reply }, projects: { <slug>: "all" | "none" } }`. For people only, not for project API keys. Kept for 90 days.
 - CLI: `inbox`. MCP: `list_notifications` for a personal token or a connected app.
+
+## Also in this release
+
+- A file name that ends in a word such as `id` or `it` is taken for that language (issue 64).
+- `locodeck push --lang en` without `--file` passes over `--lang` for JSON and pushes every file. It should push that language's alone.

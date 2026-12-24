@@ -1,6 +1,6 @@
 # 0.9.0: translation memory, AI that reads the context, every check
 
-Status: the core of the three parts is written, the context for AI still in progress; the wiring waits for 0.8.0. Part of [plan.md](plan.md).
+Status: the core of the three parts is written, the context for AI still in progress; the server for memory and checks is being wired. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -131,5 +131,5 @@ writeTmx(units, { sourceLanguage, tool }): string
 | AI context (now) | `worker/translate.ts`, `worker/pictures.ts`, `worker/near.ts` |
 | Checks (done, on the branch `wt/checks` until 0.8.0 is out; the size of the batches for AI reading is being measured) | `worker/qa.ts`, new `worker/qa/`, `worker/proofread.ts`, their tests |
 | Memory (done, on the branch `wt/memory` until 0.8.0 is out) | new `worker/memory/`, its test |
-| Wiring, server | after 0.8.0: `0020`, routes, automatic translation |
+| Wiring, server (now, on `wt/wiring`) | `0020`, routes, automatic translation, for memory and checks; the context for AI after its part is finished |
 | CLI, MCP, OpenAPI, docs; dashboard | after the wiring |
