@@ -11,7 +11,7 @@ function read(format, data, { base = false } = {}) {
   const file = parseEntries(format, data, base);
   return { ...file, texts: byKey(file.entries, "text"), reasons: byKey(file.unread, "reason") };
 }
-const write = (format, texts, sources = {}) =>
+const write = (format, texts, sources = Object.create(null)) =>
   serializeEntries(format, Object.entries(texts).map(([key, text]) => ({ key, text, source: sources[key], ns: "default" })), "vi", "en").body;
 
 function inTime(what, work) {
@@ -49,6 +49,15 @@ test("nested JSON: keys with odd dots and names of Object.prototype come back as
     assert.deepEqual(byKey(flattenJson(JSON.parse(file)), "text"), Object.fromEntries(keys.map((key) => [key, `text of ${key}`])));
   }
   assert.equal({}.x, undefined);
+});
+
+test("keys with names of Object.prototype are written and read like any other", () => {
+  const texts = JSON.parse('{"__proto__": "P", "constructor": "C", "toString": "S", "hasOwnProperty": "H", "a": "A"}');
+  for (const format of ["json", "flat-json", "csv", "po", "xliff"]) {
+    const { entries } = parseEntries(format, write(format, texts));
+    assert.deepEqual(entries.map((e) => [e.key, e.text]), Object.entries(texts), format);
+  }
+  assert.deepEqual(Object.keys(Object.prototype), []);
 });
 
 // ---------- PO ----------

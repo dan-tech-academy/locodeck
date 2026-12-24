@@ -414,7 +414,8 @@ export function serializeEntries(
     return { body: JSON.stringify(unflattenJson(entries), null, 2) + "\n", contentType: "application/json; charset=utf-8" };
   }
   if (format === "flat-json") {
-    const obj: Record<string, string> = {};
+    // without a prototype, as in unflattenJson: on a plain object, "__proto__" would set nothing
+    const obj: Record<string, string> = Object.create(null);
     for (const e of entries) obj[e.key] = e.text;
     return { body: JSON.stringify(obj, null, 2) + "\n", contentType: "application/json; charset=utf-8" };
   }
