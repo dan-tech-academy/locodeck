@@ -957,7 +957,9 @@ test("a button does what it said, or says what it would do now", { skip: SKIP },
   // others add strings after the number was read
   await imported(world, "old", 110);
   await page.locator('[data-filter="all"]').click();
+  await s.row("d.stop").waitFor();
   await page.getByRole("searchbox").first().fill("old");
+  await s.row("d.stop").waitFor({ state: "detached" });
   await s.box("old.0099").waitFor();
   await page.locator('[data-action="pick-shown"]').click();
   await page.getByRole("button", { name: "Choose all 110" }).click();
@@ -970,6 +972,39 @@ test("a button does what it said, or says what it would do now", { skip: SKIP },
   assert.equal((await world.project.ok("GET", "/translations/matrix?languages=en&count=1&limit=1")).total, 131);
   await loud.click();
   await s.message("130 strings deleted");
+  await s.close();
+});
+
+test("of everything that is chosen, a string shows it wherever it stands", { skip: SKIP }, async () => {
+  const world = await newWorld({ "default/title": { en: "Title" } });
+  await imported(world, "a.title", 130);
+  // a link opens a string that the search finds too, but not on its first page
+  const s = await open(world.owner, world.slug, "/translations?langs=vi&q=title&open=default");
+  const { page } = s;
+  await s.row("title").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('[data-action="pick-shown"]').click();
+  await page.getByRole("button", { name: "Choose all 131" }).click();
+  await s.box("title").waitFor();
+  assert.equal(await s.box("title").getAttribute("aria-checked"), "true");
+  await s.act("delete");
+  const loud = await s.loud("Delete 131 strings");
+  // the number is read once more on the press: when that fails, the button can be pressed again
+  let refused = 0;
+  await page.route(/\/bulk$/, (route) => (refused++ ? route.fallback() : route.fulfill({ status: 500, contentType: "application/json", body: '{"error":{"code":"internal","message":"Something broke"}}' })));
+  await loud.focus();
+  await page.keyboard.press("Enter");
+  await page.getByText("Something broke").waitFor();
+  assert.equal(await loud.isEnabled(), true);
+  assert.equal(await loud.evaluate((btn) => btn === document.activeElement), true);
+  // and when it changed, the keyboard is still on the button that says the new one
+  await imported(world, "b.title", 9);
+  await page.keyboard.press("Enter");
+  const more = await s.loud("Delete 140 strings");
+  assert.equal(await more.evaluate((btn) => btn === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  await s.message("140 strings deleted");
+  assert.deepEqual(await world.keys(), []);
   await s.close();
 });
 

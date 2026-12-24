@@ -459,6 +459,7 @@ test("bulk_update deletes, and clears, moves or copies over what a filter finds,
     }
     assert.equal((await ok(client, "bulk_update", act({ ...args, dry_run: true }))).dry_run, true, "counting needs none");
   }
+  assert.equal(await toolError(client, "bulk_update", act({ action: "delete", new_namespace: "web", filter: {}, confirm: true })), "new_namespace goes with move only, and delete was asked for");
   assert.deepEqual([await operations(), await texts("vi")], [0, { a: "Một" }]);
   const nobody = await ok(client, "bulk_update", act({ action: "delete", filter: { tag: "nobody" } }));
   assert.deepEqual([nobody.changed, nobody.operation, nobody.next_cursor], [0, null, null], "there is nothing to ask about");

@@ -586,12 +586,18 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
         // Others may have added strings since the button was read: it says the new number before they go.
         if (choice.everything) {
           const [before, { turn }] = [said, choice];
+          const byKeyboard = document.activeElement === yes;
           yes.disabled = true;
           try {
             await count(signal);
           } catch (err) {
-            if (!signal.aborted) showErrorBox(form.querySelector(".oops"), err);
+            if (signal.aborted) return;
+            yes.disabled = false;
+            showErrorBox(form.querySelector(".oops"), err);
             return;
+          } finally {
+            // a button that cannot be pressed loses the keyboard to the page
+            if (byKeyboard && [yes, document.body].includes(document.activeElement)) yes.focus({ preventScroll: true });
           }
           if (signal.aborted || !form.isConnected || choice.turn !== turn) return;
           if (said !== before) {

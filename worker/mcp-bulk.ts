@@ -116,6 +116,7 @@ export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Re
   const a: Args = { ...args, languages: languagesOnce, filter: filterOf(args.filter) };
   const onTexts = TEXT_ACTIONS.includes(a.action);
   if (onTexts && !a.languages) throw new ToolFailure(`${a.action} needs languages: the ones whose texts it changes`);
+  if (a.new_namespace != null && a.action !== "move") throw new ToolFailure(`new_namespace goes with move only, and ${a.action} was asked for`);
   if (!a.keys === !a.filter) throw new ToolFailure("Pass either keys or filter; an empty filter, {}, means every key of the project");
   const { action, languages, from, only_missing, tags, keys, filter } = a;
   if (action === "fill" && (filter?.state || filter?.languages)) {

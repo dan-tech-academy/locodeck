@@ -145,7 +145,8 @@ export async function render(ctx) {
   // is hidden behind the form, so nothing may choose them along with the others.
   let beside = new Set();
   const listed = () => rows.filter((row) => !beside.has(row));
-  const choice = chooser({ idOf: (row) => row.key_id, shown: listed, beside: (row) => beside.has(row) });
+  // A list with more to come may find one of them further down, and everything that it finds is chosen with it.
+  const choice = chooser({ idOf: (row) => row.key_id, shown: listed, beside: (row) => !cursor && beside.has(row) });
 
   const textOf = (row, tag) => (tag === base.tag ? row.base_text : row.translations[tag]?.text) || "";
   const stateOf = (row, tag) => {
