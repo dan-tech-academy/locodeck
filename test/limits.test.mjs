@@ -719,7 +719,8 @@ test("a text that the memory fills and one that a fix changes count their rows l
   const slug = await newProject(u.token, "rowsmemory");
   await post(`/v1/projects/${slug}/languages`, { tag: "vi", name: "Vietnamese" }, { token: u.token });
   const save = (items) => call("PUT", `/v1/projects/${slug}/translations/batch`, { token: u.token, body: { items } });
-  await save([{ key: "a", language: "en", text: "Save" }, { key: "a", language: "vi", text: "Lưu ", state: "reviewed" }]);
+  await save([{ key: "a", language: "en", text: "Save" }, { key: "a", language: "vi", text: "Lưu " }]);
+  await post(`/v1/projects/${slug}/translations/review`, { key: "a", language: "vi", action: "approve" }, { token: u.token });
   const metric = await accountMetric(u.token);
   // what a request adds to the count, once nothing more comes
   const rowsOf = async (request) => {
