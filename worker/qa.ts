@@ -1,31 +1,220 @@
-// QA checks comparing base text against a target translation.
-import { CATEGORIES, countedBlocks, extractVars, otherCases, unknownForms, validateIcu } from "./icu.ts";
+// The checks of a text: what an app cannot show, and what differs from the base text where it should not.
+// Each kind of check has a file of its own in worker/qa/. Nothing here needs the Worker, so that the
+// dashboard can check a text while somebody types it.
+import { extractVars, otherCases, unknownForms, validateIcu } from "./icu.ts";
+import { DEFAULT_SEVERITIES, type Edit, type Finding, type Found, type QaCode, type Severities } from "./qa/findings.ts";
+import { checkForms, missingForms } from "./qa/forms.ts";
+import { checkTags } from "./qa/markup.ts";
+import { checkNumbers } from "./qa/numbers.ts";
+import { checkPlaceholders, type Placed } from "./qa/placeholders.ts";
+import { putsPercentFirst } from "./qa/languages.ts";
+import { printfArgs } from "./qa/printf.ts";
+import { checkBrackets, checkEnd, checkOpening } from "./qa/punctuation.ts";
+import { checkReading, type Mistake } from "./qa/reading.ts";
+import { checkLinks, checkSigns } from "./qa/signs.ts";
+import { checkEdges, checkLines, checkSpaces, checkTrimmed } from "./qa/spaces.ts";
+import { checkFault, checkLength } from "./qa/syntax.ts";
+import { HEAD, isAlone, messageOf, rangeOf, viewFor, viewsOf, type Pair, type View } from "./qa/views.ts";
+import { checkCase, checkRepeats, checkTerms, type QaTerm } from "./qa/words.ts";
 import { withoutInlineTags } from "./tags.ts";
 import { ApiError } from "./util.ts";
 
-export type QaIssue = { code: string; detail: string };
+export { DEFAULT_SEVERITIES, type Finding, type QaCode, type Severities, type Severity } from "./qa/findings.ts";
+export { formsOf } from "./qa/forms.ts";
+export { PRINTF, printfArgs, printfIn } from "./qa/printf.ts";
+export type { Mistake } from "./qa/reading.ts";
+export type { QaTerm } from "./qa/words.ts";
 
-// Placeholders of Android and iOS texts, such as %s, %1$d, %@ and %lld. A flag may be a space there,
-// but "20% discount" has one too, so that is not looked for. %(name)s is Python's, not one of these, and
-// "%-o" of the Hungarian "20%-os" is none either: a - is about a width. A row of 100,000 zeros would take
-// minutes without the limits on what repeats.
-export const PRINTF = /%%|%(?!\([^\s()]+\)|-[a-zA-Z])(?:(\d{1,3})\$)?[-+#0,(]{0,6}(?:\d{1,4}|\*)?(?:\.\d{1,4})?(?:hh|h|ll|l|q|z|t|j|L)?([@sSdDiuUxXoOfFeEgGcCaApb])/g;
+export type CheckInput = {
+  // the base text; it is not looked at when `text` is the base text itself
+  source: string;
+  text: string;
+  // Language tags as they are stored. A text in the base language gets the checks that need no other text.
+  language: string;
+  baseLanguage: string;
+  // the most characters that the string may have
+  maxLength?: number | null;
+  // the glossary in the language of the text
+  terms?: QaTerm[];
+  // what AI found when it read this very text (worker/proofread.ts)
+  read?: Mistake[];
+  // what the project chose, and over that what it chose for the language
+  severities?: Severities;
+};
 
-// The placeholders, each with the number of the value it prints, which is its place when it names none.
-// What an app puts there has to fit, so the kind counts too: a whole number, a decimal, a text.
-export function printfIn(text: string): [arg: string, written: string][] {
-  const out: [string, string][] = [];
-  let next = 1;
-  for (const m of text.matchAll(PRINTF)) {
-    if (!m[2] || (!m[1] && /\d/.test(text[m.index - 1] ?? ""))) continue; // %% and "50%off"
-    const kind = /[diux]/i.test(m[2]) ? "d" : /[fega]/i.test(m[2]) ? "f" : m[2].toLowerCase();
-    out.push([`${m[1] ? Number(m[1]) : next++} ${kind}`, m[0]]);
+// One mistake can be all over a long text.
+const MOST_OF_A_CODE = 20;
+
+export function checkText(input: CheckInput): Finding[] {
+  const byCode = new Map<QaCode, Placement[]>();
+  for (const it of findAll(input)) {
+    const same = byCode.get(it.code);
+    if (same) same.push(it);
+    else byCode.set(it.code, [it]);
+  }
+  const out: Finding[] = [];
+  for (const [code, all] of byCode) {
+    const severity = input.severities?.[code] ?? DEFAULT_SEVERITIES[code];
+    if (severity === "off") continue;
+    const fix = fixFor(input, code, all, byCode);
+    for (const { detail, form, at } of all.slice(0, MOST_OF_A_CODE)) {
+      out.push({ code, severity, detail, ...(form && { form }), ...(at && { at }), ...(fix !== undefined && { fix }) });
+    }
   }
   return out;
 }
-export const printfArgs = (text: string) => new Map(printfIn(text));
 
-// The same of a message, null when its plurals cannot be read.
+// ---------- fixes ----------
+
+// The text with every finding of a code put right, or undefined. The checks have the last word: nothing of
+// the code may be left, and no other code may have more to say than before.
+function fixFor(input: CheckInput, code: QaCode, all: Placement[], before: Map<QaCode, Placement[]>): string | undefined {
+  if (!all.every(({ edits }) => edits?.length)) return undefined;
+  const fixed = edited(input.text, all.flatMap(({ edits }) => edits!));
+  if (fixed === null || fixed === input.text) return undefined;
+  const after = new Map<QaCode, number>();
+  // what AI found of this code is put right with it
+  const read = input.read?.filter((it) => it.code !== code);
+  for (const it of findAll({ ...input, text: fixed, read })) after.set(it.code, (after.get(it.code) ?? 0) + 1);
+  if (after.has(code)) return undefined;
+  for (const [other, times] of after) if (times > (before.get(other)?.length ?? 0)) return undefined;
+  return fixed;
+}
+
+// null when two of them want different things in one place.
+function edited(text: string, edits: Edit[]): string | null {
+  const sorted = [...edits].sort((a, b) => a.start - b.start || a.end - b.end);
+  let out = "";
+  let at = 0;
+  let last: Edit | undefined;
+  for (const edit of sorted) {
+    // the same one, from two cases of a plural that share this part of the text
+    if (last && last.start === edit.start && last.end === edit.end && last.text === edit.text) continue;
+    if (last && (edit.start < last.end || edit.start === last.start)) return null;
+    out += text.slice(at, edit.start) + edit.text;
+    at = edit.end;
+    last = edit;
+  }
+  return out + text.slice(at);
+}
+
+// ---------- the checks ----------
+
+// A finding with its places in the text as it is stored.
+type Placement = Omit<Found, "note"> & { form?: string };
+
+function findAll({ source, text, language, baseLanguage, maxLength, terms, read }: CheckInput): Placement[] {
+  const isBase = language === baseLanguage;
+  const hasSource = !isBase && source.trim() !== "";
+  if (!text.trim()) {
+    const blank = text ? "There are only spaces" : isBase ? "There is no text" : "There is no translation";
+    return hasSource || isBase ? [{ code: "empty_target", detail: blank }] : [];
+  }
+
+  const named = hasNamedPercent(hasSource ? source : text, baseLanguage);
+  const target = messageOf(text, language, named);
+  const base = hasSource ? messageOf(source, baseLanguage, named) : null;
+  const pairs: Pair[] = viewsOf(target).map(({ view, values }) => ({ view, values, base: base && viewFor(base, values) }));
+  const out: Placement[] = [];
+  if (target.fault) out.push(...checkFault(target));
+  else {
+    if (target.blocks.length) out.push(...checkForms(target, language));
+    if (base?.fault) out.push(...checkBraces(target, base));
+  }
+  if (isBase) out.push(...checkTrimmed(text));
+  if (read?.length) out.push(...checkReading(text, read));
+  if (maxLength) out.push(...checkLength(pairs, maxLength));
+
+  const found: Placed[] = base ? checkPlaceholders(base, target, pairs) : [];
+  // the brace that "{name" lacks is what makes the text unreadable
+  const lost = target.fault && found.find(({ found: it }) => it.code === "missing_placeholder" && it.edits)?.found;
+  if (lost) for (const it of out) if (it.code === "malformed_text") it.edits = lost.edits;
+  // the words of a plural that cannot be read are not to be told from its syntax
+  const hasWords = !(target.fault && HEAD.test(text)) && !(base?.fault && HEAD.test(source));
+  for (const pair of pairs) {
+    const { view } = pair;
+    const add = (list: Found[]) => {
+      for (const it of list) found.push({ view, found: it });
+    };
+    if (!view.text.trim()) {
+      // "=0 {}" is an app that shows nothing for none
+      if (!isAlone(view) && pair.base?.text.trim()) add([{ code: "empty_target", detail: "There is no text" }]);
+      continue;
+    }
+    add(checkTags(pair));
+    if (!hasWords) continue;
+    add(checkEdges(pair, language));
+    add(checkSpaces(pair, language));
+    add(checkLines(pair));
+    add(checkCase(pair, baseLanguage, language));
+    add(checkNumbers(pair, language));
+    add(checkEnd(pair, baseLanguage, language));
+    add(checkOpening(pair, language));
+    add(checkBrackets(pair, language));
+    add(checkSigns(pair, language));
+    add(checkLinks(pair, language));
+    add(checkRepeats(pair, language));
+    if (terms) add(checkTerms(pair, terms, language));
+    if (pair.base && isMuchLonger(view.text, pair.base.text)) add([{ code: "length_outlier", detail: "More than 5 times as long as the base text" }]);
+  }
+  out.push(...placed(found, pairs));
+  return out;
+}
+
+// %{name} is a placeholder of its own, but not where a percent sign stands before its number.
+const hasNamedPercent = (text: string, language: string) => text.includes("%{") && !putsPercentFirst(language);
+
+const isMuchLonger = (text: string, base: string) => text.length > base.length * 5 + 40;
+
+// Of the cases of a text, what was found in several ones once, each with its place in the text. What only
+// some of them have is said with the name of the case.
+function placed(found: Placed[], pairs: Pair[]): Placement[] {
+  if (pairs.length === 1 && !pairs[0].view.parts.length) return found.map(({ found: { note: _, ...it } }) => it);
+  const groups = new Map<string, Placed[]>();
+  for (const { view, found: it } of found) {
+    const at = it.at && view ? rangeOf(view, ...it.at) : it.at;
+    const edits = it.edits?.map((edit) => {
+      if (!view) return edit;
+      const [start, end] = rangeOf(view, edit.start, edit.end);
+      return { start, end, text: edit.text };
+    });
+    const id = `${it.code}\n${it.detail}\n${at ?? ""}`;
+    const own = { view, found: { ...it, at, edits } };
+    const group = groups.get(id);
+    if (group) group.push(own);
+    else groups.set(id, [own]);
+  }
+  // a case for one number may say less than the others: "one seat"
+  const full = new Set(pairs.map(({ view }) => view).filter((view) => !isAlone(view)));
+  const out: Placement[] = [];
+  for (const group of groups.values()) {
+    const views = new Set(group.map(({ view }) => view));
+    const { note: _, ...first } = group[0].found;
+    const edits = group.every(({ found }) => found.edits) ? group.flatMap(({ found }) => found.edits!) : undefined;
+    const mayLack = first.code === "missing_placeholder" || first.code === "missing_number";
+    if (views.has(null) || views.size === pairs.length || (mayLack && full.size && [...full].every((view) => views.has(view)))) {
+      out.push({ ...first, edits });
+      continue;
+    }
+    // one place is one finding, and what is missing is missing in each of them
+    for (const { view, found: it } of first.at ? group.slice(0, 1) : group) out.push({ ...first, ...inCase(view!, it), edits: first.at ? edits : it.edits });
+  }
+  return out;
+}
+
+const inCase = ({ kind, form }: View, { detail, note }: Found) => ({ detail: `${detail} in the ${kind} "${form}"${note ? `, ${note}` : ""}`, form });
+
+// Of two texts that have braces, one can be read and the other cannot.
+function checkBraces(target: { text: string }, base: { text: string }): Placement[] {
+  const open = ({ text }: { text: string }) => (text.match(/\{/g) ?? []).length - (text.match(/\}/g) ?? []).length;
+  return open(target) === open(base) ? [] : [{ code: "brace_mismatch", detail: "The base text has a brace without its other end, and this text does not" }];
+}
+
+// ---------- what decides whether an answer of AI can be stored ----------
+
+export type QaIssue = { code: string; detail: string };
+
+// The placeholders of a message by what they print, null when its plurals cannot be read.
 function messageArgs(text: string): Map<string, string> | null {
   try {
     return printfArgs(otherCases(text));
@@ -46,51 +235,7 @@ function faultOf(text: string): string | null {
   }
 }
 
-// Each form with the numbers that take it, for plurals and for ordinals
-type Forms = { cardinal: Map<string, number[]>; ordinal: Map<string, number[]> };
-// by language, since a page of checks asks for the same one over and over
-const formsKept = new Map<string, Forms>();
-const MAX_FORMS_KEPT = 500;
-
-// The forms that a language has. Only whole numbers up to 200 count: they reach every form that people
-// meet, and leave out the French, Spanish, Italian and Portuguese "many", which is for millions.
-export function formsOf(langTag: string): Forms {
-  const kept = formsKept.get(langTag);
-  if (kept) return kept;
-  const forms: Forms = { cardinal: new Map(), ordinal: new Map() };
-  try {
-    // for a language it has no rules for, the runtime would answer with those of another one
-    if (Intl.PluralRules.supportedLocalesOf(langTag).length) {
-      for (const type of ["cardinal", "ordinal"] as const) {
-        const rules = new Intl.PluralRules(langTag, { type });
-        for (let n = 0; n <= 200; n++) {
-          const form = rules.select(n);
-          forms[type].set(form, [...(forms[type].get(form) ?? []), n]);
-        }
-      }
-    }
-  } catch {
-    // a tag that Intl does not take, such as one that names a variant twice, needs no form
-  }
-  if (formsKept.size >= MAX_FORMS_KEPT) formsKept.clear();
-  formsKept.set(langTag, forms);
-  return forms;
-}
-
-// The forms that the language needs and a plural or an ordinal of the text lacks, unless every number
-// of the form has a case of its own, as =1 is all there is to the English "one".
-function missingForms(text: string, langTag: string): string[] {
-  const forms = formsOf(langTag);
-  const missing = new Set<string>();
-  for (const { kind, cases, offset } of countedBlocks(text)) {
-    for (const [form, numbers] of forms[kind === "plural" ? "cardinal" : "ordinal"]) {
-      if (!(form in cases) && !numbers.every((n) => `=${n + offset}` in cases)) missing.add(form);
-    }
-  }
-  return CATEGORIES.filter((form) => missing.has(form));
-}
-
-// `langTag` is the language of the target.
+// `langTag` is the language of the target. People get the findings of checkText.
 export function qaPair(sourceText: string, targetText: string, langTag: string): QaIssue[] {
   const issues: QaIssue[] = [];
   if (sourceText && targetText === "") {
