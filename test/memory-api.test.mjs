@@ -307,6 +307,19 @@ test("a person who writes meanwhile keeps their text, and two requests fill a te
   assert.ok(done);
   assert.equal(textOf(db, "a").text, "Của tôi");
 
+  // another base text comes in right before the memory's translation of the first one is stored
+  let again = false;
+  db.batch = (statements) => {
+    if (!again && statements.some(({ params }) => params.includes("memory"))) {
+      again = true;
+      db.sqlite.exec("UPDATE translations SET text = 'Keep' WHERE language_id = 'lang-en' AND key_id = (SELECT id FROM keys WHERE project_id = 'project-1' AND key = 'c')");
+    }
+    return run.call(db, statements);
+  };
+  assert.equal((await ok(db, "PUT", "/translations/batch", batch({ c: "Save" }))).from_memory, 0);
+  assert.ok(again);
+  assert.equal(textOf(db, "c"), null);
+
   await ok(db, "PATCH", "", { memory_fill: false });
   await ok(db, "PUT", "/translations/batch", batch({ b: "Save" }));
   await ok(db, "PATCH", "", { memory_fill: true });
@@ -517,6 +530,9 @@ test("the entries belong to one account, and a key or an app without the scope d
     assert.deepEqual(await problem(db, method, path, body, { actor: other }), [403, "forbidden"], path);
   }
   assert.equal((await ok(db, "GET", "/memory", undefined, { actor: appOf(OWNER, ["read"]) })).total, 1);
+  // nothing brings an entry back, so an app does not delete any for its user
+  assert.deepEqual(await problem(db, "DELETE", "/memory", { all: true }, { actor: appOf(OWNER) }), [403, "forbidden"]);
+  assert.deepEqual(await problem(db, "DELETE", "/memory", { ids: [id] }, { actor: appOf(OWNER) }), [403, "forbidden"]);
 
   for (const [method, path, body] of [
     ["POST", "/memory/import", { name: "a.tmx" }],
@@ -585,6 +601,11 @@ test("the memory goes into a file that can be read back: all of it, or one proje
   assert.deepEqual(await problem(db, "GET", "/memory/export?project=foreign"), [404, "not_found"]);
   letIn(db, "one");
   assert.deepEqual(await problem(db, "GET", "/memory/export?project=one", undefined, { actor: MEMBER }), [403, "forbidden"]);
+  // more texts than are read at a time, and nothing approved among the first ones
+  const many = Object.fromEntries(Array.from({ length: 4100 }, (_, i) => [`Text ${String(i).padStart(4, "0")}`, `Chữ ${i}`]));
+  project(db, "many", many);
+  db.sqlite.exec("UPDATE translations SET state = 'translated' WHERE text LIKE 'Chữ %' AND CAST(substr(text, 5) AS INTEGER) BETWEEN 0 AND 2099");
+  assert.equal((await read("?project=many")).length, 2000);
   const { headers } = await send(db, "GET", "/memory/export?project=one", undefined, { raw: true });
   assert.equal(headers.get("content-disposition"), 'attachment; filename="one.tmx"');
 });

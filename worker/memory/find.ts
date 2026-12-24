@@ -227,28 +227,31 @@ export const countRead = (db: D1Database, { ownerId, projectIds, baseLanguage, l
 const MAX_VARIANTS = 5;
 
 // IN, not a join on the list: without an index on the text SQLite then reads the base texts once, not once for
-// each text that is asked for.
+// each text that is asked for. `exact` tells the translations into the very tag that is asked for: an app with es
+// and es-ES has a reason for both, so the other one counts only where this one has nothing.
 const APPROVED_SQL = `
   WITH ${BASES_SQL}, approved AS (
-    SELECT b.text AS source, a.value ->> 1 AS language, t.text AS text, count(*) AS uses, max(t.updated_at) AS updated_at
+    SELECT b.text AS source, a.value ->> 1 AS language, t.text AS text, count(*) AS uses, max(t.updated_at) AS updated_at,
+      a.value ->> 0 = lower(a.value ->> 1) AS exact
     FROM bases
     CROSS JOIN translations b ON b.language_id = bases.base_id AND b.text IN (SELECT value FROM json_each(?5))
     CROSS JOIN languages tl ON tl.project_id = bases.project_id AND tl.is_base = 0
     CROSS JOIN json_each(?4) a ON a.value ->> 0 = lower(tl.tag)
     CROSS JOIN translations t ON t.key_id = b.key_id AND t.language_id = tl.id
     WHERE t.state = 'reviewed' AND t.text <> '' AND b.key_id NOT IN (SELECT value FROM json_each(?9))
-    GROUP BY 1, 2, 3
+    GROUP BY 1, 2, 3, 6
     UNION ALL
-    SELECT e.source, a.value ->> 1, e.text, 1, e.updated_at
+    SELECT e.source, a.value ->> 1, e.text, 1, e.updated_at, lower(e.language) = lower(a.value ->> 1)
     FROM json_each(?7) a
     CROSS JOIN memory_entries e ON e.owner_id = ?1 AND e.source_language = ?6 AND e.language = a.value ->> 0
       AND e.source IN (SELECT value FROM json_each(?5))
   )
   SELECT source, language, text FROM (
-    SELECT *, row_number() OVER (PARTITION BY source, language ORDER BY uses DESC, updated_at DESC, text) AS place
-    FROM (SELECT source, language, text, sum(uses) AS uses, max(updated_at) AS updated_at FROM approved GROUP BY 1, 2, 3)
+    SELECT *, row_number() OVER (PARTITION BY source, language ORDER BY exact DESC, uses DESC, updated_at DESC, text) AS place,
+      max(exact) OVER (PARTITION BY source, language) AS best
+    FROM (SELECT source, language, text, sum(uses) AS uses, max(updated_at) AS updated_at, max(exact) AS exact FROM approved GROUP BY 1, 2, 3)
   )
-  WHERE place <= ?8
+  WHERE place <= ?8 AND exact = best
   ORDER BY source, language, place`;
 
 type SameQuery = MemoryScope & {

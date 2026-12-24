@@ -741,6 +741,9 @@ type Call = { size: number; system: string; user: Record<string, unknown>; tempe
 // was before, and how many translations of the memory.
 export type Read = { pictures: number; near: string[]; earlier: boolean; memory: number };
 export type Translated = { text: string; read: Read };
+// Runs a second look when there is time for it, and tells it how many milliseconds it has. One that never runs
+// leaves the drafts as they are.
+export type LookTurn = (look: (ms: number) => Promise<void>) => Promise<void>;
 // What the model says to an entry; "means" is only there after a second look.
 type Said = { text: string; means: string };
 
@@ -938,10 +941,11 @@ function sideBySide(queue: Work[]): Promise<void> {
 // One answer for each job, in order: the translation, or "" when the model gave none that an app could
 // show, and what it read about the text. Throws only when every call to the model failed, with TooLate when one of them took too long.
 // `seconds` is how long one call of the first round may take, and the whole second round. The second look at
-// the drafts ends `lookSeconds` after the start. In the time for one call it never makes the work longer than the
-// two rounds; whoever has more to give gets more texts looked at.
-export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: TranslationContext, seconds = CALL_SECONDS, lookSeconds = seconds): Promise<Translated[]> {
-  const lookEnd = Date.now() + lookSeconds * 1000;
+// the drafts has as long from the start, so it never makes the work longer than the two rounds. Whoever has other
+// work beside this one gives it its time with `inTurn`.
+export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: TranslationContext, seconds = CALL_SECONDS, inTurn?: LookTurn): Promise<Translated[]> {
+  const lookEnd = Date.now() + seconds * 1000;
+  const turn: LookTurn = inTurn ?? ((look) => look(lookEnd - Date.now()));
   const plans = jobs.map((job) => planOf(job, context));
   const all = plans.flatMap((plan) => plan?.pieces ?? []);
   // what holds no words, such as "{a} / {b}", stays as it is
@@ -972,27 +976,26 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
   const better = new Map<Piece, string>();
   const read = new Map<Job, Read>();
   let unseen = jobs.flatMap((job, i) => (plans[i] && isWorthALook(job, context.source) ? [i] : []));
+  const lookAt = async (call: Ask[], ms: number): Promise<void> => {
+    if (ms < seconds * 1000 * LEAST_LOOK) return;
+    const pieces = call.map(({ piece }) => piece);
+    // whatever goes wrong here, the drafts are there
+    const { call: look, reads } = lookCall(pieces, answers, context);
+    const said = await askAi(look, true, ms).catch(() => []);
+    said.forEach(({ text, means }, i) => {
+      const piece = pieces[i];
+      read.set(piece.job, reads[i]);
+      const answer = withoutQuotes(piece, piece.text.includes('"') ? text : text.replace(LAST_QUOTE, "$1"));
+      if (answer && !isLeftAsItWas(piece, answer, means, context) && !faultOf(piece, answer, context) && !doubt(piece, answer, context)) better.set(piece, answer);
+    });
+  };
   // Looks at the drafts that are there, without waiting for the slowest call when there are enough of them.
   const lookAgain = (isLast: boolean) => {
     const ready = unseen.filter((i) => plans[i]!.pieces.every((piece) => !open.has(piece)));
     const asks = ready.flatMap((i) => plans[i]!.pieces.filter(({ text }) => hasWords(text)).map((piece) => ({ piece, fault: "" })));
     if (!isLast && asks.length < LOOK_PIECES) return;
     unseen = unseen.filter((i) => !ready.includes(i));
-    for (const call of callsFor(asks))
-      queue.push(async () => {
-        const ms = lookEnd - Date.now();
-        if (ms < seconds * 1000 * LEAST_LOOK) return;
-        const pieces = call.map(({ piece }) => piece);
-        // whatever goes wrong here, the drafts are there
-        const { call: look, reads } = lookCall(pieces, answers, context);
-        const said = await askAi(look, true, ms).catch(() => []);
-        said.forEach(({ text, means }, i) => {
-          const piece = pieces[i];
-          read.set(piece.job, reads[i]);
-          const answer = withoutQuotes(piece, piece.text.includes('"') ? text : text.replace(LAST_QUOTE, "$1"));
-          if (answer && !isLeftAsItWas(piece, answer, means, context) && !faultOf(piece, answer, context) && !doubt(piece, answer, context)) better.set(piece, answer);
-        });
-      });
+    for (const call of callsFor(asks)) queue.push(() => turn((ms) => lookAt(call, ms)));
   };
 
   // the second round is for what went wrong in the first

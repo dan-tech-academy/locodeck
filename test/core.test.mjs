@@ -530,6 +530,20 @@ test("machine translation fills only cells that are empty as its batch runs, all
   assert.deepEqual([stored(db).words_used, cellWords(db)], [12, { "a:lang-vi": 3, "b:lang-vi": null }]);
 });
 
+test("a cell is not filled once the text it was made from is another one, or gone, and its words do not count", { skip: NO_SQLITE }, async () => {
+  const db = database((sql, n) => n === 1 && sql.exec("UPDATE translations SET text = 'Keep' WHERE id = 'base-b'; DELETE FROM translations WHERE id = 'base-c'"));
+  for (const key of ["a", "b", "c"]) {
+    db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, 'project-1', 'default', ?)").run(`key-${key}`, key);
+    db.sqlite.prepare("INSERT INTO translations (id, key_id, language_id, text) VALUES (?, ?, 'lang-en', 'Delete')").run(`base-${key}`, `key-${key}`);
+  }
+  planRow(db, { words_used: 3 });
+  const cells = ["a", "b", "c"].map((key) => ({ keyId: `key-${key}`, languageId: "lang-vi", text: "xóa đi", words: 2, source: "Delete" }));
+  assert.deepEqual(await fillCells(db, cells, MACHINE, { id: "user-1", allowed: 6 }, "lang-en"), [true, false, false]);
+  assert.deepEqual(db.sqlite.prepare("SELECT key_id FROM translations WHERE language_id = 'lang-vi'").all().map((t) => t.key_id), ["key-a"]);
+  assert.equal(stored(db).words_used, 5);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM translation_history").get().n, 1);
+});
+
 test("a write over the plan's words is refused before anything is written; shortening still passes", { skip: NO_SQLITE }, async () => {
   const db = database();
   // 4 words left before the limit

@@ -413,6 +413,24 @@ testQueries("approved: at most five that differ, the most used first", async (db
   assert.equal(found.texts[0], "Beitrag 7");
 });
 
+testQueries("approved: a project with two ways to write a language keeps them apart", async (db) => {
+  db.project("ana", "spain", ["en", "es", "es-ES", "fr-FR"]);
+  const query = { ...scope, projectIds: ["app", "spain"] };
+  db.string("spain", "both", { en: "Computer", es: ["Computadora", REVIEWED], "es-ES": ["Ordenador", REVIEWED] });
+  db.string("spain", "one", { en: "Car", "es-ES": ["Coche", REVIEWED], "fr-FR": ["Voiture", REVIEWED] });
+  db.entry("ana", "Computer", "Computador", { language: "es" });
+  const found = await findApproved(db, { ...query, languages: ["es-ES", "es", "fr"], texts: ["Computer", "Car"] });
+  const agreed = Object.fromEntries(found.map((it) => [`${it.source} ${it.language}`, it.agreed ?? it.texts.sort()]));
+  assert.deepEqual(agreed, {
+    "Computer es-ES": "Ordenador",
+    "Computer es": ["Computador", "Computadora"],
+    // where the very language has nothing, the other way to write it counts
+    "Car es": "Coche",
+    "Car es-ES": "Coche",
+    "Car fr": "Voiture",
+  });
+});
+
 testQueries("approved: more texts than one statement takes, and very long ones", async (db) => {
   const texts = Array.from({ length: 1200 }, (_, i) => `Text number ${i} "it's" 🎉`);
   for (const [i, en] of texts.entries()) if (i % 3 === 0) db.string("app", `k${i}`, { en, de: [`Nummer ${i}`, REVIEWED] });

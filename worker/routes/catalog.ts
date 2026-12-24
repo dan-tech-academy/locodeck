@@ -725,7 +725,7 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
     let scope: MemoryScope | null = null;
     try {
       if (gaps.length) scope = await memoryScope(c.env.DB, a, project, base);
-      const { filled, left } = scope ? await fillFromMemory(c.env, project, scope, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT.made)) : { filled: [], left: gaps };
+      const { filled, left } = scope ? await fillFromMemory(c.env, project, base, scope, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT.made)) : { filled: [], left: gaps };
       gaps = left;
       fromMemory = filled.length;
       if (fromMemory) {

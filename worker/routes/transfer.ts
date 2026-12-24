@@ -338,16 +338,24 @@ const MEMORY_LOOKS = 500;
 // What looking at new pictures may add to a call.
 const PICTURE_SECONDS = 8;
 
-// The translation of each string, with an empty text where the model gave none that an app could show. Their characters,
-// `chars` in all, are taken from today's limits first. When the model fails, the call ends with 502, which
-// names the first string so that a client can pass it over: one alone can be too much for it.
-async function translated(env: Bindings, project: Project, { jobs, context }: Ready, chars: number): Promise<Translated[]> {
+// The translation of each string, with an empty text where the model gave none that an app could show, and what
+// `prepare` gathered for them. Their characters, `chars` in all, are taken from today's limits before that, since
+// new pictures take some as well and must not leave too few for the texts. When the model fails, the call ends
+// with 502, which names the first string so that a client can pass it over: one alone can be too much for it.
+async function translated(env: Bindings, project: Project, chars: number, prepare: () => Promise<Ready>): Promise<Ready & { translations: Translated[] }> {
   const reservation = await reserveMt(env, project.owner_id, chars);
   if (!reservation) throw mtQuotaExceeded(await mtAllowance(env, project.owner_id));
-  return spendMt(env, reservation, (ai) => translateTexts(ai, jobs, context)).catch((e) => {
+  let ready: Ready | null = null;
+  try {
+    return await spendMt(env, reservation, async (ai) => {
+      ready = await prepare();
+      return { ...ready, translations: await translateTexts(ai, ready.jobs, ready.context) };
+    });
+  } catch (e) {
+    if (!ready) throw e;
     const reason = e instanceof Error ? e.message : String(e);
-    throw err(502, "mt_unavailable", `Machine translation backend failed: ${reason}`, { key: jobs[0].key });
-  });
+    throw err(502, "mt_unavailable", `Machine translation backend failed: ${reason}`, { key: (ready as Ready).jobs[0].key });
+  }
 }
 
 transferRoutes.post("/:slug/translate", async (c) => {
@@ -492,14 +500,12 @@ transferRoutes.post("/:slug/translate", async (c) => {
   let quotaAfter: MtQuota;
   try {
     const strings = batch.map((r) => ({ id: r.key_id, namespace: r.namespace, key: r.key, description: r.description, text: r.source_text }));
-    const [ready] = batch.length ? await gather(c.env, project, base, scope, [{ language: target, strings }], { seconds: PICTURE_SECONDS, chars: left - batchChars }) : [];
-    const translations = ready
-      ? await translated(c.env, project, ready, batchChars).catch((e: unknown): Translated[] => {
-          withoutAi(e);
-          return [];
-        })
-      : [];
-    for (const [i, r] of batch.entries()) if (!translations[i]?.text) failures.push(r.key);
+    const prepare = async () => {
+      const [ready] = await gather(c.env, project, base, scope, [{ language: target, strings }], { seconds: PICTURE_SECONDS, chars: left - batchChars });
+      return ready;
+    };
+    const answer = batch.length ? await translated(c.env, project, batchChars, prepare).catch((e: unknown) => withoutAi(e)) : null;
+    for (const [i, r] of batch.entries()) if (!answer?.translations[i]?.text) failures.push(r.key);
     if (batch.length) await chargeWork(c, workUnits.machineTranslated(batch.length));
     if (fills.length) await chargeWork(c, workUnits.imported(fills.length));
     // read again: other calls may have used some of today's allowance meanwhile
@@ -510,8 +516,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
     const known = fills.filter(isCurrent);
     const done = batch
       .flatMap((row, i) => {
-        const { text, read } = translations[i] ?? {};
-        return text ? [{ row, text, context: readFor(ready.jobs[i], ready.context, read!) }] : [];
+        const { text, read } = answer?.translations[i] ?? {};
+        return text ? [{ row, text, context: readFor(answer!.jobs[i], answer!.context, read!) }] : [];
       })
       .filter(isCurrent);
     // The output's words count for the project's owner: over the plan's limit nothing is written. A text

@@ -171,6 +171,10 @@ async function translatedBefore(
   const unknown = asked.filter(({ language, text }) => !memory.has(`${language}\n${text}`) && text.length <= SEARCHED_CHARS);
   const searches = Math.min(SEARCHES_AT_MOST, Math.floor(TEXTS_READ_AT_MOST / Math.max(1, count?.results[0].n ?? 0)));
   const texts = [...new Set(unknown.map(({ text }) => text))].slice(0, searches);
-  if (texts.length) for (const [id, matches] of await findLike(db, { ...query, texts }, LIKE_AT_MOST)) if (!memory.has(id)) memory.set(id, matches);
+  if (texts.length) {
+    // the search reads far more than the rest, and a text is translated without what is like it all the same
+    const like = await findLike(db, { ...query, texts }, LIKE_AT_MOST).catch(() => new Map<string, Like[]>());
+    for (const [id, matches] of like) if (!memory.has(id)) memory.set(id, matches);
+  }
   return { translations, memory };
 }
