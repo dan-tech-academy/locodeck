@@ -7,6 +7,7 @@ import { personShape } from "./ui/look.js";
 import { openMenu } from "./ui/menu.js";
 import { getMe, getProject, lastProject, setLastProject, onSessionChange, getAuthConfig } from "./session.js";
 import { isDark, setTheme } from "./theme.js";
+import { createBell } from "./views/bell.js";
 
 const projectHref = (slug, path = "") => `#/p/${encodeURIComponent(slug)}${path}`;
 
@@ -45,6 +46,8 @@ export function createShell({ onLogout }) {
   const projectNav = root.querySelector('[data-items="project"]');
   const accountNav = root.querySelector('[data-items="account"]');
   const meBtn = root.querySelector(".rail__me");
+  const bell = createBell();
+  meBtn.before(bell.el);
   const phone = window.matchMedia("(max-width: 920px)");
   let state = { section: "", slug: "" };
   // the project whose pages the rail offers: the open one, else the last one opened
@@ -132,9 +135,12 @@ export function createShell({ onLogout }) {
       setHtml(meBtn, personShape(null));
       paintMe();
       paintConfig();
+      bell.start();
     },
     unmount() {
-      if (root.isConnected) root.remove();
+      if (!root.isConnected) return;
+      bell.stop();
+      root.remove();
     },
     update({ section = "", slug = "" } = {}) {
       state = { section, slug };

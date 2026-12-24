@@ -12,7 +12,7 @@ import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, emptyState, errorBox, errorState, isAsking, pageBar, setBusy, share, showErrorBox, sure, unask } from "../ui/widgets.js";
 import { chooser, chosenBar, paintTopBox, pickBox, topBox } from "./choose.js";
-import { textOf } from "./io.js";
+import { textOf } from "./file-in.js";
 import { languageName, patiently } from "./shared.js";
 import { messageBack } from "./undo.js";
 
@@ -368,7 +368,7 @@ export async function render(ctx) {
       for (const file of files) {
         if (files.length > 1) setBusy(btn, true, `Importing ${files.indexOf(file) + 1} of ${files.length}`);
         try {
-          const res = await bring({ name: file.name.slice(0, 200), data: await textOf(file, true), conflict }, () => !ctx.signal.aborted);
+          const res = await bring({ name: file.name.slice(0, 200), data: await textOf(file), conflict }, () => !ctx.signal.aborted);
           if (!res) return;
           sum.files += 1;
           for (const n of ["added", "replaced", "kept", "unformatted"]) sum[n] += res[n];

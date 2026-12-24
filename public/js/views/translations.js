@@ -15,6 +15,7 @@ import { addString, composing, fillAllMarkup, fillAllState, keyFor, langName, la
 import { bring, wireBring } from "./bring.js";
 import { bulkBar } from "./bulk.js";
 import { chooser, paintTopBox, pickBox, topBox } from "./choose.js";
+import { projectTalk, talkMark, talkSays } from "./comments.js";
 import { checkName, findingLine, ignoreFinding, openFindings } from "./findings.js";
 import { findMatches } from "./matches.js";
 import { stringEditor } from "./string-editor.js";
@@ -45,13 +46,14 @@ const FILTERS = [
   { id: "review", name: "Review", icon: "eye", query: "&state=translated", none: "Nothing to review" },
   { id: "done", name: "Done", icon: "check-double", query: "&state=reviewed", none: "Nothing approved yet" },
   { id: "fix", name: "To fix", icon: "wrench", query: "", none: "Nothing to fix" },
+  { id: "talk", name: "Comments", icon: "message", query: "&comments=open", none: "No open comments" },
 ];
 // whether a cell is one the filter asks for
 const unreviewed = (state) => state === "translated" || state === "machine";
-const FITS = { all: () => true, missing: (state) => state === "missing", review: unreviewed, done: (state) => state === "reviewed" };
+const FITS = { all: () => true, talk: () => true, missing: (state) => state === "missing", review: unreviewed, done: (state) => state === "reviewed" };
 const STATE_FILTER = { untranslated: "missing", translated: "review", reviewed: "done" };
 const STATES = { review: "translated", done: "reviewed" };
-const filterOf = (query) => (query.get("missing") === "1" ? "missing" : query.get("fix") ? "fix" : STATE_FILTER[query.get("state")] || "all");
+const filterOf = (query) => (query.get("missing") === "1" ? "missing" : query.get("fix") ? "fix" : query.get("comments") ? "talk" : STATE_FILTER[query.get("state")] || "all");
 
 // where the keyboard goes in a string that has no better place for it: its text
 const FIRST = '[data-nav="text"]';
@@ -149,6 +151,17 @@ export async function render(ctx) {
   const pictures = new Map();
   // the tags of the project, asked for once somebody wants to pick one
   const tags = projectTags(slug, ctx.signal);
+  const talk = projectTalk({
+    slug,
+    project,
+    signal: ctx.signal,
+    onCount: (row) => {
+      markStored(row, "talk");
+      if (ctx.signal.aborted || !lines.has(row.key_id)) return;
+      paintRow(row);
+      holdTab();
+    },
+  });
   // strings that show all their tags
   const unfolded = new Set();
   // Strings that stand on the page though the list does not find them, since somebody is at them. Their box
@@ -201,7 +214,7 @@ export async function render(ctx) {
       ${topBox}
       <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
       <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="Tags" data-tip="Tags">${icon("tag")}<span>Tags</span></button>
-      <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}">${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
+      <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}" ${f.id === "talk" ? html`data-tip="${f.name}"` : ""}>${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
       ${edits ? html`<button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>` : ""}
       <div class="tools__held" data-held hidden></div>
     </div>
@@ -296,28 +309,27 @@ export async function render(ctx) {
   // when it is pressed. Without them, or in the one that is shown, there is nothing to say.
   let several = false;
   const nsLabel = (row) => (several && row.namespace !== ns ? row.namespace : "");
-  const sourceMarkup = (row, picture, tag, words) => html`${pickBox({ on: choice.has(row), label: row.key, attrs: html`data-nav="pick" data-action="pick" tabindex="-1"` })}<div class="src__say">
+  const sourceMarkup = (row, picture, tag, words, said) => html`${pickBox({ on: choice.has(row), label: row.key, attrs: html`data-nav="pick" data-action="pick" tabindex="-1"` })}<div class="src__say">
       <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="Show only ${row.namespace}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
       <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span class="${tag ? langClass(tag) : ""}" lang="${base.tag}" dir="auto">${withHoles(row.base_text, markWords(words, found))}</span>` : html`<span class="muted">No text yet</span>`}</button>
       ${findingLine(slipsFor(row, base.tag))}
       ${row.description ? html`<span class="src__note">${row.description}</span>` : ""}
       ${tagChips(row.tags, { filter: tagged, all: unfolded.has(row.key_id) })}
     </div>
+    ${said.open || said.begun ? html`<button type="button" class="src__talk" data-nav="talk" data-action="talk" tabindex="-1" aria-label="${row.key}: ${talkSays(said)}">${talkMark(said)}</button>` : ""}
     <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${row.key}">${icon("more-horizontal")}</button>
     ${picture ? html`<button type="button" class="thumb" data-nav="picture" data-action="pictures" tabindex="-1" aria-label="Pictures of ${row.key}"><img src="${picture}" alt="" /></button>` : ""}`;
 
-  const cellMarkup = (row, tag, { state, slips, waiting, arrived }) => {
+  const cellMarkup = (row, tag, { state, slips, waiting, said, arrived }) => {
     if (state === "loading") return html`<div class="cell bone"></div>`;
     const text = textOf(row, tag);
     const look = state === "missing" ? " is-missing" : state === "reviewed" ? " is-done" : "";
-    // what somebody else has to write has nothing to open yet
-    if (state === "missing" && !writes(tag)) {
-      return html`<div class="cell ${langClass(tag)} is-missing is-shut" data-nav="${tag}" tabindex="-1"><span class="sr-only">${languageName(tag)}, </span><span>Missing</span><span class="cell__end"><span aria-hidden="true">${tag.toUpperCase()}</span></span></div>`;
-    }
+    // what somebody else has to write opens for its comments
+    const shut = state === "missing" && !writes(tag);
     return html`<button type="button" class="cell ${langClass(tag)}${look}${long(text)}${arrived ? " is-new" : ""}" data-nav="${tag}" data-action="open" tabindex="-1">
-      <span class="sr-only">${languageName(tag)}, ${SAY[state]}${text ? ": " : ""}</span>
+      <span class="sr-only">${[languageName(tag), SAY[state], talkSays(said)].filter(Boolean).join(", ")}${text ? ": " : ""}</span>
       ${text ? html`<span class="cell__say"><span class="cell__text" lang="${tag}" dir="auto">${withHoles(text, found)}</span>${findingLine(slips)}</span>` : waiting ? html`<span class="wiggle" aria-hidden="true"></span>` : html`<span aria-hidden="true">Missing</span>`}
-      <span class="cell__end"><span aria-hidden="true">${tag.toUpperCase()}</span>${icon(waiting && !text ? "sparkle" : MARKS[state])}</span>
+      <span class="cell__end">${talkMark(said)}<span aria-hidden="true">${tag.toUpperCase()}</span>${shut ? "" : icon(waiting && !text ? "sparkle" : MARKS[state])}</span>
     </button>`;
   };
 
@@ -355,7 +367,8 @@ export async function render(ctx) {
     const picture = editing ? pictures.get(row.key_id) || "" : "";
     const words = editing ? wordsFor(row, editing) : [];
     if (editing !== base.tag) {
-      draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag)], () => sourceMarkup(row, picture, editing, words));
+      const said = talk.at(row, base.tag);
+      draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag), said], () => sourceMarkup(row, picture, editing, words, said));
     }
     paintPick(row, line);
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
@@ -367,7 +380,7 @@ export async function render(ctx) {
       last = slot;
       if (editing === tag) continue;
       const state = stateOf(row, tag);
-      const shows = { state, slips: slipsFor(row, tag), waiting: waits.has(row.key_id) };
+      const shows = { state, slips: slipsFor(row, tag), waiting: waits.has(row.key_id), said: talk.at(row, tag) };
       const arrived = state === "machine" && slot.dataset.state === "missing";
       slot.dataset.state = state;
       draw(slot, [shows, textOf(row, tag), q], () => cellMarkup(row, tag, { ...shows, arrived }));
@@ -492,6 +505,7 @@ export async function render(ctx) {
     ...(tagged.length ? { tag: writeTags(tagged) } : {}),
     ...(filter === "missing" ? { missing: true } : {}),
     ...(STATES[filter] ? { state: STATES[filter] } : {}),
+    ...(filter === "talk" ? { comments: "open" } : {}),
     ...(looksAtTexts() ? { languages: looked() } : {}),
   });
   // What reads a page of the list with what the checks found, `from` where the one before ended. For what there
@@ -581,6 +595,7 @@ export async function render(ctx) {
       row.issues = { ...row.issues, [tag]: r.issues?.[tag] || [] };
     }
     if (!older(base.tag)) row.base_text = r.base_text;
+    if (!older("talk")) row.comments = { ...row.comments, ...r.comments };
     if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, max_length: r.max_length, tags: r.tags });
     return row;
   };
@@ -921,7 +936,7 @@ export async function render(ctx) {
   // stood, so whoever goes from one to the next need not look for it. Of several cells pressed while
   // the one before is still being stored, the last one opens.
   let presses = 0;
-  const openCell = async (row, tag, { top = boxOf(row, tag)?.getBoundingClientRect().top, part = "text" } = {}) => {
+  const openCell = async (row, tag, { top = boxOf(row, tag)?.getBoundingClientRect().top, part = "text", thread = "" } = {}) => {
     if (open?.row === row && open.tag === tag) return;
     const mine = ++presses;
     if (!(await settle()) || ctx.signal.aborted || mine !== presses) return;
@@ -961,6 +976,7 @@ export async function render(ctx) {
         if (open?.row === row && open.tag === tag) open.editor.check(slipsFor(row, tag));
         return now?.translations[base.tag] || { state: "translated", mt: 0 };
       },
+      talk: talk.cell(row, tag, { thread }),
       onDone: closed,
     });
     open = { row, tag, was: stateOf(row, tag), flawed: slipsFor(row, tag).length > 0, editor };
@@ -1359,9 +1375,11 @@ export async function render(ctx) {
       missing: filter === "missing" ? "1" : "",
       state: STATES[filter],
       fix: filter === "fix" ? only || "1" : "",
+      comments: filter === "talk" ? "open" : "",
       tag: writeTags(tagged),
       langs: inAddress ? shown.join(",") || base.tag : "",
       open: "",
+      thread: "",
       new: "",
     });
   const show = async (next) => {
@@ -1551,6 +1569,9 @@ export async function render(ctx) {
         case "open":
           openCell(row, btn.closest("[data-tag]").dataset.tag);
           break;
+        case "talk":
+          openCell(row, base.tag, { part: "talk" });
+          break;
         case "more":
           rowMenu(btn, row);
           break;
@@ -1647,13 +1668,17 @@ export async function render(ctx) {
   if (ctx.query.get("new") && !noStrings()) openNew();
   // a link that opens a string has its key as the search, spaces around it included, and its namespace here
   const namespace = ctx.query.get("open");
+  // one from the bell or an email names a thread as well: in its language, or on the string as a whole
+  const thread = ctx.query.get("thread") || "";
   await load("new");
   if (ctx.signal.aborted) return;
   if (ctx.query.get("new")) $("[data-new] form")?.elements.key.focus({ preventScroll: true });
   if (namespace) {
     const row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
     if (ctx.signal.aborted) return;
-    if (row) openCell(row, shown.find((t) => (filter === "fix" ? slipsFor(row, t).length : FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
+    if (row && thread) openCell(row, shown.find((t) => named.includes(t)) || base.tag, { part: "talk", thread });
+    else if (!row && thread) toast("This string is gone", { type: "info" });
+    else if (row) openCell(row, shown.find((t) => (filter === "fix" ? slipsFor(row, t).length : FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
   }
   keepAddress();
 }

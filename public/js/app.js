@@ -60,6 +60,7 @@ defineRoute("/api", view("api-reference"), { section: "connect" });
 defineRoute("/api/:operationId", view("api-reference"), { section: "connect" });
 defineRoute("/memory", view("memory"), { section: "memory" });
 defineRoute("/billing", view("billing"), { section: "plan" });
+defineRoute("/notifications", view("notifications"), { section: "notifications" });
 defineRoute("/sign-in", view("sign-in"), { section: "sign-in" });
 defineRoute("/connect/:provider", view("connect"), { layout: "bare" });
 defineRoute("/delete-account", view("delete-account"), { layout: "bare" });
