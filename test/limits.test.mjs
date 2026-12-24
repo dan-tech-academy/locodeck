@@ -802,6 +802,34 @@ test("writes stop at the account's daily budget; reading, deleting, taking an ac
   assert.equal((await createKey(u.token)).status, 201);
 });
 
+test("large writes sent at the same time do not pass the daily budget together", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("burst");
+  const metric = await accountMetric(u.token);
+  const slug = await newProject(u.token, "burst");
+  const languages = ["vi", "ja", "de", "fr"];
+  for (const tag of languages) assert.equal((await post(`/v1/projects/${slug}/languages`, { tag }, { token: u.token })).status, 201);
+  assert.equal((await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: flat(50, "burst") }, { token: u.token })).status, 200);
+  await delay(1500);
+  const copy = (language) => post(`/v1/projects/${slug}/bulk`, { action: "copy", from: "en", languages: [language], filter: {} }, { token: u.token });
+  try {
+    // room for less than one of them
+    const before = ACCOUNT_DAILY_WRITES - 10;
+    setRowsUsed(metric, before);
+    const answers = await Promise.all(languages.map(copy));
+    assert.deepEqual(answers.map((r) => r.status).sort(), [200, 429, 429, 429]);
+    for (const { body } of answers.filter((r) => r.status === 429)) {
+      assert.deepEqual([body.error.code, body.error.details.scope], ["quota_exceeded", "account"]);
+    }
+    assert.equal(answers.find((r) => r.status === 200).body.changed, 50);
+    // what it took ahead goes back, and what it wrote stays
+    await delay(1500);
+    const wrote = rowsUsed(metric) - before;
+    assert.ok(wrote >= 50 * 3 && wrote <= 50 * 9 + 20, `${wrote} rows for 50 texts`);
+  } finally {
+    d1(`DELETE FROM usage_daily WHERE metric = '${metric}'`);
+  }
+});
+
 test("writes stop at the instance's daily budget, for every account", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("instance");
   const slug = await newProject(u.token, "instance");

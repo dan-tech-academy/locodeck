@@ -135,6 +135,10 @@ What the server settled beyond that:
 - The answer to an undo has `renamed` when strings came back under another name. It sends `bulk.completed` with the action `undo`, and `key.restored`. A key with only the scope `translate` can take its own AI filling back.
 - `GET /operations` goes back 24 hours and tells with `yours` whether the caller did it.
 - Undo and restoring go on past the day's write budget, up to twice of it.
+- An action on texts writes at most 5,000 of them a request: with `filter` it takes fewer strings a page, with `keys` more answer 400 with `max`. It takes the rows it is about to write from the day's budget before it starts, so requests sent at the same time cannot pass it together. An undone deletion goes by the project's languages in the same way.
+- A field of the filter that is there but says nothing (`""`, `","`, `null`) answers 400: it would mean every string.
+- A project key that has neither `write` nor `translate` cannot read the trash or the list of actions, since such a key may stand in a public page.
+- Undo with a cursor before the undo has begun answers 400. Whoever made a key can revoke it, whatever their right is now.
 - Batch and import plan again when something changed meanwhile, and answer 409 after three tries. `PUT /translations` answers 404 when the string was deleted meanwhile.
 
 ### Undo
@@ -189,3 +193,5 @@ New tools: `list_tags`, `bulk_update` (the actions above, `dry_run`), `undo_oper
 ## Order of the release
 
 The migration only adds, so it goes in before the Worker: bookmark and export, `0019`, assets, version at 0%, the checks, merge, 100%.
+
+Going back to 0.7.0: its code runs on the new database, but it knows no rights by language, so everybody who was given less than everything could do everything until the new version is back, and an invite accepted meanwhile stays with all rights. Go back only while nobody has such a right (`SELECT COUNT(*) FROM project_members WHERE permission <> 'manage'`, and the same for the invites); afterwards fix forward. Pictures of strings in the trash stay in storage when 0.7.0 deletes their project.

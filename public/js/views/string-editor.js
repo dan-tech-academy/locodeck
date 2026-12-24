@@ -42,6 +42,25 @@ function historyItem(h, { older, newest, reviewed, tag, me }) {
   return html`<li>${icon(what.icon)}${before}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span></li>`;
 }
 
+// Shows a text's history in `slot`, or puts it away again; `btn` says which. `reviewed` is whether the text
+// is approved now.
+async function flipHistory(btn, slot, { slug, row, tag, me, signal, reviewed }) {
+  const on = btn.getAttribute("aria-pressed") !== "true";
+  btn.setAttribute("aria-pressed", String(on));
+  slot.hidden = !on;
+  if (!on) return;
+  setHtml(slot, bones(2));
+  try {
+    const { data } = await api(projectPath(slug, `/translations/history?key=${enc(row.key)}&namespace=${enc(row.namespace)}&language=${enc(tag)}`), { signal });
+    const context = { reviewed, tag, me };
+    setHtml(slot, data.length ? html`<ol class="hist">${data.map((h, i) => historyItem(h, { ...context, older: data.slice(i + 1), newest: i === 0 }))}</ol>` : html`<p class="hist__none">No changes yet</p>`);
+  } catch (err) {
+    if (err?.name !== "AbortError") setHtml(slot, errorBox({ box: true, err }));
+  }
+}
+
+const historyButton = html`<button type="button" class="btn btn--text btn--icon btn--sm" data-do="history" aria-pressed="false" aria-label="History" data-tip="History">${icon("history")}</button>`;
+
 // ---------- the glossary ----------
 
 // The words of the glossary in the source text (wordsIn), each once: what it is there, and what it is
@@ -56,15 +75,64 @@ export function wordChips(words, tag) {
   )}`;
 }
 
+// ---------- a text that somebody else writes ----------
+
+// The same cell for whoever may not write in it: the text in full, and its history. It answers to the same
+// calls as the editor.
+function stringReader({ slug, row, tag, name, said, isBase, data, me, signal, onDone }) {
+  let over = false;
+  const box = el(html`<div class="cell cell--open cell--read ${langClass(tag)}" role="group" tabindex="-1" aria-label="${said}, ${row.key}">
+    <div class="cell__head">
+      <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate">${data.updated_at ? timeAgo(data.updated_at) : ""}</span>
+      <span class="grow"></span>
+      ${historyButton}
+      <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="Close" data-tip="Close (Esc)">${icon("x")}</button>
+    </div>
+    <p class="paper paper--read" data-size="${sizeOf(data.text || "")}" lang="${tag}" dir="auto">${data.text || html`<span class="muted">No text yet</span>`}</p>
+    <div data-history hidden></div>
+  </div>`);
+  const finish = (how) => {
+    if (!over) onDone(how);
+    over = true;
+  };
+  box.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-do]");
+    if (btn?.dataset.do === "close") finish("cancel");
+    else if (btn) flipHistory(btn, box.querySelector("[data-history]"), { slug, row, tag, me, signal, reviewed: data.state === "reviewed" });
+  });
+  box.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    finish("cancel");
+  });
+  return {
+    el: box,
+    start: () => box.focus({ preventScroll: true }),
+    async leave() {
+      finish("leave");
+      return true;
+    },
+    drop() {
+      over = true;
+    },
+    draft: false,
+    learn() {},
+    check() {},
+  };
+}
+
 // ---------- the editor ----------
 
 // `data` is what the server holds: { text, state, mt }. A base text's state is not in the list, so it
 // comes with `unknown` and is asked for with `look()`. `words` are those of the glossary in the source
-// text. The callbacks answer with the new data: `save`
-// (text), `review` (approve or not) and `fill` (the machine's text). `onDone(how)` is called once,
-// when the cell can close: "cancel", "leave", "save" or "approve".
-export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, words, me, signal, save, review, fill, look, onDone }) {
-  let held = data;
+// text. Without `mayWrite` the cell is only to read, and without `mayReview` nothing is approved. The
+// callbacks answer with the new data: `save` (text), `review` (approve or not) and `fill` (the machine's
+// text). `onDone(how)` is called once, when the cell can close: "cancel", "leave", "save" or "approve".
+export function stringEditor(options) {
+  if (!options.mayWrite) return stringReader(options);
+  const { slug, row, tag, name, said, isBase, mayReview, me, signal, save, review, fill, look, onDone } = options;
+  let { data: held, slips, words } = options;
   let busy = null;
   let over = false;
   const holes = isBase ? [] : placeholdersOf(row.base_text);
@@ -73,7 +141,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     <div class="cell__head">
       <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate" data-when></span>
       <span class="grow"></span>
-      <button type="button" class="btn btn--text btn--icon btn--sm" data-do="history" aria-pressed="false" aria-label="History" data-tip="History">${icon("history")}</button>
+      ${historyButton}
       <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="Close" data-tip="Close (Esc)">${icon("x")}</button>
     </div>
     <label class="paper"><span class="sr-only">${said} for ${row.key}</span><textarea rows="1" lang="${tag}" dir="auto" maxlength="100000" spellcheck="true"></textarea></label>
@@ -85,6 +153,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
       <div class="chips" data-holes></div>
       ${canFill ? html`<button type="button" class="btn btn--block" data-do="fill">${icon("sparkle")}<span>Fill</span></button>` : ""}
       <span class="grow"></span>
+      <span class="chip chip--good" data-approved hidden>${icon("check-double")}Approved</span>
       <button type="button" class="btn btn--block" data-do="approve" data-tip="${modKey} Shift Enter">${icon("check-double")}<span>Approve</span></button>
       <button type="submit" class="btn btn--block" data-tip="${modKey} Enter">Save</button>
     </div>
@@ -96,7 +165,8 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
   const saveBtn = $('[type="submit"]');
   const closeBtn = $('[data-do="close"]');
   const fillBtn = $('[data-do="fill"]');
-  area.value = held.text || "";
+  // what is stored is what the field begins with, so the page can tell what was typed and not saved
+  area.defaultValue = held.text || "";
   // the text to translate stands where the translation will
   if (!isBase && row.base_text) area.placeholder = row.base_text;
 
@@ -132,7 +202,8 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     setHtml(slot, html`${others.map((s) => chip(slipText(s), "warn", { icon: "alert-triangle" }))}`);
     if (fillBtn) fillBtn.hidden = Boolean(text);
     setHtml($("[data-when]"), held.updated_at ? timeAgo(held.updated_at) : "");
-    approveBtn.hidden = Boolean(held.unknown);
+    approveBtn.hidden = Boolean(held.unknown) || !mayReview;
+    $("[data-approved]").hidden = mayReview || !approved;
     approveBtn.disabled = !text;
     approveBtn.setAttribute("aria-pressed", String(approved));
     approveBtn.querySelector("span").textContent = approved ? "Approved" : "Approve";
@@ -192,7 +263,10 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
       return Promise.resolve(true);
     }
     busy = work(how === "approve" ? approveBtn : saveBtn, async () => {
-      if (changed()) held = await save(area.value);
+      if (changed()) {
+        held = await save(area.value);
+        area.defaultValue = area.value;
+      }
       return how === "approve" && held.text ? review(true) : held;
     }).then((ok) => {
       busy = null;
@@ -205,24 +279,6 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     if (busy) return;
     if (changed()) announce("Edit dropped");
     finish("cancel");
-  };
-
-  const showHistory = async (btn) => {
-    const on = btn.getAttribute("aria-pressed") !== "true";
-    const slot = $("[data-history]");
-    btn.setAttribute("aria-pressed", String(on));
-    slot.hidden = !on;
-    if (!on) return;
-    setHtml(slot, bones(2));
-    try {
-      const res = await api(projectPath(slug, `/translations/history?key=${enc(row.key)}&namespace=${enc(row.namespace)}&language=${enc(tag)}`), { signal });
-      const context = { reviewed: held.state === "reviewed", tag, me };
-      setHtml(slot, res.data.length ? html`<ol class="hist">${res.data.map((h, i) => historyItem(h, { ...context, older: res.data.slice(i + 1), newest: i === 0 }))}</ol>` : html`<p class="hist__none">No changes yet</p>`);
-    } catch (err) {
-      if (err?.name === "AbortError") return;
-      setHtml(slot, errorBox({ box: true }));
-      showErrorBox(slot.firstElementChild, err);
-    }
   };
 
   box.addEventListener("submit", (e) => {
@@ -243,16 +299,17 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
         cancel();
         break;
       case "history":
-        showHistory(btn);
+        flipHistory(btn, $("[data-history]"), { slug, row, tag, me, signal, reviewed: held.state === "reviewed" });
         break;
       case "fill":
         busy = work(btn, fill).then((ok) => {
           busy = null;
           if (!ok) return false;
           area.value = held.text || "";
+          area.defaultValue = area.value;
           sync();
-          if (isHere()) approveBtn.focus({ preventScroll: true });
-          else finish("leave");
+          if (!isHere()) finish("leave");
+          else if (mayReview) approveBtn.focus({ preventScroll: true });
           return true;
         });
         break;
@@ -280,7 +337,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
       cancel();
     } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      commit(e.shiftKey && area.value && !held.unknown ? "approve" : "save");
+      commit(e.shiftKey && area.value && !approveBtn.hidden ? "approve" : "save");
     }
   });
   // a press on a button leaves the caret where it is

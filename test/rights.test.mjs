@@ -161,7 +161,7 @@ const ROUTES = [
     "DELETE /api-keys/{id} of somebody else",
     "manage",
     (at, token, _id, key) => del(at(`/api-keys/${key.id}`), token),
-    { once: (at) => post(at("/api-keys"), { name: "the owner's" }, state.owner.token), below: "edit" },
+    { once: (at) => post(at("/api-keys"), { name: "the owner's" }, state.owner.token) },
   ],
   ...[
     ["translate", { action: "copy", from: "en", languages: ["vi"] }],
@@ -209,7 +209,7 @@ const ROUTES = [
 
 test("each right opens the routes it takes and those of the rights before it, and no other", async () => {
   const { at } = state.app;
-  for (const [name, needed, run, { once, ai, language, below, others } = {}] of ROUTES) {
+  for (const [name, needed, run, { once, ai, language, others } = {}] of ROUTES) {
     for (const right of RIGHTS) {
       const what = `${name} with the right to ${right}`;
       const id = randomBytes(3).toString("hex");
@@ -221,10 +221,8 @@ test("each right opens the routes it takes and those of the rights before it, an
         else assert.ok(res.status >= 200 && res.status < 300, `${what} ${JSON.stringify(res.body)}`);
         continue;
       }
-      // somebody else's key takes more than one's own does, and who may have none is told the latter
-      const permission = below && RIGHTS.indexOf(right) < RIGHTS.indexOf(below) ? below : needed;
       const { details } = expectError(res, 403, "forbidden", what);
-      assert.equal(details.permission, name.includes("with a new string") && right === "view" ? "translate" : permission, what);
+      assert.equal(details.permission, name.includes("with a new string") && right === "view" ? "translate" : needed, what);
       if (language) assert.equal(details.language, language, what);
       assert.match(res.body.error.message, others ? /Somebody else did this action/ : /Ask (the project's owner|somebody who can edit)/, what);
     }
@@ -583,6 +581,9 @@ test("a project API key does what its creator may do now, and no more than its s
   for (const id of [theirs.id, owners.id]) expectRefused(await del(at(`/api-keys/${id}`), editor.token), { permission: "manage" });
   expectError(await del(at("/api-keys/nothing"), editor.token), 404, "not_found");
   assert.deepEqual(await listed(owner), all);
+  // also when they could not make one any more
+  await setRight(project, editor, "view");
+  expectRefused(await del(at(`/api-keys/${owners.id}`), editor.token), { permission: "manage" });
   expectStatus(await del(at(`/api-keys/${readOnly.id}`), editor.token), 200);
   expectStatus(await del(at(`/api-keys/${theirs.id}`), manager.token), 200);
   // a key of the project opens no other one

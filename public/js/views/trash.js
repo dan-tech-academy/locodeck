@@ -1,0 +1,342 @@
+// The trash of a project: every string that was deleted in the last 30 days, with its translations. The
+// water beside it sinks as its days run out. It comes back in full, or goes for good.
+import { api, enc, projectPath } from "../api.js";
+import { setQuery } from "../router.js";
+import { may } from "../rights.js";
+import { invalidateProject } from "../session.js";
+import { debounce, el, fmtDay, fmtNumber, html, parseDate, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
+import { langClass } from "../ui/look.js";
+import { toast, toastError } from "../ui/toast.js";
+import { announce, emptyState, errorState, pageBar, setBusy, sure } from "../ui/widgets.js";
+import { chooser, chosenBar, paintTopBox, pickBox, topBox } from "./choose.js";
+import { langName, openProject, patiently } from "./shared.js";
+import { KEPT_DAYS, byWhom, daysLeft, saysRenamed } from "./undo.js";
+
+const PAGE = 50;
+// what one request takes
+const MOST = 500;
+const MOST_LISTED = 200;
+const DAY = 86_400_000;
+// marks of languages that a row has room for
+const MARKS = 6;
+
+const daysOf = (item) => Math.max(0, Math.min(KEPT_DAYS, Math.ceil((parseDate(item.deletes_at).getTime() - Date.now()) / DAY)));
+
+function rowMarkup(item, { edits }) {
+  const days = daysOf(item);
+  const tags = item.languages.length > MARKS ? item.languages.slice(0, MARKS - 1) : item.languages;
+  return html`<li class="gone" data-id="${item.id}">
+    ${edits ? pickBox({ on: false, label: item.key, attrs: html`data-pick` }) : ""}
+    ${daysLeft(days, `Until ${fmtDay(item.deletes_at)}`)}
+    <div class="gone__say">
+      <span class="src__key">${item.namespace === "default" ? "" : html`<span class="src__ns">${item.namespace}</span>`}<span>${item.key}</span></span>
+      <b class="gone__text" dir="auto">${item.base_text || html`<span class="muted">No text</span>`}</b>
+      ${item.tags.length ? html`<span class="tags">${item.tags.map((tag) => html`<span class="tag"><span class="truncate">${tag}</span></span>`)}</span>` : ""}
+    </div>
+    <p class="gone__who t-label"><span>${byWhom(item.by)}, ${timeAgo(item.deleted_at)}</span>
+      <span class="did__in">${tags.map((tag) => html`<i class="may__in ${langClass(tag)}" data-tip="${langName({ tag })}">${tag}</i>`)}${item.languages.length > tags.length ? html`<i class="may__in l-off">+${item.languages.length - tags.length}</i>` : ""}</span></p>
+    ${edits ? html`<button type="button" class="btn" data-restore aria-label="Restore ${item.key}">${icon("undo")}<span>Restore</span></button>` : ""}
+  </li>`;
+}
+
+export async function render(ctx) {
+  const { slug } = ctx.params;
+  let q = (ctx.query.get("q") || "").trim();
+  ctx.setTitle("Trash");
+  setHtml(ctx.root, html`${pageBar({ title: "Trash" })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="gone bone"></li>`)}</ul></div>`);
+  const listPath = (limit, cursor = "") => projectPath(slug, `/trash?limit=${limit}${q ? `&search=${enc(q)}` : ""}${cursor ? `&cursor=${enc(cursor)}` : ""}`);
+  const loaded = await openProject(ctx, listPath(PAGE).slice(projectPath(slug).length));
+  if (!loaded) return;
+  const [project, first] = loaded;
+  const edits = may(project.access, "edit");
+  const manages = may(project.access, "manage");
+  ctx.setTitle("Trash", project.name);
+
+  let items = [];
+  let cursor = null;
+  let total = 0;
+  const lines = new Map();
+  const choice = chooser({ idOf: (item) => item.id, shown: () => items });
+
+  setHtml(
+    ctx.root,
+    html`${pageBar({ title: "Trash", actions: manages ? html`<button type="button" class="btn btn--bad btn--lg" data-empty hidden>${icon("trash")}<span>Empty</span></button>` : "" })}
+    <div class="texts">
+      <div class="tools">${edits ? topBox : ""}<label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search the trash" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits></span></label></div>
+      <ul class="bin" aria-label="Deleted strings"></ul>
+      <div data-dock></div>
+      <div data-none></div>
+      <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-next>More</button></div>
+    </div>`,
+  );
+  const $ = (sel) => ctx.root.querySelector(sel);
+  const list = $(".bin");
+  const search = $(".search input");
+
+  // ---------- what is on the page ----------
+
+  const paintChoice = () => {
+    if (!edits) return;
+    for (const item of items) lines.get(item.id).querySelector("[data-pick]").setAttribute("aria-checked", String(choice.has(item)));
+    paintTopBox($('[data-action="pick-shown"]'), choice, items.length);
+    bar.paint({ size: choice.size, everything: choice.everything, total: cursor && choice.state === "all" ? total : 0 });
+  };
+  const paint = () => {
+    const keep = new Set(items.map((item) => item.id));
+    for (const [id, line] of lines) {
+      if (keep.has(id)) continue;
+      line.remove();
+      lines.delete(id);
+    }
+    for (const item of items) {
+      if (!lines.has(item.id)) lines.set(item.id, el(rowMarkup(item, { edits })));
+      const line = lines.get(item.id);
+      if (list.children[items.indexOf(item)] !== line) list.insertBefore(line, list.children[items.indexOf(item)] || null);
+    }
+    list.hidden = !items.length;
+    $(".tools").hidden = !items.length && !q;
+    $("[data-hits]").textContent = fmtNumber(total);
+    const empty = $("[data-empty]");
+    if (empty) empty.hidden = !total || Boolean(q);
+    const more = $("[data-more]");
+    more.hidden = !cursor;
+    ending.unobserve(more);
+    if (cursor) ending.observe(more);
+    if (items.length) setHtml($("[data-none]"), "");
+    else if (q) setHtml($("[data-none]"), emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: "No match", actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>Show all</button>` }));
+    else setHtml($("[data-none]"), emptyState({ icon: "trash", shape: "cookie12", palette: "mint", title: "Nothing in the trash", actions: html`<a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">Strings</a>` }));
+    paintChoice();
+  };
+
+  let listing = null;
+  ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
+  const load = async (how = "new") => {
+    listing?.abort();
+    const request = new AbortController();
+    listing = request;
+    const want = how === "again" ? Math.max(PAGE, items.length) : PAGE;
+    const got = [];
+    let next = how === "more" ? cursor : "";
+    $("[data-loading]").hidden = false;
+    try {
+      let page;
+      do {
+        page = await patiently(() => api(listPath(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        if (!page) return;
+        got.push(...page.data);
+        next = page.next_cursor;
+      } while (next && got.length < want);
+      total = page.total;
+    } catch (err) {
+      if (request.signal.aborted) return;
+      listing = null;
+      $("[data-loading]").hidden = true;
+      if (how !== "new") {
+        toastError(err, "Didn’t load");
+        return;
+      }
+      [items, cursor, total] = [[], null, 0];
+      paint();
+      setHtml($("[data-none]"), errorState(err));
+      return;
+    }
+    listing = null;
+    $("[data-loading]").hidden = true;
+    take(how === "more" ? [...items, ...got] : got, next);
+    if (how === "new") announce(plural(total, "string"));
+  };
+  const take = (now, next) => {
+    const seen = new Set();
+    items = now.filter((item) => !seen.has(item.id) && seen.add(item.id));
+    cursor = next;
+    choice.keep();
+    paint();
+  };
+  const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
+  ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
+
+  // ---------- back, or gone for good ----------
+
+  const act = (name, does, ic, cls = "") => html`<button type="button" class="act${cls}" data-do="${does}">${icon(ic)}<span>${name}</span></button>`;
+  const bar = chosenBar({
+    label: "Chosen strings",
+    signal: ctx.signal,
+    acts: html`${act("Restore", "restore", "undo")}${manages ? act("Delete for good", "purge", "trash") : ""}`,
+    onOver: () => {
+      choice.clear();
+      paintChoice();
+      if (document.activeElement === document.body) $('[data-action="pick-shown"]').focus({ preventScroll: true });
+    },
+    onEverything: () => {
+      choice.takeEverything(total);
+      announce(`All ${fmtNumber(total)} chosen`);
+      paintChoice();
+    },
+  });
+  $("[data-dock]").replaceWith(bar.el);
+
+  // The chosen ones by id; of everything those that are not on the page are read first.
+  const chosenIds = async ({ going, wait }) => {
+    if (!choice.everything) return choice.items.map((item) => item.id);
+    const ids = [];
+    for (let next = ""; next !== null; ) {
+      const page = await patiently(() => api(listPath(MOST_LISTED, next), { signal: ctx.signal }), { going, onWait: wait });
+      if (!page) return ids;
+      ids.push(...page.data.map((item) => item.id));
+      next = page.next_cursor;
+    }
+    return ids;
+  };
+  // The page after some of it left. The keyboard goes to what stands there now.
+  const after = async (at) => {
+    invalidateProject(slug);
+    if (ctx.signal.aborted) return;
+    choice.clear();
+    await load("again");
+    if (ctx.signal.aborted || document.activeElement !== document.body) return;
+    const line = list.children[Math.min(at, items.length - 1)];
+    (line?.querySelector("[data-restore]") || $("[data-none] :is(a, button)"))?.focus({ preventScroll: true });
+  };
+  const saysRestored = ({ restored, missing }) => {
+    const renamed = restored.filter((r) => r.renamed_from);
+    const detail = [saysRenamed(renamed) || (restored.length === 1 ? restored[0].key : ""), missing.length ? (missing.length === 1 ? "1 is gone already" : `${fmtNumber(missing.length)} are gone already`) : ""].filter(Boolean).join(". ");
+    toast(restored.length ? `${plural(restored.length, "string")} back` : "Nothing came back", { type: restored.length ? "success" : "info", detail, duration: renamed.length ? 9000 : undefined });
+  };
+
+  const many = async ({ say, failed }, request, done) => {
+    if (bar.running) return;
+    const at = Math.max(0, items.findIndex((item) => choice.has(item)));
+    let error = null;
+    await bar.run({ say, total: choice.size }, async ({ going, step, wait }) => {
+      try {
+        const ids = await chosenIds({ going, wait });
+        for (let i = 0; i < ids.length && going(); i += MOST) {
+          const part = ids.slice(i, i + MOST);
+          const res = await patiently(() => request(part), { going, onWait: wait });
+          if (!res) break;
+          done(res);
+          step(i + part.length);
+        }
+      } catch (err) {
+        error = err;
+      }
+    });
+    if (error) toastError(error, failed);
+    await after(at);
+  };
+  const restoreMany = async () => {
+    const sum = { restored: [], missing: [] };
+    await many({ say: "Restoring", failed: "Didn’t restore" }, (ids) => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids } }), (res) => {
+      sum.restored.push(...res.restored);
+      sum.missing.push(...res.missing);
+    });
+    if (sum.restored.length || sum.missing.length) saysRestored(sum);
+  };
+  const purgeMany = async () => {
+    let deleted = 0;
+    await many({ say: "Deleting for good", failed: "Didn’t delete" }, (ids) => api(projectPath(slug, "/trash"), { method: "DELETE", body: { ids } }), (res) => {
+      deleted += res.deleted;
+    });
+    if (deleted) toast(`${plural(deleted, "string")} deleted for good`);
+  };
+  const restoreOne = async (btn, item) => {
+    const at = items.indexOf(item);
+    setBusy(btn, true);
+    try {
+      const res = await api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids: [item.id] } });
+      saysRestored(res);
+    } catch (err) {
+      setBusy(btn, false);
+      if (!ctx.signal.aborted) toastError(err, "Didn’t restore");
+      return;
+    }
+    invalidateProject(slug);
+    if (ctx.signal.aborted) return;
+    // the others stay as they are, chosen or not
+    items = items.filter((other) => other !== item);
+    total = Math.max(0, total - 1);
+    if (choice.everything) choice.clear();
+    choice.keep();
+    paint();
+    if (document.activeElement === document.body) {
+      const line = list.children[Math.min(at, items.length - 1)];
+      (line?.querySelector("[data-restore]") || $("[data-none] :is(a, button)"))?.focus({ preventScroll: true });
+    }
+    if (!items.length && cursor) load("new");
+  };
+  const emptyIt = async (btn) => {
+    setBusy(btn, true);
+    try {
+      const { deleted } = await api(projectPath(slug, "/trash"), { method: "DELETE", body: { all: true } });
+      toast(`${plural(deleted, "string")} deleted for good`);
+    } catch (err) {
+      if (!ctx.signal.aborted) toastError(err, "Didn’t delete");
+    }
+    setBusy(btn, false);
+    if (!ctx.signal.aborted) await after(0);
+  };
+
+  // ---------- presses and keys ----------
+
+  const find = (value) => {
+    if (value === q) return;
+    q = value;
+    setQuery({ q });
+    choice.clear();
+    load("new");
+  };
+  const searchSoon = debounce(() => ctx.signal.aborted || find(search.value.trim()), 200);
+  search.addEventListener("input", searchSoon);
+  search.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !search.value) return;
+    e.preventDefault();
+    search.value = "";
+    searchSoon();
+  });
+  const itemOf = (node) => items.find((item) => item.id === node.closest("[data-id]")?.dataset.id);
+  const choose = (btn, range) => {
+    choice.press(itemOf(btn), range);
+    paintChoice();
+    if (range) announce(`${fmtNumber(choice.size)} chosen`);
+  };
+  list.addEventListener("mousedown", (e) => e.shiftKey && e.target.closest("[data-pick]") && e.preventDefault());
+  list.addEventListener("keydown", (e) => {
+    const box = e.target.closest("[data-pick]");
+    if (!box) return;
+    if (e.key === " " && e.shiftKey) {
+      e.preventDefault();
+      choose(box, true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const line = box.closest(".gone");
+      (e.key === "ArrowDown" ? line.nextElementSibling : line.previousElementSibling)?.querySelector("[data-pick]").focus();
+    }
+  });
+  ctx.root.addEventListener(
+    "click",
+    (e) => {
+      const btn = e.target.closest?.("button");
+      if (!btn || btn.disabled) return;
+      if ("pick" in btn.dataset) choose(btn, e.shiftKey);
+      else if (btn.dataset.action === "pick-shown") {
+        choice.flipShown();
+        paintChoice();
+        announce(choice.size ? `${fmtNumber(choice.size)} chosen` : "None chosen");
+      } else if ("restore" in btn.dataset) restoreOne(btn, itemOf(btn));
+      else if ("next" in btn.dataset) load("more");
+      else if ("all" in btn.dataset) {
+        search.value = "";
+        find("");
+        search.focus({ preventScroll: true });
+      } else if ("empty" in btn.dataset) {
+        if (sure(btn, "Delete everything in the trash for good", `Delete ${fmtNumber(total)}?`)) emptyIt(btn);
+      } else if (btn.dataset.do === "restore") restoreMany();
+      else if (btn.dataset.do === "purge" && sure(btn, "Delete the chosen ones for good", `Delete ${fmtNumber(choice.size)}?`)) purgeMany();
+    },
+    { signal: ctx.signal },
+  );
+
+  total = first.total;
+  take(first.data, first.next_cursor);
+}

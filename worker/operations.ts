@@ -12,7 +12,7 @@
 
 import type { Actor } from "./auth.ts";
 import { actorLabel, type HistoryActor, type OperationPart, type Project } from "./core.ts";
-import { restoreKeys, trashKeys, type KeyName, type RestoredKey } from "./deletion.ts";
+import { restoreKeys, trashKeys, trashSince, type KeyName, type RestoredKey } from "./deletion.ts";
 import { TAGS_PER_KEY, addTags, tagMatches, type TagPatterns } from "./key-tags.ts";
 import type { Permission } from "./permissions.ts";
 import { allowedWords, countTexts, moveWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
@@ -316,6 +316,19 @@ export async function changeStrings(db: D1Database, op: Operation, keyIds: strin
   }
 }
 
+// Texts one request writes at most, each of them about nine rows with its history: a request that writes
+// texts in hundreds of languages would use up the whole instance's daily budget, which is checked once,
+// before it starts. As many as 500 strings in 10 languages have.
+export const TEXTS_AT_ONCE = 5_000;
+/** Strings one request goes over when it writes their texts in this many languages: at most 500. */
+export const stringsAtOnce = (languages: number): number => Math.max(1, Math.min(D1_LIST_CHUNK, Math.floor(TEXTS_AT_ONCE / Math.max(1, languages))));
+
+/** How many languages the texts of a project's strings are in. */
+export async function countLanguages(db: D1Database, projectId: string): Promise<number> {
+  const row = await sql`SELECT COUNT(*) AS n FROM languages WHERE project_id = ${projectId}`.on(db).first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
 /** The strings that an operation has not moved yet, as a condition. In their new namespace they can come after the cursor again. */
 export const notMovedBy = (op: Operation): Sql =>
   sql`k.id NOT IN (SELECT json_extract(e.value, '$[0]') FROM operation_steps s JOIN json_each(s.data, '$.keys') e WHERE s.operation_id = ${op.id})`;
@@ -367,6 +380,7 @@ export async function undoOperation(
   by: HistoryActor,
   position: number,
 ): Promise<Undone> {
+  if (position && !row.undo_started_at) throw err(400, "validation", "Invalid cursor: this action is not being taken back yet", { field: "cursor" });
   const begun = await sql`UPDATE operations SET undo_started_at = COALESCE(undo_started_at, ${nowIso()}) WHERE id = ${row.id} AND undone_at IS NULL`.on(db).run();
   if (!begun.meta.changes) throw undoneAlready();
   const part = { db, projectId, account, id: row.id, createdAt: row.created_at, by, position };
@@ -386,10 +400,12 @@ const closing = ({ db, id }: Part, last: boolean): D1PreparedStatement =>
 
 async function undoDelete(part: Part): Promise<Undone> {
   const { db, projectId, account, id, position } = part;
-  const { results } = await sql`SELECT id FROM trashed_keys WHERE operation_id = ${id} AND project_id = ${projectId}
-    ORDER BY namespace, key, id LIMIT ${D1_LIST_CHUNK + 1}`.on(db).all<{ id: string }>();
-  const last = results.length <= D1_LIST_CHUNK;
-  const ids = results.slice(0, D1_LIST_CHUNK).map((k) => k.id);
+  const atOnce = stringsAtOnce(await countLanguages(db, projectId));
+  // without those of a trash that was emptied, which the hourly job has yet to take away (emptyTrash)
+  const { results } = await sql`SELECT id FROM trashed_keys WHERE operation_id = ${id} AND project_id = ${projectId} AND deleted_at > ${trashSince()}
+    ORDER BY namespace, key, id LIMIT ${atOnce + 1}`.on(db).all<{ id: string }>();
+  const last = results.length <= atOnce;
+  const ids = results.slice(0, atOnce).map((k) => k.id);
   const restored = await restoreKeys(db, projectId, account, ids, { alongside: [closing(part, last)] });
   // those that came back are not found again, so the position only says that there is more
   return { undone: restored.length, kept: 0, next: last ? null : position + 1, restored };
@@ -420,8 +436,8 @@ async function undoStep(part: Part, action: StringChange["action"]): Promise<Und
   return { undone, kept: n - undone, next: before ? step : null, restored: [] };
 }
 
-// History entries one request goes over: as many as 500 strings in 10 languages have.
-const UNDO_ENTRIES = 5_000;
+// history entries one request goes over
+const UNDO_ENTRIES = TEXTS_AT_ONCE;
 
 export type Entry = { at: number; operation_id: string | null };
 

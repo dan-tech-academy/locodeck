@@ -1,9 +1,9 @@
 // Pictures of where a string appears, so whoever translates it sees it in its place.
 import { api, apiBlobUrl, apiUpload, enc, projectPath } from "../api.js";
-import { fmtBytes, html, setHtml, timeAgo } from "../ui/dom.js";
+import { fmtBytes, html, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { openDialog } from "../ui/dialog.js";
 import { icon } from "../ui/icons.js";
-import { setBusy, sure } from "../ui/widgets.js";
+import { bones, emptyState, setBusy, sure } from "../ui/widgets.js";
 
 const TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -18,15 +18,15 @@ export async function firstPicture(slug, row, signal) {
   return data.length ? apiBlobUrl(picturePath(slug, data[0].id), { signal }) : "";
 }
 
-const picture = (p) => html`<li class="shot" data-id="${p.id}">
+const picture = (p, edits) => html`<li class="shot" data-id="${p.id}">
   <div class="shot__frame"><button type="button" class="shot__view" data-view aria-pressed="false" aria-label="${p.filename}, larger"><span class="bone"></span></button>
-    <button type="button" class="btn btn--sm shot__drop" data-drop aria-label="Delete ${p.filename}">${icon("trash")}<span></span></button></div>
+    ${edits ? html`<button type="button" class="btn btn--sm shot__drop" data-drop aria-label="Delete ${p.filename}">${icon("trash")}<span></span></button>` : ""}</div>
   <p class="shot__about"><b class="truncate">${p.filename}</b><span class="t-label">${fmtBytes(p.size)}, ${timeAgo(p.created_at)}</span></p>
 </li>`;
 
-// Shows a string's pictures, and takes new ones and lets go of old ones there. `onChange` runs once
-// it closes, when there are other pictures than before.
-export function picturesDialog({ slug, row, onChange = () => {} }) {
+// Shows a string's pictures, and to whoever `edits` strings takes new ones and lets go of old ones there.
+// `onChange` runs once it closes, when there are other pictures than before.
+export function picturesDialog({ slug, row, edits = true, onChange = () => {} }) {
   const urls = new Set();
   let changed = false;
   const d = openDialog({
@@ -34,9 +34,10 @@ export function picturesDialog({ slug, row, onChange = () => {} }) {
     description: row.key,
     size: "lg",
     hideCancel: true,
-    initialFocus: "input",
+    initialFocus: edits ? "input" : "[data-dlg-close]",
     body: html`<ul class="shots" aria-label="Pictures of ${row.key}">
-      <li class="shot shot--add"><label><input type="file" class="sr-only" accept="${TYPES.join(",")}" /><span class="shape s-cookie12" aria-hidden="true">${icon("image")}</span><b class="t-title">Add</b></label></li>
+      ${edits ? "" : html`<li class="shots__none" data-none>${bones(2)}</li>`}
+      <li class="shot shot--add" ${edits ? "" : raw("hidden")}><label><input type="file" class="sr-only" accept="${TYPES.join(",")}" /><span class="shape s-cookie12" aria-hidden="true">${icon("image")}</span><b class="t-title">Add</b></label></li>
     </ul>`,
   });
   const list = d.body.querySelector(".shots");
@@ -48,7 +49,10 @@ export function picturesDialog({ slug, row, onChange = () => {} }) {
     const { data } = await api(listPath(slug, row), { signal: d.signal });
     for (const old of list.querySelectorAll("[data-id]")) if (!data.some((p) => p.id === old.dataset.id)) old.remove();
     const added = data.filter((p) => !list.querySelector(`[data-id="${CSS.escape(p.id)}"]`));
-    adder.insertAdjacentHTML("beforebegin", String(html`${added.map(picture)}`));
+    const none = list.querySelector("[data-none]");
+    if (none && data.length) none.remove();
+    else if (none) setHtml(none, emptyState({ icon: "image", shape: "cookie12", title: "No pictures yet", compact: true }));
+    adder.insertAdjacentHTML("beforebegin", String(html`${added.map((p) => picture(p, edits))}`));
     await Promise.all(
       added.map(async (p) => {
         const slot = list.querySelector(`[data-id="${CSS.escape(p.id)}"] [data-view]`);
@@ -71,6 +75,7 @@ export function picturesDialog({ slug, row, onChange = () => {} }) {
     }
   };
   const add = (file) =>
+    edits &&
     guard(async () => {
       if (!TYPES.includes(file.type)) throw new Error("A picture is a PNG, JPEG, WebP or GIF.");
       if (file.size > MAX_BYTES) throw new Error(`${fmtBytes(file.size)} is too large. A picture can have 5 MB.`);

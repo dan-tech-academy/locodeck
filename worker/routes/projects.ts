@@ -272,7 +272,7 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
 projectRoutes.delete("/:slug/api-keys/:id", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
-  requirePermission(project, "edit");
+  // whoever made a key can take it away, also when they could not make one any more
   const id = c.req.param("id");
   const res = await c.env.DB
     .prepare("DELETE FROM api_keys WHERE id = ?1 AND project_id = ?2 AND (?3 IS NULL OR created_by = ?3)")

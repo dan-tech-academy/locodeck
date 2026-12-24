@@ -338,8 +338,8 @@ const MAX_SKIPPED = 1000;
 // `only` in that namespace alone. `onStep` hears of each answer and `onWait` of a pause the server
 // asked for, when it begins and when it is over; `keepGoing` is asked before each request. Resolves
 // to how many strings the model had no usable answer for; the error that stops it (no credits, no
-// model) is thrown.
-export async function fillLanguage(slug, tag, { missing = 100, only = "", signal, onStep = () => {}, onWait = () => {}, keepGoing = () => true } = {}) {
+// model) is thrown. All of it is one action, which can be taken back as one: `action.operation` names it.
+export async function fillLanguage(slug, tag, { missing = 100, only = "", signal, action = {}, onStep = () => {}, onWait = () => {}, keepGoing = () => true } = {}) {
   // a small job moves in small steps; a large one does not call webhooks more often than it must
   const limit = Math.min(100, Math.max(10, Math.ceil(missing / 5)));
   const going = () => keepGoing() && !signal?.aborted;
@@ -356,7 +356,8 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
     while (skip.length <= MAX_SKIPPED) {
       let res;
       try {
-        res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit, skip_keys: skip }, signal }), { going, onWait });
+        const body = { language: tag, namespace, limit, skip_keys: skip, ...(action.operation ? { operation: action.operation } : {}) };
+        res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body, signal }), { going, onWait });
       } catch (err) {
         // one string can be too much for the model; when it fails at the next one too, it is down
         const key = err?.code === "mt_unavailable" && err.details?.key;
@@ -367,6 +368,7 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
       }
       if (!res) break;
       stopped = false;
+      action.operation = res.operation || action.operation;
       skip.push(...res.failed_keys);
       onStep(res);
       // an answer with nothing done says that nothing can be, unless another call did the same strings
@@ -402,6 +404,7 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
     if (working || !queue.length) return;
     working = true;
     let failed = 0;
+    const action = {};
     while (queue.length) {
       const tag = queue[0];
       const only = within.get(tag);
@@ -410,6 +413,7 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
           missing: missing(tag) ?? 0,
           only,
           signal,
+          action,
           keepGoing: () => !stopping,
           onStep: (res) => missing(tag) !== null && onStep(tag, res),
           onWait: (on) => {
