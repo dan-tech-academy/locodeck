@@ -45,4 +45,75 @@ type TranslationContext = { source: string; target: string; about: string; terms
 
 `screenshots.seen` (text; NULL until read), `languages.note` (at most 500 characters), and in `translation_history` what was read for an AI translation, as short JSON: `{ pictures, near: [keys], earlier, memory: n, note, about, terms: n }`.
 
-Memory, checks, routes, CLI and MCP are written here when 0.8.0 is out.
+## Checks
+
+One list of codes. Each has a severity: `error`, `warning` or `off`, set for the project and, over that, for one language. Codes that exist keep their names, since clients know them.
+
+| Code | Finds | Default |
+|---|---|---|
+| `missing_placeholder`, `extra_placeholder` | ICU, printf and `{{ }}` placeholders, in every form of a plural that stands for more than one number, with the form named | error |
+| `malformed_text`, `brace_mismatch` | what no app can read | error |
+| `missing_plural_form`, `unknown_plural_form` | plural and ordinal forms by language | error |
+| `missing_tag`, `extra_tag` | HTML tags and inline elements of XLIFF | error |
+| `broken_tag` | tags that are not closed, not opened, or closed in the wrong order | error |
+| `too_long` | longer than the limit set on the string | error |
+| `empty_target` | no translation, or blank | warning |
+| `trailing_space_mismatch`, `space_mismatch` | at the end; at the start, doubled, or a space that does not break against one that does | warning |
+| `untrimmed` | the base text starts or ends with a space or a line break | warning |
+| `line_mismatch` | line breaks missing or too many | warning |
+| `case_mismatch` | the first letter, in scripts that have cases | warning |
+| `missing_number` | a number of the base text is not there, whatever its separators and digits | warning |
+| `punctuation_mismatch` | at the end, by the rules of the language | warning |
+| `bracket_mismatch`, `unbalanced_brackets` | against the base text; within the text | warning |
+| `symbol_mismatch` | %, currency, ©, arrows, emoji and the like | warning |
+| `link_mismatch` | URLs and email addresses | warning |
+| `repeated_word` | "the the" | warning |
+| `length_outlier` | as today | warning |
+| `glossary_term` | a glossary word whose translation is not used | warning |
+| `spelling`, `grammar` | what AI found when it was asked to read the text | warning |
+
+```ts
+type Finding = { code: string; severity: "error" | "warning"; detail: string;
+  // the form of a plural, or the case of a select, it stands in
+  form?: string;
+  // where it is in the text, in UTF-16 units
+  at?: [start: number, end: number];
+  // the whole text put right, only where there is one right answer
+  fix?: string };
+checkText({ source, text, language, baseLanguage, maxLength?, terms?, read?, severities? }): Finding[]
+```
+
+- The base language is checked too, with the codes that need no other text.
+- Good translations must stay quiet. Measured on translations that open source projects ship, in at least 12 languages of different scripts, each default check speaks up on at most 2 texts of 100 that a reader calls right.
+- `qaPair` stays for the code that decides whether an AI answer can be stored.
+- Spelling and grammar: `proofread(ai, texts, context)` in `worker/proofread.ts`, when somebody asks for it, one credit for a word. What it found is kept with a hash of the text and holds until the text changes. A finding counts only when its words stand in the text and putting them right keeps every placeholder and tag.
+- `GET /qa` takes the base language too and answers `{ code, severity, detail, form, at, fix, ignored }`. `ignored=1` also lists what was ignored. `PUT /qa/ignored` with `{ namespace, key, language, code, detail, ignored }` needs `translate` in that language. `POST /qa/read` asks for spelling and grammar.
+- `locodeck qa` looks at every language unless `--lang` names some, and ends with 1 when an error stands. `--fail-on error|warning|never`, `--spelling` asks AI, `--fix` applies the fixes.
+
+## Memory
+
+- What is in it: the texts of all projects of one owner that share a base language, as they are now, and entries from TMX files. Nothing is copied: a query reads the strings, so nothing goes stale. A project can stay out (`shares_memory`, on by default).
+- Beside a string: approved texts and those that people wrote, from half alike on, best first, at most 5, each with its source, score, project, key and age. Texts of AI that nobody approved are not in it. Somebody sees only matches from projects they can open; an API key only from its own project and from TMX files.
+- By itself: an empty translation is filled when the same source text has been approved in this language, before AI is asked, without credits, as `translated`, with "Memory" in its history. When two approved translations of one source differ, nobody can tell which is right: nothing is filled, and AI gets both. `memory_fill` is on for new projects, and for those that exist where they had automatic translation on.
+- Score: Dice's coefficient over the characters in threes of both texts, folded for case, spaces and Unicode form. 1 only for the same text; one that differs in case, spaces or the mark at the end is 0.99 at most.
+- `GET /v1/projects/{slug}/memory?language=&key=&namespace=` or `&text=`: `{ data: [{ source, text, score, state, updated_at, from: { type: "string", project, name, namespace, key } | { type: "file", name } }] }`.
+- TMX 1.4: `GET /v1/memory` (search, page), `POST /v1/memory/import` with `{ data, name, conflict: "keep" | "replace" }`, at most 10,000 translations in a file and 50,000 in an account, `GET /v1/memory/export?project=&language=`, `DELETE /v1/memory` with `{ ids }` or `{ all: true }`. They belong to the owner of the account.
+
+```ts
+// worker/memory/similarity.ts
+similarity(a: string, b: string): number
+probes(text: string): string[]   // pieces of a text that SQL can look for to find candidates
+// worker/memory/tmx.ts
+readTmx(data: string, sourceLanguage?: string): { units: { source: string; language: string; translations: { language: string; text: string }[]; note?: string; changed?: string }[]; unread: { reason: string; count: number }[] }
+writeTmx(units, { sourceLanguage, tool }): string
+```
+
+## Pieces
+
+| Piece | Owns |
+|---|---|
+| AI context (now) | `worker/translate.ts`, `worker/pictures.ts`, `worker/near.ts` |
+| Checks (now) | `worker/qa.ts`, new `worker/qa/`, `worker/proofread.ts`, their tests |
+| Memory (now) | new `worker/memory/`, its test |
+| Wiring, server | after 0.8.0: `0020`, routes, automatic translation |
+| CLI, MCP, OpenAPI, docs; dashboard | after the wiring |
