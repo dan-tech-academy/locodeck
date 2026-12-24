@@ -13,6 +13,8 @@ import { MACHINE, bulkUpsertTranslations, fillCells, writeCells } from "../worke
 import { deleteNotedImages, deleteProjects } from "../worker/deletion.ts";
 import { mtAllowance, mtQuotaExceeded, reserveMt, spendMt } from "../worker/limits.ts";
 import {
+  WELCOME_CREDITS,
+  accountPlanInserts,
   applySubscription,
   countUncountedWords,
   countWords,
@@ -25,7 +27,9 @@ import {
   reserveCredits,
   wordsAccount,
 } from "../worker/plans.ts";
+import { MAX_SLUG_LENGTH, sha256hex, slugify, slugsFor } from "../worker/util.ts";
 import { checkWebhookUrl } from "../worker/webhook-url.ts";
+import { slugify as slugifyInDashboard } from "../public/js/ui/dom.js";
 
 const sqlite = await import("node:sqlite").catch(() => null);
 const NO_SQLITE = !sqlite && "this Node has no node:sqlite";
@@ -242,6 +246,43 @@ test("a dry run and a write that creates no keys leave the keys as they are", { 
   const known = await writeCells(db, "project-1", [en("new"), en("known"), en("newer")], ACTOR, null, { createKeys: false });
   assert.deepEqual([known.outcomes, known.created.size], [["skipped", "inserted", "skipped"], 0]);
   assert.deepEqual(db.sqlite.prepare("SELECT key FROM keys").all().map((r) => r.key), ["known"]);
+});
+
+// ---------- project IDs ----------
+
+test("a project's ID is its name in small Latin letters and digits, the same on the server and in the dashboard", () => {
+  const ids = {
+    "Metro bus": "metro-bus",
+    "Đặt xe": "dat-xe",
+    "  Café – Zürich!  ": "cafe-zurich",
+    "Ｍｅｔｒｏ ①": "metro-1",
+    [`${"q".repeat(63)} tail`]: "q".repeat(63),
+    東京: "",
+    "!?": "",
+  };
+  for (const [name, id] of Object.entries(ids)) {
+    assert.equal(slugify(name), id, name);
+    assert.equal(slugifyInDashboard(name), id, `${name} in the dashboard`);
+  }
+});
+
+test("a name gives an ID, then the same with 2 to 9, then with random digits, none longer than 64 characters", () => {
+  const ids = slugsFor("Metro bus");
+  assert.deepEqual(ids.slice(0, 9), ["metro-bus", ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `metro-bus-${n}`)]);
+  const random = ids.slice(9, -1);
+  assert.ok(random.length >= 10 && random.every((id) => /^metro-bus-[1-9]\d{3}$/.test(id)), String(random));
+  assert.match(ids.at(-1), /^metro-bus-[1-9]\d{9}$/, "the last resort of a name that thousands of projects have");
+  assert.ok(new Set(slugsFor("Metro bus")).size > 15);
+  for (const nothing of ["東京", "!?"]) assert.deepEqual(slugsFor(nothing).slice(0, 3), ["project", "project-2", "project-3"]);
+
+  // a long name is cut to make room for the number, and never at a hyphen that would then stand twice
+  for (const length of [57, 58, 59, 60, 61, 62, 63, 64, 80]) {
+    for (const id of slugsFor(`${"a".repeat(length - 1)} ${"b".repeat(length)}`)) {
+      assert.ok(id.length <= MAX_SLUG_LENGTH, id);
+      assert.match(id, /^[a-z0-9]+(-[a-z0-9]+)*$/, id);
+    }
+  }
+  assert.deepEqual(slugsFor("q".repeat(70)).slice(0, 2), ["q".repeat(64), `${"q".repeat(62)}-2`]);
 });
 
 // ---------- account plans ----------
@@ -1221,19 +1262,150 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
   db.sqlite.exec("UPDATE translations SET words = 42 WHERE text = 'Go'");
 
   // an account that signed up while billing was off has no plan row: the recount adds a Free one,
-  // with this month's credits, and leaves the rows that exist as they are
+  // with this month's credits and the welcome credits, and leaves the rows that exist as they are
   db.sqlite.exec("INSERT INTO users (id, email, name, password_hash) VALUES ('user-2', 'late@example.com', 'Late', 'x')");
   const now = new Date("2027-03-14T10:00:00.000Z");
   await recountWords(db, now);
-  const late = db.sqlite.prepare("SELECT plan, words_used, period_start, period_end, plan_credits FROM account_plans WHERE user_id = 'user-2'").get();
+  const late = db.sqlite.prepare("SELECT plan, words_used, period_start, period_end, plan_credits, purchased_credits FROM account_plans WHERE user_id = 'user-2'").get();
   assert.deepEqual({ ...late }, {
     plan: "free",
     words_used: 0,
     period_start: "2027-03-01T00:00:00.000Z",
     period_end: "2027-04-01T00:00:00.000Z",
     plan_credits: 100,
+    purchased_credits: 1000,
   });
   assert.equal(stored(db).words_used, 50);
+});
+
+// ---------- the credits an account starts with ----------
+
+const signUp = (db, ...ids) => {
+  for (const id of ids) db.sqlite.prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?1, ?1 || '@example.com', ?1, '')").run(id);
+};
+// each account's balance that does not expire and its grants, null for an account without a row
+const gifts = (db) =>
+  Object.fromEntries(
+    db.sqlite
+      .prepare("SELECT u.id, a.purchased_credits AS kept FROM users u LEFT JOIN account_plans a ON a.user_id = u.id ORDER BY u.id")
+      .all()
+      .map(({ id, kept }) => [id, [kept, db.sqlite.prepare("SELECT kind, credits, external_id FROM credit_grants WHERE user_id = ? ORDER BY rowid").all(id).map((g) => Object.values(g).join(" "))]]),
+  );
+const welcome = (id) => [1000, [`welcome 1000 welcome:${id}`]];
+
+test("an account gets the welcome credits with its row, once, also when requests for it race", { skip: NO_SQLITE }, async () => {
+  assert.equal(WELCOME_CREDITS, 1000);
+  const db = database();
+  signUp(db, "user-2");
+  const [one, other] = await Promise.all([getAccountPlan(db, BILLING, "user-1", NOW), getAccountPlan(db, BILLING, "user-1", NOW)]);
+  assert.deepEqual([one.plan, one.plan_credits, one.purchased_credits], ["free", 100, 1000]);
+  assert.deepEqual(other, one);
+  assert.equal(db.batches(), 2, "both found no row and sent the batch");
+  assert.deepEqual(gifts(db), { "user-1": welcome("user-1"), "user-2": [null, []] }, "and nobody else gets anything");
+
+  // sent again, alone or for every account, it changes nothing for one that has its row
+  db.sqlite.exec("UPDATE account_plans SET purchased_credits = 7");
+  await db.batch(accountPlanInserts(db, "user-1", NOW));
+  await recountWords(db, NOW);
+  await recountWords(db, NOW);
+  assert.deepEqual(gifts(db), { "user-1": [7, welcome("user-1")[1]], "user-2": welcome("user-2") });
+
+  // an account whose row went, while the grant tells that it had its credits, gets no more of them
+  db.sqlite.exec("DELETE FROM account_plans");
+  await getAccountPlan(db, BILLING, "user-1", NOW);
+  await recountWords(db, NOW);
+  assert.deepEqual(gifts(db), { "user-1": [0, welcome("user-1")[1]], "user-2": [0, welcome("user-2")[1]] });
+  // and nobody without an account gets a row or a grant
+  await db.batch(accountPlanInserts(db, "nobody", NOW));
+  assert.deepEqual(Object.keys(gifts(db)), ["user-1", "user-2"]);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM credit_grants").get().n, 2);
+});
+
+test("the welcome credits and the row that holds them are written together or not at all", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  db.sqlite.exec("CREATE TRIGGER no_row BEFORE INSERT ON account_plans BEGIN SELECT RAISE(ABORT, 'no row today'); END");
+  await assert.rejects(getAccountPlan(db, BILLING, "user-1", NOW), /no row today/);
+  assert.deepEqual(gifts(db), { "user-1": [null, []] });
+  db.sqlite.exec("DROP TRIGGER no_row");
+  await getAccountPlan(db, BILLING, "user-1", NOW);
+  assert.deepEqual(gifts(db), { "user-1": welcome("user-1") });
+});
+
+test("the welcome credits are spent after the plan's, and stay when a new month begins", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  const held = await reserveCredits(db, await getAccountPlan(db, BILLING, "user-1", NOW), 150);
+  assert.deepEqual([held.plan, held.purchased], [100, 50]);
+  assert.deepEqual(balances(db), { plan_credits: 0, purchased_credits: 950 });
+  const next = await getAccountPlan(db, BILLING, "user-1", new Date("2027-01-02T00:00:00.000Z"));
+  assert.deepEqual([next.plan_credits, next.purchased_credits], [100, 950]);
+  await refundCredits(db, held, 50);
+  assert.deepEqual(balances(db), { plan_credits: 100, purchased_credits: 1000 });
+});
+
+test("an account made with a code by email starts with the welcome credits where plans are sold, and without a row elsewhere", { skip: NO_SQLITE }, async () => {
+  const [{ Hono }, { codeRoutes }] = await Promise.all([import("hono"), import("../worker/login-code.ts")]);
+  const app = new Hono();
+  app.route("/", codeRoutes);
+  app.onError((e, c) => c.json({ error: { code: e.code, message: e.message } }, e.status ?? 500));
+  for (const billing of [BILLING, {}]) {
+    const db = database();
+    const at = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
+    db.sqlite
+      .prepare("INSERT INTO login_codes (request_hash, email, code_hash, signup_name, created_at, expires_at, sent_at) VALUES (?, 'code@example.com', ?, 'Code', ?, ?, ?)")
+      .run(await sha256hex("request-1"), await sha256hex("request-1:123456"), at(-1), at(9), at(-1));
+    const verify = () =>
+      app.request("/verify", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ request: "request-1", code: "123456" }) }, { DB: db, ...billing });
+    // the code sent twice at once makes one account
+    const answers = await Promise.all([verify(), verify()]);
+    const made = answers.filter((res) => res.status === 200);
+    assert.equal(made.length, 1, String(answers.map((res) => res.status)));
+    const { user, created } = await made[0].json();
+    assert.equal(created, true);
+    assert.deepEqual(gifts(db), { "user-1": [null, []], [user.id]: billing === BILLING ? welcome(user.id) : [null, []] });
+  }
+});
+
+test("the migration gives the welcome credits to accounts that have a row, before or after the Worker that gives them itself", { skip: NO_SQLITE }, async () => {
+  const migrate = (db) => db.sqlite.exec(readFileSync(new URL("0018_welcome_credits.sql", MIGRATIONS), "utf8"));
+  const older = (db) => {
+    signUp(db, "bought", "spent", "without");
+    db.sqlite.exec(`
+      INSERT INTO account_plans (user_id, plan_credits, purchased_credits) VALUES ('bought', 40, 5000), ('spent', 0, 0);
+      INSERT INTO credit_grants (id, user_id, kind, credits, external_id) VALUES ('g-1', 'bought', 'purchase', 5000, 'order-1')`);
+  };
+  const expected = {
+    bought: [6000, ["purchase 5000 order-1", "welcome 1000 welcome:bought"]],
+    new: welcome("new"),
+    spent: [1000, ["welcome 1000 welcome:spent"]],
+    "user-1": welcome("user-1"),
+    without: welcome("without"),
+  };
+
+  // the Worker first: it has given two accounts theirs, one of which spent some
+  const worker = database(undefined, { before: "0018" });
+  older(worker);
+  signUp(worker, "new");
+  await getAccountPlan(worker, BILLING, "new", NOW);
+  await reserveCredits(worker, await getAccountPlan(worker, BILLING, "user-1", NOW), 300);
+  assert.deepEqual(gifts(worker).bought, [5000, ["purchase 5000 order-1"]], "accounts with a row wait for the migration");
+  migrate(worker);
+  assert.deepEqual(gifts(worker), { ...expected, "user-1": [800, expected["user-1"][1]], without: [null, []] });
+  await recountWords(worker, NOW);
+  assert.deepEqual(gifts(worker), { ...expected, "user-1": [800, expected["user-1"][1]] });
+  assert.deepEqual(worker.sqlite.prepare("SELECT plan_credits FROM account_plans WHERE user_id = 'bought'").get().plan_credits, 40, "the plan's credits stay as they are");
+
+  // the migration first: an account that the Worker before it makes in between has a row without them,
+  // and gets them when the migration runs again
+  const migration = database(undefined, { before: "0018" });
+  older(migration);
+  migrate(migration);
+  signUp(migration, "new");
+  migration.sqlite.exec("INSERT INTO account_plans (user_id) VALUES ('new')");
+  await recountWords(migration, NOW);
+  assert.deepEqual(gifts(migration), { ...expected, new: [0, []] });
+  migrate(migration);
+  migrate(migration);
+  assert.deepEqual(gifts(migration), expected);
 });
 
 // ---------- machine translation's credits ----------

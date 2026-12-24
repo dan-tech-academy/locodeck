@@ -124,7 +124,7 @@ In every table, `:slug` is the ID of the project.
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/v1/projects` | Your projects and those you are a member of, each with `role`, `owner` and `suspended` |
-| POST | `/v1/projects` | Make a project: `{name, slug?, base_language?}` |
+| POST | `/v1/projects` | Make a project: `{name, slug?, base_language?}`. Without `slug`, its ID comes from the name, with a number when that one is taken, and the answer has it in `slug`. A `slug` that is taken gets 409. |
 | GET | `/v1/projects/:slug` | One project. `access.scopes` says what your token may do in it. |
 | PATCH | `/v1/projects/:slug` | Rename it (owner only), set `auto_mt`, or say what your app is in `about`, which AI translation reads. Needs a personal token. |
 | DELETE | `/v1/projects/:slug` | Delete it with everything in it (owner only) |

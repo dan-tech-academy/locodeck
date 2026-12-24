@@ -12,8 +12,9 @@ import { join } from "node:path";
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
-const { catalogLanguages, detectLanguage } = await import("../public/js/views/io.js");
-const { fillLanguage, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
+const { catalogLanguages, detectLanguage, importFile, languageInName, lookInto } = await import("../public/js/views/io.js");
+const { translateLine } = await import("../public/js/views/first-line.js");
+const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -216,6 +217,139 @@ test("a daily limit says what is used up and by whom, and AI is not taken for ch
     assert.equal(title, "Enough changes for today");
     assert.ok(detail.startsWith(err.message), detail);
   }
+});
+
+test("a string gets its key from the first words of its text, in a form that every app can use", () => {
+  const cases = {
+    "Good morning": "good_morning",
+    "Buy ticket!": "buy_ticket",
+    "Your ticket is valid until midnight, on every bus": "your_ticket_is_valid_until",
+    "Hello, {name}": "hello_name",
+    "Chào buổi sáng": "chao_buoi_sang",
+    "Đặt vé": "dat_ve",
+    "{count, plural, one {# seat left} other {# seats left}}": "one_seat_left_other_seats",
+    // an Android resource, a Dart getter and a Java field cannot be called these, nor start with a digit
+    Continue: "continue_text",
+    New: "new_text",
+    "Continue now": "continue_now",
+    "2 seats left": "text_2_seats_left",
+    "おはよう": "text",
+    "🎉": "text",
+    "": "text",
+  };
+  for (const [text, key] of Object.entries(cases)) {
+    assert.equal(keyFor(text), key, text);
+    assert.match(keyFor(text), /^[a-z][a-z0-9_]*$/);
+  }
+});
+
+test("a key made from a text takes a number when it is in use, and a key someone wrote does not", async (t) => {
+  const asked = [];
+  const used = new Set(["good_morning", "good_morning_2"]);
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const { key } = JSON.parse(init.body);
+    asked.push(key);
+    const body = used.has(key) ? { error: { code: "conflict", message: `Key '${key}' already exists` } } : { id: "k1", namespace: "default", key };
+    return new Response(JSON.stringify(body), { status: used.has(key) ? 409 : 201, headers: { "Content-Type": "application/json" } });
+  });
+  assert.equal((await addString("bus", { text: "Good morning" })).key, "good_morning_3");
+  assert.deepEqual(asked, ["good_morning", "good_morning_2", "good_morning_3"]);
+  asked.length = 0;
+  await assert.rejects(addString("bus", { key: "good_morning", text: "Good morning" }), { status: 409 });
+  assert.deepEqual(asked, ["good_morning"]);
+  // where the small numbers are gone too, it does not walk through all of them
+  for (let n = 1; n < 100; n++) used.add(n === 1 ? "text" : `text_${n}`);
+  asked.length = 0;
+  assert.match((await addString("bus", { text: "おはよう" })).key, /^text_\d{4}$/);
+  assert.ok(asked.length < 8);
+});
+
+// Stands in for a project with one string. `now` is its translation, `model` what the model writes and
+// `lost` drops the answer of the first call after its work is done. `asked` counts the model's calls.
+function lineOf(t, { now = "", model = "Chào", lost = false, later = 0 } = {}) {
+  const world = { now, asked: 0, looked: 0 };
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (url, { method = "GET", body }) => {
+    if (method === "GET") {
+      world.looked++;
+      if (later && world.looked === later) world.now = model;
+      return Response.json({ data: [{ key: "hi_there", translations: {} }, { key: "hi", translations: { vi: world.now ? { text: world.now } : null } }], next_cursor: null });
+    }
+    assert.deepEqual(JSON.parse(body), { language: "vi", namespace: "default", keys: ["hi"] });
+    world.asked++;
+    const translated = model && model !== world.now ? 1 : 0;
+    world.now = model || world.now;
+    if (lost && world.asked === 1) throw new TypeError("Failed to fetch");
+    return Response.json({ translated, credits: { plan_left: 99, purchased: 0 } });
+  });
+  return world;
+}
+const line = { key: "hi", namespace: "default" };
+
+test("a typed line is translated once, and what is stored counts", async (t) => {
+  const world = lineOf(t);
+  const left = [];
+  assert.equal(await translateLine("app", line, "vi", { onCredits: (c) => left.push(c.plan_left) }), "Chào");
+  assert.deepEqual([world.asked, left], [1, [99]]);
+  // the same words again count as nothing translated, and the translation is there all the same
+  assert.equal(await translateLine("app", line, "vi"), "Chào");
+});
+
+test("trying a line again after a lost answer finds the translation and does not pay for it twice", async (t) => {
+  const world = lineOf(t, { lost: true });
+  await assert.rejects(translateLine("app", line, "vi"));
+  assert.equal(await translateLine("app", line, "vi", { look: true }), "Chào");
+  assert.equal(world.asked, 1);
+});
+
+test("a line waits for the project that translates by itself, and asks the model only when nothing came", async (t) => {
+  const world = lineOf(t, { later: 3 });
+  assert.equal(await translateLine("app", line, "vi", { look: true, until: Date.now() + 5000, every: 1 }), "Chào");
+  assert.deepEqual([world.looked, world.asked], [3, 0]);
+  const never = lineOf(t);
+  assert.equal(await translateLine("app", line, "vi", { look: true, until: Date.now() + 20, every: 5 }), "Chào");
+  assert.equal(never.asked, 1);
+  assert.ok(never.looked >= 3);
+  const silent = lineOf(t, { model: "" });
+  assert.equal(await translateLine("app", line, "vi"), "");
+  assert.equal(silent.asked, 1);
+});
+
+test("a file goes into each language it is for, and says what it left out", async (t) => {
+  const sent = [];
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (_url, { body }) => {
+    const { language, ...rest } = JSON.parse(body);
+    sent.push([language, rest]);
+    return Response.json({ total_entries: 2, inserted: 1, updated: 1, unchanged: 0, created_keys: 1, left_out: language === "vi" ? [{ name: "days" }] : [] });
+  });
+  const going = () => true;
+  const catalog = new File([JSON.stringify({ sourceLanguage: "en", version: "1.0", strings: { Hi: { localizations: { vi: { stringUnit: { state: "translated", value: "Chào" } }, fr: { stringUnit: { state: "translated", value: "Salut" } } } } } })], "Localizable.xcstrings");
+  const says = await lookInto(catalog, ["en", "vi"]);
+  assert.deepEqual(says.catalog, { tags: ["en", "vi"], others: ["fr"] });
+  const sum = await importFile("app", catalog, { tags: says.catalog.tags, going });
+  assert.deepEqual(sent.map(([l, r]) => [l, r.format, r.namespace]), [["en", "xcstrings", "default"], ["vi", "xcstrings", "default"]]);
+  assert.deepEqual([sum.languages, sum.total_entries, sum.inserted, sum.left_out.length], [2, 2, 2, 1]);
+  sent.length = 0;
+  await assert.rejects(importFile("app", new File(["{ nope"], "en.json"), { tags: ["en"], going }), /en\.json is not valid JSON/);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await lookInto(new File(["{}"], "vi.json"), ["en"]), { catalog: null, tag: null });
+  // it stops where the page was left
+  assert.equal(await importFile("app", catalog, { tags: ["en", "vi"], going: () => false }), null);
+});
+
+test("a file name tells a language that the project lacks", () => {
+  const common = ["vi", "ja", "pt-BR", "zh-Hans", "zh-Hant", "fil", "de"];
+  const cases = {
+    "vi.json": "vi", "zh-CN.json": "zh-CN", "zh_TW.json": "zh-TW", "zh.json": "zh", "zh-cn.json": "zh-CN", "app_zh_Hant.arb": "zh-Hant", "app.ka.po": "ka",
+    "no.json": "no", "app_vi.arb": "vi", "home-de.json": "de", "vi_home.json": "vi", "fil.json": "fil", "pt-br.json": "pt-BR",
+    "strings.xml": null, "messages.po": null, "my-app.json": null, "to-do.json": null, "sign-up.json": null, "sign-in.json": null, "in.json": "id", "en-GB.json": "en-GB", "main.json": null, "i18n.json": null, "v2.csv": null,
+  };
+  for (const [name, tag] of Object.entries(cases)) assert.equal(languageInName(name, common), tag, name);
 });
 
 test("a String Catalog tells its languages, as the project names them", () => {
@@ -860,6 +994,13 @@ test("a plan paid by the year costs what is paid at once", () => {
   assert.deepEqual(planPrice(seatPlans[1], 0, "year"), { amount: "", line: "Price not available" }, "nor does a monthly price stand in for a yearly one");
 });
 
+test("the Free card tells the credits an account starts with", () => {
+  const { planCard } = plans;
+  const [free, plus] = seatPlans.map((plan) => String(planCard({ ...plan, monthly_credits: 100 })));
+  assert.match(free, /<b>100<\/b><span>AI credits a month, 1,000 to start<\/span>/);
+  assert.match(plus, /<b>100<\/b><span>AI credits a month<\/span>/);
+});
+
 test("a card for more than one person carries the price of all of them, and Free says it is for one", () => {
   const { planCard } = plans;
   const team = String(planCard(seatPlans[1], { people: 3, cta: "Go" }));
@@ -1388,7 +1529,7 @@ test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());
   // parts that views share have none of their own
-  const parts = ["agent-setup.js", "bring.js", "email-code.js", "legal.js", "owned.js", "shared.js", "string-editor.js", "string-pictures.js"];
+  const parts = ["agent-setup.js", "bring.js", "email-code.js", "first-line.js", "legal.js", "owned.js", "shared.js", "string-editor.js", "string-pictures.js"];
   for (const name of names) {
     const mod = await import(`../public/js/views/${name}`);
     if (!parts.includes(name)) assert.ok(Object.keys(mod).some((k) => /^render/.test(k)), name);

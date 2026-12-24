@@ -3,7 +3,7 @@ import { checkPassword, hashPassword, verifyPassword, createPat, requireUser, re
 import { checkSignupBudget, limitAuthAttempt } from "../limits.ts";
 import { codeMailer } from "../login-code.ts";
 import { resetMailer } from "../password-reset.ts";
-import { accountPlanInsert, billingEnabled } from "../plans.ts";
+import { accountPlanInserts, billingEnabled } from "../plans.ts";
 import { providerLinks } from "../providers.ts";
 import { siteOf, webOrigin } from "../site.ts";
 import { requireBrowserCheck, turnstileConfig } from "../turnstile.ts";
@@ -45,11 +45,12 @@ authRoutes.post("/signup", async (c) => {
 
   const id = uuid();
   const pwHash = await hashPassword(password);
-  // With billing on, the account starts on the Free plan in the same transaction as the user. With
-  // billing off a sign-up writes what it wrote before plans existed: the plan's row is created when
-  // something needs it, and the hourly cron adds missing rows once billing is on (worker/plans.ts).
+  // With billing on, the account starts on the Free plan, with its welcome credits, in the same
+  // transaction as the user. With billing off a sign-up writes what it wrote before plans existed: the
+  // plan's row is created when something needs it, and the hourly cron adds missing rows once billing is
+  // on (worker/plans.ts).
   const user = c.env.DB.prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, ?)").bind(id, email, name, pwHash);
-  await c.env.DB.batch(billingEnabled(c.env) ? [user, accountPlanInsert(c.env.DB, id)] : [user]);
+  await c.env.DB.batch(billingEnabled(c.env) ? [user, ...accountPlanInserts(c.env.DB, id)] : [user]);
 
   const pat = await createPat(c.env.DB, id, "signup", { passwordHash: pwHash });
   return json({ user: { id, email, name }, token: pat.token }, 201);

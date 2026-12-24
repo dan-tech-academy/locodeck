@@ -69,7 +69,15 @@ Get the new code, run `npm install`, apply the migrations as in step 3, and then
 
 Version 0.6.0 brings the glossary with `0017_about_and_glossary.sql`, another model for AI translation, and higher [daily limits](#set-the-daily-limits) for it in `wrangler.jsonc`. Look at those before you deploy.
 
-> One migration goes the other way. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
+Version 0.7.0 gives every account 1,000 AI credits to start with, on an instance that [sells plans](#turn-on-billing-with-polar). `0018_welcome_credits.sql` gives them to the accounts you have. The version before it makes accounts without them, so this migration comes after the deploy. If you applied it first, or together with those of older versions, run it again once you have deployed. Nobody gets the credits twice:
+
+```bash
+npx wrangler d1 execute locodeck --remote --file migrations/0018_welcome_credits.sql
+```
+
+An API client that makes projects without a `slug` finds one thing changed in 0.7.0. Where a project with that name got it a 409, it now makes another one, with a number in its ID.
+
+> Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
 
@@ -328,7 +336,7 @@ npx wrangler deploy
 
 > Teams made while billing was off are suspended now, because no account has bought seats. Tell the owners first. Their people come back once the owner has Plus or Pro and buys seats for them.
 
-Every account starts on Free. Before its first checkout, it gets its own customer in Polar, so nobody types an email address there. Polar takes only addresses that receive mail, in the sandbox too. For any other, the checkout answers 409 and nothing is bought.
+Every account starts on Free, with 1,000 AI credits that do not expire. An account made while billing was off gets them within an hour. Before its first checkout, it gets its own customer in Polar, so nobody types an email address there. Polar takes only addresses that receive mail, in the sandbox too. For any other, the checkout answers 409 and nothing is bought.
 
 ## How billing follows Polar
 

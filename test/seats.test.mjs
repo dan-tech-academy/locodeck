@@ -366,7 +366,7 @@ test("what members write counts against the owner's words and AI credits, never 
     expectError(translated, 502, "mt_unavailable");
     assert.equal(await planCredits(owner), 50);
   }
-  assert.deepEqual([await planCredits(member), (await billing(member)).credits.purchased], [100, 0]);
+  assert.deepEqual([await planCredits(member), (await billing(member)).credits.purchased], [100, 1000], "all the member started with");
 
   // the owner's words limit applies to what a member writes: Plus's 100,000, two of them left
   setAccount(owner, { words_used: 100_000 - 2 });

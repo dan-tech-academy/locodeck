@@ -87,10 +87,11 @@ test("this instance says who runs it, and that it sends no email", { skip: SKIP 
   }
 });
 
-test("an account made with GitHub starts on Free, keeps its only way in, and is deleted with it", { skip: SKIP }, async () => {
+test("an account made with GitHub starts on Free with its welcome credits, keeps its only way in, and is deleted with it", { skip: SKIP }, async () => {
   const user = await newGithubUser("octo");
-  assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 0, deleted: 0 });
-  assert.equal((await call("GET", "/v1/billing", { token: user.token })).body.plan.id, "free");
+  assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 1, deleted: 0 });
+  const { plan, credits } = (await call("GET", "/v1/billing", { token: user.token })).body;
+  assert.deepEqual([plan.id, credits.plan_left, credits.purchased], ["free", 100, 1000]);
 
   const last = await call("DELETE", "/v1/auth/methods/github", { token: user.token });
   assert.equal(last.status, 409);
@@ -119,7 +120,7 @@ test("deleting an account with a live subscription ends it in Polar, with the cu
   const user = await newUser("payer");
   await webhook("subscription.active", subscription(user, { seats: 3 }));
   await webhook("order.paid", { id: `ord_${user.id}`, product_id: "prod_pack_5k", customer: { external_id: user.id }, metadata: {} });
-  assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 1, deleted: 0 });
+  assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 2, deleted: 0 });
 
   // while Polar cannot end the subscription, the account stays, so nobody pays for one that is gone,
   // and so does its plan
@@ -132,7 +133,7 @@ test("deleting an account with a live subscription ends it in Polar, with the cu
     assert.deepEqual(deletions(mark), asked);
     assert.equal(polar.subscriptions.get(`sub_${user.id}`).status, "active");
     assert.equal(await signedIn(user), true);
-    assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 1, deleted: 0 });
+    assert.deepEqual(rowsOf(user), { users: 1, plans: 1, credits: 2, deleted: 0 });
   }
 
   // Polar ends the subscription with its customer, in one call: a second one could fail with the plan
@@ -209,7 +210,7 @@ test("an account that opened a checkout and never paid leaves no customer in Pol
   const opened = await call("POST", "/v1/billing/checkout", { token: user.token, body: { product: "plus" } });
   assert.equal(opened.status, 200, JSON.stringify(opened.body));
   assert.deepEqual(polar.customers.get(user.id), { id: `cus_${user.id}`, external_id: user.id, email: user.email });
-  assert.equal(rowsOf(user).credits, 0);
+  assert.equal(rowsOf(user).credits, 1, "the grant of its welcome credits, and no purchase");
   const mark = polar.requests.length;
   assert.deepEqual(await deleteAccount(user), { status: 200, body: { ok: true } });
   assert.deepEqual(deletions(mark), [customer(user), customer(user)]);

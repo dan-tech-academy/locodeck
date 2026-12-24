@@ -25,7 +25,7 @@ How it stands next to [Tolgee, Localize, Lokalise, Crowdin, Weblate and SimpleLo
 ## Start
 
 1. [Create an account](https://locodeck.app/#/signup) and a project: the language your app is written in, and the ones it should learn.
-2. Drop your base file on Files.
+2. Type a line and see it in every language, then drop your base file on the same page.
 3. Press Fill on a language, then correct it on Strings.
 
 Or from a terminal:

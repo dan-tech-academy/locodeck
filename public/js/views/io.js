@@ -62,7 +62,7 @@ export function catalogLanguages(text, tags) {
 }
 
 // What a file has that the other side has no place for, and why.
-const leftOutNote = (list) =>
+export const leftOutNote = (list) =>
   list.length
     ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${fmtNumber(list.length)} left out</summary><ul tabindex="0" aria-label="Left out">${list
         .slice(0, SHOWN_LEFT_OUT)
@@ -101,16 +101,19 @@ function isLanguage(part, projectLanguages) {
 // Chamorro, and en-CA.json is not Catalan. In other segments (messages_fr, app_en_GB) a run of "_"
 // or "-" separated parts starts at a language, left to right, and is tried longest first, so
 // app_en_GB.json picks en-GB over en; a region or script after a language starts no run.
-export function detectLanguage(name, tags) {
-  const byLower = new Map(tags.map((t) => [t.toLowerCase(), t]));
-  const tagOf = (parts) => byLower.get(parts.join("-").toLowerCase());
-  const projectLanguages = new Set(tags.map((t) => t.split("-")[0].toLowerCase()));
-  const segments = name
+const segmentsOf = (name) =>
+  name
     .replace(/\.[^.]+$/, "")
     .split(/[./\\]/)
     .filter(Boolean)
     .reverse()
     .map((segment) => segment.split(/[_-]/).filter(Boolean));
+
+export function detectLanguage(name, tags) {
+  const byLower = new Map(tags.map((t) => [t.toLowerCase(), t]));
+  const tagOf = (parts) => byLower.get(parts.join("-").toLowerCase());
+  const projectLanguages = new Set(tags.map((t) => t.split("-")[0].toLowerCase()));
+  const segments = segmentsOf(name);
   for (const parts of segments) {
     const tag = tagOf(parts);
     if (tag) return tag;
@@ -130,10 +133,54 @@ export function detectLanguage(name, tags) {
   return null;
 }
 
-// A file dropped on another page, for this one to open with.
-let handed = null;
-export function handOver(file) {
-  handed = file;
+// a segment that is a locale of any language or ends in one (ka, zh_TW, app_zh_Hant), and the lower
+// case that people write for the languages they split by region (to-do.json is not Tongan)
+const ENDS_IN_LOCALE = /(?:^|-)([a-z]{2}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?)$/;
+const LOWER_LOCALE = /^(?:en|es|fr|pt|zh)-[a-z]{2}$/;
+// The language that a file name names whatever the project has, as a tag, or null: any language that
+// stands there as a locale, or one of `common` where detectLanguage finds it. The old code for
+// Indonesian counts only alone: sign-in.json is English.
+export function languageInName(name, common) {
+  for (const parts of segmentsOf(name)) {
+    const segment = parts.join("-");
+    const tag = LOWER_LOCALE.test(segment) ? segment : ENDS_IN_LOCALE.exec(segment)?.[1];
+    if (tag && (tag !== "in" || segment === "in") && languageNames?.of(tag.slice(0, 2))) return Intl.getCanonicalLocales(tag)[0];
+  }
+  return detectLanguage(name, common);
+}
+
+export const fileInput = html`<input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".json,.csv,.po,.pot,.xlf,.xliff,.xml,.strings,.xcstrings,.arb,application/json,text/csv" data-chooser />`;
+
+// What a file says of itself, for a project with the languages `tags`: the languages of a String
+// Catalog (null for any other file) and the language its name names (null for none).
+export async function lookInto(file, tags) {
+  const catalog = detectFormat(file.name) === "xcstrings" ? catalogLanguages(await textOf(file).catch(() => ""), tags) : null;
+  return { catalog, tag: detectLanguage(file.name, tags) };
+}
+
+// Puts a file into the languages `tags`: one, or those of a String Catalog. Resolves to what the
+// project got from it, or to null when `going` said to stop.
+export async function importFile(slug, file, { tags, namespace = "default", going }) {
+  const { name } = file;
+  const format = detectFormat(name);
+  let data = await textOf(file, Boolean(formatOf(format).app));
+  if (format === "json") {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      throw new Error(`${name} is not valid JSON. Files can be JSON, CSV, PO, XLIFF, or the string files of Android, iOS and Flutter.`);
+    }
+  }
+  const sum = { languages: tags.length, total_entries: 0, inserted: 0, updated: 0, unchanged: 0, created_keys: 0, left_out: [] };
+  for (const language of tags) {
+    const res = await patiently(() => api(projectPath(slug, "/import"), { method: "POST", body: { namespace, format, language, data } }), { going });
+    invalidateProject(slug);
+    if (!res || !going()) return null;
+    for (const n of ["inserted", "updated", "unchanged", "created_keys"]) sum[n] += res[n];
+    sum.total_entries = Math.max(sum.total_entries, res.total_entries);
+    sum.left_out.push(...(res.left_out || []));
+  }
+  return sum;
 }
 
 const deck = (languages, chosen, label) =>
@@ -193,7 +240,6 @@ export async function render(ctx) {
     for (const x of into.querySelectorAll("button, input")) if (x.type !== "submit") x.disabled = on;
   };
 
-  const chooser = html`<input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".json,.csv,.po,.pot,.xlf,.xliff,.xml,.strings,.xcstrings,.arb,application/json,text/csv" data-chooser />`;
   const pad = (inside, shape) =>
     html`<button type="button" class="drop__pad" data-choose aria-label="Choose a file"><span class="shape s-${shape}">${inside}</span></button>`;
 
@@ -201,7 +247,7 @@ export async function render(ctx) {
     setHtml(
       into,
       html`${wave(26, "xl")}<h2 class="t-display">Drop in</h2>${pad(icon("upload"), "arch")}
-        <div class="row"><button type="button" class="btn btn--lang btn--lg" data-choose>Choose file</button><span class="t-label">JSON, CSV, PO, XLIFF, Android, iOS, Flutter<br />2,000 strings a file</span></div>${chooser}`,
+        <div class="row"><button type="button" class="btn btn--lang btn--lg" data-choose>Choose file</button><span class="t-label">JSON, CSV, PO, XLIFF, Android, iOS, Flutter<br />2,000 strings a file</span></div>${fileInput}`,
     );
   // a catalog goes in for each of its languages that the project has; any other file is one language
   const whichLanguage = () =>
@@ -216,7 +262,7 @@ export async function render(ctx) {
         <div class="stack">${whichLanguage()}
           <label class="mini-field">Namespace<input name="namespace" value="${namespace}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
           ${errorBox({ box: true })}
-          <div class="row"><button type="submit" class="btn btn--lang btn--lg"${catalog && !catalog.tags.length ? html` disabled` : ""}><span data-as>${importLabel()}</span></button><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${chooser}`,
+          <div class="row"><button type="submit" class="btn btn--lang btn--lg"${catalog && !catalog.tags.length ? html` disabled` : ""}><span data-as>${importLabel()}</span></button><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${fileInput}`,
     );
   const paintDone = (res) => {
     const figure = (n, name) => html`<div><dt>${name}</dt><dd class="num">${fmtNumber(n)}</dd></div>`;
@@ -224,7 +270,7 @@ export async function render(ctx) {
       into,
       html`${wave(100, "xl")}<h2 class="t-display" tabindex="-1">${fmtNumber(res.total_entries)} ${res.total_entries === 1 ? "string" : "strings"} in</h2>${pad(icon("check"), "cookie12")}
         <div class="stack"><dl class="tally">${figure(res.inserted, "new")}${figure(res.updated, "changed")}${figure(res.unchanged, "same")}${res.created_keys && res.created_keys !== res.inserted ? figure(res.created_keys, res.created_keys === 1 ? "key added" : "keys added") : ""}${res.languages > 1 ? figure(res.languages, "languages") : ""}</dl>${leftOutNote(res.left_out || [])}
-          <div class="row"><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">See strings</a><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${chooser}`,
+          <div class="row"><a class="btn btn--lang btn--lg" href="#/p/${enc(slug)}/translations">See strings</a><button type="button" class="btn btn--text btn--lg" data-reset>Another file</button></div></div>${fileInput}`,
     );
     into.querySelector("h2").focus({ preventScroll: true });
   };
@@ -232,10 +278,10 @@ export async function render(ctx) {
   const take = async (f) => {
     if (!f || sending) return;
     file = f;
-    const held = detectFormat(f.name) === "xcstrings" ? catalogLanguages(await textOf(f).catch(() => ""), languages.map((l) => l.tag)) : null;
+    const says = await lookInto(f, languages.map((l) => l.tag));
     if (file !== f || ctx.signal.aborted) return;
-    catalog = held;
-    to = detectLanguage(f.name, languages.map((l) => l.tag)) || to;
+    catalog = says.catalog;
+    to = says.tag || to;
     paintReady();
     into.querySelector('button[type="submit"]').focus({ preventScroll: true });
   };
@@ -274,31 +320,14 @@ export async function render(ctx) {
     const btn = into.querySelector('button[type="submit"]');
     const oops = into.querySelector(".oops");
     const water = into.querySelector(".wave").style;
-    const { name } = file;
-    const sent = { namespace, format: detectFormat(name) };
     const tags = catalog ? catalog.tags : [to];
     showErrorBox(oops, null);
     setBusy(btn, true, "Importing");
     hold(true);
     water.setProperty("--level", 72);
     try {
-      let data = await textOf(file, Boolean(formatOf(sent.format).app));
-      if (sent.format === "json") {
-        try {
-          data = JSON.parse(data);
-        } catch {
-          throw new Error(`${name} is not valid JSON. Files can be JSON, CSV, PO, XLIFF, or the string files of Android, iOS and Flutter.`);
-        }
-      }
-      const sum = { languages: tags.length, total_entries: 0, inserted: 0, updated: 0, unchanged: 0, created_keys: 0, left_out: [] };
-      for (const language of tags) {
-        const res = await patiently(() => api(projectPath(slug, "/import"), { method: "POST", body: { ...sent, language, data } }), { going: () => !ctx.signal.aborted });
-        invalidateProject(slug);
-        if (!res || ctx.signal.aborted) return;
-        for (const n of ["inserted", "updated", "unchanged", "created_keys"]) sum[n] += res[n];
-        sum.total_entries = Math.max(sum.total_entries, res.total_entries);
-        sum.left_out.push(...(res.left_out || []));
-      }
+      const sum = await importFile(slug, file, { tags, namespace, going: () => !ctx.signal.aborted });
+      if (!sum) return;
       sending = false;
       paintDone(sum);
       // what went in is what comes out: the other side turns to the same language
@@ -421,9 +450,5 @@ export async function render(ctx) {
   );
 
   paintIdle();
-  if (handed) {
-    take(handed);
-    handed = null;
-  }
   await show();
 }

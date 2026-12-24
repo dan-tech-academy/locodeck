@@ -19,7 +19,7 @@ import { connectedAccounts, endAccess } from "./auth.ts";
 import { codeEmail, mailer, sendEmail } from "./email.ts";
 import type { Mailer } from "./email.ts";
 import { checkSignupBudget, codeEmailLimit, limitAuthAttempt, limitedAddress, tooManyRequests } from "./limits.ts";
-import { accountPlanInsert, billingEnabled } from "./plans.ts";
+import { accountPlanInserts, billingEnabled } from "./plans.ts";
 import { requireBrowserCheck } from "./turnstile.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { ApiError, emailField, err, inBackground, isoAt, json, jsonObject, optBoolean, optString, randomSecret, randomToken, reqString, sha256hex, uuid } from "./util.ts";
@@ -268,7 +268,7 @@ async function signUp(env: Bindings, hash: string, email: string, name: string):
          SELECT ?3, email, ?4, '', ?2 FROM login_codes WHERE ${CODE_WORKS} ON CONFLICT (email) DO NOTHING`,
       )
       .bind(hash, now, id, name),
-    ...(billingEnabled(env) ? [accountPlanInsert(db, id)] : []),
+    ...(billingEnabled(env) ? accountPlanInserts(db, id) : []),
     db
       .prepare("INSERT INTO tokens (id, user_id, name, token_hash, signed_in_at) SELECT ?1, id, 'signup', ?2, ?4 FROM users WHERE id = ?3")
       .bind(tokenId, await sha256hex(token), id, now),

@@ -317,14 +317,14 @@ const TOOLS: Tool[] = [
   {
     name: "create_project",
     title: "Create project",
-    description: "Create a translation project. Its base language (the source strings) defaults to en.",
+    description: "Create a translation project. Its base language (the source strings) defaults to en. The result's slug is the project's ID for every other tool.",
     scope: "write",
     userOnly: true,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: obj(
       {
         name: { type: "string", minLength: 1, maxLength: 200, description: "Display name." },
-        slug: { type: "string", maxLength: 64, description: "URL slug (lowercase letters, digits, hyphens). Derived from the name when omitted." },
+        slug: { type: "string", maxLength: 64, description: "The project's ID (lowercase letters, digits, hyphens), unique on this instance. Leave it out to get one from the name, with a number when that one is taken: metro-bus, metro-bus-2." },
         base_language: { type: "string", maxLength: 20, description: 'Language tag of the source strings. Default: "en".' },
       },
       ["name"],

@@ -12,7 +12,7 @@ Press Fill on a language, run `locodeck translate --lang vi` or call the API, an
 
 ## Fill a language
 
-- In the dashboard: open the project and press Fill on a language. On Strings, Fill in an open text translates that one, also when it has a translation already.
+- In the dashboard: open the project and press Fill on a language. In a project without strings, type a line and press Enter, and it is translated into every language. On Strings, Fill in an open text translates that one, also when it has a translation already.
 - In a terminal: `locodeck translate --lang vi`.
 - With an agent: the `machine_translate` tool of the [MCP server](/docs/mcp).
 - With the REST API: `POST /v1/projects/:slug/translate`.
@@ -52,7 +52,7 @@ locodeck settings --auto-mt on
 From then on, when someone saves a text in the base language, AI fills the languages that are still empty for that key, in the background. A translation that is there is never replaced, also when the base text changed.
 
 - It starts when a text is saved in the dashboard, by `locodeck set`, by the API or by an agent, with a login or a key that has the `translate` scope.
-- It does not start for files: `locodeck push`, an import and a file dropped on Files. Fill the languages after those.
+- It does not start for files: `locodeck push`, an import and a file you drop in the dashboard. Fill the languages after those.
 - One batch of changes starts up to 40 translations, which have about half a minute. The rest stay missing until the next run.
 - It stops without a message when credits, words or a daily limit run out. The texts stay missing, like any other.
 
@@ -66,7 +66,7 @@ locodeck translate --lang ja
 
 ## What it costs
 
-One AI credit is one word of your base text translated into one language. "Find your bus" has 3 words, so it costs 3 credits for each language. Free gives you 100 credits a month, Plus 1,000 and Pro 10,000, and [credit packs](/docs/plans-and-limits#ai-credits) add more.
+One AI credit is one word of your base text translated into one language. "Find your bus" has 3 words, so it costs 3 credits for each language. Every account has 1,000 credits to start with, which do not expire. Free gives you 100 more a month, Plus 1,000 and Pro 10,000, and [credit packs](/docs/plans-and-limits#ai-credits) add to them.
 
 Credits for a text that is not stored return to you. A project spends the credits of its owner, whoever starts the run.
 

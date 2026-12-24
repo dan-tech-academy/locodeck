@@ -1,6 +1,6 @@
 ---
 title: Translate your app: first project, first languages
-description: Create a project, drop in your base language file, press Fill and pull every language back. What to click, what to type and what the words mean.
+description: Create a project, type a line and see it in every language. Then drop in your file, press Fill and pull the languages back. What the words mean.
 heading: Your first languages, today.
 label: Quick start
 summary: From a file of strings to every language.
@@ -8,24 +8,30 @@ updated: 2026-12-24
 next: /docs/agent-setup, /docs/cli, /docs/ai-translation
 ---
 
-Create a project on [locodeck.app](https://locodeck.app), drop the file with your app's texts on Files and press Fill on each language. AI translates what is missing, you correct it on Strings, and the finished files come back with one command or one click.
+Create a project on [locodeck.app](https://locodeck.app), type a line from your app and see it in every language. Then drop the file with all your texts there and press Fill on each language. AI translates what is missing, you correct it on Strings, and the finished files come back with one command or one click.
 
 ## Make a project
 
-1. [Create an account](/#/signup). It is free for up to 20,000 words.
+1. [Create an account](/#/signup). It is free for up to 20,000 words. For AI translation, you have 1,000 credits to start with, which do not expire, and 100 each month.
 2. Press New project and name your app.
 3. Under Written in, choose the language your texts are written in, such as English. This is the base language, and everything is translated from it.
-4. Under Learning, add the languages your app should get, such as Vietnamese and Japanese. You can add more at any time.
+4. Under Translate into, choose the languages your app should get, such as Vietnamese and Japanese. Those of your browser are picked already, and you can add more at any time.
+5. Press Make the deck.
 
-The project also gets an ID, such as `my-app`. The CLI and the API call the project by it. It has lower case letters, digits and hyphens, 64 at most, and no other project may have the same one.
+The project also gets an ID from its name, such as `my-app`, or `my-app-2` when another project has that one. You can type one of your own. The CLI and the API call the project by it. It has lower case letters, digits and hyphens, 64 at most.
+
+## Type a line and see it translated
+
+A project without strings opens with one large field. Type a line from your app, such as `Good morning`, and press Enter or the arrow. Its translation into every language of the project appears right below, also into one you add then. If the project has no language to translate into yet, the languages to pick stand there.
+
+The line is now a string of your project. Its key comes from the first five words of its text, here `good_morning`, and the next one like it gets `good_morning_2`. New string on Strings does the same when you leave the key empty.
 
 ## Bring your strings
 
-A project without strings offers three ways to get them in.
+Below the field are two ways to bring all the texts you have. Later, once you come back to a project with strings, files go in on Files.
 
-- Drop a file: JSON, CSV, PO, XLIFF, or a file from an Android, iOS or Flutter app. Start with the base language. locodeck guesses the language from the file name and asks you to confirm it. A file may hold up to 2,000 strings. Split a bigger one, or send it with [`locodeck push`](/docs/cli#large-files).
+- Drop a file: JSON, CSV, PO, XLIFF, or a file from an Android, iOS or Flutter app. Start with the base language. When the name of the file tells its language, as `en.json` does, it goes in at once. Otherwise, or when the project does not have that language, you are asked which one it is. A file may hold up to 2,000 strings. Split a bigger one, or send it with [`locodeck push`](/docs/cli#large-files).
 - Ask your agent: copy one prompt into Claude Code, Cursor, Codex or another coding agent, and it pushes the files your repository already has. See [agent setup](/docs/agent-setup).
-- Type one: write a key and its text on Strings.
 
 From a terminal, `locodeck push` does the same for a whole folder. See [the CLI](/docs/cli).
 

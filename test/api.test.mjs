@@ -1616,6 +1616,49 @@ test("project slugs start and end with a letter or digit", async () => {
   assert.equal((await api(`/v1/projects/${long.body.slug}`, { method: "DELETE", token: state.token })).status, 200);
 });
 
+test("without an ID a project gets the one of its name, numbered when that is taken, also when requests race", async () => {
+  const make = (body) => api("/v1/projects", { method: "POST", token: state.token, body });
+  const slugs = [];
+  const named = async (name) => {
+    const res = await make({ name });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.name, name);
+    slugs.push(res.body.slug);
+    return res.body.slug;
+  };
+  assert.deepEqual([await named("Metro bus"), await named("Metro bus")], ["metro-bus", "metro-bus-2"]);
+  // the project is there under its ID, with its base language
+  const second = await api("/v1/projects/metro-bus-2", { token: state.token });
+  assert.deepEqual(second.body.languages, [{ tag: "en", name: "en", is_base: true }]);
+
+  // ten at once, for two accounts: each its own number, and random digits once 2 to 9 are taken
+  const other = await api("/v1/auth/signup", { method: "POST", body: { email: "numbered@example.com", password: "password123" } });
+  const raced = await Promise.all(
+    Array.from({ length: 10 }, (_, i) => api("/v1/projects", { method: "POST", token: i % 2 ? state.token : other.body.token, body: { name: "Metro bus" } })),
+  );
+  assert.deepEqual(raced.map((res) => res.status), Array(10).fill(201));
+  const got = raced.map((res) => res.body.slug);
+  assert.deepEqual(got.filter((slug) => /-\d$/.test(slug)).sort(), [3, 4, 5, 6, 7, 8, 9].map((n) => `metro-bus-${n}`));
+  const random = got.filter((slug) => /^metro-bus-[1-9]\d{3}$/.test(slug));
+  assert.equal(new Set(random).size, 3, String(got));
+  for (const [i, slug] of got.entries()) assert.equal((await api(`/v1/projects/${slug}`, { method: "DELETE", token: i % 2 ? state.token : other.body.token })).status, 200);
+
+  assert.equal(await named("Đặt xe"), "dat-xe");
+  // names without anything an ID can hold
+  assert.deepEqual([await named("東京"), await named("!?")], ["project", "project-2"]);
+  // a long name is cut to make room for its number
+  const long = `${"q".repeat(61)} tail`;
+  assert.deepEqual([await named(long), await named(long)], [`${"q".repeat(61)}-ta`, `${"q".repeat(61)}-2`]);
+
+  // an ID that is asked for is that one or none, also when two ask for it at once
+  const taken = await make({ name: "Metro bus", slug: "metro-bus" });
+  assert.deepEqual([taken.status, taken.body.error.code, taken.body.error.details], [409, "conflict", { slug: "metro-bus" }]);
+  const wanted = await Promise.all(Array.from({ length: 5 }, () => make({ name: "Wanted", slug: "wanted" })));
+  assert.deepEqual(wanted.map((res) => res.status).sort(), [201, 409, 409, 409, 409]);
+  slugs.push("wanted");
+  for (const slug of slugs) assert.equal((await api(`/v1/projects/${slug}`, { method: "DELETE", token: state.token })).status, 200, slug);
+});
+
 test("key lists are ordered by namespace and key, page after page", async () => {
   const slug = "order-app";
   const created = await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Order", slug } });

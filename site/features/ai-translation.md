@@ -1,6 +1,6 @@
 ---
 title: AI translation for app strings, ready to review
-description: Fill every missing app string with AI that reads its key, your notes and your glossary, then approve the drafts. Free has 100 AI credits a month.
+description: Fill every missing app string with AI that reads its key, your notes and your glossary, then approve the drafts. You have 1,000 AI credits to start with.
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
@@ -55,7 +55,7 @@ Connect an AI agent to [the MCP server](/features/mcp-server). It can look at yo
 
 ## What it costs
 
-One AI credit is one source word in one language. "Next bus" into five languages takes 10 credits.
+One AI credit is one source word in one language. "Next bus" into five languages takes 10 credits. Every account has 1,000 to start with, which do not expire, and the credits of its plan each month:
 
 | Plan | AI credits a month |
 |---|---|

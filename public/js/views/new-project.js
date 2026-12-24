@@ -14,12 +14,14 @@ import { brand } from "../site.js";
 import { languageMenu, languageOffers, nativeName, ownLanguages } from "./shared.js";
 
 const OFFERED = 8;
+const OWN_PICKED = 2;
 
 export async function render(ctx) {
   ctx.setTitle("New project");
   const own = ownLanguages();
   let base = "en";
-  const picked = [];
+  // the languages of whoever is here are the likeliest ones to translate into; a press takes one out
+  const picked = own.filter((t) => t !== base).slice(0, OWN_PICKED);
   // the languages on show as buttons; any other one joins them once it is picked from the menu
   const bases = [...new Set(["en", ...own, "vi", "ja"])].slice(0, 3);
   const langs = languageOffers("", { exclude: ["en"], first: own, limit: OFFERED }).map((o) => o.tag);
@@ -32,11 +34,11 @@ export async function render(ctx) {
         <div class="make__say">
           <div class="make__name">
             <input class="t-hero" name="name" aria-label="Name of the project" placeholder="Name your app" maxlength="200" autocomplete="off" spellcheck="false" />
-            <label class="mini-field make__id" hidden data-tip="The CLI and the API call it this">ID<input name="slug" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+            <label class="mini-field make__id" hidden data-tip="The CLI and the API call it this">ID<input name="slug" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="project" /></label>
             ${errorBox()}
           </div>
           <fieldset><legend class="t-title">Written in</legend><div class="group" data-bases></div></fieldset>
-          <fieldset><legend class="t-title">Learning</legend><div class="deck make__langs" data-langs></div></fieldset>
+          <fieldset><legend class="t-title">Translate into</legend><div class="deck make__langs" data-langs></div></fieldset>
         </div>
         <div class="make__side">
           <div class="make__deck" data-deck aria-hidden="true"></div>
@@ -111,7 +113,7 @@ export async function render(ctx) {
       else if (btn?.dataset.more === "base") {
         openMenu(btn, { label: "Written in", ...languageMenu({ first: own, onPick: (o) => setBase(o.tag) }) });
       } else if (btn?.dataset.more === "lang") {
-        openMenu(btn, { label: "Learning", ...languageMenu({ exclude: [base], first: own, picked, onPick: (o) => flip(o.tag) }) });
+        openMenu(btn, { label: "Translate into", ...languageMenu({ exclude: [base], first: own, picked, onPick: (o) => flip(o.tag) }) });
       }
     },
     { signal: ctx.signal },
@@ -144,18 +146,17 @@ export async function render(ctx) {
     if (btn.disabled) return;
     const title = name.value.trim();
     if (!title) return refuse(name, "Name it first.");
-    const id = slug.value.trim() || slugify(title);
-    // a name without a letter the ID can hold, such as 日本, leaves that to the person
-    if (!id) return refuse(slug, "Give it an ID with letters a to z.");
+    // an ID nobody wrote is left to the server, which gives it a number when another project has it
+    const id = slug.dataset.touched ? slug.value.trim() : "";
     showErrorBox(oops, null);
     setBusy(btn, true, "Making it");
     let made;
     try {
-      made = await api("/v1/projects", { method: "POST", body: { name: title, slug: id, base_language: base }, signal: ctx.signal });
+      made = await api("/v1/projects", { method: "POST", body: { name: title, ...(id ? { slug: id } : {}), base_language: base }, signal: ctx.signal });
     } catch (err) {
       if (err?.name === "AbortError") return;
       setBusy(btn, false);
-      if (err?.status === 409) return refuse(slug, `The ID ${id} is taken. Pick another.`);
+      if (err?.status === 409 && id) return refuse(slug, `The ID ${id} is taken. Pick another.`);
       return refuse(err?.details?.field === "slug" ? slug : name, err);
     }
     // the project exists from here on: a language that fails is said, and can be added on its page

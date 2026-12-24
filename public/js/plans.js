@@ -12,6 +12,9 @@ export const BILLING_HREF = "#/billing";
 // The plan ids of the API contract, from the smallest plan to the largest.
 export const PLAN_IDS = ["free", "plus", "pro"];
 
+// The AI credits every account gets once, as the Worker gives them (WELCOME_CREDITS in worker/plans.ts).
+export const WELCOME_CREDITS = 1_000;
+
 export function planName(id) {
   const s = String(id || "");
   return s ? s[0].toUpperCase() + s.slice(1) : "Unknown";
@@ -346,7 +349,7 @@ export function planCard(plan, { people = 1, yearly = false, current = false, ct
     <p class="plan__price"><span class="plan__amount" data-amount>${amount}</span><span class="plan__period" data-period>${period}</span></p>
     <ul class="plan__facts">
       ${fact(plan.words, "words")}
-      ${fact(plan.monthly_credits, "AI credits a month")}
+      ${fact(plan.monthly_credits, `AI credits a month${plan.id === "free" ? `, ${fmtNumber(WELCOME_CREDITS)} to start` : ""}`)}
       ${fact(keys, isUnlimited(keys) ? "API keys" : count(keys) === 1 ? "API key per project" : "API keys per project")}
     </ul>
     <div class="plan__do" data-do>${shut ? PLAN_SHUT : cta}</div>

@@ -12,7 +12,7 @@ import type { ConnectedAccount } from "./auth.ts";
 import { checkSignupBudget, limitAuthAttempt } from "./limits.ts";
 import { codeMailer } from "./login-code.ts";
 import type { NewSession } from "./login-code.ts";
-import { accountPlanInsert, billingEnabled } from "./plans.ts";
+import { accountPlanInserts, billingEnabled } from "./plans.ts";
 import { enabledProviders, noVerifiedEmail, personFrom, providerName, requireProvider } from "./providers.ts";
 import type { Person, ProviderId } from "./providers.ts";
 import { webOrigin } from "./site.ts";
@@ -90,7 +90,7 @@ async function signUp(env: Bindings, provider: ProviderId, person: Person): Prom
          WHERE NOT EXISTS (SELECT 1 FROM identities WHERE provider = ?4 AND subject = ?5) ON CONFLICT (email) DO NOTHING`,
       )
       .bind(id, email, name, provider, subject),
-    ...(billingEnabled(env) ? [accountPlanInsert(db, id)] : []),
+    ...(billingEnabled(env) ? accountPlanInserts(db, id) : []),
     db
       .prepare("INSERT INTO identities (provider, subject, user_id, label, created_at) SELECT ?1, ?2, id, ?4, ?5 FROM users WHERE id = ?3")
       .bind(provider, subject, id, label, now),

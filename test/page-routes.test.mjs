@@ -149,6 +149,8 @@ test("the prices page does not wait long for Polar, and has the prices once they
   assert.deepEqual([page.status, markdown.status], [200, 200]);
   assert.match(page.text, /Price not available/);
   assert.match(markdown.text, /\| By the month \| \$0 \| not known right now \| not known right now \|/);
+  assert.match(page.text, /AI credits a month, 1,000 to start</);
+  assert.match(markdown.text, /^Every account starts with 1,000 AI credits, which do not expire\. /m);
   assert.equal(served(page.text).catalog, undefined);
 
   // the questions go on behind the page, and the next one has their answers

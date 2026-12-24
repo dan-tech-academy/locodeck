@@ -1,6 +1,7 @@
 // The project's page. Every language is a tube of water that rises as its strings are translated:
 // filling, reviewing, naming, adding and removing languages all happen here. A project without
-// strings asks for the first ones instead: from a file, from an agent, or typed.
+// strings has a field for the first line instead, which is translated in place, and takes a file or
+// what an agent brings.
 import { api, projectPath, enc } from "../api.js";
 import { baseLanguage, getAuthConfig, getBilling, invalidateProject, listProjects } from "../session.js";
 import { el, fmtNumber, html, nextId, plural, setHtml } from "../ui/dom.js";
@@ -8,12 +9,13 @@ import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { openDialog } from "../ui/dialog.js";
-import { toastError } from "../ui/toast.js";
+import { toast, toastError } from "../ui/toast.js";
 import { chip, codeBlock, coverageParts, errorBox, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
 import { BILLING_HREF, creditsLeft } from "../plans.js";
 import { isMemberProject, roleLabel, twinId } from "../team.js";
 import { fillAllMarkup, fillAllState, findSlips, langName, languageFiller, languageName, languageOffers, openProject, ownLanguages, slipText, stringsHref, swapControl, withHoles } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
+import { firstLine, firstLines, wireFirstLine } from "./first-line.js";
 
 const OFFERS = 4;
 // languages checked for slips side by side
@@ -140,6 +142,9 @@ export async function render(ctx) {
   let [project, stats] = loaded;
   let base = baseLanguage(project);
   const targets = () => stats.languages.filter((l) => !l.is_base);
+  // The page begins with a field for the first line, and stays so while lines are typed.
+  let first = firstLines();
+  const atFirst = () => !stats.total_keys || first.on;
   const find = (tag) => stats.languages.find((l) => l.tag === tag);
   ctx.setTitle(project.name);
 
@@ -241,6 +246,8 @@ export async function render(ctx) {
     const now = await openProject(ctx, "/stats");
     if (!now) return;
     [project, stats] = now;
+    // what was typed is in the language that was the base then
+    if (baseLanguage(project).tag !== base.tag) first = firstLines();
     base = baseLanguage(project);
     paint();
   };
@@ -300,13 +307,13 @@ export async function render(ctx) {
 
   // ---------- adding a language ----------
 
-  const offers = (q) => languageOffers(q, { exclude: stats.languages.map((l) => l.tag), first: ownLanguages(), limit: OFFERS });
+  const offers = (q) => languageOffers(q, { exclude: stats.languages.map((l) => l.tag), first: ownLanguages(), limit: atFirst() ? 2 * OFFERS : OFFERS });
   const paintOffers = (q = "") => {
     const list = offers(q);
     setHtml($("[data-offers]"), list.length ? html`${list.map(offerMarkup)}` : html`<p class="t-sub">No match</p>`);
   };
   const openPick = (focus = true) => {
-    const tile = el(pickTile(targets().length > 0 || !stats.total_keys));
+    const tile = el(pickTile(targets().length > 0 || atFirst()));
     ($(".tube--add") || $(".tube--pick") || $("[data-add]")).replaceWith(tile);
     const search = tile.querySelector("[data-pick-search]");
     paintOffers();
@@ -320,21 +327,25 @@ export async function render(ctx) {
   const closePick = () => {
     const pick = $(".tube--pick");
     if (!pick || !pick.querySelector('[data-action="add-close"]')) return;
-    if (stats.total_keys) {
+    if (atFirst()) {
+      pick.replaceWith(el(html`<div data-add hidden></div>`));
+      $('.bar [data-action="add"]').focus();
+    } else {
       pick.replaceWith(el(addTile()));
       $(".tube--add").focus();
-    } else paint();
+    }
   };
   const add = async (btn) => {
     const { tag } = btn.dataset;
     const { name } = languageOffers(tag, { first: [tag] }).find((o) => o.tag === tag);
-    const oops = $(".tube--pick .oops");
+    const oops = btn.closest(".tube--pick, .first").querySelector(".oops");
     showErrorBox(oops, null);
     setBusy(btn, true, name);
     try {
       await api(projectPath(slug, "/languages"), { method: "POST", body: { tag, name } });
       await reload();
-      $(`:is(.tube[data-tag="${CSS.escape(tag)}"] a, .pip[data-tag="${CSS.escape(tag)}"])`)?.focus({ preventScroll: true });
+      // beside the first line, its field has the keyboard
+      $(`.tube[data-tag="${CSS.escape(tag)}"] a`)?.focus({ preventScroll: true });
     } catch (err) {
       if (ctx.signal.aborted) return;
       setBusy(btn, false);
@@ -385,6 +396,40 @@ export async function render(ctx) {
     }
   };
 
+  const paintFirst = (langs, written) => {
+    setHtml(
+      ctx.root,
+      html`${pageBar({
+        title: title(project),
+        before: html`${written}${langs.map((l) => html`<button type="button" class="pip in" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { size: 56 })}</button>`)}<button type="button" class="pip" data-action="add" data-tip="Add language" aria-label="Add language"><span class="shape s-cookie12 pip__add" style="--size: 56px" aria-hidden="true">${icon("plus")}</span></button>`,
+        actions: html`<span data-credits-slot hidden></span>`,
+      })}<div data-add hidden></div>${firstLine(base, langs, offers(""))}${bring()}`,
+    );
+    wireFirstLine(ctx.root, {
+      slug,
+      project,
+      base,
+      targets: langs,
+      signal: ctx.signal,
+      typed: first,
+      onCredits: (now) => {
+        credits = creditsLeft(now);
+        sync();
+      },
+    });
+    wireBring(ctx.root, slug, {
+      languages: stats.languages,
+      signal: ctx.signal,
+      onKeys: async (n) => {
+        first = firstLines();
+        await reload();
+        if (n) toast(`${plural(n, "string")} in`);
+        $("[data-all] button")?.focus({ preventScroll: true });
+      },
+    });
+    paintCredits();
+  };
+
   // another page can lead here to add a language; that opens the list once
   let adding = ctx.query.has("add");
   const paint = () => {
@@ -392,15 +437,8 @@ export async function render(ctx) {
     const pick = adding;
     adding = false;
     const written = html`<button type="button" class="pip" data-action="base" aria-haspopup="menu" aria-expanded="false" aria-label="Written in ${tagLabel(base.tag, langName(base))}" data-tip="Written in ${langName(base)}">${langShape(base.tag, { size: 56 })}</button>`;
-    if (!stats.total_keys) {
-      setHtml(
-        ctx.root,
-        html`${pageBar({
-          title: title(project),
-          before: html`${written}${langs.map((l) => html`<button type="button" class="pip in" data-action="lang" data-tag="${l.tag}" aria-haspopup="menu" aria-expanded="false" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { size: 56 })}</button>`)}<button type="button" class="pip" data-action="add" data-tip="Add language" aria-label="Add language"><span class="shape s-cookie12 pip__add" style="--size: 56px" aria-hidden="true">${icon("plus")}</span></button>`,
-        })}<div data-add hidden></div>${bring(slug)}`,
-      );
-      wireBring(ctx.root, slug, { onKeys: () => ctx.rerender() });
+    if (atFirst()) {
+      paintFirst(langs, written);
       if (pick) openPick();
       return;
     }

@@ -3,7 +3,7 @@
 import { HOME_FAQ, landingPage } from "../../public/js/views/landing.js";
 import { LEGAL_UPDATED, legalPage } from "../../public/js/views/legal.js";
 import { PRICING_FAQ, pricingPage } from "../../public/js/views/pricing.js";
-import { decimalAmount, priceLabel, priceList } from "../../public/js/plans.js";
+import { WELCOME_CREDITS, decimalAmount, priceLabel, priceList } from "../../public/js/plans.js";
 import type { AuthConfig } from "../routes/auth.ts";
 import type { PlanCatalog } from "../billing.ts";
 import { SITE_NAME, appDocument, breadcrumbs, faqPage, organization, software, website, type Head, type Offer, type Owner } from "./document.ts";
@@ -130,7 +130,7 @@ Plans differ in size, not in features: every one has the glossary, review, the A
 |---|${plans.map(() => "---").join("|")}|
 ${rows.map(([name, cell]) => `| ${name} | ${plans.map(cell).join(" | ")} |`).join("\n")}
 
-One credit translates one word into one language.${sold ? ` Credit packs: ${sold}.` : ""}
+Every account starts with ${figure(WELCOME_CREDITS)} AI credits, which do not expire. One credit translates one word into one language.${sold ? ` Credit packs: ${sold}.` : ""}
 
 ## Good to know
 

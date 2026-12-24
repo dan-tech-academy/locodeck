@@ -28,7 +28,7 @@ import {
   PLANS,
   PLAN_IDS,
   SEAT_DECREASE_HOLD_MINUTES,
-  accountPlanInsert,
+  accountPlanInserts,
   applySubscription,
   billingEnabled,
   countSeatsUsed,
@@ -1005,7 +1005,7 @@ async function applyOrderPaid(env: Bindings, config: BillingConfig, data: Record
   const id = uuid();
   const now = new Date();
   await db.batch([
-    accountPlanInsert(db, userId, now),
+    ...accountPlanInserts(db, userId, now),
     db
       .prepare(
         `INSERT INTO credit_grants (id, user_id, kind, credits, external_id, note, created_at)
