@@ -30,10 +30,12 @@ const ENTRIES_SQL = `CREATE TABLE memory_entries (
 const INDEX_SQL = `CREATE INDEX idx_translations_language_text ON translations(language_id, text);
 DROP INDEX idx_translations_lang;`;
 
+// the time that the work itself takes, whatever else the machine is doing
 const inTime = (what, most, work) => {
-  const from = performance.now();
+  const from = process.cpuUsage();
   const result = work();
-  const took = Math.round(performance.now() - from);
+  const { user, system } = process.cpuUsage(from);
+  const took = Math.round((user + system) / 1000);
   assert.ok(took < most, `${what} took ${took} ms`);
   return result;
 };
