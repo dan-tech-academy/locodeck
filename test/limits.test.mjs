@@ -375,7 +375,7 @@ test("machine translation stops at the instance's daily limit without calling th
     const now = new Date();
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
     const { retry_after: retryAfter, ...quota } = res.body.error.details;
-    assert.deepEqual(quota, { scope: "instance", limit: MT_DAILY_CHARS, used: MT_DAILY_CHARS, resets_at: new Date(midnight).toISOString() });
+    assert.deepEqual(quota, { metric: "mt_characters", scope: "instance", limit: MT_DAILY_CHARS, used: MT_DAILY_CHARS, resets_at: new Date(midnight).toISOString() });
     // Retry-After counts the seconds to 00:00 UTC
     assert.equal(res.headers.get("retry-after"), String(retryAfter));
     assert.ok(Math.abs(retryAfter - (midnight - Date.now()) / 1000) < 60, `retry-after ${retryAfter}`);
@@ -432,8 +432,8 @@ test("an account's own daily limit stops its projects, whoever translates, and n
       const res = await post(`/v1/projects/${slug}/translate`, { language: "vi" }, { token });
       assert.deepEqual([res.status, res.body.error.code], [429, "quota_exceeded"]);
       assert.match(res.body.error.message, /the daily limit of 600,000 characters for the account that owns this project is used up/);
-      const { scope, limit, used } = res.body.error.details;
-      assert.deepEqual([scope, limit, used], ["account", ACCOUNT_MT_DAILY_CHARS, ACCOUNT_MT_DAILY_CHARS - 1]);
+      const { metric: what, scope, limit, used } = res.body.error.details;
+      assert.deepEqual([what, scope, limit, used], ["mt_characters", "account", ACCOUNT_MT_DAILY_CHARS, ACCOUNT_MT_DAILY_CHARS - 1]);
     }
     assert.deepEqual(counters(), { mt_chars: 1000, [metric]: ACCOUNT_MT_DAILY_CHARS - 1 }, "neither count moved");
   } finally {
@@ -513,7 +513,7 @@ const quotaExceeded = () => ({
     error: {
       code: "quota_exceeded",
       message: "Machine translation is paused until 00:00 UTC: the daily limit of 600,000 characters for the account that owns this project is used up.",
-      details: { retry_after: 3600, scope: "account", limit: 600000, used: 600000, resets_at: "2026-12-20T00:00:00.000Z" },
+      details: { retry_after: 3600, metric: "mt_characters", scope: "account", limit: 600000, used: 600000, resets_at: "2026-12-20T00:00:00.000Z" },
     },
   },
 });
@@ -754,7 +754,7 @@ test("writes stop at the account's daily budget; reading, deleting and signing o
     const now = new Date();
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
     const { retry_after: retryAfter, used, ...details } = res.body.error.details;
-    assert.deepEqual(details, { scope: "account", limit: ACCOUNT_DAILY_WRITES, resets_at: new Date(midnight).toISOString() });
+    assert.deepEqual(details, { metric: "writes", scope: "account", limit: ACCOUNT_DAILY_WRITES, resets_at: new Date(midnight).toISOString() });
     assert.ok(used >= ACCOUNT_DAILY_WRITES);
     assert.equal(res.headers.get("retry-after"), String(retryAfter));
     assert.ok(Math.abs(retryAfter - (midnight - Date.now()) / 1000) < 60, `retry-after ${retryAfter}`);
@@ -795,7 +795,7 @@ test("writes stop at the instance's daily budget, for every account", { skip: NE
     const res = await post(`/v1/projects/${slug}/keys`, { key: "instance.new" }, { token: u.token });
     assert.equal(res.status, 429);
     assert.equal(res.body.error.code, "quota_exceeded");
-    assert.equal(res.body.error.details.scope, "instance");
+    assert.deepEqual([res.body.error.details.metric, res.body.error.details.scope], ["writes", "instance"]);
     assert.match(res.body.error.message, /^This instance has used its daily budget of 1,000,000 database rows written\./);
     // signing in and resetting a password still work, so people can read; sign-ups wait, as a new
     // account could not write

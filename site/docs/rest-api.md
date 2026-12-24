@@ -182,7 +182,7 @@ An import answers with counters: `inserted`, `updated`, `unchanged` and `created
 
 The POST export is for `android-xml`, `ios-strings`, `xcstrings` and `arb`. `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
 
-`translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`, and `details.scope` says which of the two it was, `account` or `instance`.
+`translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`. Its `details.scope` says which of the two it was, `account` or `instance`, and `details.metric` is `mt_characters`, or `writes` when the daily [database rows](/docs/plans-and-limits#what-happens-at-a-rate-limit) ran out instead.
 
 ## Screenshots
 

@@ -257,7 +257,7 @@ export function mtQuotaExceeded({ scope, ...quota }: MtAllowance, now = new Date
     seconds,
     `Machine translation is paused until 00:00 UTC: ${which} is used up.`,
     "quota_exceeded",
-    { scope, ...quota },
+    { metric: "mt_characters", scope, ...quota },
   );
 }
 
@@ -351,7 +351,7 @@ function writeBudgetExceeded(
     seconds,
     `${whose} has used its daily budget of ${limit.toLocaleString("en-US")} database rows written. ${paused}`,
     "quota_exceeded",
-    { scope, limit, used, resets_at: resets.toISOString() },
+    { metric: "writes", scope, limit, used, resets_at: resets.toISOString() },
   );
 }
 
