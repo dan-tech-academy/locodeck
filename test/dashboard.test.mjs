@@ -1096,7 +1096,8 @@ test("a webhook says what it hears about in the words of its form", async () => 
   const { heard } = await import("../public/js/views/settings.js");
   assert.equal(heard(["translation.updated"]), "Text changes");
   assert.equal(heard(["translate.completed", "key.created", "translation.updated"]), "Text changes, key added, AI done");
-  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "import.completed", "translate.completed"]), "Every change");
+  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "key.restored", "bulk.completed", "import.completed", "translate.completed"]), "Every change");
+  assert.equal(heard(["bulk.completed", "key.restored"]), "Key restored, many at once");
 });
 
 // ---------- the glossary ----------
