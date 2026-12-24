@@ -1202,7 +1202,12 @@ commands.languages = async ({ flags, positional, jsonMode }) => {
   die(`unknown languages subcommand '${sub}' (list, add)`, 2, jsonMode);
 };
 
+const GLOBAL_FLAGS = ["project", "base-url", "api-key", "token", "json"];
+const PULL_FLAGS = ["file", "lang", "dir", "format", "namespace", "tag", "state", ...GLOBAL_FLAGS];
+
 commands.pull = async ({ flags, jsonMode }) => {
+  // a mistyped --tag must not write everything into the files
+  onlyFlags("pull", flags, PULL_FLAGS, jsonMode);
   needValues(flags, ["tag", "state"], jsonMode);
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
@@ -1214,6 +1219,11 @@ commands.pull = async ({ flags, jsonMode }) => {
   // an older instance would pass these over, and everything would be written
   const only = Object.fromEntries(["tag", "state"].filter((name) => flags[name] !== undefined).map((name) => [name, flags[name]]));
   if (Object.keys(only).length) await requireInstanceVersion(TAGS_VERSION, "pull with --tag or --state", { baseUrl, jsonMode });
+  if (only.tag !== undefined) {
+    // a tag that no string has would empty the files
+    const { data } = await call("GET", `/v1/projects/${encodeURIComponent(project)}/keys?${new URLSearchParams({ tag: only.tag, namespace, limit: "1" })}`, { token, baseUrl, jsonMode });
+    if (!data.length) die(`no string in '${namespace}' of project '${project}' fits --tag ${only.tag}: no file was written`, 1, jsonMode, { code: "not_found" });
+  }
   if (APP_FILES[format]) return pullApp({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode });
 
   const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
@@ -1288,15 +1298,15 @@ async function pullApp({ flags, only, format, dir, namespace, project, token, ba
   } else {
     const there = appFiles(format, app.files(dir).filter((file) => existsSync(file)), langs, jsonMode);
     const origin = there.find((f) => f.lang === base);
-    // With --tag or --state the project answers with some of its strings, and one it left out would pass for
-    // gone: then nothing leaves a file.
+    // With --tag the project answers with some of its strings, and one it left out would pass for gone: then no
+    // string leaves a file. With --state it names all of them, and a text in another state leaves its file.
     if (origin && !Object.keys(only).length) source = readAppFile(origin.file, jsonMode).text;
     targets = (wanted ?? langs.map((l) => l.tag)).map((lang) => ({
       lang,
       file: there.find((f) => f.lang === lang)?.file ?? app.path(dir, lang, langs.some((l) => l.is_base && l.tag === lang)),
     }));
   }
-  // a String Catalog is one file for all languages, which nothing leaves
+  // a String Catalog is one file for all languages, and the instance leaves the base texts in it alone
   const spared = sparesBase(flags) && format !== "xcstrings" ? targets.find(({ lang }) => lang === base) : null;
   targets = targets.filter((target) => target !== spared);
 
@@ -1352,7 +1362,6 @@ async function listLanguages(project, { token, baseUrl, jsonMode }) {
 
 // What a push keeps, deletes or only shows.
 const PUSH_SWITCHES = ["missing", "prune", "dry-run", "force"];
-const GLOBAL_FLAGS = ["project", "base-url", "api-key", "token", "json"];
 const PUSH_FLAGS = [...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "tag", ...GLOBAL_FLAGS];
 // The first version whose import knows these switches, the first one that reads the files of phone
 // apps, the first one with a glossary and a text about the app, the first one with tags, actions on many
