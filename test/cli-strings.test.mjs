@@ -277,6 +277,17 @@ test("bulk refuses what is unclear before it asks the instance", async () => {
     [["delete", "--all", "--dry-run=no"], /--dry-run takes no value/],
     [["delete", "--all", "--yes=no"], /--yes takes no value/],
     [["delete", "--tag"], /--tag needs a value/],
+    // as from a variable that is not set: none of these may come to mean every string
+    [["delete", "--tag", ""], /^--tag needs a value$/],
+    [["delete", "--tag=", "--namespace", "web"], /^--tag needs a value$/],
+    [["delete", "--tag", " , "], /^--tag needs a value$/],
+    [["delete", "--state", ""], /^--state needs a value$/],
+    [["delete", "--search", " "], /^--search needs a value$/],
+    [["delete", "--namespace", ""], /^--namespace needs a value$/],
+    [["delete", "--keys", "a", "--namespace", ""], /^--namespace needs a value$/],
+    [["delete", "--missing", "--lang", ""], /^--lang needs a value$/],
+    [["fill", "--lang", "vi", "--tag", ""], /^--tag needs a value$/],
+    [["fill", "--lang", "vi", "--search", ""], /^--search needs a value$/],
     [["clear", "--lang", "vi", "--all", "--only-missing"], /goes with bulk copy/],
     [["tag", "--all"], /^usage: locodeck bulk/],
     [["delete", "a", "--all"], /^usage: locodeck bulk/],
@@ -286,6 +297,34 @@ test("bulk refuses what is unclear before it asks the instance", async () => {
   ]) {
     assert.match((await me.fails(2, "bulk", ...args)).message, message, args.join(" "));
   }
+  assert.match((await me.fails(2, "undo", "")).message, /^usage: locodeck undo/, "an empty ID is not the last action");
+  assert.equal((await me.fails(2, "trash", "--namespace", "")).message, "--namespace needs a value");
+});
+
+test("named strings are cut to what one request may write, and all of it is one action", async () => {
+  const languages = ["af", "ar", "bg", "bn", "ca", "cs", "da", "de", "el", "es", "et", "fa", "fi", "fr", "he", "hi", "hr", "hu", "id", "it", "ja", "ko", "lt", "lv", "vi"];
+  const p = await newProject(owner, "cli-many-languages", languages);
+  const all = Array.from({ length: 210 }, (_, i) => `k${String(i).padStart(3, "0")}`);
+  // 25 languages leave room for 200 strings a request: the last one is in the second
+  await p.write(Object.fromEntries(all.map((key) => [`default/${key}`, { en: key === "k000" || key === "k209" ? `Text of ${key}` : "" }])));
+  const me = shell(p, owner);
+  const asked = ["bulk", "copy", "en", "--lang", languages.join(","), "--keys", all.join(",")];
+  const would = await me.json(...asked, "--dry-run");
+  assert.deepEqual([would.matched, would.changed, would.changed_keys], [210, 50, 2]);
+  const did = await me.json(...asked);
+  assert.deepEqual([did.matched, did.changed, did.changed_keys], [210, 50, 2]);
+  const texts = async () => (await p.ok("GET", "/translations?language=vi&state=translated")).data.map((row) => row.text);
+  assert.deepEqual(await texts(), ["Text of k000", "Text of k209"]);
+  assert.equal((await p.ok("GET", "/operations")).data.length, 1);
+  assert.equal((await me.json("undo")).undone, 50);
+  assert.deepEqual(await texts(), []);
+  // an action on the strings themselves goes over as many as before
+  assert.equal((await me.json("bulk", "tag", "many", "--keys", all.join(","))).changed, 210);
+});
+
+test("a linked folder without a namespace adds none to a filter", async () => {
+  const p = await shop("cli-linked-nowhere");
+  assert.equal((await shell(p, owner, { link: { namespace: "" } }).json("bulk", "tag", "x", "--search", "a", "--lang", "vi")).matched, 3);
 });
 
 test("in a linked folder a filter looks into its namespace, and --all into the whole project", async () => {
@@ -337,6 +376,36 @@ test("undo takes back what the login did where a project key is saved, and what 
   const named = await writer.json("bulk", "tag", "named", "--keys", "a,b");
   assert.equal((await writer.fails(1, "undo")).code, "forbidden");
   assert.equal((await writer.json("undo", named.operation)).undone, 2);
+});
+
+test("a saved key that only reads leaves undo and the trash to the login, and says why without one", async () => {
+  const p = await shop("cli-reader");
+  const keys = { [p.slug]: await p.key("read") };
+  const [both, alone] = [shell(p, owner, { keys }), shell(p, { token: undefined }, { keys })];
+  const { operation } = await p.ok("POST", "/bulk", { action: "tag", tags: ["x"], filter: {} });
+  await p.ok("DELETE", "/keys/c");
+  for (const args of [["undo"], ["trash"], ["trash", "restore", "c"]]) {
+    const { code, message } = await alone.fails(1, ...args);
+    assert.deepEqual([code, /^An API key that only reads cannot see this/.test(message)], ["forbidden", true], message);
+  }
+  assert.equal((await alone.fails(1, "undo", operation)).code, "forbidden");
+  assert.equal((await p.ok("GET", "/tags")).data[0].keys, 3);
+
+  assert.deepEqual((await both.json("trash")).data.map((row) => row.key), ["c"]);
+  assert.equal((await both.json("trash", "restore", "c")).restored[0].key, "c");
+  assert.equal((await both.json("undo", operation)).undone, 4);
+  await p.ok("POST", "/bulk", { action: "tag", tags: ["y"], filter: {} });
+  assert.equal((await both.json("undo")).undone, 4);
+
+  // a key that was given for this run is the one to use, and no other
+  const given = await both.run("trash", "--json", "--api-key", keys[p.slug]);
+  assert.deepEqual([given.status, JSON.parse(given.stdout).error.code], [1, "forbidden"]);
+
+  // one that may only write brings back what is named by its ID
+  const writer = shell(p, { token: undefined }, { keys: { [p.slug]: await p.key("write") } });
+  await p.ok("DELETE", "/keys/c");
+  const [{ id }] = (await p.ok("GET", "/trash")).data;
+  assert.equal((await writer.json("trash", "restore", id)).restored[0].key, "c");
 });
 
 test("trash lists deleted strings, and restore brings them back by their ID or name, also under another", async () => {

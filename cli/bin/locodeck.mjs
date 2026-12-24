@@ -1183,6 +1183,7 @@ commands.languages = async ({ flags, positional, jsonMode }) => {
 };
 
 commands.pull = async ({ flags, jsonMode }) => {
+  needValues(flags, ["tag", "state"], jsonMode);
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
@@ -1211,7 +1212,6 @@ commands.pull = async ({ flags, jsonMode }) => {
   if (!flags.file) mkdirSync(dir, { recursive: true });
   const written = [];
   for (const lang of languages) {
-    const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
     const text = await call(
       "GET",
       `/v1/projects/${encodeURIComponent(project)}/export?${new URLSearchParams({ language: lang, format, namespace, ...only })}`,
@@ -1342,6 +1342,7 @@ async function requireInstanceVersion(version, what, { baseUrl, jsonMode }) {
 const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 commands.push = async ({ flags, positional, jsonMode }) => {
+  needValues(flags, ["tag"], jsonMode);
   const { missing = false, prune = false, force = false, "dry-run": dryRun = false } = flags;
   const careful = missing || prune || dryRun;
   onlyFlags("push", flags, PUSH_FLAGS, jsonMode);
@@ -1911,6 +1912,27 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
 
 const listed = (text) => String(text).split(",").map((item) => item.trim()).filter(Boolean);
 
+// A filter that says nothing, such as --tag "$TAG" where TAG is not set, would mean every string.
+const LISTS = ["tag", "state", "lang"];
+function needValues(flags, names, jsonMode) {
+  const empty = names.find((name) => flags[name] !== undefined && !(LISTS.includes(name) ? listed(flags[name]).length : String(flags[name]).trim()));
+  if (empty) die(`--${empty} needs a value`, 2, jsonMode);
+}
+
+// Calls as the credential in use, and answers with the one that did it. A key saved for the project may be one
+// that only reads, which sees no trash: the login on this machine takes its place then, as for translate. A key
+// given for this run is not swapped for the login, which nobody asked to use.
+async function callAs({ token, login }, method, path, options) {
+  if (login && login !== token) {
+    const res = await call(method, path, { ...options, token, allow: [403] });
+    if (res) return { res, token };
+    const second = await call(method, path, { ...options, token: login, allow: [401, 403, 404] });
+    if (second) return { res: second, token: login };
+  }
+  // the refusal of the key says more than that of the login
+  return { res: await call(method, path, { ...options, token }), token };
+}
+
 function chunksOf(list, size) {
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 }
@@ -1981,7 +2003,8 @@ const SKIPPED_BECAUSE = {
 // The strings that `bulk` is for: named ones of one namespace, those a filter finds, or every one of the
 // project. A filter looks into the namespace this folder is linked to, as `keys` and `qa` do.
 function chosenStrings(flags, jsonMode) {
-  const linked = loadLink()?.namespace;
+  needValues(flags, ["namespace", "tag", "state", "search", "lang"], jsonMode);
+  const linked = loadLink()?.namespace || undefined;
   const used = BULK_FILTERS.filter((name) => flags[name] !== undefined);
   if (flags.keys !== undefined) {
     const other = flags.all ? "all" : used.find((name) => name !== "namespace");
@@ -2099,12 +2122,15 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
 const soFar = (texts, all, what) =>
   all.operation ? `${amount(texts, all)} ${all.changed === 1 ? "is" : "are"} ${what}. Run it again for the rest, or undo it: ${undoWith(all.operation)}` : undefined;
 
-// One action on many strings. An instance does 500 of them a request, and all the requests are one operation.
+// One action on many strings. A request goes over 500 of them and writes 5,000 texts at most: an instance finds
+// the page of a filter that fits, and named strings are cut to it here. All the requests are one operation.
 const BULK_KEYS_MAX = 500;
+const BULK_TEXTS_MAX = 5_000;
 async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonMode }, total) {
   const { texts, done } = BULK_ACTIONS[body.action];
   const all = { operation: null, matched: 0, changed: 0, changed_keys: 0, skipped: [], undo_until: null };
-  const parts = keys && chunksOf(keys, BULK_KEYS_MAX);
+  const atOnce = texts ? Math.max(1, Math.min(BULK_KEYS_MAX, Math.floor(BULK_TEXTS_MAX / body.languages.length))) : BULK_KEYS_MAX;
+  const parts = keys && chunksOf(keys, atOnce);
   let cursor = null;
   let requests = 0;
   do {
@@ -2133,7 +2159,7 @@ async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonM
 async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, baseUrl, project, jsonMode }) {
   const named = keys && new Set(keys.map(({ key }) => key));
   const { namespace, tag, state, search } = filter ?? keys[0];
-  const wanted = Object.entries({ namespace, tag, state, search }).filter(([, text]) => text);
+  const wanted = Object.entries({ namespace, tag, state, search }).filter(([, text]) => text !== undefined);
   const jobs = [];
   const found = new Set();
   let lacking = 0;
@@ -2184,7 +2210,8 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
 
 commands.undo = async ({ flags, positional, jsonMode }) => {
   onlyFlags("undo", flags, GLOBAL_FLAGS, jsonMode);
-  if (positional.length > 1) die("usage: locodeck undo [operation]", 2, jsonMode);
+  // an ID that is there but empty, as from a variable that is not set, is not "the last one"
+  if (positional.length > 1 || positional[0] === "") die("usage: locodeck undo [operation]", 2, jsonMode);
   const auth = resolveAuth(flags);
   const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
@@ -2193,28 +2220,38 @@ commands.undo = async ({ flags, positional, jsonMode }) => {
 
   // `bulk fill` may have used the login in place of a saved key that may not translate. Whoever did an
   // action takes it back, so both are asked for theirs.
+  const [id] = positional;
   const mine = [];
-  for (const token of [...new Set([auth.token, auth.login].filter(Boolean))]) {
-    const others = token !== auth.token;
-    // a key that may only write cannot list them, and takes back one that is named
-    const res = await call("GET", `${api}/operations`, { token, baseUrl, jsonMode, allow: others ? [401, 403, 404] : positional.length ? [403] : [] });
+  const login = auth.login && auth.login !== auth.token ? auth.login : null;
+  const list = (token, allow) => call("GET", `${api}/operations`, { token, baseUrl, jsonMode, allow });
+  // a key that may only write cannot list them, and takes back one that is named; one that only reads does neither
+  const ofKey = await list(auth.token, login || id !== undefined ? [403] : []);
+  const ofLogin = login && (await list(login, [401, 403, 404]));
+  if (!ofKey && !ofLogin && id === undefined) await list(auth.token, []);
+  for (const [token, res] of [[auth.token, ofKey], [login, ofLogin]]) {
     mine.push(...(res?.data ?? []).filter((operation) => operation.yours).map((operation) => ({ ...operation, token })));
   }
-  const [id] = positional;
   const last = mine.filter(({ undone_at }) => !undone_at).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
-  const chosen = id === undefined ? last : (mine.find((operation) => operation.id === id) ?? { id, token: auth.token });
+  // one of somebody else can take the login, where the saved key may not
+  const chosen = id === undefined ? last : (mine.find((operation) => operation.id === id) ?? { id, token: auth.token, other: ofLogin && login });
   if (!chosen) die("nothing to undo: you did no action on many strings here in the last 24 hours that still stands", 1, jsonMode, { code: "not_found" });
 
   const all = { undone: 0, kept: 0, renamed: [] };
   let cursor = null;
-  do {
-    const res = await call("POST", `${api}/operations/${encodeURIComponent(chosen.id)}/undo`, {
-      token: chosen.token,
+  const takeBack = (token, allow = []) =>
+    call("POST", `${api}/operations/${encodeURIComponent(chosen.id)}/undo`, {
+      token,
       baseUrl,
       jsonMode,
+      allow,
       after: cursor ? `Part of it is undone. Run it again for the rest: ${undoWith(chosen.id)}` : undefined,
       body: cursor ? { cursor } : {},
     });
+  let { token, other } = chosen;
+  do {
+    let res = await takeBack(token, other ? [403] : []);
+    if (!res) res = await takeBack((token = other));
+    other = null;
     all.undone += res.undone;
     all.kept += res.kept;
     all.renamed.push(...(res.renamed ?? []));
@@ -2241,10 +2278,15 @@ commands.trash = async ({ flags, positional, jsonMode }) => {
   const [sub = "list", ...wanted] = positional;
   if (!["list", "restore"].includes(sub) || (sub === "list") !== !wanted.length) die(TRASH_USAGE, 2, jsonMode);
   if (flags.as !== undefined && wanted.length !== 1) die("--as names one string: trash restore <id or key> --as <name>", 2, jsonMode);
-  const { token, baseUrl } = resolveAuth(flags);
+  needValues(flags, ["namespace"], jsonMode);
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
   await requireInstanceVersion(TAGS_VERSION, "trash", { baseUrl, jsonMode });
   const path = `/v1/projects/${encodeURIComponent(project)}/trash`;
+  // Which credential sees the trash. A key that may only write does not, and brings back what is named by its ID.
+  const looks = sub === "list" || wanted.some((name) => !UUID.test(name));
+  const { token } = looks && auth.login ? await callAs(auth, "GET", `${path}?limit=1`, { baseUrl, jsonMode }) : auth;
   const inNamespace = (row) => flags.namespace === undefined || row.namespace === flags.namespace;
 
   if (sub === "list") {
@@ -2275,7 +2317,7 @@ commands.trash = async ({ flags, positional, jsonMode }) => {
   const all = { restored: [], missing: [] };
   for (const part of chunksOf(ids, BULK_KEYS_MAX)) {
     const after = all.restored.length ? `${count(all.restored.length, "string")} came back before that` : undefined;
-    const res = await call("POST", `${path}/restore`, { token, baseUrl, jsonMode, after, body: { ids: part, ...(flags.as === undefined ? {} : { key: flags.as }) } });
+    const { res } = await callAs({ token, login: auth.login }, "POST", `${path}/restore`, { baseUrl, jsonMode, after, body: { ids: part, ...(flags.as === undefined ? {} : { key: flags.as }) } });
     all.restored.push(...res.restored);
     all.missing.push(...res.missing);
   }
