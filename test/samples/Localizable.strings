@@ -1,0 +1,6 @@
+/* Shown before noon */
+"hello" = "Good morning, %@!";
+
+// a menu
+"menu.open" = "Open \"it\"";
+"percent" = "100%%\nyours";

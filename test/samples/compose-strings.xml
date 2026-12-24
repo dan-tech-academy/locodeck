@@ -1,0 +1,14 @@
+<resources>
+    <!-- Shown before noon -->
+    <string name="hello">Good morning, %1$s! It's "day" %2$d</string>
+    <string name="help">Water early.\nRest at 100% &amp; more\\</string>
+    <!-- In a bed -->
+    <plurals name="plants">
+        <item quantity="one">%1$d plant</item>
+        <item quantity="other">%1$d plants</item>
+    </plurals>
+    <string-array name="tips">
+        <item>Water early</item>
+        <item>Rest \u2014 a lot</item>
+    </string-array>
+</resources>

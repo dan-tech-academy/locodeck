@@ -1,0 +1,6 @@
+key,namespace,description,en,vi,status
+hello,default,Shown before noon,"Good morning, {name}!",Chào {name}!,done
+plants,web,,"{count, plural, one {# plant} other {# plants}}","{count, plural, other {# cây}}",
+quote,default,"Two
+lines","Say ""hi""",,open
+sum,default,,=1+1,=1+1,

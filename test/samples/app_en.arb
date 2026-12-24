@@ -1,0 +1,9 @@
+{
+  "@@locale": "en",
+  "hello": "Good morning, {name}!",
+  "@hello": {
+    "description": "Shown before noon",
+    "placeholders": { "name": { "type": "String" } }
+  },
+  "plants": "{count, plural, one {{count} plant} other {{count} plants}}"
+}
