@@ -9,9 +9,10 @@ import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { copyButton, errorBox, highlight, pageBar, setBusy, showErrorBox } from "../ui/widgets.js";
 import { may, writable } from "../rights.js";
 import { langName, openProject, patiently } from "./shared.js";
+import { filterChips, openTagFilter, projectTags, sameTag, writeTags } from "./tags.js";
 
 // `app` marks the files of phone apps; one String Catalog holds every language
-const FORMATS = [
+export const FORMATS = [
   { id: "json", name: "JSON", ext: "json" },
   { id: "flat-json", name: "Flat JSON", ext: "json" },
   { id: "csv", name: "CSV", ext: "csv" },
@@ -24,6 +25,23 @@ const FORMATS = [
 ];
 const formatOf = (id) => FORMATS.find((f) => f.id === id);
 const FORMAT_NAME = { json: "JSON", csv: "CSV", po: "PO", xliff: "XLF", "android-xml": "XML", "ios-strings": "iOS", xcstrings: "iOS", arb: "ARB" };
+// which texts come out, under the names that the strings page has for them
+export const OUT_STATES = [
+  { id: "", name: "All", icon: "strings" },
+  { id: "translated", name: "Review", icon: "eye" },
+  { id: "reviewed", name: "Done", icon: "check-double" },
+];
+/** Whether a file of this format holds every language. */
+export const everyLanguage = (format) => format === "xcstrings";
+// Named as the apps look for them: Flutter reads the language from the name, and Xcode the table. `part`
+// numbers the files of an export that is too large for one.
+export function exportName({ format, tag, namespace = "", part = 0 }) {
+  const { ext } = formatOf(format);
+  const end = `${part ? `.${part}` : ""}.${ext}`;
+  if (everyLanguage(format)) return `${namespace || "Localizable"}${end}`;
+  if (ext === "arb") return `${namespace || "app"}_${tag.replace(/-/g, "_")}${end}`;
+  return `${namespace ? `${namespace}.` : ""}${tag}${end}`;
+}
 // lines of an export that are shown; the file always holds all of them
 const SHOWN_LINES = 400;
 const SHOWN_LEFT_OUT = 100;
@@ -232,7 +250,10 @@ export async function render(ctx) {
               html`<div class="group" role="group" aria-label="${label}">${FORMATS.filter((f) => Boolean(f.app) === Boolean(app)).map(
                 (f) => html`<button type="button" class="btn" data-format="${f.id}" aria-pressed="${String(f.id === "json")}">${f.name}</button>`,
               )}</div>`,
-          )}<label class="mini-field">Namespace<input name="namespace" placeholder="all" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" data-out-ns /></label></div>
+          )}</div>
+          <div class="out__only"><div class="group" role="group" aria-label="Texts">${OUT_STATES.map((s) => html`<button type="button" class="btn" data-state="${s.id}" aria-pressed="${String(!s.id)}">${icon(s.icon)}<span>${s.name}</span></button>`)}</div>
+            <label class="mini-field">Namespace<input name="namespace" placeholder="all" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" data-out-ns /></label>
+            <button type="button" class="btn btn--sm" data-out-tags aria-haspopup="dialog" aria-expanded="false">${icon("tag")}<span>Tags</span></button><span class="out__held" data-out-held></span></div>
           ${errorBox({ box: true, attrs: "data-out-oops" })}
           <div class="row"><button type="button" class="btn btn--primary btn--lg" data-save disabled>${icon("download")}<span data-file></span></button><span data-command></span><span class="out__left" data-out-left></span></div>
         </section>
@@ -367,22 +388,29 @@ export async function render(ctx) {
 
   // ---------- take out ----------
 
-  const out = { tag: [...mine, ...languages].find((l) => !l.is_base)?.tag || base?.tag, format: "json", namespace: "" };
+  const out = { tag: [...mine, ...languages].find((l) => !l.is_base)?.tag || base?.tag, format: "json", namespace: "", state: "", tagged: [] };
+  const tags = projectTags(slug, ctx.signal);
   const kept = new Map();
   const saveBtn = $("[data-save]");
   const body = $("[data-body]");
   const outOops = $("[data-out-oops]");
   setHtml($("[data-out-langs]"), deck(languages, out.tag, "Language to take out"));
 
-  // named as the apps look for them: Flutter reads the language from the name, and Xcode the table
-  const fileName = () => {
-    const { ext } = formatOf(out.format);
-    if (ext === "xcstrings") return `${out.namespace || "Localizable"}.${ext}`;
-    if (ext === "arb") return `${out.namespace || "app"}_${out.tag.replace(/-/g, "_")}.${ext}`;
-    return `${out.namespace ? `${out.namespace}.` : ""}${out.tag}.${ext}`;
-  };
+  const fileName = () => exportName(out);
+  // a tag can hold what a shell reads as its own
+  const quoted = (text) => (/^[\w./:@%+-]+$/.test(text) ? text : `'${text.replace(/'/g, "'\\''")}'`);
   const command = () =>
-    `locodeck pull --project ${slug}${out.format === "xcstrings" ? "" : ` --lang ${out.tag}`}${out.format === "json" ? "" : ` --format ${out.format}`}${out.namespace ? ` --namespace ${out.namespace}` : ""}`;
+    [
+      `locodeck pull --project ${slug}`,
+      everyLanguage(out.format) ? "" : `--lang ${out.tag}`,
+      out.format === "json" ? "" : `--format ${out.format}`,
+      out.namespace ? `--namespace ${quoted(out.namespace)}` : "",
+      // with the equals sign, as a filter can start with a hyphen
+      out.tagged.length ? `--tag=${quoted(writeTags(out.tagged))}` : "",
+      out.state ? `--state ${out.state}` : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
 
   const load = async (query) => {
     const asked = Object.fromEntries(new URLSearchParams(query));
@@ -406,10 +434,16 @@ export async function render(ctx) {
   // The newest question wins: an answer that comes late for an older one is kept, not shown.
   async function show() {
     out.namespace = $("[data-out-ns]").value.trim();
-    const everyLanguage = out.format === "xcstrings";
-    const query = new URLSearchParams({ ...(everyLanguage ? {} : { language: out.tag }), format: out.format, ...(out.namespace ? { namespace: out.namespace } : {}) }).toString();
+    const query = new URLSearchParams({
+      ...(everyLanguage(out.format) ? {} : { language: out.tag }),
+      format: out.format,
+      ...(out.namespace ? { namespace: out.namespace } : {}),
+      ...(out.tagged.length ? { tag: writeTags(out.tagged) } : {}),
+      ...(out.state ? { state: out.state } : {}),
+    }).toString();
     body.dataset.query = query;
-    $("[data-out-langs]").hidden = everyLanguage;
+    $("[data-out-langs]").hidden = everyLanguage(out.format);
+    setHtml($("[data-out-held]"), html`${filterChips(out.tagged)}`);
     setHtml($("[data-out-left]"), "");
     setHtml($("[data-command]"), copyButton(command(), { label: "Copy command", withLabel: true, variant: "text", size: "lg" }));
     showErrorBox(outOops, null);
@@ -456,11 +490,29 @@ export async function render(ctx) {
     const btn = e.target.closest("button");
     if (btn?.dataset.tag) out.tag = btn.dataset.tag;
     else if (btn?.dataset.format) out.format = btn.dataset.format;
-    else {
+    else if (btn?.dataset.state !== undefined) out.state = btn.dataset.state;
+    else if (btn?.dataset.action === "tag-off") {
+      out.tagged = out.tagged.filter((f) => !sameTag(f.tag, btn.dataset.name));
+      $("[data-out-tags]").focus({ preventScroll: true });
+      show();
+      return;
+    } else if (btn && "outTags" in btn.dataset) {
+      openTagFilter(btn, {
+        slug,
+        tags,
+        filter: () => out.tagged,
+        onFilter: (next) => {
+          out.tagged = next;
+          show();
+        },
+        signal: ctx.signal,
+      });
+      return;
+    } else {
       if (btn === saveBtn) save();
       return;
     }
-    press(btn.closest(".out__top, .out__set"), btn);
+    press(btn.closest(".out__top, .out__set, .out__only"), btn);
     show();
   });
   $("[data-out-ns]").addEventListener(

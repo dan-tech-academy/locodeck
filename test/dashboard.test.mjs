@@ -1530,7 +1530,10 @@ test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());
   // parts that views share have none of their own
-  const parts = ["agent-setup.js", "bring.js", "email-code.js", "first-line.js", "legal.js", "owned.js", "right-control.js", "shared.js", "string-editor.js", "string-pictures.js"];
+  const parts = [
+    "agent-setup.js", "bring.js", "bulk.js", "choose.js", "email-code.js", "first-line.js", "legal.js", "owned.js", "right-control.js", "shared.js",
+    "string-editor.js", "string-pictures.js", "surface.js", "tags.js", "undo.js",
+  ];
   for (const name of names) {
     const mod = await import(`../public/js/views/${name}`);
     if (!parts.includes(name)) assert.ok(Object.keys(mod).some((k) => /^render/.test(k)), name);
