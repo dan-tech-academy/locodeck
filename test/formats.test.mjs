@@ -277,6 +277,14 @@ test("XLIFF: a file that is no XML names its line", () => {
   assert.throws(() => read("xliff", target('<g id="1">open')), /not valid XML \(line \d+\)/);
 });
 
+test("PO: a line that is broken is refused, and not taken for an empty text, which clears a translation", () => {
+  const file = (line) => `msgid "a"\nmsgstr "x"\n\nmsgid "b"\n${line}\n`;
+  for (const line of ['msgstr "He said "hi""', 'msgstr "cut off', "msgstr", 'msgstr "x" y', "nothing of the kind"]) {
+    assert.throws(() => read("po", file(line)), (e) => e.status === 400 && /line 5/.test(e.message), line);
+  }
+  assert.deepEqual(read("po", file('msgstr ""')).texts, { a: "x", b: "" });
+});
+
 test("large and hostile files are read and written in a moment", () => {
   const texts = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`key.${i}`, `Text ${i} <g id="1">with</g> <x id="2"/> & <b>more</b> ${" ".repeat(60)}`]));
   inTime("XLIFF", () => assert.deepEqual(read("xliff", write("xliff", texts)).texts, texts));
@@ -302,5 +310,11 @@ test("large and hostile files are read and written in a moment", () => {
   })) {
     inTime(what, () => assert.equal(textOf(targetOf(text)), text));
   }
+  inTime("groups in groups", () => {
+    const deep = `${'{"a":'.repeat(long)}"x"${"}".repeat(long)}`;
+    for (const format of ["json", "flat-json"]) assert.throws(() => parseEntries(format, deep), { status: 400 });
+    // as the import gets it when the file is not in quotes
+    assert.throws(() => flattenJson(JSON.parse(deep)), { status: 400 });
+  });
   inTime("fuzzy flags", () => read("po", "#, fuzzy\n".repeat(long)));
 });
