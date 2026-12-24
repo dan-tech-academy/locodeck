@@ -1,8 +1,13 @@
-// Automatic translation: new and changed base texts fill the languages where their translation is empty,
-// after the request that saved them has its answer. It never fails that request, and what it does not
-// translate stays missing like any other string.
+// Translation by itself: new and changed base texts fill the languages where their translation is empty, first
+// from the translation memory (worker/memory/fill.ts) and then, where the project wants it, by AI, after the
+// request that saved them has its answer. It never fails that request, and what it does not translate stays
+// missing like any other string.
+import type { Actor } from "./auth.ts";
 import { MACHINE, currentTexts, fillCells, type Language, type Project } from "./core.ts";
 import { mtAllowance, mtChars, mtLeft, reserveMt, spendMt } from "./limits.ts";
+import { approvedFor, storeFills, type Fill, type Gap as GapOf, type Source as Text } from "./memory/fill.ts";
+import { memoryScope } from "./memory/scope.ts";
+import { TEXTS_AT_ONCE } from "./operations.ts";
 import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted, type CreditReservation } from "./plans.ts";
 import { glossaryTerms } from "./routes/glossary.ts";
 import { BACKGROUND_CALL_SECONDS, inTime, translateTexts } from "./translate.ts";
@@ -19,36 +24,73 @@ const LANGUAGES_AT_ONCE = 6;
 const GIVE_UP_MS = 27_000;
 const LAST_START_MS = 19_000;
 
-type Source = { id: string; namespace: string; key: string; description: string; text: string; credits: number; chars: number };
-type Gap = { language: { id: string; tag: string }; strings: Source[] };
+export type Source = Text & { description: string };
+export type Gap = GapOf<Source>;
+type Costed = Source & { credits: number; chars: number };
 
-const sum = (strings: Source[], of: "credits" | "chars") => strings.reduce((n, s) => n + s[of], 0);
+const sum = (strings: Costed[], of: "credits" | "chars") => strings.reduce((n, s) => n + s[of], 0);
 
 /**
- * Translates the base texts of these keys into every language where they have no translation, each
- * language with all its keys at once. The number of D1 queries grows with the languages, not with the keys: a
+ * Fills gaps from the memory, as the caller sees it, where the project wants that: at most TEXTS_AT_ONCE, for
+ * which `reserve` takes the rows from today's budget. Returns what it filled, and the gaps that the memory has
+ * nothing for.
+ */
+export async function fillFromMemory(
+  env: Bindings,
+  project: Project,
+  actor: Actor,
+  base: Language,
+  gaps: Gap[],
+  reserve: (texts: number) => Promise<void> = async () => {},
+): Promise<{ filled: Fill[]; left: Gap[] }> {
+  if (!project.memory_fill || !gaps.length) return { filled: [], left: gaps };
+  const { fills, left } = await approvedFor(env.DB, await memoryScope(env.DB, actor, project, base), gaps);
+  const now = fills.slice(0, TEXTS_AT_ONCE);
+  if (now.length) await reserve(now.length);
+  return { filled: await storeFills(env, project, now), left };
+}
+
+/** Fills the gaps of one base text that a request saved, from the memory and, with `ai`, by AI. It ends without an error. */
+export async function fillGapsOf(ctx: ExecutionContext, env: Bindings, project: Project, actor: Actor, keyId: string, base: Language, ai: boolean): Promise<void> {
+  try {
+    const { filled, left } = await fillFromMemory(env, project, actor, base, await findGaps(env.DB, project, [keyId], base));
+    if (filled.length) fireWebhookEvents(ctx, env, project, filled.map(updated));
+    if (ai) await autoTranslate(ctx, env, project, left, base);
+  } catch {
+    // the request it belongs to has its answer
+  }
+}
+
+const updated = ({ source, language, text }: Fill) => ({
+  event: "translation.updated",
+  data: { key: source.key, namespace: source.namespace, language: language.tag, text, state: "translated" },
+});
+
+/**
+ * Translates base texts into the languages that lack a translation of them (findGaps), each language with all
+ * its strings at once. The number of D1 queries grows with the languages, not with the strings: a
  * request has a limited number of them, and this work shares it.
  *
  * With plans on, each text costs the project owner's AI credits, one per source word, taken before the
  * model is asked, and the words of the translations must fit the owner's plan. Running out of credits, of
  * words or of today's characters (worker/limits.ts) stops the work quietly.
  */
-export async function autoTranslate(ctx: ExecutionContext, env: Bindings, project: Project, keyIds: string[], base: Language): Promise<void> {
+export async function autoTranslate(ctx: ExecutionContext, env: Bindings, project: Project, gaps: Gap[], base: Language): Promise<void> {
   try {
+    if (!gaps.length) return;
     const start = Date.now();
     const db = env.DB;
     const account = billingEnabled(env) ? await getAccountPlan(db, env, project.owner_id) : null;
-    const gaps = await findGaps(db, project, keyIds, base, account !== null);
-    if (!gaps.length) return;
     const terms = await glossaryTerms(db, project.id, gaps.map((gap) => gap.language.id));
 
     // what fits the credits and the characters that are left now; each language takes its own part of them
     // before the model is asked
     let credits = account ? creditsLeft(account) : Infinity;
     let chars = mtLeft(await mtAllowance(env, project.owner_id));
-    const queue: Gap[] = [];
+    const queue: GapOf<Costed>[] = [];
     for (const { language, strings } of gaps) {
-      const fit = strings.filter((s) => {
+      const costed = strings.map((s): Costed => ({ ...s, credits: account ? countWords(s.text, base.tag) : 0, chars: mtChars(s.text) }));
+      const fit = costed.filter((s) => {
         if (s.credits > credits || s.chars > chars) return false;
         credits -= s.credits;
         chars -= s.chars;
@@ -64,7 +106,7 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     let stopped = false;
 
     // The translations of a language, "" where there is none.
-    const translate = async ({ language, strings }: Gap): Promise<string[]> => {
+    const translate = async ({ language, strings }: GapOf<Costed>): Promise<string[]> => {
       const reservation = await reserveMt(env, project.owner_id, sum(strings, "chars"));
       if (!reservation) {
         stopped = true;
@@ -78,9 +120,9 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     };
 
     // Stores the translations that fit the words limit, and returns the strings that got theirs.
-    const store = async ({ language, strings }: Gap, texts: string[]): Promise<Source[]> => {
+    const store = async ({ language, strings }: GapOf<Costed>, texts: string[]): Promise<Costed[]> => {
       const current = await currentTexts(db, base.id, strings.map((s) => s.id));
-      const cells: { source: Source; keyId: string; languageId: string; text: string; words: number | null }[] = [];
+      const cells: { source: Costed; keyId: string; languageId: string; text: string; words: number | null }[] = [];
       for (const [i, source] of strings.entries()) {
         const text = texts[i];
         if (!text || current.get(source.id) !== source.text) continue;
@@ -99,15 +141,12 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
         ctx,
         env,
         project,
-        stored.map(({ source, text }) => ({
-          event: "translation.updated",
-          data: { key: source.key, namespace: source.namespace, language: language.tag, text, state: "translated" },
-        })),
+        stored.map(({ source, text }) => updated({ source, language, text })),
       );
       return stored.map(({ source }) => source);
     };
 
-    const fill = async (gap: Gap): Promise<void> => {
+    const fill = async (gap: GapOf<Costed>): Promise<void> => {
       const wanted = sum(gap.strings, "credits");
       let held: CreditReservation | null = null;
       // credits pay for stored translations and for nothing else
@@ -138,7 +177,7 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
 
 // The languages that lack a translation of these keys, each with the base texts it lacks, in the order of
 // the keys. A translation saved after this read is safe: only what is still empty is filled (fillCells).
-async function findGaps(db: D1Database, project: Project, keyIds: string[], base: Language, countCredits: boolean): Promise<Gap[]> {
+export async function findGaps(db: D1Database, project: Project, keyIds: string[], base: Language): Promise<Gap[]> {
   const ids = JSON.stringify(keyIds);
   const [sources, filled, languages] = await db.batch<any>([
     db
@@ -151,11 +190,7 @@ async function findGaps(db: D1Database, project: Project, keyIds: string[], base
     db.prepare("SELECT key_id, language_id FROM translations WHERE key_id IN (SELECT value FROM json_each(?)) AND text <> ''").bind(ids),
     db.prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 0 ORDER BY tag").bind(project.id),
   ]);
-  const strings: Source[] = sources.results.map((s) => ({
-    ...s,
-    credits: countCredits ? countWords(s.text, base.tag) : 0,
-    chars: mtChars(s.text),
-  }));
+  const strings: Source[] = sources.results;
   const has = new Set(filled.results.map((t) => `${t.key_id}\n${t.language_id}`));
   return languages.results
     .map((language) => ({ language, strings: strings.filter((s) => !has.has(`${s.id}\n${language.id}`)) }))

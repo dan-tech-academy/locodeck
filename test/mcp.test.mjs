@@ -411,6 +411,7 @@ test("the cursor after a long key name is accepted for the next page", async () 
   assert.deepEqual(written, {
     results: [{ language: "en", namespace: "long", total_entries: 2, created_keys: 2, inserted: 2, updated: 0, unchanged: 0 }],
     auto_mt: null,
+    from_memory: 0,
   });
 
   const first = await ok(client, "list_translations", { project: "mcp-demo", namespace: "long", limit: 1 });

@@ -112,6 +112,16 @@ async function thrownAway(at, id) {
   return { status: 201, body: { id: data[0].id, operation } };
 }
 
+// A string that the owner wrote with something for the checks to find in each language, and what they find there.
+async function withFindings(at, id) {
+  const key = `finding.${id}`;
+  const made = await put(at("/translations/batch"), { items: [{ key, language: "en", text: "Stop at the the door" }, { key, language: "vi", text: "Dừng ở  cửa" }] }, state.owner.token);
+  if (made.status !== 200) return made;
+  const { data } = expectStatus(await get(at(`/translations/matrix?languages=en,vi&checks=1&q=${key}`), state.owner.token), 200);
+  const { issues } = data.find((row) => row.key === key);
+  return { status: 201, body: { key, vi: issues.vi[0], en: issues.en[0] } };
+}
+
 // Every route of a project with the right it takes, called with something that works for whoever has it.
 // `once` makes what the call uses up, as the owner.
 const ROUTES = [
@@ -122,6 +132,17 @@ const ROUTES = [
   ["GET /translations/matrix", "view", (at, token) => get(at("/translations/matrix?languages=en,vi"), token)],
   ["GET /translations/history", "view", (at, token) => get(at("/translations/history?language=vi&key=home.title"), token)],
   ["GET /qa", "view", (at, token) => get(at("/qa?language=vi"), token)],
+  ["GET /qa of the base language", "view", (at, token) => get(at("/qa?language=en&ignored=1"), token)],
+  ...["vi", "en"].flatMap((language) => [true, false].map((ignored) => [
+    `PUT /qa/ignored ${ignored} in ${language}`,
+    language === "en" ? "edit" : "translate",
+    (at, token, _id, made) => put(at("/qa/ignored"), { key: made.key, language, code: made[language].code, detail: made[language].detail, ignored }, token),
+    { once: withFindings, language: language === "en" ? "en" : undefined },
+  ])),
+  ["POST /qa/read", "translate", (at, token) => post(at("/qa/read"), { language: "vi", limit: 1 }, token), { ai: true }],
+  ["POST /qa/read of the base language", "edit", (at, token) => post(at("/qa/read"), { language: "en", limit: 1 }, token), { ai: true, language: "en" }],
+  ["GET /memory", "view", (at, token) => get(at("/memory?language=vi&key=home.title"), token)],
+  ["GET /memory for a text", "view", (at, token) => get(at("/memory?language=vi&text=Find%20your%20bus"), token)],
   ["GET /stats", "view", (at, token) => get(at("/stats"), token)],
   ["GET /export", "view", (at, token) => get(at("/export?language=vi&format=flat-json"), token)],
   ["POST /export", "view", (at, token) => post(at("/export"), { language: "vi", format: "arb" }, token)],
@@ -167,6 +188,8 @@ const ROUTES = [
     ["translate", { action: "copy", from: "en", languages: ["vi"] }],
     ["translate", { action: "clear", languages: ["vi"] }],
     ["edit", { action: "clear", languages: ["en"] }, "en"],
+    ["translate", { action: "fix", languages: ["vi"], codes: ["space_mismatch"] }],
+    ["edit", { action: "fix", languages: ["en"], codes: ["space_mismatch"] }, "en"],
     ["review", { action: "approve", languages: ["vi"] }],
     ["review", { action: "unapprove", languages: ["vi"] }],
     ["edit", { action: "tag", tags: ["release"] }],
@@ -189,8 +212,14 @@ const ROUTES = [
   // what somebody else did takes the right to manage, whatever the action took
   ["POST /operations/{id}/undo of the owner's", "manage", (at, token, _id, trashed) => post(at(`/operations/${trashed.operation}/undo`), {}, token), { once: thrownAway, others: true }],
   ["PATCH /projects/{slug}", "manage", (at, token) => patch(at(), { about: "Bus times" }, token)],
+  ...[{ memory_fill: true }, { shares_memory: true }, { checks: { repeated_word: "error" } }].map((setting) => [
+    `PATCH /projects/{slug} with ${Object.keys(setting)[0]}`,
+    "manage",
+    (at, token) => patch(at(), setting, token),
+  ]),
   ["POST /languages", "manage", (at, token, id) => post(at("/languages"), { tag: `de-${id}` }, token)],
   ["PATCH /languages/{tag}", "manage", (at, token) => patch(at("/languages/vi"), { name: "Vietnamese" }, token)],
+  ["PATCH /languages/{tag} with checks", "manage", (at, token) => patch(at("/languages/vi"), { checks: { repeated_word: "off" } }, token)],
   ["DELETE /languages/{tag}", "manage", (at, token, id) => del(at(`/languages/fr-${id}`), token), { once: (at, id) => post(at("/languages"), { tag: `fr-${id}` }, state.owner.token) }],
   ["GET /webhooks", "manage", (at, token) => get(at("/webhooks"), token)],
   ["POST /webhooks", "manage", (at, token) => post(at("/webhooks"), { url: "http://127.0.0.1:9/hook", events: ["key.deleted"] }, token)],
@@ -406,6 +435,8 @@ test("a right for one language writes no other, on every route that writes texts
           expectRefused(await post(at("/import"), file, token), details, `${what}: import ${JSON.stringify(options)}`);
         }
         expectRefused(await post(at("/translate"), { language: tag }, token), details, `${what}: AI`);
+        expectRefused(await post(at("/qa/read"), { language: tag }, token), details, `${what}: reading`);
+        expectRefused(await put(at("/qa/ignored"), write({ code: "empty_target", detail: "x", ignored: true }), token), details, `${what}: ignoring`);
         if (right !== "translate") {
           const review = { permission: tag === "en" ? "edit" : "review", language };
           expectRefused(await post(at("/translations/review"), write({ action: "approve" }), token), review, `${what}: approve`);
@@ -618,16 +649,11 @@ test("approving a sign-in from a terminal makes a key, so it takes the right to 
   expectRefused(await post(at("/import"), { language: "en", format: "flat-json", data: { a: "Apple" } }, key), { permission: "edit", language: "en" });
 });
 
-test("a connected app and a personal token act with the right their user has now", async () => {
-  const project = await newProject(state.owner, "apps");
-  const { at, slug, owner } = project;
-  expectStatus(await post(at("/import"), { language: "en", format: "flat-json", data: { a: "Apple" } }, owner.token), 200);
-  const user = await join(project, "edit", null, "agent user");
-
-  // the app is registered and allowed in as the consent page does it
+// The access token of an app that `user` lets in, registered and allowed as the consent page does it.
+async function connectedApp(user, address) {
   const redirect = "http://127.0.0.1:9/callback";
   const client = expectStatus(
-    await post("/oauth/register", { client_name: "Agent", redirect_uris: [redirect], token_endpoint_auth_method: "none" }, undefined, { "cf-connecting-ip": "192.0.2.109" }),
+    await post("/oauth/register", { client_name: "Agent", redirect_uris: [redirect], token_endpoint_auth_method: "none" }, undefined, { "cf-connecting-ip": address }),
     201,
   );
   const verifier = randomBytes(32).toString("base64url");
@@ -651,16 +677,25 @@ test("a connected app and a personal token act with the right their user has now
     redirect_uri: redirect,
   });
   const granted = await call("POST", "/oauth/token", { body: form.toString(), headers: { "content-type": "application/x-www-form-urlencoded" } });
-  const app = expectStatus(granted, 200).access_token;
+  return expectStatus(granted, 200).access_token;
+}
+
+// What a tool of the MCP server answers, which is where a connected app's token works.
+async function mcpTool(token, name, args) {
+  const res = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, token, { accept: "application/json, text/event-stream" });
+  const { isError, content } = expectStatus(res, 200).result;
+  return { ok: !isError, text: content[0].text };
+}
+
+test("a connected app and a personal token act with the right their user has now", async () => {
+  const project = await newProject(state.owner, "apps");
+  const { at, slug, owner } = project;
+  expectStatus(await post(at("/import"), { language: "en", format: "flat-json", data: { a: "Apple" } }, owner.token), 200);
+  const user = await join(project, "edit", null, "agent user");
+  const app = await connectedApp(user, "192.0.2.109");
   const pat = expectStatus(await post("/v1/auth/tokens", { name: "script" }, user.token), 201).token;
 
-  const tool = async (token, name, args) => {
-    const res = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { project: slug, ...args } } }, token, {
-      accept: "application/json, text/event-stream",
-    });
-    const { isError, content } = expectStatus(res, 200).result;
-    return { ok: !isError, text: content[0].text };
-  };
+  const tool = (token, name, args) => mcpTool(token, name, { project: slug, ...args });
   const item = (key, language, text) => ({ items: [{ key, language, text }] });
   for (const token of [app, pat]) {
     await setRight(project, user, "edit");
@@ -700,7 +735,8 @@ test("an action on many strings writes only in the caller's languages, and is ta
 
   // one language that is not theirs refuses all of it, however the languages are named
   for (const dry_run of [true, false]) {
-    for (const body of [{ action: "clear", languages: ["vi", "pt-BR"] }, { action: "copy", from: "vi", languages: ["PT-br"] }]) {
+    const fix = { action: "fix", codes: ["space_mismatch"], languages: ["vi", "pt-BR"] };
+    for (const body of [{ action: "clear", languages: ["vi", "pt-BR"] }, { action: "copy", from: "vi", languages: ["PT-br"] }, fix]) {
       for (const user of [translator, editor]) expectRefused(await bulk(user, { ...body, dry_run }), { permission: "translate", language: "pt-BR" }, body.action);
     }
     for (const user of [translator, editor]) expectRefused(await bulk(user, { action: "clear", languages: ["vi", "en"], dry_run }), { permission: "edit", language: "en" });
@@ -735,6 +771,114 @@ test("an action on many strings writes only in the caller's languages, and is ta
   for (const body of [{ action: "delete" }, { action: "tag", tags: ["x"] }, { action: "move", namespace: "x" }]) expectRefused(await bulk(asKey, body), { permission: "edit" }, body.action);
   expectRefused(await bulk(asKey, { action: "clear", languages: ["pt-BR"] }), { permission: "translate", language: "pt-BR" });
   assert.deepEqual(await keysOf(project), ["a", "b"]);
+});
+
+test("the memory shows the texts of projects that the caller can open, and of no other, whoever calls", async () => {
+  const owner = await newUser("memory owner");
+  const stranger = await newUser("stranger");
+  // the same base text in each, with another approved translation
+  const texts = { shop: null, open: "Chọn vé", hidden: "Chọn vé bí mật", closed: "Chọn vé riêng", foreign: "Chọn vé lạ" };
+  const projects = {};
+  for (const [name, text] of Object.entries(texts)) {
+    const project = (projects[name] = await newProject(name === "foreign" ? stranger : owner, `memory-${name}`));
+    const { token } = project.owner;
+    const items = [{ key: "choose", language: "en", text: "Choose a ticket" }, ...(text ? [{ key: "choose", language: "vi", text }] : [])];
+    expectStatus(await put(project.at("/translations/batch"), { items }, token), 200);
+    if (text) expectStatus(await post(project.at("/translations/review"), { key: "choose", language: "vi", action: "approve" }, token), 200);
+  }
+  const { shop, open, hidden, closed, foreign } = projects;
+  expectStatus(await patch(closed.at(), { shares_memory: false }, owner.token), 200);
+  const tmx = (text) => `<tmx version="1.4"><header srclang="en"/><body><tu><tuv xml:lang="en"><seg>Choose a ticket</seg></tuv><tuv xml:lang="vi"><seg>${text}</seg></tuv></tu></body></tmx>`;
+  expectStatus(await post("/v1/memory/import", { name: "agency.tmx", data: tmx("Chọn vé tệp") }, owner.token), 200);
+  expectStatus(await post("/v1/memory/import", { name: "stranger.tmx", data: tmx("Chọn vé tệp lạ") }, stranger.token), 200);
+
+  // Where the matches come from. Nothing else of the answer may name what the caller cannot open either.
+  const FILE = "agency.tmx";
+  const seen = async (token, project, what) => {
+    const answers = [];
+    for (const query of ["key=choose", "text=Choose%20a%20ticket", "text=choose%20a%20TICKET!"]) {
+      const { data } = expectStatus(await get(project.at(`/memory?language=vi&${query}`), token), 200, what);
+      const from = data.map((match) => (match.from.type === "file" ? match.from.name : match.from.project)).sort();
+      const others = Object.entries(projects).filter(([, { slug }]) => !from.includes(slug));
+      const said = JSON.stringify(data);
+      for (const [name, { slug, name: title }] of others) {
+        assert.ok(!said.includes(slug) && !said.includes(title), `${what} is told of ${name}`);
+        assert.ok(!texts[name] || !data.some(({ text }) => text === texts[name]), `${what} is shown the text of ${name}`);
+      }
+      assert.ok(data.every((match) => !("by_person" in match)));
+      answers.push(from);
+    }
+    // by its own key a string is no match of itself, and a text has every one
+    const [byKey, ...byText] = answers.map((from) => from.filter((name) => name !== project.slug));
+    for (const from of byText) assert.deepEqual(from, byKey, what);
+    return byKey;
+  };
+  const both = await join(shop, "edit", null, "in both");
+  expectStatus(await put(open.at(`/members/${both.id}`), { permission: "view" }, owner.token), 200);
+  const pat = expectStatus(await post("/v1/auth/tokens", { name: "script" }, both.token), 201).token;
+  const app = await connectedApp(both, "192.0.2.111");
+
+  assert.deepEqual(await seen(owner.token, shop, "the owner"), [FILE, open.slug, hidden.slug].sort());
+  for (const [who, token] of Object.entries({ session: both.token, "personal token": pat })) {
+    assert.deepEqual(await seen(token, shop, `a member's ${who}`), [FILE, open.slug].sort());
+  }
+  // a key belongs to its project, whoever made it
+  for (const user of [owner, both]) {
+    assert.deepEqual(await seen((await apiKey(shop, user)).key, shop, `a key of ${user.name}`), [FILE]);
+    const reading = await get(shop.at("/memory?language=vi&key=choose"), (await apiKey(shop, user, "read")).key);
+    assert.match(expectError(reading, 403, "forbidden").message, /such a key may be public/);
+  }
+  // a project that keeps its texts to itself still sees its own, and what the others share
+  assert.deepEqual(await seen(owner.token, closed, "the owner in the closed project"), [FILE, open.slug, hidden.slug].sort());
+  const own = expectStatus(await get(closed.at("/memory?language=vi&text=Choose%20a%20ticket"), owner.token), 200).data;
+  assert.ok(own.some((match) => match.from.project === closed.slug));
+  assert.deepEqual(await seen(stranger.token, foreign, "another account"), ["stranger.tmx"]);
+  expectError(await get(shop.at("/memory?language=vi&key=choose"), stranger.token), 404, "not_found");
+
+  // what fills by itself is held to the same: the batch says how many texts the memory had
+  const approved = async (project, key, en, vi) => {
+    expectStatus(await put(project.at("/translations/batch"), { items: [{ key, language: "en", text: en }, { key, language: "vi", text: vi }] }, owner.token), 200);
+    expectStatus(await post(project.at("/translations/review"), { key, language: "vi", action: "approve" }, owner.token), 200);
+  };
+  await approved(open, "print", "Print the ticket", "In vé");
+  await approved(hidden, "print", "Print the ticket", "In vé bí mật");
+  await approved(hidden, "cancel", "Cancel the ticket", "Hủy vé");
+  await approved(closed, "refund", "Refund the ticket", "Hoàn vé");
+  let n = 0;
+  const fills = async (token, text) => {
+    const key = `filled${n++}`;
+    const { from_memory } =
+      token === app
+        ? JSON.parse((await mcpTool(app, "set_translations", { project: shop.slug, language: "en", items: [{ key, text }] })).text)
+        : expectStatus(await put(shop.at("/translations/batch"), { items: [{ key, language: "en", text }] }, token), 200);
+    const vi = (await textsOf(shop, key)).vi?.[0] ?? null;
+    assert.equal(from_memory, vi === null ? 0 : 1);
+    return vi;
+  };
+  const key = (await apiKey(shop, owner)).key;
+  for (const [text, expected] of [
+    // two approved translations differ for the owner, and the member sees one of them alone
+    ["Print the ticket", { owner: null, member: "In vé", app: "In vé", key: null }],
+    ["Cancel the ticket", { owner: "Hủy vé", member: null, app: null, key: null }],
+    ["Refund the ticket", { owner: null, member: null, app: null, key: null }],
+  ]) {
+    // each looks at strings without a translation, so that nothing of the project itself counts
+    const got = { owner: await fills(owner.token, text), member: await fills(both.token, text), app: await fills(app, text), key: await fills(key, text) };
+    assert.deepEqual(got, expected, text);
+  }
+
+  // who loses a project loses its texts at once, also where the project stops sharing them
+  expectStatus(await del(open.at(`/members/${both.id}`), owner.token), 200);
+  assert.deepEqual(await seen(both.token, shop, "a member who left a project"), [FILE]);
+  await approved(open, "exchange", "Exchange the ticket", "Đổi vé");
+  assert.deepEqual([await fills(app, "Exchange the ticket"), await fills(owner.token, "Exchange the ticket")], [null, "Đổi vé"]);
+  expectStatus(await patch(hidden.at(), { shares_memory: false }, owner.token), 200);
+  assert.deepEqual(await seen(owner.token, shop, "the owner after that"), [FILE, open.slug].sort());
+  expectStatus(await del(shop.at(`/members/${both.id}`), owner.token), 200);
+  expectError(await get(shop.at("/memory?language=vi&key=choose"), both.token), 404, "not_found");
+  // a language that is their own does not open the entries of the owner's files
+  assert.deepEqual(expectStatus(await get("/v1/memory", both.token), 200).data, []);
+  expectError(await get("/v1/memory", key), 401, "unauthorized");
 });
 
 test("renaming and deleting a project and its people stay with the owner, whatever right a member has", async () => {

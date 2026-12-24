@@ -98,6 +98,8 @@ export const workUnits = {
   machineTranslated: (strings: number) => Math.ceil(strings / 2),
   // bytes of a stored screenshot: 256 KiB per unit
   stored: (bytes: number) => Math.floor(bytes / (256 * 1024)),
+  // a look into the translation memory, which reads every base text that the caller can see
+  memorySearched: 4,
 };
 
 const isRead = (method: string) => method === "GET" || method === "HEAD";

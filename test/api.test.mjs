@@ -1936,6 +1936,7 @@ test("translations batch: many languages and namespaces in one request", async (
       { language: "vi", namespace: "errors", total_entries: 1, created_keys: 1, inserted: 1, updated: 0, unchanged: 0 },
     ],
     auto_mt: null,
+    from_memory: 0,
   });
   const en = await api("/v1/projects/batch-demo/export?language=en&format=flat-json", { token: state.token, raw: true });
   assert.deepEqual(JSON.parse(en.text), { "home.go": "Go!", "home.title": "Find your bus" });

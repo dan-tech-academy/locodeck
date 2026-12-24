@@ -421,11 +421,23 @@ const NO_XML = /[^\t\n\r\u{20}-\u{d7ff}\u{e000}-\u{fffd}\u{10000}-\u{10ffff}]/gu
 const escaped = (text: string) =>
   text.replace(NO_XML, "\ufffd").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;");
 
-/**
- * A TMX file with these units, those of other source languages than `sourceLanguage` among them. The texts are
- * plain, also their placeholders and tags: every tool reads that, and an app gets back what it gave.
- */
-export function writeTmx(units: TmxUnit[], { sourceLanguage, tool }: { sourceLanguage: string; tool: string }): string {
+// A long file is written piece by piece: its start, its units as they are read, and its end. Units of another
+// source language than the file's can be among them. The texts are plain, also their placeholders and tags:
+// every tool reads that, and an app gets back what it gave.
+
+export type TmxOptions = { sourceLanguage: string; tool: string };
+
+export const startTmx = ({ sourceLanguage, tool }: TmxOptions): string => `<?xml version="1.0" encoding="UTF-8"?>
+<tmx version="1.4">
+  <header creationtool="${escaped(tool)}" creationtoolversion="${VERSION}" segtype="block" o-tmf="${escaped(tool)}" adminlang="en" srclang="${escaped(sourceLanguage)}" datatype="plaintext"/>
+  <body>
+`;
+
+export const END_OF_TMX = `  </body>
+</tmx>
+`;
+
+export function tmxUnits(units: TmxUnit[], { sourceLanguage }: { sourceLanguage: string }): string {
   const variant = (language: string, text: string) => `      <tuv xml:lang="${escaped(language)}"><seg>${escaped(text)}</seg></tuv>\n`;
   const written = units.map(({ source, language, translations, note, changed }) => {
     const other = language === sourceLanguage ? "" : ` srclang="${escaped(language)}"`;
@@ -433,11 +445,8 @@ export function writeTmx(units: TmxUnit[], { sourceLanguage, tool }: { sourceLan
     const texts = [variant(language, source), ...translations.map((it) => variant(it.language, it.text))];
     return `    <tu${other}${date}>\n${note ? `      <note>${escaped(note)}</note>\n` : ""}${texts.join("")}    </tu>\n`;
   });
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<tmx version="1.4">
-  <header creationtool="${escaped(tool)}" creationtoolversion="${VERSION}" segtype="block" o-tmf="${escaped(tool)}" adminlang="en" srclang="${escaped(sourceLanguage)}" datatype="plaintext"/>
-  <body>
-${written.join("")}  </body>
-</tmx>
-`;
+  return written.join("");
 }
+
+/** A whole TMX file with these units. */
+export const writeTmx = (units: TmxUnit[], options: TmxOptions): string => startTmx(options) + tmxUnits(units, options) + END_OF_TMX;

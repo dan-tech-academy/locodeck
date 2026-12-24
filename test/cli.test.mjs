@@ -1667,9 +1667,9 @@ test("cli qa checks every key of a project, however many there are", async () =>
   assert.deepEqual(Object.keys(report), ["language", "data", "next_cursor"]);
   assert.deepEqual([report.language, report.next_cursor], ["vi", null]);
   assert.deepEqual(report.data.map((row) => row.key), lost);
-  assert.deepEqual(report.data[0].issues, [{ code: "missing_placeholder", detail: "{name}" }]);
+  assert.deepEqual(report.data[0].issues, [{ code: "missing_placeholder", severity: "error", detail: "{name} is missing", ignored: false }]);
   const shown = cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir);
-  assert.ok(shown.stdout.endsWith("k1099 [vi]\n  missing_placeholder: {name}\n"), shown.stdout.slice(-200));
+  assert.ok(shown.stdout.endsWith("k1099 [vi]\n  missing_placeholder: {name} is missing\n"), shown.stdout.slice(-200));
 
   assert.equal((await load("vi", () => "Chào {name}")).status, 200);
   assert.equal(cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir).stdout, "no issues for vi\n");

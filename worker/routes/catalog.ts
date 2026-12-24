@@ -16,7 +16,7 @@ import {
   type Project,
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
-import { autoTranslate } from "../auto-translate.ts";
+import { autoTranslate, fillFromMemory, fillGapsOf, findGaps } from "../auto-translate.ts";
 import { forgetLanguage } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
@@ -24,7 +24,7 @@ import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tag
 import { Checker, checksField, chosenSeverities, type Listed } from "../findings.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, workUnits } from "../limits.ts";
-import { cellHistory, deleteStrings, openOperation } from "../operations.ts";
+import { ROWS_PER_TEXT, cellHistory, deleteStrings, openOperation } from "../operations.ts";
 import { may, mayWrite, requireLanguage, requirePermission, requireStringsExist } from "../permissions.ts";
 import { releaseWords, wordsAccount } from "../plans.ts";
 import { raw, sql } from "../sql.ts";
@@ -533,17 +533,14 @@ catalogRoutes.put("/:slug/translations", async (c) => {
     });
   }
 
-  // auto-MT: a base-language upsert fills missing translations in the other
-  // project languages in the background (marked machine-translated). Machine
+  // A base-language upsert fills missing translations in the other project languages in the background: with
+  // what was approved for the same text before, and then by auto-MT (marked machine-translated). Machine
   // translation consumes the AI binding, so it requires the 'translate' scope
   // just like the manual translate endpoint. Signed-in users are unrestricted;
   // API keys and connected apps (OAuth) need the scope.
-  const canTranslate = hasScope(a, "translate");
-  if (changed && text !== "" && project.auto_mt && c.env.AI && canTranslate) {
-    const base = await getBaseLanguage(c.env.DB, project.id);
-    if (base.id === lang.id) {
-      c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, [keyRow.id], base));
-    }
+  if (changed && text !== "" && lang.is_base) {
+    const ai = Boolean(project.auto_mt && c.env.AI && hasScope(a, "translate"));
+    if (ai || project.memory_fill) c.executionCtx.waitUntil(fillGapsOf(c.executionCtx, c.env, project, a, keyRow.id, lang, ai));
   }
   return json({ ok: true, changed });
 });
@@ -677,45 +674,48 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
     results.map((r) => ({ event: "import.completed", data: r })),
   );
 
-  // auto-MT, as for a single base-language edit: same conditions, background work, daily cap
+  // Empty translations are filled as after a single base-language edit. What the memory has is stored before the
+  // answer, since it takes no longer than the batch itself; AI works in the background, with a daily cap.
   let autoMt: { queued_keys: number; skipped_keys: number } | null = null;
+  let fromMemory = 0;
   const base = languages.find((l) => l.is_base);
-  const targets = languages.length - 1;
-  if (project.auto_mt && c.env.AI && hasScope(a, "translate") && base && targets > 0) {
-    const keyIdOf = (it: BatchItem) => keyIds.get(JSON.stringify([it.namespace, it.key]))!;
-    const changed = ordered.filter((it, i) => it.language === base.tag && it.text !== "" && outcomes[i] !== "unchanged");
+  const ai = Boolean(project.auto_mt && c.env.AI && hasScope(a, "translate"));
+  if (base && languages.length > 1 && (ai || project.memory_fill)) {
+    const changed = ordered
+      .filter((it, i) => it.language === base.tag && it.text !== "" && outcomes[i] !== "unchanged")
+      .map((it) => keyIds.get(JSON.stringify([it.namespace, it.key]))!);
     // only empty translations are filled, read after this batch wrote its own: a key whose other
     // languages are all filled needs nothing
-    const targetIds = JSON.stringify(languages.filter((l) => !l.is_base).map((l) => l.id));
-    const filled = new Map<string, number>();
-    for (let i = 0; i < changed.length; i += D1_LIST_CHUNK) {
-      const rows = await c.env.DB
-        .prepare(
-          `SELECT key_id, COUNT(*) AS n FROM translations
-           WHERE key_id IN (SELECT value FROM json_each(?)) AND language_id IN (SELECT value FROM json_each(?)) AND text <> ''
-           GROUP BY key_id`,
-        )
-        .bind(JSON.stringify(changed.slice(i, i + D1_LIST_CHUNK).map(keyIdOf)), targetIds)
-        .all<{ key_id: string; n: number }>();
-      for (const r of rows.results ?? []) filled.set(r.key_id, r.n);
-    }
-    const queued: BatchItem[] = [];
-    let texts = 0;
-    let skipped = 0;
-    for (const it of changed) {
-      const empty = targets - (filled.get(keyIdOf(it)) ?? 0);
-      if (empty <= 0) continue;
-      if (texts + empty > BATCH_AUTO_MT_CALLS) {
-        skipped++;
-        continue;
+    let gaps = changed.length ? await findGaps(c.env.DB, project, changed, base) : [];
+    try {
+      const { filled, left } = await fillFromMemory(c.env, project, a, base, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT));
+      gaps = left;
+      fromMemory = filled.length;
+      if (fromMemory) {
+        await chargeWork(c, workUnits.imported(fromMemory));
+        const tags = [...new Set(filled.map(({ language }) => language.tag))].sort();
+        fireWebhooks(c.executionCtx, c.env, project, "bulk.completed", { action: "memory", operation: null, languages: tags, matched: changed.length, changed: fromMemory });
       }
-      texts += empty;
-      queued.push(it);
+    } catch {
+      // the batch is written, and what the memory could not store now stays missing
     }
-    autoMt = { queued_keys: queued.length, skipped_keys: skipped };
-    if (queued.length) c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, queued.map(keyIdOf), base));
+    if (ai) {
+      const empty = new Map<string, number>();
+      for (const { strings } of gaps) for (const { id } of strings) empty.set(id, (empty.get(id) ?? 0) + 1);
+      const queued = new Set<string>();
+      let texts = 0;
+      for (const id of changed) {
+        const more = empty.get(id) ?? 0;
+        if (!more || texts + more > BATCH_AUTO_MT_CALLS) continue;
+        texts += more;
+        queued.add(id);
+      }
+      autoMt = { queued_keys: queued.size, skipped_keys: empty.size - queued.size };
+      const queue = gaps.map(({ language, strings }) => ({ language, strings: strings.filter(({ id }) => queued.has(id)) })).filter(({ strings }) => strings.length);
+      if (queue.length) c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, queue, base));
+    }
   }
-  return json({ results, auto_mt: autoMt });
+  return json({ results, auto_mt: autoMt, from_memory: fromMemory });
 });
 
 // ---------- review workflow ----------

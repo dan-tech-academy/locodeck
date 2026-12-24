@@ -11,6 +11,7 @@ import {
   countOutcomes,
   actorLabel,
   MACHINE,
+  MEMORY,
   type Language,
   type Project,
 } from "../core.ts";
@@ -28,11 +29,14 @@ import {
   refundCredits,
   reserveCredits,
   wordsAccount,
+  type CreditReservation,
 } from "../plans.ts";
 import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat, type Format } from "../formats.ts";
 import { findNames, keysWhere, namesField, parseStates, type KeyFilter, type State } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
 import { checkTagRoom, parseTagFilter, tagsField } from "../key-tags.ts";
+import { approvedFor } from "../memory/fill.ts";
+import { memoryScope } from "../memory/scope.ts";
 import { hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
 import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
 import { openOperation, operationError, recordTexts } from "../operations.ts";
@@ -328,6 +332,9 @@ transferRoutes.get("/:slug/stats", async (c) => {
 
 // how many keys a call can pass over; as key names in one JSON text, they stay below D1's 2 MB
 const MAX_SKIPPED_KEYS = 1000;
+// The strings of a call that the translation memory is asked for. They are more than the call translates, so
+// that what is free is found also where no credits are left for the strings before it.
+const MEMORY_LOOKS = 500;
 
 // The translation of each string into `target`, or "" where the model gave none that an app could show.
 // Their characters, `chars` in all, are taken from today's limits first. When the model fails, the call ends
@@ -356,7 +363,6 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const a = requireScope(actor(c), "translate");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   requirePermission(project, "translate");
-  if (!c.env.AI) throw err(503, "mt_unavailable", "Workers AI binding is not configured");
 
   const body = await c.req.json().catch(() => ({}));
   const langTag = reqString(body, "language", 20);
@@ -406,17 +412,29 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const left = mtLeft(allowance);
   const rows = await c.env.DB
     .prepare(
-      `SELECT k.id AS key_id, k.key, k.description, bt.text AS source_text
+      `SELECT k.id AS key_id, k.namespace, k.key, k.description, bt.text AS source_text, COALESCE(tt.text, '') = '' AS missing
        FROM keys k
        JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
        LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
        WHERE ${conds.join(" AND ")} AND bt.text <> ''
        ORDER BY length(bt.text) > ?, k.id LIMIT ?`,
     )
-    .bind(base.id, target.id, ...params, left, String(limit))
-    .all<{ key_id: string; key: string; description: string; source_text: string }>();
+    .bind(base.id, target.id, ...params, left, String(project.memory_fill ? MEMORY_LOOKS : limit))
+    .all<{ key_id: string; namespace: string; key: string; description: string; source_text: string; missing: number }>();
 
-  const candidates = rows.results ?? [];
+  // What people approved for the same text before fills the empty ones, without credits, and AI gets the rest.
+  // A text that is there is translated again only by AI, which the caller asked for by its name.
+  let candidates = rows.results ?? [];
+  let fills: { row: (typeof candidates)[number]; text: string }[] = [];
+  const empty = project.memory_fill ? candidates.filter((r) => r.missing) : [];
+  if (empty.length) {
+    const strings = empty.map((row) => ({ id: row.key_id, namespace: row.namespace, key: row.key, text: row.source_text, row }));
+    const known = await approvedFor(c.env.DB, await memoryScope(c.env.DB, a, project, base), [{ language: target, strings }]);
+    const has = new Set(known.fills.map(({ source }) => source.id));
+    fills = known.fills.slice(0, limit).map(({ source, text }) => ({ row: source.row, text }));
+    candidates = candidates.filter((r) => !has.has(r.key_id));
+  }
+  candidates = candidates.slice(0, limit - fills.length);
 
   // With plans on, a string costs the project owner's AI credits: one per word of its source text.
   // Words are counted for the owner whoever calls, so the credits are theirs too.
@@ -427,8 +445,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
 
   // take the strings that fit both today's characters and the owner's credits, reserved before the
   // first call; the rest wait for tomorrow or for more credits
-  const batch: typeof candidates = [];
-  const deferred: string[] = [];
+  let batch: typeof candidates = [];
+  let deferred: string[] = [];
   let batchChars = 0;
   let batchCredits = 0;
   // credits of the strings that fit today's characters, which is what the credits fell short of
@@ -451,30 +469,49 @@ transferRoutes.post("/:slug/translate", async (c) => {
     batchChars += chars;
     batchCredits += credits;
   }
-  if (candidates.length && !batch.length) {
+  // Why AI does nothing in this call. With texts from the memory to store the call goes on without it, and the
+  // next one, for which the memory has nothing left, says it.
+  const withoutAi = (reason: unknown): void => {
+    if (!fills.length) throw reason;
+    // who named the strings learns which of them are not done
+    if (keysFilter || deferred.length) deferred = candidates.map((r) => r.key);
+    batch = [];
+  };
+  let held: CreditReservation | null = null;
+  if (!c.env.AI) {
+    deferred = [];
+    withoutAi(err(503, "mt_unavailable", "Workers AI binding is not configured"));
+  } else if (candidates.length && !batch.length) {
     // nothing fits: the owner's credits when some strings fit today's characters, else the daily limit
-    throw account && fitChars ? creditsExceeded(account, creditsWanted, origin) : mtQuotaExceeded(allowance);
-  }
-  const held = account ? await reserveCredits(c.env.DB, account, batchCredits) : null;
-  if (account && !held) {
+    withoutAi(account && fitChars ? creditsExceeded(account, creditsWanted, origin) : mtQuotaExceeded(allowance));
+  } else if (account) {
+    held = await reserveCredits(c.env.DB, account, batchCredits);
     // another request spent the credits since the read
-    throw creditsExceeded(await getAccountPlan(c.env.DB, c.env, account.user_id), batchCredits, origin);
+    if (!held) withoutAi(creditsExceeded(await getAccountPlan(c.env.DB, c.env, account.user_id), batchCredits, origin));
   }
 
   // the keys of the strings that the model gave no translation for that an app could show
   const failures: string[] = [];
-  // the strings stored, whose credits are all that the call spends: none until the write succeeds
+  // the strings that AI translated and that were stored, whose credits are all that the call spends: none until
+  // the write succeeds
   let stored: typeof candidates = [];
+  let fromMemory = 0;
   let quotaAfter: MtQuota;
   try {
-    const texts = await translated(c.env, project, base.tag, target, batch, batchChars);
+    const texts = await translated(c.env, project, base.tag, target, batch, batchChars).catch((e: unknown): string[] => {
+      withoutAi(e);
+      return [];
+    });
     for (const [i, r] of batch.entries()) if (!texts[i]) failures.push(r.key);
-    await chargeWork(c, workUnits.machineTranslated(batch.length));
+    if (batch.length) await chargeWork(c, workUnits.machineTranslated(batch.length));
+    if (fills.length) await chargeWork(c, workUnits.imported(fills.length));
     // read again: other calls may have used some of today's allowance meanwhile
     const { scope: _, ...quota } = await mtAllowance(c.env, project.owner_id);
     quotaAfter = quota;
-    const current = await currentTexts(c.env.DB, base.id, batch.map((r) => r.key_id));
-    const done = batch.flatMap((row, i) => (texts[i] && current.get(row.key_id) === row.source_text ? [{ row, text: texts[i] }] : []));
+    const current = await currentTexts(c.env.DB, base.id, [...fills.map(({ row }) => row), ...batch].map((r) => r.key_id));
+    const isCurrent = ({ row }: { row: (typeof candidates)[number] }) => current.get(row.key_id) === row.source_text;
+    const known = fills.filter(isCurrent);
+    const done = batch.flatMap((row, i) => (texts[i] ? [{ row, text: texts[i] }] : [])).filter(isCurrent);
     // The output's words count for the project's owner: over the plan's limit nothing is written. A text
     // that someone saved meanwhile stays, unless the caller named the keys to translate again. A text the
     // model writes just as it was loses its approval only to somebody who may take it.
@@ -482,14 +519,19 @@ transferRoutes.post("/:slug/translate", async (c) => {
     const state = mayWrite(project.access, target, "review") ? "translated" : undefined;
     const outcomes = await upsertTranslations(
       c.env.DB,
-      done.map(({ row, text }) => ({ keyId: row.key_id, languageId: target.id, tag: target.tag, text, state, mt: 1 })),
+      [
+        ...known.map(({ row, text }) => ({ keyId: row.key_id, languageId: target.id, tag: target.tag, text, mt: 0, by: MEMORY, onlyMissing: true })),
+        ...done.map(({ row, text }) => ({ keyId: row.key_id, languageId: target.id, tag: target.tag, text, state, mt: 1 })),
+      ],
       MACHINE,
       wordsAccount(c.env, project, origin),
       { onlyMissing, operation: { ...operation, record: recordTexts(c.env.DB, operation) } },
     ).catch((e: unknown) => {
       throw operationError(e);
     });
-    stored = done.filter((_, i) => outcomes[i] === "inserted" || outcomes[i] === "updated").map(({ row }) => row);
+    const wrote = outcomes.map((outcome) => outcome === "inserted" || outcome === "updated");
+    fromMemory = wrote.slice(0, known.length).filter(Boolean).length;
+    stored = done.filter((_, i) => wrote[known.length + i]).map(({ row }) => row);
   } finally {
     // Every credit held and not spent goes back: all of them when anything stopped the call before
     // the translations were stored (today's characters, the model, the words limit, a database
@@ -510,11 +552,13 @@ transferRoutes.post("/:slug/translate", async (c) => {
   const result = {
     language: target.tag,
     namespace,
-    translated: stored.length,
+    translated: stored.length + fromMemory,
+    // those of them that the translation memory had, which cost no credits
+    from_memory: fromMemory,
     failed_keys: failures,
     deferred_keys: deferred,
     remaining_missing: remaining?.n ?? 0,
-    operation: stored.length || given ? operation.id : null,
+    operation: stored.length || fromMemory || given ? operation.id : null,
     mt_quota: quotaAfter,
     // the owner's AI credits after this call; null when the instance has no plans
     credits: account ? creditsSummary(await getAccountPlan(c.env.DB, c.env, account.user_id)) : null,
