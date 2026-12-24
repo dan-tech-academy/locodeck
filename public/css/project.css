@@ -452,9 +452,10 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
 /* the tools stay on one line as long as they can: the filters have names and need no icons for that */
 @media (max-width: 1439px) {
   .tools .search { flex-basis: 160px; }
-  .tools .group .icon { display: none; }
-  /* five filters with figures of thousands leave the search its room */
+  .tools .group .btn:not([data-filter="talk"]) .icon { display: none; }
+  /* six filters with figures of thousands leave the search its room */
   .tools .group .btn { padding-inline: 18px; }
+  .tools .group [data-filter="talk"] > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 /* then the filters stand below the search and the buttons */
@@ -542,7 +543,7 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .tools:not(:has(> .group)) > .btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tools .group { flex-wrap: nowrap; gap: 4px; }
   /* a number stands below its name, so four of them fit whatever they are */
-  .tools .group .btn { flex: 1 1 auto; flex-direction: column; gap: 0; min-width: 46px; padding: 0 5px; font-size: 0.9375rem; line-height: 1.25; }
+  .tools .group .btn { flex: 1 1 auto; flex-direction: column; gap: 0; min-width: 44px; padding: 0 5px; font-size: 0.9375rem; line-height: 1.25; }
   .newrow { grid-template-columns: minmax(0, 1fr); }
   .newrow > .btn { --h: 60px; order: 5; }
   .newrow > .oops { order: 4; }
@@ -568,4 +569,11 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .mate .shape { --size: 76px; }
   .out .group { display: flex; width: 100%; gap: 4px; }
   .out .group .btn { flex: 1 1 auto; padding: 0 8px; font-size: 0.875rem; }
+}
+
+@media (max-width: 359px) {
+  /* a second row only for figures that leave no other way */
+  .tools .group { flex-wrap: wrap; gap: 3px; }
+  .tools .group .btn { padding: 0 2px; font-size: 0.875rem; }
+  .cell__head .t-label { display: none; }
 }

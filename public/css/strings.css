@@ -26,7 +26,6 @@
 .srow[aria-selected="true"] > .src :is(.src__ns, .tag:not([aria-pressed="true"])) { background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; }
 
 /* what somebody else writes */
-.cell.is-shut { cursor: default; }
 .cell--read .paper { cursor: auto; min-height: 100px; font-size: 1.625rem; font-weight: 720; letter-spacing: -0.03em; line-height: 1.25; white-space: pre-line; overflow-wrap: anywhere; }
 .cell--read .paper[data-size="m"] { font-size: 1.25rem; letter-spacing: -0.02em; line-height: 1.35; }
 .cell--read .paper[data-size="s"] { font-size: 1.0625rem; font-weight: 620; letter-spacing: -0.005em; line-height: 1.45; }
@@ -99,6 +98,78 @@ button.flaw__say:hover { background: color-mix(in srgb, currentColor 8%, transpa
 .match__take { flex: none; scale: 0; transition: scale 0.35s var(--spring-fast); }
 .match__take .icon { width: 24px; height: 24px; }
 .match[aria-pressed="true"] .match__take { scale: 1; }
+
+/* ---------- comments ---------- */
+
+/* open threads at a string and at a cell */
+.talks { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 30px; padding: 0 10px 0 8px; border-radius: 15px 15px 15px 5px; background: var(--l-strong); color: var(--l-on-strong); font-size: 0.875rem; font-weight: 760; line-height: 1; }
+.talks .icon, .cell__end .talks .icon { width: 17px; height: 17px; }
+.talks:not(:has(b)) { padding: 0 7px; }
+button.cell:hover .talks { background: var(--l-bg); color: var(--l-on); }
+.src__talk { appearance: none; position: relative; z-index: 1; display: grid; flex: none; place-items: center; min-width: 48px; height: 44px; padding: 0 2px; border: 0; border-radius: 22px; background: none; cursor: pointer; }
+.src__talk .talks { background: var(--attention-container); color: var(--on-attention-container); transition: border-radius 0.35s var(--spring-fast); }
+.src__talk:hover .talks { border-radius: 9px; }
+.src:has(> .src__talk) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+
+.threads__flip { gap: 6px; min-width: var(--h); padding: 0 10px; }
+.threads__flip b:empty { display: none; }
+.cell__head .threads__flip b { max-width: none; font-weight: 760; }
+
+.threads { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; outline: 0; }
+.threads__list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.threads__list:empty, .threads > [data-state]:empty, .threads > [data-new]:empty { display: none; }
+.threads > [data-state] { display: grid; justify-items: start; gap: 6px; }
+.threads > [data-state] > :is(.bones, .oops) { justify-self: stretch; }
+.threads__more { justify-self: start; }
+.threads__more .icon:last-child { transition: rotate 0.35s var(--spring-fast); }
+.threads__more[aria-expanded="true"] .icon:last-child { rotate: 180deg; }
+
+.thread { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 14px; border-radius: 26px; background: color-mix(in srgb, var(--block) 58%, transparent); outline: 0; scroll-margin-block: 110px; transition: background-color 0.2s var(--fade), border-radius 0.35s var(--spring-fast); }
+.thread:focus { border-radius: 34px; background: var(--l-bg); }
+.thread:focus-visible { outline: 3px solid var(--l-strong); outline-offset: -3px; }
+.thread.is-settled .said { opacity: 0.86; }
+.thread__on { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 0.9375rem; font-weight: 640; }
+.thread__on > span { display: inline-flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.thread__on .icon { flex: none; width: 18px; height: 18px; }
+.thread ol { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.thread__end { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.thread__end > .say { flex: 1; }
+.thread__end > .btn { --h: 44px; background: color-mix(in srgb, var(--block) 72%, transparent); color: var(--l-on); }
+.thread__end > .btn:hover { background: var(--block); }
+
+/* the text goes on below the buttons, which stand beside the name */
+.said { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-width: 0; transition: opacity 0.2s var(--fade); }
+.said.is-going { opacity: 0.4; pointer-events: none; }
+.said > .say { grid-column: 1 / -1; }
+.said > .shape { grid-row: span 3; align-self: start; }
+.said__who { min-width: 0; font-size: 0.9375rem; line-height: 1.4; overflow-wrap: anywhere; }
+.said__who b { margin-inline-end: 6px; font-weight: 740; }
+.said__text { grid-column: 2 / -1; min-width: 0; font-size: 1.0625rem; font-weight: 560; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; unicode-bidi: plaintext; }
+.said__miss { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; width: fit-content; max-width: 100%; margin-top: 6px; padding: 5px 14px 5px 10px; border-radius: 14px; background: var(--attention-container); color: var(--on-attention-container); font-size: 0.9375rem; font-weight: 620; line-height: 1.35; }
+.said__miss .icon { flex: none; width: 18px; height: 18px; }
+.said__miss span { min-width: 0; overflow-wrap: anywhere; }
+.said__do { display: flex; grid-area: 1 / 3; margin: -8px -6px -8px 0; }
+.said__do .btn:focus-visible { outline-offset: -3px; }
+.said__do .btn.is-armed { width: auto; padding: 0 14px; background: var(--error); color: var(--on-error); }
+.said__do [data-word]:empty { display: none; }
+.named { padding: 0.04em 0.34em; border-radius: 0.45em; background: color-mix(in srgb, currentColor 12%, transparent); font-weight: 680; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.named--you { background: var(--l-strong); color: var(--l-on-strong); }
+
+/* one line until somebody writes in it; then what can be done with it stands below */
+.say { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.say__in { display: block; padding: 10px 18px; border-radius: 22px; background: var(--block); color: var(--on-surface); cursor: text; transition: background-color 0.2s var(--fade); }
+.say__in:focus-within { background: var(--l-bg); color: var(--l-on); }
+.thread .say__in:focus-within { background: var(--l-wave); }
+.say__in:has([aria-invalid="true"]) { background: var(--error-container); color: var(--on-error-container); }
+.say__in textarea { appearance: none; display: block; width: 100%; min-height: 24px; max-height: 40vh; margin: 0; padding: 0; border: 0; background: transparent; font-size: 1.0625rem; font-weight: 580; line-height: 24px; outline: 0; overflow-y: auto; resize: none; field-sizing: content; }
+.say__in textarea::placeholder { color: inherit; opacity: 0.7; }
+.say__people .chip { max-width: 100%; padding-inline-start: 6px; background: var(--block); color: var(--on-surface); }
+.say__people .chip[aria-selected="true"] { border-radius: 22px; background: var(--l-strong); color: var(--l-on-strong); }
+.say__do { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.say:not(:focus-within, .has-text) .say__do { display: none; }
+.say__do .chip--tap { background: color-mix(in srgb, var(--block) 72%, transparent); color: var(--l-on); }
+.say__do .chip--tap[aria-pressed="true"] { background: var(--l-strong); color: var(--l-on-strong); }
+.say__do .btn:not(.btn--lang, .btn--text) { background: color-mix(in srgb, var(--block) 72%, transparent); color: var(--l-on); }
 
 /* what AI read for a text */
 .hist__read { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: 0.875rem; font-weight: 560; }

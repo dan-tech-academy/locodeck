@@ -1537,7 +1537,7 @@ test("every view loads in Node and has an entry point", async () => {
   assert.ok(names.length > 15, names.join());
   // parts that views share have none of their own
   const parts = [
-    "agent-setup.js", "bring.js", "bulk.js", "check-settings.js", "choose.js", "email-code.js", "findings.js", "first-line.js", "legal.js", "matches.js", "owned.js", "right-control.js", "shared.js",
+    "agent-setup.js", "bring.js", "bulk.js", "check-settings.js", "choose.js", "comments.js", "email-code.js", "findings.js", "first-line.js", "legal.js", "matches.js", "owned.js", "right-control.js", "shared.js",
     "string-editor.js", "string-pictures.js", "surface.js", "tags.js", "undo.js",
   ];
   for (const name of names) {

@@ -1409,14 +1409,16 @@ test("a translator of Vietnamese reads the other languages and cannot type in th
   const s = await open(linh, world.slug);
   const { page } = s;
   const cell = (key, tag) => s.row(key).locator(`.slot[data-tag="${tag}"]`);
-  // a text of somebody else opens in full with its history, a gap of somebody else does not open
+  // a text of somebody else opens in full with its history, and a gap of somebody else for its comments
   await cell("a.buy", "ja").locator("button.cell").click();
   await cell("a.buy", "ja").locator(".paper--read").waitFor();
   assert.equal(await page.locator(".cell--open :is(textarea, input)").count(), 0);
   await page.getByRole("button", { name: "History" }).click();
   await page.locator(".cell--open .hist li").first().waitFor();
   await page.keyboard.press("Escape");
-  assert.equal(await cell("b.pay", "ja").locator("button").count(), 0);
+  await cell("b.pay", "ja").locator("button.cell").click();
+  await cell("b.pay", "ja").locator(".paper--read").getByText("No text yet").waitFor();
+  assert.equal(await page.locator(".cell--open :is(textarea, input)").count(), 0);
   await s.row("a.buy").locator('[data-nav="text"]').click();
   await page.locator(".src .paper--read").waitFor();
 

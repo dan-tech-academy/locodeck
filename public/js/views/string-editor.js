@@ -102,7 +102,7 @@ export function wordChips(words, tag) {
 
 // The same cell for whoever may not write in it: the text in full, and its history. It answers to the same
 // calls as the editor.
-function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, signal, onDone }) {
+function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, signal, talk, onDone }) {
   let over = false;
   const box = el(html`<div class="cell cell--open cell--read ${langClass(tag)}" role="group" tabindex="-1" aria-label="${said}, ${row.key}">
     <div class="cell__head">
@@ -117,6 +117,7 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
   </div>`);
   const check = (found) => setHtml(box.querySelector("[data-flaws]"), findingList(found, { writes: false }));
   check(slips);
+  talk.join(box);
   const finish = (how) => {
     if (!over) onDone(how);
     over = true;
@@ -134,7 +135,7 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
   });
   return {
     el: box,
-    start: () => box.focus({ preventScroll: true }),
+    start: (part) => (part === "talk" ? talk.focus() : box.focus({ preventScroll: true })),
     async leave() {
       finish("leave");
       return true;
@@ -156,11 +157,12 @@ function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, sig
 // text, and `slips` what the checks found in the stored one. Without `mayWrite` the cell is only to read, and
 // without `mayReview` nothing is approved. The callbacks answer with the new data: `save` (text), `review`
 // (approve or not), `fill` (the machine's text) and `fix` (the text without what the check of this code
-// finds). `ignore` takes a finding out of sight, and `recall` answers with what the memory has. `onDone(how)`
-// is called once, when the cell can close: "cancel", "leave", "save" or "approve".
+// finds). `ignore` takes a finding out of sight, and `recall` answers with what the memory has. `talk` holds the
+// comments (comments.js). `onDone(how)` is called once, when the cell can close: "cancel", "leave", "save" or
+// "approve".
 export function stringEditor(options) {
   if (!options.mayWrite) return stringReader(options);
-  const { slug, row, tag, base, name, said, isBase, mayReview, me, signal, save, review, fill, fix, ignore, recall, look, onDone } = options;
+  const { slug, row, tag, base, name, said, isBase, mayReview, me, signal, save, review, fill, fix, ignore, recall, look, talk, onDone } = options;
   let { data: held, slips, words } = options;
   let busy = null;
   let over = false;
@@ -196,6 +198,7 @@ export function stringEditor(options) {
   const saveBtn = $('[type="submit"]');
   const closeBtn = $('[data-do="close"]');
   const fillBtn = $('[data-do="fill"]');
+  talk.join(box);
   // what is stored is what the field begins with, so the page can tell what was typed and not saved
   area.defaultValue = held.text || "";
   // the text to translate stands where the translation will
@@ -505,7 +508,7 @@ export function stringEditor(options) {
 
   return {
     el: box,
-    // Puts the keyboard in it, on the text or on its Approve button, once it is on the page.
+    // Puts the keyboard in it, on the text, its Approve button or the comments, once it is on the page.
     start(part = "text") {
       showWords();
       sync();
@@ -520,7 +523,8 @@ export function stringEditor(options) {
         // without the memory a text can still be written
         () => {},
       );
-      if (part === "approve" && !approveBtn.disabled && !approveBtn.hidden) approveBtn.focus({ preventScroll: true });
+      if (part === "talk") talk.focus();
+      else if (part === "approve" && !approveBtn.disabled && !approveBtn.hidden) approveBtn.focus({ preventScroll: true });
       else {
         area.focus({ preventScroll: true });
         area.setSelectionRange(area.value.length, area.value.length);
