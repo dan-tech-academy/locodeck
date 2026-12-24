@@ -333,6 +333,14 @@ test("answers about keys, tags, bulk actions, the trash and people have the fiel
   await own("listQaIssues", { query: { language: "vi", tag: "release-*" } });
   await own("exportIntoFile", { body: { language: "en", format: "csv", tag: "release-*", state: "translated", keys: [{ key: "old" }] } });
   await own("exportIntoFile", { body: { language: "en", format: "csv", data: "x" } }, 400);
+  // a file by its name, part by part, of several languages, and too large
+  await own("importTranslations", { body: { language: "vi", file_name: "locales/vi.yml", data: "start: Bắt đầu\nyear: 2026\n", offset: 0, only_missing: true, create_keys: false } });
+  const table = "key,en,vi,fr\nstart,Start,Bắt đầu,Début\n";
+  await own("importTranslations", { body: { format: "csv", data: table, dry_run: true } });
+  await own("importTranslations", { body: { language: "vi", format: "csv", data: table, dry_run: true } });
+  await own("importTranslations", { body: { language: "vi", format: "resx", data: "x".repeat(10 * 1024 * 1024 + 1) } }, 413);
+  await own("exportIntoFile", { body: { language: ["en", "vi"], format: "csv", data: table } });
+  await own("exportIntoFile", { body: { format: "xlsx" } });
 
   await own("listTags");
   await own("renameTag", { path: { tag: "release-1" }, body: { tag: "release-2" } });
