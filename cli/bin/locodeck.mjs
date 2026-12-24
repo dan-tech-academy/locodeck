@@ -1979,6 +1979,10 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
 
 const listed = (text) => String(text).split(",").map((item) => item.trim()).filter(Boolean);
 
+// The names in --keys. Sentences serve as keys too, and a comma inside one is written \,
+const listedNames = (text) => (String(text).match(/(?:\\,|[^,])+/g) ?? []).map((name) => name.replaceAll("\\,", ",").trim()).filter(Boolean);
+const shownNames = (names) => names.map((name) => (name.includes(",") ? `"${name}"` : name)).join(", ");
+
 // A filter that says nothing, such as --tag "$TAG" where TAG is not set, would mean every string.
 const LISTS = ["tag", "state", "lang"];
 function needValues(flags, names, jsonMode) {
@@ -2040,12 +2044,13 @@ commands.tags = async ({ flags, positional, jsonMode }) => {
 };
 
 // What `bulk` does. `texts` writes texts in the languages of --lang, the others change the strings
-// themselves. `value` stands after the name of the action. `asks` is asked about first when a filter picks
-// the strings, as it takes away what the app shows.
+// themselves. `value` stands after the name of the action. What `asks` takes away what the app shows, or
+// writes over it: it is asked about first when a filter picks the strings, and does nothing at all when one of
+// those that are named is not there. A copy that only fills empty texts is not one of them.
 const BULK_ACTIONS = {
   approve: { done: "approved", texts: true },
   unapprove: { done: "unapproved", texts: true },
-  copy: { done: "copied", texts: true, value: "from" },
+  copy: { done: "copied", texts: true, value: "from", asks: true },
   clear: { done: "cleared", texts: true, asks: true },
   fill: { done: "filled", texts: true },
   tag: { done: "tagged", value: "tags" },
@@ -2076,7 +2081,7 @@ function chosenStrings(flags, jsonMode) {
   if (flags.keys !== undefined) {
     const other = flags.all ? "all" : used.find((name) => name !== "namespace");
     if (other) die(`--keys names the strings: leave out --${other}`, 2, jsonMode);
-    const names = [...new Set(listed(flags.keys))];
+    const names = [...new Set(listedNames(flags.keys))];
     if (!names.length) die("--keys needs a value", 2, jsonMode);
     return { keys: names.map((key) => ({ namespace: flags.namespace || linked || "default", key })) };
   }
@@ -2131,17 +2136,29 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
   const [action = "", value, ...rest] = positional;
   const kind = Object.hasOwn(BULK_ACTIONS, action) ? BULK_ACTIONS[action] : null;
   if (!kind || rest.length || (value === undefined) !== (kind.value === undefined)) die(BULK_USAGE, 2, jsonMode);
-  const languages = flags.lang === undefined ? null : listed(flags.lang);
+  const languages = flags.lang === undefined ? null : [...new Set(listed(flags.lang))];
   if (kind.texts && !languages?.length) die(`bulk ${action} needs --lang, the languages whose texts it changes`, 2, jsonMode);
   if (flags["only-missing"] && action !== "copy") die("--only-missing goes with bulk copy", 2, jsonMode);
   const strings = chosenStrings(flags, jsonMode);
+  if (languages && !kind.texts && !["state", "missing", "search"].some((name) => flags[name] !== undefined)) {
+    die(`bulk ${action} changes whole strings, in every language: leave out --lang. It only says where --state, --missing and --search look`, 2, jsonMode);
+  }
   const dryRun = !!flags["dry-run"];
+  const asks = kind.asks && !flags["only-missing"];
 
   const auth = resolveAuth(flags);
   const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
   await requireInstanceVersion(TAGS_VERSION, "bulk", { baseUrl, jsonMode });
   const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, baseUrl, project, jsonMode };
+
+  // one that names strings which are not there did not do what it was asked to
+  const refuseAbsent = ({ skipped }, some) => {
+    const absent = skipped.filter(({ reason }) => reason === "not_found").map(({ key }) => key);
+    if (!strings.keys || !absent.length || (absent.length < strings.keys.length && !some)) return;
+    const comma = strings.keys.length > 1 && /,\s/.test(flags.keys) ? ". Write a comma inside a name as \\," : "";
+    die(`not in '${strings.keys[0].namespace}' of project '${project}': ${shownNames(absent)}. Nothing was changed${comma}`, 1, jsonMode, { code: "not_found", details: { keys: absent } });
+  };
 
   let res;
   if (action === "fill") {
@@ -2156,19 +2173,18 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
     // for an action on whole strings, --lang says where --state, --missing and --search look
     if (strings.filter && languages && !kind.texts) strings.filter.languages = languages;
     let total;
-    if (kind.asks && strings.filter && !flags.yes && !dryRun) {
+    if (asks && !dryRun && (strings.keys || !flags.yes)) {
       const would = await changeStrings({ ...body, dry_run: true }, strings, to);
-      const what = `${action} ${amount(kind.texts, would)} of '${project}'${action === "move" ? ` to '${value}'` : ""}`;
-      if (would.changed && !(await confirmed(what, jsonMode))) die("nothing was changed", 1, jsonMode, { code: "cancelled" });
+      refuseAbsent(would, true);
+      const where = { move: ` to '${value}'`, copy: ", over the texts that are there" }[action] ?? "";
+      const what = `${action} ${amount(kind.texts, would)} of '${project}'${where}`;
+      if (strings.filter && would.changed && !(await confirmed(what, jsonMode))) die("nothing was changed", 1, jsonMode, { code: "cancelled" });
       total = would.matched;
     }
     res = await changeStrings({ ...body, ...(dryRun ? { dry_run: true } : {}) }, strings, to, total);
   }
 
-  // one that names strings which are not there did not do what it was asked to
-  if (strings.keys && !res.matched && res.skipped.some(({ reason }) => reason === "not_found")) {
-    die(`not in '${strings.keys[0].namespace}' of project '${project}': ${strings.keys.map(({ key }) => key).join(", ")}`, 1, jsonMode, { code: "not_found" });
-  }
+  refuseAbsent(res, asks && dryRun);
   if (!jsonMode) {
     if (res.matched) process.stdout.write(`${dryRun ? `would ${action}` : kind.done} ${amountOf(kind.texts, res)}\n`);
     else if (action === "fill") process.stdout.write(`nothing to fill: none of the strings lacks a text in ${words(languages, "or")} that the base language has\n`);
@@ -2229,11 +2245,13 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
   const wanted = Object.entries({ namespace, tag, state, search }).filter(([, text]) => text !== undefined);
   const jobs = [];
   const found = new Set();
+  const there = new Set();
   let lacking = 0;
   for (const language of languages) {
     const rows = await allRows(`${api}/translations/matrix?${new URLSearchParams([["languages", language], ["missing", "1"], ...wanted])}`, { token: auth.token, baseUrl, jsonMode });
     const byNamespace = new Map();
     for (const row of rows) {
+      if (named?.has(row.key)) there.add(row.key);
       if (!row.base_text || (named && !named.has(row.key))) continue;
       byNamespace.set(row.namespace, [...(byNamespace.get(row.namespace) ?? []), row.key]);
       found.add(row.key_id);
@@ -2242,6 +2260,11 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
     for (const [space, names] of byNamespace) for (const part of chunksOf(names, TRANSLATE_KEYS)) jobs.push({ language, namespace: space, keys: part });
   }
   const all = { operation: null, matched: found.size, changed: 0, skipped: [] };
+  if (keys && there.size < named.size) {
+    // the others lack no text, or are not there at all
+    const known = new Set((await allRows(`${api}/keys?${new URLSearchParams({ namespace })}`, { token: auth.token, baseUrl, jsonMode })).map(({ key }) => key));
+    all.skipped.push(...keys.filter(({ key }) => !known.has(key)).map((name) => ({ ...name, reason: "not_found" })));
+  }
   if (dryRun) return { ...all, changed: lacking, changed_keys: found.size };
 
   const translate = translator({ auth, project, jsonMode });
@@ -2718,7 +2741,7 @@ commands:
     fill --lang vi,ja                                  translate empty texts with AI
     tag <tags> | untag <tags> | move <namespace> | delete
     which strings: --keys a,b | --all | any of --namespace n --tag release-* --state translated --missing --search text
-    clear, move and delete ask first when they do not go by --keys; without a terminal they take --yes
+    clear, move, delete and a copy over texts ask first when they do not go by --keys; without a terminal they take --yes
   undo [operation]                                   take back the last bulk action, or the one named, for 24 hours
   trash                                              list deleted strings, which stay for 30 days
   trash restore <id or key>... [--as name]           bring them back

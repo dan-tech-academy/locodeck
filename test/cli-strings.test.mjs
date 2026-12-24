@@ -151,8 +151,8 @@ test("bulk approves, unapproves, copies, clears, tags, untags, moves and deletes
   await p.ok("POST", "/translations/review", { key: "a", language: "vi", action: "approve" });
   await does(["unapprove", "--lang", "vi", "--all"], "unapproved 1 text in 1 of 4 strings", { a: { vi: "Táo translated" } });
   await does(["copy", "en", "--lang", "vi", "--only-missing", "--all"], "copied 1 text in 1 of 4 strings", { c: { vi: "Cherry translated" } });
-  await does(["copy", "en", "--lang", "vi", "--state", "reviewed"], "copied 1 text in 1 of 1 string", { a: { vi: "Apple translated" } });
-  await does(["copy", "en", "--lang", "ja", "--missing"], "copied 3 texts in 3 of 3 strings", { b: { ja: "Banana translated" }, c: { ja: "Cherry translated" }, "web/a": { ja: "Cart translated" } });
+  await does(["copy", "en", "--lang", "vi", "--state", "reviewed", "--yes"], "copied 1 text in 1 of 1 string", { a: { vi: "Apple translated" } });
+  await does(["copy", "en", "--lang", "ja", "--missing", "--yes"], "copied 3 texts in 3 of 3 strings", { b: { ja: "Banana translated" }, c: { ja: "Cherry translated" }, "web/a": { ja: "Cart translated" } });
   await does(["clear", "--lang", "vi", "--search", "chuối", "--yes"], "cleared 1 text in 1 of 1 string", { b: { vi: null } });
   await does(["tag", "ios,release-1", "--namespace", "web"], "tagged 1 of 1 string", { "web/a": { tags: ["ios", "release-1"] } });
   await p.ok("POST", "/bulk", { action: "tag", tags: ["release-1", "release-2", "x"], filter: { namespace: "default" } });
@@ -165,11 +165,15 @@ test("bulk approves, unapproves, copies, clears, tags, untags, moves and deletes
 test("bulk names the strings it passed over, and says when none is there", async () => {
   const p = await shop("cli-bulk-skipped");
   const me = shell(p, owner);
-  const said = await me.text("bulk", "move", "web", "--keys", "a,b,gone");
-  assert.match(said, /^moved 1 of 2 strings\n {2}skipped: gone \(default\): there is no such string\n {2}skipped: a \(default\): its name is taken there\nto undo it/);
+  const tagged = await me.text("bulk", "tag", "x", "--keys", "a,gone");
+  assert.match(tagged, /^tagged 1 of 1 string\n {2}skipped: gone \(default\): there is no such string\nto undo it/);
+  const said = await me.text("bulk", "move", "web", "--keys", "a,b");
+  assert.match(said, /^moved 1 of 2 strings\n {2}skipped: a \(default\): its name is taken there\nto undo it/);
   assert.deepEqual(await keysOf(p), ["a", "c", "web/a", "web/b"]);
-  const none = await me.fails(1, "bulk", "delete", "--keys", "gone,lost");
-  assert.deepEqual([none.code, none.message], ["not_found", `not in 'default' of project '${p.slug}': gone, lost`]);
+  for (const action of [["tag", "x"], ["delete"], ["fill", "--lang", "vi"]]) {
+    const none = await me.fails(1, "bulk", ...action, "--keys", "gone,lost");
+    assert.deepEqual([none.code, none.message], ["not_found", `not in 'default' of project '${p.slug}': gone, lost. Nothing was changed`], action[0]);
+  }
   assert.equal(await me.text("bulk", "delete", "--tag", "nobody", "--yes"), "no string fits\n");
   assert.equal(await me.text("bulk", "delete", "--tag", "nobody"), "no string fits\n", "there is nothing to ask about");
   // nothing to change is no operation, so there is nothing to undo
@@ -179,6 +183,35 @@ test("bulk names the strings it passed over, and says when none is there", async
     { ...answer, operation: typeof answer.operation, undo_until: Date.parse(answer.undo_until) > Date.now() },
     { project: p.slug, action: "tag", operation: "string", matched: 1, changed: 1, changed_keys: 1, skipped: [], undo_until: true },
   );
+});
+
+test("a name that is not there keeps delete, clear, move and copy from changing any, and a comma can be in a name", async () => {
+  const p = await shop("cli-comma");
+  await p.write({ "default/Save": { en: "Save", vi: "Lưu" }, "default/Save, then close": { en: "Save, then close", vi: "Lưu rồi đóng" }, "default/a,b": { en: "Both" } });
+  const me = shell(p, owner);
+  const before = await strings(p);
+  // the names go up in parts, and the one that is missing is in the second
+  const many = [...Array.from({ length: 499 }, (_, i) => `n${i}`), "a", "typo"];
+  await p.ok("POST", "/import", { language: "en", namespace: "many", format: "flat-json", data: Object.fromEntries(many.slice(0, 500).map((key) => [key, key])) });
+  for (const action of [["delete"], ["clear", "--lang", "vi"], ["move", "web"], ["copy", "en", "--lang", "vi"]]) {
+    for (const more of [[], ["--yes"], ["--dry-run"]]) {
+      const refused = await me.fails(1, "bulk", ...action, "--keys", "Save, then close", ...more);
+      assert.deepEqual([refused.code, refused.details], ["not_found", { keys: ["then close"] }], action.join(" "));
+      assert.match(refused.message, /: then close\. Nothing was changed\. Write a comma inside a name as \\,$/);
+    }
+    assert.deepEqual((await me.fails(1, "bulk", ...action, "--namespace", "many", "--keys", many.join(","))).details, { keys: ["typo"] });
+  }
+  const now = await strings(p);
+  // web/a stands on another page of the list, behind the 500
+  for (const name of ["Save", "Save, then close", "a", "a,b", "b", "c"]) assert.deepEqual(now[name], before[name], name);
+  assert.equal((await p.ok("GET", "/operations")).data.length, 0, "nothing was changed");
+
+  const both = await me.json("bulk", "clear", "--lang", "vi", "--keys", "Save\\, then close, a\\,b");
+  assert.deepEqual([both.matched, both.changed], [2, 1]);
+  assert.equal((await strings(p)).Save.vi, "Lưu translated");
+  assert.equal((await me.json("bulk", "delete", "--keys", "Save\\, then close")).changed, 1);
+  assert.ok((await keysOf(p)).includes("Save"));
+  assert.match((await me.fails(1, "bulk", "delete", "--keys", "Save\\, then close,a")).message, /: "Save, then close"\. Nothing/);
 });
 
 test("bulk goes through all pages of a filter as one operation, which one undo takes back", async () => {
@@ -213,9 +246,10 @@ test("bulk goes through all pages of a filter as one operation, which one undo t
     res.writeHead(answer.status, { "content-type": "application/json" }).end(await answer.text());
   });
   try {
-    const { message } = await shell(p, owner, { base: broken.base }).fails(1, "bulk", "approve", "--lang", "vi", "--all");
+    const { message, code, details } = await shell(p, owner, { base: broken.base }).fails(1, "bulk", "approve", "--lang", "vi", "--all");
     const operation = /^Internal error\. 500 texts in 500 strings are approved\. Run it again for the rest, or undo it: locodeck undo (\S+)$/.exec(message)?.[1];
     assert.ok(operation, message);
+    assert.deepEqual([code, details], ["internal", { operation }], "a script finds it without reading the message");
     assert.equal((await me.json("undo", operation)).undone, 500);
   } finally {
     broken.close();
@@ -238,6 +272,36 @@ test("deleting, clearing and moving by a filter takes --yes where nobody can be 
   assert.deepEqual(await strings(p), before);
   assert.equal((await me.json("bulk", "delete", "--all", "--yes")).changed, 4);
   assert.deepEqual(await keysOf(p), []);
+});
+
+test("copying over texts asks like clearing them, and not with --only-missing or for strings that are named", async () => {
+  const p = await shop("cli-copy-asks");
+  const me = shell(p, owner);
+  await p.ok("POST", "/translations/review", { key: "a", language: "vi", action: "approve" });
+  const before = await strings(p);
+  const refused = await me.fails(2, "bulk", "copy", "en", "--lang", "vi", "--all");
+  assert.deepEqual([refused.code, refused.message], [
+    "yes_required",
+    `this would copy 4 texts in 4 strings of '${p.slug}', over the texts that are there: pass --yes to do it, or --dry-run to only count`,
+  ]);
+  assert.deepEqual(await strings(p), before);
+  assert.equal((await me.json("bulk", "copy", "en", "--lang", "vi", "--all", "--only-missing")).changed, 1);
+  assert.equal((await me.json("bulk", "copy", "en", "--lang", "vi", "--keys", "b")).changed, 1);
+  assert.equal((await strings(p)).a.vi, "Táo reviewed");
+  assert.equal((await me.json("bulk", "copy", "en", "--lang", "vi", "--all", "--yes")).changed, 2);
+});
+
+test("keys and qa look at the strings that a tag filter finds", async () => {
+  const p = await shop("cli-list-tag");
+  const me = shell(p, owner);
+  await p.ok("PATCH", "/keys/a", { tags: ["release-1"] });
+  await p.ok("PATCH", "/keys/b", { tags: ["release-2", "old"] });
+  const listed = async (tag) => names((await me.json("keys", "--tag", tag)).data);
+  assert.deepEqual([await listed("release-*"), await listed("release-*,-old"), await listed("nobody")], [["a", "b"], ["a"], []]);
+  await p.write({ "default/a": { vi: "Táo " }, "default/b": { vi: "Chuối " } });
+  const found = async (...args) => [...new Set((await me.json("qa", "--lang", "vi", ...args)).data.map((row) => row.key))].sort();
+  assert.deepEqual([await found(), await found("--tag", "release-*"), await found("--tag", "old")], [["a", "b", "c"], ["a", "b"], ["b"]]);
+  for (const command of [["keys"], ["qa", "--lang", "vi"]]) assert.equal((await me.fails(2, ...command, "--tag", ",")).message, "--tag needs a value");
 });
 
 test("on a terminal bulk asks before it deletes, and shows how far it is", { skip: NO_TERMINAL }, async () => {
@@ -276,6 +340,15 @@ test("bulk refuses what is unclear before it asks the instance", async () => {
     [["delete", "--all", "--dryrun"], /^bulk has no --dryrun/],
     [["delete", "--all", "--dry-run=no"], /--dry-run takes no value/],
     [["delete", "--all", "--yes=no"], /--yes takes no value/],
+    // an action on whole strings is one in every language
+    [["delete", "--keys", "a", "--lang", "vi"], /^bulk delete changes whole strings, in every language: leave out --lang/],
+    [["move", "shop", "--namespace", "web", "--lang", "vi", "--yes"], /^bulk move changes whole strings/],
+    [["tag", "x", "--all", "--lang", "vi"], /^bulk tag changes whole strings/],
+    [["untag", "x", "--tag", "x", "--lang", "vi"], /^bulk untag changes whole strings/],
+    // the second value would take the place of the first
+    [["delete", "--tag", "old", "--tag=-keep"], /^--tag comes twice, with different values: give it once\. Where it takes several values, put commas between them: --tag="old,-keep"$/],
+    [["delete", "--namespace", "a", "--namespace", "b"], /^--namespace comes twice, with different values: give it once$/],
+    [["delete", "--all", "--yes", "--yes=no"], /^--yes comes twice/],
     [["delete", "--tag"], /--tag needs a value/],
     // as from a variable that is not set: none of these may come to mean every string
     [["delete", "--tag", ""], /^--tag needs a value$/],
@@ -341,7 +414,7 @@ test("undo without a name takes back the last action, keeps what changed since, 
   const p = await shop("cli-undo");
   const me = shell(p, owner);
   assert.equal((await me.fails(1, "undo")).code, "not_found");
-  await me.json("bulk", "copy", "en", "--lang", "vi", "--all");
+  await me.json("bulk", "copy", "en", "--lang", "vi", "--all", "--yes");
   await me.json("bulk", "delete", "--keys", "a,b");
   await p.ok("PUT", "/translations", { key: "c", language: "vi", text: "Anh đào" });
   await p.ok("POST", "/keys", { key: "a", description: "another one" });
@@ -464,8 +537,20 @@ test("invite and members say who can do what, and only the owner can say it", as
   const loud = ana.email.toUpperCase();
   assert.match(await me.text("members", "set", loud, "--can", "review", "--lang", "vi,ja"), /^\S+ can review in (vi and ja|ja and vi) in '/);
   assert.deepEqual((await rights())[1].flat().sort(), ["cli-ana", "ja", "review", "vi"]);
-  assert.equal((await me.json("members", "set", ana.email, "--can", "edit")).permission, "edit");
-  assert.deepEqual((await rights())[1], ["cli-ana", "edit", null], "without --lang it is every language");
+  // the limit to languages goes only when somebody says so
+  const limited = await me.fails(2, "members", "set", ana.email, "--can", "edit");
+  assert.equal(limited.code, "languages_required");
+  assert.deepEqual(limited.details.languages.sort(), ["ja", "vi"]);
+  assert.match(limited.message, /^\S+ can review in (vi and ja|ja and vi) only\. Say which languages: --lang (vi,ja|ja,vi) keeps them, and --lang all gives every one$/);
+  assert.equal((await rights())[1][1], "review");
+  assert.equal(await me.text("members", "set", ana.email, "--can", "edit", "--lang", "all"), `${ana.email} can edit in every language in '${p.slug}'\n`);
+  assert.deepEqual((await rights())[1], ["cli-ana", "edit", null]);
+  assert.equal((await me.json("members", "set", ana.email, "--can", "review")).languages, null, "nothing limits her any more");
+  await me.json("members", "set", ana.email, "--can", "review", "--lang", "vi");
+  assert.equal((await me.json("members", "set", ana.email, "--can", "manage")).languages, null, "this one is for every language");
+  await me.json("members", "set", ana.email, "--can", "edit");
+  assert.equal((await me.json("invite", "cli-new@example.com", "--can", "translate", "--lang", "all")).projects[0].languages, null);
+  await call(owner.token, "DELETE", `/v1/team/invites/${(await call(owner.token, "GET", "/v1/team")).body.invites[0].id}`);
 
   // a slip must not give more than was meant
   assert.match((await me.fails(2, "members", "set", ana.email, "--can", "view", "--langs", "vi")).message, /has no --langs/);
@@ -574,6 +659,9 @@ test("bulk fill has the AI write what is missing, language by language, as one o
     assert.deepEqual([texts("vi"), texts("ja")], [{ "default/a": "Táo" }, {}]);
     assert.equal((await me.fails(1, "undo", operation)).code, "conflict");
 
+    const partly = await me.json("bulk", "fill", "--lang", "vi", "--keys", "b,typo");
+    assert.deepEqual([partly.changed, partly.skipped], [1, [{ namespace: "default", key: "typo", reason: "not_found" }]]);
+    assert.equal((await me.fails(1, "bulk", "fill", "--lang", "vi", "--keys", "typo")).code, "not_found");
     assert.equal(await me.text("bulk", "fill", "--lang", "vi", "--keys", "a"), "nothing to fill: none of the strings lacks a text in vi that the base language has\n");
   } finally {
     close();
