@@ -519,7 +519,7 @@ test("filling with AI: only what is missing when asked for, over several request
   const again = (await translate({ keys: ["a"] })).body;
   assert.equal(cells(db).a, "vi: The a translated 1");
   // a key that may only fill with AI can take that back, and nothing else
-  const filler = { type: "api_key", apiKeyId: "k1", projectId: "project-1", ownerId: "user-1", createdBy: "user-1", scopes: ["translate"] };
+  const filler = { type: "api_key", apiKeyId: "k1", projectId: "project-1", ownerId: "user-1", createdBy: "user-1", scopes: ["translate"], access: { permission: "manage", languages: null } };
   const cleared = await bulk(db, { action: "clear", languages: ["vi"], keys: [{ key: "a" }] });
   assert.equal((await takeBack(db, cleared.operation, { actor: filler })).status, 403);
   assert.equal((await takeBack(db, cleared.operation)).body.undone, 1);

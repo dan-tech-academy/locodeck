@@ -102,6 +102,16 @@ test("setup: an owner with two projects, and somebody with each right in the fir
   for (const right of RIGHTS) state[right] = await join(state.app, right);
 });
 
+const tagged = (at, id) => post(at("/keys"), { key: `tagged.${id}`, tags: [`old-${id}`] }, state.owner.token);
+// A string that the owner made and deleted: its id in the trash, and the operation that put it there.
+async function thrownAway(at, id) {
+  const made = await post(at("/keys"), { key: `trash.${id}` }, state.owner.token);
+  if (made.status !== 201) return made;
+  const { operation } = expectStatus(await del(at(`/keys/trash.${id}`), state.owner.token), 200);
+  const { data } = expectStatus(await get(at(`/trash?search=trash.${id}`), state.owner.token), 200);
+  return { status: 201, body: { id: data[0].id, operation } };
+}
+
 // Every route of a project with the right it takes, called with something that works for whoever has it.
 // `once` makes what the call uses up, as the owner.
 const ROUTES = [
@@ -119,6 +129,9 @@ const ROUTES = [
   ["GET /keys/{key}/screenshots", "view", (at, token) => get(at("/keys/home.title/screenshots"), token)],
   ["GET /members", "view", (at, token) => get(at("/members"), token)],
   ["GET /api-keys", "view", (at, token) => get(at("/api-keys"), token)],
+  ["GET /tags", "view", (at, token) => get(at("/tags"), token)],
+  ["GET /trash", "view", (at, token) => get(at("/trash"), token)],
+  ["GET /operations", "view", (at, token) => get(at("/operations"), token)],
   ["PUT /translations", "translate", (at, token) => put(at("/translations"), { key: "home.start", language: "vi", text: "Bắt đầu" }, token)],
   ["PUT /translations of an empty text", "translate", (at, token) => put(at("/translations"), { key: "home.start", language: "vi", text: "" }, token)],
   ["PUT /translations/batch", "translate", (at, token) => put(at("/translations/batch"), { items: [{ key: "home.start", language: "vi", text: "Khởi hành" }] }, token)],
@@ -150,6 +163,31 @@ const ROUTES = [
     (at, token, _id, key) => del(at(`/api-keys/${key.id}`), token),
     { once: (at) => post(at("/api-keys"), { name: "the owner's" }, state.owner.token), below: "edit" },
   ],
+  ...[
+    ["translate", { action: "copy", from: "en", languages: ["vi"] }],
+    ["translate", { action: "clear", languages: ["vi"] }],
+    ["edit", { action: "clear", languages: ["en"] }, "en"],
+    ["review", { action: "approve", languages: ["vi"] }],
+    ["review", { action: "unapprove", languages: ["vi"] }],
+    ["edit", { action: "tag", tags: ["release"] }],
+    ["edit", { action: "untag", tags: ["release"] }],
+    ["edit", { action: "move", namespace: "moved" }],
+    ["edit", { action: "delete" }],
+  ].flatMap(([needed, body, language]) =>
+    // a look at the count beforehand takes the same right as doing it
+    [false, true].map((dry_run) => [
+      `POST /bulk to ${body.action} ${language ?? ""}${dry_run ? " (dry run)" : ""}`,
+      needed,
+      (at, token, id) => post(at("/bulk"), { ...body, dry_run, keys: [{ key: `many.${id}` }] }, token),
+      { once: (at, id) => post(at("/keys"), { key: `many.${id}` }, state.owner.token), language },
+    ]),
+  ),
+  ["PATCH /tags/{tag}", "edit", (at, token, id) => patch(at(`/tags/old-${id}`), { tag: `new-${id}` }, token), { once: tagged }],
+  ["DELETE /tags/{tag}", "edit", (at, token, id) => del(at(`/tags/old-${id}`), token), { once: tagged }],
+  ["POST /trash/restore", "edit", (at, token, _id, trashed) => post(at("/trash/restore"), { ids: [trashed.id] }, token), { once: thrownAway }],
+  ["DELETE /trash", "manage", (at, token, _id, trashed) => del(at("/trash"), token, { ids: [trashed.id] }), { once: thrownAway }],
+  // what somebody else did takes the right to manage, whatever the action took
+  ["POST /operations/{id}/undo of the owner's", "manage", (at, token, _id, trashed) => post(at(`/operations/${trashed.operation}/undo`), {}, token), { once: thrownAway, others: true }],
   ["PATCH /projects/{slug}", "manage", (at, token) => patch(at(), { about: "Bus times" }, token)],
   ["POST /languages", "manage", (at, token, id) => post(at("/languages"), { tag: `de-${id}` }, token)],
   ["PATCH /languages/{tag}", "manage", (at, token) => patch(at("/languages/vi"), { name: "Vietnamese" }, token)],
@@ -171,7 +209,7 @@ const ROUTES = [
 
 test("each right opens the routes it takes and those of the rights before it, and no other", async () => {
   const { at } = state.app;
-  for (const [name, needed, run, { once, ai, language, below } = {}] of ROUTES) {
+  for (const [name, needed, run, { once, ai, language, below, others } = {}] of ROUTES) {
     for (const right of RIGHTS) {
       const what = `${name} with the right to ${right}`;
       const id = randomBytes(3).toString("hex");
@@ -188,20 +226,8 @@ test("each right opens the routes it takes and those of the rights before it, an
       const { details } = expectError(res, 403, "forbidden", what);
       assert.equal(details.permission, name.includes("with a new string") && right === "view" ? "translate" : permission, what);
       if (language) assert.equal(details.language, language, what);
-      assert.match(res.body.error.message, /Ask (the project's owner|somebody who can edit)/, what);
+      assert.match(res.body.error.message, others ? /Somebody else did this action/ : /Ask (the project's owner|somebody who can edit)/, what);
     }
-  }
-});
-
-test("renaming and deleting a project and its people stay with the owner, whatever right a member has", async () => {
-  const { app, manage, view } = state;
-  for (const [res, what] of [
-    [await patch(app.at(), { name: "Mine now" }, manage.token), "rename"],
-    [await del(app.at(), manage.token), "delete"],
-    [await put(app.at(`/members/${view.id}`), { permission: "manage" }, manage.token), "another's right"],
-    [await del(app.at(`/members/${view.id}`), manage.token), "remove somebody"],
-  ]) {
-    assert.match(expectError(res, 403, "forbidden", what).message, /^Only the project's owner can /, what);
   }
 });
 
@@ -656,6 +682,70 @@ test("a connected app and a personal token act with the right their user has now
     assert.equal((await tool(token, "list_translations", { languages: ["vi"] })).ok, true);
   }
   assert.deepEqual(await textsOf(project, "a"), { en: ["Apple", "translated"], vi: ["Táo", "translated"], "pt-BR": ["Maçã", "translated"] });
+});
+
+test("an action on many strings writes only in the caller's languages, and is taken back only with the right it took", async () => {
+  const project = await newProject(state.owner, "many");
+  const { at, owner } = project;
+  for (const [language, data] of Object.entries({ en: { a: "Apple", b: "Pear" }, vi: { a: "Táo", b: "Lê" }, "pt-BR": { a: "Maçã", b: "Pera" } })) {
+    expectStatus(await post(at("/import"), { language, format: "flat-json", data }, owner.token), 200);
+  }
+  const all = async () => ({ a: await textsOf(project, "a"), b: await textsOf(project, "b") });
+  const before = await all();
+  const translator = await join(project, "translate", ["vi"], "translator vi");
+  const editor = await join(project, "edit", ["vi"], "editor vi");
+  const bulk = (user, body) => post(at("/bulk"), { filter: {}, ...body }, user.token);
+  const undo = (user, operation) => post(at(`/operations/${operation}/undo`), {}, user.token);
+
+  // one language that is not theirs refuses all of it, however the languages are named
+  for (const dry_run of [true, false]) {
+    for (const body of [{ action: "clear", languages: ["vi", "pt-BR"] }, { action: "copy", from: "vi", languages: ["PT-br"] }]) {
+      for (const user of [translator, editor]) expectRefused(await bulk(user, { ...body, dry_run }), { permission: "translate", language: "pt-BR" }, body.action);
+    }
+    for (const user of [translator, editor]) expectRefused(await bulk(user, { action: "clear", languages: ["vi", "en"], dry_run }), { permission: "edit", language: "en" });
+    expectRefused(await bulk(translator, { action: "approve", languages: ["vi"], dry_run }), { permission: "review" });
+    expectRefused(await bulk(editor, { action: "approve", languages: ["vi", "pt-BR"], dry_run }), { permission: "review", language: "pt-BR" });
+  }
+  assert.deepEqual(await all(), before);
+  // the languages of a filter are those it looks at, which reading allows
+  const looked = { action: "copy", from: "pt-BR", languages: ["vi"], filter: { search: "Maçã", languages: ["pt-BR"] } };
+  const copied = expectStatus(await bulk(translator, looked), 200);
+  assert.deepEqual([copied.changed, (await all()).a.vi], [1, ["Maçã", "translated"]]);
+
+  // whoever lost the right that an action took does not take it back; whoever manages the project does
+  await setRight(project, translator, "view");
+  expectRefused(await undo(translator, copied.operation), { permission: "translate" });
+  await setRight(project, translator, "translate", ["pt-BR"]);
+  expectRefused(await undo(translator, copied.operation), { permission: "translate", language: "vi" });
+  assert.equal(expectError(await undo(editor, copied.operation), 403, "forbidden").details.permission, "manage");
+  await setRight(project, translator, "translate", ["vi"]);
+  assert.equal(expectStatus(await undo(translator, copied.operation), 200).undone, 1);
+  assert.deepEqual(await all(), before);
+
+  // tags are for the strings a request adds, so they come to nothing for whoever adds none
+  const items = [{ key: "a", language: "vi", text: "Trái táo" }];
+  expectStatus(await put(at("/translations/batch"), { items, tags: ["mine"] }, translator.token), 200);
+  expectStatus(await post(at("/import"), { language: "vi", format: "flat-json", data: { b: "Trái lê" }, tags: ["mine"] }, translator.token), 200);
+  assert.deepEqual(expectStatus(await get(at("/tags"), owner.token), 200).data, []);
+  // an API key of a translator, made when they could still edit, is held to the same
+  const key = await apiKey(project, editor);
+  await setRight(project, editor, "translate", ["vi"]);
+  const asKey = { token: key.key };
+  for (const body of [{ action: "delete" }, { action: "tag", tags: ["x"] }, { action: "move", namespace: "x" }]) expectRefused(await bulk(asKey, body), { permission: "edit" }, body.action);
+  expectRefused(await bulk(asKey, { action: "clear", languages: ["pt-BR"] }), { permission: "translate", language: "pt-BR" });
+  assert.deepEqual(await keysOf(project), ["a", "b"]);
+});
+
+test("renaming and deleting a project and its people stay with the owner, whatever right a member has", async () => {
+  const { app, manage, view } = state;
+  for (const [res, what] of [
+    [await patch(app.at(), { name: "Mine now" }, manage.token), "rename"],
+    [await del(app.at(), manage.token), "delete"],
+    [await put(app.at(`/members/${view.id}`), { permission: "manage" }, manage.token), "another's right"],
+    [await del(app.at(`/members/${view.id}`), manage.token), "remove somebody"],
+  ]) {
+    assert.match(expectError(res, 403, "forbidden", what).message, /^Only the project's owner can /, what);
+  }
 });
 
 test("a language that is gone does nothing in a right, and counts again when it is back", async () => {
