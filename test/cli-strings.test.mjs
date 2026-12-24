@@ -444,6 +444,14 @@ test("undo takes back what the login did where a project key is saved, and what 
   await both.json("undo");
   assert.deepEqual(await tags(), []);
 
+  // one's own action is found behind more than a list of what others did since
+  const mine = await shell(p, owner).json("bulk", "tag", "mine", "--keys", "a");
+  const other = await p.key("read,write");
+  for (let n = 0; n < 51; n++) await p.ok("POST", "/bulk", { action: n % 2 ? "untag" : "tag", tags: ["other"], keys: [{ key: "c" }] }, other);
+  assert.equal((await p.ok("GET", "/operations")).data.some(({ yours }) => yours), false);
+  assert.equal((await shell(p, owner).json("undo")).operation, mine.operation);
+  assert.equal((await shell(p, owner).fails(1, "undo")).code, "not_found");
+
   // a key that may only write cannot list what was done, and takes back what is named
   const writer = shell(p, { token: undefined }, { keys: { [p.slug]: await p.key("write") } });
   const named = await writer.json("bulk", "tag", "named", "--keys", "a,b");
