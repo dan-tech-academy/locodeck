@@ -99,6 +99,15 @@ checkText({ source, text, language, baseLanguage, maxLength?, terms?, read?, sev
 - Measured on 302,829 translations that 13 open source projects ship: every check speaks up on less than 1 text of 100 over all languages; the highest are Czech (2.9) and French (2.4) punctuation, where the reports read were true differences.
 - `site/docs/review-and-qa.md` says what AI reading finds and what it misses, with the figures.
 
+### What the server settled beyond that
+
+- Lists show findings only with `checks=1` (`ignored=1` adds the ignored ones): `issues` on each row of `GET /translations`, by language on `GET /translations/matrix`. Without it nothing changes and nothing is read. With 60,000 strings on a local database, 50 rows take 2 ms in place of 1, a matrix of 50 rows and 6 languages 5 ms in place of 1, both with three more database calls; `GET /qa` 6 ms in place of 2.
+- A finding stays ignored by string, language, code and the first 500 characters of its `detail`, also when the text changes, until somebody takes that back. Ignoring one that the checks do not find now is a 404. In a text where a finding was ignored, its code offers no `fix`, as a fix would put that one right too. Ignoring one in the base language takes `edit`, like any change there.
+- `checks` on `PATCH /projects/{slug}` and on `PATCH .../languages/{tag}` changes the codes it names; `null` puts a code back to the default, or for a language to what the project says. It takes `manage`. A project answers with every code, a language with those set for it.
+- `max_length` on a string is 1 to 100,000 or `null`, in `POST` and `PATCH .../keys`, and stands on every list of strings.
+- `POST /qa/read` takes `{ language, keys?, namespace?, tag?, limit?, cursor? }`, reads at most 100 texts and 20,000 characters a call, skips texts that were read already, and answers `{ language, read, failed_keys, data, next_cursor, mt_quota, credits }`. It needs `translate` in the language.
+- `POST /bulk` with `action: "fix"` needs `codes`, changes at most 1,000 texts a request and goes on with `next_cursor`. It changes a text only while it is the one that was checked. A text of AI stays marked as such, and an approved one needs review again, like after any change. Undo brings text and state back.
+
 ## Memory
 
 - What is in it: the texts of all projects of one owner that share a base language, as they are now, and entries from TMX files. Nothing is copied: a query reads the strings, so nothing goes stale. A project can stay out (`shares_memory`, on by default).
@@ -123,6 +132,18 @@ writeTmx(units, { sourceLanguage, tool }): string
 - Entries of files are stored under `plainTag(language)`. Projects that keep their texts to themselves are left out of `projectIds` by the caller. An account that goes takes its entries along, in the list of `worker/account.ts`.
 - One search for similar texts reads every base text of the account, so it runs when a string is opened and not while somebody types.
 - Entries of files count as approved.
+
+### What the server settled beyond that
+
+- What the memory gives depends on who asks, and what it fills on who causes that: a person or a connected app has the projects of the owner that they can open, a project key its own project. So a base text that the owner saves can be filled from a project that a member of this one cannot open. They then see the text, as in any translation of the owner, but neither the history nor a webhook says where it came from.
+- A project with `shares_memory` off still uses its own texts and those that others share. A project key that can only read gets nothing from the memory (403), since such keys may stand in public apps.
+- Entries of files are for everyone who works in one of the owner's projects. `/v1/memory` is for the account itself: a project key gets 401, and `export` with `project` is for the owner of that project alone. The file has approved texts only, and without `project` the entries of files too, but no project that keeps its texts to itself.
+- Filling does not depend on automatic translation, on Workers AI or on the scope `translate`. It costs words of the plan and rows like any text, no credits and no characters. An import fills nothing, as it asks no AI today either.
+- `PUT /translations/batch` fills within the request, at most 5,000 texts, and answers `from_memory`; `PUT /translations` fills afterwards. A batch fires one `bulk.completed` for that, with `action: "memory"` and `operation: null`.
+- `POST /translate` looks for the first 500 strings of a call in the memory, fills at most `limit` texts, and gives AI the rest within the same operation. `translated` counts both and `from_memory` the filled ones. Where the memory filled something and AI cannot work (no binding, no credits, no characters left, a model that is down), the call answers 200, with the strings that it named or that a limit kept back in `deferred_keys`. Strings that are named and have a text go to AI only.
+- A search costs four requests of the rate limit. With 60,000 strings on a local database it takes 0.2 seconds; a batch of 500 base texts that finds 1,284 translations takes 0.2 seconds in place of 0.1.
+- An import takes `source_language` for files that name none, and answers `{ name, added, replaced, kept, unread, unformatted, total }`. More than 50,000 entries are a 409, and nothing of the file is stored.
+- `languages.note`, `screenshots.seen` and `translation_history.context` have their columns and go through the trash. No route reads or writes them yet.
 
 ## Pieces
 
