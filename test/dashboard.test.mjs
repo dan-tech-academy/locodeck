@@ -13,7 +13,7 @@ import { join } from "node:path";
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
 const { catalogLanguages, detectLanguage } = await import("../public/js/views/io.js");
-const { placeholdersOf, withHoles } = await import("../public/js/views/shared.js");
+const { placeholdersOf, slipText, withHoles } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -129,6 +129,16 @@ test("placeholders of web and phone apps are holes, the words of a plural's case
   assert.equal(withHoles("a {b} <c>").map(String).join(""), 'a <span class="hole">{b}</span> &lt;c&gt;');
   // nothing of the text is lost, whatever is in it
   for (const text of Object.keys(cases)) assert.equal(withHoles(text).map(String).join("").replace(/<[^>]*>/g, ""), text);
+});
+
+test("what a check found is said in a few words", () => {
+  const said = {
+    "{name} missing": { code: "missing_placeholder", detail: "{name}" },
+    "Broken syntax": { code: "malformed_text", detail: "Malformed plural block for 'count'" },
+    "few form missing": { code: "missing_plural_form", detail: "few" },
+    "Unknown form andere": { code: "unknown_plural_form", detail: "andere" },
+  };
+  for (const [words, issue] of Object.entries(said)) assert.equal(slipText(issue), words);
 });
 
 test("a String Catalog tells its languages, as the project names them", () => {

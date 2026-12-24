@@ -1225,12 +1225,13 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
 const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  const [{ Hono }, { transferRoutes }, { billingRoutes }] = await Promise.all([
+  const [{ Hono }, { transferRoutes }, { catalogRoutes }, { billingRoutes }] = await Promise.all([
     import("hono"),
     import("../worker/routes/transfer.ts"),
+    import("../worker/routes/catalog.ts"),
     import("../worker/billing.ts"),
   ]);
-  routeModules = { Hono, transferRoutes, billingRoutes };
+  routeModules = { Hono, transferRoutes, catalogRoutes, billingRoutes };
 }
 
 // Workers AI as the route calls it: the answer for a source text, `vi: <text>` unless `answers`
@@ -1299,19 +1300,20 @@ function mounted(path, routes) {
   return app;
 }
 
-// Calls the route with Workers AI played by `ai`.
-async function translate(db, ai, body = { language: "vi" }) {
-  const app = mounted("/v1/projects", routeModules.transferRoutes);
+// Calls a route of the project with Workers AI played by `ai`, and waits for what it does afterwards.
+async function inProject(routes, db, ai, method, path, body) {
+  const app = mounted("/v1/projects", routes);
   const background = [];
   const res = await app.request(
-    "/v1/projects/core/translate",
-    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
+    `/v1/projects/core${path}`,
+    { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) },
     { ...BILLING, DB: db, AI: ai },
     { waitUntil: (promise) => background.push(promise), passThroughOnException() {} },
   );
   await Promise.all(background);
   return { status: res.status, body: await res.json() };
 }
+const translate = (db, ai, body = { language: "vi" }) => inProject(routeModules.transferRoutes, db, ai, "POST", "/translate", body);
 
 const machineCells = (db) =>
   Object.fromEntries(
@@ -1378,6 +1380,34 @@ test("machine translation keeps the credits of the strings it stored, gives back
   assert.equal(failed.body.error.code, "plan_limit");
   assert.deepEqual(machineCells(full), {});
   assert.deepEqual(balances(full), { plan_credits: 4, purchased_credits: 10 });
+});
+
+test("the checks of a language go on past a text that cannot be read", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  await writeCells(
+    db,
+    "project-1",
+    [
+      cell("a", "en", "{count, plural, one {%d stop} other {%d stops}}"),
+      cell("a", "vi", "{count, plural, một {%d trạm} khác}"),
+      cell("b", "en", "{count, plural, one {%d x} other"),
+      cell("b", "vi", "{count, plural, other {%d x}}"),
+      cell("c", "en", "Hi {name}"),
+      cell("c", "vi", "Chào"),
+    ],
+    ACTOR,
+    null,
+  );
+  const res = await inProject(routeModules.catalogRoutes, db, null, "GET", "/qa?language=vi");
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(
+    res.body.data.map((row) => [row.key, row.issues.map((issue) => `${issue.code} ${issue.detail}`)]),
+    [
+      ["a", ["malformed_text Malformed plural block for 'count'"]],
+      ["b", ["brace_mismatch Brace structure differs from source"]],
+      ["c", ["missing_placeholder {name}"]],
+    ],
+  );
 });
 
 // ---------- the billing routes, with Polar's answers written out ----------

@@ -571,7 +571,7 @@ catalogRoutes.get("/:slug/qa", async (c) => {
   let read = 0;
   while (read < Math.min(list.length, scan) && issues.length < limit) {
     const r = list[read++];
-    const found = qaPair(r.source_text, r.target_text ?? "");
+    const found = qaPair(r.source_text, r.target_text ?? "", target.tag);
     if (found.length > 0) issues.push({ key: r.key, namespace: r.namespace, language: target.tag, issues: found });
   }
   const last = list[read - 1];

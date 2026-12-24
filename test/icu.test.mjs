@@ -1,10 +1,12 @@
 // How messages are read: which ones are refused, their placeholders, what is formatted from them in
-// the Worker (worker/icu.ts) and in the browser (public/sdk/locodeck.js). Runs without a server.
+// the Worker (worker/icu.ts) and in the browser (public/sdk/locodeck.js), and what the checks say
+// about them (worker/qa.ts). Runs without a server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { extractPluralBlocks, extractVars, formatIcu, otherCases, usableAnswer, validateIcu } from "../worker/icu.ts";
+import { qaPair } from "../worker/qa.ts";
 
 // Locodeck.t of the SDK, for a text and its values in a language. The page it runs in is empty.
 const page = { window: {}, document: { getElementById: () => ({}) }, Intl };
@@ -148,7 +150,7 @@ test("an empty case prints nothing", () => {
 test("reading a long hostile text takes no time", () => {
   for (const text of ["{a,select,b{".repeat(8000) + "}}".repeat(8000), "{a,plural,other{".repeat(6000) + "}}".repeat(6000), "'{".repeat(50_000), "''{".repeat(30_000), `{a,select,${"b ".repeat(50_000)}{x}}`]) {
     const start = performance.now();
-    extractVars(text);
+    qaPair(text, text, "ar");
     usableAnswer(text);
     assert.ok(performance.now() - start < 2000, `${text.slice(0, 20)} took ${Math.round(performance.now() - start)} ms`);
   }
@@ -161,4 +163,61 @@ test("an answer of the model that no app could show counts as none", () => {
   for (const text of [undefined, "", "{name", "{count, plural, one {%d x} other}", "{n, plural, eins {x} other {y}}", "{n, plural, one {x} andere {y}}", "{n, selectordinal, erste {x} other {y}}", "{g, select, er {x} sie {y}}"]) {
     assert.equal(usableAnswer(text), "", String(text));
   }
+});
+
+// ---------- checks ----------
+
+const found = (source, target, language) => qaPair(source, target, language).map((issue) => `${issue.code} ${issue.detail}`);
+
+test("a check of a text that cannot be read says so, whichever side it is on", () => {
+  const stops = "{count, plural, one {%d stop} other {%d stops}}";
+  assert.deepEqual(found(stops, "{count, plural, one {%d x} other}", "vi"), ["malformed_text Malformed plural block for 'count'"]);
+  assert.deepEqual(found("{count, plural, one {%d x} other}", stops, "en"), []);
+  // the other checks go on
+  assert.deepEqual(found("{name} has %d", "{name có", "vi"), [
+    "malformed_text Unbalanced braces in translation text",
+    "missing_placeholder {name}",
+    "missing_placeholder %d",
+    "brace_mismatch Brace structure differs from source",
+  ]);
+  assert.deepEqual(found(stops, "{count, plural, one {%d x}}", "vi"), ["malformed_text Plural block for 'count' must include an 'other' case", "missing_placeholder %d"]);
+  assert.deepEqual(found("{g, select, a {x} other {y}}", "{g, select, a {x}}", "vi"), ["malformed_text Select block for 'g' must include an 'other' case"]);
+});
+
+test("a check names the plural forms that a language needs and a translation lacks", () => {
+  const source = "{n, plural, one {# file} other {# files}}";
+  const forms = (target, language, from = source) => found(from, target, language);
+  const two = "{n, plural, one {# a} other {# b}}";
+  assert.deepEqual(forms(two, "pl"), ["missing_plural_form few", "missing_plural_form many"]);
+  assert.deepEqual(forms(two, "ru-RU"), ["missing_plural_form few", "missing_plural_form many"]);
+  assert.deepEqual(forms(two, "ar"), ["zero", "two", "few", "many"].map((form) => `missing_plural_form ${form}`));
+  assert.deepEqual(forms(two, "cy"), ["zero", "two", "few", "many"].map((form) => `missing_plural_form ${form}`));
+  // Czech has many for decimals and French, Spanish, Italian and Portuguese for millions only
+  assert.deepEqual(forms(two, "cs"), ["missing_plural_form few"]);
+  for (const language of ["en", "de", "fr", "es", "it", "pt", "pt-BR"]) assert.deepEqual(forms(two, language), [], language);
+  assert.deepEqual(forms("{n, plural, other {# b}}", "ja"), []);
+  assert.deepEqual(forms("{n, plural, other {# b}}", "en"), ["missing_plural_form one"]);
+  // a language that no one has rules for
+  assert.deepEqual(forms("{n, plural, other {# b}}", "xx"), []);
+  assert.deepEqual(forms("{n, plural, other {# b}}", "de-1996-1996"), []);
+
+  // a form whose every number has a case of its own is not missing
+  assert.deepEqual(forms("{n, plural, =1 {one} other {# b}}", "en"), []);
+  assert.deepEqual(forms("{n, plural, =1 {one} other {# b}}", "fr"), ["missing_plural_form one"]);
+  assert.deepEqual(forms("{n, plural, =0 {none} =1 {one} other {# b}}", "fr"), []);
+  assert.deepEqual(forms("{n, plural, =1 {one} few {# b} many {# c} other {# d}}", "ru"), ["missing_plural_form one"]);
+  // with an offset, the number of the case is that much higher
+  assert.deepEqual(forms("{n, plural, offset:1 =1 {you} other {# b}}", "en"), ["missing_plural_form one"]);
+  assert.deepEqual(forms("{n, plural, offset:1 =2 {you and one} other {# b}}", "en"), []);
+
+  // ordinals have forms of their own, and a plural counts also where the source has none
+  assert.deepEqual(forms("{n, selectordinal, one {#st} other {#th}}", "en", "{n}"), ["missing_plural_form two", "missing_plural_form few"]);
+  assert.deepEqual(forms("{n, selectordinal, other {#.}}", "de", "{n}"), []);
+  assert.deepEqual(forms("{n, plural, other {# b}} {m, plural, other {# c}}", "en", "{n} {m}"), ["missing_plural_form one"]);
+});
+
+test("a check names a plural form that no language has", () => {
+  assert.deepEqual(found("{n, plural, one {# file} other {# files}}", "{n, plural, eins {# Datei} other {# Dateien}}", "de"), ["unknown_plural_form eins", "missing_plural_form one"]);
+  assert.deepEqual(found("{n, plural, =0 {no} one {# file} other {# files}}", "{n, plural, =0 {no} other {# files}}", "vi"), []);
+  assert.deepEqual(found("{n}", "{n, selectordinal, один {#-й} other {#-й}}", "ru"), ["unknown_plural_form один"]);
 });

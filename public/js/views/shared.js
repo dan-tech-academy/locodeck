@@ -164,6 +164,12 @@ export function slipText(issue) {
       return `${d} missing`;
     case "extra_placeholder":
       return `${d} extra`;
+    case "malformed_text":
+      return "Broken syntax";
+    case "missing_plural_form":
+      return `${d} form missing`;
+    case "unknown_plural_form":
+      return `Unknown form ${d}`;
     case "brace_mismatch":
       return "Braces don’t match";
     case "trailing_space_mismatch":
