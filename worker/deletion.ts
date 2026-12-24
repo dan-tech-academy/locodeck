@@ -5,7 +5,8 @@
 // translations, their history, its tags and its pictures it moves to tables of their own (trashed_*), so
 // nothing that reads strings can meet it and its name is free. It comes back from there in full
 // (restoreKeys), or is deleted for good: by hand, or by the hourly job (purgeTrash). A project takes its
-// trash with it at once.
+// trash with it at once. Its comments alone do not move: they are out of sight without the string, and go
+// when it is deleted for good (worker/comments.ts).
 //
 // The images of screenshots are in R2, which no D1 transaction covers. So the batch that deletes the
 // rows notes where the images are (deleted_images), and they go once it is through: a deletion that
@@ -13,8 +14,10 @@
 // in the trash stay where they are, named by the ids that the string and its pictures keep. So does what is
 // kept of its checks (NOTES), which goes when the string is deleted for good.
 
+import { forgetComments } from "./comments.ts";
 import { nameTaken, type HistoryActor } from "./core.ts";
 import { addTags } from "./key-tags.ts";
+import { forgetProjectNotifications } from "./notifications.ts";
 import { allowedWords, countTexts, moveWords, releaseWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
 import { inList, sql, type Sql } from "./sql.ts";
 import type { Bindings } from "./types.ts";
@@ -226,7 +229,7 @@ const PURGES = 4;
 // deleteNotedImages afterwards.
 async function purge(db: D1Database, where: Sql): Promise<number> {
   const keys = sql`(SELECT id FROM trashed_keys WHERE ${where} ORDER BY deleted_at, id LIMIT ${PURGE_KEYS})`;
-  const statements = [noteImages("trashed_screenshots", sql`key_id IN ${keys}`), ...deleteNotes(sql`key_id IN ${keys}`), ...forget(keys)];
+  const statements = [noteImages("trashed_screenshots", sql`key_id IN ${keys}`), ...deleteNotes(sql`key_id IN ${keys}`), ...forgetComments(sql`key_id IN ${keys}`), ...forget(keys)];
   let deleted = 0;
   for (let i = 0; i < PURGES; i++) {
     const results = await db.batch(statements.map((statement) => statement.on(db)));
@@ -295,6 +298,8 @@ export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedS
     ...deleteNotes(sql`key_id IN ${trashed}`),
     sql`DELETE FROM keys WHERE project_id IN ${projects}`,
     ...forget(trashed),
+    ...forgetComments(sql`project_id IN ${projects}`),
+    ...forgetProjectNotifications(projects),
     sql`DELETE FROM operation_steps WHERE operation_id IN (SELECT id FROM operations WHERE project_id IN ${projects})`,
     sql`DELETE FROM operations WHERE project_id IN ${projects}`,
     sql`DELETE FROM glossary_translations WHERE term_id IN (SELECT id FROM glossary_terms WHERE project_id IN ${projects})`,

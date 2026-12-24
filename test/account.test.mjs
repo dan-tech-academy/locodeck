@@ -399,6 +399,15 @@ test("deleting an account removes everything it owns and its place in other peop
   assert.equal(stored(image), true);
   const personal = expectStatus(await post("/v1/auth/tokens", { name: "script" }, user.token), 201).token;
   const app = await connectApp(user);
+  // what was said, what they were told and read of it, and what they want to hear of
+  for (const project of [own, shared]) {
+    const at = (path) => `/v1/projects/${project.slug}${path}`;
+    expectStatus(await post(at("/comments"), { key: "home.title", language: "vi", text: "@leaver, is this right?" }, friend.token), 201, "comment");
+    expectStatus(await post(at("/comments"), { key: "home.title", language: "vi", text: "@friend, I think so" }, user.token), 201, "comment");
+  }
+  expectStatus(await post("/v1/notifications/read", { all: true }, user.token), 200, "read");
+  const settings = { email: { reply: false }, projects: { [shared.slug]: "none" } };
+  expectStatus(await call("PATCH", "/v1/notifications/settings", { token: user.token, body: settings }), 200, "settings");
   // a sign-in waiting for approval in the browser, and a reset link
   expectStatus(await post("/v1/auth/device", { project: own.slug }), 201, "device");
   const link = await resetToken(user);
@@ -418,19 +427,20 @@ test("deleting an account removes everything it owns and its place in other peop
   // nothing in the database is theirs any more: only the id, for a payment that comes in late
   const count = (table, where) => `SELECT '${table}' AS name, COUNT(*) AS n FROM ${table} WHERE ${where}`;
   const theirs = [
-    ...["tokens", "oauth_grants", "device_logins", "password_resets", "credit_grants", "account_plans", "project_members"].map((t) => count(t, `user_id = '${user.id}'`)),
+    ...["tokens", "oauth_grants", "device_logins", "password_resets", "credit_grants", "account_plans", "project_members", "notifications", "notification_marks", "notification_settings", "notification_mutes"].map((t) => count(t, `user_id = '${user.id}'`)),
     count("team_members", `owner_id = '${user.id}' OR user_id = '${user.id}'`),
     count("team_invites", `owner_id = '${user.id}'`),
     count("projects", `owner_id = '${user.id}'`),
     count("users", `id = '${user.id}'`),
     count("deleted_accounts", `id = '${user.id}'`),
-    ...["keys", "languages", "screenshots", "api_keys", "webhooks", "project_members", "team_invite_projects", "device_logins"].map((t) =>
+    ...["keys", "languages", "screenshots", "api_keys", "webhooks", "project_members", "team_invite_projects", "device_logins", "comments", "notification_mutes", "waiting_texts"].map((t) =>
       count(t, `project_id IN ('${own.id}', '${second.id}')`),
     ),
     // rows that hang on others, which no longer exist
     count("translations", "key_id NOT IN (SELECT id FROM keys)"),
     count("translation_history", "translation_id NOT IN (SELECT id FROM translations)"),
     count("webhook_deliveries", "webhook_id NOT IN (SELECT id FROM webhooks)"),
+    count("notifications", "comment_id NOT IN (SELECT id FROM comments)"),
     count("team_invite_projects", "invite_id NOT IN (SELECT id FROM team_invites)"),
     count("oauth_tokens", "grant_id NOT IN (SELECT id FROM oauth_grants)"),
     count("oauth_codes", "grant_id NOT IN (SELECT id FROM oauth_grants)"),
@@ -447,6 +457,8 @@ test("deleting an account removes everything it owns and its place in other peop
   }
   const history = expectStatus(await get(at("/translations/history?language=vi&key=home.title"), friend.token), 200).data;
   assert.deepEqual(history.map((h) => [h.new_text, h.actor_type, h.user]), [["Tìm chuyến xe", "user", gone], ["Tìm xe buýt", "user", gone]]);
+  const comments = expectStatus(await get(at("/comments"), friend.token), 200).data.map((t) => [t.comments[0].by.name, t.comments[0].text]);
+  assert.deepEqual(comments, [["Former member", "@friend, I think so"], ["friend", "@Former member, is this right?"]]);
   assert.match(expectError(await get(at(""), inShared.key.key), 401, "unauthorized").message, /ask the project's owner for another key/);
   assert.deepEqual(expectStatus(await get("/v1/team", friend.token), 200).members, []);
 

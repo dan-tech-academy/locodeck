@@ -19,7 +19,10 @@ export type KeyFilter = {
   // the text in one of `languages` has one of these states, or is missing; a string without a text is untranslated
   states?: State[];
   missing?: boolean;
-  // the IDs of the languages that search, states and missing look at
+  // somebody asked something about the string that is still open
+  comments?: "open" | null;
+  // the IDs of the languages that search, states, missing and comments look at; without them, comments
+  // looks at every language. What is asked about the string as a whole counts whatever the languages.
   languages?: string[];
   // these strings only, by their IDs
   ids?: string[];
@@ -34,6 +37,13 @@ export function validState(state: string): State {
 export const parseStates = (value: string | null | undefined): State[] => [
   ...new Set((value ?? "").split(",").map((s) => s.trim()).filter(Boolean).map(validState)),
 ];
+
+/** What a filter says of comments: strings with open threads, or nothing. */
+export function parseComments(value: string | null | undefined): "open" | null {
+  if (!value) return null;
+  if (value === "open") return value;
+  throw err(400, "validation", "comments must be: open", { field: "comments" });
+}
 
 export const SEARCH_MAX_LENGTH = 500;
 
@@ -106,6 +116,14 @@ function inStates(states: State[], languages: string[]): Sql {
   return conditions.length === 1 ? conditions[0] : sql`(${conditions[0]} OR ${conditions[1]})`;
 }
 
+// Comments `oc` that begin a thread nobody closed, as the index on them has it (idx_comments_open).
+export const OPEN_THREAD = raw("oc.thread_id IS NULL AND oc.resolved_at IS NULL");
+
+function hasOpenThread(projectId: string, languages: string[] | undefined): Sql {
+  const about = languages ? sql`(oc.language_id IS NULL OR oc.language_id IN ${inList(languages)})` : sql`true`;
+  return sql`k.id IN (SELECT oc.key_id FROM comments oc WHERE oc.project_id = ${projectId} AND ${OPEN_THREAD} AND ${about})`;
+}
+
 /** The condition on `keys k` that a filter stands for. */
 export function keysWhere(projectId: string, filter: KeyFilter): Sql {
   const languages = filter.languages ?? [];
@@ -114,6 +132,7 @@ export function keysWhere(projectId: string, filter: KeyFilter): Sql {
   if (filter.namespace) conditions.push(sql`k.namespace = ${filter.namespace}`);
   if (filter.q) conditions.push(nameContains(filter.q));
   if (filter.tag) conditions.push(...tagConditions(filter.tag));
+  if (filter.comments) conditions.push(hasOpenThread(projectId, filter.languages));
   if (filter.missing) conditions.push(lacks(languages, sql`ft.text <> ''`));
   if (filter.states?.length) conditions.push(inStates(filter.states, languages));
   // last, as allOf wants the one that nests the most
