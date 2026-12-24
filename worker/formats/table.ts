@@ -91,8 +91,12 @@ export function readTables(tables: Table[], language: string): FileStrings {
 
 // ---------- writing ----------
 
-// What to change in a table: cells of the rows that are there, by row and column, and rows for its end.
-export type TableChanges = { cells: Map<number, Map<number, string>>; rows: string[][]; width: number };
+// What to change in a table: cells of the rows that are there, by row and column, rows for its end, and the
+// rows of strings that were deleted.
+export type TableChanges = { cells: Map<number, Map<number, string>>; rows: string[][]; gone: Set<number>; width: number };
+
+// What was deleted in the project, by its name and namespace
+export type Deleted = readonly { key: string; namespace: string }[];
 
 const hasNamespace = ({ namespace }: ProjectString) => Boolean(namespace) && namespace !== "default";
 
@@ -110,17 +114,23 @@ export function changesFor(
   languages: string[],
   base: string,
   unnamed: string,
+  deleted: Deleted,
   checkText: (text: string) => void = () => {},
 ): { changes: TableChanges[]; leftOut: LeftOut[]; total: number } {
   const leftOut: LeftOut[] = [];
   let total = 0;
-  const all = tables.map(({ rows, odd }) => ({ rows, odd, columns: columnsOf(rows[0])!, changes: { cells: new Map(), rows: [], width: 0 } as TableChanges }));
+  const all = tables.map(({ rows, odd }) => ({ rows, odd, columns: columnsOf(rows[0])!, changes: { cells: new Map(), rows: [], gone: new Set(), width: 0 } as TableChanges }));
   const places = new Map<string, { table: (typeof all)[number]; row: number }>();
+  const gone = new Set(deleted.map(({ key, namespace }) => idOf(key, namespace)));
+  for (const { key, namespace } of strings) gone.delete(idOf(key, namespace));
   for (const table of all) {
     table.changes.width = Math.max(table.columns.width, ...(function* () { for (const row of table.rows) yield row.length; })());
     table.rows.forEach((row, i) => {
       // of two rows the last one counts, as it does for the reader
-      if (i) places.set(idOf(cellOf(row, table.columns.key), cellOf(row, table.columns.namespace).trim() || unnamed), { table, row: i });
+      if (!i) return;
+      const id = idOf(cellOf(row, table.columns.key), cellOf(row, table.columns.namespace).trim() || unnamed);
+      if (gone.has(id)) table.changes.gone.add(i);
+      else places.set(id, { table, row: i });
     });
   }
   const set = (table: (typeof all)[number], row: number, at: number, text: string) => {

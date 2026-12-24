@@ -2,6 +2,7 @@
 // fields of a request that are about files: file_name, offset, several languages, base64, length limits.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fileFormat } from "../worker/formats/index.ts";
 import { SAMPLES, sample } from "./file-samples.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
@@ -222,6 +223,49 @@ test("a string that has gone from the file of the base language goes from the ot
     assert.ok((await p.write({ language: "vi", format, data })).data.includes("Bỏ"), format);
   }
   assert.match((await p.refused("export", { language: "vi", format: "yaml", data: "a: A", source: "a: [" }))[3], /source, the file of the base language/);
+});
+
+test("a string that was deleted in the project leaves every file, also that of the base language, but for phone apps", async () => {
+  const p = await project("format-deleted", ["vi"]);
+  await p.set("en", { a: "A", old: "Old", z: "Z" });
+  await p.set("vi", { a: "Á", old: "Cũ", z: "Dét" });
+  const unit = (id, source, target) => `<trans-unit id="${id}"><source>${source}</source>${target ? `<target>${target}</target>` : ""}</trans-unit>\n`;
+  const xliff = (units) => `<xliff version="1.2"><file source-language="en" original="app"><body>\n${units}</body></file></xliff>\n`;
+  const resx = (items) => `<root>\n${items.map(([name, text]) => `  <data name="${name}" xml:space="preserve">\n    <value>${text}</value>\n  </data>\n`).join("")}</root>\n`;
+  // the file as it is, and what is left: "mine" is a string of the code that nobody has pushed yet
+  const files = {
+    json: ['{\n\t"old": "Old",\n\t"a": "A",\n\t"mine": "Mine",\n\t"z": "Z"\n}\n', '{\n\t"a": "A",\n\t"mine": "Mine",\n\t"z": "Z"\n}\n'],
+    i18next: ['{\n  "a": "A",\n  "z": "Z",\n  "old": "Old"\n}\n', '{\n  "a": "A",\n  "z": "Z"\n}\n'],
+    yaml: ["a: A # first\nold: Old\nmine: Mine\nz: Z\n", "a: A # first\nmine: Mine\nz: Z\n"],
+    properties: ["a=A\nold=Old\nmine=Mine\nz=Z\n", "a=A\nmine=Mine\nz=Z\n"],
+    resx: [resx([["a", "A"], ["old", "Old"], ["z", "Z"]]), resx([["a", "A"], ["z", "Z"]])],
+    po: ['msgid "a"\nmsgstr "A"\n\n#: app.c:3\nmsgid "old"\nmsgstr "Old"\n\nmsgid "z"\nmsgstr "Z"\n', 'msgid "a"\nmsgstr "A"\n\nmsgid "z"\nmsgstr "Z"\n'],
+    xliff: [xliff(unit("a", "A") + unit("old", "Old") + unit("z", "Z")), xliff(unit("a", "A") + unit("z", "Z"))],
+    csv: ['key,text\n"old",Old\na,A\nmine,Mine\nz,Z', "key,text\na,A\nmine,Mine\nz,Z"],
+  };
+  const before = {};
+  for (const [format, [data]] of Object.entries(files)) before[format] = (await p.write({ language: "en", namespace: "default", format, data })).data;
+  for (const [format, [data]] of Object.entries(files)) assert.equal(before[format], data, `${format}: nothing is deleted yet`);
+  await ok(`${p.at}/keys/old`, { method: "DELETE" });
+  for (const [format, [data, after]] of Object.entries(files)) assert.equal((await p.write({ language: "en", namespace: "default", format, data })).data, after, format);
+
+  // the last row of a table, one of every language, and rows of another namespace with the same key
+  assert.equal((await p.write({ language: "en", namespace: "default", format: "csv", data: "key,text\na,A\nz,Z\nold,Old" })).data, "key,text\na,A\nz,Z\n");
+  assert.equal((await p.write({ namespace: "default", format: "csv", data: "key,en,vi\nold,Old,Cũ\na,A,\n" })).data, "key,en,vi\na,A,Á\nz,Z,Dét\n");
+  assert.equal((await p.write({ format: "csv", data: "key,namespace,en\nold,web,Mine\nold,default,Old\n", language: "en" })).data.split("\n").filter((row) => row.startsWith("old")).join(), "old,web,Mine");
+  const { data: workbook } = await fileFormat("xlsx").write(null, [{ key: "a", texts: { en: "A" } }, { key: "old", texts: { en: "Old" } }, { key: "z", texts: { en: "Z" } }], ["en"], "en");
+  const written = await p.write({ language: ["en"], namespace: "default", format: "xlsx", data: Buffer.from(workbook).toString("base64") });
+  assert.deepEqual((await fileFormat("xlsx").read(new Uint8Array(Buffer.from(written.data, "base64")), "en")).entries.map((e) => e.key), ["a", "z"]);
+  // a translation goes at once, also while the file of the base language still has the string
+  assert.equal((await p.write({ language: "vi", namespace: "default", format: "yaml", data: "a: Á\nold: Cũ\nz: Dét\n", source: "a: A\nold: Old\nz: Z\n" })).data, "a: Á\nz: Dét\n");
+  // an app whose code names a string is not built without it
+  const android = '<resources>\n    <string name="a">A</string>\n    <string name="old">Old</string>\n    <string name="z">Z</string>\n</resources>\n';
+  assert.equal((await p.write({ language: "en", namespace: "default", format: "android-xml", data: android })).data, android);
+  // strings that are asked for by their names change only themselves
+  assert.ok((await p.write({ language: "en", format: "yaml", keys: [{ key: "a", namespace: "default" }], data: "a: X\nold: Old\n" })).data.includes("old: Old"));
+  // one that came back, or that was made anew, stays
+  await p.set("en", { old: "New" });
+  assert.equal((await p.write({ language: "en", namespace: "default", format: "yaml", data: "a: A\nold: Old\nz: Z\n" })).data, "a: A\nold: New\nz: Z\n");
 });
 
 test("the length limit of a string comes from the file, for whoever may edit, and goes back into it", async () => {

@@ -1,6 +1,6 @@
 ---
 title: Translate JSON locale files, nested or flat
-description: Push locales/en.json, translate the gaps and pull one JSON file per language. Works with nested keys, flat keys and i18next namespaces.
+description: Push locales/en.json, translate the gaps and pull one JSON file per language. Works with nested keys, flat keys, i18next plurals and namespaces.
 heading: Nested or flat, JSON either way.
 label: JSON
 summary: One file per language, nested or flat.
@@ -55,9 +55,10 @@ locodeck pull --file public/locales/ja/common.json \
 
 ## What pull does to the file
 
-- It writes the file anew, with two spaces of indentation and keys sorted by name. Expect one large diff, then small ones.
-- It leaves out strings without a translation, so your app can fall back to English.
-- It writes characters such as `あ` as they are, not as escapes.
+- Only the texts that differ change. The order of the keys and the indentation stay as they are.
+- A new file has two spaces of indentation and its keys sorted by name.
+- Strings without a translation are left out, so your app can fall back to English.
+- Characters such as `あ` are written as they are, not as escapes.
 - A key can be a text or a group, not both. With `nav` and `nav.map` in one project, you get `{"nav": "Go", "nav.map": "Map"}`, and a push reads that back as the same two keys. If your framework does not, use flat JSON.
 
 ## What the parser refuses
@@ -69,7 +70,7 @@ locodeck pull --file public/locales/ja/common.json \
 
 ### Do i18next plurals work?
 
-`stops_one` and `stops_other` go through as two ordinary keys. A language with more forms needs its extra keys added by hand.
+Yes, with `--format i18next`. `stops_one` and `stops_other` are then one plural in locodeck, and Polish comes back with `stops_few` and `stops_many` too. `{{name}}` is `{name}` in the project and `{{name}}` again in the file. See [i18next](/docs/file-formats#i18next).
 
 ### Does it work with next-intl or FormatJS?
 
@@ -77,7 +78,7 @@ Yes. Their ICU messages are stored as one text each and come back unchanged. Tha
 
 ### Can locodeck read YAML or TypeScript files?
 
-No. Convert them to JSON first, or let a coding agent do that when it [sets up the project](/docs/agent-setup).
+[YAML](/docs/file-formats#yaml-and-rails), yes, that of Ruby on Rails included. A TypeScript file has to be JSON first, which a coding agent can do when it [sets up the project](/docs/agent-setup).
 
 ### How many strings fit in one file?
 

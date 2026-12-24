@@ -85,6 +85,8 @@ test("a text says what is wrong with it in words, one press puts it right, and o
 
   await box.getByRole("button", { name: "Fix: There are 2 spaces in a row" }).click();
   await s.message("Put right");
+  // said before the text is read again
+  await until(() => box.locator("textarea").inputValue(), (text) => text === "trả ngay");
   assert.equal(await box.locator("textarea").inputValue(), "trả ngay");
   await box.locator(".flaw").nth(1).waitFor({ state: "detached" });
   assert.equal(await top(box), at, "the field stands where it stood");

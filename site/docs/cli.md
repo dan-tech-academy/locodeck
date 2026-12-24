@@ -178,7 +178,8 @@ If a part fails, such as one with a bad entry, the parts before it stay in. The 
 
 `locodeck pull` writes every language of the project, the base language included. In a file that is there, only the texts that differ change: comments, order and spacing stay. A new file has its keys sorted by name.
 
-- Every string of the base language's file stays, because your code asks for it. A key that you delete in the project stays there too, until you take it out of the file.
+- A key that you delete in the project leaves every file, for as long as it is in [the trash](/docs/bulk-actions#the-trash). Files of phone apps keep it in the base language, because an app whose code names a string does not build without it.
+- Every other string of the base language's file stays, such as one that nobody has pushed yet.
 - A translation leaves its file when its key is gone from both the project and the base language's file, or when the project has the key without that translation.
 - What a file has no place for is printed with the reason, and is under `left_out` with `--json`.
 
@@ -198,7 +199,7 @@ With `--tag`, strings without the tag stay as they are in a file that is there, 
 
 `--state` without `--lang` leaves the file of the base language alone, because its texts are rarely approved and would drop out of it. The CLI says so, and lists the file under `skipped` with `--json`. To write it anyway, name the language with `--lang`. A file with every language in it, such as a String Catalog or a workbook, is written.
 
-> Before version 0.10.0, `pull` wrote JSON, CSV, PO and XLIFF files anew, with their keys sorted and without the ones deleted in the project. An older instance still gives them that way.
+> Before version 0.10.0, `pull` wrote JSON, CSV, PO and XLIFF files anew, with their keys sorted and only those of the project. An older instance still gives them that way.
 
 ## Translate and check
 

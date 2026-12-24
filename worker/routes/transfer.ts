@@ -247,7 +247,8 @@ function checkLanguages({ id, holds }: FileFormat, languages: Languages, missing
 
 // The project's texts in a file. `data` is the file as it is now, and `source` the one of the base language,
 // which tells the strings that left the code from those the project could not take. Where base texts are only
-// the source of the others, and where nobody chose languages, they go in whatever their state.
+// the source of the others, and where nobody chose languages, they go in whatever their state. With
+// `withDeleted`, the strings in the trash leave the file.
 async function exportFile(
   db: D1Database,
   project: Project,
@@ -256,6 +257,7 @@ async function exportFile(
   { where, states, namespace }: Selection,
   data: FileData | null = null,
   source: FileData | null = null,
+  withDeleted = false,
 ): Promise<Written & { language: Languages }> {
   const all = await languagesOf(db, project.id);
   const chosen = languages === null ? all : await getLanguages(db, project.id, typeof languages === "string" ? [languages] : languages);
@@ -277,7 +279,14 @@ async function exportFile(
   for (const t of texts.results as { key_id: string; tag: string; text: string }[]) strings.get(t.key_id)!.texts[t.tag] = t.text;
   const tags = chosen.map((l) => l.tag);
   const language = typeof languages === "string" ? tags[0] : tags;
-  const file = await format.write(data, [...strings.values()], language, base.tag, { source, namespace: namespace ?? undefined });
+  const deleted = withDeleted
+    ? await sql`SELECT DISTINCT t.key, t.namespace FROM trashed_keys t
+        WHERE t.project_id = ${project.id} AND ${namespace ? sql`t.namespace = ${namespace}` : sql`true`}
+          AND NOT EXISTS (SELECT 1 FROM keys k WHERE k.project_id = t.project_id AND k.namespace = t.namespace AND k.key = t.key)`
+        .on(db)
+        .all<{ key: string; namespace: string }>()
+    : null;
+  const file = await format.write(data, [...strings.values()], language, base.tag, { source, namespace: namespace ?? undefined, deleted: deleted?.results });
   return { ...file, language: languages && language };
 }
 
@@ -304,7 +313,7 @@ transferRoutes.post("/:slug/export", async (c) => {
   const data = body.data == null ? null : fileData(format, body.data, "data");
   // a file with every language has the texts of the base language in it
   const source = body.source == null || format.holds === "all" ? null : fileData(format, body.source, "source");
-  const file = await exportFile(c.env.DB, project, format, languages, wanted, data, source);
+  const file = await exportFile(c.env.DB, project, format, languages, wanted, data, source, data !== null && !names);
   return json({
     format: format.id,
     language: file.language,

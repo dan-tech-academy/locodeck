@@ -6,7 +6,7 @@ import { QUANTITIES, Unfit, hasCases, reasonOf, refusal } from "../mobile/shared
 import type { FileStrings, LeftOut } from "../mobile/shared.ts";
 import { pluralFrom, pluralTo, sameText, toIcu } from "./placeholders.ts";
 import type { Notation } from "./placeholders.ts";
-import { sourceIn, textIn } from "./types.ts";
+import { leavesFile, sourceIn, textIn } from "./types.ts";
 import type { Task } from "./types.ts";
 
 // ---------- a file ----------
@@ -230,7 +230,7 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
         const current = () => new Map([...parts].map(([name, part]) => [name, part.value.text!]));
         update(unit, text === unit.text ? current() : partsFor(unit, text));
         total++;
-      } else if (language !== base && unit.text && task.isGone(key) && !reasons.has(key)) {
+      } else if (unit.text && leavesFile(task, key) && !reasons.has(key)) {
         if (unit.inList) throw new Unfit("has no text, and the items of a list keep their places");
         const used = [...parts.values()].find((part) => part.value.used)?.value.used;
         if (used) throw new Unfit(`has no text, and other strings of the file use it as &${used}`);

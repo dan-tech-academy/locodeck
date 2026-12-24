@@ -16,9 +16,15 @@ export type Task = {
   language: string;
   base: string;
   isGone: IsGone;
+  // the keys that somebody deleted in the project: these leave the file of the base language too
+  deleted: ReadonlySet<string>;
   // the app's file of the base language, when this one is in another
   source: string | null;
 };
+
+// Whether a string that the project has no text for goes from the file. The file of the base language is
+// where the app names its strings, so there only what was deleted in the project goes.
+export const leavesFile = (task: Task, key: string): boolean => task.deleted.has(key) || (task.language !== task.base && task.isGone(key));
 
 export const textIn = (task: Task, key: string): string => task.strings.get(key)?.[task.language] ?? "";
 export const sourceIn = (task: Task, key: string): string => task.strings.get(key)?.[task.base] ?? "";

@@ -5,7 +5,7 @@ import { NAMED, XML_LIMITS, decodeEntities, readXml } from "../mobile/xml.ts";
 import type { Element } from "../mobile/xml.ts";
 import { err } from "../util.ts";
 import { MAX_CELLS, changesFor, columnsOf, contentsOf, headerFor, readTables, tooManyCells } from "./table.ts";
-import type { Contents, Table, TableChanges } from "./table.ts";
+import type { Contents, Deleted, Table, TableChanges } from "./table.ts";
 import type { ProjectString } from "./types.ts";
 import { contentEdit, plainText, xmlText } from "./xml-text.ts";
 import { openZip, writeZip } from "./zip.ts";
@@ -134,7 +134,7 @@ export const xlsxContents = async (data: Uint8Array): Promise<Contents> => conte
 const cellTree = (prefix: string, ref: string, style: string | null, text: string) =>
   `<${prefix}c r="${ref}"${style ? ` s="${style}"` : ""} t="inlineStr"><${prefix}is><${prefix}t xml:space="preserve">${xmlText(escape(text), "\n")}</${prefix}t></${prefix}is></${prefix}c>`;
 
-function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, width }: TableChanges): string {
+function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, gone, width }: TableChanges): string {
   const edits: Edit[] = [];
   const prefix = body.name.slice(0, body.name.indexOf(":") + 1);
   const styleOf = (cell: Element | undefined) => cell?.attrs.get("s") ?? null;
@@ -168,6 +168,9 @@ function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, w
     if (spans) edits.push({ start: node.start + spans.index, end: node.start + spans.index + spans[0].length, text: "" });
   }
 
+  // the row stays empty, as others can be named by their numbers in the file
+  for (const index of gone) edits.push({ start: lines[index].node.start, end: lines[index].node.end, text: "" });
+
   const last = lines[lines.length - 1];
   const fresh = rows.map((row, i) => {
     const number = last.number + 1 + i;
@@ -188,18 +191,18 @@ function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, w
   return applyEdits(data, edits);
 }
 
-export async function writeXlsx(data: Uint8Array | null, strings: ProjectString[], languages: string[], base: string, unnamed: string): Promise<{ data: Uint8Array; leftOut: LeftOut[]; total: number }> {
+export async function writeXlsx(data: Uint8Array | null, strings: ProjectString[], languages: string[], base: string, unnamed: string, deleted: Deleted = []): Promise<{ data: Uint8Array; leftOut: LeftOut[]; total: number }> {
   if (!data?.length) {
     const header = headerFor(strings, languages);
-    const { changes, leftOut, total } = changesFor([{ rows: [header] }], strings, languages, base, unnamed, checkText);
+    const { changes, leftOut, total } = changesFor([{ rows: [header] }], strings, languages, base, unnamed, deleted, checkText);
     return { data: await newWorkbook(header, changes[0].rows), leftOut, total };
   }
   const { zip, sheets } = await readWorkbook(data);
   for (const { odd, formulas } of sheets) for (const cell of formulas) odd!.set(cell, "is worked out by a formula in the file");
-  const { changes, leftOut, total } = changesFor(sheets, strings, languages, base, unnamed, checkText);
+  const { changes, leftOut, total } = changesFor(sheets, strings, languages, base, unnamed, deleted, checkText);
   const texts = new Map<string, string>();
   sheets.forEach((sheet, i) => {
-    if (changes[i].cells.size || changes[i].rows.length) texts.set(sheet.path, editSheet(sheet, changes[i]));
+    if (changes[i].cells.size || changes[i].rows.length || changes[i].gone.size) texts.set(sheet.path, editSheet(sheet, changes[i]));
   });
   return { data: texts.size ? await zip.replace(texts) : data, leftOut, total };
 }

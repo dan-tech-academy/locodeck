@@ -89,6 +89,8 @@ For scripts and for your bill, three things change in 0.9.0:
 
 Version 0.10.0 brings [comments and notifications](/docs/comments). `0021_comments_notifications.sql` only adds tables, so apply it before you deploy. If your instance sends email, it now also sends some about comments: look at [their limit](#turn-on-email) first.
 
+It also reads and writes [nineteen file formats](/docs/file-formats) in place of nine. `pull` now changes JSON, CSV, PO and XLIFF files in place, where it wrote them anew before, and an import with more than 10 MB of `data` answers 413.
+
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.

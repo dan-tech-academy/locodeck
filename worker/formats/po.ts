@@ -4,7 +4,7 @@ import type { Edit, FileEntry, FileStrings, LeftOut, WrittenFile } from "../mobi
 import { err } from "../util.ts";
 import { formsFor, headerOf, messageOf, readRule, ruleOf } from "./plural-forms.ts";
 import type { PluralRule } from "./plural-forms.ts";
-import { noteIn, sourceIn, textIn } from "./types.ts";
+import { leavesFile, noteIn, sourceIn, textIn } from "./types.ts";
 import type { Task } from "./types.ts";
 
 // ---------- texts ----------
@@ -254,7 +254,7 @@ export function writePo(data: string | null, task: Task): WrittenFile {
       readable = false;
     }
     if (!text) {
-      if (isBase || !now || !readable || entry.fuzzy || !task.isGone(key)) continue;
+      if (!now || !readable || entry.fuzzy || !leavesFile(task, key)) continue;
       // The entry comes from the code. What the project does not have any more goes as a whole.
       if (strings.has(key)) for (const { start, end } of entry.texts.values()) edits.push({ start, end, text: '""' });
       else edits.push({ start: entry.start, end: entry.end + (/^(?:[ \t]*\r?\n){1,2}/.exec(file.slice(entry.end, entry.end + 80))?.[0].length ?? 0), text: "" });

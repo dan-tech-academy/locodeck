@@ -315,22 +315,41 @@ test("of two people with one name the one who was picked is named", { skip: SKIP
   await s.close();
 });
 
-test("the filter finds the strings with open threads, and choosing all of them holds to it", { skip: SKIP, timeout: 60_000 }, async () => {
-  const world = await newWorld(TEXTS);
+test("the filter finds the strings with open threads", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld({ ...TEXTS, "trip.soon": { en: "Soon" } });
   await say(world, world.owner, { key: "home.buy", language: "vi", text: "One" });
   await say(world, world.owner, { key: "trip.late", text: "Two" });
+  await say(world, world.owner, { key: "trip.soon", language: "en", text: "On the source text" });
   await say(world, world.owner, { key: "home.seat", language: "ja", text: "In a language that is not shown" });
   const s = await open(world.owner, world.slug, "/translations?langs=vi");
   await s.page.locator('[data-filter="talk"]').click();
-  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 2);
+  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 3);
   assert.match(s.page.url(), /comments=open/);
-  assert.ok(s.asked.some((a) => a.includes("/translations/matrix?languages=vi&") && a.includes("&comments=open")));
   await s.page.reload();
-  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 2);
+  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 3);
   assert.equal(await s.page.locator('[data-filter="talk"]').getAttribute("aria-pressed"), "true");
   await s.page.locator('[data-filter="missing"]').click();
-  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 1);
+  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 2);
   assert.doesNotMatch(s.page.url(), /comments=/);
+  await s.close();
+});
+
+test("choosing all strings with open threads takes those that the list has, also one that is asked about in the source language", { skip: SKIP, timeout: 90_000 }, async () => {
+  const keys = Array.from({ length: 102 }, (_, i) => `k.${String(i).padStart(3, "0")}`);
+  const world = await newWorld(Object.fromEntries([...keys, "z.quiet"].map((key) => [key, { en: "Text", vi: "Chữ" }])));
+  // two people, as one may not ask for that much in ten seconds
+  const askers = [world.owner, await world.join("Mai", "edit")];
+  await Promise.all(askers.map(async (who, n) => {
+    for (const [i, key] of keys.entries()) if (i % 2 === n) await say(world, who, { key, language: i === 101 ? "en" : "vi", text: "Is this right?" });
+  }));
+  const s = await open(await world.join("Lan", "manage"), world.slug, "/translations?langs=vi&comments=open");
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.page.getByRole("button", { name: "Choose all 102" }).click();
+  await s.page.locator('[data-act="tag"]').click();
+  await s.page.getByRole("combobox", { name: "Tags" }).fill("asked");
+  await s.page.locator(".asks [type=submit]", { hasText: "Tag 102" }).click();
+  await s.message("102 strings tagged");
+  assert.deepEqual((await world.project.ok("GET", "/tags")).data, [{ tag: "asked", keys: 102 }]);
   await s.close();
 });
 

@@ -505,6 +505,8 @@ export async function render(ctx) {
   const looked = () => (shown.length ? shown : [base.tag]);
   // the languages whose texts come with their findings: the shown ones, and the source for whoever may change it
   const checked = () => (writesBase ? [...shown, base.tag] : looked());
+  // the languages that the filter looks at: those the list is asked for
+  const filtered = () => (byState() ? looked() : checked());
   // whether what there is to fix in the source text is listed as well
   const fixesSource = () => writesBase && (sourceCounts || !shown.length);
   // whether the filter is for the state of translations, which the source has none of
@@ -513,7 +515,7 @@ export async function render(ctx) {
   // another one is chosen meanwhile. `languages` says which texts to bring along where the filter leaves
   // that open, ten of them at the most.
   const listPaths = () => {
-    const [free, seen] = [!looksAtTexts(), byState() ? looked() : checked()];
+    const [free, seen] = [!looksAtTexts(), filtered()];
     const held = `${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}`;
     return (limit, from, languages = null) =>
       projectPath(slug, `/translations/matrix?languages=${enc((languages && free ? languages.slice(0, MOST_SHOWN) : seen).join(","))}&limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
@@ -526,7 +528,7 @@ export async function render(ctx) {
     ...(filter === "missing" ? { missing: true } : {}),
     ...(STATES[filter] ? { state: STATES[filter] } : {}),
     ...(filter === "talk" ? { comments: "open" } : {}),
-    ...(looksAtTexts() ? { languages: looked() } : {}),
+    ...(looksAtTexts() ? { languages: filtered() } : {}),
   });
   // What reads a page of the list with what the checks found, `from` where the one before ended. For what there
   // is to fix the strings are looked through twice, for errors and then for warnings, a limited number at a

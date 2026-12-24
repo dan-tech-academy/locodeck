@@ -234,7 +234,11 @@ export function writeXliff(data: string | null, task: Task): WrittenFile {
       if (isSource && !unit.target && unit.source) edits.push(contentEdit(file, unit.source, checkedInline(text)));
       else edits.push(...targetEdits(file, unit, checkedInline(text), null));
     },
-    remove: (key) => edits.push(dropTarget(file, found.get(key)!.target!)),
+    // A unit without a target is one to translate, which a deleted string is not
+    remove(key) {
+      const { node, target } = found.get(key)!;
+      edits.push(target && !task.deleted.has(key) ? dropTarget(file, target) : removeLines(file, node.start, node.end, null, /(?!)/));
+    },
     add(key, text) {
       const note = noteIn(task, key);
       const limit = task.limits.get(key);

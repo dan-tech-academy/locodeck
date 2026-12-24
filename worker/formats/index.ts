@@ -16,6 +16,7 @@ import { readProperties, writeProperties } from "./properties.ts";
 import { readResx, writeResx } from "./resx.ts";
 import { readStringsdict, writeStringsdict } from "./stringsdict.ts";
 import type { Contents } from "./table.ts";
+import type { Deleted } from "./table.ts";
 import { plainTag, sameTag } from "./types.ts";
 import type { ProjectString, Task } from "./types.ts";
 import { readXliff, writeXliff } from "./xliff.ts";
@@ -57,6 +58,9 @@ export type WriteOptions = {
   source?: FileData | null;
   // the namespace of the strings in a file that names none
   namespace?: string;
+  // the strings that somebody deleted in the project. They leave the file, also that of the base language.
+  // Only the files of phone apps keep them, as an app whose code names a string is not built without it.
+  deleted?: Deleted;
 };
 
 export type FileFormat = {
@@ -164,7 +168,7 @@ function byKey(all: ProjectString[], languages: string[]): { strings: ProjectStr
 
 const mapOf = (strings: ProjectString[]): Strings => new Map(strings.map(({ key, texts }) => [key, texts]));
 
-function oneLanguage(id: FormatId, extension: string, contentType: string, { read, write }: OneLanguage): FileFormat {
+function oneLanguage(id: FormatId, extension: string, contentType: string, { read, write }: OneLanguage, ofPhoneApp = false): FileFormat {
   return {
     id,
     extension,
@@ -173,7 +177,7 @@ function oneLanguage(id: FormatId, extension: string, contentType: string, { rea
     holds: "one",
     contents: null,
     read: async (data, language, base = language) => read(textOf(data, id), language, base),
-    async write(data, all, languages, base, { source = null } = {}) {
+    async write(data, all, languages, base, { source = null, deleted = [] } = {}) {
       const language = onlyOne(id, languages);
       const text = data === null ? null : textOf(data, id);
       const isNew = isBlank(text);
@@ -190,7 +194,8 @@ function oneLanguage(id: FormatId, extension: string, contentType: string, { rea
       const { strings, leftOut } = byKey(all, [language]);
       const texts = mapOf(strings);
       const isGone = (key: string) => texts.has(key) || (inSource !== null && !inSource.has(key));
-      const written = write(isNew ? null : text, { strings: texts, about: about(strings), limits: limits(strings), language, base, isGone, source: origin });
+      const gone = new Set(ofPhoneApp ? [] : deleted.map(({ key }) => key).filter((key) => !texts.has(key)));
+      const written = write(isNew ? null : text, { strings: texts, about: about(strings), limits: limits(strings), language, base, isGone, deleted: gone, source: origin });
       return { data: (isNew ? markOf(text) : "") + written.data, leftOut: [...written.leftOut, ...leftOut], total: written.total };
     },
   };
@@ -285,9 +290,9 @@ const LIST: FileFormat[] = [
     holds: "all",
     contents: async (data) => csvContents(textOf(data, "csv")),
     read: async (data, language) => readCsv(textOf(data, "csv"), language),
-    async write(data, strings, languages, base, { namespace = "default" } = {}) {
+    async write(data, strings, languages, base, { namespace = "default", deleted } = {}) {
       const text = data === null ? null : textOf(data, "csv");
-      if (!isBlank(text)) return writeCsv(text, strings, listOf(languages), base, namespace);
+      if (!isBlank(text)) return writeCsv(text, strings, listOf(languages), base, namespace, deleted);
       const written = typeof languages === "string" ? writeKeyText(strings, languages, base) : writeCsv(null, strings, languages, base, namespace);
       return { ...written, data: markOf(text) + written.data };
     },
@@ -300,19 +305,19 @@ const LIST: FileFormat[] = [
     holds: "all",
     contents: async (data) => xlsxContents(bytesOf(data, "xlsx")),
     read: async (data, language) => namingBroken(await readXlsx(bytesOf(data, "xlsx"), language)),
-    write: async (data, strings, languages, base, { namespace = "default" } = {}) =>
-      writeXlsx(data === null ? null : bytesOf(data, "xlsx"), strings, listOf(languages), base, namespace),
+    write: async (data, strings, languages, base, { namespace = "default", deleted } = {}) =>
+      writeXlsx(data === null ? null : bytesOf(data, "xlsx"), strings, listOf(languages), base, namespace, deleted),
   },
   whole(oneLanguage("po", "po", "text/plain", { read: (data, language, base) => readPo(data, language, sameTag(language, base)), write: writePo })),
   whole(xliff()),
-  oneLanguage("apple-xliff", "xliff", "application/xliff+xml", { read: readAppleXliff, write: writeAppleXliff }),
+  oneLanguage("apple-xliff", "xliff", "application/xliff+xml", { read: readAppleXliff, write: writeAppleXliff }, true),
   mobile("android-xml", "application/xml"),
   oneLanguage("compose-xml", "xml", "application/xml", {
     read: readCompose,
     write: (data, { strings, language, base, isGone, about }) => writeCompose(data, strings, language, base, isGone, about),
-  }),
+  }, true),
   mobile("ios-strings", "text/plain"),
-  oneLanguage("ios-stringsdict", "stringsdict", "application/xml", { read: readStringsdict, write: writeStringsdict }),
+  oneLanguage("ios-stringsdict", "stringsdict", "application/xml", { read: readStringsdict, write: writeStringsdict }, true),
   mobile("xcstrings", JSON_TYPE, async (data) => catalogContents(textOf(data, "xcstrings"))),
   mobile("arb", JSON_TYPE),
 ];
