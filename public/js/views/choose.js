@@ -12,6 +12,8 @@ export function chooser({ idOf, shown }) {
   let all = null;
   // the one that was pressed last, where a range begins
   let anchor = null;
+  // goes up with every choice that somebody makes
+  let turn = 0;
   const has = (item) => all !== null || picked.has(idOf(item));
   const set = (item, on) => (on ? picked.set(idOf(item), item) : picked.delete(idOf(item)));
   // Of everything one is let go: what stays chosen is what the page can show.
@@ -31,6 +33,10 @@ export function chooser({ idOf, shown }) {
     get items() {
       return [...picked.values()];
     },
+    /** Another number once something else was chosen: what takes a while ends the choice that it began with, and none after it. */
+    get turn() {
+      return turn;
+    },
     /** One press. With `range` all from the one pressed before become what that one is. */
     press(item, range = false) {
       const list = shown();
@@ -38,6 +44,7 @@ export function chooser({ idOf, shown }) {
       const from = range ? ids.indexOf(anchor) : -1;
       const to = ids.indexOf(idOf(item));
       const on = from < 0 ? !has(item) : has(list[from]);
+      turn += 1;
       onlyShown();
       if (from < 0) {
         set(item, on);
@@ -53,13 +60,22 @@ export function chooser({ idOf, shown }) {
     /** The box on top: takes all that are shown, or lets go of everything when it has them. */
     flipShown() {
       if (this.state === "all") return this.clear();
+      turn += 1;
       for (const item of shown()) set(item, true);
     },
     takeEverything(total) {
+      turn += 1;
       all = total;
       picked.clear();
     },
+    /** How many everything is by now. Of nothing there is nothing to choose, and what comes later is not chosen by itself. */
+    recount(total) {
+      if (all === null) return;
+      if (total) all = total;
+      else this.clear();
+    },
     clear() {
+      turn += 1;
       all = null;
       anchor = null;
       picked.clear();
@@ -155,19 +171,21 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
     get asking() {
       return !ask.hidden;
     },
+    /** What runs now, as the bar says it, or "". */
     get running() {
-      return Boolean(running);
+      return running?.say || "";
     },
     /**
      * Shows an action that takes a while. `job` gets { going, step, wait }: `going()` is false once it was
      * stopped, `step(done, note, of)` moves it along, with another total when that is known only now, and
-     * `wait` hears of the pauses that the server asks for.
+     * `wait` hears of the pauses that the server asks for. With `keep` the panel that is open belongs to
+     * something else, and stays with what was typed in it.
      */
-    async run({ say, total, stop = true, back = false }, job) {
+    async run({ say, total, stop = true, back = false, keep = false }, job) {
       const [row, run, water] = [$(".dock__row"), $("[data-run]"), $("[data-run] .wave").style];
       const held = bar.contains(document.activeElement);
       const meter = $(".dock__say");
-      running = { stopped: false };
+      running = { say, stopped: false };
       const mine = running;
       const step = (done, note = "", of = total) => {
         const n = Math.min(done, of);
@@ -180,7 +198,7 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
         $("[data-note]").hidden = !note;
         $("[data-note]").textContent = note;
       };
-      self.close();
+      if (!keep) self.close();
       row.hidden = true;
       run.hidden = false;
       bar.hidden = false;

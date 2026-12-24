@@ -4,7 +4,7 @@
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
 import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { createShell } from "./shell.js";
-import { clearSession, getAuthConfig, getProject, invalidateProject, invalidateProjects, logout, servedData } from "./session.js";
+import { clearSession, getAuthConfig, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
@@ -146,6 +146,8 @@ async function render() {
     navigate,
     // a page that was left has nothing to draw again
     rerender: () => (controller.signal.aborted ? undefined : render()),
+    // a page that shows a project's strings, or figures of them, puts here how it reads them anew in place
+    refresh: null,
   };
   current = { controller, ctx, saves };
 
@@ -246,6 +248,9 @@ onRefused((err, slug) => {
     .then((detail) => toast("You can’t do that now", { type: "error", detail }));
   return true;
 });
+
+// In place, so what is typed or runs there goes on.
+onTakenBack((slug) => (current?.ctx.params.slug === slug ? current.ctx.refresh?.() : undefined));
 
 installGlobalUi();
 startRouter(render, { page: page || "/" });

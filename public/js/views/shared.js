@@ -2,13 +2,13 @@
 // filling with machine translation, and loading the project a page is about.
 import { api, projectPath, enc } from "../api.js";
 import { getProject, ensureListed, invalidateProject } from "../session.js";
-import { fmtNumber, fold, html, setHtml, slugify } from "../ui/dom.js";
+import { fmtNumber, fold, html, plural, setHtml, slugify } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape } from "../ui/look.js";
-import { toast } from "../ui/toast.js";
 import { coverageParts, emptyState } from "../ui/widgets.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
 import { termsIn } from "../terms.js";
+import { outcome } from "./undo.js";
 
 // ---------- names ----------
 
@@ -387,8 +387,9 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
 // and is null for one that is not in the project any more; `onStep` hears of every answer, `onChange`
 // of every move, `onStuck` of a language that still misses strings after its turn (no text in the
 // base language, or none the model can do) and of the namespace it was filled in, and `onEnd` of the
-// end.
-export function languageFiller({ slug, signal, missing, onStep, onChange, onStuck, onEnd }) {
+// end, once a message has said what was filled, with a way back, which `show` can show (undo.js). That
+// message comes on any page: when this one is left, the request on its way is still answered.
+export function languageFiller({ slug, signal, missing, onStep, onChange, onStuck, onEnd, show }) {
   const queue = [];
   const within = new Map();
   let working = false;
@@ -405,6 +406,7 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
     working = true;
     let failed = 0;
     const action = {};
+    const sum = { changed: 0, stopped: false, error: null };
     while (queue.length) {
       const tag = queue[0];
       const only = within.get(tag);
@@ -412,35 +414,40 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
         failed += await fillLanguage(slug, tag, {
           missing: missing(tag) ?? 0,
           only,
-          signal,
           action,
-          keepGoing: () => !stopping,
-          onStep: (res) => missing(tag) !== null && onStep(tag, res),
+          keepGoing: () => !stopping && !signal.aborted,
+          onStep: (res) => {
+            sum.changed += res.translated;
+            if (!signal.aborted && missing(tag) !== null) onStep(tag, res);
+          },
           onWait: (on) => {
             waiting = on;
-            onChange();
+            if (!signal.aborted) onChange();
           },
         });
-        if (!stopping && missing(tag)) onStuck(tag, only);
+        if (!stopping && !signal.aborted && missing(tag)) onStuck(tag, only);
       } catch (err) {
-        if (signal.aborted || err?.name === "AbortError") return;
         // a language that was removed meanwhile has nothing left to fill
         if (missing(tag) !== null) {
-          const m = mtErrorMessage(err);
-          toast(m.title, { type: "error", detail: m.detail, error: err });
+          sum.error = err;
           // what stopped this one would stop the others too
           queue.length = 1;
         }
       }
-      if (signal.aborted) return;
+      sum.stopped ||= stopping || signal.aborted;
+      if (signal.aborted) break;
       queue.shift();
       stopping = false;
       onChange();
     }
     working = false;
-    if (failed) toast(`${fmtNumber(failed)} ${failed === 1 ? "string stays" : "strings stay"} missing`, { type: "info", detail: "The AI had no answer for them." });
-    invalidateProject(slug);
-    await onEnd();
+    if (sum.changed) invalidateProject(slug);
+    // of a page that was left only what it did is still news
+    if (signal.aborted && !sum.error?.told) sum.error = null;
+    if (sum.changed || !signal.aborted) {
+      outcome({ ...sum, operation: action.operation }, { slug, action: "translate", detail: failed ? `${plural(failed, "text stays", "texts stay")} missing, as the AI had no answer` : "", show });
+    }
+    if (!signal.aborted) await onEnd();
   };
   return {
     queue,

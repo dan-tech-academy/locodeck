@@ -1,14 +1,15 @@
 // Taking an action back: the message with Undo that follows it, and the actions of the last day, which can
 // be taken back once the message is gone. The server keeps what a text or a string was before
 // (worker/operations.ts) and leaves alone what somebody changed since.
-import { api, enc, projectPath } from "../api.js";
+import { api, enc, isRefused, projectPath } from "../api.js";
 import { may, mayWrite } from "../rights.js";
+import { takenBack } from "../session.js";
 import { fmtNumber, html, modKey, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, wave } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
 import { bones, errorBox, setBusy, share } from "../ui/widgets.js";
-import { langName, patiently } from "./shared.js";
+import { langName, mtErrorMessage, patiently } from "./shared.js";
 import { openSurface } from "./surface.js";
 
 // ---------- in words ----------
@@ -74,24 +75,27 @@ async function takeBack(slug, id, step) {
   }
 }
 
+// the actions that are being taken back now: the message and the list of the last day can both ask for one
+const going = new Set();
+
 /**
- * Takes an action back and says what went back and what stayed. `show({ total }, job)` can show it happen,
- * and `onBack(sum)` brings the page up to date. False when the server refused.
+ * Takes an action back and says what went back and what stayed. `show({ total }, job)` can show it happen.
+ * The page that is there by then is brought up to date, and `onBack()` runs after that.
  */
 export async function undo({ slug, operation, action, changed = 0, show = (_, job) => job({ step() {} }), onBack = () => {} }) {
-  let sum;
+  if (going.has(operation)) return;
+  going.add(operation);
   try {
-    sum = await show({ total: changed }, ({ step }) => takeBack(slug, operation, step));
+    const sum = await show({ total: changed }, ({ step }) => takeBack(slug, operation, step));
+    const { title, detail } = saysBack(action, sum);
+    toast(title, { type: sum.undone ? "success" : "info", detail, duration: detail ? 9000 : undefined });
   } catch (err) {
     toastError(err, "Didn’t undo");
-    // some of it can be back already
-    onBack(null);
-    return false;
+  } finally {
+    going.delete(operation);
   }
-  const { title, detail } = saysBack(action, sum);
-  toast(title, { type: sum.undone ? "success" : "info", detail, duration: detail ? 9000 : undefined });
-  onBack(sum);
-  return true;
+  // also when it failed: some of it can be back already
+  Promise.resolve(takenBack(slug)).then(onBack);
 }
 
 // long enough to read it, think, and get there with the keyboard
@@ -122,6 +126,23 @@ export function doneMessage(title, { detail = "", operation = null, ...how }) {
   return dismiss;
 }
 
+/**
+ * Says what an action did, with a way back, and what ended it early. `sum` is { changed, operation, stopped,
+ * error }, `failed` the title of an error before anything was done, and the rest is what undo() takes.
+ */
+export function outcome({ changed, operation, stopped = false, error = null }, { action, detail = "", failed = "", ...how }) {
+  // where the error is told already, this is all that says that the rest is left
+  const says = [stopped || (changed && error?.told) ? "Stopped before the rest" : "", detail].filter(Boolean).join(". ");
+  // whoever may not do it any more may not take it back either
+  if (changed) doneMessage(saysDone(action, changed), { detail: says, action, operation: isRefused(error) ? null : operation, changed, ...how });
+  else if (!error) toast("Nothing changed", { type: "info", detail: says });
+  if (!error) return;
+  if (action === "translate") {
+    const m = mtErrorMessage(error);
+    toast(m.title, { type: "error", detail: changed ? m.detail.replace("Your strings are unchanged.", "The rest is unchanged.") : m.detail, error });
+  } else toastError(error, changed ? "Stopped before the rest" : failed);
+}
+
 // ---------- the actions of the last day ----------
 
 const languageMarks = (tags) => html`${(tags || []).map((tag) => html`<i class="may__in ${langClass(tag)}" data-tip="${langName({ tag })}">${tag}</i>`)}`;
@@ -132,8 +153,8 @@ const operationRow = (op, mine) => html`<li class="did${op.undone_at ? " is-back
   ${op.undone_at ? html`<span class="t-label">Undone</span>` : mine ? html`<button type="button" class="btn btn--sm" data-undo>${icon("undo")}<span>Undo</span></button>` : ""}
 </li>`;
 
-/** Opens the actions of the last day beside a button. `onBack` runs after one was taken back. */
-export function openLastActions(trigger, { slug, project, signal, onBack }) {
+/** Opens the actions of the last day beside a button. */
+export function openLastActions(trigger, { slug, project, signal }) {
   const { access, languages } = project;
   // whoever did it may take it back, and whoever manages; both only what they still have the right to do
   const mayUndo = (op) => {
@@ -159,7 +180,7 @@ export function openLastActions(trigger, { slug, project, signal, onBack }) {
     if (!btn) return;
     const op = ops.find((o) => o.id === btn.closest("[data-id]").dataset.id);
     setBusy(btn, true);
-    await undo({ slug, operation: op.id, action: op.action, changed: op.changed, onBack });
+    await undo({ slug, operation: op.id, action: op.action, changed: op.changed });
     if (surface.signal.aborted) return;
     await load();
     if (!surface.signal.aborted && !surface.el.contains(document.activeElement)) surface.el.focus({ preventScroll: true });
