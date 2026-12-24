@@ -54,6 +54,7 @@ test("the model gets the key, its description, the app and the words of the glos
   ]);
   assert.match(system, /from English \(en\) to Brazilian Portuguese \(pt-BR\)/);
   assert.match(system, /^About the app: A night bus for students$/m);
+  assert.match(system, /^- Write in digits every number that the text has in digits/m);
   assert.match(system, /^- "stop" \(where a bus halts\): "trạm"$/m);
   assert.match(system, /^- "Night Pass": never translate it/m);
   assert.doesNotMatch(system, /seat/);
