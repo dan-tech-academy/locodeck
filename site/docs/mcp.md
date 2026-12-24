@@ -1,6 +1,6 @@
 ---
 title: MCP server for translations: Claude, ChatGPT, Cursor
-description: Give an AI agent the address https://locodeck.app/mcp and it reads, writes, translates and checks your strings. Set-up for each app and all 33 tools.
+description: Give an AI agent the address https://locodeck.app/mcp and it reads, writes, translates and checks your strings. Set-up for each app and all 37 tools.
 heading: One address for every agent.
 label: MCP server
 summary: Connect Claude, ChatGPT, Cursor and VS Code.
@@ -8,7 +8,7 @@ updated: 2026-12-24
 next: /features/mcp-server, /docs/agent-setup, /blog/mcp-for-localization
 ---
 
-Add `https://locodeck.app/mcp` to your AI app as a remote MCP server and sign in when it asks. The agent can then list, write, translate, review and check the strings of your projects with 33 tools, under the same rules as the REST API.
+Add `https://locodeck.app/mcp` to your AI app as a remote MCP server and sign in when it asks. The agent can then list, write, translate, review and check the strings of your projects with 37 tools, under the same rules as the REST API.
 
 ## Connect your app
 
@@ -118,6 +118,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | `list_members` | read | Lists the people of a project and what each can do there |
 | `list_comments` | read | Lists what people asked and answered about the strings: open threads, or closed ones too with `state` |
 | `list_notifications` | read | Lists what is new for you: comments, texts that wait and invites |
+| `list_deliveries` | read | Lists the [public addresses](/docs/delivery) where apps get strings, or shows one with its versions |
 | `create_project` | write | Makes a project. Its ID comes from the name, unless you give one. |
 | `update_project` | write | Renames a project, says what the app is, sets what the memory does and how much each check matters, or turns automatic translation on or off |
 | `update_glossary` | write | Adds, changes and deletes up to 100 glossary terms at once, all of them or none |
@@ -134,6 +135,9 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | `ignore_finding` | write | Puts a finding that is no mistake out of sight, or brings it back |
 | `add_comment` | write | [Asks about a string](/docs/comments), or answers in a thread. Whoever it names hears of it. |
 | `resolve_comment` | write | Closes a thread, or opens it again |
+| `create_delivery` | write | Puts strings at a public address of their own, where an app gets them without a key |
+| `publish_delivery` | write | Publishes what the project has now |
+| `bring_back_version` | write | Shows an older version at the address again, until `publish_delivery` |
 | `import_translations` | write | Reads a file in any of the nine formats |
 | `set_member_access` | write | Changes what someone can do in a project of yours |
 | `invite_member` | write | Makes a link that invites someone to a project of yours |
@@ -148,6 +152,8 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 `run_qa` with `spelling: true` spends [credits](/docs/plans-and-limits#ai-credits). Its first call reads nothing and says how many texts there are and what they cost, and it goes on with `confirm: true`. A call reads up to 20 texts.
 
 An agent that does not know what a string means can ask instead of guessing: `add_comment` with `@` and a name puts the question to that person, and `list_comments` has the answer later. The comment stands under the name of the app, or under yours with a personal token. `list_translations`, `run_qa` and the filter of `bulk_update` take `comments: "open"` for the strings that somebody asked about.
+
+`create_delivery`, `publish_delivery` and `bring_back_version` take the right to manage the project. What an agent publishes there is public. No tool deletes a delivery or gives it another address, as apps would lose their strings: do that in the dashboard or with [the CLI](/docs/cli#deliveries).
 
 No tool imports, exports or deletes the entries of the memory that came from files. Do that under Memory in the dashboard or with [the CLI](/docs/translation-memory#bring-a-tmx-file).
 

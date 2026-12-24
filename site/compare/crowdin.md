@@ -32,7 +32,7 @@ Pick Crowdin when many translators, a community or outside agencies work on your
 | What counts | Words in every language, base included | Source words times target languages |
 | People | $9 each, whatever [they may do](/docs/teams#what-members-can-do) | Translators free; managers are extra on Pro, 5 included on Team |
 | AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
-| MCP server | 33 tools, sign in or use a key | Yes, sign in or use a token |
+| MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Team, $450 a month billed yearly |
 | QA checks | Every plan | Every plan; custom checks from Team |
 | Glossary | Every plan, up to 500 words | Every plan |

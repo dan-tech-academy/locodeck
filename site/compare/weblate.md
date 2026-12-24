@@ -36,7 +36,7 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 | License | MIT | GPLv3 or later |
 | Self-hosting | Free, on your Cloudflare account | Free, on your own server; support is optional |
 | AI translation | Built in: Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
-| MCP server | 33 tools | None found in its docs; a community project has one |
+| MCP server | 37 tools | None found in its docs; a community project has one |
 | In-context editing | Yes | None found in its docs; screenshots and nearby strings show context |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Many more, for each format, with some automatic fixes |
 | Glossary | Every plan, up to 500 words | Yes |
