@@ -3,68 +3,13 @@
 // same routes in process, where the model is played by a function (test/sqlite-d1.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { BASE, call, names, newProject, signUp } from "./strings-api.mjs";
-import { NO_SQLITE, database, model, mounted } from "./sqlite-d1.mjs";
+import { NO_SQLITE, database, model } from "./sqlite-d1.mjs";
+import { NO_TERMINAL, addString, bodyOf, instance, serve, shell } from "./cli-shell.mjs";
 
-const CLI = fileURLToPath(new URL("../cli/bin/locodeck.mjs", import.meta.url));
 const owner = await signUp("cli-owner");
-
-// `script` runs a command on a terminal of its own; without it nothing can be asked
-const NO_TERMINAL = (process.platform !== "linux" || spawnSync("script", ["--version"]).status !== 0) && "needs `script` of util-linux";
-
-function start(command, args, { stdin = "", ...options }) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, options);
-    let [stdout, stderr] = ["", ""];
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stdout, stderr }));
-    child.stdin.end(stdin);
-  });
-}
-
-// The CLI of somebody signed in as `user`, in a folder and with a config of its own. `keys` are the project
-// API keys saved there.
-function shell(p, user, { base = BASE, keys = {}, link = null } = {}) {
-  const cwd = mkdtempSync(join(tmpdir(), "locodeck-strings-"));
-  mkdirSync(join(cwd, ".locodeck"));
-  writeFileSync(join(cwd, ".locodeck", "config.json"), JSON.stringify({ base_url: base, token: user.token, api_keys: { [base]: keys } }));
-  if (link) writeFileSync(join(cwd, ".locodeck.json"), JSON.stringify({ project: p.slug, base_url: base, ...link }));
-  const env = { ...process.env, HOME: cwd, LOCODECK_BASE_URL: base, LOCODECK_PROJECT: p.slug };
-  delete env.LOCODECK_API_KEY;
-  const run = (...args) => start(process.execPath, [CLI, ...args], { cwd, env });
-  return {
-    run,
-    // what a command that works says, with nothing on stderr
-    text: async (...args) => {
-      const res = await run(...args);
-      assert.deepEqual([res.status, res.stderr], [0, ""], `${args.join(" ")}: ${res.stdout}`);
-      return res.stdout;
-    },
-    json: async (...args) => {
-      const res = await run(...args, "--json");
-      assert.equal(res.status, 0, `${args.join(" ")}: ${res.stdout}${res.stderr}`);
-      return JSON.parse(res.stdout);
-    },
-    fails: async (status, ...args) => {
-      const res = await run(...args, "--json");
-      assert.equal(res.status, status, `${args.join(" ")}: ${res.stdout}${res.stderr}`);
-      return JSON.parse(res.stdout).error;
-    },
-    // what a terminal shows when this is typed there
-    typed: (stdin, ...args) => {
-      const line = [process.execPath, CLI, ...args].map((word) => `'${word}'`).join(" ");
-      return start("script", ["-qefc", line, "/dev/null"], { cwd, env, stdin });
-    },
-  };
-}
 
 // Every string by its name: its tags, and "text state" in each language.
 async function strings(p) {
@@ -90,18 +35,6 @@ async function accept(url, user) {
   const link = new URL(url.replace("/#/", "/"));
   const { status, body } = await call(user.token, "POST", `/v1/invites/${link.pathname.split("/").pop()}/accept`, { token: link.searchParams.get("t") });
   assert.equal(status, 200, `${url} ${JSON.stringify(body)}`);
-}
-
-// Serves `answer` on a port of its own.
-async function serve(answer) {
-  const server = createServer(answer);
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return { base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
-}
-async function bodyOf(req) {
-  let body = "";
-  for await (const part of req) body += part;
-  return body || undefined;
 }
 
 const operationIn = (text) => /^to undo it within 24 hours: locodeck undo ([0-9a-f-]{36})$/.exec(text.trimEnd().split("\n").at(-1))?.[1];
@@ -605,35 +538,6 @@ test("what a person's right does not allow is refused with the reason, and chang
   assert.deepEqual(await strings(p), before);
   assert.equal((await me.json("bulk", "copy", "en", "--lang", "vi", "--only-missing", "--all")).changed, 1);
 });
-
-// The real routes with the AI played by `ai`, served as an instance.
-async function instance(db, ai, vars = {}) {
-  const { Hono } = await import("hono");
-  const [{ catalogRoutes }, { transferRoutes }, { bulkRoutes }] = await Promise.all(["catalog", "transfer", "bulk"].map((file) => import(`../worker/routes/${file}.ts`)));
-  const app = mounted("/v1/projects", new Hono().route("/", catalogRoutes).route("/", transferRoutes).route("/", bulkRoutes));
-  const asked = [];
-  const server = await serve(async (req, res) => {
-    const body = await bodyOf(req);
-    if (req.url === "/v1/health") return res.end(JSON.stringify({ ok: true, version: "0.8.0" }));
-    if (req.url.endsWith("/translate")) asked.push(JSON.parse(body));
-    const background = [];
-    const bindings = { ...vars, DB: db, AI: ai };
-    const answer = await app.request(req.url, { method: req.method, headers: { "content-type": "application/json" }, body }, bindings, {
-      waitUntil: (work) => background.push(work),
-      passThroughOnException() {},
-    });
-    const text = await answer.text();
-    await Promise.all(background);
-    res.writeHead(answer.status, { "content-type": "application/json" }).end(text);
-  });
-  return { ...server, asked, me: shell({ slug: "core" }, { token: "anything" }, { base: server.base }) };
-}
-function addString(db, namespace, key, texts) {
-  const id = `${namespace}-${key}`;
-  db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, 'project-1', ?, ?)").run(id, namespace, key);
-  const add = db.sqlite.prepare("INSERT INTO translations (id, key_id, language_id, text, state) VALUES (?, ?, ?, ?, 'translated')");
-  for (const [tag, text] of Object.entries(texts)) add.run(`${tag}-${id}`, id, `lang-${tag}`, text);
-}
 
 test("bulk fill has the AI write what is missing, language by language, as one operation", { skip: NO_SQLITE }, async () => {
   const db = database();

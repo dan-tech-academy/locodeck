@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// locodeck CLI — zero-dependency, agent-friendly: all commands support --json, and only `bulk` asks a
-// question, on a terminal alone, before it takes away what the app shows
+// locodeck CLI — zero-dependency, agent-friendly: all commands support --json, and a question comes on a
+// terminal alone, before something takes away what the app shows, spends credits or cannot be undone
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
@@ -18,10 +18,10 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes", "ignored", "spelling", "fix", "undo"]);
 
 // flags whose value can be several, with commas between
-const LIST_FLAGS = ["tag", "lang", "keys", "state", "events"];
+const LIST_FLAGS = ["tag", "lang", "keys", "state", "events", "code", "checks"];
 
 function parseArgs(argv) {
   const flags = {};
@@ -87,6 +87,9 @@ const out = (data, jsonMode) => {
   }
   return data;
 };
+
+// a text in a cell of a table
+const shortText = (text) => ((text = (text ?? "").replace(/\s+/g, " ")).length > 40 ? `${text.slice(0, 39)}…` : text);
 
 function printTable(rows, columns) {
   if (rows.length === 0) {
@@ -1156,6 +1159,7 @@ commands.languages = async ({ flags, positional, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const project = resolveProject(flags, jsonMode);
   const sub = positional[0] || "list";
+  if (sub === "note") return languageNote({ flags, words: positional.slice(1), project, token, baseUrl, jsonMode });
   const path = `/v1/projects/${encodeURIComponent(project)}/languages`;
   const list = async () => (await call("GET", path, { token, baseUrl, jsonMode })).data;
 
@@ -1199,8 +1203,27 @@ commands.languages = async ({ flags, positional, jsonMode }) => {
     out({ project, results }, jsonMode);
     return;
   }
-  die(`unknown languages subcommand '${sub}' (list, add)`, 2, jsonMode);
+  die(`unknown languages subcommand '${sub}' (list, add, note)`, 2, jsonMode);
 };
+
+// What a translator into a language has to know: shown, or changed when there is a text.
+async function languageNote({ flags, words: [tag, note, ...rest], project, token, baseUrl, jsonMode }) {
+  onlyFlags("languages note", flags, GLOBAL_FLAGS, jsonMode);
+  if (!tag || rest.length) die('usage: locodeck languages note <tag> ["<text>"]. Put quotes around the text; an empty one takes the note away', 2, jsonMode);
+  await requireInstanceVersion(MEMORY_VERSION, "languages note", { baseUrl, jsonMode });
+  const path = `/v1/projects/${encodeURIComponent(project)}/languages`;
+  if (note === undefined) {
+    const { data } = await call("GET", path, { token, baseUrl, jsonMode });
+    const language = data.find((l) => sameLanguage(l.tag, tag));
+    if (!language) die(`not in project '${project}': ${tag}`, 1, jsonMode, { code: "not_found" });
+    if (!jsonMode) process.stdout.write(`${language.note || `no note for ${language.tag}`}\n`);
+    return out({ project, language: language.tag, note: language.note }, jsonMode);
+  }
+  const text = note.trim();
+  await call("PATCH", `${path}/${encodeURIComponent(tag)}`, { token, baseUrl, jsonMode, body: { note: text } });
+  if (!jsonMode) process.stdout.write(`note ${text ? "saved" : "cleared"} for ${tag}\n`);
+  out({ project, language: tag, note: text }, jsonMode);
+}
 
 const GLOBAL_FLAGS = ["project", "base-url", "api-key", "token", "json"];
 const PULL_FLAGS = ["file", "lang", "dir", "format", "namespace", "tag", "state", ...GLOBAL_FLAGS];
@@ -1221,8 +1244,7 @@ commands.pull = async ({ flags, jsonMode }) => {
   if (Object.keys(only).length) await requireInstanceVersion(TAGS_VERSION, "pull with --tag or --state", { baseUrl, jsonMode });
   if (only.tag !== undefined) {
     // a tag that no string has would empty the files
-    const { data } = await call("GET", `/v1/projects/${encodeURIComponent(project)}/keys?${new URLSearchParams({ tag: only.tag, namespace, limit: "1" })}`, { token, baseUrl, jsonMode });
-    if (!data.length) die(`no string in '${namespace}' of project '${project}' fits --tag ${only.tag}: no file was written`, 1, jsonMode, { code: "not_found" });
+    await requireStrings({ tag: only.tag, namespace }, ": no file was written", { token, baseUrl, project, jsonMode });
   }
   if (APP_FILES[format]) return pullApp({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode });
 
@@ -1365,11 +1387,13 @@ const PUSH_SWITCHES = ["missing", "prune", "dry-run", "force"];
 const PUSH_FLAGS = [...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "tag", ...GLOBAL_FLAGS];
 // The first version whose import knows these switches, the first one that reads the files of phone
 // apps, the first one with a glossary and a text about the app, the first one with tags, actions on many
-// strings, the trash and rights, and the keys one request deletes at most.
+// strings, the trash and rights, the first one with the translation memory, notes of languages and checks that
+// are errors or warnings, and the keys one request deletes at most.
 const SAFE_PUSH_VERSION = "0.3.0";
 const APP_FILES_VERSION = "0.3.0";
 const GLOSSARY_VERSION = "0.6.0";
 const TAGS_VERSION = "0.8.0";
+const MEMORY_VERSION = "0.9.0";
 const DELETE_KEYS_MAX = 500;
 
 // Where a mistyped flag would do more than was meant, it stops the command instead of being passed over.
@@ -1389,7 +1413,7 @@ async function requireInstanceVersion(version, what, { baseUrl, jsonMode }) {
   });
 }
 
-const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+const count = (n, noun, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`;
 
 commands.push = async ({ flags, positional, jsonMode }) => {
   needValues(flags, ["tag"], jsonMode);
@@ -1583,6 +1607,22 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   out({ project, ...(dryRun ? { dry_run: true } : {}), results, ...(prune ? { pruned_keys: pruned } : {}), ...(operation ? { operation } : {}) }, jsonMode);
 };
 
+const hasStrings = async (filter, { token, baseUrl, project, jsonMode }) =>
+  (await call("GET", `/v1/projects/${encodeURIComponent(project)}/keys?${new URLSearchParams({ ...filter, limit: "1" })}`, { token, baseUrl, jsonMode })).data.length > 0;
+
+// Whether a string has this very name.
+async function isString(key, namespace, { token, baseUrl, project, jsonMode }) {
+  if (key.length > 500) return false;
+  const rows = await allRows(`/v1/projects/${encodeURIComponent(project)}/keys?${new URLSearchParams({ namespace, q: key })}`, { token, baseUrl, jsonMode });
+  return rows.some((row) => row.key === key);
+}
+
+// A tag that no string has, such as one with a slip in it, is not the same as nothing to say.
+async function requireStrings({ tag, namespace }, after, options) {
+  if (await hasStrings({ tag, ...(namespace ? { namespace } : {}) }, options)) return;
+  die(`no string in ${namespace ? `'${namespace}' of ` : ""}project '${options.project}' fits --tag ${tag}${after}`, 1, options.jsonMode, { code: "not_found" });
+}
+
 // An older instance would pass over --tag, and answer with everything.
 async function tagFilter(command, flags, { baseUrl, jsonMode }) {
   needValues(flags, ["tag"], jsonMode);
@@ -1636,6 +1676,9 @@ function deferredNote(count, res, baseUrl) {
     `credits renew at ${credits.period_end}, and credit packs are at ${baseUrl}/#/billing)\n`
   );
 }
+
+const onlyFromMemory = ({ translated, from_memory: known }) => known > 0 && known === translated;
+const memoryNote = (known) => (known ? ` (${known} from the memory, without credits)` : "");
 
 // The most calls of one run, the most strings one call takes, and the most it passes over.
 const TRANSLATE_CALLS = 50;
@@ -1711,6 +1754,7 @@ commands.translate = async ({ flags, jsonMode }) => {
   // and would come first again, so the calls after that pass over them.
   const failed = new Set();
   let total = 0;
+  let fromMemory = 0;
   let left = Infinity;
   // every call adds to what the first one began, so that one undo takes the whole run back; null on an
   // instance without undo
@@ -1729,11 +1773,15 @@ commands.translate = async ({ flags, jsonMode }) => {
     res = answer;
     operation = res.operation ?? operation;
     total += res.translated;
+    fromMemory += res.from_memory ?? 0;
     for (const key of res.failed_keys ?? []) failed.add(key);
     // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
     // the AI credits of the project's owner ran short: another call would fail. An answer with nothing done
     // says that nothing can be, unless another call did the same strings.
-    if (res.remaining_missing <= failed.size || res.deferred_keys?.length || !(res.translated || failed.size > known || res.remaining_missing < left)) break;
+    // Where only the memory gave something, AI may have been refused: the next call, for which it has nothing
+    // left, says why.
+    const refused = res.deferred_keys?.length && !onlyFromMemory(res);
+    if (res.remaining_missing <= failed.size || refused || !(res.translated || failed.size > known || res.remaining_missing < left)) break;
     left = res.remaining_missing;
   }
 
@@ -1744,6 +1792,7 @@ commands.translate = async ({ flags, jsonMode }) => {
       language: lang,
       namespace,
       translated: total,
+      from_memory: fromMemory,
       remaining_missing: res.remaining_missing,
       failed_keys: names,
       deferred_keys: deferred,
@@ -1754,7 +1803,7 @@ commands.translate = async ({ flags, jsonMode }) => {
     jsonMode,
   );
   if (jsonMode) return;
-  process.stdout.write(`${lang}: ${total} translated, ${res.remaining_missing} still missing\n`);
+  process.stdout.write(`${lang}: ${total} translated${memoryNote(fromMemory)}, ${res.remaining_missing} still missing\n`);
   if (operation) process.stdout.write(undoHint(operation));
   if (names.length) {
     process.stdout.write(`${count(names.length, "key")} could not be translated. Another run tries again:\n`);
@@ -1764,54 +1813,76 @@ commands.translate = async ({ flags, jsonMode }) => {
   if (deferred.length) process.stderr.write(deferredNote(deferred.length, res, baseUrl));
 };
 
-commands.qa = async ({ flags, jsonMode }) => {
-  const { token, baseUrl } = resolveAuth(flags);
-  const project = resolveProject(flags, jsonMode);
-  const lang = flags.lang;
-  if (!lang) die("usage: locodeck qa --lang <tag> [--namespace ns]", 2, jsonMode);
-  const link = loadLink() || {};
-  const namespace = flags.namespace || link.namespace;
-  const only = await tagFilter("qa", flags, { baseUrl, jsonMode });
-  // a page of 200 findings looks at up to 1,000 keys, so a large project takes few requests
-  const data = [];
-  let res;
-  let cursor = null;
-  do {
-    const qs = new URLSearchParams({ language: lang, limit: "200", ...only, ...(namespace ? { namespace } : {}), ...(cursor ? { cursor } : {}) });
-    res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa?${qs}`, { token, baseUrl, jsonMode });
-    data.push(...res.data);
-    cursor = res.next_cursor;
-  } while (cursor);
-  if (jsonMode) return out({ ...res, data }, jsonMode);
-  if (data.length === 0) {
-    process.stdout.write(`no issues for ${lang}\n`);
-    return;
-  }
-  for (const row of data) {
-    process.stdout.write(`${row.key} [${row.language}]\n`);
-    for (const i of row.issues) process.stdout.write(`  ${i.code}: ${i.detail}\n`);
-  }
-};
+const SETTINGS_USAGE =
+  "usage: locodeck settings [--about <text>] [--auto-mt on|off] [--memory-fill on|off] [--shares-memory on|off], or locodeck settings --checks <check>=error|warning|off|default,... [--lang <tag>]";
+const SEVERITIES = ["error", "warning", "off", "default"];
 
-commands.settings = async ({ flags, jsonMode }) => {
+commands.settings = async ({ flags, positional, jsonMode }) => {
+  // a slip in a flag must not pass for a look at the settings
+  onlyFlags("settings", flags, ["about", "auto-mt", "memory-fill", "shares-memory", "checks", "lang", ...GLOBAL_FLAGS], jsonMode);
+  if (positional.length) die(SETTINGS_USAGE, 2, jsonMode);
+  const switched = (name) => {
+    const value = flags[name];
+    if (value === undefined) return undefined;
+    if (value === true || value === "on" || value === "true") return true;
+    if (["off", "false", "no", "0"].includes(value)) return false;
+    return die(`--${name} takes on or off`, 2, jsonMode);
+  };
+  const body = { auto_mt: switched("auto-mt"), about: flags.about?.trim(), memory_fill: switched("memory-fill"), shares_memory: switched("shares-memory"), checks: chosenChecks(flags, jsonMode) };
+  const changed = Object.keys(body).filter((name) => body[name] !== undefined);
+  if (flags.lang !== undefined) {
+    needValues(flags, ["lang"], jsonMode);
+    if (!body.checks || changed.length > 1) die("--lang says for which language --checks holds: use it with --checks alone", 2, jsonMode);
+    if (listed(flags.lang).length > 1) die("--lang takes one language here", 2, jsonMode);
+  }
   // project settings belong to a signed-in user, the owner or a member; a project API key cannot change them
   const { token, baseUrl } = resolveAuth(flags, { user: true });
   const project = resolveProject(flags, jsonMode);
-  const autoMt = flags["auto-mt"];
-  if (autoMt === undefined && flags.about === undefined) die("usage: locodeck settings [--auto-mt on|off] [--about <text>]", 2, jsonMode);
-  const body = {};
-  if (autoMt !== undefined) body.auto_mt = autoMt === true || autoMt === "on" || autoMt === "true";
-  if (flags.about !== undefined) {
-    body.about = flags.about.trim();
-    await requireInstanceVersion(GLOSSARY_VERSION, "--about", { baseUrl, jsonMode });
-  }
-  await call("PATCH", `/v1/projects/${encodeURIComponent(project)}`, { token, baseUrl, jsonMode, body });
+  const path = `/v1/projects/${encodeURIComponent(project)}`;
+  if (!changed.length) return showSettings(await call("GET", path, { token, baseUrl, jsonMode }), jsonMode);
+
+  const recent = ["memory-fill", "shares-memory", "checks"].find((name) => flags[name] !== undefined);
+  if (recent) await requireInstanceVersion(MEMORY_VERSION, `settings --${recent}`, { baseUrl, jsonMode });
+  else if (body.about !== undefined) await requireInstanceVersion(GLOSSARY_VERSION, "--about", { baseUrl, jsonMode });
+  await call("PATCH", flags.lang === undefined ? path : `${path}/languages/${encodeURIComponent(flags.lang)}`, { token, baseUrl, jsonMode, body });
   if (!jsonMode) {
-    if (body.auto_mt !== undefined) process.stdout.write(`auto-mt ${body.auto_mt ? "on" : "off"} for ${project}\n`);
+    const onOff = (name, on) => on !== undefined && process.stdout.write(`${name} ${on ? "on" : "off"} for ${project}\n`);
+    onOff("auto-mt", body.auto_mt);
     if (body.about !== undefined) process.stdout.write(`about ${body.about ? "saved" : "cleared"} for ${project}\n`);
+    onOff("memory-fill", body.memory_fill);
+    onOff("shares-memory", body.shares_memory);
+    const where = flags.lang === undefined ? project : `${flags.lang} in ${project}`;
+    for (const [code, severity] of Object.entries(body.checks ?? {})) process.stdout.write(`${code}: ${severity ?? (flags.lang === undefined ? "default" : "as the project has it")} for ${where}\n`);
   }
-  out({ project, ...body }, jsonMode);
+  out({ project, ...(flags.lang === undefined ? {} : { language: flags.lang }), ...body }, jsonMode);
 };
+
+// --checks missing_number=off,spelling=error as the API takes it, where null puts one back.
+function chosenChecks(flags, jsonMode) {
+  if (flags.checks === undefined) return undefined;
+  const checks = {};
+  for (const pair of listed(flags.checks)) {
+    const [, code, severity] = /^([^=\s]+)\s*=\s*(\S+)$/.exec(pair) ?? [];
+    if (!SEVERITIES.includes(severity)) die(`--checks takes <check>=${SEVERITIES.join("|")}, and '${pair}' is not that`, 2, jsonMode);
+    if (Object.hasOwn(checks, code)) die(`--checks names ${code} twice`, 2, jsonMode);
+    checks[code] = severity === "default" ? null : severity;
+  }
+  if (!Object.keys(checks).length) die("--checks needs a value", 2, jsonMode);
+  return checks;
+}
+
+function showSettings({ slug, about, auto_mt, memory_fill, shares_memory, checks, languages }, jsonMode) {
+  if (jsonMode) return out({ project: slug, about, auto_mt, memory_fill, shares_memory, checks, languages }, jsonMode);
+  const shown = { about: about || "(nothing)", "auto-mt": auto_mt, "memory-fill": memory_fill, "shares-memory": shares_memory };
+  for (const [name, value] of Object.entries(shown)) {
+    if (value !== undefined) process.stdout.write(`${name.padEnd(13)}  ${value === true ? "on" : value === false ? "off" : value}\n`);
+  }
+  if (!checks) return;
+  // a column for each language that has a severity of its own
+  const own = languages.filter((l) => Object.keys(l.checks).length);
+  process.stdout.write("\n");
+  printTable(Object.entries(checks).map(([check, severity]) => ({ check, severity, ...Object.fromEntries(own.map((l) => [l.tag, l.checks[check]])) })), ["check", "severity", ...own.map((l) => l.tag)]);
+}
 
 const GLOSSARY_USAGE =
   "usage: locodeck glossary [list], locodeck glossary set <term> [--note <text>] [--keep] [--lang <tag> --text <text>], or locodeck glossary rm <term>";
@@ -1975,7 +2046,7 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
   die(`unknown webhooks subcommand '${sub}' (list, add, delete, test, deliveries)`, 2, jsonMode);
 };
 
-// ---------- tags, actions on many strings, the trash and the people of a project ----------
+// ---------- tags and actions on many strings ----------
 
 const listed = (text) => String(text).split(",").map((item) => item.trim()).filter(Boolean);
 
@@ -1984,10 +2055,15 @@ const listedNames = (text) => (String(text).match(/(?:\\,|[^,])+/g) ?? []).map((
 const shownNames = (names) => names.map((name) => (name.includes(",") ? `"${name}"` : name)).join(", ");
 
 // A filter that says nothing, such as --tag "$TAG" where TAG is not set, would mean every string.
-const LISTS = ["tag", "state", "lang"];
+const LISTS = ["tag", "state", "lang", "code"];
 function needValues(flags, names, jsonMode) {
   const empty = names.find((name) => flags[name] !== undefined && !(LISTS.includes(name) ? listed(flags[name]).length : String(flags[name]).trim()));
   if (empty) die(`--${empty} needs a value`, 2, jsonMode);
+}
+
+function switchesOnly(flags, names, jsonMode) {
+  const valued = names.find((name) => flags[name] !== undefined && flags[name] !== true);
+  if (valued) die(`--${valued} takes no value`, 2, jsonMode);
 }
 
 // Calls as the credential in use, and answers with the one that did it. A key saved for the project may be one
@@ -2053,6 +2129,7 @@ const BULK_ACTIONS = {
   copy: { done: "copied", texts: true, value: "from", asks: true },
   clear: { done: "cleared", texts: true, asks: true },
   fill: { done: "filled", texts: true },
+  fix: { done: "fixed", texts: true },
   tag: { done: "tagged", value: "tags" },
   untag: { done: "untagged", value: "tags" },
   move: { done: "moved", value: "namespace", asks: true },
@@ -2060,9 +2137,9 @@ const BULK_ACTIONS = {
 };
 const BULK_FILTERS = ["namespace", "tag", "state", "search", "missing"];
 const BULK_SWITCHES = ["missing", "all", "only-missing", "dry-run", "yes"];
-const BULK_FLAGS = [...BULK_SWITCHES, ...BULK_FILTERS, "keys", "lang", ...GLOBAL_FLAGS];
+const BULK_FLAGS = [...BULK_SWITCHES, ...BULK_FILTERS, "keys", "lang", "code", ...GLOBAL_FLAGS];
 const BULK_USAGE =
-  "usage: locodeck bulk approve|unapprove|clear|fill --lang <tags> <which strings>, bulk copy <from> [--only-missing] --lang <tags> <which strings>, " +
+  "usage: locodeck bulk approve|unapprove|clear|fill --lang <tags> <which strings>, bulk copy <from> [--only-missing] --lang <tags> <which strings>, bulk fix --code <checks> --lang <tags> <which strings>, " +
   "or bulk tag <tags>|untag <tags>|move <namespace>|delete <which strings>. Which strings: --keys <names>, --namespace, --tag, --state, --missing, --search, or --all";
 const SKIPPED_BECAUSE = {
   not_found: "there is no such string",
@@ -2075,7 +2152,7 @@ const SKIPPED_BECAUSE = {
 // The strings that `bulk` is for: named ones of one namespace, those a filter finds, or every one of the
 // project. A filter looks into the namespace this folder is linked to, as `keys` and `qa` do.
 function chosenStrings(flags, jsonMode) {
-  needValues(flags, ["namespace", "tag", "state", "search", "lang"], jsonMode);
+  needValues(flags, ["namespace", "tag", "state", "search", "lang", "code"], jsonMode);
   const linked = loadLink()?.namespace || undefined;
   const used = BULK_FILTERS.filter((name) => flags[name] !== undefined);
   if (flags.keys !== undefined) {
@@ -2114,15 +2191,16 @@ function printSkipped(list) {
   if (list.length > LEFT_OUT_SHOWN) process.stdout.write(`  and ${list.length - LEFT_OUT_SHOWN} more, which --json lists\n`);
 }
 
-// Asks on the terminal whether to go on. Without one there is nobody to ask, and then it takes --yes.
-async function confirmed(what, jsonMode) {
+// Asks on the terminal whether to go on. Without one there is nobody to ask, and then it takes --yes. `after`
+// is what the question says besides, and `or` another way than --yes.
+async function confirmed(what, jsonMode, { after = "It can be undone for 24 hours. ", or = ", or --dry-run to only count" } = {}) {
   if (jsonMode || !process.stdin.isTTY || !process.stderr.isTTY) {
-    die(`this would ${what}: pass --yes to do it, or --dry-run to only count`, 2, jsonMode, { code: "yes_required" });
+    die(`this would ${what}: pass --yes to do it${or}`, 2, jsonMode, { code: "yes_required" });
   }
   const lines = createInterface({ input: process.stdin, output: process.stderr });
   const answer = await new Promise((resolve) => {
     lines.once("close", () => resolve(""));
-    lines.question(`${what}? It can be undone for 24 hours. [y/N] `, resolve);
+    lines.question(`${what}? ${after}[y/N] `, resolve);
   });
   lines.close();
   return /^y(es)?$/i.test(answer.trim());
@@ -2131,14 +2209,16 @@ async function confirmed(what, jsonMode) {
 commands.bulk = async ({ flags, positional, jsonMode }) => {
   // a mistyped --dry-run or --tag must not change more than was meant
   onlyFlags("bulk", flags, BULK_FLAGS, jsonMode);
-  const valued = BULK_SWITCHES.find((name) => flags[name] !== undefined && flags[name] !== true);
-  if (valued) die(`--${valued} takes no value`, 2, jsonMode);
+  switchesOnly(flags, BULK_SWITCHES, jsonMode);
   const [action = "", value, ...rest] = positional;
   const kind = Object.hasOwn(BULK_ACTIONS, action) ? BULK_ACTIONS[action] : null;
   if (!kind || rest.length || (value === undefined) !== (kind.value === undefined)) die(BULK_USAGE, 2, jsonMode);
   const languages = flags.lang === undefined ? null : [...new Set(listed(flags.lang))];
   if (kind.texts && !languages?.length) die(`bulk ${action} needs --lang, the languages whose texts it changes`, 2, jsonMode);
   if (flags["only-missing"] && action !== "copy") die("--only-missing goes with bulk copy", 2, jsonMode);
+  if ((flags.code === undefined) === (action === "fix")) {
+    die(action === "fix" ? "bulk fix needs --code, the checks whose findings it puts right. `locodeck qa` lists what they find" : "--code goes with bulk fix", 2, jsonMode);
+  }
   const strings = chosenStrings(flags, jsonMode);
   if (languages && !kind.texts && !["state", "missing", "search"].some((name) => flags[name] !== undefined)) {
     die(`bulk ${action} changes whole strings, in every language: leave out --lang. It only says where --state, --missing and --search look`, 2, jsonMode);
@@ -2149,7 +2229,7 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
   const auth = resolveAuth(flags);
   const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
-  await requireInstanceVersion(TAGS_VERSION, "bulk", { baseUrl, jsonMode });
+  await requireInstanceVersion(action === "fix" ? MEMORY_VERSION : TAGS_VERSION, action === "fix" ? "bulk fix" : "bulk", { baseUrl, jsonMode });
   const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, baseUrl, project, jsonMode };
 
   // one that names strings which are not there did not do what it was asked to
@@ -2169,6 +2249,7 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
       ...(kind.texts ? { languages } : {}),
       ...(kind.value ? { [kind.value]: kind.value === "tags" ? listed(value) : value } : {}),
       ...(flags["only-missing"] ? { only_missing: true } : {}),
+      ...(action === "fix" ? { codes: listed(flags.code) } : {}),
     };
     // for an action on whole strings, --lang says where --state, --missing and --search look
     if (strings.filter && languages && !kind.texts) strings.filter.languages = languages;
@@ -2186,7 +2267,7 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
 
   refuseAbsent(res, asks && dryRun);
   if (!jsonMode) {
-    if (res.matched) process.stdout.write(`${dryRun ? `would ${action}` : kind.done} ${amountOf(kind.texts, res)}\n`);
+    if (res.matched) process.stdout.write(`${dryRun ? `would ${action}` : kind.done} ${amountOf(kind.texts, res)}${memoryNote(res.from_memory)}\n`);
     else if (action === "fill") process.stdout.write(`nothing to fill: none of the strings lacks a text in ${words(languages, "or")} that the base language has\n`);
     else process.stdout.write("no string fits\n");
     printSkipped(res.skipped);
@@ -2205,14 +2286,16 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
 const soFar = (texts, all, what) =>
   all.operation ? `${amount(texts, all)} ${all.changed === 1 ? "is" : "are"} ${what}. Run it again for the rest, or undo it: ${undoWith(all.operation)}` : undefined;
 
-// One action on many strings. A request goes over 500 of them and writes 5,000 texts at most: an instance finds
-// the page of a filter that fits, and named strings are cut to it here. All the requests are one operation.
+// One action on many strings. A request goes over 500 of them and writes 5,000 texts at most, or checks 1,000 to
+// put them right: an instance finds the page of a filter that fits, and named strings are cut to it here. All the
+// requests are one operation.
 const BULK_KEYS_MAX = 500;
 const BULK_TEXTS_MAX = 5_000;
+const FIX_TEXTS_MAX = 1_000;
 async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonMode }, total) {
   const { texts, done } = BULK_ACTIONS[body.action];
   const all = { operation: null, matched: 0, changed: 0, changed_keys: 0, skipped: [], undo_until: null };
-  const atOnce = texts ? Math.max(1, Math.min(BULK_KEYS_MAX, Math.floor(BULK_TEXTS_MAX / body.languages.length))) : BULK_KEYS_MAX;
+  const atOnce = texts ? Math.max(1, Math.min(BULK_KEYS_MAX, Math.floor((body.action === "fix" ? FIX_TEXTS_MAX : BULK_TEXTS_MAX) / body.languages.length))) : BULK_KEYS_MAX;
   const parts = keys && chunksOf(keys, atOnce);
   let cursor = null;
   let requests = 0;
@@ -2259,7 +2342,7 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
     }
     for (const [space, names] of byNamespace) for (const part of chunksOf(names, TRANSLATE_KEYS)) jobs.push({ language, namespace: space, keys: part });
   }
-  const all = { operation: null, matched: found.size, changed: 0, skipped: [] };
+  const all = { operation: null, matched: found.size, changed: 0, from_memory: 0, skipped: [] };
   if (keys && there.size < named.size) {
     // the others lack no text, or are not there at all
     const known = new Set((await allRows(`${api}/keys?${new URLSearchParams({ namespace })}`, { token: auth.token, baseUrl, jsonMode })).map(({ key }) => key));
@@ -2283,10 +2366,14 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
     }
     all.operation = res.operation ?? all.operation;
     all.changed += res.translated;
+    all.from_memory += res.from_memory ?? 0;
     all.mt_quota = res.mt_quota;
     all.credits = res.credits ?? null;
     skip(job, res.failed_keys ?? [], "failed");
-    if (res.deferred_keys?.length) {
+    if (res.deferred_keys?.length && onlyFromMemory(res)) {
+      // asked alone, they are translated, or refused with the reason
+      jobs.unshift({ ...job, keys: res.deferred_keys });
+    } else if (res.deferred_keys?.length) {
       // the day's limit or the owner's credits ran out: another call would be refused
       skip(job, res.deferred_keys, "deferred");
       for (const later of jobs.splice(0)) skip(later, later.keys, "deferred");
@@ -2296,6 +2383,261 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
   }
   progress("");
   return all;
+}
+
+// ---------- the checks ----------
+
+const QA_USAGE =
+  "usage: locodeck qa [--lang <tags>] [--namespace ns] [--tag <tags>] [--ignored] [--fail-on error|warning|never] [--spelling [--yes]] [--fix [--code <checks>]], " +
+  'or locodeck qa ignore <key> --lang <tag> --code <check> [--detail "<what it says>"] [--namespace ns] [--undo]';
+const QA_SWITCHES = ["ignored", "spelling", "fix", "yes"];
+const QA_FLAGS = [...QA_SWITCHES, "lang", "namespace", "tag", "code", "fail-on", ...GLOBAL_FLAGS];
+// which findings end the command with 1
+const FAIL_ON = { error: ["error"], warning: ["error", "warning"], never: [] };
+
+commands.qa = async ({ flags, positional, jsonMode }) => {
+  if (positional[0] === "ignore") return ignoreFinding({ flags, names: positional.slice(1), jsonMode });
+  // a slip in --fail-on or --tag must not let a build pass
+  onlyFlags("qa", flags, QA_FLAGS, jsonMode);
+  switchesOnly(flags, QA_SWITCHES, jsonMode);
+  const { fix = false, spelling = false } = flags;
+  needValues(flags, ["lang", "tag", "code", ...(fix || spelling ? ["namespace"] : [])], jsonMode);
+  const failOn = flags["fail-on"] ?? "error";
+  if (!Object.hasOwn(FAIL_ON, failOn)) die("--fail-on takes error, warning or never", 2, jsonMode);
+  if (flags.code !== undefined && !fix) die("--code goes with qa --fix and qa ignore", 2, jsonMode);
+  if (flags.yes && !spelling) die("--yes goes with qa --spelling", 2, jsonMode);
+  const named = flags.lang === undefined ? null : [...new Set(listed(flags.lang))];
+  const fresh = ["fail-on", "ignored", "spelling", "fix"].find((name) => flags[name] !== undefined);
+  // `qa vi` does not mean every language. Beside --lang, scripts of earlier versions may have such a word.
+  if (positional.length && (!named || fresh)) die(QA_USAGE, 2, jsonMode);
+
+  const auth = resolveAuth(flags);
+  const { token, baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, token, baseUrl, project, jsonMode };
+  if (fresh || !named) await requireInstanceVersion(MEMORY_VERSION, fresh ? `qa --${fresh}` : "qa without --lang", to);
+  const namespace = flags.namespace || loadLink()?.namespace;
+  const where = { ...(namespace ? { namespace } : {}), ...(await tagFilter("qa", flags, to)) };
+  if (where.tag !== undefined) await requireStrings(where, "", to);
+  const codes = flags.code === undefined ? null : listed(flags.code);
+  if (codes) await requireChecks(codes, to);
+  const languages = named ?? (await call("GET", `${to.api}/languages`, to)).data.map((l) => l.tag);
+
+  const read = spelling ? await readTexts(languages, where, flags.yes, to) : null;
+  let report = await findingsOf(languages, where, flags.ignored, to);
+  let fixed = null;
+  if (fix) {
+    fixed = await fixFindings(report.data, codes, to);
+    if (fixed.changed) report = await findingsOf(languages, where, flags.ignored, to);
+  }
+
+  const issues = report.data.flatMap((row) => row.issues).filter((issue) => !issue.ignored);
+  const times = (severity) => issues.filter((issue) => issue.severity === severity).length;
+  const [errors, warnings] = [times("error"), times("warning")];
+  // an instance from before severities has findings and no word on how much they matter
+  const untold = issues.some((issue) => issue.severity === undefined);
+  if (!untold && FAIL_ON[failOn].some(times)) process.exitCode = 1;
+  if (untold) {
+    process.stderr.write(`note: ${baseUrl} runs a version before ${MEMORY_VERSION}, which does not tell errors from warnings. So this ends with 0, whatever it found\n`);
+  }
+  if (jsonMode) {
+    return out(
+      {
+        // as it was when a run had one language
+        ...(named?.length === 1 ? { language: report.languages[0] } : {}),
+        languages: report.languages,
+        data: report.data,
+        next_cursor: null,
+        ...(untold ? {} : { errors, warnings }),
+        ...(read ? { read } : {}),
+        ...(fixed ? { fixed } : {}),
+      },
+      jsonMode,
+    );
+  }
+  for (const row of report.data) {
+    process.stdout.write(`${row.key}${namespace || row.namespace === "default" ? "" : ` (${row.namespace})`} [${row.language}]\n`);
+    for (const { code, detail, severity, ignored } of row.issues) {
+      process.stdout.write(`  ${ignored ? "ignored " : severity ? `${severity} ` : ""}${code}: ${detail}\n`);
+    }
+  }
+  if (!issues.length) {
+    process.stdout.write(`no issues for ${inWords(report.languages)}\n`);
+    if (namespace && !report.data.length && !(await hasStrings(where, to))) process.stderr.write(`note: '${namespace}' of project '${project}' has no strings\n`);
+  } else if (!untold) {
+    const certain = issues.filter((issue) => issue.fix !== undefined).length;
+    const hint = certain ? `. ${certain === 1 ? "1 has" : `${certain} have`} one right answer: \`locodeck qa --fix\` puts ${certain === 1 ? "it" : "them"} right` : "";
+    process.stdout.write(`${count(errors, "error")} and ${count(warnings, "warning")} in ${inWords(report.languages)}${hint}\n`);
+  }
+};
+
+const inWords = (languages) => (languages.length > 8 ? count(languages.length, "language") : words(languages, "and"));
+
+// What the checks find in some languages, with the languages as the project spells them.
+async function findingsOf(languages, where, ignored, { api, token, baseUrl, jsonMode }) {
+  const all = { languages: [], data: [] };
+  for (const [i, language] of languages.entries()) {
+    let cursor = null;
+    let res;
+    do {
+      progress(`qa: ${language}${languages.length > 1 ? `, ${i + 1} of ${languages.length} languages` : ""}`);
+      // a page of 200 findings looks at up to 1,000 keys, so a large project takes few requests
+      const query = new URLSearchParams({ language, limit: "200", ...where, ...(ignored ? { ignored: "1" } : {}), ...(cursor ? { cursor } : {}) });
+      res = await call("GET", `${api}/qa?${query}`, { token, baseUrl, jsonMode });
+      all.data.push(...res.data);
+      cursor = res.next_cursor;
+    } while (cursor);
+    all.languages.push(res.language);
+  }
+  progress("");
+  return all;
+}
+
+// A check that does not exist would find nothing, and nobody would learn why.
+async function requireChecks(codes, { api, token, baseUrl, jsonMode }) {
+  const { checks } = await call("GET", api, { token, baseUrl, jsonMode });
+  const unknown = codes.find((code) => !Object.hasOwn(checks, code));
+  if (unknown !== undefined) die(`there is no check '${unknown}'. There are: ${Object.keys(checks).join(", ")}`, 1, jsonMode, { code: "validation" });
+}
+
+// Puts right what these findings have a certain answer for, in the strings where they were found.
+async function fixFindings(rows, codes, to) {
+  const strings = new Map();
+  const [languages, found] = [new Set(), new Set()];
+  for (const { namespace, key, language, issues } of rows) {
+    for (const { code, fix } of issues) {
+      if (fix === undefined || (codes && !codes.includes(code))) continue;
+      strings.set(JSON.stringify([namespace, key]), { namespace, key });
+      languages.add(language);
+      found.add(code);
+    }
+  }
+  const { operation, changed, changed_keys, undo_until } = strings.size
+    ? await changeStrings({ action: "fix", languages: [...languages], codes: [...found] }, { keys: [...strings.values()] }, to, strings.size)
+    : { operation: null, changed: 0, changed_keys: 0, undo_until: null };
+  if (!to.jsonMode) {
+    process.stdout.write(changed ? `fixed ${amount(true, { changed, changed_keys })}\n${undoHint(operation)}` : `nothing to fix: no finding${codes ? ` of ${words(codes, "or")}` : ""} has one right answer\n`);
+  }
+  return { operation, changed, changed_keys, undo_until };
+}
+
+// Has AI read the texts that it did not read yet, and says before that what it costs. A request reads 20.
+const READ_TEXTS_MAX = 20;
+const READING = ["spelling", "grammar"];
+async function readTexts(languages, where, yes, { api, auth, baseUrl, jsonMode }) {
+  const path = `${api}/qa/read`;
+  let { token } = auth;
+  // what is off is not shown, however much it cost to find
+  const project = await call("GET", api, { token, baseUrl, jsonMode });
+  const isOff = (tag) => {
+    const own = project.languages.find((l) => sameLanguage(l.tag, tag))?.checks;
+    return READING.every((code) => (own?.[code] ?? project.checks[code]) === "off");
+  };
+  const off = languages.filter(isOff);
+  if (off.length) {
+    const why = `${words(READING, "and")} are off in ${words(off, "and")}, so AI does not read ${off.length === 1 ? "it" : "them"}`;
+    if (off.length === languages.length) die(`${why}. Turn them on with: locodeck settings --checks spelling=warning,grammar=warning`, 1, jsonMode, { code: "checks_off" });
+    process.stderr.write(`note: ${why}\n`);
+  }
+  const costs = [];
+  for (const language of languages.filter((tag) => !off.includes(tag))) {
+    // a key from `login --project` may not have AI do anything, and the login takes its place
+    const { res, token: used } = await callAs({ token, login: auth.login }, "POST", path, { baseUrl, jsonMode, body: { language, ...where, dry_run: true } });
+    token = used;
+    if (res.texts) costs.push(res);
+  }
+  const plans = costs.some(({ credits }) => credits !== null);
+  const all = { texts: 0, credits_spent: plans ? 0 : null, failed_keys: [] };
+  if (!costs.length) {
+    if (!jsonMode) process.stdout.write("AI has read every text already\n");
+    return all;
+  }
+  const texts = costs.reduce((n, it) => n + it.texts, 0);
+  const what = `read ${count(texts, "text")} in ${words(costs.map(({ language }) => language), "and")} with AI${plans ? `, for ${count(costs.reduce((n, it) => n + it.credits, 0), "AI credit")}` : ""}`;
+  if (!yes) {
+    if (!(await confirmed(what, jsonMode, { after: "", or: "" }))) die("nothing was read", 1, jsonMode, { code: "cancelled" });
+  } else if (!jsonMode) {
+    process.stdout.write(`this will ${what}\n`);
+  }
+
+  const spent = () => `${count(all.texts, "text")} ${all.texts === 1 ? "is" : "are"} read${plans ? `, for ${count(all.credits_spent, "AI credit")}` : ""}`;
+  const send = async (body, allow = []) => {
+    const after = all.texts ? `${spent()}. What AI found is kept: run it again for the rest` : undefined;
+    const res = await call("POST", path, { token, baseUrl, jsonMode, allow, after, body });
+    if (!res) return null;
+    all.texts += res.read;
+    if (plans) all.credits_spent += res.credits_spent ?? 0;
+    progress(`spelling: ${all.texts} of ${count(texts, "text")} read`);
+    return res;
+  };
+  for (const { language } of costs) {
+    const failed = [];
+    let cursor = null;
+    do {
+      const body = { language, ...where, ...(cursor ? { cursor } : {}) };
+      // the model can fail once; when it does so again, it is down
+      const res = (await send(body, [502])) ?? (await send(body));
+      failed.push(...res.failed_keys);
+      cursor = res.next_cursor;
+    } while (cursor);
+    // those whose turn did not come in time are asked for once more
+    for (const keys of chunksOf(failed, READ_TEXTS_MAX)) {
+      const res = await send({ language, keys }, [502]);
+      all.failed_keys.push(...(res?.failed_keys ?? keys).map((name) => ({ ...name, language })));
+    }
+  }
+  progress("");
+  if (!jsonMode) {
+    process.stdout.write(`${spent()}\n`);
+    if (all.failed_keys.length) {
+      process.stdout.write(`${count(all.failed_keys.length, "text")} could not be read, which cost nothing. Another run tries again:\n`);
+      for (const { key, namespace, language } of all.failed_keys.slice(0, LEFT_OUT_SHOWN)) process.stdout.write(`  ${key} (${namespace}, ${language})\n`);
+      if (all.failed_keys.length > LEFT_OUT_SHOWN) process.stdout.write(`  and ${all.failed_keys.length - LEFT_OUT_SHOWN} more, which --json lists\n`);
+    }
+  }
+  return all;
+}
+
+// Puts one finding out of sight, or brings it back.
+async function ignoreFinding({ flags, names: [key, ...rest], jsonMode }) {
+  onlyFlags("qa ignore", flags, ["lang", "code", "detail", "namespace", "undo", ...GLOBAL_FLAGS], jsonMode);
+  switchesOnly(flags, ["undo"], jsonMode);
+  needValues(flags, ["lang", "code", "detail", "namespace"], jsonMode);
+  const { lang, code, detail, undo = false } = flags;
+  if (!key || rest.length || lang === undefined || code === undefined) die(QA_USAGE, 2, jsonMode);
+  if (listed(lang).length > 1 || listed(code).length > 1) die("qa ignore takes one language and one check", 2, jsonMode);
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  const to = { api: `/v1/projects/${encodeURIComponent(project)}`, token, baseUrl, project, jsonMode };
+  await requireInstanceVersion(MEMORY_VERSION, "qa ignore", to);
+  await requireChecks([code], to);
+  const namespace = flags.namespace || loadLink()?.namespace || "default";
+
+  // the instance knows a finding by its words, so those are looked up
+  let row;
+  let cursor = null;
+  do {
+    const page = await call("GET", `${to.api}/qa?${new URLSearchParams({ language: lang, namespace, ignored: "1", limit: "200", ...(cursor ? { cursor } : {}) })}`, to);
+    row = page.data.find((it) => it.key === key);
+    cursor = page.next_cursor;
+  } while (!row && cursor);
+  const found = [...new Map((row?.issues ?? []).filter((it) => it.code === code && (detail === undefined || it.detail === detail)).map((it) => [it.detail, it])).values()];
+  if (!found.length) {
+    const there = row || (await isString(key, namespace, to));
+    const others = row ? `. They find ${words([...new Set(row.issues.map((it) => it.code))], "and")}` : "";
+    die(there ? `the checks find no such ${code} in '${key}' [${lang}]${others}` : `there is no string '${key}' in '${namespace}' of project '${project}'`, 1, jsonMode, { code: "not_found" });
+  }
+  const todo = found.filter((it) => it.ignored === undo);
+  if (todo.length > 1) {
+    const which = todo.map((it) => `--detail ${JSON.stringify(it.detail)}`).join(", or ");
+    die(`'${key}' [${lang}] has ${todo.length} of these. Say which: ${which}`, 1, jsonMode, { code: "ambiguous", details: { details: todo.map((it) => it.detail) } });
+  }
+  const [one = found[0]] = todo;
+  const body = { namespace, key, language: lang, code, detail: one.detail, ignored: !undo };
+  const res = todo.length ? await call("PUT", `${to.api}/qa/ignored`, { ...to, body }) : { ok: true, ...body };
+  const now = undo ? (todo.length ? "is back" : "is not ignored") : todo.length ? "is ignored from now on" : "is ignored already";
+  if (!jsonMode) process.stdout.write(`${key} [${lang}] ${now}: ${code}: ${one.detail}\n`);
+  out(res, jsonMode);
 }
 
 commands.undo = async ({ flags, positional, jsonMode }) => {
@@ -2362,6 +2704,149 @@ commands.undo = async ({ flags, positional, jsonMode }) => {
   out({ project, operation: chosen.id, ...(action ? { action } : {}), ...all }, jsonMode);
 };
 
+// ---------- the translation memory ----------
+
+const MEMORY_USAGE =
+  "usage: locodeck memory <text or key> --lang <tag> [--namespace ns]. For the entries that came from files: locodeck memory [list] [--lang <tag>] [--search <text>], " +
+  "memory import <file.tmx> [--replace] [--source <tag>], memory export [--lang <tag>] [--project <slug>] [--out <file>], or memory delete <id>... | --all";
+const MEMORY_FLAGS = {
+  look: ["lang", "namespace", "text"],
+  list: ["lang", "search"],
+  import: ["replace", "source"],
+  export: ["lang", "out"],
+  delete: ["all", "yes"],
+};
+
+commands.memory = async ({ flags, positional, jsonMode }) => {
+  const [first, ...rest] = positional;
+  // --text is for one that is called as one of these, or as a key
+  const sub = flags.text !== undefined ? "look" : first === undefined ? "list" : ["list", "import", "export", "delete"].includes(first) ? first : "look";
+  onlyFlags(sub === "look" ? "memory" : `memory ${sub}`, flags, [...MEMORY_FLAGS[sub], ...GLOBAL_FLAGS], jsonMode);
+  switchesOnly(flags, ["replace", "all", "yes"], jsonMode);
+  needValues(flags, ["lang", "namespace", "search", "source", "out", "text"], jsonMode);
+  if (listed(flags.lang ?? "").length > 1) die("memory takes one language", 2, jsonMode);
+  const takes = { look: flags.text === undefined ? 1 : 0, list: positional.length && 1, import: 2, export: 1 };
+  if (Object.hasOwn(takes, sub) && positional.length !== takes[sub]) die(sub === "look" ? `${MEMORY_USAGE}. Put quotes around a text of several words` : MEMORY_USAGE, 2, jsonMode);
+  if (sub === "look") return lookInMemory(flags.text ?? first, { flags, jsonMode });
+  if (sub === "delete" && !rest.length === !flags.all) die("memory delete takes the IDs of entries, which `memory list` shows, or --all", 2, jsonMode);
+  const file = sub === "import" ? rest[0] : null;
+  if (file !== null && !existsSync(file)) die(`file '${file}' does not exist`, 2, jsonMode);
+
+  // the entries belong to an account, which a project key does not have
+  const { token, baseUrl } = resolveAuth(flags, { user: true });
+  const to = { token, baseUrl, jsonMode };
+  await requireInstanceVersion(MEMORY_VERSION, "memory", to);
+  if (sub === "list") return listMemory(flags, to);
+  if (sub === "import") return importMemory(file, flags, to);
+  if (sub === "export") return exportMemory(flags, to);
+  return deleteFromMemory(rest, flags, to);
+};
+
+// What the memory has for a string of the project, or for a text that is no key of it.
+async function lookInMemory(wanted, { flags, jsonMode }) {
+  const lang = flags.lang;
+  if (lang === undefined) die(MEMORY_USAGE, 2, jsonMode);
+  if (!wanted.trim()) die("which text? It is empty", 2, jsonMode);
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(MEMORY_VERSION, "memory", { baseUrl, jsonMode });
+  const namespace = flags.namespace || loadLink()?.namespace || "default";
+  const isKey = flags.text === undefined && (await isString(wanted, namespace, { token: auth.token, baseUrl, project, jsonMode }));
+  const about = isKey ? { namespace, key: wanted } : { text: wanted };
+  // a saved key that only reads sees no memory, and the login takes its place
+  const { res } = await callAs(auth, "GET", `/v1/projects/${encodeURIComponent(project)}/memory?${new URLSearchParams({ language: lang, ...about })}`, { baseUrl, jsonMode });
+  if (jsonMode) return out({ language: lang, ...about, data: res.data }, jsonMode);
+  if (!res.data.length) {
+    const none = !isKey && flags.text === undefined ? `no string is called '${wanted}' in '${namespace}', and the memory has nothing like it` : "the memory has nothing like it";
+    process.stdout.write(`${none} in ${lang}\n`);
+    return;
+  }
+  const oneLine = (text) => text.replace(/\s*\n\s*/g, " ");
+  for (const { source, text, score, state, updated_at, from } of res.data) {
+    const place = from.type === "file" ? `the file ${from.name}` : `${from.key} (${from.namespace}) in ${from.project}`;
+    process.stdout.write(`${`${Math.round(score * 100)}%`.padStart(4)}  ${oneLine(text)}\n      for "${oneLine(source)}": ${place}, ${state === "reviewed" ? "approved" : "not approved"}, ${updated_at.slice(0, 10)}\n`);
+  }
+}
+
+async function listMemory(flags, to) {
+  const query = new URLSearchParams(Object.entries({ language: flags.lang, search: flags.search }).filter(([, value]) => value !== undefined));
+  const rows = [];
+  let page;
+  do {
+    page = await call("GET", `/v1/memory?${query}&limit=200${page ? `&cursor=${encodeURIComponent(page.next_cursor)}` : ""}`, to);
+    rows.push(...page.data);
+    progress(`memory: ${rows.length} of ${count(page.total, "entry", "entries")}`);
+  } while (page.next_cursor);
+  progress("");
+  if (to.jsonMode) return out({ data: rows, total: page.total, max: page.max }, to.jsonMode);
+  printTable(rows.map((row) => ({ ...row, source: shortText(row.source), text: shortText(row.text), changed: row.updated_at.slice(0, 10) })), ["id", "source", "language", "text", "file", "changed"]);
+}
+
+async function importMemory(file, flags, to) {
+  const { text } = readAppFile(file, to.jsonMode);
+  const res = await call("POST", "/v1/memory/import", {
+    ...to,
+    about: file,
+    body: { data: text, name: basename(file), conflict: flags.replace ? "replace" : "keep", ...(flags.source === undefined ? {} : { source_language: flags.source }) },
+  });
+  const left = res.unread.map(({ reason, count: n }) => `  ${n} left out: it ${reason}\n`).join("");
+  if (!res.added && !res.replaced && !res.kept) die(`${file} has no translation that could be read${left ? `:\n${left.trimEnd()}` : ""}`, 1, to.jsonMode, { code: "invalid_file", details: { unread: res.unread } });
+  if (!to.jsonMode) {
+    process.stdout.write(`${file}: ${res.added} added, ${res.replaced} replaced, ${res.kept} kept as they were${res.kept && !flags.replace ? " (--replace takes the translations of the file)" : ""}\n${left}`);
+    if (res.unformatted) process.stdout.write(`  ${res.unformatted} without their formatting, as the file does not hold its code\n`);
+    process.stdout.write(`the memory has ${count(res.total, "entry", "entries")} from files\n`);
+  }
+  out(res, to.jsonMode);
+}
+
+async function exportMemory(flags, to) {
+  // the project of a linked folder is not meant by itself: without --project it is the memory of the account
+  const query = new URLSearchParams(Object.entries({ project: flags.project, language: flags.lang }).filter(([, value]) => value !== undefined));
+  const text = await call("GET", `/v1/memory/export?${query}`, { ...to, raw: true });
+  if (flags.out === undefined) {
+    if (to.jsonMode) return out({ data: text }, to.jsonMode);
+    process.stdout.write(text);
+    return;
+  }
+  mkdirSync(dirname(flags.out), { recursive: true });
+  writeFileSync(flags.out, text);
+  const bytes = Buffer.byteLength(text);
+  const what = flags.project === undefined ? "the approved texts of your projects and the entries from files" : `the approved texts of '${flags.project}'`;
+  if (!to.jsonMode) process.stdout.write(`wrote ${flags.out} (${bytes} bytes): ${what}\n`);
+  out({ file: flags.out, bytes }, to.jsonMode);
+}
+
+async function deleteFromMemory(names, flags, to) {
+  if (flags.all) {
+    const { total } = await call("GET", "/v1/memory?limit=1", to);
+    if (total && !flags.yes) {
+      const sure = await confirmed(`delete ${total === 1 ? "the only entry" : `all ${total} entries`} from files in the memory of your account`, to.jsonMode, {
+        after: "This cannot be undone. ",
+        or: ". It cannot be undone, and `locodeck memory export` keeps a copy",
+      });
+      if (!sure) die("nothing was changed", 1, to.jsonMode, { code: "cancelled" });
+    }
+    const { deleted } = total ? await call("DELETE", "/v1/memory", { ...to, body: { all: true } }) : { deleted: 0 };
+    if (!to.jsonMode) process.stdout.write(`deleted ${count(deleted, "entry", "entries")}\n`);
+    return out({ deleted }, to.jsonMode);
+  }
+  const ids = [...new Set(names)];
+  let deleted = 0;
+  for (const part of chunksOf(ids, BULK_KEYS_MAX)) {
+    const after = deleted ? `${count(deleted, "entry", "entries")} went before that` : undefined;
+    deleted += (await call("DELETE", "/v1/memory", { ...to, after, body: { ids: part } })).deleted;
+  }
+  if (!deleted) die(`not in the memory: ${ids.join(", ")}`, 1, to.jsonMode, { code: "not_found" });
+  if (!to.jsonMode) {
+    process.stdout.write(`deleted ${count(deleted, "entry", "entries")}\n`);
+    if (deleted < ids.length) process.stderr.write(`note: ${ids.length - deleted} of the ${ids.length} were not there\n`);
+  }
+  out({ deleted, missing: ids.length - deleted }, to.jsonMode);
+}
+
+// ---------- the trash and the people of a project ----------
+
 const TRASH_USAGE = "usage: locodeck trash [list], or locodeck trash restore <id or key>... [--as <name>] [--namespace ns]";
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -2384,9 +2869,8 @@ commands.trash = async ({ flags, positional, jsonMode }) => {
   if (sub === "list") {
     const data = (await allRows(path, { token, baseUrl, jsonMode })).filter(inNamespace);
     if (jsonMode) return out({ data }, jsonMode);
-    const short = (text) => ((text = (text ?? "").replace(/\s+/g, " ")).length > 40 ? `${text.slice(0, 39)}…` : text);
     printTable(
-      data.map((row) => ({ ...row, text: short(row.base_text), deleted: row.deleted_at.slice(0, 10), "kept until": row.deletes_at.slice(0, 10), by: row.by.name ?? row.by.type })),
+      data.map((row) => ({ ...row, text: shortText(row.base_text), deleted: row.deleted_at.slice(0, 10), "kept until": row.deletes_at.slice(0, 10), by: row.by.name ?? row.by.type })),
       ["id", "namespace", "key", "text", "deleted", "kept until", "by"],
     );
     return;
@@ -2714,6 +3198,7 @@ commands:
   projects                                           list your projects
   init --project <slug> [--format f] [--dir d]       link this directory to a project
   languages [add <tag>... [--name n] [--base]]       list or add languages (add skips existing ones)
+  languages note <tag> ["text"]                      what a translator into this language has to know: AI translation reads it
   pull [--lang vi] [--file f]                        write translations to the locale files
     --tag release-* --state reviewed                 only strings with this tag, or texts in this state
   push [--file f --lang vi]                          import locale files (idempotent upsert)
@@ -2724,13 +3209,24 @@ commands:
   keys [--q text] [--namespace ns] [--tag <tags>]    list keys
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys, and name those that fail
-  qa --lang vi [--tag <tags>]                        report QA issues of every key (placeholder/brace/trailing-space mismatches)
+  qa [--lang vi,de] [--tag <tags>] [--ignored]       check every string, in every language unless --lang names some
+    --fail-on error|warning|never                    what ends it with exit code 1: errors, unless this says otherwise
+    --spelling [--yes]                               AI reads the texts for spelling and grammar first, for credits: it says how many
+    --fix [--code <checks>]                          put right what has one right answer
+  qa ignore <key> --lang vi --code <check> [--undo]  put one finding out of sight, or bring it back
   glossary                                           list the words that are translated one way everywhere, or never
   glossary set <term> [--lang vi --text "..."]       add a term, or change it: how it is translated,
     [--keep] [--note "..."]                          that it never is (a product name), what it means
   glossary rm <term>                                 delete a term
+  settings                                           show the settings of the project
   settings --auto-mt on|off                          auto machine-translate on base-language edits
   settings --about "..."                             what your app is and how it speaks to people: AI translation reads it
+  settings --memory-fill on|off                      fill empty translations from the memory, without credits
+  settings --shares-memory on|off                    whether your other projects get the texts of this one from it
+  settings --checks <check>=off,... [--lang vi]      make a check an error, a warning or off, or default again
+  memory <text or key> --lang vi                     what was translated before for a text like this, best first
+  memory list | import <file.tmx> [--replace] | export [--lang vi] [--out f] | delete <id>... | --all
+                                                     the entries that came from TMX files of other tools
   set <key> --lang vi --text "..."                   upsert one translation
   review <key> approve|reject --lang vi              review workflow state transition
   tags                                               list the tags and how many strings have each
@@ -2739,6 +3235,7 @@ commands:
     approve | unapprove | clear --lang vi,ja           review texts, take that back, or empty them
     copy <from> --lang vi [--only-missing]             copy the texts of a language into others
     fill --lang vi,ja                                  translate empty texts with AI
+    fix --code <checks> --lang vi,ja                   put right what these checks find, where there is one right answer
     tag <tags> | untag <tags> | move <namespace> | delete
     which strings: --keys a,b | --all | any of --namespace n --tag release-* --state translated --missing --search text
     clear, move, delete and a copy over texts ask first when they do not go by --keys; without a terminal they take --yes
@@ -2768,7 +3265,7 @@ file formats (--format, --dir):
   arb                               app_<lang>.arb in lib/l10n
   pull changes only the translations in the files of phone apps; comments, order and the rest stay
 
-exit codes: 0 ok, 1 error (details on stderr / error envelope with --json), 2 usage
+exit codes: 0 ok, 1 error (details on stderr / error envelope with --json) or an error that qa found, 2 usage
 `;
 
 // Flags that carry a value. Written without one (`--project` at the end of a line), they are a
@@ -2776,7 +3273,7 @@ exit codes: 0 ok, 1 error (details on stderr / error envelope with --json), 2 us
 const VALUE_FLAGS = [
   "api-key", "token", "base-url", "project", "email", "password", "file", "lang", "format", "dir",
   "namespace", "q", "text", "state", "url", "events", "secret", "action", "name", "about", "note",
-  "tag", "keys", "search", "can", "as",
+  "tag", "keys", "search", "can", "as", "code", "fail-on", "detail", "checks", "source", "out",
 ];
 
 async function main() {
