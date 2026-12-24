@@ -112,7 +112,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | `run_qa` | read | Finds broken placeholders and other slips in one language |
 | `export_translations` | read | Gives a file in any of the nine formats, or your app's own file with the new translations in it |
 | `get_translation_history` | read | Shows who changed a translation, when, and the old and new text |
-| `create_project` | write | Makes a project |
+| `create_project` | write | Makes a project. Its ID comes from the name, unless you give one. |
 | `update_project` | write | Renames a project, says what the app is, or turns automatic translation on or off |
 | `update_glossary` | write | Adds, changes and deletes up to 100 glossary terms at once, all of them or none |
 | `add_language` | write | Adds a language |

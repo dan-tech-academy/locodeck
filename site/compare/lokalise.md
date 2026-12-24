@@ -68,7 +68,7 @@ Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings`
 
 ### Is there a free Lokalise alternative?
 
-locodeck has a free plan with 20,000 words for one person, and it is free to host yourself. Lokalise has a 14-day trial and is free for open source non-profit projects.
+locodeck has a free plan for one person: 20,000 words, 1,000 AI credits to start with and 100 a month. It is also free to host yourself. Lokalise has a 14-day trial and is free for open source non-profit projects.
 
 ### What are processed words in Lokalise?
 

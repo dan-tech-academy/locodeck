@@ -60,8 +60,10 @@ Only making a new key is refused. Keys you have keep working, also after you mov
 
 One credit is one word of your base text translated into one language by AI. A text of 5 words into 3 languages costs 15 credits.
 
+- Every account gets 1,000 credits to start with, once. They do not expire.
 - The credits of your plan come every month, also when you pay by the year, and do not add up. On Free, a month starts on the first, in UTC. On Plus and Pro, it starts on the day of the month you paid.
-- Credit packs work on every plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. They never expire, and are used after the credits of the plan.
+- Credit packs work on every plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. They never expire either.
+- The credits of the plan are used first, then those that do not expire.
 - Credits for a text that fails return to you. Its characters stay counted toward the [daily limit](#rate-limits), because AI has read them.
 - When a credit pack is refunded, its credits go, down to 0 at most.
 
