@@ -3,8 +3,11 @@
 // (test/openapi.test.mjs checks both directions). Field limits, enums and status codes mirror the
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
+import { COMMENT_MAX_LENGTH, MAX_ANSWERS } from "./comments.ts";
 import { QA_CODES } from "./findings.ts";
 import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
+import { COMMENTS_A_DAY } from "./limits.ts";
+import { MAX_MENTIONS } from "./mentions.ts";
 import { MOBILE_FORMATS } from "./mobile/index.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS, type Permission } from "./permissions.ts";
@@ -32,6 +35,8 @@ type Tag =
   | "Translations"
   | "QA checks"
   | "Translation memory"
+  | "Comments"
+  | "Notifications"
   | "Import and export"
   | "Machine translation"
   | "Screenshots"
@@ -165,6 +170,22 @@ type SchemaName =
   | "MemoryImportResult"
   | "MemoryDeleteRequest"
   | "MemoryDeleted"
+  | "Mention"
+  | "Comment"
+  | "CommentThread"
+  | "CommentPage"
+  | "CommentRequest"
+  | "CommentWritten"
+  | "CommentUpdateRequest"
+  | "CommentUpdated"
+  | "CommentDeleted"
+  | "CommentNotification"
+  | "StringsNotification"
+  | "InviteNotification"
+  | "NotificationPage"
+  | "NotificationsReadRequest"
+  | "NotificationSettings"
+  | "NotificationSettingsRequest"
   | "FileFormat"
   | "ImportRequest"
   | "ImportResult"
@@ -231,6 +252,7 @@ type ParameterName =
   | "ProviderPath"
   | "InviteId"
   | "MemberUserId"
+  | "CommentId"
   | "LanguageQuery"
   | "NamespaceFilter"
   | "NamespaceSelector"
@@ -241,6 +263,7 @@ type ParameterName =
   | "MissingOnly"
   | "TagFilter"
   | "StateFilter"
+  | "CommentsFilter"
   | "WithIssues"
   | "WithIgnored"
   | "FindingsFilter"
@@ -350,7 +373,7 @@ function accessNote(access: Access): string {
 
 // What somebody who is not the owner has to be allowed in the project, where viewing it is not enough.
 const rightNote = (right: Permission | undefined): string =>
-  right ? ` Right: \`${right}\` or more, unless it says otherwise above; without it the answer is 403.` : "";
+  right === "view" ? " Right: viewing the project is enough, unless it says otherwise above." : right ? ` Right: \`${right}\` or more, unless it says otherwise above; without it the answer is 403.` : "";
 
 type OperationSpec = {
   operationId: string;
@@ -358,7 +381,7 @@ type OperationSpec = {
   summary: string;
   description: string;
   access: Access;
-  // the least right it takes in the project (worker/permissions.ts); none where viewing is enough
+  // the least right it takes in the project (worker/permissions.ts); none for what only reads, where viewing is enough
   right?: Permission;
   parameters?: JsonObject[];
   requestBody?: JsonObject;
@@ -466,6 +489,8 @@ const MAX_LENGTH: JsonObject = {
 const LANGUAGE_NOTE: JsonObject = { type: "string", description: "What a translator into this language has to know. Machine translation reads it. Empty when there is none." };
 const LANGUAGE_CHECKS: JsonObject = { $ref: "#/components/schemas/QASeverities", description: "The checks that have a severity of their own in this language, by their code; the others go by the project." };
 const ISSUES: JsonObject = { ...arrayOf(schemaRef("QAIssue")), description: "With checks=1: what the checks find in this text. Empty where they find nothing, and where there is no text." };
+const OPEN_THREADS = "Open threads of comments";
+const COMMENTED: JsonObject = { type: "string", description: "Only keys with an open thread of comments, as in the comments parameter of the lists.", enum: ["open"] };
 const NEXT_CURSOR: JsonObject = { type: ["string", "null"], description: "Cursor for the next page; null on the last page." };
 const USER_CODE_LETTERS = "[BCDFGHJKLMNPQRSTVWXZ]";
 
@@ -501,6 +526,7 @@ const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
 const INVITE_TOKEN = "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
 const RESET_TOKEN = "Hq7wE2rT9yU4iO1pA6sD3fG8hJ5kL0zXcV2bN7mQwEr";
+const UNSUBSCRIBE_TOKEN = "Lm4vB8nX2cZ7qW1eR5tY9uI3oP6aS0dF";
 const MEMORY_ID = "e6f8a0b2-4c5d-4e7f-9a1b-2c3d4e5f6a79";
 const EXAMPLE_TMX = `<?xml version="1.0" encoding="UTF-8"?>
 <tmx version="1.4">
@@ -514,6 +540,27 @@ const EXAMPLE_TMX = `<?xml version="1.0" encoding="UTF-8"?>
 </tmx>`;
 const OPERATION_ID = "d5e7f9a1-3b4c-4d6e-8f0a-1b2c3d4e5f68";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
+
+const COMMENT_ID = "f7a9b1c3-5d6e-4f8a-9b2c-3d4e5f6a7b8c";
+const COMMENT_ID_2 = "08bac2d4-6e7f-4a9b-8c3d-4e5f6a7b8c9d";
+const EXAMPLE_COMMENT: JsonObject = {
+  id: COMMENT_ID,
+  by: { type: "user", name: "Ben" },
+  yours: false,
+  text: "@Ana, is this a verb?",
+  mentions: [{ user_id: USER_ID, name: "Ana", start: 0, end: 4 }],
+  created_at: T1,
+  edited_at: null,
+};
+const EXAMPLE_THREAD: JsonObject = {
+  id: COMMENT_ID,
+  namespace: "default",
+  key: "home.start",
+  language: "vi",
+  resolved_at: null,
+  resolved_by: null,
+  comments: [EXAMPLE_COMMENT, { id: COMMENT_ID_2, by: { type: "user", name: "Ana" }, yours: true, text: "Yes, it is on a button.", mentions: [], created_at: T2, edited_at: null }],
+};
 
 const DEMO_GRANT: JsonObject = { slug: "demo-app", name: "Demo App", permission: "translate", languages: ["vi"] };
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
@@ -607,12 +654,20 @@ const tags: Json[] = [
     ),
   },
   {
+    name: "Comments",
+    description: text(
+      "What people ask and answer about a string, in one language or as a whole. Naming somebody tells them. See",
+      "Comments and notifications in the API description.",
+    ),
+  },
+  { name: "Notifications", description: "What is new for a person in all of their projects, and which emails about comments they get." },
+  {
     name: "Import and export",
     description: "Bulk upsert and download of translation files: json, flat-json, csv, po and xliff.",
   },
   { name: "Machine translation", description: "Fill missing translations with Workers AI." },
   { name: "Screenshots", description: "Images attached to keys as context for translators." },
-  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, bulk, import and machine translation events." },
+  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, comment, bulk, import and machine translation events." },
   {
     name: "OAuth",
     description: text(
@@ -1546,6 +1601,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       max_length: MAX_LENGTH,
       tags: TAG_LIST,
       created_at: TIMESTAMP,
+      comments: { ...COUNT, description: `${OPEN_THREADS} on the key, in every language and about it as a whole. Not there for a project API key that only reads.` },
     },
   },
   KeyPage: {
@@ -1668,10 +1724,11 @@ const schemas: Record<SchemaName, JsonObject> = {
       tag: { type: "string", minLength: 1, description: "Tags with commas between, as in the tag parameter of the lists.", examples: ["release-2,-old"] },
       state: { type: "string", minLength: 1, description: "One state or several with commas between.", examples: ["translated"] },
       missing: { type: "boolean", description: "Only keys without a text in at least one of the languages." },
+      comments: COMMENTED,
       languages: {
         ...arrayOf(schemaRef("LanguageTag")),
         minItems: 1,
-        description: "The languages that search, state and missing look at; refused (400) without one of these. Default: the languages of the action; for an action without them, every language.",
+        description: "The languages that search, state, missing and comments look at; refused (400) without one of these. Default: the languages of the action; for an action without them, every language.",
       },
     },
   },
@@ -1902,6 +1959,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "language; null when the base text does not exist.",
         ),
       },
+      comments: { ...COUNT, description: `${OPEN_THREADS} on the key about this language or about it as a whole. Not there for a project API key that only reads.` },
       issues: ISSUES,
     },
   },
@@ -1939,6 +1997,11 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "object",
         description: "One entry per requested language tag; null when the key has no translation in that language.",
         additionalProperties: nullable(schemaRef("MatrixCell")),
+      },
+      comments: {
+        type: "object",
+        description: `${OPEN_THREADS} on the key: by the tag of each requested language, and under an empty name those about the key as a whole. Not there for a project API key that only reads.`,
+        additionalProperties: COUNT,
       },
       issues: {
         type: "object",
@@ -2243,6 +2306,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 20, description: "Only the texts of these keys. Left out for every one." },
       namespace: { type: "string", maxLength: 200, description: "Only keys of this namespace." },
       tag: { type: "string", description: "Only keys that these tags pick, as in the tag parameter of the lists." },
+      comments: COMMENTED,
       limit: { type: "integer", minimum: 1, maximum: 20, default: 20, description: "Texts to read in this request." },
       cursor: { type: ["string", "null"], description: "next_cursor of the answer before." },
       dry_run: { type: "boolean", default: false, description: "true reads nothing and says how many texts are unread and what they cost, whatever limit and cursor say." },
@@ -2507,6 +2571,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: "Only texts in this state, or in one of several with commas between.",
         examples: ["reviewed"],
       },
+      comments: COMMENTED,
       keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 2000, description: "Only these keys." },
       data: {
         type: ["object", "string"],
@@ -2708,6 +2773,8 @@ const schemas: Record<SchemaName, JsonObject> = {
       "bulk.completed",
       "import.completed",
       "translate.completed",
+      "comment.created",
+      "comment.resolved",
     ],
     description: text(
       "key.created, key.updated and key.deleted: key changes.",
@@ -2717,6 +2784,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "and in place of an event for each text; deleted keys are announced with key.deleted too.",
       "import.completed: an import finished (sent even when nothing changed).",
       "translate.completed: a machine translation call wrote at least one text.",
+      "comment.created: somebody began a thread or answered in one. comment.resolved: a thread was closed.",
     ),
   },
   Webhook: {
@@ -2844,10 +2912,223 @@ const schemas: Record<SchemaName, JsonObject> = {
           "undo), operation, languages (null for an action on keys), matched and changed; for empty translations that a",
           "batch filled from the memory, action is memory and operation is null. import.completed: the",
           "ImportResult.",
-          "translate.completed: the TranslateResult. test: message.",
+          "translate.completed: the TranslateResult. comment.created: id, thread (the id of its first comment), namespace,",
+          "key, language (null for the key as a whole) and text. comment.resolved: thread, namespace, key, language. The",
+          "people named in the text are @someone. test: message.",
         ),
       },
       at: TIMESTAMP,
+    },
+  },
+
+  // ----- comments and notifications -----
+  Mention: {
+    type: "object",
+    required: ["name", "start", "end"],
+    description: "Somebody who is named in the text, and where: from start to end, in UTF-16 units, with the @.",
+    properties: {
+      user_id: { type: ["string", "null"], format: "uuid", description: "null for somebody who is not in the project any more. Not there when a project API key asks." },
+      name: { type: ["string", "null"], description: "Their name as it is now. null when a project API key asks." },
+      start: COUNT,
+      end: COUNT,
+    },
+  },
+  Comment: {
+    type: "object",
+    required: ["id", "by", "yours", "text", "mentions", "created_at", "edited_at"],
+    properties: {
+      id: UUID,
+      by: schemaRef("DoneBy"),
+      yours: { type: "boolean", description: "Whether the caller wrote it, and so may change and delete it." },
+      text: {
+        type: "string",
+        description: text(
+          "Plain text; line breaks stay. The names in it are those that people have now, and @someone when a project",
+          "API key asks. Empty for the first comment of a thread that was deleted while there are answers.",
+        ),
+      },
+      mentions: arrayOf(schemaRef("Mention")),
+      created_at: TIMESTAMP,
+      edited_at: NULLABLE_TIMESTAMP,
+    },
+  },
+  CommentThread: {
+    type: "object",
+    required: ["id", "namespace", "key", "language", "resolved_at", "resolved_by", "comments"],
+    properties: {
+      id: { ...UUID, description: "The id of its first comment." },
+      namespace: { type: "string" },
+      key: { type: "string" },
+      language: { type: ["string", "null"], description: "The language it is about; null for the key as a whole." },
+      resolved_at: { ...NULLABLE_TIMESTAMP, description: "When it was closed; null while it is open." },
+      resolved_by: nullable(schemaRef("DoneBy")),
+      comments: { ...arrayOf(schemaRef("Comment")), minItems: 1, description: `The first comment and at most ${MAX_ANSWERS} answers, oldest first.` },
+    },
+  },
+  CommentPage: {
+    type: "object",
+    required: ["data", "next_cursor"],
+    properties: { data: arrayOf(schemaRef("CommentThread")), next_cursor: NEXT_CURSOR },
+  },
+  CommentRequest: {
+    type: "object",
+    required: ["text"],
+    oneOf: [{ required: ["key"] }, { required: ["thread"] }],
+    description: "A new thread about a key, or with thread an answer in one, which takes no key, namespace and language.",
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      language: { $ref: "#/components/schemas/LanguageTag", description: "The language that the thread is about. Left out for the key as a whole." },
+      thread: { type: "string", description: "The id of a comment: the answer goes into its thread." },
+      text: {
+        type: "string",
+        minLength: 1,
+        maxLength: COMMENT_MAX_LENGTH,
+        description: text(
+          "Plain text. @ and the name of somebody in the project names them, and so does @ and their email address if",
+          `the caller owns the project: at most ${MAX_MENTIONS} people. A project API key names nobody.`,
+        ),
+      },
+      mentions: {
+        ...arrayOf({ type: "string" }),
+        maxItems: 100,
+        description: "Only for a name in the text that several people have: the user_id of the ones who are meant (GET /v1/projects/{slug}/members).",
+      },
+    },
+  },
+  CommentWritten: {
+    type: "object",
+    required: ["id", "thread", "not_found"],
+    properties: {
+      id: { ...UUID, description: "The comment." },
+      thread: { ...nullable(schemaRef("CommentThread")), description: "The thread as it is now; null when it was deleted meanwhile." },
+      not_found: {
+        ...arrayOf({ type: "string" }),
+        description: "The names in the text, each with its @, that no person of the project has, or several. They stay plain text, and nobody is told.",
+      },
+    },
+  },
+  CommentUpdateRequest: {
+    type: "object",
+    oneOf: [{ required: ["text"] }, { required: ["resolved"] }],
+    properties: {
+      text: { $ref: "#/components/schemas/CommentRequest/properties/text", description: "The new text, for a comment that the caller wrote." },
+      mentions: { $ref: "#/components/schemas/CommentRequest/properties/mentions" },
+      resolved: { type: "boolean", description: "true closes the thread, false opens it again. Only with the id of its first comment." },
+    },
+  },
+  CommentUpdated: {
+    type: "object",
+    required: ["id", "thread"],
+    properties: {
+      id: UUID,
+      thread: schemaRef("CommentThread"),
+      not_found: { $ref: "#/components/schemas/CommentWritten/properties/not_found", description: "With text: as for a new comment." },
+    },
+  },
+  CommentDeleted: {
+    type: "object",
+    required: ["ok", "thread"],
+    properties: { ok: OK_TRUE, thread: { ...nullable(schemaRef("CommentThread")), description: "What is left of the thread; null when it is gone." } },
+  },
+  CommentNotification: {
+    type: "object",
+    required: ["id", "kind", "project", "namespace", "key", "language", "thread", "by", "text", "created_at", "read_at"],
+    properties: {
+      id: { ...UUID, description: "The id of the comment." },
+      kind: {
+        type: "string",
+        enum: ["mention", "reply", "comment"],
+        description: "mention: it names the caller. reply: it is an answer in a thread that the caller wrote in. comment: somebody began a thread in a project that the caller owns, or about a text that they wrote or approved last.",
+      },
+      project: PROJECT_NAME,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      language: { type: ["string", "null"] },
+      thread: UUID,
+      by: schemaRef("DoneBy"),
+      text: { type: "string" },
+      created_at: TIMESTAMP,
+      read_at: NULLABLE_TIMESTAMP,
+    },
+  },
+  StringsNotification: {
+    type: "object",
+    required: ["id", "kind", "project", "waiting", "count", "languages", "created_at", "read_at"],
+    properties: {
+      id: { type: "string", examples: [`strings:${PROJECT_ID}:translate`] },
+      kind: { type: "string", const: "strings" },
+      project: PROJECT_NAME,
+      waiting: { type: "string", enum: ["translate", "review"], description: "translate: texts that are empty. review: texts to approve." },
+      count: { ...COUNT, description: "How many wait in the languages that the caller works in." },
+      languages: arrayOf({ type: "object", required: ["language", "count"], properties: { language: { type: "string" }, count: COUNT } }),
+      created_at: { type: "null" },
+      read_at: { ...NULLABLE_TIMESTAMP, description: "It is new again once more of them wait." },
+    },
+  },
+  InviteNotification: {
+    type: "object",
+    required: ["id", "kind", "invite", "by", "projects", "created_at", "read_at"],
+    properties: {
+      id: { type: "string", examples: [`invite:${INVITE_ID}`] },
+      kind: { type: "string", const: "invite" },
+      invite: { ...UUID, description: "The id of the invite, as in GET /v1/invites." },
+      by: schemaRef("DoneBy"),
+      projects: arrayOf(PROJECT_NAME),
+      created_at: TIMESTAMP,
+      read_at: NULLABLE_TIMESTAMP,
+    },
+  },
+  NotificationPage: {
+    type: "object",
+    required: ["data", "unread", "next_cursor"],
+    properties: {
+      data: arrayOf({ oneOf: [schemaRef("CommentNotification"), schemaRef("StringsNotification"), schemaRef("InviteNotification")] }),
+      unread: { ...COUNT, description: "All that the caller has not read, whatever the page and the filter." },
+      next_cursor: NEXT_CURSOR,
+    },
+  },
+  NotificationsReadRequest: {
+    type: "object",
+    description: "Either ids or all.",
+    oneOf: [{ required: ["ids"] }, { required: ["all"] }],
+    properties: {
+      ids: { ...arrayOf({ type: "string" }), maxItems: 500, description: "The id of each. One that is not there is passed over." },
+      all: OK_TRUE,
+    },
+  },
+  NotificationSettings: {
+    type: "object",
+    required: ["email", "email_status", "projects"],
+    properties: {
+      email: {
+        type: "object",
+        required: ["mention", "reply"],
+        properties: {
+          mention: { type: "boolean", description: "An email when somebody names the caller." },
+          reply: { type: "boolean", description: "An email for an answer in a thread that the caller wrote in." },
+        },
+      },
+      email_status: {
+        type: "string",
+        enum: ["on", "unconfirmed", "unavailable"],
+        description: "Whether these emails reach the caller. unconfirmed: nobody has shown yet that the address is theirs, which a login code does. unavailable: this instance sends none.",
+      },
+      projects: {
+        type: "object",
+        description: "Every project of the caller by its slug: all, or none for one whose comments they do not want to hear of.",
+        additionalProperties: { type: "string", enum: ["all", "none"] },
+      },
+    },
+  },
+  NotificationSettingsRequest: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    description: "What is left out stays as it is.",
+    properties: {
+      email: { type: "object", additionalProperties: false, properties: { mention: { type: "boolean" }, reply: { type: "boolean" } } },
+      projects: { type: "object", additionalProperties: { type: "string", enum: ["all", "none"] } },
     },
   },
 
@@ -3501,6 +3782,7 @@ const parameters: Record<ParameterName, JsonObject> = {
     example: "BCDF-GHJK",
   },
   InviteId: idParameter("Invite id, from GET /v1/team (the owner's) or GET /v1/invites (the invited person's).", INVITE_ID),
+  CommentId: idParameter("Comment id, from GET /v1/projects/{slug}/comments.", COMMENT_ID),
   MemberUserId: {
     name: "userId",
     in: "path",
@@ -3582,6 +3864,16 @@ const parameters: Record<ParameterName, JsonObject> = {
     ),
     schema: { type: "string" },
     example: "release-2,-old",
+  },
+  CommentsFilter: {
+    name: "comments",
+    in: "query",
+    required: false,
+    description: text(
+      "open keeps only keys with an open thread of comments: about one of the languages that the request is for, or about",
+      "the key as a whole. A request without a language looks at all of them. A project API key that only reads gets 403.",
+    ),
+    schema: { type: "string", enum: ["open"] },
   },
   WithIssues: {
     name: "checks",
@@ -3765,8 +4057,8 @@ const responses: Record<ResponseName, JsonObject> = {
     description: text(
       "Rate limited (code rate_limited): the caller used up its allowance for a few seconds. Wait the number of",
       "seconds in Retry-After (also details.retry_after), then send the request again. quota_exceeded is a daily",
-      "limit instead: details.metric is mt_characters for the characters of machine translation and writes for the",
-      "database rows written, and details.scope says whether the account or the whole instance used it up. Retry-After",
+      "limit instead: details.metric is mt_characters for the characters of machine translation, writes for the",
+      "database rows written and comments for the comments of an account, and details.scope says whether the account or the whole instance used it up. Retry-After",
       "then counts down to 00:00 UTC. See Rate limits in the API description.",
     ),
     headers: {
@@ -3796,6 +4088,12 @@ const responses: Record<ResponseName, JsonObject> = {
         "quota_exceeded",
         "Your account has used its daily budget of 200,000 database rows written. Changes are paused until 00:00 UTC; reading still works.",
         { retry_after: 20512, metric: "writes", scope: "account", limit: 200000, used: 200143, resets_at: "2026-12-20T00:00:00.000Z" },
+      ),
+      dailyComments: errorExample(
+        "Daily comments",
+        "quota_exceeded",
+        `Your account has written ${COMMENTS_A_DAY} comments today, which is all it may. Go on after 00:00 UTC.`,
+        { retry_after: 20512, metric: "comments", scope: "account", limit: COMMENTS_A_DAY, used: COMMENTS_A_DAY, resets_at: "2026-12-20T00:00:00.000Z" },
       ),
     }),
   },
@@ -4205,6 +4503,15 @@ const responses: Record<ResponseName, JsonObject> = {
 
 // ---------- paths ----------
 
+const LIMIT_100: JsonObject = {
+  name: "limit",
+  in: "query",
+  required: false,
+  description: "Rows per page.",
+  schema: { type: "integer", minimum: 1, maximum: 100, default: 50 },
+};
+const EXAMPLE_NOTIFICATION_SETTINGS: JsonObject = { email: { mention: true, reply: false }, email_status: "on", projects: { "demo-app": "all", "old-app": "none" } };
+const htmlPage = (description: string): JsonObject => ({ description, content: { "text/html": { schema: { type: "string" } } } });
 const OK_RESPONSE: JsonObject = { "200": responseRef("Ok") };
 const slugParameter = parameterRef("ProjectSlug");
 
@@ -5267,12 +5574,19 @@ const paths: JsonObject = {
       tag: "Keys",
       summary: "List keys",
       description: text(
-        "Lists keys with cursor pagination, optionally filtered by namespace, by tag and by part of the key name.",
+        "Lists keys with cursor pagination, optionally filtered by namespace, by tag, by open comments and by part of the key name.",
         "Rows are ordered by namespace, then key name. To read texts, use",
         "GET /v1/projects/{slug}/translations. No side effects.",
       ),
       access: projectKey("read"),
-      parameters: [parameterRef("NamespaceFilter"), parameterRef("KeySearch"), parameterRef("TagFilter"), parameterRef("Limit"), parameterRef("Cursor")],
+      parameters: [
+        parameterRef("NamespaceFilter"),
+        parameterRef("KeySearch"),
+        parameterRef("TagFilter"),
+        parameterRef("CommentsFilter"),
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
       errors: [400, 404],
       responses: {
         "200": jsonResponse("One page of keys.", schemaRef("KeyPage"), {
@@ -5285,8 +5599,9 @@ const paths: JsonObject = {
               max_length: 40,
               tags: ["release-2"],
               created_at: T1,
+              comments: 0,
             },
-            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", max_length: null, tags: [], created_at: T1 },
+            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", max_length: null, tags: [], created_at: T1, comments: 1 },
           ],
           next_cursor: KEY_ID_2_CURSOR,
         }),
@@ -5644,7 +5959,7 @@ const paths: JsonObject = {
       description: text(
         "Returns one row per key with its translation in the requested language and the base-language text as",
         "context (base_text). Keys without a translation in that language have null text, state, mt and",
-        "updated_at. Filters combine: namespace, q, tag, missing=1 and state. checks=1 adds what the checks find in each text. Cursor paginated. No side effects.",
+        "updated_at. Filters combine: namespace, q, tag, missing=1, state and comments. checks=1 adds what the checks find in each text. Cursor paginated. No side effects.",
       ),
       access: projectKey("read"),
       parameters: [
@@ -5654,6 +5969,7 @@ const paths: JsonObject = {
         parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
+        parameterRef("CommentsFilter"),
         parameterRef("WithIssues"),
         parameterRef("WithIgnored"),
         parameterRef("FindingsFilter"),
@@ -5678,6 +5994,7 @@ const paths: JsonObject = {
               mt: 1,
               updated_at: T2,
               base_text: "Find your bus",
+              comments: 0,
             },
             {
               key_id: KEY_ID_2,
@@ -5691,6 +6008,7 @@ const paths: JsonObject = {
               mt: null,
               updated_at: null,
               base_text: "Start",
+              comments: 1,
             },
           ],
           next_cursor: null,
@@ -5815,6 +6133,7 @@ const paths: JsonObject = {
         parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
+        parameterRef("CommentsFilter"),
         parameterRef("WithIssues"),
         parameterRef("WithIgnored"),
         parameterRef("FindingsFilter"),
@@ -5846,6 +6165,7 @@ const paths: JsonObject = {
                 en: { text: "Find your bus", state: "reviewed", mt: 0, updated_at: T1 },
                 vi: { text: "Tìm xe buýt", state: "translated", mt: 1, updated_at: T2 },
               },
+              comments: { "": 0, en: 0, vi: 0 },
             },
             {
               key_id: KEY_ID_2,
@@ -5856,6 +6176,7 @@ const paths: JsonObject = {
               tags: [],
               base_text: "Start",
               translations: { en: { text: "Start", state: "translated", mt: 0, updated_at: T1 }, vi: null },
+              comments: { "": 0, en: 0, vi: 1 },
             },
           ],
           next_cursor: null,
@@ -5881,6 +6202,7 @@ const paths: JsonObject = {
         parameterRef("LanguageQuery"),
         parameterRef("NamespaceFilter"),
         parameterRef("TagFilter"),
+        parameterRef("CommentsFilter"),
         {
           name: "missing",
           in: "query",
@@ -6207,7 +6529,7 @@ const paths: JsonObject = {
       tag: "Import and export",
       summary: "Export translations as a file",
       description: text(
-        "Serializes the non-empty translations of one language, sorted by key; tag and state pick some of them. The content type depends on",
+        "Serializes the non-empty translations of one language, sorted by key; tag, state and comments pick some of them. The content type depends on",
         "format: application/json for json, flat-json, arb and xcstrings, text/csv for csv, text/plain for po and",
         "ios-strings, application/xml for android-xml and",
         "application/xliff+xml for xliff (all UTF-8). Without namespace, all namespaces are merged and keys with",
@@ -6242,6 +6564,7 @@ const paths: JsonObject = {
           schema: { type: "string" },
           example: "reviewed",
         },
+        parameterRef("CommentsFilter"),
         {
           name: "download",
           in: "query",
@@ -6546,6 +6869,106 @@ const paths: JsonObject = {
       errors: [404],
       extraResponses: { "503": responseRef("StorageUnavailable") },
       responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/comments": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listComments",
+      tag: "Comments",
+      summary: "List threads of comments",
+      description: text(
+        "Lists what people asked and answered, one thread after the other, newest first, for one key or the whole",
+        "project. A page has at most limit threads, and fewer when they hold more than 500 comments together, so go on until",
+        "next_cursor is null. No side effects.",
+      ),
+      access: INSIDER,
+      parameters: [
+        { name: "key", in: "query", required: false, description: "Only threads about this key. Without it, about every key.", schema: schemaRef("KeyName"), example: "home.start" },
+        {
+          name: "namespace",
+          in: "query",
+          required: false,
+          description: "With key: its namespace, default if left out. Without: only keys of this namespace.",
+          schema: { type: "string", maxLength: 200 },
+          example: "default",
+        },
+        {
+          name: "language",
+          in: "query",
+          required: false,
+          description: "Only threads about this language. Empty (language=) for those about a key as a whole. Left out for all of them.",
+          schema: { type: "string" },
+          example: "vi",
+        },
+        { name: "state", in: "query", required: false, description: "Only threads that are open, or that were closed.", schema: { type: "string", enum: ["open", "resolved"] } },
+        LIMIT_100,
+        parameterRef("Cursor"),
+      ],
+      errors: [400, 404],
+      responses: { "200": jsonResponse("One page of threads.", schemaRef("CommentPage"), { data: [EXAMPLE_THREAD], next_cursor: null }) },
+    }),
+    post: operation({
+      operationId: "createComment",
+      tag: "Comments",
+      summary: "Write a comment",
+      description: text(
+        "Begins a thread about a key, in one language or as a whole, or answers in one (thread). People who are named in",
+        "the text, and those who wrote in the thread, find it among their notifications, and get an email if they want",
+        "it. Of a new thread the project's owner hears too, and whoever wrote or approved the text last. An account writes or changes at",
+        `most ${COMMENTS_A_DAY} comments a day (429 quota_exceeded, metric comments); a project API key counts for the`,
+        `owner. 409: the thread has ${MAX_ANSWERS} answers. Fires comment.created. Not idempotent.`,
+      ),
+      access: projectKey("read", "write"),
+      right: "view",
+      requestBody: jsonBodyExamples("CommentRequest", {
+        thread: { summary: "Ask about a text", value: { key: "home.start", language: "vi", text: "@Ana, is this a verb?" } },
+        answer: { summary: "Answer", value: { thread: COMMENT_ID, text: "Yes, it is on a button." } },
+        whole: { summary: "Say something about a key as a whole, to one of two people called Sam", value: { key: "home.start", text: "@Sam, where is this?", mentions: [MEMBER_ID] } },
+      }),
+      errors: [400, 404, 409],
+      responses: { "201": jsonResponse("Written.", schemaRef("CommentWritten"), { id: COMMENT_ID_2, thread: EXAMPLE_THREAD, not_found: [] }) },
+    }),
+  },
+  "/v1/projects/{slug}/comments/{id}": {
+    parameters: [slugParameter, parameterRef("CommentId")],
+    patch: operation({
+      operationId: "updateComment",
+      tag: "Comments",
+      summary: "Change a comment, or close its thread",
+      description: text(
+        "With text: changes a comment, which only the one who wrote it can do. Whoever is named in it for the first time is",
+        "told. With resolved: closes the thread, or opens it again, by the id of its first comment; with that of an answer it",
+        "is 400, with the right id in details.thread. For the one who began the thread and for who may write the texts",
+        "it is about: translate in its language, or edit where it is about the base language or the key as a whole. Closing",
+        "fires comment.resolved. Idempotent.",
+      ),
+      access: projectKey("read", "write"),
+      right: "view",
+      requestBody: jsonBodyExamples("CommentUpdateRequest", {
+        close: { summary: "Close the thread", value: { resolved: true } },
+        change: { summary: "Change the text", value: { text: "@Ana, is this a verb or a noun?" } },
+      }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Changed, or already so.", schemaRef("CommentUpdated"), {
+          id: COMMENT_ID,
+          thread: { ...EXAMPLE_THREAD, resolved_at: T3, resolved_by: { type: "user", name: "Ana" } },
+        }),
+      },
+    }),
+    delete: operation({
+      operationId: "deleteComment",
+      tag: "Comments",
+      summary: "Delete a comment",
+      description: text(
+        "Deletes a comment of one's own, or anybody's with the right to manage the project. The first of a thread with answers",
+        "stays without its text, and goes with the last answer. Cannot be undone.",
+      ),
+      access: projectKey("read", "write"),
+      right: "view",
+      errors: [404],
+      responses: { "200": jsonResponse("Deleted.", schemaRef("CommentDeleted"), { ok: true, thread: null }) },
     }),
   },
   "/v1/projects/{slug}/webhooks": {
@@ -6983,6 +7406,107 @@ const paths: JsonObject = {
       responses: OK_RESPONSE,
     }),
   },
+  "/v1/notifications": {
+    get: operation({
+      operationId: "listNotifications",
+      tag: "Notifications",
+      summary: "List what is new for the caller",
+      description: text(
+        "Goes over all projects of the caller. The first page begins with invites and with texts that wait for them, one",
+        "line for each project; then come the comments they were told of, newest first, for 90 days. Reading the list marks nothing as",
+        "read. An app connected through OAuth needs the read scope. No side effects.",
+      ),
+      access: USER_ONLY,
+      parameters: [
+        { name: "unread", in: "query", required: false, description: "Set to 1 for only what the caller has not read. Other values are ignored.", schema: { type: "string", enum: ["1"] } },
+        LIMIT_100,
+        parameterRef("Cursor"),
+      ],
+      errors: [400, 403],
+      responses: {
+        "200": jsonResponse("One page of notifications.", schemaRef("NotificationPage"), {
+          data: [
+            { id: `strings:${PROJECT_ID}:translate`, kind: "strings", project: { slug: "demo-app", name: "Demo App" }, waiting: "translate", count: 12, languages: [{ language: "vi", count: 12 }], created_at: null, read_at: null },
+            {
+              id: COMMENT_ID,
+              kind: "mention",
+              project: { slug: "demo-app", name: "Demo App" },
+              namespace: "default",
+              key: "home.start",
+              language: "vi",
+              thread: COMMENT_ID,
+              by: { type: "user", name: "Ben" },
+              text: "@Ana, is this a verb?",
+              created_at: T1,
+              read_at: null,
+            },
+          ],
+          unread: 2,
+          next_cursor: null,
+        }),
+      },
+    }),
+  },
+  "/v1/notifications/read": {
+    post: operation({
+      operationId: "markNotificationsRead",
+      tag: "Notifications",
+      summary: "Mark notifications as read",
+      description: "Marks those with these ids as read, or all of them. An app connected through OAuth needs the scopes read and write. Idempotent.",
+      access: USER_ONLY,
+      requestBody: jsonBodyExamples("NotificationsReadRequest", {
+        one: { summary: "One of them", value: { ids: [COMMENT_ID] } },
+        all: { summary: "All of them", value: { all: true } },
+      }),
+      errors: [400, 403],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/notifications/settings": {
+    get: operation({
+      operationId: "getNotificationSettings",
+      tag: "Notifications",
+      summary: "Get what the caller wants to hear of",
+      description: "Returns which emails about comments the caller gets, and which projects they hear of. An app connected through OAuth needs the read scope. No side effects.",
+      access: USER_ONLY,
+      errors: [403],
+      responses: { "200": jsonResponse("The settings.", schemaRef("NotificationSettings"), EXAMPLE_NOTIFICATION_SETTINGS) },
+    }),
+    patch: operation({
+      operationId: "updateNotificationSettings",
+      tag: "Notifications",
+      summary: "Change what the caller wants to hear of",
+      description: text(
+        "Turns the emails about comments on or off, and the comments of a project altogether: with none, they are no",
+        "notification either. Apps connected through OAuth cannot call this operation. Idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("NotificationSettingsRequest", { email: { reply: false }, projects: { "old-app": "none" } }),
+      errors: [400, 403, 404],
+      responses: { "200": jsonResponse("The settings as they are now.", schemaRef("NotificationSettings"), EXAMPLE_NOTIFICATION_SETTINGS) },
+    }),
+  },
+  "/v1/notifications/unsubscribe": {
+    parameters: [
+      { name: "t", in: "query", required: true, description: "The secret in the link of an email about a comment. It opens nothing else.", schema: { type: "string" }, example: UNSUBSCRIBE_TOKEN },
+    ],
+    get: operation({
+      operationId: "showUnsubscribe",
+      tag: "Notifications",
+      summary: "Page of the link in an email about a comment",
+      description: "Returns a page for the browser with a button that turns these emails off. Opening it changes nothing. No side effects.",
+      access: PUBLIC,
+      responses: { "200": htmlPage("The page with the button.") },
+    }),
+    post: operation({
+      operationId: "unsubscribe",
+      tag: "Notifications",
+      summary: "Turn off the emails about comments",
+      description: "Turns off all emails about comments for the person whom the email went to, without a sign-in. The button of the page sends it, and so do mail programs with their own (RFC 8058); the body is not read. Idempotent.",
+      access: PUBLIC,
+      responses: { "200": htmlPage("They are off."), "404": htmlPage("No account has this secret.") },
+    }),
+  },
   "/v1/invites": {
     get: operation({
       operationId: "listInvites",
@@ -7392,6 +7916,19 @@ const webhooks: JsonObject = {
                 summary: "translate.completed",
                 value: { event: "translate.completed", project: "demo-app", data: EXAMPLE_TRANSLATE_RESULT, at: T1 },
               },
+              commentCreated: {
+                summary: "comment.created",
+                value: {
+                  event: "comment.created",
+                  project: "demo-app",
+                  data: { id: COMMENT_ID, thread: COMMENT_ID, namespace: "default", key: "home.start", language: "vi", text: "@someone, is this a verb?" },
+                  at: T1,
+                },
+              },
+              commentResolved: {
+                summary: "comment.resolved",
+                value: { event: "comment.resolved", project: "demo-app", data: { thread: COMMENT_ID, namespace: "default", key: "home.start", language: "vi" }, at: T3 },
+              },
               test: {
                 summary: "test (POST /v1/projects/{slug}/webhooks/{id}/test)",
                 value: { event: "test", project: "demo-app", data: { message: "locodeck webhook test" }, at: T1 },
@@ -7416,7 +7953,7 @@ function describeApi(origin: string): string {
     text(
       "locodeck is a self-hosted translation management system. This API manages projects, languages, keys, tags and",
       "translations, does one action on many keys and takes it back, imports and exports translation files, runs machine translation and QA checks, stores",
-      "screenshots for translators and delivers webhooks. The dashboard and the CLI use it too.",
+      "screenshots and comments for translators and delivers webhooks. The dashboard and the CLI use it too.",
     ),
     "## Authentication",
     "Send `Authorization: Bearer <token>`. Two kinds of tokens work on /v1:",
@@ -7451,7 +7988,7 @@ function describeApi(origin: string): string {
     text(
       "What a member may do in a project is their right there: `view`, `translate`, `review`, `edit` or `manage`, each",
       "with everything of the one before it, and for the middle three held to some languages if the owner says so.",
-      "`x-required-permission` is the least right an operation takes, and is absent where viewing is enough. Without it",
+      "`x-required-permission` is the least right an operation takes, and is absent on those that only read, where viewing is enough. Without it",
       "the answer is 403 `forbidden` with `details.permission`, and `details.language` when the right is missing in one",
       "language only. A project API key has the right that the person who created it has now, within its scopes; one",
       "the owner created is held to its scopes alone. `GET /v1/projects/{slug}` shows both in `access`.",
@@ -7503,6 +8040,10 @@ function describeApi(origin: string): string {
       "exports, deletes, sign-in and sign-out still work. Taking an operation back and restoring keys go on up to twice",
       "the budget. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
       "read-only and answers 503 `read_only` instead.",
+    ),
+    text(
+      `An account writes or changes at most ${COMMENTS_A_DAY} comments a UTC day, and those of a project API key count for the`,
+      "project's owner. Then calls get 429 `quota_exceeded`, with `comments` as `details.metric`.",
     ),
     "## Plans",
     text(
@@ -7594,6 +8135,19 @@ function describeApi(origin: string): string {
       "text, without AI and without credits. The text can come from another project of the owner, also from one that a member",
       "of this project cannot open; a project with `shares_memory` off keeps its texts to itself.",
     ),
+    "## Comments and notifications",
+    text(
+      "Whoever can open a project can ask about a key with `POST /v1/projects/{slug}/comments`, in one language or as a whole,",
+      "and answer there. `@` and a name tells somebody who is in the project; names that reached nobody come back in `not_found`.",
+      "A thread is open until somebody closes it. The lists of keys and translations count the open threads (`comments`), and",
+      "`comments=open` finds the keys that have some, in the lists, the checks, the exports and the filter of a bulk action. A",
+      "project API key names nobody and is told no names, and one that only reads sees no comments, as it may stand in a public page.",
+    ),
+    text(
+      "`GET /v1/notifications` has what is new for a person in all of their projects: comments, texts that wait and invites.",
+      "`/v1/notifications/settings` says which emails they get. An email goes out about 20 seconds after a comment, unless it was",
+      "read or deleted by then, and only to an address that its owner has shown to be theirs.",
+    ),
     "## Pagination",
     text(
       "`GET /v1/projects/{slug}/keys`, `GET /v1/projects/{slug}/translations`,",
@@ -7602,7 +8156,8 @@ function describeApi(origin: string): string {
       "last page. Rows are ordered by namespace, then key name (byte order, so uppercase sorts before",
       "lowercase), and those of the trash by when they were deleted; the cursor marks the last row returned, so rows added or removed meanwhile do not shift",
       "the pages. Other lists return",
-      "all rows at once, except translation history, operations and webhook deliveries, which return the latest 50.",
+      "all rows at once, except translation history, operations and webhook deliveries, which return the latest 50, and",
+      "comments and notifications, which have pages of at most 100, newest first.",
     ),
     "## Natural-key addressing",
     text(

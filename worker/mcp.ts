@@ -1112,7 +1112,7 @@ const TOOLS: Tool[] = [
     name: "list_notifications",
     title: "List what is new for you",
     description:
-      "List what waits for the user in all of their projects: comments that name them (mention), answer them (reply) or begin a thread in a project of theirs (comment), texts to translate or approve (strings) and invites. unread counts all that is new. Reading the list here leaves it unread.",
+      "List what waits for the user in all of their projects: comments that name them (mention), answer them (reply) or begin a thread in a project they own or about a text they wrote (comment), texts to translate or approve (strings) and invites. unread counts all that is new. Reading the list here leaves it unread.",
     scope: "read",
     userOnly: true,
     annotations: read,
