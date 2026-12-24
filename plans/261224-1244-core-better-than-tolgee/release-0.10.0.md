@@ -42,3 +42,6 @@ CLI: `comments [key] [--lang vi] [--all]`, `comment <key> "text" [--lang vi]`, `
 
 - A file name that ends in a word such as `id` or `it` is taken for that language (issue 64).
 - `locodeck push --lang en` without `--file` passes over `--lang` for JSON and pushes every file. It should push that language's alone.
+- An import takes `max_length` where the format carries it: `maxwidth` with `size-unit="char"` in XLIFF 1.2, the size restriction module in XLIFF 2.0. An export writes it back.
+- Emails about comments: at most 500 a day stays. Cloudflare allowed this account 1,000 a day on 2026-12-24 (`GET /accounts/{id}/email/sending/limits`), and reset links and login codes take at most 300 of them. Look again before the release.
+- Only the owner of a project can name somebody by their email, and a project key names nobody: a match would tell what they may not know.

@@ -249,8 +249,8 @@ onRefused((err, slug) => {
   return true;
 });
 
-// In place, so what is typed or runs there goes on.
-onTakenBack((slug) => (current?.ctx.params.slug === slug ? current.ctx.refresh?.() : undefined));
+// In place, so what is typed or runs there goes on. A page of no project may show something of every one.
+onTakenBack((slug) => (current && (current.ctx.params.slug ?? slug) === slug ? current.ctx.refresh?.() : undefined));
 
 installGlobalUi();
 startRouter(render, { page: page || "/" });

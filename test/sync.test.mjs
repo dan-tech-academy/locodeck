@@ -428,6 +428,9 @@ test("a pull that is mistyped, or whose tag no string has, writes no file", asyn
   assert.deepEqual(repo.read("en.json"), { title: "Mine" });
   assert.deepEqual([existsSync(join(repo.cwd, "locales", "vi.json")), existsSync(join(repo.cwd, "lib"))], [false, false]);
   assert.equal((await repo.json("pull", "--lang", "en", "--lang", "en", "--tag", "ios")).written.length, 1, "the same value twice is no other one");
+  // as from `npm run pull -- --dir two`
+  await repo.json("pull", "--dir", "one", "--lang", "en", "--dir", "two");
+  assert.deepEqual([existsSync(join(repo.cwd, "one")), existsSync(join(repo.cwd, "two", "en.json"))], [false, true]);
 });
 
 test("a value of --tag or --state that says nothing is refused, and no file is touched", async () => {

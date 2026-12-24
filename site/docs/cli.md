@@ -315,7 +315,7 @@ These work with every command.
 | `--base-url` | `LOCODECK_BASE_URL` | The instance |
 | `--json` | none | Print the result as JSON |
 
-Give a flag once. When it comes twice with different values, the command stops. Several tags, languages, keys or states go into one value with commas between, such as `--tag old,-keep`.
+Several tags, languages, keys or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members` and `invite`, which stop there too.
 
 ## Which credential is used
 

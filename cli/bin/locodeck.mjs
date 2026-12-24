@@ -26,11 +26,9 @@ const LIST_FLAGS = ["tag", "lang", "keys", "state", "events", "code", "checks"];
 function parseArgs(argv) {
   const flags = {};
   const positional = [];
-  // Of a flag that comes twice, neither value can be passed over: `--tag old --tag=-keep` is not every string
-  // without the tag keep.
-  let twice = null;
+  const twice = [];
   const set = (name, value) => {
-    if (Object.hasOwn(flags, name) && flags[name] !== value) twice ??= [name, flags[name], value];
+    if (Object.hasOwn(flags, name) && flags[name] !== value) twice.push([name, flags[name], value]);
     flags[name] = value;
   };
   for (let i = 0; i < argv.length; i++) {
@@ -53,7 +51,14 @@ function parseArgs(argv) {
   return { flags, positional, twice };
 }
 
-function refuseTwice([name, first, second], jsonMode) {
+// Of a flag that comes twice the last value counts, so that a script can be called with another one. Where that
+// would take strings the other value leaves out, neither can be passed over: `--tag old --tag=-keep` is not
+// every string without the tag keep.
+const CHANGES_MANY = ["bulk", "trash", "undo", "members", "invite"];
+function refuseTwice(twice, cmd, jsonMode) {
+  const found = twice.find(([name]) => LIST_FLAGS.includes(name) || CHANGES_MANY.includes(cmd));
+  if (!found) return;
+  const [name, first, second] = found;
   const several = LIST_FLAGS.includes(name) && first !== true && second !== true;
   const how = several ? `. Where it takes several values, put commas between them: --${name}="${first},${second}"` : "";
   die(`--${name} comes twice, with different values: give it once${how}`, 2, jsonMode);
@@ -2255,14 +2260,15 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
     if (strings.filter && languages && !kind.texts) strings.filter.languages = languages;
     let total;
     if (asks && !dryRun && (strings.keys || !flags.yes)) {
-      const would = await changeStrings({ ...body, dry_run: true }, strings, to);
-      refuseAbsent(would, true);
+      // a key that may only write cannot look first, and what it names itself needs no number
+      const would = await changeStrings({ ...body, dry_run: true }, strings, to, { allow: strings.keys ? [403] : [] });
+      if (would) refuseAbsent(would, true);
       const where = { move: ` to '${value}'`, copy: ", over the texts that are there" }[action] ?? "";
-      const what = `${action} ${amount(kind.texts, would)} of '${project}'${where}`;
+      const what = would && `${action} ${amount(kind.texts, would)} of '${project}'${where}`;
       if (strings.filter && would.changed && !(await confirmed(what, jsonMode))) die("nothing was changed", 1, jsonMode, { code: "cancelled" });
-      total = would.matched;
+      total = would?.matched;
     }
-    res = await changeStrings({ ...body, ...(dryRun ? { dry_run: true } : {}) }, strings, to, total);
+    res = await changeStrings({ ...body, ...(dryRun ? { dry_run: true } : {}) }, strings, to, { total });
   }
 
   refuseAbsent(res, asks && dryRun);
@@ -2292,7 +2298,8 @@ const soFar = (texts, all, what) =>
 const BULK_KEYS_MAX = 500;
 const BULK_TEXTS_MAX = 5_000;
 const FIX_TEXTS_MAX = 1_000;
-async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonMode }, total) {
+// `allow` as for call(): null when the instance refused with one of these.
+async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonMode }, { total, allow } = {}) {
   const { texts, done } = BULK_ACTIONS[body.action];
   const all = { operation: null, matched: 0, changed: 0, changed_keys: 0, skipped: [], undo_until: null };
   const atOnce = texts ? Math.max(1, Math.min(BULK_KEYS_MAX, Math.floor((body.action === "fix" ? FIX_TEXTS_MAX : BULK_TEXTS_MAX) / body.languages.length))) : BULK_KEYS_MAX;
@@ -2305,9 +2312,11 @@ async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonM
       token: auth.token,
       baseUrl,
       jsonMode,
+      allow,
       after: soFar(texts, all, done),
       body: { ...body, ...part, ...(all.operation ? { operation: all.operation } : {}) },
     });
+    if (!res) return null;
     for (const name of ["matched", "changed", "changed_keys"]) all[name] += res[name];
     all.skipped.push(...res.skipped);
     all.operation = res.operation ?? all.operation;
@@ -2513,7 +2522,7 @@ async function fixFindings(rows, codes, to) {
     }
   }
   const { operation, changed, changed_keys, undo_until } = strings.size
-    ? await changeStrings({ action: "fix", languages: [...languages], codes: [...found] }, { keys: [...strings.values()] }, to, strings.size)
+    ? await changeStrings({ action: "fix", languages: [...languages], codes: [...found] }, { keys: [...strings.values()] }, to, { total: strings.size })
     : { operation: null, changed: 0, changed_keys: 0, undo_until: null };
   if (!to.jsonMode) {
     process.stdout.write(changed ? `fixed ${amount(true, { changed, changed_keys })}\n${undoHint(operation)}` : `nothing to fix: no finding${codes ? ` of ${words(codes, "or")}` : ""} has one right answer\n`);
@@ -3291,7 +3300,7 @@ async function main() {
   }
   const fn = commands[cmd];
   if (!fn) die(`unknown command '${cmd}' (run 'locodeck help')`, 2, jsonMode);
-  if (twice) refuseTwice(twice, jsonMode);
+  refuseTwice(twice, cmd, jsonMode);
   for (const f of VALUE_FLAGS) if (flags[f] === true) die(`--${f} needs a value`, 2, jsonMode);
   for (const f of PUSH_SWITCHES) {
     if (flags[f] === undefined) continue;

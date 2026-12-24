@@ -808,6 +808,18 @@ test("a call that a limit or an error ends half-way says what is done and how to
   );
 });
 
+test("the caller's own actions are in the list however many others did since", async () => {
+  const { undoOperation } = await import("../worker/mcp-bulk.ts");
+  const at = (i) => new Date(Date.UTC(2030, 0, 1, 0, i)).toISOString();
+  const others = Array.from({ length: 50 }, (_, i) => ({ id: `theirs-${i}`, yours: false, created_at: at(200 - i) }));
+  const own = [{ id: "mine-new", yours: true, created_at: at(190) }, { id: "mine-old", yours: true, created_at: at(1) }];
+  const all = [...others, own[0]].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  const { operations } = await undoOperation(async (_method, _path, { query } = {}) => ({ data: query?.mine ? own : all }), "", {});
+  const ids = operations.map((o) => o.operation);
+  assert.deepEqual([ids.length, new Set(ids).size, ids.at(-1), ids.includes("mine-new")], [20, 20, "mine-old", true]);
+  assert.deepEqual(operations.map((o) => o.created_at), operations.map((o) => o.created_at).sort().reverse());
+});
+
 test("Streamable HTTP transport details", async () => {
   const noAuth = await rpc(null, { jsonrpc: "2.0", id: 1, method: "ping" });
   assert.equal(noAuth.status, 401);

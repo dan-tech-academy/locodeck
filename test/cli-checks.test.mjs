@@ -61,6 +61,9 @@ x (web) [vi]
   const status = async (...args) => (await me.run("qa", ...args)).status;
   assert.deepEqual([await status("--fail-on", "never"), await status("--fail-on", "warning", "--lang", "en"), await status("--lang", "en"), await status("--fail-on", "error", "--lang", "ja,vi")], [0, 1, 0, 1]);
 
+  // a script that has one is called with another
+  assert.equal(await status("--fail-on", "warning", "--fail-on", "never"), 0);
+
   const report = JSON.parse((await me.run("qa", "--lang", "ja,vi", "--namespace", "default", "--json")).stdout);
   assert.deepEqual(Object.keys(report), ["languages", "data", "next_cursor", "errors", "warnings"]);
   assert.deepEqual([report.languages, report.errors, report.warnings, report.data.map((row) => row.key)], [["ja", "vi"], 3, 1, ["pair", "title", "wait"]]);
@@ -77,7 +80,7 @@ test("qa with a slip in it does not pass for a check without findings", async ()
     [["vi"], /^usage: locodeck qa/],
     [["vi", "--fix"], /^usage: locodeck qa/],
     [["--fail-on", "errors"], /^--fail-on takes error, warning or never$/],
-    [["--fail-on"], /^--fail-on takes error, warning or never$/],
+    [["--fail-on"], /^--fail-on needs a value$/],
     [["--failon", "warning"], /^qa has no --failon/],
     [["--lang", ""], /^--lang needs a value$/],
     [["--tag", ","], /^--tag needs a value$/],
@@ -156,7 +159,7 @@ test("bulk fix goes over more texts than a request checks, as one action", async
   }
   const me = shell(p, owner);
   const wanted = ["bulk", "fix", "--code", "space_mismatch", "--lang", "vi,ja,de"];
-  assert.ok((await me.text(...wanted, "--all", "--dry-run")).startsWith("would fix 2200 texts in 1100 strings\n"));
+  assert.equal(await me.text(...wanted, "--all", "--dry-run"), "would fix 2200 texts in 1100 of 1100 strings\ndry run: nothing was changed\n");
   const named = await me.json(...wanted, "--keys", keys.slice(0, 700).join(","));
   assert.deepEqual([named.matched, named.changed, named.changed_keys], [700, 1400, 700]);
   const all = await me.json("qa", "--fix", "--fail-on", "never");
@@ -205,7 +208,7 @@ test("qa ignore puts one finding out of sight, and --undo brings it back", async
   const viewer = shell(p, await member(p, "cli-viewer", "view"));
   assert.equal((await viewer.run("qa", "--lang", "vi")).status, 1);
   const refused = await viewer.fails(1, ...wait);
-  assert.deepEqual([refused.code, refused.details], ["forbidden", { permission: "translate", language: "vi" }]);
+  assert.deepEqual([refused.code, refused.details], ["forbidden", { permission: "translate" }]);
   assert.equal((await viewer.fails(1, "qa", "--fix")).code, "forbidden");
 });
 
@@ -226,7 +229,7 @@ function reader(said) {
 
 test("qa --spelling says what a reading costs, asks, and reads what nobody had read", { skip: NO_SQLITE }, async () => {
   const db = database();
-  for (let i = 0; i < 45; i++) addString(db, "default", `k${String(i).padStart(2, "0")}`, { en: `The street ${i}`, vi: i === 44 ? "Die Strase" : `Das Haus ${i}` });
+  for (let i = 0; i < 45; i++) addString(db, "default", `k${String(i).padStart(2, "0")}`, { en: "The street", vi: i === 44 ? "Die Strase" : "Das schöne Haus" });
   const { me, readings, close } = await instance(db, reader((text) => (text.includes("Strase") ? ["Strase", "Straße"] : undefined)), BILLING);
   try {
     // 44 texts of three words and one of two; without a terminal nobody can be asked
@@ -256,7 +259,7 @@ test("qa --spelling says what a reading costs, asks, and reads what nobody had r
 
     // with every language, and put right at once
     const report = await me.json("qa", "--spelling", "--yes", "--fix");
-    assert.deepEqual(report.read, { texts: 45, credits_spent: 135, failed_keys: [] }, "the texts of the base language, of three words each");
+    assert.deepEqual(report.read, { texts: 45, credits_spent: 90, failed_keys: [] }, "the texts of the base language, of two words each");
     assert.deepEqual([report.fixed.changed, report.warnings], [1, 0]);
     assert.equal(db.sqlite.prepare("SELECT text FROM translations WHERE id = 'vi-default-k44'").get().text, "Die Straße");
 
@@ -462,14 +465,14 @@ test("memory export of one project is for its owner, and the entries for somebod
   assert.notEqual((await shell(p, {}, { keys: { [p.slug]: await p.key("read,write") } }).run("memory")).status, 0);
 });
 
-// Two strings without a translation: the memory has one for the first.
-function halfKnown() {
+// Strings without a translation, of which the memory has one for the first.
+function halfKnown(others = ["Buy a ticket"]) {
   const db = database();
   db.sqlite.exec("UPDATE projects SET memory_fill = 1");
   addString(db, "default", "old", { en: "Save changes", vi: "Lưu thay đổi" });
   db.sqlite.exec("UPDATE translations SET state = 'reviewed'");
   addString(db, "default", "same", { en: "Save changes" });
-  addString(db, "default", "new", { en: "Buy a ticket" });
+  others.forEach((en, i) => addString(db, "default", `new-${i}`, { en }));
   return db;
 }
 
@@ -491,7 +494,7 @@ test("translate and bulk fill say how many texts came from the memory", { skip: 
 
 test("where only the memory gives something, the reason why AI does not comes with it", { skip: NO_SQLITE }, async () => {
   for (const args of [["translate", "--lang", "vi"], ["bulk", "fill", "--lang", "vi", "--all"]]) {
-    const db = halfKnown();
+    const db = halfKnown(["Buy a ticket", "Choose a seat", "Pay by card"]);
     const { me, close } = await instance(db, model(new Error("out of order")));
     try {
       const error = await me.fails(1, ...args);

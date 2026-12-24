@@ -5,8 +5,9 @@ import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 import { announce, share } from "../ui/widgets.js";
 
-// `idOf` tells the items apart, and `shown` gives those of the page in their order.
-export function chooser({ idOf, shown }) {
+// `idOf` tells the items apart, and `shown` gives those of the page in their order. `beside` says of an item
+// that it stands on the page without being one of the list: it is chosen by its own box alone.
+export function chooser({ idOf, shown, beside = () => false }) {
   let picked = new Map();
   // everything the filter finds, as a number; null while items are chosen one by one
   let all = null;
@@ -14,7 +15,7 @@ export function chooser({ idOf, shown }) {
   let anchor = null;
   // goes up with every choice that somebody makes
   let turn = 0;
-  const has = (item) => all !== null || picked.has(idOf(item));
+  const has = (item) => (all !== null ? !beside(item) : picked.has(idOf(item)));
   const set = (item, on) => (on ? picked.set(idOf(item), item) : picked.delete(idOf(item)));
   // Of everything one is let go: what stays chosen is what the page can show.
   const onlyShown = () => {
@@ -41,8 +42,8 @@ export function chooser({ idOf, shown }) {
     press(item, range = false) {
       const list = shown();
       const ids = list.map(idOf);
-      const from = range ? ids.indexOf(anchor) : -1;
       const to = ids.indexOf(idOf(item));
+      const from = range && to >= 0 ? ids.indexOf(anchor) : -1;
       const on = from < 0 ? !has(item) : has(list[from]);
       turn += 1;
       onlyShown();
