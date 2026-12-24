@@ -1,0 +1,73 @@
+/*
+ * What the page is made of, after public/css/tokens.css and base.css. The logo, the buttons, the tiles
+ * and the shape look as they do in the app (components.css and site.css there).
+ */
+body { display: grid; grid-template-columns: minmax(0, 1240px); justify-content: center; align-content: start; gap: var(--gap); min-height: 100dvh; padding: var(--gap); }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); }
+
+.top { display: flex; align-items: center; gap: 8px; padding: 12px 16px 0 32px; }
+.top nav { display: flex; gap: 4px; margin-inline-start: auto; }
+.logo { display: inline-flex; align-items: center; gap: 12px; border-radius: 16px; font-size: 1.5rem; font-weight: 800; letter-spacing: -0.045em; line-height: 1; }
+.logo svg { flex: none; width: 40px; height: 40px; }
+
+.btn { display: inline-flex; align-items: center; height: 48px; padding: 0 24px; border-radius: 24px; font-weight: 650; letter-spacing: -0.01em; line-height: 1; white-space: nowrap; transition: border-radius 0.35s var(--spring-fast), background-color 0.15s var(--fade), transform 0.35s var(--spring-fast); }
+.btn:active { border-radius: 10px; transform: scale(0.97); }
+.btn--text:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.btn--primary { background: var(--primary); color: var(--on-primary); }
+.btn--primary:hover { background: var(--primary-hover); }
+
+.tile { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; padding: var(--pad); border-radius: var(--r-xxl); background: var(--block); }
+
+/* ---------- now ---------- */
+
+.now { display: flex; align-items: center; gap: 36px; background: var(--l-bg); color: var(--l-on); }
+.now .t-title { margin-top: 14px; text-wrap: balance; }
+.shape { display: grid; flex: none; place-items: center; width: 132px; height: 132px; background: var(--l-strong); color: var(--l-on-strong); }
+.shape .icon { width: 60px; height: 60px; }
+.s-cookie9 { clip-path: var(--shape-cookie9); }
+.s-burst { clip-path: var(--shape-burst); }
+.s-sunny { clip-path: var(--shape-sunny); }
+.s-gem { clip-path: var(--shape-gem); }
+
+/* ---------- 90 days ---------- */
+
+.services { display: grid; gap: 28px; }
+.services li { display: grid; grid-template-columns: 190px minmax(0, 1fr) 96px; align-items: center; gap: 24px; }
+.services h3 { font-size: 1.25rem; font-weight: 700; letter-spacing: -0.015em; }
+.share { font-weight: 680; text-align: end; }
+.days { display: grid; grid-template-columns: repeat(90, minmax(0, 1fr)); column-gap: clamp(1px, 0.32vw, 4px); height: 44px; }
+.days i { border-radius: 5px; background: var(--fill); }
+/* a bad day is darker than the good ones as well as another color; on the dark ground it is brighter */
+.days .good { background: light-dark(var(--mint-wave), color-mix(in srgb, var(--mint-strong) 55%, var(--block))); }
+.days .bad { background: light-dark(color-mix(in srgb, var(--amber-wave) 72%, var(--amber-strong)), var(--amber-strong)); }
+
+/* ---------- what happened ---------- */
+
+.past { display: grid; gap: 8px; }
+.past li { display: grid; gap: 2px; padding: 16px 24px; border-radius: 32px; background: var(--l-bg, var(--surface)); color: var(--l-on, inherit); }
+.past b { font-size: 1.125rem; font-weight: 700; letter-spacing: -0.015em; line-height: 1.35; text-wrap: balance; }
+
+footer { padding: 14px var(--pad) 28px; font-size: 1.125rem; font-weight: 560; }
+
+@media (max-width: 920px) {
+  .is-wide { display: none; }
+  .top { padding: 8px 4px 4px 16px; }
+  .now { gap: 24px; }
+  .shape { width: 96px; height: 96px; }
+  .shape .icon { width: 44px; height: 44px; }
+  /* the name and the figure on one line, the days below them */
+  .services li { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; }
+  .services .days { grid-row: 2; grid-column: 1 / -1; }
+}
+
+@media (max-width: 599px) {
+  .now { flex-direction: column; align-items: flex-start; }
+  .now .t-title { margin-top: 10px; }
+  .days i { border-radius: 2px; }
+  .past li { padding: 14px 18px; border-radius: 26px; }
+}
+
+/* With the system's forced colors tone cannot separate things, so shapes and bars get their color back. */
+@media (forced-colors: active) {
+  .shape, .days i { forced-color-adjust: none; }
+}
