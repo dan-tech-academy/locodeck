@@ -15,12 +15,12 @@ import { actorLabel, type HistoryActor, type OperationPart, type Project } from 
 import { restoreKeys, trashKeys, trashSince, type KeyName, type RestoredKey } from "./deletion.ts";
 import { TAGS_PER_KEY, addTags, tagMatches, type TagPatterns } from "./key-tags.ts";
 import type { Permission } from "./permissions.ts";
-import { allowedWords, countTexts, moveWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
+import { allowedWords, countTexts, countWords, moveWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
 import { inList, sql, type Sql } from "./sql.ts";
 import { D1_LIST_CHUNK, err, isoAt, nowIso, uuid } from "./util.ts";
 
 // The actions, and the right that each takes (worker/permissions.ts). The first ones write texts.
-export const TEXT_ACTIONS = { approve: "review", unapprove: "review", copy: "translate", clear: "translate" } as const;
+export const TEXT_ACTIONS = { approve: "review", unapprove: "review", copy: "translate", clear: "translate", fix: "translate" } as const;
 export const STRING_ACTIONS = { tag: "edit", untag: "edit", move: "edit", delete: "edit" } as const;
 export type TextAction = keyof typeof TEXT_ACTIONS;
 export type StringAction = keyof typeof STRING_ACTIONS;
@@ -139,7 +139,7 @@ export function operationError(e: unknown): unknown {
 export type Skipped = { namespace: string; key: string; reason: string };
 export type Changed = { changed: number; changed_keys: number; skipped: Skipped[] };
 
-/** What to do with the texts in these languages, by their IDs; `from` is the language that copies come from. */
+/** What to do with the texts in these languages, by their IDs; `from` is the language that copies come from. Fixes come with their texts (replaceTexts). */
 export type TextChange =
   | { action: "approve" | "unapprove" | "clear"; languageIds: string[] }
   | { action: "copy"; languageIds: string[]; from: string; onlyMissing: boolean };
@@ -175,6 +175,10 @@ export async function countTextChange(db: D1Database, selection: Sql, change: Te
 export const cellHistory = (id: Sql, by: HistoryActor, operationId: string | null, text: Sql, from: Sql): Sql => sql`INSERT INTO translation_history
     (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, operation_id, old_state, old_mt, old_words)
   SELECT ${id}, t.id, t.text, ${text}, ${by.actorType}, ${by.actorId}, ${by.actorName}, ${operationId}, t.state, t.mt, t.words ${from}`;
+
+// The texts that this request wrote, and the strings they are of.
+const countWritten = (op: Operation): Sql => sql`SELECT COUNT(*) AS changed, COUNT(DISTINCT t.key_id) AS changed_keys
+  FROM translation_history h JOIN translations t ON t.id = h.translation_id WHERE ${stamped(sql`h.id`, op.stamp)}`;
 
 /**
  * Approves, sends back, clears or copies the texts of strings, by their IDs, in one transaction with their
@@ -221,12 +225,58 @@ export async function changeTexts(db: D1Database, account: WordsAccount | null, 
       ...(account && words ? [moveWords(db, account.ownerId, words, await allowedWords(db, account))] : []),
       ...statements.map((statement) => statement.on(db)),
       recordTexts(db, op),
-      sql`SELECT COUNT(*) AS changed, COUNT(DISTINCT t.key_id) AS changed_keys FROM translation_history h JOIN translations t ON t.id = h.translation_id
-        WHERE ${stamped(sql`h.id`, op.stamp)}`.on(db),
+      countWritten(op).on(db),
     ]);
     return { ...results[results.length - 1].results[0], skipped: [] };
   } catch (e) {
     throw account && words && wordsLimitAborted(e) ? await wordsRefusal(db, account, words) : operationError(e);
+  }
+}
+
+// `tag` is that of its language, for the count of its words
+export type NewText = { keyId: string; translationId: string; old: string; text: string; tag: string };
+
+// D1 takes 2 MB in one value. A character takes at most three bytes in it, or six as JSON writes some.
+const MOST_OF_A_LIST = 300_000;
+
+/**
+ * Gives cells a new text in one transaction with their history, each only while it holds the text that its new
+ * one was made from. What wrote the old text, a person or AI, keeps its mark: a fix is no translation. An
+ * approved text needs another look, as after any change.
+ */
+export async function replaceTexts(db: D1Database, account: WordsAccount | null, op: Operation, texts: NewText[]): Promise<Changed> {
+  const lists: [string, string, string, number | null][][] = [];
+  let size = 0;
+  for (const { translationId, old, text, tag } of texts) {
+    if (!lists.length || size + old.length + text.length > MOST_OF_A_LIST || lists[lists.length - 1].length === D1_LIST_CHUNK) {
+      lists.push([]);
+      size = 0;
+    }
+    lists[lists.length - 1].push([translationId, old, text, account ? countWords(text, tag) : null]);
+    size += old.length + text.length;
+  }
+  if (!lists.length) return { changed: 0, changed_keys: 0, skipped: [] };
+  await countTexts(db, account, [...new Set(texts.map((it) => it.keyId))]);
+  const now = nowIso();
+  const field = (n: number) => sql`json_extract(j.value, ${`$[${n}]`})`;
+  const cells = lists.map((list) => sql`FROM json_each(${JSON.stringify(list)}) j CROSS JOIN translations t ON t.id = ${field(0)} WHERE t.text = ${field(1)}`);
+  const difference = sql`COALESCE(SUM(${field(3)} - COALESCE(t.words, 0)), 0)`;
+  const words = cells.map((from) => sql`SELECT ${difference} AS delta, ${difference} AS growth ${from}`);
+  const allowed = account ? await allowedWords(db, account) : null;
+  try {
+    const results = await db.batch<{ changed: number; changed_keys: number }>([
+      ...(account ? words.map((change) => moveWords(db, account.ownerId, change, allowed)) : []),
+      ...cells.flatMap((from) => [
+        cellHistory(sql`${op.stamp} || t.rowid`, op.by, op.id, field(2), from).on(db),
+        sql`UPDATE translations SET text = c.text, state = 'translated', words = c.words, updated_at = ${now}
+          FROM (SELECT t.id, ${field(2)} AS text, ${field(3)} AS words ${from}) AS c WHERE translations.id = c.id`.on(db),
+      ]),
+      recordTexts(db, op),
+      countWritten(op).on(db),
+    ]);
+    return { ...results[results.length - 1].results[0], skipped: [] };
+  } catch (e) {
+    throw account && wordsLimitAborted(e) ? await wordsRefusal(db, account, words[0]) : operationError(e);
   }
 }
 
@@ -320,8 +370,11 @@ export async function changeStrings(db: D1Database, op: Operation, keyIds: strin
 // texts in hundreds of languages would use up the whole instance's daily budget, which is checked once,
 // before it starts. As many as 500 strings in 10 languages have.
 export const TEXTS_AT_ONCE = 5_000;
-/** Strings one request goes over when it writes their texts in this many languages: at most 500. */
-export const stringsAtOnce = (languages: number): number => Math.max(1, Math.min(D1_LIST_CHUNK, Math.floor(TEXTS_AT_ONCE / Math.max(1, languages))));
+/** What writing one text comes to in database rows: the text, its history, and their indexes. */
+export const ROWS_PER_TEXT = 10;
+
+/** Strings one request goes over when it writes their texts in this many languages, `texts` in all: at most 500. */
+export const stringsAtOnce = (languages: number, texts = TEXTS_AT_ONCE): number => Math.max(1, Math.min(D1_LIST_CHUNK, Math.floor(texts / Math.max(1, languages))));
 
 /** How many languages the texts of a project's strings are in. */
 export async function countLanguages(db: D1Database, projectId: string): Promise<number> {

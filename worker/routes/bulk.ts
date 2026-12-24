@@ -4,12 +4,14 @@
 
 import { Hono } from "hono";
 import { hasScope, requireInsider, requireScope, type Actor } from "../auth.ts";
-import { actorLabel, actorView, getLanguage, getLanguages, getProjectForActor, type Language, type Project } from "../core.ts";
+import { actorLabel, actorView, getBaseLanguage, getLanguage, getLanguages, getProjectForActor, type Language, type Project } from "../core.ts";
 import { after, checkSearch, findNames, keysWhere, namesField, parseStates, type KeyFilter } from "../filters.ts";
+import { codeField, fixedTexts } from "../findings.ts";
 import { checkTagRoom, parseTagFilter, tagPatternsField, tagsField } from "../key-tags.ts";
 import { chargeWork, workUnits } from "../limits.ts";
 import {
   RIGHT_FOR,
+  ROWS_PER_TEXT,
   STRING_ACTIONS,
   TEXTS_AT_ONCE,
   TEXT_ACTIONS,
@@ -23,6 +25,7 @@ import {
   notMovedBy,
   openOperation,
   readOperation,
+  replaceTexts,
   stringsAtOnce,
   undoOperation,
   undoSince,
@@ -36,6 +39,7 @@ import {
 } from "../operations.ts";
 import { may, requireLanguage, requirePermission } from "../permissions.ts";
 import { wordsAccount } from "../plans.ts";
+import type { QaCode } from "../qa.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, optBoolean, optString, reqString } from "../util.ts";
@@ -58,7 +62,8 @@ type Body = Record<string, unknown>;
 
 // `languages` are those whose texts it writes, null for an action on the strings themselves.
 type Request =
-  | { action: TextAction; languages: Language[]; change: TextChange }
+  | { action: Exclude<TextAction, "fix">; languages: Language[]; change: TextChange }
+  | { action: "fix"; languages: Language[]; codes: Set<QaCode> }
   | { action: "tag" | "untag" | "move"; languages: null; change: StringChange }
   | { action: "delete"; languages: null };
 
@@ -72,11 +77,22 @@ function tagList(value: unknown, field: string): string[] {
   return value;
 }
 
+// The checks whose findings a fix puts right. Leaving them out would mean every one of them, so it is refused.
+function codesField(body: Body): Set<QaCode> {
+  const { codes } = body;
+  if (!Array.isArray(codes) || codes.length === 0) throw err(400, "validation", "codes must be a non-empty array of the codes of checks", { field: "codes" });
+  return new Set(codes.map((code, i) => codeField(code, `codes[${i}]`)));
+}
+
 /** Reads the action with its fields, and refuses it when the caller's right is not enough for it. */
 async function readRequest(db: D1Database, project: Project, body: Body): Promise<Request> {
   const action = reqString(body, "action", 20);
   if (isTextAction(action)) {
     let languages = await getLanguages(db, project.id, tagList(body.languages, "languages"));
+    if (action === "fix") {
+      for (const language of languages) requireLanguage(project, language, TEXT_ACTIONS[action]);
+      return { action, languages, codes: codesField(body) };
+    }
     let change: TextChange;
     if (action === "copy") {
       const from = await getLanguage(db, project.id, reqString(body, "from", 20));
@@ -144,8 +160,8 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
 
 // ---------- doing it ----------
 
-// what writing one text comes to in database rows: the text, its history, and their indexes
-const ROWS_PER_TEXT = 9;
+// Texts that one request checks to put them right, which takes the Worker much longer than writing them.
+const FIXES_AT_ONCE = 1000;
 
 bulkRoutes.post("/:slug/bulk", async (c) => {
   const a = requireScope(actor(c), "write");
@@ -166,10 +182,11 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
   const names = byName ? namesField(body, D1_LIST_CHUNK) : null;
   const filter = byName ? null : await readFilter(db, project, body.filter, request.languages);
 
-  const atOnce = stringsAtOnce(request.languages?.length ?? (request.action === "delete" ? await countLanguages(db, project.id) : 1));
+  const textsAtOnce = request.action === "fix" ? FIXES_AT_ONCE : TEXTS_AT_ONCE;
+  const atOnce = stringsAtOnce(request.languages?.length ?? (request.action === "delete" ? await countLanguages(db, project.id) : 1), textsAtOnce);
   if (names && request.languages && names.length > atOnce) {
     const texts = `${names.length} strings in ${request.languages.length} languages`;
-    throw err(400, "validation", `A request changes at most ${TEXTS_AT_ONCE} texts, and these are ${texts}. Send at most ${atOnce} strings, and the rest in further requests with the operation of the first answer`, {
+    throw err(400, "validation", `A request ${request.action === "fix" ? "checks" : "changes"} at most ${textsAtOnce} texts, and these are ${texts}. Send at most ${atOnce} strings, and the rest in further requests with the operation of the first answer`, {
       field: "keys",
       max: atOnce,
     });
@@ -178,7 +195,7 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
   const named = names ? await findNames(db, project.id, names) : null;
   const missing = (named?.missing ?? []).map((name) => ({ ...name, reason: "not_found" }));
 
-  if (dryRun) {
+  if (dryRun && request.action !== "fix") {
     const selection = named ? sql`k.id IN ${inList(named.ids)}` : keysWhere(project.id, filter!);
     const matched = named ? named.ids.length : await countKeys(db, selection);
     const would = await look(db, project.id, request, selection, matched);
@@ -195,11 +212,11 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
     });
   }
 
-  const operation = await openOperation(db, project, a, request.action, request.languages?.map((l) => l.tag) ?? null, given);
+  const operation = dryRun ? null : await openOperation(db, project, a, request.action, request.languages?.map((l) => l.tag) ?? null, given);
   let ids = named?.ids ?? [];
   let next: string | null = null;
   if (filter) {
-    const more = request.action === "move" ? sql`${notMovedBy(operation)} AND ` : sql``;
+    const more = request.action === "move" && operation ? sql`${notMovedBy(operation)} AND ` : sql``;
     const { results } = await sql`SELECT k.id, k.namespace, k.key FROM keys k
       WHERE ${more}${after(cursor ? decodeKeyCursor(cursor) : null)} AND ${keysWhere(project.id, filter)}
       ORDER BY k.namespace, k.key LIMIT ${atOnce + 1}`.on(db).all<{ id: string; namespace: string; key: string }>();
@@ -207,6 +224,23 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
     ids = page.map((k) => k.id);
     const last = page[page.length - 1];
     if (results.length > page.length) next = encodeKeyCursor(last.namespace, last.key);
+  }
+
+  // What a fix would write is known only once the texts were checked, so a look at it beforehand goes from page
+  // to page, as the fix does.
+  const fixes = request.action === "fix" ? await fixedTexts(db, project, await getBaseLanguage(db, project.id), request.languages, ids, request.codes) : [];
+  if (!operation) {
+    return json({
+      action: request.action,
+      operation: null,
+      dry_run: true,
+      matched: ids.length,
+      changed: fixes.length,
+      changed_keys: new Set(fixes.map((it) => it.keyId)).size,
+      skipped: missing,
+      next_cursor: next,
+      undo_until: null,
+    });
   }
 
   const account = wordsAccount(c.env, project, originOf(c));
@@ -218,6 +252,9 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
     const byNamespace = new Map<string, string[]>();
     for (const { namespace, key } of deleted) byNamespace.set(namespace, [...(byNamespace.get(namespace) ?? []), key]);
     for (const [namespace, keys] of byNamespace) events.push({ event: "key.deleted", data: { namespace, keys: keys.sort() } });
+  } else if (request.action === "fix") {
+    if (fixes.length) await c.get("writeMeter")?.reserve(c.env, a, fixes.length * ROWS_PER_TEXT);
+    done = await replaceTexts(db, account, operation, fixes);
   } else if (ids.length && request.action !== "delete") {
     if (request.languages) await c.get("writeMeter")?.reserve(c.env, a, ids.length * request.languages.length * ROWS_PER_TEXT);
     done = request.languages ? await changeTexts(db, account, operation, ids, request.change) : await changeStrings(db, operation, ids, request.change);
@@ -247,7 +284,7 @@ async function countKeys(db: D1Database, selection: Sql): Promise<number> {
 }
 
 // What a request would do, without doing it.
-async function look(db: D1Database, projectId: string, request: Request, selection: Sql, matched: number): Promise<Changed> {
+async function look(db: D1Database, projectId: string, request: Exclude<Request, { action: "fix" }>, selection: Sql, matched: number): Promise<Changed> {
   if (request.action === "delete") return { changed: matched, changed_keys: matched, skipped: [] };
   return request.languages ? countTextChange(db, selection, request.change) : countStringChange(db, projectId, selection, request.change);
 }

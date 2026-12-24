@@ -1358,13 +1358,14 @@ test("the migration gives the welcome credits to accounts that have a row, befor
 const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  const [{ transferRoutes }, { catalogRoutes }, { glossaryRoutes }, { billingRoutes }] = await Promise.all([
+  const [{ transferRoutes }, { catalogRoutes }, { qaRoutes }, { glossaryRoutes }, { billingRoutes }] = await Promise.all([
     import("../worker/routes/transfer.ts"),
     import("../worker/routes/catalog.ts"),
+    import("../worker/routes/qa.ts"),
     import("../worker/routes/glossary.ts"),
     import("../worker/billing.ts"),
   ]);
-  routeModules = { transferRoutes, catalogRoutes, glossaryRoutes, billingRoutes };
+  routeModules = { transferRoutes, catalogRoutes, qaRoutes, glossaryRoutes, billingRoutes };
 }
 
 // The database, where the statements `fails` picks fail as D1 fails on an error. `fails` gets each
@@ -1867,14 +1868,22 @@ test("the checks of a language go on past a text that cannot be read", { skip: N
     ACTOR,
     null,
   );
-  const res = await inProject(routeModules.catalogRoutes, db, null, "GET", "/qa?language=vi");
+  const res = await inProject(routeModules.qaRoutes, db, null, "GET", "/qa?language=vi");
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual(
     res.body.data.map((row) => [row.key, row.issues.map((issue) => `${issue.code} ${issue.detail}`)]),
     [
-      ["a", ["malformed_text Malformed plural block for 'count'"]],
-      ["b", ["brace_mismatch Brace structure differs from source"]],
-      ["c", ["missing_placeholder {name}"]],
+      ["a", ["malformed_text Malformed plural block for 'count'", "extra_placeholder {%d trạm} is not in the base text", "missing_placeholder %d is missing"]],
+      [
+        "b",
+        [
+          "brace_mismatch The base text has a brace without its other end, and this text does not",
+          "extra_placeholder %d is not in the base text",
+          "extra_placeholder {count} is not in the base text",
+          "missing_placeholder {%d x} is missing",
+        ],
+      ],
+      ["c", ["missing_placeholder {name} is missing"]],
     ],
   );
 });
