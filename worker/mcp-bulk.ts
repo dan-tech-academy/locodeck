@@ -258,9 +258,13 @@ async function fillWithAi(api: Api, path: string, a: Args): Promise<Record<strin
 
 export async function undoOperation(api: Api, path: string, a: Args): Promise<Record<string, unknown>> {
   if (!a.operation) {
-    const { data } = await api("GET", `${path}/operations`);
+    // the list of all ends after 50 and this one after 20: the caller's own are never lost behind those of others
+    const [all, own] = await Promise.all([api("GET", `${path}/operations`), api("GET", `${path}/operations`, { query: { mine: "1" } })]);
+    const first = own.data.slice(0, NAMED / 2);
+    const others = all.data.filter(({ id }: { id: string }) => !first.some((o: { id: string }) => o.id === id));
+    const data = [...first, ...others.slice(0, NAMED - first.length)].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
     const operations = data.map(({ id, ...rest }: { id: string }) => ({ operation: id, ...rest }));
-    return { operations: shortened(operations), note: operations.length ? "Nothing was undone. Pass the operation to take back." : "Nothing was done with many keys here in the last 24 hours." };
+    return { operations, note: operations.length ? "Nothing was undone. Pass the operation to take back." : "Nothing was done with many keys here in the last 24 hours." };
   }
   const all = { undone: 0, kept: 0, renamed: [] as { namespace: string; key: string; renamed_from: string }[] };
   const step = async (cursor: string | null) => {

@@ -269,29 +269,37 @@ export async function render(ctx) {
     });
     if (deleted) toast(`${plural(deleted, "string")} deleted for good`);
   };
+  const askNoMore = () => {
+    for (const btn of ctx.root.querySelectorAll('[data-empty], [data-do="purge"]')) unask(btn);
+  };
   // What is deleted here is gone, so the question names a number, and the strings that made it are the ones
-  // that go: they are read before it is asked, however many they are, and nothing is added after that.
-  let counted = [];
+  // that go: they are read before it is asked, however many they are, and nothing is added after that. Each
+  // button keeps its own, and only the one that was pressed last asks.
+  const counted = new WeakMap();
+  let pressed = null;
   const purgeAfterAsking = async (btn, what, everything) => {
     if (bar.running) return;
     if (isAsking(btn)) {
-      if (sure(btn)) purge(counted);
+      if (sure(btn)) purge(counted.get(btn));
       return;
     }
+    const mine = {};
+    pressed = mine;
+    askNoMore();
     let { ids, rest } = idsOf(everything);
     if (rest) {
       const [found, { turn }] = [q, choice];
       setBusy(btn, true);
       try {
-        ids = await rest({ going: () => !ctx.signal.aborted && q === found && choice.turn === turn });
+        ids = await rest({ going: () => !ctx.signal.aborted && pressed === mine && q === found && choice.turn === turn });
       } catch (err) {
         ids = null;
         if (!ctx.signal.aborted) toastError(err, "Didn’t count");
       }
       setBusy(btn, false);
-      if (!ids || bar.running || ctx.signal.aborted || q !== found || choice.turn !== turn) return;
+      if (!ids || bar.running || ctx.signal.aborted || pressed !== mine || q !== found || choice.turn !== turn) return;
     }
-    counted = ids;
+    counted.set(btn, ids);
     sure(btn, what, `Delete ${fmtNumber(ids.length)}?`);
   };
   const restoreOne = async (btn, item) => {
@@ -326,7 +334,7 @@ export async function render(ctx) {
     if (value === q) return;
     q = value;
     // both were about another list
-    for (const btn of ctx.root.querySelectorAll('[data-empty], [data-do="purge"]')) unask(btn);
+    askNoMore();
     setQuery({ q });
     choice.clear();
     load("new");

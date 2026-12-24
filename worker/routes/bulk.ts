@@ -84,9 +84,16 @@ function codesField(body: Body): Set<QaCode> {
   return new Set(codes.map((code, i) => codeField(code, `codes[${i}]`)));
 }
 
-/** Reads the action with its fields, and refuses it when the caller's right is not enough for it. */
-async function readRequest(db: D1Database, project: Project, body: Body): Promise<Request> {
+function readAction(body: Body): TextAction | StringAction {
   const action = reqString(body, "action", 20);
+  if (isTextAction(action) || isStringAction(action)) return action;
+  throw err(400, "validation", `action must be one of: ${[...Object.keys(TEXT_ACTIONS), ...Object.keys(STRING_ACTIONS)].join(", ")}. POST /translate fills with AI`, {
+    field: "action",
+  });
+}
+
+/** Reads what the action is about, and refuses it when the caller's right is not enough for it. */
+async function readRequest(db: D1Database, project: Project, action: TextAction | StringAction, body: Body): Promise<Request> {
   if (isTextAction(action)) {
     let languages = await getLanguages(db, project.id, tagList(body.languages, "languages"));
     if (action === "fix") {
@@ -105,14 +112,7 @@ async function readRequest(db: D1Database, project: Project, body: Body): Promis
     for (const language of languages) requireLanguage(project, language, TEXT_ACTIONS[action]);
     return { action, languages, change };
   }
-  if (!isStringAction(action)) {
-    throw err(400, "validation", `action must be one of: ${[...Object.keys(TEXT_ACTIONS), ...Object.keys(STRING_ACTIONS)].join(", ")}. POST /translate fills with AI`, {
-      field: "action",
-    });
-  }
   requirePermission(project, STRING_ACTIONS[action]);
-  // they change strings in every language: one that is meant for some of them must not
-  if (body.languages != null) throw err(400, "validation", `'${action}' changes whole strings and takes no languages`, { field: "languages" });
   if (action === "tag") {
     const tags = tagsField(body) ?? [];
     if (!tags.length) throw err(400, "validation", "tags must be a non-empty array of tags", { field: "tags" });
@@ -167,7 +167,33 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
 
 // ---------- doing it ----------
 
-const BODY_FIELDS = ["action", "keys", "filter", "languages", "from", "only_missing", "codes", "tags", "namespace", "dry_run", "cursor", "operation"];
+const BODY_FIELDS = ["action", "keys", "filter", "dry_run", "cursor", "operation"];
+const ACTION_FIELDS: Record<TextAction | StringAction, string[]> = {
+  approve: ["languages"],
+  unapprove: ["languages"],
+  clear: ["languages"],
+  copy: ["languages", "from", "only_missing"],
+  fix: ["languages", "codes"],
+  tag: ["tags"],
+  untag: ["tags"],
+  move: ["namespace"],
+  delete: [],
+};
+
+// Refuses what would be passed over: dryRun for dry_run would do what somebody only wanted to look at, and a
+// namespace beside "delete" would not hold it to that namespace.
+function checkFields(body: Body, action: TextAction | StringAction): void {
+  const takes = [...BODY_FIELDS, ...ACTION_FIELDS[action]];
+  const unknown = Object.keys(body).find((field) => !takes.includes(field));
+  if (unknown !== undefined) {
+    const field = unknown.slice(0, 100);
+    const hint = FILTER_FIELDS.includes(field) ? ". What says which strings goes into filter" : "";
+    throw err(400, "validation", `'${action}' takes no ${field} (it takes: ${takes.join(", ")})${hint}`, { field });
+  }
+  // null reads as false elsewhere, which here is to do it, or to write over the texts that are there
+  const open = ["dry_run", "only_missing"].find((field) => body[field] === null);
+  if (open) throw err(400, "validation", `${open} must be true or false`, { field: open });
+}
 
 // Texts that one request checks to put them right, which takes the Worker much longer than writing them.
 const FIXES_AT_ONCE = 1000;
@@ -186,12 +212,8 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const db = c.env.DB;
   const body = await jsonObject(c);
-  // passed over, dryRun for dry_run would do what somebody only wanted to look at
-  const unknown = Object.keys(body).find((field) => !BODY_FIELDS.includes(field));
-  if (unknown !== undefined) {
-    const field = unknown.slice(0, 100);
-    throw err(400, "validation", `There is no field '${field}' here (a request takes: ${BODY_FIELDS.join(", ")})`, { field });
-  }
+  const action = readAction(body);
+  checkFields(body, action);
   const dryRun = optBoolean(body, "dry_run", false);
   const byName = body.keys != null;
   if (byName === (body.filter != null)) {
@@ -201,7 +223,7 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
   if (dryRun || !byName) requireScope(a, "read");
   const cursor = optString(body, "cursor", 5000);
   if (byName && cursor) throw err(400, "validation", "cursor goes with filter only", { field: "cursor" });
-  const request = await readRequest(db, project, body);
+  const request = await readRequest(db, project, action, body);
   const given = optString(body, "operation", 100) || null;
   const names = byName ? namesField(body, D1_LIST_CHUNK) : null;
   const filter = byName ? null : await readFilter(db, project, body.filter, request.languages);

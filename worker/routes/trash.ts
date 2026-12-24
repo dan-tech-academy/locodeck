@@ -120,6 +120,12 @@ trashRoutes.delete("/:slug/trash", async (c) => {
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   requirePermission(project, "manage");
   const body = await jsonObject(c);
+  // passed over, a search beside all: true would not keep the rest from going for good
+  const unknown = Object.keys(body).find((field) => field !== "ids" && field !== "all");
+  if (unknown !== undefined) {
+    const field = unknown.slice(0, 100);
+    throw err(400, "validation", `There is no field '${field}' here (a request takes ids or all)`, { field });
+  }
   const all = body.all === true;
   if (all === (body.ids !== undefined)) throw err(400, "validation", "Send either ids, or all: true to empty the trash", { field: "ids" });
   const deleted = all ? await emptyTrash(c.env.DB, project.id) : await deleteTrashed(c.env.DB, project.id, idsField(body));

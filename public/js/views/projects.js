@@ -148,13 +148,30 @@ export async function render(ctx) {
     );
     return;
   }
-  // a paused project answers 403, so its card says so instead of asking
-  const stats = await Promise.all(
-    projects.map((p) =>
-      p.suspended ? null : api(projectPath(p.slug, "/stats"), { signal: ctx.signal }).catch((e) => (e?.name === "AbortError" ? Promise.reject(e) : null)),
-    ),
-  );
+  const show = async () => {
+    // a paused project answers 403, so its card says so instead of asking
+    const stats = await Promise.all(
+      projects.map((p) =>
+        p.suspended ? null : api(projectPath(p.slug, "/stats"), { signal: ctx.signal }).catch((e) => (e?.name === "AbortError" ? Promise.reject(e) : null)),
+      ),
+    );
+    if (ctx.signal.aborted) return;
+    setHtml(list, html`${projects.map((p, i) => card(p, stats[i], i, twinId(p, projects)))}`);
+  };
+  await show();
   if (ctx.signal.aborted) return;
-  setHtml(list, html`${projects.map((p, i) => card(p, stats[i], i, twinId(p, projects)))}`);
   list.setAttribute("aria-label", `${fmtNumber(projects.length)} ${projects.length === 1 ? "project" : "projects"}`);
+  // The figures again, for the cards that are there: nothing comes in anew, and the keyboard stays.
+  ctx.refresh = async () => {
+    const at = list.contains(document.activeElement) ? document.activeElement.closest(".proj") : null;
+    const i = at ? [...list.children].indexOf(at) : -1;
+    const cls = document.activeElement.classList.contains("proj__more") ? ".proj__more" : ".proj__link";
+    try {
+      await show();
+    } catch {
+      return;
+    }
+    for (const tile of list.children) tile.classList.remove("in");
+    list.children[i]?.querySelector(cls)?.focus({ preventScroll: true });
+  };
 }

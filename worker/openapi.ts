@@ -1586,7 +1586,10 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "object",
     additionalProperties: false,
     required: ["action"],
-    description: "Exactly one of keys and filter says which keys. A field that is not known is refused (400).",
+    description: text(
+      "Exactly one of keys and filter says which keys. A field that is not known, or that the action does not take,",
+      "is refused (400): namespace beside delete, for example, belongs into filter.",
+    ),
     oneOf: [{ required: ["keys"] }, { required: ["filter"] }],
     properties: {
       action: {
@@ -1755,7 +1758,8 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   TrashDeleteRequest: {
     type: "object",
-    description: "Either ids or all.",
+    additionalProperties: false,
+    description: "Either ids or all. Any other field is refused (400).",
     oneOf: [{ required: ["ids"] }, { required: ["all"] }],
     properties: {
       ids: { ...arrayOf({ type: "string" }), minItems: 1, maxItems: 500, description: "IDs of keys in the trash." },

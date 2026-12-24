@@ -168,7 +168,9 @@ export function openLastActions(trigger, { slug, project, signal }) {
   let ops = [];
   const load = async () => {
     try {
-      ops = (await api(projectPath(slug, "/operations"), { signal: surface.signal })).data;
+      // a list ends after 50, and one's own must not be lost behind those of others
+      const lists = await Promise.all(["", "?mine=1"].map((of) => api(projectPath(slug, `/operations${of}`), { signal: surface.signal })));
+      ops = [...new Map(lists.flatMap(({ data }) => data).map((op) => [op.id, op])).values()].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
     } catch (err) {
       if (!surface.signal.aborted) setHtml(list, errorBox({ box: true, err }));
       return;
