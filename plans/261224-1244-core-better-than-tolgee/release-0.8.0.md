@@ -209,7 +209,7 @@ Merged as https://github.com/dan-tech-academy/locodeck/pull/69, deployed as Work
 | 5 | On the live site: 1,200 strings in the trash and back, a taken name came back as another, `push --prune` put its strings there |
 | 6 | 29 checks of the API, MCP and a freshly installed CLI on the live site, 11 of the dashboard. 0.8.0 is the latest in the MCP Registry |
 
-891 tests passed on the state before the last fixes, and 188 in the suites that those touched. Three rounds of isolated review found 5 defects that would have blocked the release, one of them made by a fix.
+891 tests passed on the state before the last fixes, and 188 in the suites that those touched. There were three rounds of isolated review. The second found that a fix of the first let "Delete 1?" empty the whole trash; the third found nothing that blocks.
 
 - Deleting 1,200 strings takes 23 s on the live site, taking it back as long: each request of 500 is done in a second, and the rate limit of 100 units in 10 s makes the next one wait.
 - A script that checks the live site has to delete its account also when it is stopped.
