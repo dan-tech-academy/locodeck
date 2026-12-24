@@ -175,26 +175,30 @@ const ANSWER_FORMAT = {
   },
 };
 
+// The calls that the model is still at, those included that took too long: nothing can stop them.
+type Running = Set<Promise<unknown>>;
+
 // What the model found in some pieces. Throws when it does not answer, or not with what it was asked for.
-async function askModel(ai: Pick<Ai, "run">, pieces: Piece[], context: ReadingContext, ms: number, again: boolean): Promise<Said[][]> {
+async function askModel(ai: Pick<Ai, "run">, pieces: Piece[], context: ReadingContext, ms: number, again: boolean, running: Running): Promise<Said[][]> {
   const run = ai.run as (model: string, input: unknown) => Promise<unknown>;
   const entries = pieces.map(({ text, when }, n) => ({ n, ...(when && { when }), text }));
-  const result = await inTime(
-    run.call(ai, MODEL, {
-      messages: [
-        { role: "system", content: instructions(pieces, context) },
-        { role: "user", content: JSON.stringify(entries) },
-      ],
-      response_format: ANSWER_FORMAT,
-      chat_template_kwargs: { enable_thinking: false },
-      // asked again in the same way, it would answer the same
-      temperature: again ? 0.4 : 0,
-      // It may go round in circles over a word. This is more than it says of texts full of mistakes, and a
-      // call that is cut off is made again.
-      max_tokens: 400 + pieces.length * 90,
-    }),
-    ms,
-  );
+  const call = run.call(ai, MODEL, {
+    messages: [
+      { role: "system", content: instructions(pieces, context) },
+      { role: "user", content: JSON.stringify(entries) },
+    ],
+    response_format: ANSWER_FORMAT,
+    chat_template_kwargs: { enable_thinking: false },
+    // asked again in the same way, it would answer the same
+    temperature: again ? 0.4 : 0,
+    // It may go round in circles over a word. This is more than it says of texts full of mistakes, and a
+    // call that is cut off is made again.
+    max_tokens: 400 + pieces.length * 90,
+  });
+  running.add(call);
+  const ended = () => running.delete(call);
+  call.then(ended, ended);
+  const result = await inTime(call, ms);
   const out: Said[][] = pieces.map(() => []);
   for (const it of mistakesOf(result)) if (Number.isInteger(it?.n) && Object.hasOwn(out, it.n)) out[it.n].push(it);
   return out;
@@ -226,7 +230,7 @@ function callsFor(pieces: Piece[], most: number): Piece[][] {
 
 // What the model says of each piece, and nothing for one that it gave no answer for. Throws when every call
 // failed, with TooLate when one of them took too long. `again` is for pieces that it has read before.
-async function readAll(ai: Pick<Ai, "run">, pieces: Piece[], context: ReadingContext, seconds: number, again: boolean): Promise<Map<Piece, Said[]>> {
+async function readAll(ai: Pick<Ai, "run">, pieces: Piece[], context: ReadingContext, seconds: number, again: boolean, running: Running): Promise<Map<Piece, Said[]>> {
   const said = new Map<Piece, Said[]>();
   let left = pieces;
   let failure: unknown;
@@ -237,25 +241,32 @@ async function readAll(ai: Pick<Ai, "run">, pieces: Piece[], context: ReadingCon
     const next: Piece[] = [];
     let failed = 0;
     const work = async () => {
-      for (let call = calls.shift(); call; call = calls.shift()) {
-        const ms = round ? end - Date.now() : seconds * 1000;
-        // a model that never answered is down, and the rest of the texts need not find that out one by one
-        if (ms <= 0 || (!said.size && failed >= CALLS_AT_ONCE)) {
-          next.push(...call);
+      let until = end;
+      // a model that never answered is down, and the rest of the texts need not find that out one by one
+      while (calls.length && (said.size || failed < CALLS_AT_ONCE)) {
+        const ms = until - Date.now();
+        if (ms <= 0) return;
+        // A call that took too long keeps its place until it ends. Between finding a free place and taking it
+        // there is no await, as others may wait for the same one.
+        if (running.size >= CALLS_AT_ONCE) {
+          await inTime(Promise.race(running), ms).catch(() => {});
           continue;
         }
+        const call = calls.shift()!;
         try {
-          const found = await askModel(ai, call, context, ms, again || round > 0);
+          // the calls of the second round share their time
+          const found = await askModel(ai, call, context, round ? ms : seconds * 1000, again || round > 0, running);
           call.forEach((piece, i) => said.set(piece, found[i]));
         } catch (e) {
           failed++;
           if (!(failure instanceof TooLate)) failure = e;
           next.push(...call);
         }
+        if (!round) until = Date.now() + seconds * 1000;
       }
     };
     await Promise.all(Array.from({ length: Math.min(CALLS_AT_ONCE, calls.length) }, work));
-    left = next;
+    left = [...next, ...calls.flat()];
   }
   if (pieces.length && !said.size) throw failure;
   return said;
@@ -274,11 +285,12 @@ export async function proofread(ai: Pick<Ai, "run">, texts: Reading[], context: 
       .flatMap((mistake) => placed(mistake, piece, texts[piece.of].text) ?? []);
   const isGrammar = ({ code }: Mistake) => code === "grammar";
 
+  const running: Running = new Set();
   const found = new Map<Piece, Mistake[]>();
-  for (const [piece, said] of await readAll(ai, pieces, context, seconds, false)) found.set(piece, mistakesIn(piece, said));
+  for (const [piece, said] of await readAll(ai, pieces, context, seconds, false, running)) found.set(piece, mistakesIn(piece, said));
   const doubtful = pieces.filter((piece) => found.get(piece)?.some(isGrammar));
   // the other texts have their answer, whatever becomes of these
-  const second = await readAll(ai, doubtful, context, seconds, true).catch(() => new Map<Piece, Said[]>());
+  const second = await readAll(ai, doubtful, context, seconds, true, running).catch(() => new Map<Piece, Said[]>());
   for (const piece of doubtful) {
     const said = second.get(piece);
     if (said) found.set(piece, agreed(found.get(piece)!, mistakesIn(piece, said)));

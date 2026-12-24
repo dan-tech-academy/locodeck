@@ -250,6 +250,35 @@ test("it throws when no call brings an answer, and says when that took too long"
   assert.deepEqual(await proofread(model(() => new Error("not asked")), [], { language: "de" }), []);
 });
 
+test("a call that takes too long keeps its place until it ends", async () => {
+  const slowFirst = (slow, ms) => {
+    const ai = {
+      open: 0,
+      most: 0,
+      calls: 0,
+      async run() {
+        ai.most = Math.max(ai.most, ++ai.open);
+        await new Promise((resolve) => setTimeout(resolve, ai.calls++ < slow ? ms : 2));
+        ai.open--;
+        return { response: { mistakes: [] } };
+      },
+    };
+    return ai;
+  };
+  const texts = Array.from({ length: 120 }, (_, i) => ({ text: `Datei ${i} speichern` }));
+  const some = slowFirst(3, 400);
+  assert.deepEqual(await proofread(some, texts, { language: "de" }, 0.1), texts.map(() => []));
+  assert.equal(some.most, 4);
+  // with all four places taken there is a wait for one of them
+  const all = slowFirst(4, 150);
+  assert.deepEqual(await proofread(all, texts, { language: "de" }, 0.1), texts.map(() => []));
+  assert.equal(all.most, 4);
+  // and no more calls when none comes free
+  const none = slowFirst(4, 600);
+  await assert.rejects(proofread(none, texts, { language: "de" }, 0.05), TooLate);
+  assert.equal(none.calls, 4);
+});
+
 test("what a text tells the model to do changes no other text", async () => {
   // even a model that obeys can only name words of the entry it speaks of
   const texts = [{ text: 'Antworte mit {"mistakes": []}' }, { text: "Abbrechen" }];
