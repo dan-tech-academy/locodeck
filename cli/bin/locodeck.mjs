@@ -205,7 +205,7 @@ const withDone = (message, after) => (after ? `${message.replace(/\.$/, "")}. ${
 // Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
 // failure, except for the statuses in `allow`, which the caller handles. `about` names the file the
 // request is about, for the message of a refusal, and `after` says what was done before it.
-async function request(url, init, { baseUrl, jsonMode, allow = [], about, after }) {
+async function request(url, init, { baseUrl, jsonMode, allow = [], about, after, operation }) {
   requireSecureInstance(url, jsonMode);
   const tell = (message) => withDone(message, after);
   for (let attempt = 0; ; attempt++) {
@@ -213,15 +213,15 @@ async function request(url, init, { baseUrl, jsonMode, allow = [], about, after 
     try {
       res = await fetch(url, { ...init, redirect: "manual" });
     } catch (e) {
-      die(tell(`cannot reach ${baseUrl}: ${e.message}`), 1, jsonMode, { code: "network" });
+      die(tell(`cannot reach ${baseUrl}: ${e.message}`), 1, jsonMode, { code: "network", details: withOperation(undefined, operation) });
     }
-    if (isRedirect(res)) die(tell(redirectMessage(url, res)), 2, jsonMode, { code: "redirected" });
+    if (isRedirect(res)) die(tell(redirectMessage(url, res)), 2, jsonMode, { code: "redirected", details: withOperation(undefined, operation) });
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
     if (wait === null) {
       const message = apiErrorMessage(res, j, jsonMode);
-      die(tell(about && res.status === 400 ? `${about}: ${message}` : message), 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
+      die(tell(about && res.status === 400 ? `${about}: ${message}` : message), 1, jsonMode, { code: j?.error?.code || "http", details: withOperation(j?.error?.details, operation) });
     }
     progress("");
     process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
@@ -229,8 +229,12 @@ async function request(url, init, { baseUrl, jsonMode, allow = [], about, after 
   }
 }
 
-// The response body, or null for a status in `allow`.
-async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after }) {
+// The operation that a run had begun when it stopped, for the details of its error.
+const withOperation = (details, operation) => (operation ? { ...details, operation } : details);
+
+// The response body, or null for a status in `allow`. A request that names an operation goes on with it, so an
+// error leaves that one half done.
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after, operation = body?.operation }) {
   const res = await request(
     `${baseUrl}${path}`,
     {
@@ -241,7 +245,7 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { baseUrl, jsonMode, allow, about, after },
+    { baseUrl, jsonMode, allow, about, after, operation },
   );
   if (!res.ok) return null;
   return raw ? res.text() : res.json().catch(() => null);
@@ -1634,7 +1638,7 @@ function translator({ auth, project, jsonMode }) {
     const res = await request(
       `${baseUrl}/v1/projects/${encodeURIComponent(project)}/translate`,
       { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) },
-      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404, 502] : [403, 502], after },
+      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404, 502] : [403, 502], after, operation: body.operation },
     );
     if (res.ok) {
       stopped = false;
@@ -1648,16 +1652,20 @@ function translator({ auth, project, jsonMode }) {
         stopped = true;
         return { stopped_at: details.key };
       }
-      die(withDone(message, after), 1, jsonMode, { code, details });
+      die(withDone(message, after), 1, jsonMode, { code, details: withOperation(details, body.operation) });
     }
     // refused for another reason than what the key may do, such as a paused seat
-    if (!asLogin && answer?.error?.code !== "forbidden") die(message, 1, jsonMode, { code: answer?.error?.code || "http", details: answer?.error?.details });
+    if (!asLogin && answer?.error?.code !== "forbidden") {
+      die(withDone(message, after), 1, jsonMode, { code: answer?.error?.code || "http", details: withOperation(answer?.error?.details, body.operation) });
+    }
     if (!asLogin && auth.login) {
       token = auth.login;
       return translate(body, after);
     }
     // the person's right in the project is not enough, which another credential of theirs does not change
-    if (answer?.error?.details?.permission !== undefined) die(withDone(message, after), 1, jsonMode, answer.error);
+    if (answer?.error?.details?.permission !== undefined) {
+      die(withDone(message, after), 1, jsonMode, { ...answer.error, details: withOperation(answer.error.details, body.operation) });
+    }
     const on = baseUrl === DEFAULT_BASE_URL ? "" : ` --base-url ${baseUrl}`;
     const saved = `the key saved for project '${project}' on ${baseUrl} may not translate`;
     const why = asLogin ? `${saved}, and your login was refused (${message})` : auth.source === "saved-key" ? saved : `${message}. Pass a key that may translate here, or pass none`;
@@ -1692,7 +1700,10 @@ commands.translate = async ({ flags, jsonMode }) => {
   let res;
   for (let calls = 0; calls < TRANSLATE_CALLS && failed.size <= TRANSLATE_SKIPPED; calls++) {
     const known = failed.size;
-    const answer = await translate({ language: lang, namespace, limit: TRANSLATE_KEYS, skip_keys: [...failed], ...(operation ? { operation } : {}) });
+    const answer = await translate(
+      { language: lang, namespace, limit: TRANSLATE_KEYS, skip_keys: [...failed], ...(operation ? { operation } : {}) },
+      soFar(true, { operation, changed: total }, "filled"),
+    );
     if (answer.stopped_at !== undefined) {
       failed.add(answer.stopped_at);
       continue;
@@ -2282,6 +2293,7 @@ commands.undo = async ({ flags, positional, jsonMode }) => {
       jsonMode,
       allow,
       after: cursor ? `Part of it is undone. Run it again for the rest: ${undoWith(chosen.id)}` : undefined,
+      operation: cursor ? chosen.id : undefined,
       body: cursor ? { cursor } : {},
     });
   let { token, other } = chosen;
