@@ -8,6 +8,7 @@
 
 import type { Context } from "hono";
 import type { Actor } from "./auth.ts";
+import { TooLate } from "./translate.ts";
 import type { Bindings, RateLimiter, Variables } from "./types.ts";
 import { ApiError } from "./util.ts";
 
@@ -232,16 +233,44 @@ export async function reserveMt(env: Bindings, ownerId: string, chars: number, n
   return (res.meta?.changes ?? 0) > 0 ? { day, metrics, chars } : null;
 }
 
-// Gives back reserved characters that were not translated (the model failed or returned nothing).
-export async function refundMt(env: Bindings, reservation: MtReservation, chars: number): Promise<void> {
-  const n = Math.min(chars, reservation.chars);
-  if (n < 1) return;
+// Changes the count of a day by `chars`: below 0 for what goes back.
+async function correctMt(env: Bindings, { day, metrics }: MtReservation, chars: number): Promise<void> {
+  if (!chars) return;
   try {
-    await env.DB.prepare("UPDATE usage_daily SET used = max(0, used - ?) WHERE day = ? AND metric IN (?, ?)")
-      .bind(n, reservation.day, ...reservation.metrics)
+    await env.DB.prepare("UPDATE usage_daily SET used = max(0, used + ?) WHERE day = ? AND metric IN (?, ?)")
+      .bind(chars, day, ...metrics)
       .run();
   } catch {
-    // the counts stay a little high until the day ends; nothing else depends on them
+    // the counts stay a little wrong until the day ends; nothing else depends on them
+  }
+}
+
+// The model reads more than the text: how to translate, the key and its description, the words of the
+// glossary, and all of it again when an answer was wrong. For ordinary texts that comes to fewer tokens
+// than these for each character, and a token it writes costs as much as three that it reads. What costs more,
+// such as thousands of short texts with long descriptions, counts for as many characters as it costs, or the
+// limits would not bound the bill: at these numbers 1,000,000 characters are about $0.80.
+const READ_TOKENS_PER_CHAR = 8;
+const READ_TOKENS_PER_WRITTEN = 3;
+
+// Asks the model for what the characters are reserved for. They are used once it was asked, whatever it
+// answered. Only when it failed do they go back.
+export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: Pick<Ai, "run">) => Promise<T>): Promise<T> {
+  let tokens = 0;
+  const run = async (model: string, input: unknown): Promise<unknown> => {
+    const result = await (env.AI!.run as (model: string, input: unknown) => Promise<unknown>).call(env.AI, model, input);
+    const { usage } = (result ?? {}) as { usage?: { prompt_tokens?: number; completion_tokens?: number } };
+    tokens += (Number(usage?.prompt_tokens) || 0) + READ_TOKENS_PER_WRITTEN * (Number(usage?.completion_tokens) || 0);
+    return result;
+  };
+  let { chars } = reservation;
+  try {
+    return await ask({ run } as Pick<Ai, "run">);
+  } catch (e) {
+    if (!(e instanceof TooLate)) chars = 0;
+    throw e;
+  } finally {
+    await correctMt(env, reservation, Math.max(chars, Math.ceil(tokens / READ_TOKENS_PER_CHAR)) - reservation.chars);
   }
 }
 

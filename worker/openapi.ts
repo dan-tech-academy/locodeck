@@ -1896,13 +1896,14 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "object",
         description: text(
           "The daily limit on machine translation after this call, in characters of source text sent to the model",
-          "today (UTC). There are two, one for the account that owns the project and one for the whole instance: this",
+          "today (UTC). A call where the model reads much more than the texts, such as one short text with a long",
+          "description, counts for more. There are two, one for the account that owns the project and one for the whole instance: this",
           "is the one with less left. Once used reaches limit, calls get 429 quota_exceeded until resets_at.",
         ),
         required: ["limit", "used", "resets_at"],
         properties: {
           limit: { ...COUNT, description: "Characters allowed per UTC day (ACCOUNT_MT_DAILY_CHAR_LIMIT or MT_DAILY_CHAR_LIMIT)." },
-          used: { ...COUNT, description: "Characters sent to the model today." },
+          used: { ...COUNT, description: "Characters counted today." },
           resets_at: { ...TIMESTAMP, description: "The next 00:00 UTC." },
         },
       },

@@ -179,7 +179,7 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 | Setting | Default | What it caps |
 |---|---|---|
 | `ACCOUNT_MT_DAILY_CHAR_LIMIT` | 600000 | Characters of base text that AI translates in a UTC day for the projects of one account |
-| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. `0` in this or the one above turns AI translation off, with 503 `mt_unavailable`. |
+| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of Workers AI in December 2026. `0` in this or the one above turns AI translation off, with 503 `mt_unavailable`. |
 | `ACCOUNT_DAILY_WRITE_LIMIT` | 200000 | Rows that requests for one account write in a UTC day |
 | `DAILY_WRITE_LIMIT` | 1000000 | Rows that all requests write in a UTC day. `0` in this or the one above makes the instance read-only, with 503 `read_only`. |
 | `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |

@@ -15,7 +15,7 @@ import {
   type Project,
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
-import { chargeWork, mtAllowance, mtChars, mtLeft, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
+import { chargeWork, mtAllowance, mtChars, mtLeft, mtQuotaExceeded, reserveMt, spendMt, workUnits } from "../limits.ts";
 import type { MtQuota } from "../limits.ts";
 import {
   billingEnabled,
@@ -32,7 +32,7 @@ import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat } from "..
 import { validateIcu } from "../icu.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
 import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
-import { TooLate, translateTexts } from "../translate.ts";
+import { translateTexts } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { ApiError, err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
 import { glossaryTerms } from "./glossary.ts";
@@ -313,9 +313,8 @@ transferRoutes.get("/:slug/stats", async (c) => {
 const MAX_SKIPPED_KEYS = 1000;
 
 // The translation of each string into `target`, or "" where the model gave none that an app could show.
-// Their characters, `chars` in all, are taken from today's limits first. Once the model was asked they are
-// used, whatever it answered. Only when it failed do they go back, and the call ends with 502, which names
-// the first string so that a client can pass it over: one alone can be too much for the model.
+// Their characters, `chars` in all, are taken from today's limits first. When the model fails, the call ends
+// with 502, which names the first string so that a client can pass it over: one alone can be too much for it.
 async function translated(
   env: Bindings,
   project: Project,
@@ -327,15 +326,13 @@ async function translated(
   if (!strings.length) return [];
   const terms = await glossaryTerms(env.DB, project.id, [target.id]);
   const jobs = strings.map((s) => ({ key: s.key, about: s.description, text: s.source_text }));
+  const context = { source, target: target.tag, about: project.about, terms: terms.get(target.id)! };
   const reservation = await reserveMt(env, project.owner_id, chars);
   if (!reservation) throw mtQuotaExceeded(await mtAllowance(env, project.owner_id));
-  try {
-    return await translateTexts(env.AI!, jobs, { source, target: target.tag, about: project.about, terms: terms.get(target.id)! });
-  } catch (e) {
-    if (!(e instanceof TooLate)) await refundMt(env, reservation, chars);
+  return spendMt(env, reservation, (ai) => translateTexts(ai, jobs, context)).catch((e) => {
     const reason = e instanceof Error ? e.message : String(e);
     throw err(502, "mt_unavailable", `Machine translation backend failed: ${reason}`, { key: strings[0].key });
-  }
+  });
 }
 
 transferRoutes.post("/:slug/translate", async (c) => {

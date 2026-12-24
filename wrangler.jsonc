@@ -60,7 +60,8 @@
   "vars": {
     // most characters of source text AI translation may send to Workers AI per UTC day, for the projects
     // of each account and for the whole instance; 0 turns AI translation off. The first keeps one account
-    // from using up the second, which bounds what Workers AI can cost you. The 10,000 neurons it gives
+    // from using up the second, which bounds what Workers AI can cost you: about $5 a day at 6,000,000, as a
+    // call that costs more than its characters counts for more of them. The 10,000 neurons it gives
     // away each day do not reach that far: past them it costs money on the Workers Paid plan, and fails on
     // the Free plan.
     "ACCOUNT_MT_DAILY_CHAR_LIMIT": "600000",

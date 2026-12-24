@@ -2,10 +2,10 @@
 // after the request that saved them has its answer. It never fails that request, and what it does not
 // translate stays missing like any other string.
 import { MACHINE, currentTexts, fillCells, type Language, type Project } from "./core.ts";
-import { mtAllowance, mtChars, mtLeft, refundMt, reserveMt } from "./limits.ts";
+import { mtAllowance, mtChars, mtLeft, reserveMt, spendMt } from "./limits.ts";
 import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted } from "./plans.ts";
 import { glossaryTerms } from "./routes/glossary.ts";
-import { BACKGROUND_CALL_SECONDS, TooLate, inTime, translateTexts } from "./translate.ts";
+import { BACKGROUND_CALL_SECONDS, inTime, translateTexts } from "./translate.ts";
 import type { Bindings } from "./types.ts";
 import { fireWebhookEvents } from "./webhooks.ts";
 
@@ -63,8 +63,7 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     let wordsUsed = account?.words_used ?? 0;
     let stopped = false;
 
-    // The translations of a language, "" where there is none. Once the model was asked, their characters are
-    // used, whatever it answered. Only when it failed do they go back.
+    // The translations of a language, "" where there is none.
     const translate = async ({ language, strings }: Gap): Promise<string[]> => {
       const reservation = await reserveMt(env, project.owner_id, sum(strings, "chars"));
       if (!reservation) {
@@ -73,12 +72,9 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
       }
       const jobs = strings.map((s) => ({ key: s.key, about: s.description, text: s.text }));
       const context = { source: base.tag, target: language.tag, about: project.about, terms: terms.get(language.id)! };
-      try {
-        return await inTime(translateTexts(env.AI!, jobs, context, BACKGROUND_CALL_SECONDS), start + GIVE_UP_MS - Date.now());
-      } catch (e) {
-        if (!(e instanceof TooLate)) await refundMt(env, reservation, reservation.chars);
-        throw e;
-      }
+      return spendMt(env, reservation, (ai) =>
+        inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS), start + GIVE_UP_MS - Date.now()),
+      );
     };
 
     // Stores the translations that fit the words limit, and returns the strings that got theirs.

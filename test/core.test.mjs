@@ -11,7 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { STATE, d1 } from "./local-d1.mjs";
 import { MACHINE, bulkUpsertTranslations, fillCells, writeCells } from "../worker/core.ts";
 import { deleteNotedImages, deleteProjects } from "../worker/deletion.ts";
-import { mtAllowance, mtQuotaExceeded, refundMt, reserveMt } from "../worker/limits.ts";
+import { mtAllowance, mtQuotaExceeded, reserveMt, spendMt } from "../worker/limits.ts";
 import {
   applySubscription,
   countUncountedWords,
@@ -1556,8 +1556,36 @@ test("characters are taken from the account's limit and the instance's together 
   assert.deepEqual(await left("three"), ["instance", 16, 13]);
   assert.deepEqual(await left("two"), ["account", 10, 7], "as much left as in the instance");
 
-  await refundMt(env, first, 4);
-  assert.deepEqual(used(), { mt_chars: 9, "mt_chars:user:one": 2, "mt_chars:user:two": 7 });
+  await assert.rejects(spendMt(env, first, async () => { throw new Error("no backend"); }), /no backend/);
+  assert.deepEqual(used(), { mt_chars: 7, "mt_chars:user:one": 0, "mt_chars:user:two": 7 });
+});
+
+test("a call that costs more than its characters stand for counts for what it costs", { skip: NO_SQLITE }, async () => {
+  const env = { DB: database(), ACCOUNT_MT_DAILY_CHAR_LIMIT: 1000, MT_DAILY_CHAR_LIMIT: 5000 };
+  const used = async () => (await mtAllowance(env, "one")).used;
+  const spend = async (chars, ...usages) => {
+    env.AI = { run: async (model, input) => ({ input, usage: usages.shift() }) };
+    return spendMt(env, await reserveMt(env, "one", chars), async (ai) => {
+      let last;
+      while (usages.length) last = await ai.run("model", "text");
+      return last?.input;
+    });
+  };
+  // 8 tokens read for a character, and one written costs as much as 3 read
+  assert.equal(await spend(100, { prompt_tokens: 500, completion_tokens: 100 }), "text");
+  assert.equal(await used(), 100, "800 tokens are 100 characters");
+  await spend(1, { prompt_tokens: 700, completion_tokens: 20 }, { prompt_tokens: 740, completion_tokens: 20 });
+  assert.equal(await used(), 100 + 195, "both rounds count");
+  await spend(10, undefined, {});
+  assert.equal(await used(), 305);
+  // what a failed call cost stays counted, also over the limit, and then nothing fits
+  await assert.rejects(spendMt(env, await reserveMt(env, "one", 600), async (ai) => {
+    env.AI = { run: async () => ({ usage: { prompt_tokens: 8000 } }) };
+    await ai.run("model", "text");
+    throw new Error("no backend");
+  }));
+  assert.equal(await used(), 1305);
+  assert.equal(await reserveMt(env, "one", 1), null);
 });
 
 test("a limit of 0 turns machine translation off, and the error names the setting", { skip: NO_SQLITE }, async () => {
