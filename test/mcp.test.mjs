@@ -339,11 +339,14 @@ test("Streamable HTTP transport details", async () => {
     headers: {
       origin: "https://inspector.example",
       "access-control-request-method": "POST",
-      "access-control-request-headers": "authorization, content-type, mcp-protocol-version",
+      "access-control-request-headers": "authorization, content-type, mcp-protocol-version, mcp-method, mcp-name",
     },
   });
   assert.equal(preflight.status, 204);
   assert.match(preflight.headers.get("access-control-allow-headers"), /mcp-protocol-version/);
+  // the headers a client of 2026-07-28 has to send, which a browser asks about first
+  const allowed = preflight.headers.get("access-control-allow-headers").split(/,\s*/);
+  for (const name of ["mcp-protocol-version", "mcp-method", "mcp-name"]) assert.ok(allowed.includes(name), name);
   assert.match(preflight.headers.get("access-control-expose-headers"), /www-authenticate/);
 });
 
@@ -372,4 +375,122 @@ test("the cursor after a long key name is accepted for the next page", async () 
   assert.deepEqual(second.data.map((r) => r.key), [`${long}.next`]);
   assert.equal(second.next_cursor, null);
   await client.close();
+});
+
+// ---------- version 2026-07-28: no handshake, every request says what it speaks ----------
+
+const MODERN = "2026-07-28";
+const VERSIONS = [MODERN, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const META = "io.modelcontextprotocol/";
+
+// A request as a client of 2026-07-28 sends it. `meta` and `headers` change what it says of itself;
+// null leaves one out.
+async function modern(token, method, params = {}, { id = 1, meta = {}, headers = {} } = {}) {
+  const present = (given) => Object.fromEntries(Object.entries(given).filter(([, value]) => value !== null));
+  const _meta = present({
+    [`${META}protocolVersion`]: MODERN,
+    [`${META}clientInfo`]: { name: "modern-test", version: "1.0.0" },
+    [`${META}clientCapabilities`]: {},
+    ...meta,
+  });
+  const named = present({ "mcp-protocol-version": MODERN, "mcp-method": method, "mcp-name": method === "tools/call" ? params.name : null, ...headers });
+  return rpc(token, { jsonrpc: "2.0", id, method, params: { ...params, _meta } }, { headers: named });
+}
+
+test("2026-07-28: a client asks without a handshake, and each answer says who gives it", async () => {
+  const discovered = await modern(state.token, "server/discover", {}, { id: "d-1" });
+  assert.equal(discovered.status, 200);
+  const { result, ...envelope } = discovered.body;
+  assert.deepEqual(envelope, { jsonrpc: "2.0", id: "d-1" });
+  const { instructions, ttlMs, _meta, ...rest } = result;
+  assert.deepEqual(rest, { resultType: "complete", supportedVersions: VERSIONS, capabilities: { tools: { listChanged: false } }, cacheScope: "public" });
+  assert.match(instructions, /set_translations/);
+  assert.ok(Number.isInteger(ttlMs) && ttlMs > 0);
+  const health = await api("/v1/health");
+  const server = { name: "locodeck", title: "locodeck", version: health.body.version, websiteUrl: new URL(BASE).origin };
+  assert.deepEqual(_meta, { [`${META}serverInfo`]: server });
+
+  // the tools depend on who asks, so no cache may hand them to someone else
+  const listed = (await modern(state.token, "tools/list")).body.result;
+  assert.deepEqual([listed.resultType, listed.cacheScope, listed._meta], ["complete", "private", _meta]);
+  assert.ok(Number.isInteger(listed.ttlMs) && listed.ttlMs > 0);
+  assert.deepEqual(listed.tools.map((t) => t.name).sort(), ALL_TOOLS);
+  const { body: key } = await api("/v1/projects/mcp-demo/api-keys", { method: "POST", token: state.token, body: { name: "modern read", scopes: "read" } });
+  const fewer = (await modern(key.key, "tools/list")).body.result;
+  assert.ok(fewer.tools.length > 0 && fewer.tools.length < ALL_TOOLS.length);
+
+  const called = await modern(state.token, "tools/call", { name: "get_project", arguments: { project: "mcp-demo" } });
+  assert.equal(called.status, 200);
+  assert.deepEqual([called.body.result.resultType, called.body.result._meta], ["complete", _meta]);
+  assert.equal(called.body.result.structuredContent.slug, "mcp-demo");
+  assert.ok(!("ttlMs" in called.body.result), "a tool's answer is not cached");
+  const wrong = (await modern(state.token, "tools/call", { name: "get_project", arguments: {} })).body.result;
+  assert.deepEqual([wrong.resultType, wrong.isError], ["complete", true]);
+  const unknown = await modern(state.token, "tools/call", { name: "drop_database", arguments: {} });
+  assert.equal(unknown.body.error.code, -32602);
+
+  // what a client sends without an id wants no answer
+  const note = await rpc(state.token, { jsonrpc: "2.0", method: "notifications/whatever" }, { headers: { "mcp-protocol-version": MODERN } });
+  assert.deepEqual([note.status, note.text], [202, ""]);
+});
+
+test("2026-07-28: a version the server does not speak is answered with those it does", async () => {
+  const other = { "mcp-protocol-version": "2099-01-01" };
+  const refused = await modern(state.token, "tools/list", {}, { id: 7, meta: { [`${META}protocolVersion`]: "2099-01-01", [`${META}clientCapabilities`]: null }, headers: other });
+  assert.equal(refused.status, 400);
+  assert.deepEqual([refused.body.id, refused.body.error.code, refused.body.error.data], [7, -32022, { supported: VERSIONS, requested: "2099-01-01" }]);
+  const byHeader = await rpc(state.token, { jsonrpc: "2.0", id: 8, method: "ping" }, { headers: other });
+  assert.deepEqual([byHeader.status, byHeader.body.id, byHeader.body.error.code], [400, 8, -32022]);
+  // in a body it can be anything, even what cannot be turned into a text
+  const odd = await rpc(state.token, { jsonrpc: "2.0", id: 9, method: "ping", params: { _meta: { [`${META}protocolVersion`]: { toString: 1, valueOf: 1 } } } });
+  assert.deepEqual([odd.status, odd.body.id, odd.body.error.code, odd.body.error.data.requested], [400, 9, -32022, '{"toString":1,"valueOf":1}']);
+  // a client that opens with a handshake speaks one of the versions that have it
+  const init = await rpc(state.token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: MODERN, capabilities: {}, clientInfo: { name: "x", version: "1" } } });
+  assert.equal(init.body.result.protocolVersion, "2025-11-25");
+});
+
+test("2026-07-28: headers that do not say what the body says are refused", async () => {
+  const mismatch = async (method, params, options) => {
+    const res = await modern(state.token, method, params, { id: "h", ...options });
+    assert.deepEqual([res.status, res.body.id, res.body.error?.code], [400, "h", -32020], JSON.stringify([options, res.body]));
+    return res.body.error.message;
+  };
+  const call = { name: "list_projects", arguments: {} };
+  assert.match(await mismatch("tools/list", {}, { headers: { "mcp-protocol-version": null } }), /MCP-Protocol-Version/);
+  assert.match(await mismatch("tools/list", {}, { headers: { "mcp-protocol-version": "2025-11-25" } }), /MCP-Protocol-Version/);
+  assert.match(await mismatch("tools/list", {}, { headers: { "mcp-method": null } }), /Mcp-Method/);
+  assert.match(await mismatch("tools/list", {}, { headers: { "mcp-method": "Tools/List" } }), /Mcp-Method/);
+  assert.match(await mismatch("tools/call", call, { headers: { "mcp-name": null } }), /Mcp-Name/);
+  assert.match(await mismatch("tools/call", call, { headers: { "mcp-name": "delete_key" } }), /Mcp-Name/);
+  assert.match(await mismatch("tools/call", call, { headers: { "mcp-name": "=?base64?%%%?=" } }), /Mcp-Name/);
+  // a name may come in Base64, and is compared once decoded
+  const encoded = (name) => `=?base64?${Buffer.from(name).toString("base64")}?=`;
+  const res = await modern(state.token, "tools/call", call, { headers: { "mcp-name": encoded("list_projects") } });
+  assert.ok(res.body.result.structuredContent.data.length);
+  const odd = await modern(state.token, "tools/call", { name: "dịch", arguments: {} }, { headers: { "mcp-name": encoded("dịch") } });
+  assert.match(odd.body.error.message, /Unknown tool: dịch/);
+});
+
+test("2026-07-28: a request that does not say what it speaks is malformed", async () => {
+  for (const name of ["protocolVersion", "clientCapabilities"]) {
+    const res = await modern(state.token, "tools/list", {}, { meta: { [META + name]: null } });
+    assert.deepEqual([res.status, res.body.id, res.body.error.code], [400, 1, -32602], name);
+    assert.ok(res.body.error.message.includes(META + name), res.body.error.message);
+  }
+  const headers = { "mcp-protocol-version": MODERN, "mcp-method": "tools/list" };
+  for (const body of [[{ jsonrpc: "2.0", id: 1, method: "tools/list" }], { id: 1, method: "tools/list" }, { jsonrpc: "2.0", id: null, method: "tools/list" }, { jsonrpc: "2.0", id: 1, result: {} }]) {
+    const res = await rpc(state.token, body, { headers });
+    assert.deepEqual([res.status, res.body.error.code], [400, -32600], JSON.stringify(body));
+    assert.notEqual(res.body.id, null, "an id that is not known is left out");
+  }
+  const garbage = await rpc(state.token, "{not json", { headers });
+  assert.deepEqual([garbage.status, garbage.body.error.code, "id" in garbage.body], [400, -32700, false]);
+});
+
+test("2026-07-28: methods the version does not have, or this server does not offer, are not found", async () => {
+  for (const method of ["initialize", "ping", "logging/setLevel", "resources/list", "prompts/list", "subscriptions/listen", "tools/teleport"]) {
+    const res = await modern(state.token, method, {}, { id: method });
+    assert.deepEqual([res.status, res.body.id, res.body.error.code], [404, method, -32601], method);
+  }
+  assert.equal((await modern(null, "server/discover")).status, 401);
 });

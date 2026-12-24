@@ -23,6 +23,7 @@
 // and are spent after the plan's.
 
 import { writeLimits } from "./limits.ts";
+import { withoutInlineTags } from "./tags.ts";
 import type { Bindings } from "./types.ts";
 import { ApiError, err } from "./util.ts";
 
@@ -89,11 +90,12 @@ function wordSegmenter(tag: string): Intl.Segmenter {
 
 // The words of a text in a language: the word-like segments of ICU's word boundaries, so Japanese,
 // Chinese and Thai count dictionary words rather than whole runs of text, and punctuation and
-// spaces count nothing. ICU messages count as written: placeholders and plural keywords are words.
+// spaces count nothing. ICU messages count as written: placeholders and plural keywords are words. The
+// inline tags of XLIFF, such as <x id="1"/>, are none.
 export function countWords(text: string, tag: string): number {
   if (!text) return 0;
   let words = 0;
-  for (const segment of wordSegmenter(tag).segment(text)) if (segment.isWordLike) words++;
+  for (const segment of wordSegmenter(tag).segment(withoutInlineTags(text))) if (segment.isWordLike) words++;
   return words;
 }
 

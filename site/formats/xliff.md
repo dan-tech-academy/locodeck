@@ -1,10 +1,10 @@
 ---
 title: Translate XLIFF files or convert JSON to XLIFF
-description: Export XLIFF 1.2 for a translation agency and import it when it comes back, while your app keeps its JSON or strings.xml. Inline tags and notes are lost.
+description: Export XLIFF 1.2 for a translation agency and import it when it comes back, while your app keeps its JSON or strings.xml. Inline tags stay, notes do not.
 heading: JSON in. XLIFF out.
 label: XLIFF
 summary: Hand work to an agency and take it back.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/file-formats, /formats/json, /features/review
 ---
 
@@ -32,11 +32,10 @@ Only strings that have a translation are in the file. Fill the gaps with machine
 
 - The `id` becomes the key and the `<target>` becomes the text.
 - An empty `<target/>` means not translated, and clears the text in locodeck. Add `--missing` to keep it.
-- Notes and states are ignored.
-- Inline tags such as `<x/>` and `<g>` are dropped, and only the text between them is kept.
-- CDATA sections and numeric entities such as `&#233;` are not decoded.
-
-> A unit without any `<target>` is read as its `<source>`. That is right for the file of your base language. In a French file it would store English as French.
+- A unit without any `<target>` is left out and named, and locodeck keeps the text it has. In the file of your base language, the `<source>` is the text.
+- Inline tags such as `<x id="1"/>` and `<g id="2">` stay in the text as they are written, and an export writes them back as tags. The [QA checks](/docs/review-and-qa#qa-checks) do not look for a lost one. A machine translation that changed or lost a tag is not stored.
+- CDATA sections and entities such as `&#233;` are read as their characters.
+- Notes, states and the marks of translation tools, such as `<mrk mtype="seg">`, are ignored. The text inside a mark is kept.
 
 An export is a new file with one `<file>` element. It does not carry over the names, notes or attributes of a file you imported.
 
@@ -44,11 +43,11 @@ An export is a new file with one `<file>` element. It does not carry over the na
 
 ### Which XLIFF version does locodeck support?
 
-XLIFF 1.2 only. A 2.0 file has no `trans-unit` elements, so the push reports `0 entries` and stores nothing.
+XLIFF 1.2 only. A 2.x file is refused with a message that names its version, so save it as 1.2 first.
 
 ### Can I import XLIFF from Angular?
 
-Only when its texts hold no interpolations or HTML. Angular writes `{{name}}` and tags as `<x/>` elements, and locodeck drops those.
+Yes. Push `messages.xlf` as the file of your base language. Angular writes `{{name}}` and tags as `<x/>` elements, which stay in the text and are elements again in the file you pull.
 
 ### How do I convert JSON to XLIFF?
 

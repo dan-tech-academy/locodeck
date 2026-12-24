@@ -12,7 +12,7 @@ import {
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { deleteKeys, deleteNotedImages } from "../deletion.ts";
-import { validateIcu } from "../icu.ts";
+import { usableAnswer, validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, mtChars, refundMt, reserveMt, workUnits } from "../limits.ts";
@@ -571,7 +571,7 @@ catalogRoutes.get("/:slug/qa", async (c) => {
   let read = 0;
   while (read < Math.min(list.length, scan) && issues.length < limit) {
     const r = list[read++];
-    const found = qaPair(r.source_text, r.target_text ?? "");
+    const found = qaPair(r.source_text, r.target_text ?? "", target.tag);
     if (found.length > 0) issues.push({ key: r.key, namespace: r.namespace, language: target.tag, issues: found });
   }
   const last = list[read - 1];
@@ -874,7 +874,8 @@ async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: i
               source_lang: srcLang,
               target_lang: t.tag.split("-")[0].toLowerCase(),
             })) as { translated_text?: string };
-            mtText = result?.translated_text ?? "";
+            // a text that no app could show is as good as none: the language stays missing
+            mtText = usableAnswer(result?.translated_text, src.text);
           } finally {
             if (!mtText) await refundMt(env, reservation, reservation.chars);
           }

@@ -1,4 +1,4 @@
-export const VERSION = "0.4.1";
+export const VERSION = "0.5.0";
 
 // Fields are assigned in the constructor rather than declared as parameter properties, so that
 // Node can load this module by stripping the types, as the tests that run without a server do.

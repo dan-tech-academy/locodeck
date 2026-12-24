@@ -4,7 +4,7 @@ description: Translate Localizable.xcstrings with people, AI or an agent. locode
 heading: One catalog, every language.
 label: Xcode .xcstrings
 summary: Plural variations go both ways.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/mobile-files, /formats/ios-strings, /blog/icu-plurals-by-language
 ---
 
@@ -56,7 +56,7 @@ Run it where `Localizable.xcstrings` is, or name that folder with `--dir`. One p
 
 ## Left out
 
-Strings that vary by device and strings with `substitutions` stay in your catalog as they are. `push` lists them with the reason. ICU `select` messages have no place in a catalog, so `pull` leaves those out.
+Strings that vary by device and strings with `substitutions` stay in your catalog as they are. `push` lists them with the reason. ICU `select` messages and plurals with an `offset` have no place in a catalog, so `pull` leaves those out.
 
 ## Questions
 

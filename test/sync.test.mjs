@@ -280,6 +280,28 @@ test("push --prune deletes what its dry run listed, and nothing in another names
   assert.deepEqual(await p.all(), after);
 });
 
+test("push --prune keeps the key that an entry with a context had before", async () => {
+  // as an earlier version stored the file below: without its contexts
+  const p = await project("sync-context", { en: { Open: "Open", Home: "Home", old: "Old" }, vi: { Open: "Mở", Home: "Nhà", old: "Cũ" } });
+  const repo = repository(p, await p.key("read,write"));
+  repo.write("en.po", 'msgctxt "menu"\nmsgid "Open"\nmsgstr "Open"\n\nmsgid "Home"\nmsgstr "Home"\n');
+  const pushed = await repo.json("push", "--missing", "--prune");
+  assert.deepEqual(pushed.pruned_keys, ["old"]);
+  const after = await p.all();
+  assert.deepEqual(after.keys.map((k) => k.key).sort(), ["Home", "Open", "menu␄Open"].sort());
+  assert.deepEqual(after.vi, { Home: "Nhà", Open: "Mở" });
+
+  // the way to the new key that site/formats/po.md describes
+  await p.load("vi", { "menu␄Open": "Mở" });
+  await repo.json("pull", "--format", "po");
+  await ok(`${p.at}/keys/Open`, { method: "DELETE" });
+  await repo.json("pull", "--format", "po");
+  assert.deepEqual((await repo.json("push", "--missing", "--prune")).pruned_keys, []);
+  const moved = await p.all();
+  assert.deepEqual(moved.keys.map((k) => k.key).sort(), ["Home", "menu␄Open"].sort());
+  assert.deepEqual(moved.vi, { Home: "Nhà", "menu␄Open": "Mở" });
+});
+
 test("a dry run counts what the push then does, whatever the switches", async () => {
   for (const [i, switches] of [[], ["--missing"], ["--prune"], ["--missing", "--prune"]].entries()) {
     const p = await project(`sync-count-${i}`, { en: { a: "A", b: "B", c: "C", d: "D", old: "Old" }, vi: { a: "Một", b: "", old: "Cũ" } });
@@ -372,6 +394,244 @@ test("an instance from before these switches is not pushed to with them", async 
   } finally {
     older.close();
   }
+});
+
+// ---------- files with more strings than one import takes ----------
+
+const range = (n) => Array.from({ length: n }, (_, i) => i);
+
+// An account writes so many rows a day, which one of these tests uses a good part of: each has its own.
+async function ownAccount(name, run) {
+  const signup = await api("/v1/auth/signup", { method: "POST", as: null, body: { email: `sync-${name}@example.com`, password: "password123", name } });
+  assert.equal(signup.status, 201);
+  const shared = token;
+  token = signup.body.token;
+  try {
+    await run();
+  } finally {
+    token = shared;
+  }
+}
+
+test("push sends a file of more than 2,000 strings in parts, and answers as for one", () => ownAccount("parts", async () => {
+  const p = await project("sync-parts", { en: { old: "Old", "list.k0000": "Before" }, vi: { "list.k0000": "Trước" } });
+  const repo = repository(p, await p.key("read,write"));
+  const list = Object.fromEntries(range(2500).map((i) => [`k${String(i).padStart(4, "0")}`, `Text ${i}`]));
+  // the same key twice, far apart: the last one counts, as in a file that goes up in one piece
+  repo.write("en.json", { "same.key": "First", list, same: { key: "Last" } });
+  repo.write("vi.json", { list: { k0000: "Một", k2499: "Cuối" }, stray: "Lạc" });
+  const en = { ...Object.fromEntries(Object.entries(list).map(([key, text]) => [`list.${key}`, text])), "same.key": "Last" };
+
+  // each part alone would call the keys of the others absent
+  const seen = await repo.json("push", "--prune", "--dry-run");
+  assert.deepEqual(seen.pruned_keys, ["old"]);
+  assert.deepEqual(await p.texts("en"), { "list.k0000": "Before", old: "Old" }, "a dry run changes nothing");
+  const done = await repo.json("push", "--prune");
+  assert.deepEqual(done.results.map(({ dry_run, ...rest }) => rest), seen.results.map(({ dry_run, ...rest }) => rest));
+  const counts = { total_entries: 2501, created_keys: 2500, inserted: 2500, updated: 1, unchanged: 0 };
+  assert.deepEqual(done.results[0], { language: "en", file: join("locales", "en.json"), namespace: "default", ...counts });
+  assert.deepEqual(done.pruned_keys, ["old"]);
+  assert.deepEqual(await p.texts("en"), en);
+  assert.deepEqual(await p.texts("vi"), { "list.k0000": "Một", "list.k2499": "Cuối" });
+  assert.equal((await p.history("same.key", "en")).length, 1, "the text that does not count was never written");
+
+  const again = await repo.run("push");
+  assert.match(again.stdout, /^en: 2501 entries, 0 new keys, 0 inserted, 0 updated, 2501 unchanged$/m);
+  assert.match(again.stderr, /^note: locales\/en\.json has more than 2000 strings, so it goes up in 2 parts$/m);
+}));
+
+// 2,100 strings of each format with what makes a file hard to cut, and the texts the project then has
+const many = Object.fromEntries(range(2100).map((i) => [`key_${i}`, `Text ${i}`]));
+const each = (line) => Object.entries(many).map(([key, text]) => line(key, text)).join("");
+const LARGE = {
+  csv: {
+    file: "en.csv",
+    data: `key,text\r\ntwice,First\r\n"a ""b"", c","One,\r\n\r\n""two"""\r\n${each((key, text) => `${key},${text}\r\n`)}\r\nno text\r\ntwice,Last`,
+    texts: { ...many, twice: "Last", 'a "b", c': 'One,\r\n\r\n"two"' },
+  },
+  po: {
+    file: "en.po",
+    data:
+      '# Translators\nmsgid ""\nmsgstr ""\n"Language: en\\n"\n\nmsgid "twice"\nmsgstr "First"\n' +
+      // an empty line in an entry, and one between a flag and its entry
+      '\nmsgid "apart"\n\nmsgstr "Apart"\n\n#, fuzzy\n\nmsgid "guess"\nmsgstr "A guess"\n' +
+      // no blank line between the entries: a comment, a context or a msgid starts the next one
+      each((key, text) => `#: src/${key}.c\nmsgid ""\n"${key}"\nmsgstr "Text "\n"${text.slice(5)}"\n`) +
+      'msgctxt "menu"\nmsgid "twice"\nmsgstr "Last"\n\n#~ msgid "gone"\n#~ msgstr "Gone"\n',
+    texts: { ...many, twice: "First", apart: "Apart", "menu\u2404twice": "Last" },
+    left_out: [{ key: "guess", language: "en", reason: "is marked fuzzy" }],
+  },
+  xliff: {
+    file: "en.xlf",
+    data:
+      '<?xml version="1.0"?>\n<xliff version="1.2">\n<file original="a"><header><note>one > two</note></header><body>\n' +
+      '<trans-unit id="twice"><source>First</source></trans-unit>\n<!-- one text a unit -->\n' +
+      each((key, text) => `<trans-unit note="id='x' > y" id="${key}"><source>S</source><target>${text}</target></trans-unit>\n`) +
+      '</body></file>\n<file original="b"><body><group><trans-unit id="a&amp;b"><target>One &lt; two</target></trans-unit>\n' +
+      '<trans-unit id="twice"><source>Last</source></trans-unit></group></body></file>\n</xliff>\n',
+    texts: { ...many, twice: "Last", "a&b": "One < two" },
+  },
+  "android-xml": {
+    file: "values/strings.xml",
+    data:
+      '<resources>\n    <!-- <string name="no">No</string> -->\n    <string name="tip" product="tv">x</string>\n    <string name="tip">y</string>\n' +
+      '    <string name="html"><![CDATA[Hi </string> there]]></string>\n    <style name="S"><item name="size">1</item></style>\n' +
+      each((key, text) => `    <string name="${key}">${text}</string>\n`) +
+      '    <string name="own" translatable="false">Own</string>\n    <item type="string" name="odd">Odd</item>\n' +
+      '    <string-array name="days"><item>Mon</item><item>Tue</item></string-array>\n' +
+      '    <plurals name="buses"><item quantity="one">%d bus</item><item quantity="other">%d buses</item></plurals>\n</resources>\n',
+    texts: {
+      ...many,
+      html: "Hi &lt;/string> there",
+      odd: "Odd",
+      "days[0]": "Mon",
+      "days[1]": "Tue",
+      buses: "{count, plural, one {%d bus} other {%d buses}}",
+    },
+    left_out: [{ key: "tip", language: "en", reason: "differs by product" }],
+  },
+  "ios-strings": {
+    file: "en.lproj/Localizable.strings",
+    data: `/* "a" = "b"; */\ntwice = "First";\nlist = ( "x;", { a = "b;"; } );\n"quote \\" ; // no" = 'It\\'s; so';\n${each((key, text) => `// ${key};\n"${key}" = "${text}";\n`)}short;\n"twice" = "Last";\n`,
+    texts: { ...many, twice: "Last", 'quote " ; // no': "It's; so", short: "short" },
+    left_out: [{ key: "list", language: "en", reason: "is not plain text" }],
+  },
+  xcstrings: {
+    file: "Localizable.xcstrings",
+    data: JSON.stringify({
+      sourceLanguage: "en",
+      strings: {
+        ...Object.fromEntries(Object.entries(many).map(([key, text]) => [key, { localizations: { en: { stringUnit: { state: "translated", value: text } } } }])),
+        "Its own key": { localizations: { vi: { stringUnit: { state: "translated", value: "Khoá" } } } },
+      },
+      version: "1.0",
+    }),
+    texts: { ...many, "Its own key": "Its own key" },
+    vi: { "Its own key": "Khoá" },
+  },
+  arb: {
+    file: "app_en.arb",
+    data: JSON.stringify({ "@@locale": "en", ...Object.fromEntries(Object.entries(many).flatMap(([key, text]) => [[key, text], [`@${key}`, { description: `About ${key}` }]])), list: 1 }),
+    texts: many,
+    left_out: [{ key: "list", language: "en", reason: "is not a text" }],
+  },
+};
+
+for (const [format, { file, data, texts, vi = {}, left_out = [] }] of Object.entries(LARGE)) {
+  test(`push sends a large ${format} file in parts that hold what the whole file does`, () => ownAccount(format, async () => {
+    const before = { old: "Old", twice: "Before", list: "Before", tip: "Before" };
+    const p = await project(`sync-large-${format}`, { en: before });
+    const repo = repository(p, await p.key("read,write"));
+    mkdirSync(join(repo.cwd, "app", file, ".."), { recursive: true });
+    writeFileSync(join(repo.cwd, "app", file), data);
+    const push = (...switches) => repo.json("push", "--format", format, "--dir", "app", ...switches);
+
+    // a key that the file has in a form the project cannot take is not absent from it
+    const absent = Object.keys(before).filter((key) => !(key in texts) && !left_out.some((s) => s.key === key));
+    const seen = await push("--prune", "--dry-run");
+    assert.deepEqual(seen.pruned_keys, absent.sort());
+
+    const [first] = (await push()).results;
+    const total = Object.keys(texts).length;
+    assert.deepEqual([first.total_entries, first.created_keys + first.updated, first.left_out ?? []], [total, total, left_out]);
+    assert.deepEqual([seen.results[0].created_keys, seen.results[0].updated], [first.created_keys, first.updated]);
+    assert.deepEqual(await p.texts("en"), { ...before, ...texts });
+    assert.deepEqual(await p.texts("vi"), vi);
+    assert.equal((await push()).results[0].unchanged, total);
+  }));
+}
+
+// An instance that answers each import with what `answer` gives for its number and body.
+async function importing(answer) {
+  const parts = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      res.setHeader("content-type", "application/json");
+      if (req.url === "/v1/health") return res.end(JSON.stringify({ ok: true, version: "0.5.0" }));
+      if (req.url.endsWith("/languages")) return res.end(JSON.stringify({ data: [{ tag: "en", is_base: true }] }));
+      const sent = JSON.parse(body);
+      const { status = 200, headers = {}, ...rest } = answer(parts.push(sent), sent);
+      res.writeHead(status, headers);
+      res.end(JSON.stringify(rest.body));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { parts, base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+}
+
+const counted = (total_entries, more = {}) => ({ language: "en", namespace: "default", total_entries, created_keys: total_entries, inserted: total_entries, updated: 0, unchanged: 0, ...more });
+
+test("a push that stops half-way says how much is in and that it can run again", async () => {
+  let refusal = { status: 402, body: { error: { code: "plan_limit", message: "The plan is full", details: { upgrade_url: "https://x.example/#/billing" } } } };
+  const instance = await importing((n, { data }) => {
+    if (n === 2) return { status: 429, headers: { "retry-after": "1" }, body: { error: { code: "rate_limited", message: "Too many requests" } } };
+    return n > 3 ? refusal : { body: counted(Object.keys(data).length) };
+  });
+  const HALF = "2 of the 3 parts of locales/en.json are in, with 4000 strings. Once that is solved, run the same push again for the rest: what is in stays as it is";
+  try {
+    const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
+    repo.write("en.json", Object.fromEntries(range(5000).map((i) => [`k${i}`, "x"])));
+    const stopped = await repo.run("push");
+    assert.equal(stopped.status, 1);
+    assert.match(stopped.stderr, /^note: rate limited by .+; retrying in 1s$/m);
+    assert.equal(stopped.stderr.trim().split("\n").at(-1), `error: The plan is full (https://x.example/#/billing). ${HALF}`);
+    assert.equal(stopped.stdout, "", "no counts for a file that is not in");
+    assert.deepEqual(instance.parts.map(({ data }) => Object.keys(data).length), [2000, 2000, 2000, 1000], "a part that had to wait goes up again");
+
+    instance.parts.length = 0;
+    refusal = { status: 400, body: { error: { code: "validation", message: "Text of 'k4000': Unbalanced braces in translation text", details: { key: "k4000" } } } };
+    const error = await repo.fails(1, "push");
+    assert.deepEqual(error, { code: "validation", message: `locales/en.json: Text of 'k4000': Unbalanced braces in translation text. ${HALF}`, details: { key: "k4000" } });
+
+    // before anything is in, there is nothing to say about it
+    instance.parts.length = 3;
+    assert.equal((await repo.fails(1, "push")).message, "locales/en.json: Text of 'k4000': Unbalanced braces in translation text");
+  } finally {
+    instance.close();
+  }
+});
+
+test("push names what was left out of a file of any format, once", async () => {
+  const lost = (key) => ({ key, language: "en", reason: "has no text" });
+  const instance = await importing((n) => ({ body: counted(2000, { left_out: [lost("note"), lost(`only-${n}`)] }) }));
+  try {
+    const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
+    repo.write("en.po", LARGE.po.data);
+    const shown = await repo.run("push", "--format", "po");
+    assert.equal(
+      shown.stdout,
+      "en: 4000 entries, 4000 new keys, 4000 inserted, 0 updated, 0 unchanged\n" +
+        "  left out: note (en): has no text\n  left out: only-1 (en): has no text\n  left out: only-2 (en): has no text\n",
+    );
+    const header = LARGE.po.data.slice(0, LARGE.po.data.indexOf("\n\n"));
+    for (const { data } of instance.parts) assert.ok(data.startsWith(header), "each part has the header");
+    instance.parts.length = 0;
+    assert.deepEqual((await repo.json("push", "--format", "po")).results[0].left_out, [lost("note"), lost("only-1"), lost("only-2")]);
+  } finally {
+    instance.close();
+  }
+});
+
+test("an error in a large file names the line in the file, whatever the part", async () => {
+  const p = await project("sync-lines");
+  const repo = repository(p, await p.key("read,write"));
+  mkdirSync(join(repo.cwd, "app", "values"), { recursive: true });
+  const app = (text) => writeFileSync(join(repo.cwd, "app", "values", "strings.xml"), text);
+  const push = () => repo.fails(1, "push", "--format", "android-xml", "--dir", "app", "--dry-run");
+  const { data } = LARGE["android-xml"];
+  const line = (text) => data.slice(0, data.indexOf(text)).split("\n").length;
+  // around the strings, and in a string of the second part
+  app(data.replace("</resources>", "</resource>"));
+  assert.match((await push()).message, new RegExp(`is not valid XML \\(line ${line("</resources>")}\\)$`));
+  app(data.replace("Text 2050<", "<b>Text 2050<"));
+  assert.match((await push()).message, new RegExp(`is not valid XML \\(line ${line("Text 2050<")}\\)$`));
+
+  // a JSON file that is no JSON goes up as it is
+  writeFileSync(join(repo.cwd, "app", "Localizable.xcstrings"), `${LARGE.xcstrings.data}}`);
+  const wrong = await repo.fails(1, "push", "--format", "xcstrings", "--file", join("app", "Localizable.xcstrings"), "--lang", "en");
+  assert.match(wrong.message, /is not valid JSON \(line 1\)$/);
 });
 
 // The workflow file in the docs and the scripts its steps run, in order.

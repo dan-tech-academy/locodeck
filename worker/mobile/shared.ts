@@ -8,7 +8,8 @@ export type LeftOut = Unread & { language: string };
 
 // The strings of a file in one language. `has` tells whether the file has a key in any form, also one
 // that is not among the entries: it could not be read, is not for translation, or has no text here.
-export type FileStrings = { entries: { key: string; text: string }[]; unread: Unread[]; has: (key: string) => boolean };
+// `description` is what the file tells translators about a string, where the format has a place for it.
+export type FileStrings = { entries: { key: string; text: string; description?: string }[]; unread: Unread[]; has: (key: string) => boolean };
 
 // The project's strings: every key, with its text per language tag. An empty text is not listed.
 export type Strings = Map<string, Record<string, string>>;
@@ -107,8 +108,12 @@ export function pluralMessage(forms: Map<string, string>): string {
     validateIcu(form);
     if (hasCases(form)) throw new Unfit("has a plural inside a plural");
   }
-  const cases = QUANTITIES.filter((q) => forms.has(q)).map((q) => `${q} {${forms.get(q)!.replace(/#/g, "'#'")}}`);
-  return `{count, plural, ${cases.join(" ")}}`;
+  const cases = new Map(QUANTITIES.filter((q) => forms.has(q)).map((q) => [q, forms.get(q)!.replace(/#/g, "'#'")]));
+  const message = `{count, plural, ${[...cases].map(([q, body]) => `${q} {${body}}`).join(" ")}}`;
+  // each form was read alone, and a quoted brace in one can find a partner in another
+  const read = extractPluralBlocks(message)[0].cases;
+  if ([...cases].some(([q, body]) => read[q] !== body)) throw new Unfit("has quoted braces that cannot be told from those of a plural");
+  return message;
 }
 
 // The other way round: the forms of a text, or null when it has no cases. `count` prints the number
@@ -118,7 +123,9 @@ export function pluralForms(text: string, count: string, platform: string): Map<
   if (!hasCases(text)) return null;
   const blocks = extractPluralBlocks(text);
   if (blocks.length !== 1) throw new Unfit(`has ${blocks.length ? "more than one plural" : "a select"}, which ${platform} has no place for`);
-  const [{ start, end, cases }] = blocks;
+  const [{ start, end, cases, offset }] = blocks;
+  // the app would choose the form by the whole number and print that
+  if (offset) throw new Unfit(`has a plural with an offset, which ${platform} has no place for`);
   if (hasCases(text.slice(0, start) + text.slice(end))) throw new Unfit(`has a select, which ${platform} has no place for`);
   const forms = new Map<string, string>();
   for (const [name, body] of Object.entries(cases)) {

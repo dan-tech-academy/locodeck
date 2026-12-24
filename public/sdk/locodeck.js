@@ -12,7 +12,7 @@
  *       namespace: "default",       // optional
  *       edit: true,                 // Alt + click any translated text to edit it
  *     });
- *     await Locodeck.load();        // fetch + apply to all [data-lk] elements
+ *     Locodeck.load();              // fetch + apply to all [data-lk] elements
  *   </script>
  *
  * Markup: <span data-lk="home.title">Fallback text</span>
@@ -54,61 +54,126 @@
     });
   }
 
-  // minimal ICU: simple {var} placeholders and one-level {n, plural, ...} blocks
-  function pluralBlocks(text) {
+  // Minimal ICU: simple {var} placeholders and one-level {n, plural, ...} and {n, selectordinal, ...}
+  // blocks. worker/icu.ts reads a text the same way and says why: change both together.
+
+  // A quoted brace is a brace only where the braces do not work out otherwise: l'{name} has a
+  // placeholder. In a quote, characters that no text has stand for the mark and for { } # '
+  var HIDDEN = ["\uFDD0", "\uFDD1", "\uFDD2", "\uFDD3", "\uFDD4"];
+  var SHOWN = ["", "{", "}", "#", "'"];
+
+  function hide(sign) {
+    return HIDDEN[SHOWN.indexOf(sign)];
+  }
+
+  function hideQuotes(text) {
+    return text.replace(/''|'[{}](?:[^'\w\u0080-\uffff]|'')*'(?!')/g, function (quote) {
+      if (quote === "''") return hide("") + hide("'");
+      return hide("") + quote.slice(1, -1).replace(/''/g, hide("") + hide("'")).replace(/[{}#]/g, hide) + hide("");
+    });
+  }
+
+  function showQuotes(text) {
+    return text.replace(/[\uFDD0-\uFDD4]/g, function (mark) {
+      return SHOWN[HIDDEN.indexOf(mark)];
+    });
+  }
+
+  // the text with its quotes hidden where only that works out, else as it stands
+  function readable(text) {
+    if (!/'[{}]/.test(text) || worksOut(text)) return text;
+    var hidden = hideQuotes(text);
+    return worksOut(hidden) ? hidden : text;
+  }
+
+  function worksOut(text) {
+    var depth = 0;
+    for (var i = 0; i < text.length && depth >= 0; i++) {
+      if (text[i] === "{") depth++;
+      else if (text[i] === "}") depth--;
+    }
+    var blocks = blocksOf(text);
+    return (
+      depth === 0 &&
+      !blocks.malformed &&
+      blocks.every(function (b) {
+        return b.ordinal || "other" in b.cases;
+      })
+    );
+  }
+
+  // The plurals and ordinals of a text. A malformed plural ends the list, so the rest stays as it is.
+  function blocksOf(text) {
     var blocks = [];
-    var re = /\{\s*([A-Za-z_]\w*)\s*,\s*plural\s*,/g;
+    var re = /\{\s*([A-Za-z_]\w*)\s*,\s*(plural|selectordinal)\s*,(?:\s*offset:\s*(\d+))?/g;
     var m;
     while ((m = re.exec(text))) {
-      var i = m.index + m[0].length;
-      var cases = {};
-      for (;;) {
-        while (i < text.length && /\s/.test(text[i])) i++;
-        if (text[i] === "}") {
-          i++;
-          break;
+      var b = { name: m[1], ordinal: m[2] !== "plural", offset: Number(m[3] || 0), start: m.index, end: 0, cases: {} };
+      var from = re.lastIndex;
+      var name = "";
+      var bodyStart = 0;
+      var depth = 1;
+      for (var i = from; i < text.length && depth > 0; i++) {
+        if (text[i] !== "{" && text[i] !== "}") continue;
+        var opens = text[i] === "{";
+        if (depth === 1) {
+          name = text.slice(from, i).trim();
+          if (!b.ordinal && !(opens ? /^(?:[A-Za-z]+|=\d+)$/ : /^$/).test(name)) break;
+          bodyStart = i + 1;
         }
-        var sel = /^([A-Za-z]+|=\d+)\s*\{/.exec(text.slice(i));
-        if (!sel) return blocks; // malformed: leave as-is
-        i += sel[0].length;
-        var depth = 1;
-        var bodyStart = i;
-        while (i < text.length && depth > 0) {
-          if (text[i] === "{") depth++;
-          else if (text[i] === "}") depth--;
-          i++;
+        depth += opens ? 1 : -1;
+        if (depth === 1 && !opens) {
+          b.cases[name.split(/[\s,]+/).pop()] = text.slice(bodyStart, i);
+          from = i + 1;
         }
-        cases[sel[1]] = text.slice(bodyStart, i - 1);
       }
-      blocks.push({ name: m[1], start: m.index, end: i, cases: cases });
+      if (depth > 0) {
+        if (b.ordinal) continue;
+        blocks.malformed = true;
+        break;
+      }
+      b.end = i;
+      blocks.push(b);
     }
     return blocks;
   }
 
-  function formatText(text, vars, lang) {
-    var out = text;
-    var blocks = pluralBlocks(text);
-    for (var bi = 0; bi < blocks.length; bi++) {
-      var b = blocks[bi];
-      var count = Number(vars[b.name]);
-      if (!isFinite(count)) continue;
-      var cat = "other";
-      try {
-        cat = new Intl.PluralRules(lang).select(count);
-      } catch (e) {
-        cat = count === 1 ? "one" : "other";
-      }
-      var body = b.cases["=" + count] || b.cases[cat] || b.cases.other || "";
-      var rendered = body.replace(/'#'|#/g, function (mark) {
-        return mark === "#" ? String(count) : "#";
-      }).replace(/\{\s*([A-Za-z_]\w*)\s*\}/g, function (_, n) {
-        return vars[n] === undefined ? "{" + n + "}" : String(vars[n]);
-      });
-      out = out.slice(0, b.start) + rendered + out.slice(b.end);
-    }
-    return out.replace(/\{\s*([A-Za-z_]\w*)\s*\}/g, function (_, n) {
+  function fillVars(text, vars) {
+    return text.replace(/\{\s*([A-Za-z_]\w*)\s*\}/g, function (_, n) {
       return vars[n] === undefined ? "{" + n + "}" : String(vars[n]);
     });
+  }
+
+  function formOf(count, ordinal, lang) {
+    try {
+      return new Intl.PluralRules(lang, { type: ordinal ? "ordinal" : "cardinal" }).select(count);
+    } catch (e) {
+      return count === 1 ? "one" : "other";
+    }
+  }
+
+  // An exact case is about the number itself. The form and #, which prints it, are about what the
+  // offset leaves of it. '#' is a plain #.
+  function formatText(text, vars, lang) {
+    var read = readable(text);
+    var out = "";
+    var at = 0;
+    blocksOf(read).forEach(function (b) {
+      var count = Number(vars[b.name]);
+      // one inside another is left as it is
+      if (b.start < at || !isFinite(count)) return;
+      var rest = count - b.offset;
+      var name = ["=" + count, formOf(rest, b.ordinal, lang), "other"].find(function (n) {
+        return n in b.cases;
+      });
+      var body = (b.cases[name] || "").replace(/'#'|#/g, function (mark) {
+        return mark === "#" ? String(rest) : "#";
+      });
+      out += read.slice(at, b.start) + fillVars(body, vars);
+      at = b.end;
+    });
+    out = fillVars(out + read.slice(at), vars);
+    return read === text ? out : showQuotes(out);
   }
 
   function t(key, fallback, vars) {
@@ -330,7 +395,7 @@
   }
 
   window.Locodeck = {
-    version: "0.3.0",
+    version: "0.5.0",
     init: init,
     load: load,
     t: t,

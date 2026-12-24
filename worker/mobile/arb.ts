@@ -2,7 +2,7 @@
 // with @ holds data about the string of that name, @@locale and the like about the file.
 import { extractPluralBlocks } from "../icu.ts";
 import { err } from "../util.ts";
-import { editMembers, jsonStyle, readJson } from "./json-text.ts";
+import { editMembers, jsonStyle, member, readJson } from "./json-text.ts";
 import type { JsonMember, JsonStyle, JsonTree } from "./json-text.ts";
 import { Unfit, applyEdits, reasonOf, refusal } from "./shared.ts";
 import type { Edit, FileStrings, IsGone, LeftOut, Strings, Unread, WrittenFile } from "./shared.ts";
@@ -26,15 +26,20 @@ function eachCase(text: string, replace: (mark: string, name: string) => string,
   });
 }
 const fromFlutter = (text: string) => eachCase(text, () => "'#'", /#/g);
-const toFlutter = (text: string) => eachCase(text, (mark, name) => (mark === "#" ? `{${name}}` : "#"), /'#'|#/g);
+const toFlutter = (text: string) => {
+  // Flutter knows no offset, and {count} would print the whole number
+  if (text.includes("offset:") && extractPluralBlocks(text).some((b) => b.offset)) throw new Unfit("has a plural with an offset, which Flutter has no place for");
+  return eachCase(text, (mark, name) => (mark === "#" ? `{${name}}` : "#"), /'#'|#/g);
+};
 
 function readFile(data: string) {
   const root = readJson(data);
   if (!root.members) throw err(400, "validation", "data is not a Flutter .arb file: it is no JSON object");
   // of two with one key, the last counts
   const strings = new Map<string, JsonMember>();
-  for (const m of root.members) if (!m.key.startsWith("@")) strings.set(m.key, m);
-  return { root, strings };
+  const about = new Map<string, JsonMember>();
+  for (const m of root.members) (m.key.startsWith("@") ? about : strings).set(m.key, m);
+  return { root, strings, about };
 }
 
 function textOf(m: JsonMember): string {
@@ -44,13 +49,22 @@ function textOf(m: JsonMember): string {
   return fromFlutter(m.value.text);
 }
 
+// What the file says about a string, cut to what the description of a key may hold
+const MAX_DESCRIPTION = 1000;
+function descriptionOf(about: JsonMember | undefined): string {
+  const text = member(about?.value, "description")?.text?.trim() ?? "";
+  // no half of a pair is left at the end
+  return text.length > MAX_DESCRIPTION ? `${text.slice(0, MAX_DESCRIPTION - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : text;
+}
+
 export function readArb(data: string): FileStrings {
-  const { strings } = readFile(data);
+  const { strings, about } = readFile(data);
   const entries: FileStrings["entries"] = [];
   const unread: Unread[] = [];
   for (const m of strings.values()) {
     try {
-      entries.push({ key: m.key, text: textOf(m) });
+      const description = descriptionOf(about.get(`@${m.key}`));
+      entries.push({ key: m.key, text: textOf(m), ...(description ? { description } : {}) });
     } catch (e) {
       unread.push({ key: m.key, reason: reasonOf(e) });
     }

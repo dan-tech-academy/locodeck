@@ -5,7 +5,7 @@ heading: How many ways can you say three files?
 label: ICU plurals by language
 summary: 22 languages, every form, with numbers.
 published: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-24
 next: /blog/android-plurals-strings-xml, /docs/ai-translation, /features/qa-checks
 ---
 
@@ -144,6 +144,6 @@ Someone who speaks the language sees a wrong ending in that list at once.
 
 For two or three languages, this table and that loop are enough. With more, let the place where translations are written refuse the worst ones.
 
-locodeck refuses a plural without `other` and braces that do not close, and [its checks](/docs/review-and-qa) name a placeholder that got lost. They do not tell you that a language lacks `few`, so keep the loop. It does not take `offset:` or quoted braces such as `'{'` either.
+locodeck refuses a plural without `other` and braces that do not close. [Its checks](/docs/review-and-qa) name a placeholder that got lost, a form such as `few` that the language needs, and a keyword that was translated. They do not see a wrong ending or a number written out in `one`, so keep the loop.
 
 If a model translates for you, put the forms in the request: "Polish needs one, few, many and other. Keep # in each." An [agent with access to your strings](/blog/mcp-for-localization) can look at the table and run the loop by itself.

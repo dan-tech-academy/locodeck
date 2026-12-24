@@ -4,7 +4,7 @@ description: Nine formats go in and out: JSON, flat JSON, CSV, PO, XLIFF, Androi
 heading: Nine formats, in and out.
 label: File formats
 summary: What each format keeps and leaves out.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /formats/json, /docs/mobile-files, /docs/cli
 ---
 
@@ -32,8 +32,9 @@ Every format works in both directions, on Files in the dashboard, in [the CLI](/
 - A text that is the same stays as it is and keeps its approval. A text that differs is replaced and waits for review again.
 - An empty text clears the translation.
 - When a key appears twice in one of the first five formats, the last one counts.
-- One import takes up to 2,000 strings. Split a bigger file.
+- One import takes up to 2,000 strings. `locodeck push` sends a bigger file [in parts](/docs/cli#large-files). In the dashboard and with the API, split it.
 - The first five formats go in as a whole or not at all: one bad entry stops the file, and the message names it. In an app's file, a string that does not fit is left out and named, and the rest goes in.
+- In a PO or XLIFF file, an entry that is not translated yet is left out and named: a `fuzzy` one, or a unit without a `<target>`. The project keeps what it has for it.
 
 The answer counts the strings as `inserted`, `updated` and `unchanged`. [Push](/docs/cli#push) shows how to keep what is there or to look before you write.
 
@@ -43,10 +44,10 @@ An export holds the texts that are not empty, sorted by key. Without a namespace
 
 ## JSON, CSV, PO and XLIFF
 
-- JSON: every value is a text or another object. Lists and numbers are refused.
+- JSON: every value is a text or another object. Lists and numbers are refused. With the keys `nav` and `nav.map`, an export has both side by side: `{"nav": "...", "nav.map": "..."}`.
 - CSV: the header has to start with `key,text`. More columns are ignored.
-- PO: `msgctxt` is ignored. An entry with `msgid_plural` is refused, because a key holds one text. Write it as an ICU plural and import it as JSON.
-- XLIFF: a unit without a `<target>` takes its `<source>` as the text. An empty `<target>` means that it is not translated.
+- PO: a `msgctxt` is part of the key, as in `menu␄Open`, and is written back. An entry with `msgid_plural` is refused, because a key holds one text. Write it as an ICU plural and import it as JSON.
+- XLIFF: inline tags such as `<x id="1"/>` stay in the text. An empty `<target>` clears the text. In a file of the base language, a unit without a `<target>` takes its `<source>` as the text. A 2.x file is refused.
 
 ## Plurals
 
@@ -56,7 +57,7 @@ A plural is one text in ICU form, whatever file it comes from:
 {count, plural, one {# file} other {# files}}
 ```
 
-`#` stands for the number. locodeck refuses a text whose braces do not balance and a plural without `other`. Plurals of Android, String Catalogs and Flutter are turned into this form and back.
+`#` stands for the number. locodeck refuses a text whose braces do not balance and a plural, `selectordinal` or `select` without `other`. An `offset:1` and a quoted brace such as `'{'` are fine. Plurals of Android, String Catalogs and Flutter are turned into this form and back.
 
 ## Android, iOS and Flutter files
 
@@ -66,10 +67,10 @@ What does not fit is left out and listed with the reason:
 
 | Format | Passed over or left out |
 |---|---|
-| `android-xml` | `translatable="false"` and strings that only point to another resource are passed over. Texts that differ by product, a `select`, a text with more than one plural and names Android does not take are left out. |
+| `android-xml` | `translatable="false"` and strings that only point to another resource are passed over. Texts that differ by product, a `select`, a plural with an `offset`, a text with more than one plural and names Android does not take are left out. |
 | `ios-strings` | Plurals, since those live in `.stringsdict`. An old file in property list form cannot be read. |
-| `xcstrings` | Strings with `shouldTranslate` set to false are passed over. Texts that differ by device and substitutions are left out. |
-| `arb` | Names Dart cannot use for a method are left out. `@key` entries stay in your file and do not come into the project. |
+| `xcstrings` | Strings with `shouldTranslate` set to false are passed over. Texts that differ by device, substitutions and plurals with an `offset` are left out. |
+| `arb` | Names Dart cannot use for a method and plurals with an `offset` are left out. `@key` entries stay in your file, and their `description` goes to a key that has none. |
 
 More on each:
 

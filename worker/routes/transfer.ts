@@ -26,11 +26,11 @@ import {
   wordsAccount,
 } from "../plans.ts";
 import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat } from "../formats.ts";
-import { validateIcu } from "../icu.ts";
+import { usableAnswer, validateIcu } from "../icu.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
-import type { MobileFormat, Strings } from "../mobile/index.ts";
+import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
+import { ApiError, err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -60,19 +60,26 @@ transferRoutes.post("/:slug/import", async (c) => {
   if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
-  // A phone app's file has strings that belong to the app alone, so what cannot be read there is
-  // named, and the rest goes in. Any other file goes in as a whole or not at all.
-  const mobile = isMobileFormat(format) ? readMobileFile(format, fileText(body["data"], format), lang.tag) : null;
-  const parsed = isMobileFormat(format) ? mobile!.entries : parseEntries(format, body["data"]);
+  // A phone app's file has strings that belong to the app alone, and PO and XLIFF files have entries
+  // that are not translated yet: those are named, and the rest goes in. Apart from that, a file that is
+  // not one of a phone app goes in as a whole or not at all.
+  const file = isMobileFormat(format)
+    ? readMobileFile(format, fileText(body["data"], format), lang.tag)
+    : parseEntries(format, body["data"], lang.is_base === 1);
 
-  const byKey = new Map<string, string>();
-  for (const e of parsed) {
+  const byKey = new Map<string, FileStrings["entries"][number]>();
+  for (const e of file.entries) {
     checkKey(e.key);
     if (e.key === "") continue;
-    validateIcu(e.text);
-    byKey.set(e.key, e.text);
+    try {
+      validateIcu(e.text);
+    } catch (error) {
+      if (error instanceof ApiError) throw err(error.status, error.code, `Text of '${e.key}': ${error.message}`, { key: e.key });
+      throw error;
+    }
+    byKey.set(e.key, e);
   }
-  const entries = [...byKey.entries()];
+  const entries = [...byKey.values()];
   if (entries.length > 2000) {
     throw err(400, "validation", "Too many entries in one request (max 2000); split the file and import in chunks");
   }
@@ -84,7 +91,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   const written = await writeCells(
     c.env.DB,
     project.id,
-    entries.map(([key, text]) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0 })),
+    entries.map(({ key, text, description }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0, description })),
     actorLabel(a),
     wordsAccount(c.env, project, originOf(c)),
     { onlyMissing, createKeys, dryRun },
@@ -102,7 +109,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     ...(onlyMissing ? { kept: counts.kept } : {}),
     ...(createKeys ? {} : { skipped: counts.skipped }),
   };
-  const leftOut = mobile ? { left_out: mobile.unread.map(({ key, reason }) => ({ key, language: lang.tag, reason })) } : {};
+  const leftOut = file.unread ? { left_out: file.unread.map(({ key, reason }) => ({ key, language: lang.tag, reason })) } : {};
   if (dryRun) {
     const rows = await c.env.DB
       .prepare("SELECT key FROM keys WHERE project_id = ? AND namespace = ? ORDER BY key")
@@ -113,12 +120,12 @@ transferRoutes.post("/:slug/import", async (c) => {
       ...summary,
       dry_run: true,
       new_keys: [...byKey.keys()].filter((key) => !known.has(key)),
-      absent_keys: [...known].filter((key) => !byKey.has(key) && !mobile?.has(key)),
+      absent_keys: [...known].filter((key) => !byKey.has(key) && !file.has?.(key)),
       ...leftOut,
     });
   }
   // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
-  await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
+  await chargeWork(c, workUnits.imported(createdKeys + written.described + counts.inserted + counts.updated));
   fireWebhooks(c.executionCtx, c.env, project, "import.completed", summary);
   return json({ ...summary, ...leftOut });
 });
@@ -297,6 +304,9 @@ transferRoutes.get("/:slug/stats", async (c) => {
 
 // ---------- machine translation ----------
 
+// how many keys a call can pass over; as key names in one JSON text, they stay below D1's 2 MB
+const MAX_SKIPPED_KEYS = 1000;
+
 transferRoutes.post("/:slug/translate", async (c) => {
   const a = requireScope(actor(c), "translate");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -310,6 +320,11 @@ transferRoutes.post("/:slug/translate", async (c) => {
     throw err(400, "validation", "keys must be an array of key names (strings)", { field: "keys" });
   }
   const keysFilter = Array.isArray(rawKeys) ? (rawKeys as string[]).slice(0, 100) : null;
+  // the strings that failed before in the same run: they come first every time, and would fail again
+  const skipKeys = body["skip_keys"] ?? [];
+  if (!Array.isArray(skipKeys) || skipKeys.length > MAX_SKIPPED_KEYS || skipKeys.some((k) => typeof k !== "string")) {
+    throw err(400, "validation", `skip_keys must be an array of at most ${MAX_SKIPPED_KEYS} key names (strings)`, { field: "skip_keys" });
+  }
   let limit = 50;
   if (body["limit"] !== undefined) {
     const n = Number(body["limit"]);
@@ -329,6 +344,10 @@ transferRoutes.post("/:slug/translate", async (c) => {
     params.push(JSON.stringify(keysFilter));
   } else {
     conds.push("(tt.text IS NULL OR tt.text = '')");
+  }
+  if (skipKeys.length) {
+    conds.push("k.key NOT IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(skipKeys));
   }
   // The instance-wide daily cap on characters sent to the model (worker/limits.ts). Strings that
   // fit what is left today come first, so near the cap a long string cannot keep shorter ones out
@@ -413,7 +432,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
             source_lang: srcLang,
             target_lang: tgtLang,
           })) as { translated_text?: string };
-          const text = result?.translated_text ?? "";
+          // an answer that no app could show is as good as none, and does not mean that the model is down
+          const text = usableAnswer(result?.translated_text, r.source_text);
           if (text) {
             items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
             translatedChars += mtChars(r.source_text);
@@ -428,12 +448,13 @@ transferRoutes.post("/:slug/translate", async (c) => {
               502,
               "mt_unavailable",
               `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
+              { key: r.key },
             );
           }
         }
       }
     } finally {
-      // characters of strings that failed or came back empty go back
+      // characters of strings that failed or came back empty or broken go back
       await refundMt(c.env, reservation, batchChars - translatedChars);
     }
     await chargeWork(c, workUnits.machineTranslated(batch.length));
@@ -445,7 +466,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
   } finally {
     // Every credit held and not spent goes back: all of them when anything stopped the call before
     // the translations were stored (today's characters, the model, the words limit, a database
-    // error), and those of strings that failed or came back empty once they were stored.
+    // error), and those of strings that failed or came back empty or broken once they were stored.
     if (held) await refundCredits(c.env.DB, held, batchCredits - spentCredits);
   }
 

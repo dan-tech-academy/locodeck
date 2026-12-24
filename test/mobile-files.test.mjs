@@ -146,6 +146,58 @@ test("an import reads what it can and names the rest", async () => {
   assert.deepEqual(await issues(), ["missing_placeholder %1$s"]);
 });
 
+test("the descriptions of a Flutter file go to the keys that have none", async () => {
+  const p = await project("mobile-arb-notes");
+  const long = "é".repeat(1200);
+  // more keys than one statement describes
+  const many = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`many${i}`, `Text ${i}`]));
+  await p.set("en", { bare: "Bare", own: "Own", ...many });
+  const own = await api(`${p.at}/keys/own`, { method: "PATCH", body: { description: "Written by hand" } });
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  const arb = JSON.stringify({
+    "@@locale": "en",
+    bare: "Bare",
+    "@bare": { description: "  Said \"in\" the file  ", placeholders: {} },
+    own: "Own",
+    "@own": { description: "From the file" },
+    fresh: "Fresh",
+    "@fresh": { description: long },
+    plain: "Plain",
+    "@plain": { description: 5 },
+    broken: "{x",
+    "@broken": { description: "Its text is left out" },
+    ...Object.fromEntries(Object.entries(many).flatMap(([key, text]) => [[key, text], [`@${key}`, { description: `About ${key}` }]])),
+  });
+  const descriptions = async () => {
+    const found = {};
+    for (let cursor = ""; cursor !== null; ) {
+      const page = await ok(`${p.at}/keys?limit=200${cursor && `&cursor=${encodeURIComponent(cursor)}`}`);
+      for (const { key, description } of page.data) found[key] = description;
+      cursor = page.next_cursor ?? null;
+    }
+    return found;
+  };
+  const before = await descriptions();
+  assert.equal(before.bare, "");
+
+  const dry = await post(`${p.at}/import`, { language: "en", format: "arb", data: arb, dry_run: true });
+  assert.equal(dry.created_keys, 2);
+  assert.deepEqual(await descriptions(), before);
+
+  const res = await post(`${p.at}/import`, { language: "en", format: "arb", data: arb });
+  assert.deepEqual([res.created_keys, res.unchanged, res.left_out.map((item) => item.key)], [2, 302, ["broken"]]);
+  const after = await descriptions();
+  assert.deepEqual(
+    { bare: after.bare, own: after.own, fresh: after.fresh, plain: after.plain },
+    { bare: 'Said "in" the file', own: "Written by hand", fresh: `${long.slice(0, 999)}…`, plain: "" },
+  );
+  for (const key of Object.keys(many)) assert.equal(after[key], `About ${key}`);
+
+  // one that is there stays, whatever the next file says, and a key that is not created gets none
+  await post(`${p.at}/import`, { language: "vi", format: "arb", create_keys: false, data: { bare: "Trần", "@bare": { description: "Khác" }, other: "Khác", "@other": { description: "Khác" } } });
+  assert.deepEqual(await descriptions(), after);
+});
+
 test("an export into the app's file changes only what differs, and a read key is enough", async () => {
   const p = await project("mobile-export");
   await post(`${p.at}/import`, { language: "en", format: "android-xml", data: EN_XML });

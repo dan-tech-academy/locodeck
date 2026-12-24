@@ -1,5 +1,6 @@
 // Android string resources (res/values*/strings.xml), read and written by the rules of aapt2, the
 // tool that compiles them (ResourceParser.cpp and ResourceUtils.cpp in the Android sources).
+import { attributesDiffer, pairTags } from "../tags.ts";
 import { err } from "../util.ts";
 import {
   QUANTITIES,
@@ -8,7 +9,6 @@ import {
   hasCases,
   indentAt,
   insertBefore,
-  invalidFile,
   newlineOf,
   pluralForms,
   pluralMessage,
@@ -17,77 +17,11 @@ import {
   removeLines,
 } from "./shared.ts";
 import type { Edit, FileStrings, IsGone, LeftOut, Strings, Unread, WrittenFile } from "./shared.ts";
+import { NAMED, NODE, decodeEntities, readXml } from "./xml.ts";
+import type { Element, Entities } from "./xml.ts";
 
-// ---------- XML, with the place of every element ----------
+// ---------- entities ----------
 
-type Element = {
-  name: string;
-  attrs: Map<string, string>;
-  // the start tag stands from `start` to `open`, the end tag from `close` to `end`
-  start: number;
-  open: number;
-  close: number;
-  end: number;
-  nodes: Element[];
-  // the comment above it, if any
-  note: { start: number; end: number } | null;
-};
-
-const NODE =
-  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<!DOCTYPE[^[>]*(?:\[[\s\S]*?\]\s*)?>|<(\/?)([^\s\/>!?]+)((?:[^>"'\/]|"[^"]*"|'[^']*'|\/(?!>))*)(\/?)>|[^<]+/y;
-
-// name="value" pairs, or null for what is none
-const ATTRIBUTE = /\s+([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/y;
-function attributesOf(text: string): Map<string, string> | null {
-  const found = new Map<string, string>();
-  let at = 0;
-  for (ATTRIBUTE.lastIndex = 0; ; at = ATTRIBUTE.lastIndex) {
-    const m = ATTRIBUTE.exec(text);
-    if (!m) return text.slice(at).trim() ? null : found;
-    if (!found.has(m[1])) found.set(m[1], m[2] ?? m[3]);
-  }
-}
-
-function readXml(data: string): { root: Element; doctype: string } {
-  let doctype = "";
-  const root: Element = { name: "", attrs: new Map(), start: 0, open: 0, close: data.length, end: data.length, nodes: [], note: null };
-  const open = [root];
-  let note: Element["note"] = null;
-  for (let at = 0; at < data.length; ) {
-    NODE.lastIndex = at;
-    const m = NODE.exec(data);
-    if (!m) throw invalidFile("valid XML", data, at);
-    const [token, closing, name, attrs, alone] = m;
-    const end = at + token.length;
-    const parent = open[open.length - 1];
-    if (name === undefined) {
-      if (token.startsWith("<!--")) note = { start: at, end };
-      if (token.startsWith("<!DOCTYPE")) doctype = token;
-    } else {
-      if (!closing) {
-        const pairs = attributesOf(attrs);
-        if (!pairs) throw invalidFile("valid XML", data, at);
-        const node: Element = { name, attrs: pairs, start: at, open: end, close: end, end, nodes: [], note };
-        parent.nodes.push(node);
-        if (!alone) open.push(node);
-      } else {
-        if (open.length === 1 || parent.name !== name) throw invalidFile("valid XML", data, at);
-        parent.close = at;
-        parent.end = end;
-        open.pop();
-      }
-      note = null;
-    }
-    at = end;
-  }
-  if (open.length > 1) throw invalidFile("valid XML", data, open[open.length - 1].start);
-  return { root, doctype };
-}
-
-// Named entities, and how much text the ones of a file may still stand for: a short file could name
-// more than fits into memory.
-type Entities = { names: Map<string, string>; left: number };
-const NAMED: Entities = { names: new Map([["amp", "&"], ["lt", "<"], ["gt", ">"], ["quot", '"'], ["apos", "'"]]), left: Infinity };
 const MAX_ENTITY_TEXT = 1_000_000;
 
 // The named entities of a file: XML's own five, and those its DOCTYPE defines as plain text.
@@ -106,20 +40,6 @@ function entitiesOf(doctype: string): Entities {
   return entities;
 }
 
-function decodeEntities(text: string, entities: Entities, keepUnknown = false): string {
-  return text.replace(/&(?:#(\d+)|#[xX]([\da-fA-F]+)|([\w:.-]+));/g, (all, dec, hex, name) => {
-    if (name) {
-      const value = entities.names.get(name);
-      if (value === undefined && !keepUnknown) throw new Unfit(`uses ${all}, which the file does not define as a text`);
-      entities.left -= value?.length ?? 0;
-      if (entities.left < 0) throw new Unfit(`uses ${all}, and the file's entities stand for too much text`);
-      return value ?? all;
-    }
-    const code = parseInt(dec ?? hex, dec ? 10 : 16);
-    return code <= 0x10ffff ? String.fromCodePoint(code) : all;
-  });
-}
-
 function attribute(element: Element, name: string): string | null {
   const value = element.attrs.get(name);
   return value === undefined ? null : decodeEntities(value, NAMED, true);
@@ -136,32 +56,10 @@ const STYLING = /<(\/?)([A-Za-z_][\w.-]*)((?:\s+[A-Za-z_][\w.-]*(?::[\w.-]+)?\s*
 
 // The tags of a text that can be tags in XML: each closed in its turn. Others are plain characters.
 function stylingTags(text: string): RegExpExecArray[] {
-  const found = [...text.matchAll(STYLING)] as RegExpExecArray[];
-  const pairs = new Set<RegExpExecArray>();
-  const open: RegExpExecArray[] = [];
-  const waiting = new Map<string, number>();
-  const count = (name: string, by: number) => waiting.set(name, (waiting.get(name) ?? 0) + by);
-  for (const tag of found) {
-    const [, closing, name, attrs, alone] = tag;
-    const names = [...attrs.matchAll(/([\w.:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].map((m) => m[1]);
-    if (new Set(names).size < names.length) continue;
-    if (!closing) {
-      if (alone) pairs.add(tag);
-      else {
-        open.push(tag);
-        count(name, 1);
-      }
-    } else if (!attrs && !alone && waiting.get(name)) {
-      for (;;) {
-        const last = open.pop()!;
-        count(last[2], -1);
-        if (last[2] !== name) continue;
-        pairs.add(last).add(tag);
-        break;
-      }
-    }
-  }
-  return found.filter((tag) => pairs.has(tag));
+  const found = ([...text.matchAll(STYLING)] as RegExpExecArray[]).filter((tag) => attributesDiffer(tag[3]));
+  const pairs = pairTags(found);
+  const closed = new Set(pairs.values());
+  return found.filter((tag) => pairs.has(tag) || closed.has(tag));
 }
 
 // What the app shows for the content of a <string> or an <item>. White space collapses to one space

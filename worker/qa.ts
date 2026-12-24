@@ -1,5 +1,7 @@
 // QA checks comparing base text against a target translation.
-import { extractVars, otherCases } from "./icu.ts";
+import { CATEGORIES, countedBlocks, extractVars, otherCases, unknownForms, validateIcu } from "./icu.ts";
+import { withoutInlineTags } from "./tags.ts";
+import { ApiError } from "./util.ts";
 
 export type QaIssue = { code: string; detail: string };
 
@@ -20,13 +22,85 @@ function printfArgs(text: string): Map<string, string> {
   return out;
 }
 
-export function qaPair(source: string, target: string): QaIssue[] {
+// The same of a message, null when its plurals cannot be read.
+function messageArgs(text: string): Map<string, string> | null {
+  try {
+    return printfArgs(otherCases(text));
+  } catch (e) {
+    if (e instanceof ApiError) return null;
+    throw e;
+  }
+}
+
+// What is wrong with a message that no app can show, or null.
+function faultOf(text: string): string | null {
+  try {
+    validateIcu(text);
+    return null;
+  } catch (e) {
+    if (e instanceof ApiError) return e.message;
+    throw e;
+  }
+}
+
+// Each form with the numbers that take it, for plurals and for ordinals
+type Forms = { cardinal: Map<string, number[]>; ordinal: Map<string, number[]> };
+// by language, since a page of checks asks for the same one over and over
+const formsKept = new Map<string, Forms>();
+const MAX_FORMS_KEPT = 500;
+
+// The forms that a language has. Only whole numbers up to 200 count: they reach every form that people
+// meet, and leave out the French, Spanish, Italian and Portuguese "many", which is for millions.
+function formsOf(langTag: string): Forms {
+  const kept = formsKept.get(langTag);
+  if (kept) return kept;
+  const forms: Forms = { cardinal: new Map(), ordinal: new Map() };
+  try {
+    // for a language it has no rules for, the runtime would answer with those of another one
+    if (Intl.PluralRules.supportedLocalesOf(langTag).length) {
+      for (const type of ["cardinal", "ordinal"] as const) {
+        const rules = new Intl.PluralRules(langTag, { type });
+        for (let n = 0; n <= 200; n++) {
+          const form = rules.select(n);
+          forms[type].set(form, [...(forms[type].get(form) ?? []), n]);
+        }
+      }
+    }
+  } catch {
+    // a tag that Intl does not take, such as one that names a variant twice, needs no form
+  }
+  if (formsKept.size >= MAX_FORMS_KEPT) formsKept.clear();
+  formsKept.set(langTag, forms);
+  return forms;
+}
+
+// The forms that the language needs and a plural or an ordinal of the text lacks, unless every number
+// of the form has a case of its own, as =1 is all there is to the English "one".
+function missingForms(text: string, langTag: string): string[] {
+  const forms = formsOf(langTag);
+  const missing = new Set<string>();
+  for (const { kind, cases, offset } of countedBlocks(text)) {
+    for (const [form, numbers] of forms[kind === "plural" ? "cardinal" : "ordinal"]) {
+      if (!(form in cases) && !numbers.every((n) => `=${n + offset}` in cases)) missing.add(form);
+    }
+  }
+  return CATEGORIES.filter((form) => missing.has(form));
+}
+
+// `langTag` is the language of the target.
+export function qaPair(sourceText: string, targetText: string, langTag: string): QaIssue[] {
   const issues: QaIssue[] = [];
-  if (source && target === "") {
+  if (sourceText && targetText === "") {
     issues.push({ code: "empty_target", detail: "Source has text but target is empty" });
     return issues;
   }
-  if (!source || !target) return issues;
+  if (!sourceText || !targetText) return issues;
+  // what stands in <x id="1" equiv-text="{{ name }}"/> is no part of the message
+  const source = withoutInlineTags(sourceText);
+  const target = withoutInlineTags(targetText);
+
+  const fault = faultOf(target);
+  if (fault) issues.push({ code: "malformed_text", detail: fault });
 
   const sv = extractVars(source);
   const tv = extractVars(target);
@@ -38,10 +112,18 @@ export function qaPair(source: string, target: string): QaIssue[] {
   }
 
   if (printfArgs(source).size || printfArgs(target).size) {
-    const wanted = printfArgs(otherCases(source));
-    const got = printfArgs(otherCases(target));
-    for (const [arg, detail] of wanted) if (!got.has(arg)) issues.push({ code: "missing_placeholder", detail });
-    for (const [arg, detail] of got) if (!wanted.has(arg)) issues.push({ code: "extra_placeholder", detail });
+    const wanted = messageArgs(source);
+    const got = messageArgs(target);
+    // of a plural that cannot be read, no case can be compared
+    if (wanted && got) {
+      for (const [arg, detail] of wanted) if (!got.has(arg)) issues.push({ code: "missing_placeholder", detail });
+      for (const [arg, detail] of got) if (!wanted.has(arg)) issues.push({ code: "extra_placeholder", detail });
+    }
+  }
+
+  if (!fault) {
+    for (const detail of unknownForms(target)) issues.push({ code: "unknown_plural_form", detail });
+    for (const detail of missingForms(target, langTag)) issues.push({ code: "missing_plural_form", detail });
   }
 
   const countBraces = (s: string) => (s.match(/\{/g) ?? []).length - (s.match(/\}/g) ?? []).length;
@@ -50,10 +132,10 @@ export function qaPair(source: string, target: string): QaIssue[] {
   }
 
   const trailing = (s: string) => /\s$/.test(s);
-  if (trailing(source) !== trailing(target)) {
+  if (trailing(sourceText) !== trailing(targetText)) {
     issues.push({
       code: "trailing_space_mismatch",
-      detail: trailing(source) ? "Target missing trailing whitespace of source" : "Target has trailing whitespace the source does not",
+      detail: trailing(sourceText) ? "Target missing trailing whitespace of source" : "Target has trailing whitespace the source does not",
     });
   }
 

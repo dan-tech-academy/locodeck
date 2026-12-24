@@ -4,7 +4,7 @@ description: Push locales/en.json, translate the gaps and pull one JSON file per
 heading: Nested or flat, JSON either way.
 label: JSON
 summary: One file per language, nested or flat.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/quick-start, /features/github-actions, /formats/xliff
 ---
 
@@ -58,13 +58,12 @@ locodeck pull --file public/locales/ja/common.json \
 - It writes the file anew, with two spaces of indentation and keys sorted by name. Expect one large diff, then small ones.
 - It leaves out strings without a translation, so your app can fall back to English.
 - It writes characters such as `あ` as they are, not as escapes.
+- A key can be a text or a group, not both. With `nav` and `nav.map` in one project, you get `{"nav": "Go", "nav.map": "Map"}`, and a push reads that back as the same two keys. If your framework does not, use flat JSON.
 
 ## What the parser refuses
 
 - Arrays, numbers, `true` and `null`. The error names the key, and nothing of that file is stored.
 - Texts with a brace that never closes.
-
-A key can be a text or a group, not both. With `nav` and `nav.map` in one project, a nested file holds only `nav.map`, so use flat JSON there.
 
 ## Questions
 
@@ -74,7 +73,7 @@ A key can be a text or a group, not both. With `nav` and `nav.map` in one projec
 
 ### Does it work with next-intl or FormatJS?
 
-Yes. Their ICU messages are stored as one text each and come back unchanged. The rare ones with `offset:` or quoted braces such as `'{'` are refused, and the file with them.
+Yes. Their ICU messages are stored as one text each and come back unchanged. That includes `offset:1` and quoted braces such as `'{'`. A plural or `select` without `other` is refused, as those libraries do, and the file with it.
 
 ### Can locodeck read YAML or TypeScript files?
 
@@ -82,4 +81,4 @@ No. Convert them to JSON first, or let a coding agent do that when it [sets up t
 
 ### How many strings fit in one file?
 
-Up to 2,000 per push. Split a larger one into namespaces, each with a file of its own.
+With `locodeck push`, any number: more than 2,000 go up in parts. In the dashboard a file holds up to 2,000.

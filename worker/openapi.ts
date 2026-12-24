@@ -1366,7 +1366,9 @@ const schemas: Record<SchemaName, JsonObject> = {
         maxLength: 100000,
         description: text(
           "ICU message text. Supports {name} placeholders and one-level plural blocks such as",
-          "{count, plural, one{# stop} other{# stops}}. Braces must balance and every plural block needs an other case.",
+          "{count, plural, one{# stop} other{# stops}}, also with offset:1. Braces must balance, and every plural,",
+          "selectordinal and select block needs an other case. A quoted brace such as '{' counts as a brace of the text",
+          "where the braces do not balance otherwise; in l'{name}, {name} is a placeholder.",
           "An empty string clears the translation.",
         ),
       },
@@ -1523,16 +1525,24 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "string",
         enum: [
           "empty_target",
+          "malformed_text",
           "missing_placeholder",
           "extra_placeholder",
+          "missing_plural_form",
+          "unknown_plural_form",
           "brace_mismatch",
           "trailing_space_mismatch",
           "length_outlier",
         ],
         description: text(
           "empty_target: the base text exists but the translation is empty or absent.",
+          "malformed_text: braces, a plural or a select of the translation that no app can read (detail says why).",
           "missing_placeholder and extra_placeholder: a {placeholder}, a plural variable or a placeholder of an",
           "Android or iOS text (%1$s, %@) differs from the base text (detail names it).",
+          "missing_plural_form: a plural or selectordinal lacks a form that the language uses for whole numbers",
+          "from 0 to 200 and that no exact cases such as =1 cover (detail is the form, such as few).",
+          "unknown_plural_form: a plural or selectordinal has a form that no language has, such as eins for one",
+          "(detail is its name).",
           "brace_mismatch: brace structure differs.",
           "trailing_space_mismatch: only one of the texts ends with whitespace.",
           "length_outlier: the translation is longer than 5 times the base text plus 40 characters.",
@@ -1569,17 +1579,20 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "string",
     enum: ["json", "flat-json", "csv", "po", "xliff", ...MOBILE_FORMATS],
     description: text(
-      "json: nested objects, keys joined with dots.",
+      "json: nested objects, keys joined with dots. A key that begins others (nav, nav.map) stands beside them.",
       "flat-json: one object mapping key to text.",
       "csv: header row key,text, RFC 4180 quoting.",
-      "po: gettext catalog where msgid is the key and msgstr the text; msgctxt is ignored. Plural entries",
+      "po: gettext catalog where msgid is the key and msgstr the text. An entry with a msgctxt has the key",
+      "msgctxt, the sign U+2404 and msgid, such as menu\u2404Open. Fuzzy entries are left out. Plural entries",
       "(msgid_plural) are refused with 400: write each as one ICU plural message in a json file instead.",
-      "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source.",
+      "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source. Inline elements",
+      "such as <x id=\"1\"/> stay in the text. A unit without a target is left out, except in the base language,",
+      "where its source is the text. XLIFF 2.x is refused with 400.",
       "The files of phone apps, which POST export writes back into the file the app has:",
       "android-xml: strings.xml, with <string>, <plurals> and <string-array>, whose items have the keys name[0], name[1].",
       "ios-strings: a .strings file.",
       "xcstrings: an Xcode string catalog, one file for every language.",
-      "arb: a Flutter .arb file.",
+      "arb: a Flutter .arb file. On import, the description in @key goes to a key that has none.",
       "Plurals of android-xml and xcstrings are ICU messages here: {count, plural, one {%d file} other {%d files}}.",
     ),
   },
@@ -1643,7 +1656,10 @@ const schemas: Record<SchemaName, JsonObject> = {
       absent_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the namespace that the file does not have." },
       left_out: {
         ...arrayOf(schemaRef("LeftOut")),
-        description: "For the files of phone apps: strings of the file that could not be read. The rest was imported.",
+        description: text(
+          "For the files of phone apps: strings of the file that could not be read. For po and xliff: entries that",
+          "are fuzzy or have no target. The rest was imported, and the project keeps what it has for these.",
+        ),
       },
     },
   },
@@ -1719,6 +1735,14 @@ const schemas: Record<SchemaName, JsonObject> = {
           "is missing.",
         ),
       },
+      skip_keys: {
+        ...arrayOf(schemaRef("KeyName")),
+        maxItems: 1000,
+        description: text(
+          "Keys to pass over. Keys that failed stay missing and come first again in the next call: send the",
+          "failed_keys of the calls before, so that the keys after them get their turn.",
+        ),
+      },
       limit: {
         type: "integer",
         minimum: 1,
@@ -1744,7 +1768,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       language: { type: "string" },
       namespace: { type: "string" },
       translated: { ...COUNT, description: "Translations written by this call." },
-      failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model returned no text for." },
+      failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model returned no text for, or a text that no app could read. Nothing is stored for them." },
       deferred_keys: {
         ...arrayOf({ type: "string" }),
         description: text(
@@ -1755,7 +1779,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       remaining_missing: {
         ...COUNT,
-        description: "Keys of the namespace that have base text but still no target text. Call again until it is 0.",
+        description: "Keys of the namespace that have base text but still no target text. Call again until only keys that failed are left.",
       },
       mt_quota: {
         type: "object",
@@ -3032,7 +3056,10 @@ const responses: Record<ResponseName, JsonObject> = {
     }),
   },
   MachineTranslationFailed: {
-    description: "The first call to the translation model failed (code mt_unavailable). Retry later.",
+    description: text(
+      "The first call to the translation model failed (code mt_unavailable). Retry later. details.key names the",
+      "string; when only that one fails, pass it over with skip_keys.",
+    ),
     content: errorContent({
       modelError: errorExample(
         "Model call failed",
@@ -4519,7 +4546,8 @@ const paths: JsonObject = {
         "than 0.3.0 ignores only_missing, create_keys and dry_run and imports as if they were not sent: check",
         "GET /v1/health first when that matters. The files of phone apps (android-xml, ios-strings, xcstrings,",
         "arb) have strings that belong to the app alone, so there one bad entry rejects nothing: left_out names",
-        "what could not be read, and the rest is imported.",
+        "what could not be read, and the rest is imported. In po and xliff files left_out names the entries that",
+        "are not translated yet, which change nothing in the project.",
       ),
       access: projectKey("write"),
       requestBody: jsonBodyExamples("ImportRequest", {
@@ -4773,11 +4801,13 @@ const paths: JsonObject = {
       description: text(
         "Fills translations of the target language from the base language with Workers AI",
         "(@cf/meta/m2m100-1.2b). Without keys it takes up to limit keys of the namespace whose target text is",
-        "missing and whose base text is not; call it again until remaining_missing is 0. With keys it translates",
+        "missing and whose base text is not; call it again, with the keys that failed in skip_keys, until",
+        "nothing is translated and nothing fails any more. With keys it translates",
         "those keys (when they have base text) and overwrites their existing text. Results are stored with state",
         "translated and mt = 1, recorded in the history and announced with translate.completed when at least one",
         "text was written.",
-        "Keys the model returned nothing for are listed in failed_keys. Returns 400 when the target is the base",
+        "Keys the model returned nothing for, or a text with broken braces or plurals, are listed in failed_keys;",
+        "nothing is stored for them. Returns 400 when the target is the base",
         "language and 409 when the project has no base language.",
         "The source text sent to the model counts against a daily limit for the whole instance (mt_quota in the",
         "result): a call translates the keys that still fit and lists the others in deferred_keys, and once",
@@ -4786,7 +4816,7 @@ const paths: JsonObject = {
         "On an instance with plans, each string costs the project owner's AI credits, one per word of its base",
         "text, taken before the model is called: a call translates the strings that fit the credits left and",
         "lists the others in deferred_keys, and when none fits it returns 402 plan_limit without calling the",
-        "model. Credits of strings that failed or came back empty are given back, and all of them when the",
+        "model. Credits of strings that failed or came back empty or broken are given back, and all of them when the",
         "output would take the owner's words over the plan's limit (402 plan_limit, nothing stored). credits in",
         "the result is the balance after the call (null without plans).",
       ),

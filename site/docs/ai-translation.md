@@ -4,7 +4,7 @@ description: Fill what a language lacks with one press, one command or one API c
 heading: Mind the gaps. Then fill them.
 label: AI translation
 summary: Fill the gaps once, or on every change.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /features/ai-translation, /docs/review-and-qa, /docs/plans-and-limits
 ---
 
@@ -17,11 +17,11 @@ Press Fill on a language, run `locodeck translate --lang vi` or call the API, an
 - With an agent: the `machine_translate` tool of the [MCP server](/docs/mcp).
 - With the REST API: `POST /v1/projects/:slug/translate`.
 
-The command, the tool and the API fill one namespace at a time, and the dashboard goes through all of them. An API key needs the `translate` scope. A key approved in the browser by `locodeck login --project` does not have it, so use a login or make a key in the project's settings.
+The command, the tool and the API fill one namespace at a time, and the dashboard goes through all of them. An API key needs the `translate` scope. A key approved in the browser by `locodeck login --project` does not have it. The command then uses your login if you have one; otherwise make a key in the project's settings.
 
 ## What you get
 
-A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Placeholders can come back changed, and the [QA checks](/docs/review-and-qa#qa-checks) find those.
+A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Placeholders can come back changed, and the [QA checks](/docs/review-and-qa#qa-checks) find those. A plural that comes back broken is not stored: the text stays missing.
 
 The model is `@cf/meta/m2m100-1.2b` on Cloudflare Workers AI. It gets the text and the two languages, and nothing about your app. It knows only the main part of a language tag: Brazilian Portuguese (`pt-BR`) is asked for as Portuguese. Read the result before you ship it.
 
@@ -52,7 +52,7 @@ locodeck translate --lang ja
 
 One AI credit is one word of your base text translated into one language. "Find your bus" has 3 words, so it costs 3 credits for each language. Free gives you 100 credits a month, Plus 1,000 and Pro 10,000, and [credit packs](/docs/plans-and-limits#ai-credits) add more.
 
-Credits for a text that failed or came back empty return to you. A project spends the credits of its owner, whoever starts the run.
+Credits for a text that failed, came back empty or came back broken return to you. A project spends the credits of its owner, whoever starts the run.
 
 ## Call the API
 
@@ -69,12 +69,13 @@ curl -X POST https://locodeck.app/v1/projects/my-app/translate \
 | `namespace` | The namespace to fill. Without it, `default`. |
 | `limit` | The most keys of this call, up to 100. Without it, 50. |
 | `keys` | Translate these keys, also those that have a translation |
+| `skip_keys` | Pass over these keys, up to 1,000. Send the ones that failed, or they take the first places of the next call. |
 
 | In the answer | What it says |
 |---|---|
 | `translated` | How many texts were written |
-| `remaining_missing` | How many are still missing. Call again until it is 0. |
-| `failed_keys` | Keys the model gave no answer for |
+| `remaining_missing` | How many are still missing. Call again until only keys that failed are left. |
+| `failed_keys` | Keys the model gave no answer for, or a broken one. Nothing is stored for them, so write them yourself. |
 | `deferred_keys` | Keys that did not fit today's limit or the credits |
 | `mt_quota` | The instance's daily limit: `limit`, `used` and `resets_at` |
 | `credits` | What the owner has left: `plan`, `purchased` and `period_end`. Null on an instance without plans. |

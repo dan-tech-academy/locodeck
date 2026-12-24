@@ -1,10 +1,10 @@
 ---
 title: Review translations and run QA checks on strings
-description: Approve translations one by one, see who changed what, and catch a lost placeholder before it ships. States, history, screenshots and six QA checks.
+description: Approve translations one by one, see who changed what, and catch a lost placeholder before it ships. States, history, screenshots and nine QA checks.
 heading: Read it once. Approve it. Done.
 label: Review and QA
 summary: Approve texts and catch broken ones.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /features/review, /features/qa-checks, /docs/ai-translation
 ---
 
@@ -62,11 +62,16 @@ The checks compare each translation with the text of the base language. The proj
 |---|---|
 | `missing_placeholder` | A placeholder of the base text is gone, such as `{name}`, `%s` or `%1$d` |
 | `extra_placeholder` | A placeholder the base text does not have |
+| `malformed_text` | Braces, a plural or a `select` that no app can read. It says what is wrong. |
+| `missing_plural_form` | A plural form the language needs is not there, such as `few` in Polish |
+| `unknown_plural_form` | A plural form no language has, such as `eins` for `one` |
 | `brace_mismatch` | Braces that do not match those of the base text |
 | `trailing_space_mismatch` | A space at the end of one text and not of the other |
 | `length_outlier` | A text longer than 5 times the base text plus 40 characters |
 | `empty_target` | No translation yet |
 
-In a terminal, `locodeck qa --lang vi` prints the first keys with issues. With the API, `GET /v1/projects/:slug/qa?language=vi` lists them, and `missing=0` leaves out keys without a translation. An agent uses the `run_qa` tool. The base language has nothing to be compared with, so it cannot be checked.
+The forms are those the language uses for the whole numbers from 0 to 200, so French is not asked for `many`, which is for millions. A form is not missing when each of its numbers has a text of its own, as `=1` can be all there is to the English `one`. The checks look at `plural` and at `selectordinal`, which has forms of its own.
 
-The checks warn and stop nothing. What is refused at once, however it comes in, is a text with braces that do not balance or a plural without `other`.
+In a terminal, `locodeck qa --lang vi` checks every key and prints those with issues. With the API, `GET /v1/projects/:slug/qa?language=vi` lists them, and `missing=0` leaves out keys without a translation. An agent uses the `run_qa` tool. The base language has nothing to be compared with, so it cannot be checked.
+
+The checks warn and stop nothing. What is refused at once, however it comes in, is a text with braces that do not balance, or a plural, a `selectordinal` or a `select` without `other`.
