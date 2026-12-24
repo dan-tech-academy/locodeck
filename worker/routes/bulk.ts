@@ -135,7 +135,14 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
   if (empty) {
     throw err(400, "validation", `filter.${empty[0]} is empty. Leave it out to look at strings whatever theirs is; {} means every string`, { field: `filter.${empty[0]}` });
   }
-  if (!read.search && !read.states?.length && !read.missing) return read;
+  const looksAtTexts = Boolean(read.search || read.states?.length || read.missing);
+  if (filter.languages != null && !looksAtTexts) {
+    throw err(400, "validation", "filter.languages says where state, missing and search look, and none of them is there. Alone it would mean every string", { field: "filter.languages" });
+  }
+  if (Object.keys(filter).length && !looksAtTexts && !read.namespace && !read.q && !read.tag) {
+    throw err(400, "validation", "This filter leaves nothing out. Send {} to mean every string", { field: "filter" });
+  }
+  if (!looksAtTexts) return read;
   const named = filter.languages == null ? languages : await getLanguages(db, project.id, tagList(filter.languages, "filter.languages"));
   if (named) return { ...read, languages: named.map((l) => l.id) };
   const all = await sql`SELECT id FROM languages WHERE project_id = ${project.id}`.on(db).all<{ id: string }>();
@@ -144,14 +151,22 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
 
 // ---------- doing it ----------
 
-// what writing one text comes to in database rows: the text, its history, and their indexes
-const ROWS_PER_TEXT = 9;
+const BODY_FIELDS = ["action", "keys", "filter", "languages", "from", "only_missing", "tags", "namespace", "dry_run", "cursor", "operation"];
+
+// How many database rows one text comes to: the text, its history, and their indexes. A copy may make the text.
+const rowsPerText = (action: TextAction): number => (action === "copy" ? 9 : 5);
 
 bulkRoutes.post("/:slug/bulk", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const db = c.env.DB;
   const body = await jsonObject(c);
+  // passed over, dryRun for dry_run would do what somebody only wanted to look at
+  const unknown = Object.keys(body).find((field) => !BODY_FIELDS.includes(field));
+  if (unknown !== undefined) {
+    const field = unknown.slice(0, 100);
+    throw err(400, "validation", `There is no field '${field}' here (a request takes: ${BODY_FIELDS.join(", ")})`, { field });
+  }
   const dryRun = optBoolean(body, "dry_run", false);
   const byName = body.keys != null;
   if (byName === (body.filter != null)) {
@@ -212,6 +227,13 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
   const account = wordsAccount(c.env, project, originOf(c));
   const events: { event: string; data: unknown }[] = [];
   let done: Changed = { changed: 0, changed_keys: 0, skipped: [] };
+  // takes from the day's budget only what there is to write, so that a request with little to do is never in the way
+  const writeTexts = async ({ action, change }: { action: TextAction; change: TextChange }): Promise<Changed> => {
+    const due = await countTextChange(db, sql`k.id IN ${inList(ids)}`, change);
+    if (!due.changed) return due;
+    await c.get("writeMeter")?.reserve(c.env, a, due.changed * rowsPerText(action));
+    return changeTexts(db, account, operation, ids, change);
+  };
   if (ids.length && request.action === "delete") {
     const deleted = await deleteStrings(db, account, operation, ids);
     done = { changed: deleted.length, changed_keys: deleted.length, skipped: [] };
@@ -219,8 +241,7 @@ bulkRoutes.post("/:slug/bulk", async (c) => {
     for (const { namespace, key } of deleted) byNamespace.set(namespace, [...(byNamespace.get(namespace) ?? []), key]);
     for (const [namespace, keys] of byNamespace) events.push({ event: "key.deleted", data: { namespace, keys: keys.sort() } });
   } else if (ids.length && request.action !== "delete") {
-    if (request.languages) await c.get("writeMeter")?.reserve(c.env, a, ids.length * request.languages.length * ROWS_PER_TEXT);
-    done = request.languages ? await changeTexts(db, account, operation, ids, request.change) : await changeStrings(db, operation, ids, request.change);
+    done = request.languages ? await writeTexts(request) : await changeStrings(db, operation, ids, request.change);
   }
   const { changed, changed_keys, skipped } = done;
   const id = changed || given ? operation.id : null;
@@ -257,10 +278,12 @@ async function look(db: D1Database, projectId: string, request: Request, selecti
 bulkRoutes.get("/:slug/operations", async (c) => {
   const a = requireInsider(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  const own = a.type === "user" ? sql`o.user_id = ${a.userId}` : sql`o.actor_type = 'api_key' AND o.actor_id = ${a.apiKeyId}`;
+  const mine = c.req.query("mine") === "1" ? sql`AND ${own}` : sql``;
   const { results } = await sql`SELECT o.id, o.action, o.languages, o.changed, o.created_at, o.undone_at, o.user_id,
       o.actor_type, o.actor_id, o.actor_name, u.name AS user_name
     FROM operations o LEFT JOIN users u ON o.actor_type = 'user' AND u.id = o.actor_id
-    WHERE o.project_id = ${project.id} AND o.created_at > ${undoSince()} ORDER BY o.created_at DESC, o.id LIMIT 50`
+    WHERE o.project_id = ${project.id} AND o.created_at > ${undoSince()} ${mine} ORDER BY o.created_at DESC, o.id LIMIT 50`
     .on(c.env.DB)
     .all<OperationRow & { changed: number; undone_at: string | null; actor_name: string | null; user_name: string | null }>();
   return json({
