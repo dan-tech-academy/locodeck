@@ -4,7 +4,7 @@ description: Push app_en.arb, translate it with AI, an agent or a person, and pu
 heading: app_en.arb in. app_pl.arb out.
 label: Flutter .arb
 summary: Metadata stays, ICU plurals included.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/mobile-files, /blog/translate-flutter-app-claude-code, /docs/ai-translation
 ---
 
@@ -46,9 +46,13 @@ An English `{n, plural, one{1 stop} other{{n} stops}}` needs four forms in Polis
 
 A translator may type `#` for the count, as ICU allows. Flutter would print that sign as it is, so `pull` turns it into `{n}`.
 
+## Descriptions go along
+
+The `description` in `@nextBus` becomes the description of the key, where translators and agents see it. A key that has one already keeps it, and a new one is cut at 1,000 characters.
+
 ## What locodeck leaves alone
 
-- `@nextBus` and every other metadata entry. They are not copied to the project, and new files start without them.
+- `@nextBus` and every other metadata entry in your file. New files start without them.
 - `@@locale` and the order of your keys.
 - `select` messages, which go in and out as they are.
 

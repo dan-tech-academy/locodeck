@@ -70,7 +70,7 @@ What does not fit is left out and listed with the reason:
 | `android-xml` | `translatable="false"` and strings that only point to another resource are passed over. Texts that differ by product, a `select`, a text with more than one plural and names Android does not take are left out. |
 | `ios-strings` | Plurals, since those live in `.stringsdict`. An old file in property list form cannot be read. |
 | `xcstrings` | Strings with `shouldTranslate` set to false are passed over. Texts that differ by device and substitutions are left out. |
-| `arb` | Names Dart cannot use for a method are left out. `@key` entries stay in your file and do not come into the project. |
+| `arb` | Names Dart cannot use for a method are left out. `@key` entries stay in your file, and their `description` goes to a key that has none. |
 
 More on each:
 

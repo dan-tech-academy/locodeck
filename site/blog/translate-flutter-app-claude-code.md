@@ -5,7 +5,7 @@ heading: Your Flutter app, in a second language today.
 label: Flutter with Claude Code
 summary: From app_en.arb to a tested second language.
 published: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-24
 next: /formats/flutter-arb, /docs/agent-setup, /blog/icu-plurals-by-language
 ---
 
@@ -120,7 +120,7 @@ descriptions in lib/l10n/app_en.arb and the code that uses each key first.
 Then run the QA checks and fix what they find.
 ```
 
-The descriptions stay in your `.arb` file and are not sent to the project, which is why the prompt points there. Bring the result home with `locodeck pull`. It writes `app_pl.arb` and turns each `#` back into `{count}`.
+The push also gave each description to its key, so a translator sees it in the project. The prompt still points to the file, where the code is close by. Bring the result home with `locodeck pull`. It writes `app_pl.arb` and turns each `#` back into `{count}`.
 
 ## Check the result
 

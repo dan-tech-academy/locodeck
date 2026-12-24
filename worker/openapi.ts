@@ -1582,7 +1582,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "android-xml: strings.xml, with <string>, <plurals> and <string-array>, whose items have the keys name[0], name[1].",
       "ios-strings: a .strings file.",
       "xcstrings: an Xcode string catalog, one file for every language.",
-      "arb: a Flutter .arb file.",
+      "arb: a Flutter .arb file. On import, the description in @key goes to a key that has none.",
       "Plurals of android-xml and xcstrings are ICU messages here: {count, plural, one {%d file} other {%d files}}.",
     ),
   },

@@ -86,7 +86,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   const written = await writeCells(
     c.env.DB,
     project.id,
-    entries.map(({ key, text }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0 })),
+    entries.map(({ key, text, description }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0, description })),
     actorLabel(a),
     wordsAccount(c.env, project, originOf(c)),
     { onlyMissing, createKeys, dryRun },
@@ -120,7 +120,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     });
   }
   // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
-  await chargeWork(c, workUnits.imported(createdKeys + counts.inserted + counts.updated));
+  await chargeWork(c, workUnits.imported(createdKeys + written.described + counts.inserted + counts.updated));
   fireWebhooks(c.executionCtx, c.env, project, "import.completed", summary);
   return json({ ...summary, ...leftOut });
 });
