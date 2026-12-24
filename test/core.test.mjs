@@ -1394,7 +1394,7 @@ test("machine translation keeps the credits of the strings it stored, gives back
   // 2 credits spent for a: the purchased ones go back first, then the plan's
   assert.deepEqual(balances(db), { plan_credits: 2, purchased_credits: 10 });
   assert.deepEqual(res.body.credits, { plan: 2, purchased: 10, period_end: stored(db).period_end });
-  assert.equal(res.body.mt_quota.used, SOURCES.a.length, "the characters of b and c went back too");
+  assert.equal(res.body.mt_quota.used, Object.values(SOURCES).join("").length, "the model read b and c too");
 
   // the model fails: 502, and every credit and character goes back
   const down = database();
@@ -1418,7 +1418,7 @@ test("machine translation keeps the credits of the strings it stored, gives back
 // what the model makes of a plural, more often than not
 const BROKEN = "{count, plural, một {# xe} khác}";
 
-test("a text that no app could show is not stored: its key failed, and its credits and characters go back", { skip: NO_ROUTE }, async () => {
+test("a text that no app could show is not stored: its key failed, and its credits go back", { skip: NO_ROUTE }, async () => {
   const db = database();
   translatable(db);
   const ai = model({ [SOURCES.a]: BROKEN, [SOURCES.b]: "{n, plural, eins {x} other {y}}" });
@@ -1429,14 +1429,15 @@ test("a text that no app could show is not stored: its key failed, and its credi
   assert.deepEqual(machineCells(db), { c: `vi: ${SOURCES.c}` });
   // c has one word, paid by the plan's credits
   assert.deepEqual(balances(db), { plan_credits: 3, purchased_credits: 10 });
-  assert.equal(charsUsed(db), SOURCES.c.length);
+  // what always fails would else cost money without an end
+  assert.equal(charsUsed(db), Object.values(SOURCES).join("").length);
 
   // nothing but broken texts: no error either, and nothing is spent
   const none = database();
   translatable(none);
   const all = await translate(none, model(Object.fromEntries(Object.values(SOURCES).map((text) => [text, BROKEN]))));
   assert.deepEqual([all.status, all.body.translated, all.body.failed_keys], [200, 0, ["a", "b", "c"]]);
-  assert.deepEqual([balances(none), charsUsed(none)], [{ plan_credits: 4, purchased_credits: 10 }, 0]);
+  assert.deepEqual([balances(none), charsUsed(none)], [{ plan_credits: 4, purchased_credits: 10 }, Object.values(SOURCES).join("").length]);
 
   // a translation that is there stays when the new one is broken
   await writeCells(db, "project-1", [cell("a", "vi", "một hai")], ACTOR, null);
@@ -1465,6 +1466,43 @@ test("strings that fail every time do not keep the ones after them from their tu
     const bad = await page({ skip_keys });
     assert.deepEqual([bad.status, bad.body.error.details], [400, { field: "skip_keys" }]);
   }
+});
+
+test("machine translation keeps what others saved while the model worked, and spends credits for what it stored", { skip: NO_ROUTE }, async () => {
+  const theirs = (db, key, text) =>
+    db.sqlite.prepare("INSERT INTO translations (id, key_id, language_id, text, state, words) SELECT 'theirs-' || key, id, 'lang-vi', ?, 'reviewed', 2 FROM keys WHERE key = ?").run(text, key);
+  const db = database();
+  translatable(db);
+  const ai = model({
+    [SOURCES.a]: () => {
+      theirs(db, "a", "của người");
+      db.sqlite.prepare("UPDATE translations SET text = 'three four' WHERE id = 'cell-2'").run();
+      return "của máy";
+    },
+  });
+  const res = await translate(db, ai);
+  // a person translated a, b says something else now
+  assert.deepEqual([res.status, res.body.translated, res.body.failed_keys, res.body.remaining_missing], [200, 1, [], 1], JSON.stringify(res.body));
+  assert.deepEqual(machineCells(db), { a: "của người", c: `vi: ${SOURCES.c}` });
+  assert.deepEqual(balances(db), { plan_credits: 3, purchased_credits: 10 });
+
+  // the keys that a call names are translated again, whatever they have
+  const again = await translate(db, model({ [SOURCES.a]: "của máy" }), { language: "vi", keys: ["a"] });
+  assert.deepEqual([again.body.translated, machineCells(db).a, balances(db).plan_credits], [1, "của máy", 1]);
+
+  // two calls at once translate the same strings, which are paid once
+  const twice = database();
+  translatable(twice, { plan_credits: 20 });
+  let other;
+  const both = await translate(twice, model({ [SOURCES.a]: async () => ((other ??= await translate(twice, model())), "một hai") }));
+  assert.deepEqual([other.body.translated, both.body.translated], [3, 0]);
+  assert.deepEqual([machineCells(twice).a, balances(twice).plan_credits], [`vi: ${SOURCES.a}`, 20 - 6]);
+
+  // a key that is deleted meanwhile takes no other string with it
+  const gone = database();
+  translatable(gone);
+  const rest = await translate(gone, model({ [SOURCES.a]: () => (gone.sqlite.exec("DELETE FROM translations WHERE key_id = 'key-1'; DELETE FROM keys WHERE id = 'key-1'"), "một hai") }));
+  assert.deepEqual([rest.status, rest.body.translated, Object.keys(machineCells(gone))], [200, 2, ["b", "c"]]);
 });
 
 test("the model gets all texts of a call at once, with their descriptions, the app and the glossary", { skip: NO_ROUTE }, async () => {
@@ -1549,7 +1587,7 @@ const machineTexts = (db) =>
     .all()
     .map((r) => `${r.tag} ${r.key}: ${r.text}`);
 
-test("automatic translation leaves a language missing when no app could show the text, and gives everything back", { skip: NO_ROUTE }, async () => {
+test("automatic translation leaves a language missing when no app could show the text, and gives its credits back", { skip: NO_ROUTE }, async () => {
   const db = database();
   automatic(db);
   theirKey(db.sqlite, "a");
@@ -1558,7 +1596,7 @@ test("automatic translation leaves a language missing when no app could show the
   assert.deepEqual([res.status, res.body], [200, { ok: true, changed: true }]);
   assert.deepEqual([...new Set(ai.calls.map((call) => call.language))], ["vi", "zu"]);
   assert.deepEqual(machineTexts(db), ["zu a: good"]);
-  assert.deepEqual([balances(db).plan_credits, charsUsed(db)], [98, "one two".length]);
+  assert.deepEqual([balances(db).plan_credits, charsUsed(db)], [98, 2 * "one two".length]);
 });
 
 test("automatic translation asks for all new texts of a language at once, and keeps what a person saved meanwhile", { skip: NO_ROUTE }, async () => {
@@ -1590,6 +1628,20 @@ test("automatic translation asks for all new texts of a language at once, and ke
   assert.deepEqual([balances(db).plan_credits, charsUsed(db)], [100 - 12 + 3, 2 * Object.values(SOURCES).join("").length]);
   assert.deepEqual(sent.map(({ language, key }) => `${language} ${key}`).sort(), ["vi a", "vi c", "zu a", "zu b", "zu c"]);
   assert.deepEqual(sent.find(({ key, language }) => key === "a" && language === "vi"), { key: "a", namespace: "default", language: "vi", text: "vi: one two", state: "translated" });
+});
+
+test("automatic translation passes over a text that was changed or deleted while the model worked", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  automatic(db);
+  const ai = model({
+    [SOURCES.a]: (language) => {
+      if (language === "vi") db.sqlite.exec("DELETE FROM translations WHERE key_id = (SELECT id FROM keys WHERE key = 'a'); DELETE FROM keys WHERE key = 'a'; UPDATE translations SET text = 'seven' WHERE text = 'three four five'");
+      return `${language}: a`;
+    },
+  });
+  await save(db, ai, SOURCES);
+  assert.deepEqual(machineTexts(db), ["vi c: vi: six", "zu c: vi: six"]);
+  assert.equal(balances(db).plan_credits, 100 - 2);
 });
 
 test("automatic translation stops at the owner's credits, words and characters of the day", { skip: NO_ROUTE }, async () => {
@@ -1640,9 +1692,11 @@ test("automatic translation is over before Cloudflare ends it, also when the mod
   }
   await done;
   assert.ok(seconds <= 28, `it took ${seconds} seconds`);
-  // six languages side by side, each asked for twice; the other two did not begin
-  assert.equal(asked, 12);
-  assert.deepEqual([machineTexts(db), balances(db).plan_credits, charsUsed(db)], [[], 100, 0]);
+  // six languages side by side, each asked for its 3 texts together and then for each alone; the other two
+  // did not begin
+  assert.equal(asked, 6 + 18);
+  // the model may have been at work all the while, so the characters of the six stay used
+  assert.deepEqual([machineTexts(db), balances(db).plan_credits, charsUsed(db)], [[], 100, 6 * Object.values(SOURCES).join("").length]);
 });
 
 // ---------- glossary ----------

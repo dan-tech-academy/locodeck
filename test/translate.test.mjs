@@ -3,7 +3,7 @@
 // stand-in plays the model.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MODEL, translateTexts } from "../worker/translate.ts";
+import { MODEL, TooLate, translateTexts } from "../worker/translate.ts";
 import { termsIn } from "../public/js/terms.js";
 
 // The model: `answer` gets each entry it is asked about, with how often its text was asked before, and
@@ -68,6 +68,8 @@ test("an answer that lost or made up something is asked again with the reason, a
     ["Page {0} of {1}", "Trang {0}", /it lost \{1\}/, "Trang {0} trên {1}"],
     ["For {user.name}", "Cho {user.ten}", /it lost \{user\.name\}/, "Cho {user.name}"],
     ["%1$s sent %2$d photos", "%1$s gửi ảnh", /%2\$d/, "%1$s gửi %2$d ảnh"],
+    ["%d of %s", "%s trên %d", /it must have %d and %s in this order, not %s and %d|missing placeholder/, "%d của %s"],
+    ["%d%% done", "Xong %d%", /it must have %%/, "Xong %d%%"],
     ["%(name)s left", "%(ten)s đã đi", /%\(name\)s/, "%(name)s đã đi"],
     ["We wrote to <b>{email}</b>.", "Đã viết cho {email}.", /<\/b>/, "Đã viết cho <b>{email}</b>."],
     ["<b>Now</b> open", "</b>Đang mở<b>", /open and close/, "<b>Đang</b> mở"],
@@ -99,6 +101,14 @@ test("a term that is never translated has to stand in the answer", async () => {
   assert.match(ai.entries()[1].why, /"Night Pass"/);
   // as the text writes it is fine too
   assert.deepEqual(await translate(model(() => "MUA NIGHT PASS"), "GET THE NIGHT PASS", { terms }), ["MUA NIGHT PASS"]);
+  // "Profil" holds no "Pro"
+  const pro = [{ term: "Pro", note: "", keep: true, text: "" }];
+  const get = async (answer) => (await translate(model(() => answer), "Get Pro for your profile", { terms: pro }))[0];
+  assert.equal(await get("Hol dir mehr für dein Profil"), "");
+  for (const right of ["Hol dir Pro für dein Profil", "Hol dir den Pro-Tarif", "Pro로 업그레이드", "プロフィールにProを"]) assert.equal(await get(right), right);
+  // a longer name may have an ending
+  const deck = [{ term: "Locodeck", note: "", keep: true, text: "" }];
+  assert.deepEqual(await translate(model(() => "Uutta Locodeckissa"), "New in Locodeck", { terms: deck, target: "fi" }), ["Uutta Locodeckissa"]);
 });
 
 test("a plural goes out as one sentence for each form of the target language, with a number of that form", async () => {
@@ -154,10 +164,61 @@ test("a message with several plurals goes out whole, and is taken only with ever
   assert.deepEqual(await translate(ai, text, { target: "de" }), [text]);
 });
 
+test("a message with several plurals has to keep its placeholders in every case it can show", async () => {
+  const cats = "{a, plural, one {# cat} other {# cats}} and {b, plural, one {# dog} other {# dogs}} of {name} for {price, number, currency}";
+  const german = (one = "# Katze", other = "# Hunde", end = "von {name} für {price, number, currency}") =>
+    `{a, plural, one {${one}} other {# Katzen}} und {b, plural, one {# Hund} other {${other}}} ${end}`;
+  const nested = "{who, select, she {{n, plural, one {{name} added # stop} other {{name} added # stops}}} other {{n, plural, one {{name} added a stop} other {{name} added # stops}}}}";
+  // [text, answer, what is wrong, or nothing when it is right]
+  const cases = [
+    [cats, german()],
+    // "one" is for the number 1 alone in German, so a word will do
+    [cats, german("eine Katze")],
+    [cats, german("# Katze", "Hunde"), /it lost \{b\}, where a is 1 and b is 3/],
+    [cats, german("# Katze", "# Hunde", "von {name}"), /it lost \{price,number,currency\}/],
+    [cats, german("# Katze von {owner}"), /\{owner\} is not in the text|extra placeholder/],
+    [nested, "{who, select, she {{n, plural, one {{name} hat einen Halt} other {{name} hat # Halte}}} other {{n, plural, one {{name} hat # Halt} other {{name} hat # Halte}}}}"],
+    [nested, "{who, select, she {{n, plural, one {{name} hat einen Halt} other {Sie hat # Halte}}} other {{n, plural, one {{name} hat # Halt} other {{name} hat # Halte}}}}", /it lost \{name\}, where who is she and n is 3/],
+    [nested, "{who, select, sie {{n, plural, one {{name} hat einen Halt} other {{name} hat # Halte}}} other {{n, plural, one {{name} hat # Halt} other {{name} hat # Halte}}}}", /who must have the cases she, other/],
+    ["{a, plural, one {<b># cat</b>} other {<b># cats</b>}}, {b, plural, one {# dog} other {# dogs}}", "{a, plural, one {<b># Katze</b>} other {# Katzen}}, {b, plural, one {# Hund} other {# Hunde}}", /<\/?b>/],
+  ];
+  for (const [text, answer, why] of cases) {
+    const ai = model(() => answer);
+    assert.deepEqual(await translate(ai, text, { target: "de" }), [why ? "" : answer], answer);
+    if (why) assert.match(ai.entries()[1].why, why, answer);
+  }
+});
+
+test("the plurals of Android and iOS keep the number in every form, and what else they print in its place", async () => {
+  const files = "{count, plural, one {%d file} other {%d files}}";
+  const polish = { 1: "1 plik", 3: "3 pliki", 5: "5 plików", 1.5: "1,5 pliku" };
+  const ai = model(({ text }) => polish[/[\d.]+/.exec(text)[0]]);
+  assert.deepEqual(await translate(ai, files, { target: "pl" }), ["{count, plural, one {%d plik} few {%d pliki} many {%d plików} other {%d pliku}}"]);
+  assert.deepEqual(ai.entries().map(({ text, when }) => [text, when]), [["1 file", undefined], ["3 files", undefined], ["5 files", undefined], ["1.5 files", undefined]]);
+  // a form for many numbers cannot do without it, and neither can the "other" for fractions
+  assert.deepEqual(await translate(model(({ text }) => (/^3/.test(text) ? "pliki" : text)), files, { target: "pl" }), [""]);
+  assert.deepEqual(await translate(model(({ text }) => (/^1\.5/.test(text) ? "pliku" : text)), files, { target: "pl" }), [""]);
+  assert.deepEqual(await translate(model(({ text }) => text.replace("1 file", "eine Datei")), files, { target: "de" }), ["{count, plural, one {eine Datei} other {%d files}}"]);
+
+  const from = (count, name) => `{count, plural, one {${count} message from ${name}} other {${count} messages from ${name}}}`;
+  // the values that name their place can be moved
+  const moved = model(({ text }) => text.replace(/(\d) messages? from (\S+)/, "$2: $1 件"));
+  assert.deepEqual(await translate(moved, from("%1$d", "%2$s"), { target: "ja" }), ["{count, plural, other {%2$s: %1$d 件}}"]);
+  // the others go by their order: moved, or with one left out, they would print the wrong one
+  assert.deepEqual(await translate(moved, from("%d", "%s"), { target: "ja" }), [""]);
+  assert.match(moved.entries().at(-1).why, /it must have 3 and %s in this order/);
+  const word = model(({ text }) => text.replace("1 message", "eine Nachricht"));
+  assert.deepEqual(await translate(word, from("%d", "%s"), { target: "de" }), [""]);
+  assert.ok(word.entries().some(({ why }) => /the number 1 in digits/.test(why)));
+  assert.deepEqual(await translate(model(({ text }) => text.replace("%2$s", "Mai")), from("%1$d", "%2$s"), { target: "vi" }), [""]);
+});
+
 test("spaces around a text stay, and what holds no words is never sent", async () => {
   const ai = model(() => "Từ");
   assert.deepEqual(await translate(ai, ["From ", "\n From", "{a} / {b}", "", "%d%%", "https://example.com"]), ["Từ ", "\n Từ", "{a} / {b}", "", "%d%%", "https://example.com"]);
   assert.deepEqual(ai.entries().map(({ text }) => text), ["From", "From"]);
+  // no tag
+  assert.deepEqual(await translate(ai, ["< Previous >"]), ["Từ"]);
 });
 
 test("a sentence that comes back as it was is asked for once more, and taken if it stays", async () => {
@@ -194,10 +255,36 @@ test("one failed call costs nothing but a second try, and only when all of them 
   const long = (word) => `${word} ${"x".repeat(3999)}`;
   assert.deepEqual(await translate(half, [long("bad"), "good"]), ["", "tốt"]);
   // a call that never comes back counts as failed
-  await assert.rejects(translateTexts({ run: () => new Promise(() => {}) }, [job("Save")], CONTEXT, 0.01), /took too long/);
+  await assert.rejects(translateTexts({ run: () => new Promise(() => {}) }, [job("Save")], CONTEXT, 0.01), TooLate);
   // an answer that is no JSON is no answer
   assert.deepEqual(await translateTexts({ run: async () => ({ choices: [{ message: { content: "Sure! Here" } }] }) }, [job("Save")], CONTEXT), [""]);
   assert.deepEqual(await translateTexts({ run: async () => ({ response: { translations: [{ n: 0, text: "Lưu" }, { n: 7, text: "x" }, null] } }) }, [job("Save")], CONTEXT), ["Lưu"]);
+});
+
+test("a text that is too much for the model takes no other one with it", async () => {
+  const texts = Array.from({ length: 12 }, (_, i) => (i === 7 ? "too much" : `Text ${i}`));
+  const rest = texts.map((text) => (text === "too much" ? "" : `vi ${text}`));
+  const failing = model(({ text }) => (text === "too much" ? new Error("no backend") : `vi ${text}`));
+  assert.deepEqual(await translate(failing, texts), rest);
+  assert.deepEqual(failing.calls.map(({ entries }) => entries.length), [12, ...texts.map(() => 1)]);
+  // an answer that was cut off is no JSON
+  const cut = model(({ text }) => `vi ${text}`);
+  const { run } = cut;
+  cut.run = async (name, input) => (input.messages[1].content.includes("too much") ? { choices: [{ message: { content: '{"translations": [{"n": 0, "te' } }] } : run(name, input));
+  assert.deepEqual(await translate(cut, texts), rest);
+  // a model that is down is not asked for every text by itself
+  const down = model(() => new Error("no backend"));
+  await assert.rejects(translate(down, Array.from({ length: 100 }, (_, i) => `Text ${i}`)), /no backend/);
+  assert.ok(down.calls.length <= 9 + 12, `${down.calls.length} calls`);
+});
+
+test("a long text of any kind is checked in no time", async () => {
+  const same = model(({ text }) => text);
+  const long = (part) => part.repeat(Math.ceil(100_000 / part.length));
+  const texts = ["a", "a.", "a@", "<a ", " ", "%", "%(", "1.", "{", "http://"].map((part) => `Image ${long(part)} end`);
+  const start = performance.now();
+  await translate(same, texts);
+  assert.ok(performance.now() - start < 3000, `${performance.now() - start} ms`);
 });
 
 test("the words of a glossary are found as people write them, the longer one first, and never in code", () => {
@@ -211,6 +298,11 @@ test("the words of a glossary are found as people write them, the longer one fir
   assert.deepEqual(found("次の停留所です"), [["停留所", "停留所"]]);
   assert.deepEqual(found("Mua vé, vét"), [["vé", "vé"]]);
   assert.deepEqual(found("Learn C++ now"), [["C++", "C++"]]);
+  // an accent may be a character of its own, in the text or in the term
+  assert.deepEqual(found("Mua ve\u0301".normalize("NFD")), [["vé", "ve\u0301"]]);
+  assert.deepEqual(found("< stop >, not <stop>"), [["stop", "stop"]]);
+  assert.deepEqual(termsIn("cafe\u0301s", [{ term: "cafe" }]), []);
+  assert.deepEqual(termsIn("Pro는 stop", [{ term: "Pro" }]).length, 1);
   assert.deepEqual(termsIn("", terms), []);
   assert.deepEqual(termsIn("text", [{ term: " " }]), []);
 });

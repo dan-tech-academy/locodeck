@@ -62,7 +62,7 @@ One credit is one word of your base text translated into one language by AI. A t
 
 - The credits of your plan come every month, also when you pay by the year, and do not add up. On Free, a month starts on the first, in UTC. On Plus and Pro, it starts on the day of the month you paid.
 - Credit packs work on every plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. They never expire, and are used after the credits of the plan.
-- Credits for a text that fails return to you, and so do its characters of the [daily limit](#rate-limits).
+- Credits for a text that fails return to you. Its characters stay counted toward the [daily limit](#rate-limits), because AI has read them.
 - When a credit pack is refunded, its credits go, down to 0 at most.
 
 A run with too few credits translates what fits and lists the rest. When nothing fits, it stops with 402. [Automatic translation](/docs/ai-translation#translate-every-change-by-itself) stops without a message, and those texts stay missing.

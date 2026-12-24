@@ -148,6 +148,7 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 ```
 
 - An entry in `set` changes the one that has its term, in capitals or not, or adds one. To change the term itself, send the entry's `id` with the new `term`. A term that another entry has gets 409.
+- With `new: true`, an entry is only added: a term that is there already gets 409, and nothing is written.
 - What you leave out stays. In `translations`, an empty text takes a language away.
 - `keep: true` means that the term is never translated, so its translations go. It ends when you give the term a translation.
 - `remove` takes terms or IDs, and one that is not there is no error.

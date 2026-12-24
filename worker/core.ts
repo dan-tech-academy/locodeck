@@ -358,18 +358,30 @@ async function runBatch(db: D1Database, statements: D1PreparedStatement[], plan:
   }
 }
 
+// The texts of these keys in a language, by key. The model takes seconds to translate a text, and one that
+// was changed or deleted meanwhile must not get the translation of the old one.
+export async function currentTexts(db: D1Database, languageId: string, keyIds: string[]): Promise<Map<string, string>> {
+  const { results } = await db
+    .prepare("SELECT key_id, text FROM translations WHERE language_id = ? AND key_id IN (SELECT value FROM json_each(?))")
+    .bind(languageId, JSON.stringify(keyIds))
+    .all<{ key_id: string; text: string }>();
+  return new Map(results.map((t) => [t.key_id, t.text]));
+}
+
 /**
  * Idempotent bulk upsert of translations in any number of languages, in one transaction. Returns
  * what happened to each item, in order. Records history for inserts and updates. `account` is the
- * project owner's words account (wordsAccount), null when billing is off.
+ * project owner's words account (wordsAccount), null when billing is off. With `onlyMissing` it fills
+ * cells that are missing or empty, and keeps every other text.
  */
 export async function upsertTranslations(
   db: D1Database,
   items: TranslationWrite[],
   by: HistoryActor,
   account: WordsAccount | null = null,
+  onlyMissing = false,
 ): Promise<WriteOutcome[]> {
-  const plan = await planTranslationWrites(db, items, by, account);
+  const plan = await planTranslationWrites(db, items, by, account, onlyMissing);
   return plan.outcomes(await runBatch(db, plan.statements, plan));
 }
 

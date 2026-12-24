@@ -1350,6 +1350,15 @@ test("a glossary change that cannot be done whole is not done", async () => {
     assert.deepEqual([clash.message, clash.details], [`The glossary has '${held}' already`, { term }]);
   }
 
+  // one that is only to be added, as someone else added it meanwhile
+  const twice = await refusedGlossary({ set: [good, { term: "ĐƯỜNG  ray", note: "mine", new: true }] }, 409, "conflict");
+  assert.deepEqual([twice.message, twice.details], ["The glossary has 'Đường ray' already", { term: "ĐƯỜNG ray" }]);
+  await refusedGlossary({ set: [{ id: idOf("Station"), note: "x", new: true }] }, 400, "validation");
+  await refusedGlossary({ set: [{ term: "platform", new: "yes" }] }, 400, "validation");
+  const added = (await changeGlossary({ set: [{ term: "platform", new: true }] })).body.data;
+  assert.equal(added.length, data.length + 1);
+  await changeGlossary({ remove: ["platform"] });
+
   assert.equal((await refusedGlossary({ set: [good, { id: "no-such-entry", note: "x" }] }, 404, "not_found")).details.index, 1);
   assert.match((await refusedGlossary({ set: [good, { term: "x", translations: { fr: "y" } }] }, 404, "not_found")).message, /set\[1\].*'fr'/);
   for (const bad of [

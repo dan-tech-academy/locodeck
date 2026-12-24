@@ -7,11 +7,11 @@ export type QaIssue = { code: string; detail: string };
 
 // Placeholders of Android and iOS texts, such as %s, %1$d, %@ and %lld. A flag may be a space there,
 // but "20% discount" has one too, so that is not looked for. %(name)s is Python's, not one of these.
-const PRINTF = /%%|%(?!\([^\s()]+\))(?:(\d+)\$)?[-+#0,(]*(?:\d+|\*)?(?:\.\d+)?(?:hh|h|ll|l|q|z|t|j|L)?([@sSdDiuUxXoOfFeEgGcCaApb])/g;
+export const PRINTF = /%%|%(?!\([^\s()]+\))(?:(\d+)\$)?[-+#0,(]*(?:\d+|\*)?(?:\.\d+)?(?:hh|h|ll|l|q|z|t|j|L)?([@sSdDiuUxXoOfFeEgGcCaApb])/g;
 
 // The placeholders by the number of the value they print, which is their place when they name none.
 // What an app puts there has to fit, so the kind counts too: a whole number, a decimal, a text.
-function printfArgs(text: string): Map<string, string> {
+export function printfArgs(text: string): Map<string, string> {
   const out = new Map<string, string>();
   let next = 1;
   for (const m of text.matchAll(PRINTF)) {

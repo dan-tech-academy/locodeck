@@ -71,5 +71,5 @@ The setting `SITE_STATUS_URL` (stored on the hosted instance, like the other `SI
 ## Decisions
 
 - Code writes the syntax of plurals and selects, the model only the words: asked for whole ICU messages, Gemma left out `few` and `many` in Polish.
-- An answer is stored only when it holds the same placeholders and tags as the source, has every plural form the language needs, and keeps the glossary's untranslated terms. Otherwise it is asked once more, and then counts as missing: its credits and characters go back.
+- An answer is stored only when it holds the same placeholders and tags as the source, has every plural form the language needs, and keeps the glossary's untranslated terms. Otherwise it is asked once more, and then counts as missing: its credits go back. Its characters of the day do not, since the model has read them: a text that always fails would else cost money without an end. They go back only when the model itself failed.
 - The status page draws nothing from the main Worker, so it opens when that one is down. Both stand on Cloudflare: an outage of Cloudflare itself takes both.

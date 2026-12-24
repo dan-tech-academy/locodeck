@@ -27,6 +27,7 @@ The model is Gemma 4, `@cf/google/gemma-4-26b-a4b-it`, on Cloudflare Workers AI.
 
 - A plural gets a sentence for every form the language has, so an English text with `one` and `other` comes back in Polish with `few` and `many` too.
 - An answer that lost a placeholder, a tag or a plural form is asked for once more. If it is still wrong, nothing is stored and the text stays missing.
+- With `%d` and `%s` in one text, the values print in the order of the text, and some languages need another one. Number them, as in `%1$d` and `%2$s`, and each language can move them.
 - Each language speaks to people in one way, such as "vous" in French.
 - Brazilian Portuguese (`pt-BR`) and European Portuguese (`pt-PT`) are asked for as what they are, and so is every other region.
 

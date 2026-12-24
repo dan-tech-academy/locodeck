@@ -1269,6 +1269,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       id: { type: "string", description: "The entry to change. With an id, term is its new term." },
       term: { type: "string", minLength: 1, maxLength: TERM_MAX_LENGTH },
+      new: { type: "boolean", description: "true: only add it. When the glossary has the term already, nothing is written (409). Not with an id." },
       note: { type: ["string", "null"], maxLength: NOTE_MAX_LENGTH, description: "An empty text or null clears it." },
       keep: {
         type: "boolean",
@@ -4274,8 +4275,8 @@ const paths: JsonObject = {
         "Removes entries, then adds or changes others, all in one transaction: when the request fails, nothing is",
         "written. In set, an entry with an id changes that one, also its term. Without an id it goes by its term,",
         "whatever the case of the letters: it changes the entry that is there, which keeps its spelling, or adds a new",
-        "one. Fields that are left out stay, and translations are merged by language. Two entries cannot have the same",
-        "term (409), and unknown languages and ids return 404. Texts that are translated already do not change.",
+        "one; with new it only adds. Fields that are left out stay, and translations are merged by language. Two entries",
+        "cannot have the same term (409), and unknown languages and ids return 404. Texts that are translated already do not change.",
         "Glossary words count toward no plan. Idempotent. Returns the glossary as GET does; data is empty for a",
         "credential without the read scope.",
       ),

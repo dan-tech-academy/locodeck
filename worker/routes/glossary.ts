@@ -5,6 +5,7 @@
 import { Hono } from "hono";
 import { hasScope, requireScope } from "../auth.ts";
 import { getProjectForActor } from "../core.ts";
+import { termKey } from "../../public/js/terms.js";
 import { chargeWork, workUnits } from "../limits.ts";
 import type { Term } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
@@ -24,16 +25,12 @@ type Language = { id: string; tag: string; is_base: number };
 type Entry = { id: string; term: string; note: string; keep: boolean; updatedAt: string; texts: Map<string, string> };
 type Glossary = { revision: number; languages: Language[]; entries: Entry[] };
 
-// Two terms are the same when this is, whatever the case of the letters and however accents are stored. A
-// Greek sigma has a form of its own at the end of a word.
-const fold = (term: string) => term.normalize("NFC").toLowerCase().replaceAll("ς", "σ");
-
 // Terms, notes and translations are one line each.
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
 // Whether an entry is one that a change of the glossary names, by its ID or by its term.
 export function namesEntry(change: { id?: string; term?: string }, entry: { id: string; term: string }): boolean {
-  return change.id === undefined ? fold(oneLine(change.term ?? "")) === fold(entry.term) : change.id === entry.id;
+  return change.id === undefined ? termKey(change.term ?? "") === termKey(entry.term) : change.id === entry.id;
 }
 
 async function readGlossary(db: D1Database, projectId: string): Promise<Glossary> {
@@ -89,14 +86,15 @@ glossaryRoutes.get("/:slug/glossary", async (c) => {
 // ---------- changes ----------
 
 // What a request says about one entry; undefined is what it leaves as it is. A translation of "" goes.
-type Change = { id?: string; term?: string; note?: string; keep?: boolean; translations: Map<string, string> };
+type Change = { id?: string; term?: string; note?: string; keep?: boolean; isNew: boolean; translations: Map<string, string> };
 
 function changeOf(raw: unknown, languages: Map<string, Language>): Change {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw err(400, "validation", "must be an object");
   const entry = raw as Record<string, unknown>;
   const given = (field: string) => entry[field] !== undefined && entry[field] !== null;
-  const change: Change = { translations: new Map() };
+  const change: Change = { isNew: optBoolean(entry, "new", false), translations: new Map() };
   if (given("id")) change.id = reqString(entry, "id", 100);
+  if (change.isNew && change.id !== undefined) throw err(400, "validation", "An entry has an id or new, not both: one that is there is not new", { field: "new" });
   if (given("term") || change.id === undefined) {
     change.term = oneLine(reqString(entry, "term", TERM_MAX_LENGTH));
     if (!change.term) throw err(400, "validation", "Missing or invalid field: term", { field: "term" });
@@ -142,12 +140,13 @@ function changed(before: Glossary, set: Change[], remove: string[], now: string)
   let entries = [...before.entries];
   for (const name of remove) {
     // an ID counts before a term that is spelled like one
-    const found = entries.find((entry) => entry.id === name) ?? entries.find((entry) => fold(entry.term) === fold(oneLine(name)));
+    const found = entries.find((entry) => entry.id === name) ?? entries.find((entry) => termKey(entry.term) === termKey(name));
     if (found) entries = entries.filter((entry) => entry !== found);
   }
   for (const [i, change] of set.entries()) {
-    const at = entries.findIndex((entry) => (change.id === undefined ? fold(entry.term) === fold(change.term!) : entry.id === change.id));
+    const at = entries.findIndex((entry) => (change.id === undefined ? termKey(entry.term) === termKey(change.term!) : entry.id === change.id));
     if (at < 0 && change.id !== undefined) throw err(404, "not_found", `set[${i}]: Glossary entry '${change.id}' not found`, { index: i });
+    if (at >= 0 && change.isNew) throw err(409, "conflict", `The glossary has '${entries[at].term}' already`, { term: change.term });
     const old: Entry = entries[at] ?? { id: uuid(), term: change.term!, note: "", keep: false, updatedAt: now, texts: new Map() };
     const texts = new Map(old.texts);
     for (const [languageId, text] of change.translations) {
@@ -165,12 +164,12 @@ function changed(before: Glossary, set: Change[], remove: string[], now: string)
   }
   const terms = new Map<string, Entry>();
   for (const entry of entries) {
-    const other = terms.get(fold(entry.term));
+    const other = terms.get(termKey(entry.term));
     if (other) {
       const [held, wanted] = before.entries.includes(entry) ? [entry, other] : [other, entry];
       throw err(409, "conflict", `The glossary has '${held.term}' already`, { term: wanted.term });
     }
-    terms.set(fold(entry.term), entry);
+    terms.set(termKey(entry.term), entry);
   }
   if (entries.length > GLOSSARY_MAX_ENTRIES) {
     throw err(400, "validation", `A glossary holds at most ${GLOSSARY_MAX_ENTRIES} entries, and this would make ${entries.length}`, {

@@ -1,11 +1,11 @@
 // Automatic translation: new and changed base texts fill the languages where their translation is empty,
 // after the request that saved them has its answer. It never fails that request, and what it does not
 // translate stays missing like any other string.
-import { MACHINE, fillCells, type Language, type Project } from "./core.ts";
+import { MACHINE, currentTexts, fillCells, type Language, type Project } from "./core.ts";
 import { mtAllowance, mtChars, mtLeft, refundMt, reserveMt } from "./limits.ts";
 import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted } from "./plans.ts";
 import { glossaryTerms } from "./routes/glossary.ts";
-import { BACKGROUND_CALL_SECONDS, translateTexts } from "./translate.ts";
+import { BACKGROUND_CALL_SECONDS, TooLate, inTime, translateTexts } from "./translate.ts";
 import type { Bindings } from "./types.ts";
 import { fireWebhookEvents } from "./webhooks.ts";
 
@@ -13,7 +13,7 @@ import { fireWebhookEvents } from "./webhooks.ts";
 // while it waits for one. A language seldom needs more than one call here: a request brings at most 40 texts.
 const LANGUAGES_AT_ONCE = 6;
 // Cloudflare ends what a request does after its response when 30 seconds have passed. A language that is
-// not done by GIVE_UP_MS is given up, so that the credits and characters it holds go back in time. Most
+// not done by GIVE_UP_MS is given up, so that the credits it holds go back in time. Most
 // calls of the model take less than 8 seconds, so a language that would begin later than LAST_START_MS
 // does not begin.
 const GIVE_UP_MS = 27_000;
@@ -63,30 +63,31 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     let wordsUsed = account?.words_used ?? 0;
     let stopped = false;
 
-    // The translations of a language, "" where there is none. Their characters are used, the others go back.
+    // The translations of a language, "" where there is none. Once the model was asked, their characters are
+    // used, whatever it answered. Only when it failed do they go back.
     const translate = async ({ language, strings }: Gap): Promise<string[]> => {
       const reservation = await reserveMt(env, project.owner_id, sum(strings, "chars"));
       if (!reservation) {
         stopped = true;
         return [];
       }
-      let texts: string[] = [];
+      const jobs = strings.map((s) => ({ key: s.key, about: s.description, text: s.text }));
+      const context = { source: base.tag, target: language.tag, about: project.about, terms: terms.get(language.id)! };
       try {
-        const jobs = strings.map((s) => ({ key: s.key, about: s.description, text: s.text }));
-        const context = { source: base.tag, target: language.tag, about: project.about, terms: terms.get(language.id)! };
-        texts = await inTime(translateTexts(env.AI!, jobs, context, BACKGROUND_CALL_SECONDS), start + GIVE_UP_MS - Date.now());
-        return texts;
-      } finally {
-        await refundMt(env, reservation, sum(strings.filter((_, i) => !texts[i]), "chars"));
+        return await inTime(translateTexts(env.AI!, jobs, context, BACKGROUND_CALL_SECONDS), start + GIVE_UP_MS - Date.now());
+      } catch (e) {
+        if (!(e instanceof TooLate)) await refundMt(env, reservation, reservation.chars);
+        throw e;
       }
     };
 
     // Stores the translations that fit the words limit, and returns the strings that got theirs.
     const store = async ({ language, strings }: Gap, texts: string[]): Promise<Source[]> => {
+      const current = await currentTexts(db, base.id, strings.map((s) => s.id));
       const cells: { source: Source; keyId: string; languageId: string; text: string; words: number | null }[] = [];
       for (const [i, source] of strings.entries()) {
         const text = texts[i];
-        if (!text) continue;
+        if (!text || current.get(source.id) !== source.text) continue;
         const words = account ? countWords(text, language.tag) : null;
         if (words && allowed !== null && wordsUsed + words > allowed) {
           stopped = true;
@@ -162,17 +163,4 @@ async function findGaps(db: D1Database, project: Project, keyIds: string[], base
   return languages.results
     .map((language) => ({ language, strings: strings.filter((s) => !has.has(`${s.id}\n${language.id}`)) }))
     .filter((gap) => gap.strings.length);
-}
-
-// What `work` gives, or an error once `ms` have passed.
-async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("no time is left")), ms);
-  });
-  try {
-    return await Promise.race([work, late]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
