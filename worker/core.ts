@@ -339,7 +339,8 @@ export async function upsertTranslations(
 }
 
 // `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on.
-export type CellWrite = { namespace: string; key: string; languageId: string; tag: string; text: string; mt: number };
+// `description` goes to the key when it has none; one that is there stays.
+export type CellWrite = { namespace: string; key: string; languageId: string; tag: string; text: string; mt: number; description?: string };
 export type CellWriteResult = {
   // what happened to each cell, in order
   outcomes: WriteOutcome[];
@@ -347,6 +348,8 @@ export type CellWriteResult = {
   keyIds: Map<string, string>;
   // the keys this write created, by JSON.stringify([namespace, key])
   created: Set<string>;
+  // how many keys that existed got a description
+  described: number;
 };
 
 // How a write of cells differs from a plain upsert.
@@ -360,6 +363,12 @@ export type CellWriteOptions = {
 };
 
 const keyName = (namespace: string, key: string) => JSON.stringify([namespace, key]);
+
+// Descriptions for keys that have none when the statement runs, bound as one JSON array of [key id,
+// description]: 250 of at most 1000 characters stay below D1's 2 MB, however JSON escapes them.
+const DESCRIBE_CHUNK = 250;
+const DESCRIBE_KEYS = `UPDATE keys SET description = json_extract(j.value, '$[1]') FROM json_each(?) j
+  WHERE keys.id = json_extract(j.value, '$[0]') AND keys.description = ''`;
 
 /**
  * Upserts translations of keys named by namespace and key, and creates the keys that do not exist.
@@ -400,16 +409,23 @@ async function writeCellsOnce(
   { onlyMissing = false, createKeys = true, dryRun = false }: CellWriteOptions,
 ): Promise<CellWriteResult> {
   const names = [...new Map(cells.map((c) => [keyName(c.namespace, c.key), [c.namespace, c.key]])).values()];
+  const descriptions = new Map(cells.flatMap((c) => (c.description ? [[keyName(c.namespace, c.key), c.description] as const] : [])));
   const keyIds = new Map<string, string>();
+  const toDescribe: [string, string][] = [];
   for (let i = 0; i < names.length; i += D1_LIST_CHUNK) {
     const rows = await db
       .prepare(
-        `SELECT k.id, k.namespace, k.key FROM json_each(?) j
+        `SELECT k.id, k.namespace, k.key, k.description = '' AS bare FROM json_each(?) j
          JOIN keys k ON k.project_id = ? AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`,
       )
       .bind(JSON.stringify(names.slice(i, i + D1_LIST_CHUNK)), projectId)
-      .all<{ id: string; namespace: string; key: string }>();
-    for (const r of rows.results ?? []) keyIds.set(keyName(r.namespace, r.key), r.id);
+      .all<{ id: string; namespace: string; key: string; bare: number }>();
+    for (const r of rows.results ?? []) {
+      const name = keyName(r.namespace, r.key);
+      keyIds.set(name, r.id);
+      const description = descriptions.get(name);
+      if (r.bare && description) toDescribe.push([r.id, description]);
+    }
   }
   const created = new Set<string>();
   const keyInserts: D1PreparedStatement[] = [];
@@ -420,8 +436,14 @@ async function writeCellsOnce(
     keyIds.set(name, id);
     created.add(name);
     keyInserts.push(
-      db.prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, '')").bind(id, projectId, namespace, key),
+      db
+        .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, projectId, namespace, key, descriptions.get(name) ?? ""),
     );
+  }
+  const keyUpdates: D1PreparedStatement[] = [];
+  for (let i = 0; i < toDescribe.length; i += DESCRIBE_CHUNK) {
+    keyUpdates.push(db.prepare(DESCRIBE_KEYS).bind(JSON.stringify(toDescribe.slice(i, i + DESCRIBE_CHUNK))));
   }
   // the key of each cell; undefined for one that does not exist and is not created
   const ids = cells.map((c) => keyIds.get(keyName(c.namespace, c.key)));
@@ -437,9 +459,9 @@ async function writeCellsOnce(
   );
   const outcomes = dryRun
     ? plan.expected
-    : plan.outcomes((await runBatch(db, [...keyInserts, ...plan.statements], plan)).slice(keyInserts.length));
+    : plan.outcomes((await runBatch(db, [...keyInserts, ...keyUpdates, ...plan.statements], plan)).slice(keyInserts.length + keyUpdates.length));
   let next = 0;
-  return { outcomes: ids.map((id) => (id === undefined ? "skipped" : outcomes[next++])), keyIds, created };
+  return { outcomes: ids.map((id) => (id === undefined ? "skipped" : outcomes[next++])), keyIds, created, described: toDescribe.length };
 }
 
 export function countOutcomes(outcomes: WriteOutcome[]): Record<WriteOutcome, number> {

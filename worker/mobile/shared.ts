@@ -8,7 +8,8 @@ export type LeftOut = Unread & { language: string };
 
 // The strings of a file in one language. `has` tells whether the file has a key in any form, also one
 // that is not among the entries: it could not be read, is not for translation, or has no text here.
-export type FileStrings = { entries: { key: string; text: string }[]; unread: Unread[]; has: (key: string) => boolean };
+// `description` is what the file tells translators about a string, where the format has a place for it.
+export type FileStrings = { entries: { key: string; text: string; description?: string }[]; unread: Unread[]; has: (key: string) => boolean };
 
 // The project's strings: every key, with its text per language tag. An empty text is not listed.
 export type Strings = Map<string, Record<string, string>>;
