@@ -11,7 +11,7 @@ const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const MCP_URL = new URL("/mcp", BASE);
 const PING = { jsonrpc: "2.0", id: 1, method: "ping" };
-const READ_TOOLS = ["export_translations", "get_glossary", "get_project", "get_translation_history", "list_members", "list_projects", "list_tags", "list_translations", "list_trash", "run_qa"];
+const READ_TOOLS = ["export_translations", "get_glossary", "get_project", "get_translation_history", "list_members", "list_projects", "list_tags", "list_translations", "list_trash", "run_qa", "search_memory"];
 
 async function api(path, { method = "GET", token, body } = {}) {
   const res = await fetch(`${BASE}${path}`, {
