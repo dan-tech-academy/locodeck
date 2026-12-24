@@ -4,6 +4,8 @@
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
 import { COMMENT_MAX_LENGTH, MAX_ANSWERS } from "./comments.ts";
+import { VERSIONS_KEPT, VERSION_DAYS } from "./delivery/clean.ts";
+import { MAX_BYTES, ROWS_A_DAY } from "./delivery/publish.ts";
 import { QA_CODES } from "./findings.ts";
 import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
 import { COMMENTS_A_DAY } from "./limits.ts";
@@ -12,8 +14,10 @@ import { MOBILE_FORMATS } from "./mobile/index.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS, type Permission } from "./permissions.ts";
 import { DEFAULT_SEVERITIES } from "./qa.ts";
+import { DELIVERIES_MAX, DELIVERY_FORMATS } from "./routes/deliveries.ts";
 import { GLOSSARY_MAX_CHANGES, GLOSSARY_MAX_ENTRIES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
+import { SITES_MAX } from "./routes/sites.ts";
 import { MODEL } from "./translate.ts";
 import { VERSION } from "./util.ts";
 
@@ -40,6 +44,8 @@ type Tag =
   | "Import and export"
   | "Machine translation"
   | "Screenshots"
+  | "Deliveries"
+  | "Sites"
   | "Webhooks"
   | "OAuth"
   | "Team"
@@ -186,6 +192,14 @@ type SchemaName =
   | "NotificationsReadRequest"
   | "NotificationSettings"
   | "NotificationSettingsRequest"
+  | "Delivery"
+  | "DeliveryCreateRequest"
+  | "DeliveryUpdateRequest"
+  | "DeliveryVersion"
+  | "Site"
+  | "SiteRequest"
+  | "EditRequest"
+  | "EditStrings"
   | "FileFormat"
   | "ImportRequest"
   | "ImportResult"
@@ -253,6 +267,7 @@ type ParameterName =
   | "InviteId"
   | "MemberUserId"
   | "CommentId"
+  | "DeliveryId"
   | "LanguageQuery"
   | "NamespaceFilter"
   | "NamespaceSelector"
@@ -539,6 +554,8 @@ const EXAMPLE_TMX = `<?xml version="1.0" encoding="UTF-8"?>
   </body>
 </tmx>`;
 const OPERATION_ID = "d5e7f9a1-3b4c-4d6e-8f0a-1b2c3d4e5f68";
+const STRINGS_ID = "19cbd3e5-7f80-4b1c-8d4e-5f6a7b8c9d0e";
+const STRINGS_KEY = "6JkVt3Yc0wQnE5sLr8BzXg";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
 
 const COMMENT_ID = "f7a9b1c3-5d6e-4f8a-9b2c-3d4e5f6a7b8c";
@@ -560,6 +577,31 @@ const EXAMPLE_THREAD: JsonObject = {
   resolved_at: null,
   resolved_by: null,
   comments: [EXAMPLE_COMMENT, { id: COMMENT_ID_2, by: { type: "user", name: "Ana" }, yours: true, text: "Yes, it is on a button.", mentions: [], created_at: T2, edited_at: null }],
+};
+
+const EXAMPLE_DELIVERY: JsonObject = {
+  id: STRINGS_ID,
+  name: "Website",
+  url: `https://cdn.locodeck.app/p/${STRINGS_KEY}`,
+  format: "json",
+  extension: "json",
+  languages: null,
+  namespaces: null,
+  tag: null,
+  state: "translated,reviewed",
+  automatic: true,
+  version: 12,
+  live_version: 12,
+  held: false,
+  pending: false,
+  published_at: T2,
+  files: 4,
+  strings: 180,
+  bytes: 9120,
+  missing_strings: 0,
+  missing: [],
+  error: null,
+  created_at: T1,
 };
 
 const DEMO_GRANT: JsonObject = { slug: "demo-app", name: "Demo App", permission: "translate", languages: ["vi"] };
@@ -667,7 +709,12 @@ const tags: Json[] = [
   },
   { name: "Machine translation", description: "Fill missing translations with Workers AI." },
   { name: "Screenshots", description: "Images attached to keys as context for translators." },
-  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, comment, bulk, import and machine translation events." },
+  {
+    name: "Deliveries",
+    description: "Strings of a project as files at a public address, where apps get them without a key. See Deliveries in the API description.",
+  },
+  { name: "Sites", description: "The sites that show the strings of a project, and what is needed to edit a string that somebody picked on one." },
+  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, comment, bulk, import, machine translation and delivery events." },
   {
     name: "OAuth",
     description: text(
@@ -710,7 +757,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, seat_suspended, not_found,",
               "conflict, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
-              "mt_unavailable, storage_unavailable, database_unavailable or internal.",
+              "mt_unavailable, storage_unavailable, database_unavailable, limit_reached, too_large or internal.",
             ),
             examples: ["validation"],
           },
@@ -1381,10 +1428,10 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "string",
     enum: ["read", "write", "translate"],
     description: text(
-      "read: read languages, keys, tags, translations, history, QA results, stats and screenshots, and export files.",
+      "read: read languages, keys, tags, translations, history, QA results, stats, screenshots, deliveries and sites, and export files.",
       "Together with write or translate, also the trash and the operations of the last 24 hours.",
       "write: create, change and delete languages, keys, tags, translations (including review, import, bulk actions,",
-      "taking them back and restoring from the trash), screenshots and webhooks. Listing webhooks and their deliveries, and creating one, needs both read and write.",
+      "taking them back and restoring from the trash), screenshots, deliveries, sites and webhooks. Listing webhooks and their deliveries, and creating one, needs both read and write.",
       "translate: machine translation, including auto-MT after base-language writes.",
     ),
   },
@@ -2775,6 +2822,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "translate.completed",
       "comment.created",
       "comment.resolved",
+      "delivery.published",
     ],
     description: text(
       "key.created, key.updated and key.deleted: key changes.",
@@ -2785,6 +2833,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "import.completed: an import finished (sent even when nothing changed).",
       "translate.completed: a machine translation call wrote at least one text.",
       "comment.created: somebody began a thread or answered in one. comment.resolved: a thread was closed.",
+      "delivery.published: the address of a delivery shows another version, a new one or an older one that was brought back.",
     ),
   },
   Webhook: {
@@ -2914,7 +2963,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "ImportResult.",
           "translate.completed: the TranslateResult. comment.created: id, thread (the id of its first comment), namespace,",
           "key, language (null for the key as a whole) and text. comment.resolved: thread, namespace, key, language. The",
-          "people named in the text are @someone. test: message.",
+          "people named in the text are @someone. delivery.published: id, name and version, the one at the address now. test: message.",
         ),
       },
       at: TIMESTAMP,
@@ -3129,6 +3178,184 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       email: { type: "object", additionalProperties: false, properties: { mention: { type: "boolean" }, reply: { type: "boolean" } } },
       projects: { type: "object", additionalProperties: { type: "string", enum: ["all", "none"] } },
+    },
+  },
+
+  // ----- deliveries and sites -----
+  Delivery: {
+    type: "object",
+    required: [
+      "id", "name", "url", "format", "extension", "languages", "namespaces", "tag", "state", "automatic", "version", "live_version", "held", "pending",
+      "published_at", "files", "strings", "bytes", "missing_strings", "missing", "error", "created_at",
+    ],
+    properties: {
+      id: UUID,
+      name: { type: "string" },
+      url: {
+        type: "string",
+        format: "uri",
+        description: "The address. A file is at <url>/<language>.<extension>, and at <url>/<namespace>/<language>.<extension> for a namespace other than default. <url>/index.json has the version and the names of all files.",
+      },
+      format: { type: "string", enum: DELIVERY_FORMATS },
+      extension: { type: "string", description: "Of the files, without a dot." },
+      languages: { type: ["array", "null"], items: { type: "string" }, description: "The languages it has; null for every one, also one that is added later." },
+      namespaces: { type: ["array", "null"], items: { type: "string" }, description: "The namespaces it has; null for every one, also one that is added later." },
+      tag: { type: ["string", "null"], description: "The tags that pick its keys, as in the tag parameter of the lists; null for every key." },
+      state: { type: "string", description: "The states of the texts it has, with commas between.", examples: ["translated,reviewed", "reviewed"] },
+      automatic: { type: "boolean", description: "Whether a change is published by itself." },
+      version: { ...COUNT, description: "The newest version." },
+      live_version: { ...COUNT, description: "The version at the address." },
+      held: { type: "boolean", description: "An older version was brought back, and nothing is published until somebody does it." },
+      pending: { type: "boolean", description: "Whether something changed since the newest version." },
+      published_at: { ...NULLABLE_TIMESTAMP, description: "When the address began to show the version it has." },
+      files: { ...COUNT, description: "Files of the version at the address." },
+      strings: { ...COUNT, description: "Texts in these files, each language counted." },
+      bytes: { ...COUNT, description: "Size of these files." },
+      missing_strings: { ...COUNT, description: "Texts that the format cannot hold, so that the newest version does not have them." },
+      missing: {
+        ...arrayOf({
+          type: "object",
+          required: ["namespace", "key", "language", "reason"],
+          properties: { namespace: { type: "string" }, key: { type: "string" }, language: { type: "string" }, reason: { type: "string" } },
+        }),
+        maxItems: 20,
+        description: "The first of them, with the reason.",
+      },
+      error: { type: ["string", "null"], description: "Why the last publishing by itself failed; null when it did not. The address keeps the version it had." },
+      created_at: TIMESTAMP,
+    },
+  },
+  DeliveryCreateRequest: {
+    type: "object",
+    description: "Every field can be left out. {} is all texts of the project as JSON.",
+    properties: {
+      name: { type: "string", minLength: 1, maxLength: 100, default: "Website", description: "What people call it." },
+      format: { type: "string", enum: DELIVERY_FORMATS, default: "json", description: "A format that holds one language in a file." },
+      languages: { ...nullable({ ...arrayOf(schemaRef("LanguageTag")), minItems: 1 }), description: "Only these languages of the project; null for every one." },
+      namespaces: { ...nullable({ ...arrayOf(schemaRef("Namespace")), minItems: 1, maxItems: 200 }), description: "Only keys of these namespaces; null for every one." },
+      tag: { type: ["string", "null"], maxLength: 1000, description: "Only keys that these tags pick, as in the tag parameter of the lists; null or empty for every key." },
+      state: {
+        type: "string",
+        default: "translated,reviewed",
+        description: "Only texts in these states: translated, reviewed or both with a comma between. It goes for the base language too, whose texts are seldom approved.",
+      },
+      automatic: { type: "boolean", default: true, description: "false publishes only when somebody asks for it." },
+    },
+  },
+  DeliveryUpdateRequest: {
+    type: "object",
+    description: "What is left out stays as it is.",
+    properties: {
+      ...Object.fromEntries(
+        ["name", "format", "languages", "namespaces", "tag", "state", "automatic"].map((field) => [field, { $ref: `#/components/schemas/DeliveryCreateRequest/properties/${field}` }]),
+      ),
+      new_address: { type: "boolean", default: false, description: "true gives it another address. The old one is gone within a minute and does not come back." },
+    },
+  },
+  DeliveryVersion: {
+    type: "object",
+    required: ["version", "live", "created_at", "by", "files", "strings", "bytes", "changed", "changed_files"],
+    properties: {
+      version: { type: "integer", minimum: 1 },
+      live: { type: "boolean", description: "Whether the address shows this one." },
+      created_at: TIMESTAMP,
+      by: {
+        type: "object",
+        required: ["type", "name"],
+        description: "Who published it.",
+        properties: {
+          type: { type: "string", enum: ["user", "api_key", "oauth_app", "delivery"], description: "delivery: it was published by itself. The others are as in DoneBy." },
+          name: { type: ["string", "null"], description: "As in DoneBy; null with delivery." },
+        },
+      },
+      files: COUNT,
+      strings: { ...COUNT, description: "Texts in its files, each language counted." },
+      bytes: COUNT,
+      changed: { ...arrayOf({ type: "string" }), maxItems: 20, description: "Names of the first files that are not as in the version before, are new or are gone." },
+      changed_files: { ...COUNT, description: "How many there are of these." },
+    },
+  },
+  Site: {
+    type: "object",
+    required: ["origin", "created_at"],
+    properties: { origin: { type: "string", examples: ["https://example.com"] }, created_at: TIMESTAMP },
+  },
+  SiteRequest: {
+    type: "object",
+    required: ["origin"],
+    properties: {
+      origin: {
+        type: "string",
+        minLength: 1,
+        maxLength: 300,
+        description: "The address of the site, with https; localhost, 127.0.0.1 and [::1] go with http too. A path in it is left off.",
+      },
+    },
+  },
+  EditRequest: {
+    type: "object",
+    required: ["origin", "address", "languages", "strings"],
+    properties: {
+      origin: { $ref: "#/components/schemas/SiteRequest/properties/origin", description: "The site that somebody picked a string on." },
+      address: { type: "string", minLength: 1, maxLength: 500, description: "The address that the site gets its strings from: the url of a delivery." },
+      languages: { ...arrayOf({ type: "string", maxLength: 100 }), minItems: 1, maxItems: 10, description: "The languages of the page. The base language is always in the answer." },
+      strings: {
+        ...arrayOf({ type: "object", required: ["key"], properties: { namespace: schemaRef("Namespace"), key: schemaRef("KeyName") } }),
+        minItems: 1,
+        maxItems: 20,
+        description: "The strings that it can be. The project may not have all of them.",
+      },
+    },
+  },
+  EditStrings: {
+    type: "object",
+    required: ["project", "site", "may_manage", "delivery", "strings"],
+    properties: {
+      project: PROJECT_NAME,
+      site: {
+        type: "object",
+        required: ["origin", "listed"],
+        properties: { origin: { type: "string" }, listed: { type: "boolean", description: "Whether the site is on the list of the project." } },
+      },
+      may_manage: { type: "boolean", description: "Whether the caller may add the site to the list." },
+      delivery: {
+        type: "object",
+        required: ["id", "name", "states", "automatic", "held"],
+        description: "What stands behind the address. A saved text gets there by itself only with automatic, and without held.",
+        properties: {
+          id: UUID,
+          name: { type: "string" },
+          states: { ...arrayOf(schemaRef("TranslationState")), description: "The states of the texts it has." },
+          automatic: { type: "boolean" },
+          held: { type: "boolean" },
+        },
+      },
+      strings: {
+        ...arrayOf({
+          type: "object",
+          required: ["namespace", "key", "description", "max_length", "texts"],
+          properties: {
+            namespace: { type: "string" },
+            key: { type: "string" },
+            description: { type: "string" },
+            max_length: MAX_LENGTH,
+            texts: arrayOf({
+              type: "object",
+              required: ["language", "is_base", "text", "state", "may_write", "may_review", "delivered"],
+              properties: {
+                language: { type: "string" },
+                is_base: { type: "boolean" },
+                text: { type: "string", description: "Empty when there is none." },
+                state: schemaRef("TranslationState"),
+                may_write: { type: "boolean", description: "Whether the caller may write it." },
+                may_review: { type: "boolean", description: "Whether the caller may approve it." },
+                delivered: { type: "boolean", description: "Whether the delivery has this string in this language, once the text is in one of its states." },
+              },
+            }),
+          },
+        }),
+        description: "Those of the request that the project has, in its order.",
+      },
     },
   },
 
@@ -3782,6 +4009,7 @@ const parameters: Record<ParameterName, JsonObject> = {
     example: "BCDF-GHJK",
   },
   InviteId: idParameter("Invite id, from GET /v1/team (the owner's) or GET /v1/invites (the invited person's).", INVITE_ID),
+  DeliveryId: idParameter("Delivery ID, from GET /v1/projects/{slug}/deliveries.", STRINGS_ID),
   CommentId: idParameter("Comment id, from GET /v1/projects/{slug}/comments.", COMMENT_ID),
   MemberUserId: {
     name: "userId",
@@ -3944,7 +4172,8 @@ const responses: Record<ResponseName, JsonObject> = {
   BadRequest: {
     description: text(
       "Validation failed (code validation). The message names the problem; details.field names the offending",
-      "field when there is one. Fix the request before retrying.",
+      "field when there is one. Fix the request before retrying. Code too_large instead: a delivery would have more than",
+      `${MAX_BYTES / 1e6} MB or 2,000 files.`,
     ),
     content: errorContent({
       missingField: errorExample("Missing field", "validation", "Missing or invalid field: key", { field: "key" }),
@@ -4036,7 +4265,9 @@ const responses: Record<ResponseName, JsonObject> = {
     description: text(
       "The request conflicts with the current state (code conflict), for example a duplicate email, slug,",
       "language or key, deleting the base language, reviewing an empty translation, a project without a base",
-      "language, more tags than a project may have, or an operation that was taken back already.",
+      "language, more tags than a project may have, an operation that was taken back already, or a delivery that",
+      "somebody else is publishing. Code limit_reached instead: the project has as many deliveries or sites as it may",
+      "(details.limit).",
     ),
     content: errorContent({
       duplicateKey: errorExample(
@@ -4046,6 +4277,7 @@ const responses: Record<ResponseName, JsonObject> = {
       ),
       baseLanguage: errorExample("Base language", "conflict", "Cannot delete the base language"),
       undoneAlready: errorExample("Operation taken back before", "conflict", "This action has been taken back already."),
+      limitReached: errorExample("No more deliveries", "limit_reached", `A project has at most ${DELIVERIES_MAX} deliveries`, { limit: DELIVERIES_MAX }),
       pausedWebhook: errorExample(
         "Test delivery to a paused webhook",
         "conflict",
@@ -4303,7 +4535,7 @@ const responses: Record<ResponseName, JsonObject> = {
     }),
   },
   StorageUnavailable: {
-    description: "This instance has no R2 bucket bound for screenshots (code storage_unavailable).",
+    description: "This instance has no R2 bucket bound, which screenshots and deliveries need (code storage_unavailable).",
     content: errorContent({
       noBucket: errorExample("No R2 binding", "storage_unavailable", "R2 binding is not configured"),
     }),
@@ -6971,6 +7203,201 @@ const paths: JsonObject = {
       responses: { "200": jsonResponse("Deleted.", schemaRef("CommentDeleted"), { ok: true, thread: null }) },
     }),
   },
+  "/v1/projects/{slug}/deliveries": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listDeliveries",
+      tag: "Deliveries",
+      summary: "List deliveries",
+      description: "Lists the deliveries of the project, oldest first, each with its address and what it has. Not paginated. No side effects.",
+      access: projectKey("read"),
+      errors: [404],
+      responses: { "200": jsonResponse("The project's deliveries.", listOf("Delivery"), { data: [EXAMPLE_DELIVERY] }) },
+    }),
+    post: operation({
+      operationId: "createDelivery",
+      tag: "Deliveries",
+      summary: "Make a delivery",
+      description: text(
+        "Puts strings of the project at an address of their own and publishes the first version before it answers. Whoever has",
+        `the address can read them. A project has at most ${DELIVERIES_MAX} deliveries. When the first version cannot be published,`,
+        "no delivery is made. Fires delivery.published. Not idempotent.",
+      ),
+      access: projectKey("write"),
+      right: "manage",
+      requestBody: jsonBodyExamples("DeliveryCreateRequest", {
+        all: { summary: "Every text of the project as JSON", value: { name: "Website" } },
+        some: { summary: "Approved texts of two languages for an Android app", value: { name: "Android", format: "android-xml", languages: ["vi", "ja"], tag: "android", state: "reviewed" } },
+      }),
+      errors: [400, 404, 409],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: { "201": jsonResponse("Made and published.", schemaRef("Delivery"), { ...EXAMPLE_DELIVERY, version: 1, live_version: 1 }) },
+    }),
+  },
+  "/v1/projects/{slug}/deliveries/{id}": {
+    parameters: [slugParameter, parameterRef("DeliveryId")],
+    patch: operation({
+      operationId: "updateDelivery",
+      tag: "Deliveries",
+      summary: "Change a delivery, or give it another address",
+      description: text(
+        "Changes what a delivery has, its format, its name or whether it is published by itself. Where it is, a new version is",
+        "published before the answer; one that is held at an older version or published by hand is pending then. When the new",
+        "version cannot be published (400 too_large), the change is kept and the address stays as it was. Fires delivery.published when there is a new version.",
+      ),
+      access: projectKey("write"),
+      right: "manage",
+      requestBody: jsonBodyExamples("DeliveryUpdateRequest", {
+        languages: { summary: "Every language, and those that come later", value: { languages: null } },
+        address: { summary: "Another address", value: { new_address: true } },
+      }),
+      errors: [400, 404, 409],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: { "200": jsonResponse("The delivery as it is now.", schemaRef("Delivery"), EXAMPLE_DELIVERY) },
+    }),
+    delete: operation({
+      operationId: "deleteDelivery",
+      tag: "Deliveries",
+      summary: "Delete a delivery",
+      description: "Deletes a delivery with all of its versions. Its address answers 404 within a minute. Cannot be undone.",
+      access: projectKey("write"),
+      right: "manage",
+      errors: [404],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/deliveries/{id}/publish": {
+    parameters: [slugParameter, parameterRef("DeliveryId")],
+    post: operation({
+      operationId: "publishDelivery",
+      tag: "Deliveries",
+      summary: "Publish a delivery",
+      description: text(
+        "Publishes what the project has now, also when an older version was brought back: from then on it is published by itself",
+        "again, unless automatic is false. When no file changed there is no new version. Fires delivery.published when the address",
+        "shows another version than before. No request body. Idempotent.",
+      ),
+      access: projectKey("write"),
+      right: "manage",
+      errors: [400, 404, 409],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: { "200": jsonResponse("The delivery as it is now.", schemaRef("Delivery"), EXAMPLE_DELIVERY) },
+    }),
+  },
+  "/v1/projects/{slug}/deliveries/{id}/versions": {
+    parameters: [slugParameter, parameterRef("DeliveryId")],
+    get: operation({
+      operationId: "listDeliveryVersions",
+      tag: "Deliveries",
+      summary: "List the versions of a delivery",
+      description: text(
+        `Lists the versions that can be brought back, newest first: at most ${VERSIONS_KEPT}, none older than ${VERSION_DAYS} days except the one at the address.`,
+        "No side effects.",
+      ),
+      access: projectKey("read"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("Its versions.", listOf("DeliveryVersion"), {
+          data: [
+            { version: 12, live: true, created_at: T2, by: { type: "delivery", name: null }, files: 4, strings: 180, bytes: 9120, changed: ["vi.json"], changed_files: 1 },
+            { version: 11, live: false, created_at: T1, by: { type: "user", name: "Ana" }, files: 4, strings: 179, bytes: 9068, changed: ["en.json", "vi.json"], changed_files: 2 },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/deliveries/{id}/versions/{version}/live": {
+    parameters: [
+      slugParameter,
+      parameterRef("DeliveryId"),
+      { name: "version", in: "path", required: true, description: "Number of the version.", schema: { type: "integer", minimum: 1 }, example: 11 },
+    ],
+    post: operation({
+      operationId: "bringBackDeliveryVersion",
+      tag: "Deliveries",
+      summary: "Bring back an older version",
+      description: text(
+        "Shows a version at the address again. When it is not the newest, the delivery is held there: changes are not published until",
+        "POST .../publish. The strings of the project stay as they are. Fires delivery.published. No request body. Idempotent.",
+      ),
+      access: projectKey("write"),
+      right: "manage",
+      errors: [400, 404, 409],
+      extraResponses: { "503": responseRef("StorageUnavailable") },
+      responses: { "200": jsonResponse("The delivery as it is now.", schemaRef("Delivery"), { ...EXAMPLE_DELIVERY, live_version: 11, held: true, strings: 179, bytes: 9068 }) },
+    }),
+  },
+  "/v1/projects/{slug}/sites": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listSites",
+      tag: "Sites",
+      summary: "List the sites of a project",
+      description: "Lists the sites that show the strings of the project, by their address. Not paginated. No side effects.",
+      access: projectKey("read"),
+      errors: [404],
+      responses: { "200": jsonResponse("The project's sites.", listOf("Site"), { data: [{ origin: "https://example.com", created_at: T1 }] }) },
+    }),
+    post: operation({
+      operationId: "addSite",
+      tag: "Sites",
+      summary: "Add a site",
+      description: `Puts a site on the list, at most ${SITES_MAX} for a project. One that is there already stays as it is. Idempotent.`,
+      access: projectKey("write"),
+      right: "manage",
+      requestBody: jsonBody("SiteRequest", { origin: "https://example.com" }),
+      errors: [400, 404, 409],
+      responses: { "201": jsonResponse("On the list.", schemaRef("Site"), { origin: "https://example.com", created_at: T1 }) },
+    }),
+    delete: operation({
+      operationId: "removeSite",
+      tag: "Sites",
+      summary: "Remove a site",
+      description: "Takes a site off the list. One that is not on it is 404.",
+      access: projectKey("write"),
+      right: "manage",
+      parameters: [{ name: "origin", in: "query", required: true, description: "The address of the site, percent-encoded.", schema: { type: "string", maxLength: 300 }, example: "https://example.com" }],
+      errors: [400, 404],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/edit": {
+    post: operation({
+      operationId: "getStringsToEdit",
+      tag: "Sites",
+      summary: "Find the strings that somebody picked on a site",
+      description: text(
+        "What a window for editing needs when somebody picks a string on a site that gets its strings from a delivery: the project",
+        "behind the address, these strings with their texts, and what the caller may do with each. An address of a project that the",
+        "caller cannot open gets the same 404 as one that is none. Saving goes through PUT /v1/projects/{slug}/translations. Apps",
+        "connected through OAuth cannot call this operation. Counts as a read. No side effects.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("EditRequest", { origin: "https://example.com", address: `https://cdn.locodeck.app/p/${STRINGS_KEY}`, languages: ["vi"], strings: [{ key: "home.start" }] }),
+      errors: [400, 403, 404],
+      responses: {
+        "200": jsonResponse("The strings.", schemaRef("EditStrings"), {
+          project: { slug: "demo-app", name: "Demo App" },
+          site: { origin: "https://example.com", listed: true },
+          may_manage: false,
+          delivery: { id: STRINGS_ID, name: "Website", states: ["translated", "reviewed"], automatic: true, held: false },
+          strings: [
+            {
+              namespace: "default",
+              key: "home.start",
+              description: "On a button",
+              max_length: 20,
+              texts: [
+                { language: "vi", is_base: false, text: "Bắt đầu", state: "translated", may_write: true, may_review: false, delivered: true },
+                { language: "en", is_base: true, text: "Start", state: "translated", may_write: false, may_review: false, delivered: true },
+              ],
+            },
+          ],
+        }),
+      },
+    }),
+  },
   "/v1/projects/{slug}/webhooks": {
     parameters: [slugParameter],
     get: operation({
@@ -7929,6 +8356,10 @@ const webhooks: JsonObject = {
                 summary: "comment.resolved",
                 value: { event: "comment.resolved", project: "demo-app", data: { thread: COMMENT_ID, namespace: "default", key: "home.start", language: "vi" }, at: T3 },
               },
+              deliveryPublished: {
+                summary: "delivery.published",
+                value: { event: "delivery.published", project: "demo-app", data: { id: STRINGS_ID, name: "Website", version: 12 }, at: T2 },
+              },
               test: {
                 summary: "test (POST /v1/projects/{slug}/webhooks/{id}/test)",
                 value: { event: "test", project: "demo-app", data: { message: "locodeck webhook test" }, at: T1 },
@@ -7953,7 +8384,7 @@ function describeApi(origin: string): string {
     text(
       "locodeck is a self-hosted translation management system. This API manages projects, languages, keys, tags and",
       "translations, does one action on many keys and takes it back, imports and exports translation files, runs machine translation and QA checks, stores",
-      "screenshots and comments for translators and delivers webhooks. The dashboard and the CLI use it too.",
+      "screenshots and comments for translators, publishes strings at an address for apps and delivers webhooks. The dashboard and the CLI use it too.",
     ),
     "## Authentication",
     "Send `Authorization: Bearer <token>`. Two kinds of tokens work on /v1:",
@@ -8000,7 +8431,7 @@ function describeApi(origin: string): string {
       "Codes: `validation` (400), `unauthorized` (401), `plan_limit` (402, see Plans), `forbidden` and",
       "`seat_suspended` (403, see Teams),",
       "`not_found` (404, also for unknown",
-      "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `rate_limited` and `quota_exceeded`",
+      "/v1 endpoints and for projects of other users the caller does not work in), `conflict` and `limit_reached` (409), `too_large` (400 for a delivery), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` and `database_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
       "(410) when collecting a sign-in approved in the browser, `expired` (410) and `email_unavailable` (503)",
@@ -8017,7 +8448,7 @@ function describeApi(origin: string): string {
       "Reads with a project API key count per client address too, so each visitor of a page that loads",
       "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
       "adds 1 unit per 20 keys and translations it created or changed, and so do a change of the glossary, a bulk action,",
-      "taking one back and renaming a tag; deleting several keys at once and bringing keys back add 1 per 5 keys,",
+      "taking one back, renaming a tag and publishing a delivery, by the texts in it; deleting several keys at once and bringing keys back add 1 per 5 keys,",
       "machine translation 1 per 2 strings and a screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a",
       "minute per client address, and so are login codes typed in, Google or GitHub, setting a new password and",
       "deleting an account; sign-up, asking for a password reset link or a login code and starting a sign-in",
@@ -8147,6 +8578,21 @@ function describeApi(origin: string): string {
       "`GET /v1/notifications` has what is new for a person in all of their projects: comments, texts that wait and invites.",
       "`/v1/notifications/settings` says which emails they get. An email goes out about 20 seconds after a comment, unless it was",
       "read or deleted by then, and only to an address that its owner has shown to be theirs.",
+    ),
+    "## Deliveries",
+    text(
+      "A delivery puts strings of a project at an address, `url`, where apps get them without a key: `GET <url>/vi.json`, or",
+      "`GET <url>/checkout/vi.json` for a namespace other than `default`. `GET <url>/index.json` has `version`, `published_at`,",
+      "`languages` and `files`, the hash of each file by its name. What is there is public. Every answer has an `ETag`, except errors,",
+      "allows requests from any origin and may be kept for 15 seconds. The address is not a part of this API: it takes GET and HEAD, no credentials, and",
+      "300 requests in 10 seconds from one client address, and then answers 429.",
+    ),
+    text(
+      "A change of a string, a tag or a language is published by itself, all together 3 seconds after the last request that wrote",
+      `one, and the address shows it at most 10 seconds later. When the projects of an account have read ${ROWS_A_DAY / 1e6} million`,
+      "database rows a UTC day for it, their changes go out every 15 minutes. A delivery that would lose all of its strings keeps",
+      "its version until somebody publishes it, and says so in `error`.",
+      `A version has at most ${MAX_BYTES / 1e6} MB. \`POST /v1/projects/{slug}/deliveries/{id}/versions/{version}/live\` brings an older one back.`,
     ),
     "## Pagination",
     text(
