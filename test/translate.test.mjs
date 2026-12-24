@@ -57,6 +57,7 @@ test("the model gets the key, its description, the app and the words of the glos
   assert.match(system, /^- "stop" \(where a bus halts\): "trạm"$/m);
   assert.match(system, /^- "Night Pass": never translate it/m);
   assert.doesNotMatch(system, /seat/);
+  assert.doesNotMatch(system, /What some words/);
   assert.equal(input.chat_template_kwargs.enable_thinking, false);
 });
 
@@ -100,6 +101,15 @@ test("an answer that lost or made up something is asked again with the reason, a
     assert.deepEqual(await translate(never, text), [""], text);
     assert.equal(never.calls.length, 2, text);
   }
+});
+
+test("a word with a note and no translation tells what it means, and is not one to keep", async () => {
+  const ai = model(({ text }) => text);
+  await translate(ai, "Next stop: a new seat", { target: "de", terms: [{ term: "stop", note: "Where a bus\nstops", keep: false, text: "" }, { term: "seat", note: "", keep: false, text: "Sitzplatz" }] });
+  const [glossary, meanings] = ai.calls[0].system.split("What some words of the texts mean. Translate them into German (de) by this meaning:\n");
+  assert.match(meanings, /^- "stop": Where a bus stops$/m);
+  assert.match(glossary, /^- "seat": "Sitzplatz"$/m);
+  assert.doesNotMatch(glossary, /"stop"/);
 });
 
 test("one call reads 60 words of a glossary at most", async () => {

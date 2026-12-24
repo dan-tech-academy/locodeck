@@ -4278,9 +4278,9 @@ const paths: JsonObject = {
         "whatever the case of the letters: it changes the entry that is there, which keeps its spelling, or adds a new",
         "one; with new it only adds. Fields that are left out stay, and translations are merged by language. Two entries",
         "cannot have the same term (409), and unknown languages and ids return 404. Texts that are translated already do not change.",
-        "Glossary words count toward no plan. Sending the same again changes nothing more; with new, or for a term",
-        "that is removed already, it is refused. Returns the glossary as GET does; data is empty for a credential",
-        "without the read scope.",
+        "Glossary words count toward no plan. Sending the same again changes nothing more, but with new it returns 409",
+        "once the term is there. Returns the glossary as GET does; data is empty for a credential without the read",
+        "scope.",
       ),
       access: projectKey("write"),
       requestBody: jsonBody("GlossaryUpdateRequest", {
