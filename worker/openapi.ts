@@ -1565,7 +1565,8 @@ const schemas: Record<SchemaName, JsonObject> = {
     description: text(
       "Keys that fit every field that is given; an empty object is every key of the project. The fields mean what",
       "the parameters of GET /v1/projects/{slug}/translations/matrix mean. One that is not known, or that is there and",
-      "says nothing (an empty text, only commas, null), is refused with 400.",
+      "says nothing (an empty text, only commas, null), is refused with 400, and so is a filter with fields that narrow",
+      "nothing, such as missing: false alone.",
     ),
     properties: {
       namespace: { type: "string", minLength: 1, maxLength: 200 },
@@ -1577,14 +1578,15 @@ const schemas: Record<SchemaName, JsonObject> = {
       languages: {
         ...arrayOf(schemaRef("LanguageTag")),
         minItems: 1,
-        description: "The languages that search, state and missing look at. Default: the languages of the action; for an action without them, every language.",
+        description: "The languages that search, state and missing look at; refused (400) without one of these. Default: the languages of the action; for an action without them, every language.",
       },
     },
   },
   BulkRequest: {
     type: "object",
+    additionalProperties: false,
     required: ["action"],
-    description: "Exactly one of keys and filter says which keys.",
+    description: "Exactly one of keys and filter says which keys. A field that is not known is refused (400).",
     oneOf: [{ required: ["keys"] }, { required: ["filter"] }],
     properties: {
       action: {
@@ -5030,9 +5032,19 @@ const paths: JsonObject = {
       summary: "List what can be taken back",
       description: text(
         "Lists the bulk actions, deletions and AI fillings of the last 24 hours, newest first, at most 50, with those",
-        "that were taken back already (undone_at). No side effects.",
+        "that were taken back already (undone_at). mine=1 leaves out what others did. No side effects.",
       ),
       access: INSIDER,
+      parameters: [
+        {
+          name: "mine",
+          in: "query",
+          required: false,
+          description: "Set to 1 for only what the caller did, which are the ones that anyone may take back.",
+          schema: { type: "string", enum: ["1"] },
+          example: "1",
+        },
+      ],
       errors: [404],
       responses: {
         "200": jsonResponse("The operations.", listOf("Operation"), {
@@ -5068,13 +5080,13 @@ const paths: JsonObject = {
         "/v1/projects/{slug}/bulk), and so may anyone with the right to manage the project. A project API key with only",
         "the translate scope may take back what it filled with AI. 404: no such operation, or one older than 24 hours;",
         "409: it was taken back already. Fires bulk.completed with the action undo, and key.restored for keys that came",
-        "back. It goes on past the daily write budget, up to twice of it, and what does not fit into one day goes on the next. On an instance with plans, texts that would take",
-        "the project owner's words over the plan's limit get 402 plan_limit.",
+        "back. It goes on past the daily write budget, up to twice of it, and what does not fit into one day goes on the",
+        "next. On an instance with plans, the words of texts that come back count again, and no limit of the plan stops them.",
       ),
       access: projectKey("write"),
       right: "translate",
       requestBody: jsonBody("UndoRequest", {}, false),
-      errors: [400, 402, 404, 409],
+      errors: [400, 404, 409],
       responses: { "200": jsonResponse("What went back.", schemaRef("UndoResult"), { undone: 39, kept: 1, next_cursor: null }) },
     }),
   },
