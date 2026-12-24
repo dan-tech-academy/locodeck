@@ -1196,7 +1196,10 @@ commands.pull = async ({ flags, jsonMode }) => {
   if (Object.keys(only).length) await requireInstanceVersion(TAGS_VERSION, "pull with --tag or --state", { baseUrl, jsonMode });
   if (APP_FILES[format]) return pullApp({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode });
 
+  const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
+  const fileOf = (lang) => flags.file || join(dir, `${lang}.${ext}`);
   let languages;
+  let spared = null;
   if (flags.file) {
     const lang = flags.lang || langFromFilename(flags.file);
     if (!lang) die("cannot detect language from filename; pass --lang", 2, jsonMode);
@@ -1204,9 +1207,15 @@ commands.pull = async ({ flags, jsonMode }) => {
     languages = [lang];
   } else if (flags.lang) {
     languages = String(flags.lang).split(",");
-  } else {
+  }
+  if (!languages || sparesBase(flags)) {
     const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/languages`, { token, baseUrl, jsonMode });
-    languages = res.data.map((l) => l.tag);
+    languages ??= res.data.map((l) => l.tag);
+    if (sparesBase(flags)) {
+      const base = res.data.find((l) => l.is_base)?.tag;
+      spared = languages.find((lang) => sameLanguage(lang, base));
+      languages = languages.filter((lang) => lang !== spared);
+    }
   }
 
   if (!flags.file) mkdirSync(dir, { recursive: true });
@@ -1217,13 +1226,22 @@ commands.pull = async ({ flags, jsonMode }) => {
       `/v1/projects/${encodeURIComponent(project)}/export?${new URLSearchParams({ language: lang, format, namespace, ...only })}`,
       { token, baseUrl, raw: true, jsonMode },
     );
-    const file = flags.file || join(dir, `${lang}.${ext}`);
+    const file = fileOf(lang);
     writeFileSync(file, text);
     written.push({ language: lang, file, bytes: text.length });
   }
   if (!jsonMode) for (const w of written) process.stdout.write(`wrote ${w.file} (${w.bytes} bytes)\n`);
-  out({ project, written }, jsonMode);
+  out({ project, written, ...leftAlone(spared, spared && fileOf(spared), jsonMode) }, jsonMode);
 };
+
+// Hardly a text of the base language is ever approved, so with --state its file would lose most of what the
+// others are translated from. It is left alone unless --lang names the language.
+const sparesBase = (flags) => flags.state !== undefined && !flags.lang;
+function leftAlone(language, file, jsonMode) {
+  if (!language) return {};
+  if (!jsonMode) process.stderr.write(`note: ${file} is left alone, as --state would take texts of the base language out of it: name it with --lang ${language} to write it\n`);
+  return { skipped: [{ language, file, reason: "base_language" }] };
+}
 
 // Writes the project's texts into the files the app has, so that comments, order and everything that
 // is no translation stay. A language without a file gets one once it has a text.
@@ -1258,6 +1276,9 @@ async function pullApp({ flags, only, format, dir, namespace, project, token, ba
       file: there.find((f) => f.lang === lang)?.file ?? app.path(dir, lang, langs.some((l) => l.is_base && l.tag === lang)),
     }));
   }
+  // a String Catalog is one file for all languages, which nothing leaves
+  const spared = sparesBase(flags) && format !== "xcstrings" ? targets.find(({ lang }) => lang === base) : null;
+  targets = targets.filter((target) => target !== spared);
 
   const written = [];
   for (const { lang, file } of targets) {
@@ -1295,7 +1316,7 @@ async function pullApp({ flags, only, format, dir, namespace, project, token, ba
       printLeftOut(res.left_out);
     }
   }
-  out({ project, written }, jsonMode);
+  out({ project, written, ...leftAlone(spared?.lang, spared?.file, jsonMode) }, jsonMode);
 }
 
 // The project's languages, or null when this credential may not list them.

@@ -377,6 +377,45 @@ test("push --tag tags the strings it creates, and pull --tag and --state write o
   assert.equal((await repo.fails(1, "pull", "--state", "done")).code, "validation");
 });
 
+test("pull --state leaves the file of the base language alone unless --lang names it", async () => {
+  const p = await project("sync-state-base", { en: { title: "Find a bus" }, vi: { title: "Tìm xe" } });
+  await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "title", language: "vi", action: "approve" } });
+  const repo = repository(p, await p.key("read"));
+  repo.write("en.json", { title: "Find a bus" });
+  const res = await repo.json("pull", "--state", "reviewed");
+  assert.deepEqual(res.written.map((w) => w.language), ["vi"]);
+  assert.deepEqual(res.skipped, [{ language: "en", file: join("locales", "en.json"), reason: "base_language" }]);
+  assert.deepEqual([repo.read("en.json"), repo.read("vi.json")], [{ title: "Find a bus" }, { title: "Tìm xe" }]);
+  const said = await repo.run("pull", "--state", "reviewed");
+  assert.match(said.stderr, /^note: locales\/en\.json is left alone, .*--lang en to write it\n$/);
+  assert.doesNotMatch(said.stdout, /en\.json/);
+  // named, it is written, and without --state it always was
+  assert.equal((await repo.json("pull", "--state", "reviewed", "--lang", "en")).skipped, undefined);
+  assert.deepEqual(repo.read("en.json"), {});
+  assert.deepEqual((await repo.json("pull")).written.map((w) => w.language).sort(), ["en", "vi"]);
+  assert.deepEqual(repo.read("en.json"), { title: "Find a bus" });
+
+  // the files of an app go the same way
+  const dir = join(repo.cwd, "lib", "l10n");
+  mkdirSync(dir, { recursive: true });
+  const old = JSON.stringify({ "@@locale": "en", title: "Old title" });
+  writeFileSync(join(dir, "app_en.arb"), old);
+  const app = await repo.json("pull", "--format", "arb", "--state", "translated,reviewed");
+  assert.deepEqual([app.written.map((w) => w.language), app.skipped.map((s) => s.language)], [["vi"], ["en"]]);
+  assert.equal(readFileSync(join(dir, "app_en.arb"), "utf8"), old);
+});
+
+test("a value of --tag or --state that says nothing is refused, and no file is touched", async () => {
+  const p = await project("sync-empty-filter", { en: { title: "Find a bus" }, vi: { title: "Tìm xe" } });
+  const repo = repository(p, await p.key("read,write"));
+  repo.write("vi.json", { title: "Mine" });
+  for (const args of [["pull", "--tag", ""], ["pull", "--tag", ","], ["pull", "--state", ""], ["pull", "--format", "arb", "--tag", ""], ["push", "--tag", ""]]) {
+    assert.match((await repo.fails(2, ...args)).message, /^--(tag|state) needs a value$/, args.join(" "));
+  }
+  assert.deepEqual(repo.read("vi.json"), { title: "Mine" });
+  assert.deepEqual((await ok(`${p.at}/translations?language=vi`)).data.map((row) => row.text), ["Tìm xe"]);
+});
+
 test("pull --tag changes what fits in the files of an app, and leaves the other texts there", async () => {
   const p = await project("sync-tags-arb", { en: { title: "Find a bus", save: "Save" }, vi: { title: "Tìm xe", save: "Lưu", later: "Để sau" } });
   await ok(`${p.at}/keys/save`, { method: "PATCH", body: { tags: ["ios"] } });
