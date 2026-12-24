@@ -6,15 +6,14 @@ import { approvedFrom, approvedIn, countRead, findLike, type MemoryScope } from 
 import { nearStrings } from "../near.ts";
 import { glossaryTerms } from "../routes/glossary.ts";
 import { sql, type Sql } from "../sql.ts";
-import { readsMemory, type Job, type TranslationContext } from "../translate.ts";
+import { readsMemory, type Job, type Read, type TranslationContext } from "../translate.ts";
 import type { Bindings } from "../types.ts";
 import { lookAt, picturesOf, type PictureRow } from "./pictures.ts";
 
 export type Asked = { id: string; namespace: string; key: string; description: string; text: string };
 export type AskedIn = { language: Pick<Language, "id" | "tag" | "note">; strings: Asked[] };
-// What translateTexts takes for the strings of a language, and for each of them what stands in its history
-// (translation_history.context).
-export type Ready = { jobs: Job[]; context: TranslationContext; read: string[] };
+// What translateTexts takes for the strings of a language.
+export type Ready = { jobs: Job[]; context: TranslationContext };
 
 // Keys looked at on each side of a string, to find the ones that stand near it (worker/near.ts). They come in the
 // order of the index, which is nearly the order of near.ts. More than 20, so that it can tell a namespace that
@@ -75,17 +74,14 @@ export async function gather(env: Bindings, project: Project, base: Pick<Languag
         memory: looksUp(it, language.id) ? memory.get(`${language.tag}\n${it.text}`) : undefined,
       };
     });
-    return { jobs, context, read: jobs.map((job) => readIn(job, context)) };
+    return { jobs, context };
   });
 }
 
-// What the history of a translation says about it, as short JSON.
-const readIn = ({ text, about, seen = [], near = [], earlier, memory = [] }: Job, context: TranslationContext): string =>
+/** What the history of a translation says about it (translation_history.context), as short JSON. */
+export const readFor = ({ text, about }: Job, context: TranslationContext, read: Read): string =>
   JSON.stringify({
-    pictures: seen.length,
-    near: near.map(({ key }) => key),
-    earlier: Boolean(earlier),
-    memory: memory.length,
+    ...read,
     // what the project says about the language, about its app and about this string
     note: Boolean(context.note?.trim()),
     about: Boolean(context.about.trim()),

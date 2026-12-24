@@ -12,10 +12,9 @@ import {
   actorLabel,
   MACHINE,
   MEMORY,
-  type Language,
   type Project,
 } from "../core.ts";
-import { gather, type Ready } from "../context/gather.ts";
+import { gather, readFor, type Ready } from "../context/gather.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { chargeWork, mtAllowance, mtChars, mtLeft, mtQuotaExceeded, reserveMt, spendMt, workUnits } from "../limits.ts";
 import type { MtQuota } from "../limits.ts";
@@ -42,7 +41,7 @@ import { hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from 
 import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
 import { openOperation, operationError, recordTexts } from "../operations.ts";
 import { inList, sql, type Sql } from "../sql.ts";
-import { translateTexts } from "../translate.ts";
+import { translateTexts, type Translated } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { ApiError, err, json, jsonObject, reqString, optBoolean, optString, checkKey } from "../util.ts";
 
@@ -339,10 +338,10 @@ const MEMORY_LOOKS = 500;
 // What looking at new pictures may add to a call.
 const PICTURE_SECONDS = 8;
 
-// The translation of each string, or "" where the model gave none that an app could show. Their characters,
+// The translation of each string, with an empty text where the model gave none that an app could show. Their characters,
 // `chars` in all, are taken from today's limits first. When the model fails, the call ends with 502, which
 // names the first string so that a client can pass it over: one alone can be too much for it.
-async function translated(env: Bindings, project: Project, { jobs, context }: Ready, chars: number): Promise<string[]> {
+async function translated(env: Bindings, project: Project, { jobs, context }: Ready, chars: number): Promise<Translated[]> {
   const reservation = await reserveMt(env, project.owner_id, chars);
   if (!reservation) throw mtQuotaExceeded(await mtAllowance(env, project.owner_id));
   return spendMt(env, reservation, (ai) => translateTexts(ai, jobs, context)).catch((e) => {
@@ -494,13 +493,13 @@ transferRoutes.post("/:slug/translate", async (c) => {
   try {
     const strings = batch.map((r) => ({ id: r.key_id, namespace: r.namespace, key: r.key, description: r.description, text: r.source_text }));
     const [ready] = batch.length ? await gather(c.env, project, base, scope, [{ language: target, strings }], { seconds: PICTURE_SECONDS, chars: left - batchChars }) : [];
-    const texts = ready
-      ? await translated(c.env, project, ready, batchChars).catch((e: unknown): string[] => {
+    const translations = ready
+      ? await translated(c.env, project, ready, batchChars).catch((e: unknown): Translated[] => {
           withoutAi(e);
           return [];
         })
       : [];
-    for (const [i, r] of batch.entries()) if (!texts[i]) failures.push(r.key);
+    for (const [i, r] of batch.entries()) if (!translations[i]?.text) failures.push(r.key);
     if (batch.length) await chargeWork(c, workUnits.machineTranslated(batch.length));
     if (fills.length) await chargeWork(c, workUnits.imported(fills.length));
     // read again: other calls may have used some of today's allowance meanwhile
@@ -509,7 +508,12 @@ transferRoutes.post("/:slug/translate", async (c) => {
     const current = await currentTexts(c.env.DB, base.id, [...fills.map(({ row }) => row), ...batch].map((r) => r.key_id));
     const isCurrent = ({ row }: { row: (typeof candidates)[number] }) => current.get(row.key_id) === row.source_text;
     const known = fills.filter(isCurrent);
-    const done = batch.flatMap((row, i) => (texts[i] ? [{ row, text: texts[i], context: ready.read[i] }] : [])).filter(isCurrent);
+    const done = batch
+      .flatMap((row, i) => {
+        const { text, read } = translations[i] ?? {};
+        return text ? [{ row, text, context: readFor(ready.jobs[i], ready.context, read!) }] : [];
+      })
+      .filter(isCurrent);
     // The output's words count for the project's owner: over the plan's limit nothing is written. A text
     // that someone saved meanwhile stays, unless the caller named the keys to translate again. A text the
     // model writes just as it was loses its approval only to somebody who may take it.

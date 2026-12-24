@@ -312,7 +312,7 @@ const PAGES = {
   },
   "/settings": {
     ready: ".mate",
-    parts: { "textarea": [0, 0, 0, 0, 1], "[data-auto]": [0, 0, 0, 0, 1], '[data-owned="keys"]': [0, 0, 0, 1, 1], '[data-owned="hooks"]': [0, 0, 0, 0, 1], "[data-name]": [0, 0, 0, 0, 0], "[data-end]": [1, 1, 1, 1, 1] },
+    parts: { "[data-about] textarea": [0, 0, 0, 0, 1], "[data-note] textarea": [0, 0, 0, 0, 3], "[data-auto]": [0, 0, 0, 0, 1], '[data-owned="keys"]': [0, 0, 0, 1, 1], '[data-owned="hooks"]': [0, 0, 0, 0, 1], "[data-name]": [0, 0, 0, 0, 0], "[data-end]": [1, 1, 1, 1, 1] },
   },
   "/glossary": { ready: ".word", parts: { "[data-new]": [0, 0, 0, 1, 1], "[data-edit]": [0, 0, 0, 1, 1], "[data-more]": [0, 0, 0, 1, 1] } },
   "/io": { ready: "[data-save]:not([disabled])", parts: { "[data-in]": [0, 1, 1, 1, 1], "[data-out-langs] [data-tag]": [4, 4, 4, 4, 4] } },

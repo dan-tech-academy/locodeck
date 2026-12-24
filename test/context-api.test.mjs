@@ -111,7 +111,8 @@ const translate = (db, ai, body = {}, how = {}) => ok(db, "POST", "/translate", 
 const shots = (db) => Object.fromEntries(db.sqlite.prepare("SELECT id, seen, seen_tries FROM screenshots ORDER BY id").all().map(({ id, seen, seen_tries }) => [id, [seen, seen_tries]]));
 const history = async (db, key, language = "vi") => (await ok(db, "GET", `/translations/history?key=${key}&language=${language}`)).data;
 const contextOf = async (db, key, language) => (await history(db, key, language))[0].context;
-const entryOf = (ai, key) => ai.calls.flatMap(({ entries }) => entries).find((it) => it.key === key);
+// what the model was told about a string when it looked at the draft
+const entryOf = (ai, key) => ai.looks.flatMap(({ entries }) => entries).find((it) => it.key === key);
 const used = (db) => db.sqlite.prepare("SELECT used FROM usage_daily WHERE metric = 'mt_chars'").get()?.used ?? 0;
 const NOTHING = { pictures: 0, near: [], earlier: false, memory: 0, note: false, about: true, description: false, terms: 0 };
 
@@ -166,7 +167,7 @@ test("translation by itself reads a picture once for all its languages", options
   const ai = eyes({ shot: "A button that pays." });
   await ok(db, "PUT", "/translations", { key: "pay", language: "en", text: "Pay for it now" }, { ai });
   assert.deepEqual(ai.looked, ["shot"]);
-  assert.deepEqual(ai.calls.map(({ language, entries }) => [language, entries[0].picture]).sort(), ["de", "es", "fr", "vi"].map((tag) => [tag, "A button that pays."]));
+  assert.deepEqual(ai.looks.map(({ language, entries }) => [language, entries[0].picture]).sort(), ["de", "es", "fr", "vi"].map((tag) => [tag, "A button that pays."]));
   for (const tag of ["de", "es", "fr", "vi"]) assert.deepEqual(await contextOf(db, "pay", tag), { ...NOTHING, pictures: 1 });
   assert.equal((await history(db, "pay", "en"))[0].context, null, "what a person wrote has none");
 
@@ -184,7 +185,7 @@ test("two requests at the same time read a picture once, and both get the note",
   const ai = eyes({ shot: () => delay(300, "A button that pays.") });
   await Promise.all([translate(db, ai), translate(db, ai, { language: "fr" })]);
   assert.deepEqual(ai.looked, ["shot"]);
-  assert.deepEqual(ai.calls.map(({ entries }) => entries[0].picture), ["A button that pays.", "A button that pays."]);
+  assert.deepEqual(ai.looks.map(({ entries }) => entries[0].picture), ["A button that pays.", "A button that pays."]);
   assert.equal(used(db), 150 + 2 * "Pay for it now".length, "and it counts once");
 });
 
@@ -268,7 +269,7 @@ test("the two newest pictures that say something count, and a new one is read", 
   await again();
   assert.deepEqual(ai.looked, ["b", "c", "a"], "where one says nothing, the one before it has its turn");
   picture(db, "project-1-pay", "d", 4);
-  ai.calls.length = 0;
+  ai.looks.length = 0;
   await again();
   assert.deepEqual([ai.looked.at(-1), entryOf(ai, "pay").picture], ["d", "Note on d. Note on b."]);
   assert.equal((await contextOf(db, "pay")).pictures, 2);
@@ -336,17 +337,18 @@ test("pictures count toward the characters of the day and cost no credits", opti
 test("AI gets the strings that stand near, with their translation into its language", options, async () => {
   const many = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`list.item${i}`, { en: `Item ${i}`, vi: `Mục ${i}` }]));
   const db = core(
-    { ...many, "chess.rook": { en: "Rook" }, "chess.castle": { en: "Castle", vi: "Nhập thành", fr: "Roque" }, "chess.empty": { en: "" }, "chess.castle2": { en: "Castle now", ns: "other", vi: "khác" } },
+    { ...many, "chess.rook": { en: "Rook" }, "chess.castle": { en: "Castle", vi: "Nhập thành" }, "chess.rook2": { en: "Rook moves", vi: "Xe đi", fr: "La tour va" }, "chess.empty": { en: "" }, "chess.castle2": { en: "Castle now", ns: "other", vi: "khác" } },
     { languages: ["fr"] },
   );
   const ai = eyes();
   await translate(db, ai, { keys: ["chess.rook"] });
-  assert.deepEqual(ai.calls[0].beside.near, [{ key: "chess.castle", text: "Castle", translation: "Nhập thành" }]);
-  assert.deepEqual(await contextOf(db, "chess.rook"), { ...NOTHING, near: ["chess.castle"] });
-  await translate(db, ai, { language: "fr", keys: ["chess.rook"] });
-  assert.equal(ai.calls[1].beside.near[0].translation, "Roque");
+  assert.equal(entryOf(ai, "chess.rook").beside, "Castle | Rook moves = Xe đi");
+  assert.deepEqual(await contextOf(db, "chess.rook"), { ...NOTHING, near: ["chess.castle", "chess.rook2"] });
+  const french = eyes();
+  await translate(db, french, { language: "fr", keys: ["chess.rook"] });
+  assert.equal(entryOf(french, "chess.rook").beside, "Castle | Rook moves = La tour va");
   await translate(db, ai, { keys: ["list.item30"] });
-  assert.deepEqual((await contextOf(db, "list.item30")).near, [26, 27, 28, 29, 31, 32, 33, 34].map((n) => `list.item${n}`));
+  assert.deepEqual((await contextOf(db, "list.item30")).near, [28, 29, 31].map((n) => `list.item${n}`));
 });
 
 // ---------- before the source changed ----------
@@ -362,9 +364,9 @@ test("AI gets what a text was before it changed, and how that was translated", o
   let answers = 0;
   const ai = eyes({}, { "Pay for all tickets": () => `Trả ${"tiền ".repeat(++answers)}` });
   const again = async () => {
-    ai.calls.length = 0;
+    ai.looks.length = 0;
     await translate(db, ai, { keys: ["pay"] });
-    return entryOf(ai, "pay").before;
+    return entryOf(ai, "pay")?.before;
   };
   await put("en", "Pay for the tickets");
   await put("en", "Pay for all tickets");
@@ -393,7 +395,7 @@ test("AI gets what people approved for like texts, and both where two of them di
   db.sqlite.exec("UPDATE translations SET state = 'translated' WHERE text = 'chưa duyệt'; UPDATE projects SET memory_fill = 0");
   const ai = eyes();
   await translate(db, ai);
-  assert.deepEqual(ai.calls[0].beside.memory.map(({ text, translation }) => [text, translation]).sort(), [["Close the window", "Đóng cửa sổ"], ["Close the window", "Đóng lại"], ["Save the files", "Lưu các tệp"]]);
+  assert.deepEqual(ai.looks[0].beside.memory.map(({ text, translation }) => [text, translation]).sort(), [["Close the window", "Đóng cửa sổ"], ["Close the window", "Đóng lại"], ["Save the files", "Lưu các tệp"]]);
   const near = (key) => ["a", "b", "c", "d"].filter((it) => it !== key);
   for (const [key, memory] of [["a", 1], ["b", 2], ["c", 0], ["d", 0]]) assert.deepEqual(await contextOf(db, key), { ...NOTHING, near: near(key), memory }, key);
   // a string is no example for itself
@@ -422,7 +424,7 @@ test("nothing from a project that the caller cannot open reaches the model", opt
       await ok(db, "PUT", "/translations/batch", { items: [{ key: "b", language: "en", text: `${text} now` }] }, { ai, actor });
     } else await translate(db, ai, {}, { actor });
     assert.ok(ai.calls.length);
-    const all = JSON.stringify(ai.calls);
+    const all = JSON.stringify([ai.calls, ai.looks]);
     const stored = JSON.stringify([await history(db, "a"), await history(db, "b")]);
     assert.doesNotMatch(stored, /KÍN|RIÊNG|LẠ|closed|unshared|foreign/);
     return ["KÍN", "RIÊNG", "LẠ"].filter((word) => all.includes(word));

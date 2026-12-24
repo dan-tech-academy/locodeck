@@ -38,13 +38,14 @@ With each text, the model gets what your project knows about it. There is nothin
 | It reads | What that is |
 |---|---|
 | Pictures | The two newest [screenshots](/docs/review-and-qa#screenshots) of the string that show the text. AI looks at a picture once and keeps a sentence or two on it, which every language uses. |
-| Strings near it | Up to 8 whose keys stand beside it in the namespace, with their translations |
+| Strings near it | The three whose keys stand closest to it in the namespace. One that has a word in common with it brings its translation. |
 | What it was before | The earlier text and its translation, when the base text has changed since |
-| The memory | Up to 3 approved translations of the same text or of similar ones |
+| The memory | The two closest approved translations of the same text or of similar ones. Not for one short word, which can mean something else in another place. |
 | Your words | The key, its description, the glossary, the note of the language and what the project says about its app |
 
-The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
+AI writes a draft first and then looks at it again with all of this. The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
 
+- The second look has to be done within the time of the call. When the model is slow, some drafts stay as they are.
 - Looking at a new picture takes about two seconds, so a call looks at about 18 of them. It translates the other strings without theirs.
 - An approved translation of the same text is always found. Similar ones are looked up for up to 20 strings a call, and for fewer in accounts with tens of thousands of strings.
 

@@ -35,8 +35,9 @@ function model(answer) {
 
 const CONTEXT = { source: "en", target: "vi", about: "", terms: [] };
 const job = (text, key = "key", about = "") => ({ key, about, text });
+const textsOf = async (...args) => (await translateTexts(...args)).map(({ text }) => text);
 async function translate(ai, texts, context = {}) {
-  return translateTexts(ai, [texts].flat().map((it) => (typeof it === "string" ? job(it) : it)), { ...CONTEXT, ...context });
+  return textsOf(ai, [texts].flat().map((it) => (typeof it === "string" ? job(it) : it)), { ...CONTEXT, ...context });
 }
 
 test("the model gets the key, its description, the app and the words of the glossary that the texts hold", async () => {
@@ -395,8 +396,8 @@ test("one failed call costs nothing but a second try, and only when all of them 
   // a call that never comes back counts as failed
   await assert.rejects(translateTexts({ run: () => new Promise(() => {}) }, [job("Save")], CONTEXT, 0.01), TooLate);
   // an answer that is no JSON is no answer
-  assert.deepEqual(await translateTexts({ run: async () => ({ choices: [{ message: { content: "Sure! Here" } }] }) }, [job("Save")], CONTEXT), [""]);
-  assert.deepEqual(await translateTexts({ run: async () => ({ response: { translations: [{ n: 0, text: "Lưu" }, { n: 7, text: "x" }, null] } }) }, [job("Save")], CONTEXT), ["Lưu"]);
+  assert.deepEqual(await textsOf({ run: async () => ({ choices: [{ message: { content: "Sure! Here" } }] }) }, [job("Save")], CONTEXT), [""]);
+  assert.deepEqual(await textsOf({ run: async () => ({ response: { translations: [{ n: 0, text: "Lưu" }, { n: 7, text: "x" }, null] } }) }, [job("Save")], CONTEXT), ["Lưu"]);
 });
 
 test("a text that is too much for the model takes no other one with it", async () => {
@@ -465,6 +466,22 @@ test("what else is known about a text goes into a second look at its draft", asy
   assert.deepEqual(Object.keys(items.properties), ["n", "means", "text"]);
 });
 
+test("an answer tells what was read for it, which is nothing without a second look", async () => {
+  const near = Array.from({ length: 8 }, (_, i) => ({ key: `ride.${i}`, text: `Seat ${i}` }));
+  const like = (n) => ({ source: `Book the seat ${n}`, text: `Đặt ghế ${n}`, score: 0.9 - n / 10 });
+  const jobs = [
+    { ...job("Book the ride", "ride.4b"), near, seen: ["A button.", "A page."], memory: [like(1), like(2), like(3)] },
+    { ...job("Send it now", "send"), earlier: { source: "Send it", text: "Gửi" }, memory: [like(1)] },
+    { ...job("Free", "free"), memory: [like(1)] },
+  ];
+  const nothing = { pictures: 0, near: [], earlier: false, memory: 0 };
+  const reads = async (ai, seconds) => (await translateTexts(ai, jobs, CONTEXT, seconds)).map(({ read }) => read);
+  const kept = model(({ text, draft }) => (draft ? "" : `vi ${text}`));
+  assert.deepEqual(await reads(kept), [{ pictures: 2, near: ["ride.3", "ride.4", "ride.5"], earlier: false, memory: 2 }, { ...nothing, earlier: true }, nothing]);
+  const failed = model(({ text, draft }) => (draft ? new Error("no backend") : `vi ${text}`));
+  assert.deepEqual(await reads(failed), [nothing, nothing, nothing]);
+});
+
 test("without anything more to know there is one call, and a second look names only what is there", async () => {
   const ai = model(({ text }) => `vi ${text}`);
   const empty = { seen: [], near: [], memory: [] };
@@ -505,16 +522,16 @@ test("whatever goes wrong with a second look, the draft stays", async () => {
   // one that hangs ends when the time of a call is over, however long the first one took
   const slow = model(({ draft }) => (draft ? new Promise(() => {}) : "Gửi {name}"));
   const start = performance.now();
-  assert.deepEqual(await translateTexts(slow, [given], CONTEXT, 0.5), ["Gửi {name}"]);
+  assert.deepEqual(await textsOf(slow, [given], CONTEXT, 0.5), ["Gửi {name}"]);
   assert.equal(slow.calls.length, 2);
   assert.ok(performance.now() - start < 2000);
   // unless whoever asks has more time for it
   const patient = model(({ draft }) => (draft ? new Promise((resolve) => setTimeout(() => resolve("Gửi cái này cho {name}"), 500)) : "Gửi {name}"));
-  assert.deepEqual(await translateTexts(patient, [given], CONTEXT, 0.3), ["Gửi {name}"]);
-  assert.deepEqual(await translateTexts(patient, [given], CONTEXT, 0.3, 2), ["Gửi cái này cho {name}"]);
+  assert.deepEqual(await textsOf(patient, [given], CONTEXT, 0.3), ["Gửi {name}"]);
+  assert.deepEqual(await textsOf(patient, [given], CONTEXT, 0.3, 2), ["Gửi cái này cho {name}"]);
   // with hardly any time left there is none
   const late = model(({ draft }) => (draft ? "Gửi cái này cho {name}" : new Promise((resolve) => setTimeout(() => resolve("Gửi {name}"), 800))));
-  assert.deepEqual(await translateTexts(late, [given], CONTEXT, 1), ["Gửi {name}"]);
+  assert.deepEqual(await textsOf(late, [given], CONTEXT, 1), ["Gửi {name}"]);
   assert.equal(late.calls.length, 1);
 });
 
@@ -702,7 +719,7 @@ test("a call that hangs is asked a second time beside it, and the first answer c
   assert.deepEqual(await saved, ["Lưu"]);
   // work after a response has no time for that
   const short = hangs(1);
-  const later = translateTexts(short, [job("Save")], CONTEXT, 13);
+  const later = textsOf(short, [job("Save")], CONTEXT, 13);
   await settle();
   t.mock.timers.tick(12_999);
   await settle();

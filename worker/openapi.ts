@@ -2280,9 +2280,9 @@ const schemas: Record<SchemaName, JsonObject> = {
     required: ["pictures", "near", "earlier", "memory", "note", "about", "description", "terms"],
     properties: {
       pictures: { ...COUNT, description: "Screenshots of the key on which AI found the text." },
-      near: { ...arrayOf({ type: "string" }), description: "Keys whose texts stood beside this one, since they are near it in the app or alike." },
-      earlier: { type: "boolean", description: "Whether AI saw the translation that was there before." },
-      memory: { ...COUNT, description: "Translations of similar texts from the memory." },
+      near: { ...arrayOf({ type: "string" }), description: "Keys that stand right beside this one, at most three, whose texts AI read with it." },
+      earlier: { type: "boolean", description: "Whether AI saw what the text was before it changed, and its translation." },
+      memory: { ...COUNT, description: "Approved translations of the same text or of similar ones, at most two." },
       note: { type: "boolean", description: "Whether the language has a note." },
       about: { type: "boolean", description: "Whether the project says what its app is." },
       description: { type: "boolean", description: "Whether the key has a description." },

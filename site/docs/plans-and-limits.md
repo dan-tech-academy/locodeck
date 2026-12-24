@@ -93,7 +93,7 @@ These hold on every plan and protect the instance.
 | Work a request did | 1 more unit per 20 rows an import or a bulk action changed, 5 keys deleted or restored at once, 2 texts translated or read by AI or 256 KB of a screenshot. A search in the memory costs 4 more. | The same |
 | Database rows written | 200,000 a day | Your account. An API key, and collecting one with `login --project`, count for the project's owner. |
 | Database rows written | 1,000,000 a day | The whole instance |
-| AI translation | 600,000 characters of base text a day, about 100,000 words. Each language counts them again. What AI reads for spelling and grammar counts here as well. Where AI has much more to read than the texts, such as long descriptions, that counts too, and a new picture as 150 characters. | The account that owns the project |
+| AI translation | 600,000 characters of base text a day, about 100,000 words. Each language counts them again. What AI reads for spelling and grammar counts here as well. What AI reads beyond the texts counts where it is much more: a short text that it looks at again with pictures, near strings or the memory comes to about two and a half times its characters. A new picture counts as 150. | The account that owns the project |
 | AI translation | 6,000,000 characters of base text a day | The whole instance |
 | Sign-in attempts of any kind, setting a new password, deleting an account | 10 a minute | Your network address |
 | Sign-ups | 5 a minute | Your network address |

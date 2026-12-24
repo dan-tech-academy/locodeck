@@ -70,18 +70,23 @@ export function database(beforeBatch = () => {}, { before = null } = {}) {
 // Workers AI as worker/translate.ts calls it: `vi: <text>` for each text, unless `answers` has another one
 // for it: "" for none, or a function that is told the language. An Error in place of `answers` is what
 // every call fails with. `calls` lists what each call was asked: its entries, what
-// stands beside them, and the instructions.
+// stands beside them, and the instructions. A second look at drafts leaves them as they are, and stands in
+// `looks` in the same way.
 export function model(answers = {}) {
   const calls = [];
+  const looks = [];
   return {
     calls,
+    looks,
     // the texts that were sent, each once: the engine asks again for those without a good answer
     texts: () => [...new Set(calls.flatMap(({ entries }) => entries.map(({ text }) => text)))],
     async run(_name, { messages: [system, user] }) {
       const { texts: entries, ...beside } = JSON.parse(user.content);
       const [, language] = /([\w-]+)\)?, as a native speaker/.exec(system.content);
-      calls.push({ entries, beside, language, instructions: system.content });
+      const isLook = "draft" in entries[0];
+      (isLook ? looks : calls).push({ entries, beside, language, instructions: system.content });
       if (answers instanceof Error) throw answers;
+      if (isLook) return { choices: [{ message: { content: JSON.stringify({ translations: entries.map(({ n }) => ({ n, means: "what it means", text: "" })) }) } }] };
       const translations = [];
       for (const { n, text } of entries) {
         const answer = answers[text] ?? `vi: ${text}`;

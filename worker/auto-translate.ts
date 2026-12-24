@@ -3,7 +3,7 @@
 // request that saved them has its answer. It never fails that request, and what it does not translate stays
 // missing like any other string.
 import type { Actor } from "./auth.ts";
-import { gather, type Ready } from "./context/gather.ts";
+import { gather, readFor, type Ready } from "./context/gather.ts";
 import { MACHINE, currentTexts, fillCells, type Language, type Project } from "./core.ts";
 import { mtAllowance, mtChars, mtLeft, reserveMt, spendMt } from "./limits.ts";
 import { approvedFor, storeFills, type Fill, type Gap as GapIn, type Source as Text } from "./memory/fill.ts";
@@ -11,7 +11,7 @@ import type { MemoryScope } from "./memory/find.ts";
 import { memoryScope } from "./memory/scope.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted, type CreditReservation } from "./plans.ts";
-import { BACKGROUND_CALL_SECONDS, inTime, translateTexts } from "./translate.ts";
+import { BACKGROUND_CALL_SECONDS, inTime, translateTexts, type Translated } from "./translate.ts";
 import type { Bindings } from "./types.ts";
 import { fireWebhookEvents } from "./webhooks.ts";
 
@@ -117,8 +117,8 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     let wordsUsed = account?.words_used ?? 0;
     let stopped = false;
 
-    // The translations of a language, "" where there is none.
-    const translate = async (strings: Costed[], { jobs, context }: Ready): Promise<string[]> => {
+    // The translations of a language, with an empty text where there is none.
+    const translate = async (strings: Costed[], { jobs, context }: Ready): Promise<Translated[]> => {
       const reservation = await reserveMt(env, project.owner_id, sum(strings, "chars"));
       if (!reservation) {
         stopped = true;
@@ -133,11 +133,11 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     };
 
     // Stores the translations that fit the words limit, and returns the strings that got theirs.
-    const store = async ({ language, strings }: GapOf<Costed>, { read }: Ready, texts: string[]): Promise<Costed[]> => {
+    const store = async ({ language, strings }: GapOf<Costed>, { jobs, context }: Ready, translations: Translated[]): Promise<Costed[]> => {
       const current = await currentTexts(db, base.id, strings.map((s) => s.id));
       const cells: { source: Costed; keyId: string; languageId: string; text: string; words: number | null; context: string }[] = [];
       for (const [i, source] of strings.entries()) {
-        const text = texts[i];
+        const { text, read } = translations[i] ?? {};
         if (!text || current.get(source.id) !== source.text) continue;
         const words = account ? countWords(text, language.tag) : null;
         if (words && allowed !== null && wordsUsed + words > allowed) {
@@ -145,7 +145,7 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
           break;
         }
         wordsUsed += words ?? 0;
-        cells.push({ source, keyId: source.id, languageId: language.id, text, words, context: read[i] });
+        cells.push({ source, keyId: source.id, languageId: language.id, text, words, context: readFor(jobs[i], context, read!) });
       }
       if (!cells.length) return [];
       const filled = await fillCells(db, cells, MACHINE, account && { id: project.owner_id, allowed });
