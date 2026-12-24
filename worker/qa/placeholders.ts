@@ -124,7 +124,8 @@ export function checkPlaceholders(source: Message, target: Message, pairs: Pair[
     meant.set(unclear[0], written);
     left.delete(id);
   }
-  const clear = meant.size === extra.size;
+  // "{n, plural, one {# file other {# files}}" lacks a brace of its own, and no placeholder
+  const clear = meant.size === extra.size && !(target.fault && source.blocks.length);
 
   const lost = [...left.values()];
   for (const { view, holes } of shown) {

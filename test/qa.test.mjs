@@ -208,6 +208,19 @@ test("the base text is checked with what needs no other text", () => {
   assert.equal(base("Name: ")[0].fix, undefined);
 });
 
+test("a plural or a select that lost a brace is for people to put right", () => {
+  const source = "{who, select, male {He saved {n} files.} other {They saved {n} files.}}";
+  for (const text of [
+    "{who, select, male {Er hat {n} Dateien gesichert. other {Sie haben {n} Dateien gesichert.}}",
+    "{who, select, male {Er hat {{n} Dateien gesichert.} other {Sie haben {n} Dateien gesichert.}}",
+    "{who, select, male {Er hat {n} Dateien gesichert.} other {Sie haben {n} Dateien gesichert.}",
+  ]) {
+    const found = check(source, text, "de");
+    assert.ok(codes(found).includes("malformed_text"), text);
+    for (const { code, fix } of found) assert.equal(fix, undefined, `${code}: ${text}`);
+  }
+});
+
 test("no text at all", () => {
   assert.deepEqual(codes(check("Save", "", "vi")), ["empty_target"]);
   assert.deepEqual(codes(check("Save", " \n", "vi")), ["empty_target"]);
