@@ -165,14 +165,15 @@ test("a page is Markdown for who asks for it, and says where the page is", { ski
   }
 });
 
-test("the support page names the address of the instance", { skip: SKIP }, async () => {
+test("the support page names the address of the instance, and its status page if it has one", { skip: SKIP }, async () => {
   const [html, md, full] = [pages.get("/docs/support").text, (await get("/docs/support.md", {})).text, (await get("/llms-full.txt", {})).text];
   assert.ok(readingOf(html).links.includes("mailto:hello@locodeck.example.com"));
   for (const text of [md, full]) assert.ok(text.includes("Write to [hello@locodeck.example.com](mailto:hello@locodeck.example.com)."));
-  // it has no status page, so nothing leads to one
-  assert.ok(html.includes("This instance names no status page."));
+  // the footer of every page leads to the status page of an instance that has one
+  const status = JSON.parse((await get("/v1/auth/config", {})).text).site.status_url ?? null;
+  assert.equal(html.includes("This instance names no status page."), !status);
   for (const [path, { text }] of pages) {
-    assert.ok(!/<footer[\s\S]*Status[\s\S]*<\/footer>/.test(text), path);
+    assert.equal(/<footer[\s\S]*Status[\s\S]*<\/footer>/.test(text), Boolean(status), path);
     assert.ok(!text.includes("{{SITE_") && !text.includes("{{/SITE_"), path);
   }
 });
