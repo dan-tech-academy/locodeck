@@ -7,7 +7,7 @@ import { inlineTags, withoutInlineTags } from "./tags.ts";
 import { err } from "./util.ts";
 
 // `bodies` are the places in the text of what the cases hold
-type Block = {
+export type Block = {
   kind: "plural" | "selectordinal" | "select";
   name: string;
   offset: number;
@@ -120,6 +120,11 @@ export function extractPluralBlocks(text: string): Block[] {
   return blocksOf(readable(text), text).filter((b) => b.kind === "plural");
 }
 
+// Every plural, ordinal and select of a text, in its order; one inside another comes after it.
+export function messageBlocks(text: string): Block[] {
+  return blocksOf(readable(text), text);
+}
+
 // The blocks that choose by a number: plurals and ordinals.
 export function countedBlocks(text: string): Block[] {
   const message = withoutInlineTags(text);
@@ -148,8 +153,8 @@ export function usableAnswer(text: string | undefined, source: string): string {
   }
 }
 
-// Placeholder names: simple {var} plus the names that plurals and selects ask for. What stands in
-// the cases of those is not looked at: in {who, select, he {He} other {They}}, {He} is a text.
+// Placeholder names: simple {var}, also in the cases of plurals and selects, plus the names that these
+// ask for. A case that is one word is a text: {He} in {who, select, he {He} other {They}}.
 export function extractVars(text: string): string[] {
   const out = new Set<string>();
   // for every open brace, whether it belongs to a plural or a select
@@ -157,7 +162,7 @@ export function extractVars(text: string): string[] {
   for (const m of readable(text).matchAll(/\{\s*([A-Za-z_]\w*)\s*(?:\}|,\s*(plural|select|selectordinal)\s*,)|[{}]/g)) {
     if (m[0] === "}") open.pop();
     else if (m[2] || !m[1]) open.push(Boolean(m[2]));
-    else if (open.includes(true)) continue;
+    else if (open.at(-1)) continue;
     if (m[1]) out.add(m[1]);
   }
   return [...out].sort();
