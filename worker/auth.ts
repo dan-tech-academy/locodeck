@@ -1,5 +1,6 @@
-import { CREATOR_COLUMNS_SQL, SEAT_SUSPENDED_MESSAGE, creatorAccess, creatorJoinsSql } from "./core.ts";
+import { CREATOR_COLUMNS_SQL, SEAT_SUSPENDED_MESSAGE, creatorAccess, creatorJoinsSql, creatorRights } from "./core.ts";
 import type { CreatorAccess, CreatorRow } from "./core.ts";
+import type { Access } from "./permissions.ts";
 import { billingEnabled } from "./plans.ts";
 import type { Bindings } from "./types.ts";
 import { ApiError, err, isoAt, randomToken, reqString, sha256hex } from "./util.ts";
@@ -69,7 +70,8 @@ export type Actor =
   // ownerId: the project owner, whose account the key's requests count against (worker/limits.ts).
   // createdBy: who created the key (null: the owner, from before creators were recorded), and
   // creator whether that person has access to the project now: a key whose creator has none is
-  // refused before any route runs (pausedKeyError).
+  // refused before any route runs (pausedKeyError). access: what they may do in it now, which the key
+  // can do at most, within its scopes.
   | {
       type: "api_key";
       projectId: string;
@@ -78,6 +80,7 @@ export type Actor =
       scopes: string[];
       createdBy: string | null;
       creator: CreatorAccess;
+      access: Access;
     };
 
 // Requests built in-process by the MCP endpoint carry the caller's already-resolved actor here.
@@ -93,7 +96,8 @@ export function activityIsStale(lastUsedAt: string | null): boolean {
 }
 
 // `waitUntil` keeps the activity update alive after the response is sent. A project API key's lookup
-// also reads whether the person who created it has access to its project now, in the same query.
+// also reads whether the person who created it has access to its project now, and what they may do in
+// it, in the same query.
 export async function resolveActor(
   env: Bindings,
   authHeader: string | null,
@@ -146,6 +150,7 @@ export async function resolveActor(
       scopes: row.scopes.split(","),
       createdBy: row.created_by,
       creator,
+      access: creatorRights(row),
     };
   }
 
@@ -198,6 +203,17 @@ export function requireScope(actor: Actor | null, scope: "read" | "write" | "tra
     throw err(403, "forbidden", `${who} lacks the '${scope}' scope`);
   }
   return actor;
+}
+
+// For what people deleted and did, which a project's strings do not show any more. A key that only reads
+// can stand in a public page, for in-context editing (site/docs/in-context-editing.md), where every visitor
+// has it.
+export function requireInsider(actor: Actor | null): Actor {
+  const a = requireScope(actor, "read");
+  if (a.type === "api_key" && !hasScope(a, "write") && !hasScope(a, "translate")) {
+    throw err(403, "forbidden", "An API key that only reads cannot see this, as such a key may be public. Use a key that may also write, or sign in.");
+  }
+  return a;
 }
 
 // What a personal token is made on: the password the person just proved they know, by the hash it

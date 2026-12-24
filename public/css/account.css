@@ -19,9 +19,90 @@
 .seat__open .icon { width: 52px; height: 52px; }
 .seat__open:hover { border-radius: 36px; background: var(--fill-high); }
 .seat__open:hover .shape { --s: var(--shape-cookie9); background: var(--primary); color: var(--on-primary); }
-.seat__form { display: flex; flex: 1; flex-direction: column; gap: 14px; padding: 26px; }
-.seat__form .list__top { margin: -8px -8px 0 0; }
-.seat__form > .field { margin-bottom: auto; }
+/* where there is room for two, the seat is pulled out: who and where at the left, and at the right what they may do */
+.seat--open { grid-column: span 2; }
+.seat__form { display: grid; grid-template: "say may" 1fr "do may" auto / minmax(0, 1fr) minmax(0, 1fr); flex: 1; gap: 14px 26px; padding: 26px; }
+.seat__say { grid-area: say; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.seat__say .list__top { margin-top: -8px; }
+.seat__do { grid-area: do; display: grid; gap: 14px; }
+.seat__form [data-right] { grid-area: may; display: grid; align-content: start; justify-items: start; gap: 8px; }
+.seat__form .right { width: 100%; }
+
+/* ---------- what somebody may do: a right, and the languages it holds for ---------- */
+
+.may { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.may__in { flex: none; padding: 0 8px; border-radius: 9px; background: var(--l-bg); color: var(--l-on); font-size: 0.8125rem; font-style: normal; font-weight: 720; line-height: 22px; }
+
+/* a project of somebody, with what they may do there */
+.jobs { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 6px; }
+.job { appearance: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; width: 100%; min-height: 64px; align-content: center; padding: 9px 18px 10px; border: 0; border-radius: 22px; background: color-mix(in srgb, var(--l-wave) 40%, transparent); color: inherit; font-size: 0.9375rem; font-weight: 560; line-height: 1.35; text-align: start; cursor: pointer; transition: border-radius 0.35s var(--spring-fast), background-color 0.2s var(--fade); }
+.job:hover { border-radius: 30px; background: color-mix(in srgb, var(--l-wave) 66%, transparent); }
+.job b { font-size: 1.0625rem; font-weight: 700; letter-spacing: -0.01em; }
+.seat--waiting .job { background: var(--fill); }
+.seat--waiting .job:hover { background: var(--fill-high); }
+.seat--free .job { background: var(--block); color: var(--on-surface); }
+.seat--free .job:hover { background: color-mix(in srgb, var(--block), var(--on-surface) 6%); }
+.seat--free .job[aria-pressed="true"] { border-radius: 30px; background: var(--l-wave); color: var(--l-on); }
+
+/* The control: the rights on top of each other, in water up to the chosen one. What is under water comes
+ * with it, and the chosen one swims. */
+.right { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; min-width: 0; }
+.right__steps { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: 1fr; overflow: hidden; border-radius: 32px; background: var(--l-bg); color: var(--l-on); }
+.right__steps .wave { --wl: 180px; --wh: 10px; }
+.right__step { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; align-items: center; gap: 0 14px; min-height: 60px; padding: 7px 18px; cursor: pointer; }
+.right__step > :not(input) { position: relative; }
+.right__step::before { content: ""; position: absolute; inset: 4px; border-radius: 26px; transition: background-color 0.2s var(--fade), border-radius 0.35s var(--spring-fast); }
+.right__step:hover::before { background: color-mix(in srgb, var(--l-on) 7%, transparent); }
+.right__step .icon { grid-row: span 2; width: 22px; height: 22px; }
+.right__step b { font-size: 1.0625rem; font-weight: 720; letter-spacing: -0.01em; line-height: 1.25; }
+.right__step > span { grid-column: 2; font-size: 0.875rem; font-weight: 560; line-height: 1.3; }
+.right__step:has(input:checked) { color: var(--l-on-strong); }
+.right__step:has(input:checked)::before { background: var(--l-strong); }
+.right__step:has(input:focus-visible)::before { outline: 3px solid var(--primary); outline-offset: 1px; }
+
+.right__langs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.right__langs:empty { display: none; }
+.right__langs.is-away { visibility: hidden; }
+.right__langs .chip--tap { min-height: 48px; border-radius: 16px; background: var(--fill); }
+.right__langs .chip--tap[aria-pressed="true"] { border-radius: 24px; background: var(--primary); }
+.right__langs .lang .shape { --size: 48px; background: var(--l-bg); color: var(--l-on); }
+.right__langs .lang[aria-pressed="true"] .shape { background: var(--l-strong); color: var(--l-on-strong); }
+.seat--free .right__langs .chip--tap:not([aria-pressed="true"]) { background: var(--block); }
+
+/* the same below a face */
+.set__people .crew { gap: 20px 12px; }
+.set__people .mate { width: 132px; padding-block: 6px; }
+.mate .may { justify-content: center; font-size: 0.875rem; font-weight: 560; line-height: 1.25; }
+.mate .may > span { flex: 1 0 100%; text-align: center; }
+.set__people .mate small { font-size: 0.875rem; font-weight: 560; }
+/* a long name takes a second line before it is cut */
+.set__people .mate > .truncate { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; text-align: center; white-space: normal; }
+.set__people .mate .may__in { background: var(--block); color: var(--on-surface); }
+.mate.is-out .shape { --s: var(--shape-circle); background: var(--block); color: var(--on-surface-variant); scale: 0.82; }
+
+/* what an invite gives, project by project */
+.invited { display: grid; gap: 8px; }
+.invited li { display: grid; gap: 3px; }
+.ask__q > p.t-title { font-size: clamp(1.375rem, 2.2vw, 1.875rem); font-weight: 700; line-height: 1.25; }
+.ask .invited { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); width: 100%; }
+.ask .invited li { padding: 16px 22px 18px; border-radius: 26px; background: var(--fill); font-size: 1.0625rem; font-weight: 560; line-height: 1.35; }
+.ask .invited b { font-size: 1.25rem; font-weight: 720; letter-spacing: -0.015em; overflow-wrap: anywhere; }
+.proj .may__in { background: var(--block); color: var(--on-surface); }
+
+.two > .ship:only-child { grid-column: 1 / -1; }
+
+/* settings without the tiles that somebody may not change: the one beside them takes the row */
+.set > .set__about:not(:has(+ .set__auto)), .set > [data-owned="keys"]:not(:has(+ [data-owned="hooks"])) { grid-column: 1 / -1; }
+.set > section.set__about { grid-template-rows: auto; min-height: 0; }
+.set__said { max-width: 60ch; font-size: 1.25rem; font-weight: 560; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* files, for whoever only takes them out */
+.io--out { grid-template-columns: minmax(0, 1fr); }
+
+/* a word that is only read */
+.words b.word__term { cursor: auto; font-size: 1.375rem; }
+b.word__term::after { content: none; }
+.words .word:has(b.word__term):not(.is-open):hover { background: none; }
 
 /* ---------- plan ---------- */
 
@@ -231,7 +312,11 @@
   .seat__top .shape { --size: 96px; font-size: 1.875rem; }
   .seat--free { padding: 0; }
   .seat__open { min-height: 220px; }
-  .seat__form { padding: 22px; }
+  .seat--open { grid-column: auto; }
+  .seat__form { grid-template: "say" "may" "do" / minmax(0, 1fr); padding: 22px; }
+  .seat__say .list__top { margin-inline-end: -8px; }
+  .set__people .crew { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 8px; }
+  .set__people .mate { width: auto; }
   .bill > .gauge, .bill > .gauge + .gauge { grid-column: 1 / -1; min-height: 260px; }
   .bill__now .group .btn { flex: 1; }
   .bill__now [data-intervals] .btn { flex: 1 1 auto; }

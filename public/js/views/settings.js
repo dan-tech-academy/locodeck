@@ -1,7 +1,8 @@
 // A project's settings: its name, its glossary, what AI knows about the app and whether it fills new
-// strings, API keys, webhooks, who works in it, and the way out. Members of the owner's team see the
-// same page: they read the name, see the people, and leave the project instead of deleting it.
-import { api, projectPath, enc } from "../api.js";
+// strings, API keys, webhooks, who works in it and what each may do, and the way out. Members of the
+// owner's team see what they may change, read what they may not, and leave the project instead of
+// deleting it.
+import { api, isRefused, projectPath, enc } from "../api.js";
 import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects } from "../session.js";
 import { navigate } from "../router.js";
 import { fmtDay, fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
@@ -10,9 +11,11 @@ import { personShape, wave } from "../ui/look.js";
 import { openDialog } from "../ui/dialog.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBusy, showErrorBox, sure, switchButton } from "../ui/widgets.js";
+import { announce, bones, chip, copyButton, errorBox, fieldError, pageBar, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
+import { may, rightMarkup, rightSays, startingRight } from "../rights.js";
 import { creatorLabel, isMemberProject, personLabel } from "../team.js";
 import { SCOPES, ageLine, choices, createdCell, freshSecret, makerForm, owned, ownedTile, scopeIcons, wireMaker } from "./owned.js";
+import { openRight, storeRight } from "./right-control.js";
 import { openProject } from "./shared.js";
 
 const EVENTS = [
@@ -20,6 +23,8 @@ const EVENTS = [
   { id: "key.created", label: "Key added" },
   { id: "key.updated", label: "Key renamed" },
   { id: "key.deleted", label: "Key deleted" },
+  { id: "key.restored", label: "Key restored" },
+  { id: "bulk.completed", label: "Many at once" },
   { id: "import.completed", label: "Import done" },
   { id: "translate.completed", label: "AI done" },
 ].map((e) => ({ ...e, tip: e.id }));
@@ -277,12 +282,15 @@ function hooksTile(ctx, slug) {
 
 // ---------- people ----------
 
-function mate(p, { you, flips }) {
+// A face with what this person may do here. For the owner it opens the control; someone of the team who is
+// not in the project is pale there, and can be let in.
+function mate(p, { you, opens }) {
   const name = personLabel(p);
-  const note = p.role === "owner" ? "Owner" : p.suspended ? "No seat" : "";
-  const face = html`${personShape({ id: p.user_id, name: p.name, email: p.email })}<span class="truncate" data-word>${you ? "You" : name}</span>${note ? html`<small>${note}</small>` : ""}`;
-  return flips && p.role !== "owner"
-    ? html`<button type="button" class="mate" aria-pressed="${String(p.inside)}" data-person="${p.user_id}" data-tip="${p.email || name}">${face}</button>`
+  const inside = p.inside !== false;
+  const can = p.role === "owner" ? html`<small>Owner</small>` : p.suspended ? html`<small>No seat</small>` : inside ? rightMarkup(p) : html`<small>Not here</small>`;
+  const face = html`${personShape({ id: p.user_id, name: p.name, email: p.email })}<span class="truncate">${you ? "You" : name}</span>${can}`;
+  return opens && p.role !== "owner"
+    ? html`<button type="button" class="mate${inside ? "" : " is-out"}" data-person="${p.user_id}" aria-haspopup="dialog" aria-label="${name}: ${inside ? rightSays(p) : "Not in this project"}" data-tip="${p.email || name}">${face}</button>`
     : html`<span class="mate">${face}</span>`;
 }
 
@@ -301,6 +309,9 @@ export const wordCount = (n) => html`${fmtNumber(n)}<small> ${n === 1 ? "word" :
 const aboutTile = (project, id) =>
   html`<form class="tile set__about" data-about novalidate><label class="t-head" for="${id}">About this app</label><textarea id="${id}" name="about" rows="3" maxlength="500" placeholder="Bus tickets for commuters. Friendly, short sentences." aria-describedby="${id}-why">${project.about}</textarea><div class="set__save"><p class="t-label" id="${id}-why">AI reads this before it translates.</p><button type="submit" class="btn btn--primary" hidden><span>Save</span></button></div></form>`;
 
+// for whoever may not change it, and only when there is something to read
+const aboutRead = (project) => (project.about ? html`<section class="tile set__about"><h2 class="t-head">About this app</h2><p class="set__said">${project.about}</p></section>` : "");
+
 const autoTile = (on) =>
   html`<section class="tile tile--lang set__auto ${on ? "l-mint" : "l-off"}" data-auto>${wave(on ? 100 : 0, "xl")}<h2 class="t-head">Auto-fill new strings</h2><div class="row">${switchButton({ checked: on, label: "Auto-fill new strings", size: "xl", cls: "switch--lang" })}<b class="t-title" data-word>${on ? "On" : "Off"}</b></div></section>`;
 
@@ -314,6 +325,8 @@ export async function render(ctx) {
   const [project] = loaded;
   // only the owner renames and deletes it and says who works in it; the API gives members no email
   const isOwner = !isMemberProject(project);
+  const manages = may(project.access, "manage");
+  const edits = may(project.access, "edit");
   const ownerName = personLabel(project.owner);
   const { signal } = ctx;
   const nameId = nextId("name");
@@ -325,10 +338,9 @@ export async function render(ctx) {
     <div class="set">
       ${nameTile(project, nameId, isOwner)}
       ${glossaryTile(slug)}
-      ${aboutTile(project, nextId("about"))}
-      ${autoTile(project.auto_mt)}
-      ${ownedTile({ id: "keys", title: "API keys" })}
-      ${ownedTile({ id: "hooks", title: "Webhooks" })}
+      ${manages ? html`${aboutTile(project, nextId("about"))}${autoTile(project.auto_mt)}` : aboutRead(project)}
+      ${edits ? ownedTile({ id: "keys", title: "API keys" }) : ""}
+      ${manages ? ownedTile({ id: "hooks", title: "Webhooks" }) : ""}
       <section class="tile tile--lang l-coral set__people"><h2 class="t-head">People</h2><div class="crew" data-crew>${bones(1)}</div>${isOwner ? html`<a class="btn btn--lang btn--lg" href="#/team?project=${enc(slug)}">${icon("user-plus")}<span>Invite</span></a>` : ""}</section>
       <section class="set__end" data-end></section>
     </div>`,
@@ -359,7 +371,7 @@ export async function render(ctx) {
         api(projectPath(slug), { method: "PATCH", body: { [name]: now } }).then(
           () => invalidateProject(slug),
           // whoever deleted the project or logged out has left more than this
-          (err) => [401, 403, 404].includes(err.status) || toastError(err, failed),
+          (err) => ([401, 403, 404].includes(err.status) && !isRefused(err)) || toastError(err, failed),
         );
       };
       signal.addEventListener("abort", keep, { once: true });
@@ -385,6 +397,7 @@ export async function render(ctx) {
           sent = { text: now, answer: api(projectPath(slug), { method: "PATCH", body: { [name]: now } }) };
           await sent.answer;
           project[name] = now;
+          input.defaultValue = now;
           invalidateProject(slug);
           onSaved(now);
           if (!signal.aborted) announce("Saved");
@@ -411,7 +424,7 @@ export async function render(ctx) {
       },
     });
   }
-  savedField($("[data-about]"), { name: "about", leaves: true, failed: "Didn’t save" });
+  if (manages) savedField($("[data-about]"), { name: "about", leaves: true, failed: "Didn’t save" });
 
   // ---------- glossary ----------
 
@@ -431,7 +444,7 @@ export async function render(ctx) {
     auto.querySelector(".switch").setAttribute("aria-checked", String(on));
     auto.querySelector("[data-word]").textContent = on ? "On" : "Off";
   };
-  auto.querySelector(".switch").addEventListener(
+  auto?.querySelector(".switch").addEventListener(
     "click",
     async () => {
       const next = !project.auto_mt;
@@ -452,14 +465,14 @@ export async function render(ctx) {
 
   // ---------- keys, webhooks ----------
 
-  const keys = keysTile(ctx, slug);
-  const hooks = hooksTile(ctx, slug);
+  const keys = edits ? keysTile(ctx, slug) : null;
+  const hooks = manages ? hooksTile(ctx, slug) : null;
 
   // ---------- people ----------
 
-  // The owner sees the whole team, those outside this project too, and lets each one in with a press
-  // and out with a second one: the keys and webhooks they made here stop with them. Someone let out of
-  // their last project stays on the team, so the next press lets them back in.
+  // Everybody sees who works here and what each may do. The owner sees the whole team, those outside this
+  // project too, and changes that with a press on a face, or takes them out: the keys and webhooks they
+  // made here stop with them. Someone taken out of their last project stays on the team.
   const crew = $("[data-crew]");
   let people = [];
   const loadPeople = async () => {
@@ -470,48 +483,48 @@ export async function render(ctx) {
         getMe().catch(() => null),
       ]);
       if (signal.aborted) return;
-      const inside = new Set(members.data.map((m) => m.user_id));
-      people = team ? [...members.data.filter((m) => m.role === "owner"), ...team.members.map((m) => ({ ...m, role: "member", inside: inside.has(m.user_id) }))] : members.data;
-      setHtml(crew, html`${people.map((p) => mate(p, { you: p.user_id === me?.id, flips: isOwner }))}`);
+      const inside = new Map(members.data.map((m) => [m.user_id, m]));
+      people = team ? [...members.data.filter((m) => m.role === "owner"), ...team.members.map((m) => ({ ...m, ...inside.get(m.user_id), role: "member", inside: inside.has(m.user_id) }))] : members.data;
+      setHtml(crew, html`${people.map((p) => mate(p, { you: p.user_id === me?.id, opens: isOwner }))}`);
     } catch (err) {
       if (signal.aborted || err?.name === "AbortError") return;
       setHtml(crew, errorBox({ box: true }));
       showErrorBox(crew.querySelector(".oops"), err);
     }
   };
-  const flip = async (btn) => {
-    const p = people.find((x) => x.user_id === btn.dataset.person);
-    if (!p || btn.hasAttribute("aria-busy")) return;
+  const openPerson = (p) => {
     const name = personLabel(p);
-    const next = !p.inside;
-    if (!next && !sure(btn, name, "Take out?")) return;
-    btn.setAttribute("aria-pressed", String(next));
-    btn.setAttribute("aria-busy", "true");
-    try {
-      if (next) await api(projectPath(slug, `/members/${enc(p.user_id)}`), { method: "PUT" });
-      else {
-        const team = await api("/v1/team", { signal });
-        const theirs = team.members.find((m) => m.user_id === p.user_id)?.projects || [];
-        await api(`/v1/team/members/${enc(p.user_id)}`, { method: "PATCH", body: { projects: theirs.map((x) => x.slug).filter((s) => s !== slug) } });
-      }
-      p.inside = next;
-      if (signal.aborted) return;
-      if (next) announce(`${name} is in this project`);
-      else toast(`${name} is out`, { type: "info", detail: "Still has a seat on your team." });
+    const store = async (access) => {
+      await storeRight(p.user_id, slug, access);
+      await loadPeople();
       // their keys and webhooks stop or start working with them
       keys.load();
       hooks.load();
-    } catch (err) {
-      if (signal.aborted) return;
-      btn.setAttribute("aria-pressed", String(!next));
-      toastError(err, next ? `${name} is not in` : `${name} is still in`);
-    } finally {
-      btn.removeAttribute("aria-busy");
-    }
+    };
+    const d = openRight({
+      who: name,
+      project,
+      access: p.inside ? p : startingRight(p.projects),
+      saveLabel: p.inside ? "Save" : "Add",
+      onSave: async (access) => {
+        await store(access);
+        announce(`${name}: ${rightSays(access)}`);
+      },
+      onOut: p.inside
+        ? async () => {
+            await store(null);
+            toast(`${name} is out`, { type: "info", detail: "Still has a seat on your team." });
+          }
+        : null,
+    });
+    // the faces were drawn again under the dialog
+    d.result.then(() => {
+      if (!signal.aborted && document.activeElement === document.body) crew.querySelector(`[data-person="${CSS.escape(p.user_id)}"]`)?.focus({ preventScroll: true });
+    });
   };
   crew.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-person]");
-    if (btn) flip(btn);
+    const p = people.find((x) => x.user_id === e.target.closest("[data-person]")?.dataset.person);
+    if (p) openPerson(p);
   }, { signal });
 
   // ---------- the way out ----------
@@ -533,9 +546,10 @@ export async function render(ctx) {
   // What stops with someone who leaves: the keys and webhooks they made, and their seat when this is
   // the last project they have from its owner.
   const leaveForm = async () => {
-    const [me, projects] = await Promise.all([getMe(), listProjects()]);
-    const mine = (list) => list.items().filter((i) => creatorLabel(i) && i.created_by.id === me.id).length;
-    const [myKeys, myHooks] = [mine(keys), mine(hooks)];
+    // someone whose right was lowered can still have a key, which this page does not show them
+    const [me, projects, itsKeys] = await Promise.all([getMe(), listProjects(), keys ? keys.items() : api(projectPath(slug, "/api-keys"), { signal }).then((r) => r.data)]);
+    const mine = (items) => items.filter((i) => creatorLabel(i) && i.created_by.id === me.id).length;
+    const [myKeys, myHooks] = [mine(itsKeys), hooks ? mine(hooks.items()) : 0];
     const ownerId = projects.find((p) => p.slug === slug)?.owner?.id;
     const last = projects.filter((p) => p.owner?.id === ownerId).length === 1;
     return html`<form class="set__out in" novalidate>
@@ -581,5 +595,5 @@ export async function render(ctx) {
   }, { signal });
   shutEnd(false);
 
-  await Promise.all([countWords(), keys.load(), hooks.load(), loadPeople()]);
+  await Promise.all([countWords(), keys?.load(), hooks?.load(), loadPeople()]);
 }

@@ -1,0 +1,48 @@
+# Formats
+
+Status: in progress. Part of [plan.md](plan.md), released with 0.10.0.
+
+## Done means
+
+1. Every file format of Tolgee's list goes in and out. New beside the nine that are there: `i18next`, `yaml`, `flat-yaml`, `rails-yaml`, `properties`, `resx`, `xlsx`, `ios-stringsdict`, `compose-xml`, `apple-xliff`. `po` takes and gives plurals (`msgid_plural`), and `csv` takes and gives several languages.
+2. For each format, sample files as the real tools write them come back without losing a string, a plural or a note: file → project → file, read again by an independent reader where one is at hand.
+3. A pull into a file that exists changes only what differs. Comments, order, quoting and indentation of the rest stay, for every format that has comments.
+
+## Contract
+
+Texts are stored in ICU MessageFormat, whatever file they come from, as for the phone apps' formats today. What a file says in its own way is turned into ICU and back:
+
+| Format | Placeholders | Plurals |
+|---|---|---|
+| `i18next` | `{{name}}`, `{{- name}}`, `{{n, number}}` | keys with `_one`, `_other`, `_ordinal_one` (JSON v4). A `_context` suffix stays a key of its own |
+| `yaml`, `flat-yaml`, `properties` | ICU as it is | ICU as it is |
+| `rails-yaml` | `%{name}`, `%<n>d` | maps of `zero`, `one`, `other` and so on. The language is the root key |
+| `resx` | `{0}` as it is | none in the format: ICU as it is. `<comment>` is the description |
+| `xlsx`, `csv` | ICU as it is | ICU as it is. Columns: `key`, then `namespace` and `description` when there are any, then one for each language tag. `key,text` for one language stays |
+| `ios-stringsdict` | as `ios-strings` | `NSStringLocalizedFormatKey` with one or more variables |
+| `compose-xml` | `%1$s`, `%1$d` | `<plurals>`, and `<string-array>` as Android does |
+| `apple-xliff` | as `ios-strings` | the units that Xcode writes for `.stringsdict` and `.xcstrings`. `original` files, notes and states stay |
+| `po` | with a `c-format`, `php-format` or `python-format` flag, as those do. Otherwise as it is | `msgid_plural`, by the `Plural-Forms` of the file and the language |
+
+- What a format cannot hold is left out and named with a reason, as today (`unread`, `left_out`). Never dropped without a word and never written wrong.
+- Reading is safe against hostile files: deep nesting, entity and alias bombs, zip bombs, names such as `__proto__`. The limits that are there (10 MB, 2,000 strings a request) hold.
+- `xlsx` travels as base64 in JSON bodies.
+
+## Pieces
+
+| Piece | Owns |
+|---|---|
+| Readers and writers (now) | `worker/formats.ts`, new `worker/formats/`, `worker/mobile/`, `test/formats.test.mjs`, `test/mobile-formats.test.mjs`, new `test/file-formats.test.mjs`, sample files in `test/samples/` |
+| Wiring (with 0.10.0) | `worker/routes/transfer.ts`, CLI, MCP, OpenAPI, dashboard, docs |
+
+## State
+
+Reading and writing is done for all 19 formats, on the branch `wt/formats` until its turn comes: `fileFormat(id)` in `worker/formats/index.ts`, with `languagesOf`, `read` and `write`. Still open: routes, CLI, MCP, OpenAPI, dashboard and docs.
+
+What the wiring has to do:
+
+- `write` gets all strings of the project, also those without a text in the language, and `source` is the file of the base language: a string that is gone from it goes from the other files too.
+- The limit of 2,000 strings a request stays with the routes; files over 10 MB answer 413.
+- The release notes say that a PO file with a broken line is refused now, with the number of the line. Before, such an entry came in empty and cleared the translation.
+- The package `yaml` is new and adds about 30 KB, compressed, to the Worker.
+- No sample went through Xcode, Excel, Flutter, .NET or an Android build. The docs say nothing that would claim it.

@@ -11,6 +11,7 @@ import {
   type CreatorRow,
 } from "../core.ts";
 import { deleteNotedImages, deleteProjects } from "../deletion.ts";
+import { may, readAccess, requirePermission } from "../permissions.ts";
 import {
   apiKeyLimit,
   apiKeysExceeded,
@@ -38,10 +39,13 @@ type ProjectListRow = Omit<MemberSeat, "position"> & {
   owner_id: string;
   owner_name: string;
   position: number | null;
+  permission: string;
+  languages: string | null;
 };
 
-// The projects the user owns and those of the owners whose team they work in, newest first. A
-// member project whose seat is suspended is listed too, so a client can say why it does not open.
+// The projects the user owns and those of the owners whose team they work in, newest first, each with
+// what the user may do in it. A member project whose seat is suspended is listed too, so a client can
+// say why it does not open.
 projectRoutes.get("/", async (c) => {
   const actor = requireUser(c.get("actor"));
   requireScope(actor, "read");
@@ -49,11 +53,11 @@ projectRoutes.get("/", async (c) => {
   const rows = await c.env.DB
     .prepare(
       `SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'owner' AS role, p.owner_id, u.name AS owner_name,
-         NULL AS position, NULL AS plan, NULL AS seats_purchased
+         NULL AS position, NULL AS plan, NULL AS seats_purchased, 'manage' AS permission, NULL AS languages
        FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.owner_id = ?1
        UNION ALL
        SELECT p.id AS id, p.slug AS slug, p.name AS name, p.created_at AS created_at, 'member' AS role, p.owner_id, u.name AS owner_name,
-         ${memberSeatSql("tm", "a")}
+         ${memberSeatSql("tm", "a")}, pm.permission, pm.languages
        FROM project_members pm
        JOIN projects p ON p.id = pm.project_id
        JOIN team_members tm ON tm.owner_id = p.owner_id AND tm.user_id = pm.user_id
@@ -71,6 +75,7 @@ projectRoutes.get("/", async (c) => {
     name: r.name,
     created_at: r.created_at,
     role: r.role,
+    ...readAccess(r),
     owner: { id: r.owner_id, name: r.owner_name },
     suspended: r.role === "member" && memberSuspended({ ...r, position: r.position ?? 0 }, enforced),
   }));
@@ -139,9 +144,10 @@ projectRoutes.get("/:slug", async (c) => {
     about: project.about,
     languages: (langs.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })),
     key_count: counts?.n ?? 0,
-    // what the credential of this request may do here, so a client can tell whether a key it holds
-    // is enough for a job before it starts (the CLI replaces a saved key that cannot write)
-    access: { scopes: grantedScopes(actor) },
+    // what the credential of this request may do here, and the person behind it, so a client can tell
+    // whether a key it holds is enough for a job before it starts (the CLI replaces a saved key that
+    // cannot write)
+    access: { scopes: grantedScopes(actor), ...project.access },
     // owner or member for a user, null for a project API key
     role: project.role,
     owner: { name: counts?.owner_name ?? "" },
@@ -163,8 +169,9 @@ projectRoutes.patch("/:slug", async (c) => {
     throw err(400, "validation", "Nothing to update (supported: name, auto_mt, about)");
   }
   if (autoMt !== undefined && typeof autoMt !== "boolean") throw err(400, "validation", "auto_mt must be a boolean");
-  // members may turn auto_mt on or off and say what the app is; the name is the owner's
+  // whoever manages the project may turn auto_mt on or off and say what the app is; the name is the owner's
   if (name) requireOwner(project, "rename it");
+  requirePermission(project, "manage");
   // automatic machine translation spends Workers AI on every later base-language edit, which is
   // what the translate scope gates
   if (autoMt === true) requireScope(actor, "translate");
@@ -192,6 +199,9 @@ projectRoutes.delete("/:slug", async (c) => {
 
 // ---------- project API keys ----------
 
+// Making a key takes the right to edit. Whoever manages the project sees and deletes every key in it, and
+// everyone else only their own.
+
 // Each key with who created it (null for the owner, or a key from before creators were recorded)
 // and whether it is paused because that person has no access to the project now.
 projectRoutes.get("/:slug/api-keys", async (c) => {
@@ -204,9 +214,9 @@ projectRoutes.get("/:slug/api-keys", async (c) => {
        FROM api_keys k JOIN projects p ON p.id = k.project_id
        LEFT JOIN users u ON u.id = k.created_by AND k.created_by <> p.owner_id
        ${creatorJoinsSql("k", "p")}
-       WHERE k.project_id = ? ORDER BY k.created_at DESC`,
+       WHERE k.project_id = ?1 AND (?2 IS NULL OR k.created_by = ?2) ORDER BY k.created_at DESC`,
     )
-    .bind(project.id)
+    .bind(project.id, may(project.access, "manage") ? null : actor.userId)
     .all<{ id: string; name: string; scopes: string; created_at: string; last_used_at: string | null; creator_name: string | null } & CreatorRow>();
   const enforced = billingEnabled(c.env);
   // scopes are stored comma-separated; responses always use an array, as on creation
@@ -226,6 +236,7 @@ projectRoutes.get("/:slug/api-keys", async (c) => {
 projectRoutes.post("/:slug/api-keys", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
+  requirePermission(project, "edit");
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100) || "key";
   const scopesRaw = optString(body, "scopes", 100) || "read,write";
@@ -241,7 +252,7 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
   // the keys in its own condition, so two requests that race cannot both pass the limit. Keys that
   // exist keep working after a downgrade; only adding one is refused.
   // The key records who created it: one a member creates works only while they have access to the
-  // project (creatorAccess in worker/core.ts).
+  // project (creatorAccess in worker/core.ts), and does at most what they may do there.
   const limit = await apiKeyLimit(c.env.DB, c.env, project.owner_id);
   const res = await c.env.DB
     .prepare(
@@ -261,11 +272,18 @@ projectRoutes.post("/:slug/api-keys", async (c) => {
 projectRoutes.delete("/:slug/api-keys/:id", async (c) => {
   const actor = requireSessionUser(c.get("actor"));
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
+  // whoever made a key can take it away, also when they could not make one any more
+  const id = c.req.param("id");
   const res = await c.env.DB
-    .prepare("DELETE FROM api_keys WHERE id = ? AND project_id = ?")
-    .bind(c.req.param("id"), project.id)
+    .prepare("DELETE FROM api_keys WHERE id = ?1 AND project_id = ?2 AND (?3 IS NULL OR created_by = ?3)")
+    .bind(id, project.id, may(project.access, "manage") ? null : actor.userId)
     .run();
-  if (!res.meta.changes) throw err(404, "not_found", "API key not found");
+  if (!res.meta.changes) {
+    // the key may be somebody else's, which takes the right to manage
+    const found = await c.env.DB.prepare("SELECT 1 AS found FROM api_keys WHERE id = ? AND project_id = ?").bind(id, project.id).first();
+    if (found) requirePermission(project, "manage");
+    throw err(404, "not_found", "API key not found");
+  }
   return json({ ok: true });
 });
 

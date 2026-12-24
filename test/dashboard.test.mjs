@@ -180,6 +180,22 @@ test("filling a language gets past the strings that the model cannot do, and ask
   assert.deepEqual(steps, [0, 8, 7, 0]);
 });
 
+test("filling is one action from its first request to its last, also across languages", async (t) => {
+  const named = [];
+  const remaining = [1, 0, 0];
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (_path, { body }) => {
+    const { language, operation } = JSON.parse(body);
+    named.push([language, operation]);
+    return Response.json({ translated: 1, failed_keys: [], deferred_keys: [], remaining_missing: remaining.shift(), operation: operation || "op-1" });
+  });
+  const action = {};
+  await fillLanguage("app", "vi", { missing: 2, only: "default", action });
+  await fillLanguage("app", "ja", { missing: 1, only: "default", action });
+  assert.deepEqual(named, [["vi", undefined], ["vi", "op-1"], ["ja", "op-1"]]);
+});
+
 test("filling a language goes on when someone else fills it at the same time", async (t) => {
   // the first two pages are done by the other one while the model is at them
   const { asked, missing } = translating(t, keysOf(45, "ok", "a"), (page, all) => asked.length < 3 && page.forEach((key) => all.delete(key)));
@@ -1096,7 +1112,8 @@ test("a webhook says what it hears about in the words of its form", async () => 
   const { heard } = await import("../public/js/views/settings.js");
   assert.equal(heard(["translation.updated"]), "Text changes");
   assert.equal(heard(["translate.completed", "key.created", "translation.updated"]), "Text changes, key added, AI done");
-  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "import.completed", "translate.completed"]), "Every change");
+  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "key.restored", "bulk.completed", "import.completed", "translate.completed"]), "Every change");
+  assert.equal(heard(["bulk.completed", "key.restored"]), "Key restored, many at once");
 });
 
 // ---------- the glossary ----------
@@ -1529,7 +1546,10 @@ test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());
   // parts that views share have none of their own
-  const parts = ["agent-setup.js", "bring.js", "email-code.js", "first-line.js", "legal.js", "owned.js", "shared.js", "string-editor.js", "string-pictures.js"];
+  const parts = [
+    "agent-setup.js", "bring.js", "bulk.js", "choose.js", "email-code.js", "first-line.js", "legal.js", "owned.js", "right-control.js", "shared.js",
+    "string-editor.js", "string-pictures.js", "surface.js", "tags.js", "undo.js",
+  ];
   for (const name of names) {
     const mod = await import(`../public/js/views/${name}`);
     if (!parts.includes(name)) assert.ok(Object.keys(mod).some((k) => /^render/.test(k)), name);

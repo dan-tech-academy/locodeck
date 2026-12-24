@@ -129,19 +129,28 @@ function runSuites(names, env, { oneByOne = false } = {}) {
 // waits for a stopped server to exit, at most a few seconds
 const stopped = (server) => Promise.race([server.stop(), delay(10_000)]);
 
-const dev = startServer({ port: PORT, state: STATE, vars: VARS });
-await waitReady(dev);
-console.log("dev server ready, running tests");
+// `npm test -- team seats` runs these suites alone, on the servers they need; without names, every suite.
+const wanted = process.argv.slice(2);
+const chosen = (groups) =>
+  groups
+    .map((names) => names.filter((name) => (!wanted.length || wanted.includes(name)) && existsSync(new URL(`./${name}.test.mjs`, import.meta.url))))
+    .filter((names) => names.length);
 
 // The first group runs side by side. The suites of the second one also write to the database from a
-// process of their own (test/local-d1.mjs), which locks its file for a moment, and a request the
-// server handles just then fails; so they run one by one. The limits suite fills the instance-wide
-// daily counters (machine translation characters, rows written), which would fail the calls of the
-// other suites, so it runs after them. The writes suite adds triggers to the database; it runs last,
-// so no other suite's writes meet them. The dashboard, formats, icu, mobile-formats, pages, status,
-// translate and turnstile suites need no server.
-const runs = [["api", "cli", "dashboard", "formats", "icu", "mcp", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "site", "status", "sync", "translate", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
+// process of their own (test/local-d1.mjs), which locks its file for a moment, and a request the server
+// handles just then fails; so they run one by one, and with them the ones that open the dashboard in a
+// browser. The limits suite fills the instance-wide daily counters (machine translation characters, rows
+// written), which would fail the calls of the other suites, so it runs after them. The writes suite adds
+// triggers to the database; it runs last, so no other suite's writes meet them. The dashboard, formats,
+// icu, mobile-formats, pages, status, translate and turnstile suites need no server.
+const parallel = ["api", "bulk", "cli", "cli-strings", "dashboard", "formats", "icu", "mcp", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
+const runs = chosen([parallel, ["account", "core", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]]);
 let status = 0;
+const dev = runs.length ? startServer({ port: PORT, state: STATE, vars: VARS }) : null;
+if (dev) {
+  await waitReady(dev);
+  console.log("dev server ready, running tests");
+}
 for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and
   // the log lets them find the emails the server would have sent
@@ -151,10 +160,10 @@ for (const names of runs) {
     LOCODECK_TEST_LOG: dev.logFile,
     LOCODECK_TEST_PROVIDERS_PORT: String(PROVIDERS_PORT),
   };
-  const result = runSuites(names, env, { oneByOne: names !== runs[0] });
+  const result = runSuites(names, env, { oneByOne: !parallel.includes(names[0]) });
   status ||= result;
 }
-await stopped(dev);
+if (dev) await stopped(dev);
 
 // The plans suite sets accounts' plans and balances in the database and runs the hourly cron,
 // which recounts every account's words; the billing and seats suites change plans and seats through
@@ -162,10 +171,12 @@ await stopped(dev);
 // deletes accounts that pay. The plan-page suite opens the dashboard in a browser, and the public-pages
 // suite reads the pages that search engines read. Each runs alone, so none sees another's changes midway. The billing suite's first test needs Polar unreachable with no price
 // cached yet, so it runs before the seats suite, which asks Polar for prices too.
-const billing = startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS });
-await waitReady(billing);
-console.log("billing dev server ready, running tests");
-const billingRuns = [["plans"], ...(existsSync(new URL("./billing.test.mjs", import.meta.url)) ? [["billing"]] : []), ["seats"], ["account-billing"], ["plan-page"], ["public-pages"]];
+const billingRuns = chosen([["plans"], ["billing"], ["seats"], ["account-billing"], ["plan-page"], ["public-pages"]]);
+const billing = billingRuns.length ? startServer({ port: BILLING_PORT, state: BILLING_STATE, vars: BILLING_VARS }) : null;
+if (billing) {
+  await waitReady(billing);
+  console.log("billing dev server ready, running tests");
+}
 for (const names of billingRuns) {
   const result = runSuites(names, {
     LOCODECK_TEST_BASE: BILLING_BASE,
@@ -177,5 +188,11 @@ for (const names of billingRuns) {
   });
   status ||= result;
 }
-await stopped(billing);
+if (billing) await stopped(billing);
+const known = [...parallel, "account", "core", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team", "limits", "writes", "plans", "billing", "seats", "account-billing", "plan-page", "public-pages"];
+const unknown = wanted.filter((name) => !known.includes(name));
+if (unknown.length) {
+  console.error(`no suite in test/run.mjs is called ${unknown.join(", ")}`);
+  status = 1;
+}
 process.exit(status);

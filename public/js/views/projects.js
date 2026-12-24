@@ -10,6 +10,7 @@ import { openMenu } from "../ui/menu.js";
 import { chip, coverageParts, emptyState, pageBar, share } from "../ui/widgets.js";
 import { confirmDialog } from "../ui/dialog.js";
 import { toast } from "../ui/toast.js";
+import { rightMarkup } from "../rights.js";
 import { isMemberProject, twinId } from "../team.js";
 import { shareTitle } from "./invites.js";
 
@@ -57,7 +58,7 @@ function card(p, stats, i, twin) {
         ? html`<button type="button" class="btn btn--text btn--icon proj__more" data-action="more" data-slug="${p.slug}" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${p.name}">${icon("more-horizontal")}</button>`
         : ""
     }</div>
-    ${member || twin ? html`<div class="chips">${member ? chip(`${ownerOf(p)}’s`) : ""}${twin ? html`<span class="chip mono">${twin}</span>` : ""}</div>` : ""}
+    ${member || twin ? html`<div class="chips">${member ? html`${chip(`${ownerOf(p)}’s`)}${p.suspended ? "" : html`<span class="chip">${rightMarkup(p)}</span>`}` : ""}${twin ? html`<span class="chip mono">${twin}</span>` : ""}</div>` : ""}
     ${figure(p, stats)}
     ${stats && !p.suspended ? deck(stats) : ""}
   </article>`;
@@ -147,13 +148,30 @@ export async function render(ctx) {
     );
     return;
   }
-  // a paused project answers 403, so its card says so instead of asking
-  const stats = await Promise.all(
-    projects.map((p) =>
-      p.suspended ? null : api(projectPath(p.slug, "/stats"), { signal: ctx.signal }).catch((e) => (e?.name === "AbortError" ? Promise.reject(e) : null)),
-    ),
-  );
+  const show = async () => {
+    // a paused project answers 403, so its card says so instead of asking
+    const stats = await Promise.all(
+      projects.map((p) =>
+        p.suspended ? null : api(projectPath(p.slug, "/stats"), { signal: ctx.signal }).catch((e) => (e?.name === "AbortError" ? Promise.reject(e) : null)),
+      ),
+    );
+    if (ctx.signal.aborted) return;
+    setHtml(list, html`${projects.map((p, i) => card(p, stats[i], i, twinId(p, projects)))}`);
+  };
+  await show();
   if (ctx.signal.aborted) return;
-  setHtml(list, html`${projects.map((p, i) => card(p, stats[i], i, twinId(p, projects)))}`);
   list.setAttribute("aria-label", `${fmtNumber(projects.length)} ${projects.length === 1 ? "project" : "projects"}`);
+  // The figures again, for the cards that are there: nothing comes in anew, and the keyboard stays.
+  ctx.refresh = async () => {
+    const at = list.contains(document.activeElement) ? document.activeElement.closest(".proj") : null;
+    const i = at ? [...list.children].indexOf(at) : -1;
+    const cls = document.activeElement.classList.contains("proj__more") ? ".proj__more" : ".proj__link";
+    try {
+      await show();
+    } catch {
+      return;
+    }
+    for (const tile of list.children) tile.classList.remove("in");
+    list.children[i]?.querySelector(cls)?.focus({ preventScroll: true });
+  };
 }

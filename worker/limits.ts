@@ -324,8 +324,9 @@ export function writeMetrics(actor: Actor | null): string[] {
 // refused, and neither is deleting, which only takes away what earlier writes were counted for.
 export const isBudgetedWrite = (method: string) => method === "POST" || method === "PUT" || method === "PATCH";
 
-// Refuses the request when the budget of the actor's account or of the instance is used up today.
-export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Actor, now = new Date()): Promise<void> {
+// Refuses the request when the budget of the actor's account or of the instance is used up today, or for
+// one that may go past it, used up that many `times`.
+export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Actor, { times = 1, now = new Date() } = {}): Promise<void> {
   const limits = writeLimits(env);
   const [instanceMetric, accountMetric] = writeMetrics(actor);
   const { results } = await db
@@ -333,11 +334,11 @@ export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Act
     .bind(utcDay(now), instanceMetric, accountMetric)
     .all<{ metric: string; used: number }>();
   const used = (metric: string) => results.find((r) => r.metric === metric)?.used ?? 0;
-  if (used(accountMetric) >= limits.account) {
+  if (used(accountMetric) >= times * limits.account) {
     const whose = actor.type === "user" ? "Your account" : "The account that owns this project";
     throw writeBudgetExceeded("account", whose, limits.account, used(accountMetric), now);
   }
-  if (used(instanceMetric) >= limits.instance) {
+  if (used(instanceMetric) >= times * limits.instance) {
     throw writeBudgetExceeded("instance", "This instance", limits.instance, used(instanceMetric), now);
   }
 }
@@ -384,10 +385,18 @@ function writeBudgetExceeded(
   );
 }
 
-// Adds rows to today's totals of the given metrics, in one statement.
+// Adds rows to today's totals of the given metrics, in one statement. Fewer than none are rows that were
+// taken ahead (WriteMeter.reserve) and not written.
 export async function recordWrites(db: D1Database, metrics: string[], rows: number, now = new Date()): Promise<void> {
-  if (rows < 1 || metrics.length === 0) return;
+  if (!rows || metrics.length === 0) return;
   const day = utcDay(now);
+  if (rows < 0) {
+    await db
+      .prepare(`UPDATE usage_daily SET used = max(0, used + ?) WHERE day = ? AND metric IN (${metrics.map(() => "?").join(", ")})`)
+      .bind(rows, day, ...metrics)
+      .run();
+    return;
+  }
   await db
     .prepare(
       `INSERT INTO usage_daily (day, metric, used) VALUES ${metrics.map(() => "(?, ?, ?)").join(", ")}
@@ -404,6 +413,9 @@ export class WriteMeter {
   private rows = 0;
   private finished = false;
   private pending = false;
+  // the day that rows were taken from ahead, which gets back what is not written
+  private day: Date | undefined;
+  private release: (() => void) | undefined;
   private readonly metrics: string[];
   // plain fields, not constructor parameter properties: Node runs this file's tests by stripping
   // the types, which only removes syntax that erases cleanly
@@ -436,17 +448,44 @@ export class WriteMeter {
     );
   }
 
+  // Takes `rows` from today's budgets before a request writes about that many. checkWriteBudget reads what is
+  // written already, so of many large requests sent at the same time each would pass it, and together they
+  // would go far past the budget. What the request writes in the end replaces them when it finishes.
+  async reserve(env: Bindings, actor: Actor, rows: number, now = new Date()): Promise<void> {
+    const limits = writeLimits(env);
+    const [instance, account] = writeMetrics(actor);
+    const budgets = JSON.stringify([{ metric: instance, limit: limits.instance }, { metric: account, limit: limits.account }]);
+    const taken = await this.db
+      .prepare(
+        `INSERT INTO usage_daily (day, metric, used)
+         SELECT ?1, json_extract(value, '$.metric'), ?2 FROM json_each(?3)
+         WHERE NOT EXISTS (
+           SELECT 1 FROM json_each(?3) l JOIN usage_daily u ON u.day = ?1 AND u.metric = json_extract(l.value, '$.metric')
+           WHERE u.used >= json_extract(l.value, '$.limit'))
+         ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
+      )
+      .bind(utcDay(now), rows, budgets)
+      .run();
+    // used up since the request began, which this says as it says it at the beginning
+    if (!taken.meta?.changes) return checkWriteBudget(this.db, env, actor, { now });
+    this.rows -= rows;
+    this.day = now;
+    // Cloudflare may end a request whose client has left, and then nobody would give the rows back
+    if (!this.release) this.waitUntil(new Promise<void>((resolve) => (this.release = resolve)));
+  }
+
   finish(): void {
     if (this.finished) return;
     this.finished = true;
-    if (this.rows > 0) this.waitUntil(this.flush());
+    if (this.rows || this.release) this.waitUntil(this.flush().then(this.release));
   }
 
   private async flush(): Promise<void> {
-    const rows = this.rows;
+    const { rows, day } = this;
     this.rows = 0;
+    this.day = undefined;
     try {
-      await recordWrites(this.db, this.metrics, rows);
+      await recordWrites(this.db, this.metrics, rows, day);
     } catch {
       // the totals stay a little low; the budget is a guard, not a bill
     }

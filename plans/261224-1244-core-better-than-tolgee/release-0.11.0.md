@@ -1,0 +1,87 @@
+# 0.11.0: strings delivered to the app, the React package, the comparison
+
+Status: designed. Part of [plan.md](plan.md). The package itself is done on the branch `wt/react`; its `EDITING.md` is the contract for editing on a page.
+
+## Done means
+
+1. A project has up to 10 deliveries, on every plan. Each one is a public address with the strings of chosen languages, namespaces, tags and states, in any format that holds one language in a file.
+2. A changed string is at the address within 60 seconds, measured on the live site 20 times, at the edge and in a browser that had the older file.
+3. An older version comes back with one press and stays until somebody goes on. Measured the same way.
+4. The address answers when the app of locodeck does not: a Worker of its own that knows no database.
+5. `@locodeck/react` is on npm. A Next.js app built for production shows strings from a delivery, and somebody with the right to it changes one on the page with nothing but their sign-in. Its size is measured the same way as Tolgee's.
+6. Self-hosting works with what is there today: the instance serves the same address itself, out of the bucket it has.
+7. The comparison page, README, pricing and docs say what is there, and where Tolgee is still better. Every claim about Tolgee names the page of their docs and the day it was read.
+8. Suite, isolated review, merge, deploy, checks on the live site, MCP Registry.
+
+## Delivery
+
+### The address
+
+- Hosted: `https://cdn.locodeck.app/p/<key>/vi.json`, `/p/<key>/checkout/vi.json` for a namespace other than `default`, `/p/<key>/index.json` with the version and all files. Self-hosted: the same path at the instance.
+- `<key>` is random (128 bits) and says nothing about the project. A new one can be made; the old address is gone within a minute.
+- Every answer, also a 404 and a 304, has `access-control-allow-origin: *`. An `ETag` for each file, `cache-control: public, max-age=15, must-revalidate`, `x-content-type-options: nosniff`. GET, HEAD and OPTIONS only.
+- What is published is public, and the dashboard says so before the first delivery is made. Descriptions, notes, people and states are never in it.
+
+### What is stored
+
+Files stand in R2 under their hash, so an unchanged file is stored once, and a version is a list of names and hashes:
+
+```
+d/<delivery id>/f/<sha-256>       a file
+d/<delivery id>/v/<number>.json   a version: { version, time, languages, files: { "vi.json": hash } }
+k/<key>                           { delivery, version }: the one that is live
+```
+
+- Publishing writes files, then the version, then `k/<key>`, so nobody ever sees half a version.
+- The Worker of the address keeps `k/<key>` for 10 seconds and files for good, in the cache of its location.
+- The last 50 versions of the last 90 days can be brought back, and the live one always stays. The hourly job deletes the rest, with the files that no version names any more. A delivery or project that goes takes everything along.
+
+### When it is published
+
+- Each change that can touch a delivery notes it (`dirty_since`), wherever it comes from: the API, an import, automatic translation, a bulk action, undo, the trash, a renamed tag, a language that goes. One function does that, and a test goes through every route that writes.
+- After the answer the same request waits 3 seconds for more changes, claims the delivery, builds what changed and publishes. Whoever finds it claimed leaves it. Something that changed meanwhile is published by the one who holds the claim.
+- A job every minute publishes what was left behind by a request that ended early.
+- Nothing is published when all hashes are the same.
+- Building reads the strings of the project. An account may read 50 million rows a day for it; past that its deliveries go out every 15 minutes, and the page says so.
+- A delivery can be set to publish by hand only.
+
+### Back to an older version
+
+`k/<key>` points to that version, and the delivery is held there: changes are gathered, and nothing goes out until somebody presses Go on. The page shows that in large type, since a text that does not appear is the first thing people will ask about.
+
+### API
+
+| | |
+|---|---|
+| `GET, POST /projects/{slug}/deliveries` | `{ name, languages, namespaces, tag, state, format, automatic }`, answers `{ id, url, version, published_at, held, ... }` |
+| `PATCH, DELETE .../deliveries/{id}` | `new_address: true` makes another key |
+| `POST .../deliveries/{id}/publish` | now |
+| `GET .../deliveries/{id}/versions` | number, time, how many files and strings changed, who |
+| `POST .../deliveries/{id}/versions/{number}/live` | brings it back and holds it there |
+| `POST .../deliveries/{id}/resume` | goes on with the newest |
+
+Reading them takes `view`, everything else `manage`. The event `delivery.published` goes to webhooks. CLI: `locodeck delivery` with `list`, `add`, `set`, `publish`, `versions`, `back`, `resume`, `rm`. MCP: `list_deliveries`, `create_delivery`, `publish_delivery`, `bring_back_version`; no tool deletes one.
+
+### Limits
+
+- 10 deliveries in a project, 25 MB in a version.
+- The Worker of the address limits one client address to 300 requests in 10 seconds at a location.
+
+## The window for editing
+
+`/edit`, as `packages/react/EDITING.md` says. New: `project_sites` with the sites that use a project (origin, who added it, when), in the settings of the project, `GET, POST, DELETE /projects/{slug}/sites` with `manage`. The window is a small page of the dashboard with its sign-in, without the rail.
+
+## Pieces
+
+| Piece | Owns |
+|---|---|
+| Delivery, server | the migration, `worker/delivery/`, `worker/routes/deliveries.ts`, `cdn/` with the Worker of the address, the hourly job and the one each minute |
+| Editing, server and window | sites, `/edit` |
+| Dashboard | the page Delivery, sites in the settings |
+| CLI, MCP, OpenAPI, docs | as before |
+| Package | checked in a Next.js app against a real delivery, then published |
+| Comparison | `site/compare/tolgee.md`, README, pricing, home page |
+
+## Deploying
+
+New in the account, as the owner was told: the bucket `locodeck-delivery`, the Worker `locodeck-cdn`, and `cdn.locodeck.app`. The migration only adds.

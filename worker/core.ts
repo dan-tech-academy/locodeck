@@ -13,13 +13,16 @@ import {
   type WordsCell,
   type WordsChange,
 } from "./plans.ts";
+import { tagStrings } from "./key-tags.ts";
+import { FULL_ACCESS, readAccess } from "./permissions.ts";
+import type { Access } from "./permissions.ts";
 import type { Bindings } from "./types.ts";
 import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 
 // What the caller is in a project: its owner, a member of the owner's team working in it, or null
 // for a project API key, which belongs to the project.
 export type ProjectRole = "owner" | "member" | null;
-export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; about: string; role: ProjectRole };
+export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; about: string; role: ProjectRole; access: Access };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
 
@@ -34,6 +37,9 @@ export const SEAT_SUSPENDED_MESSAGE =
  * `allowSuspended` (leaving the project). The membership query runs only for a caller who is not the
  * owner, so an owner's requests cost what they did before teams. Whatever a member writes counts
  * against the owner's plan, as every write path charges project.owner_id.
+ *
+ * `access` is what the caller may do in it now (worker/permissions.ts): reading is for everyone who gets
+ * the project, and a route that writes asks for the right it takes.
  */
 export async function getProjectForActor(
   env: Bindings,
@@ -45,51 +51,62 @@ export async function getProjectForActor(
   const found = await db
     .prepare("SELECT id, slug, name, owner_id, auto_mt, about FROM projects WHERE slug = ?")
     .bind(slug)
-    .first<Omit<Project, "role">>();
+    .first<Omit<Project, "role" | "access">>();
   if (!found) throw err(404, "not_found", "Project not found");
   if (actor.type !== "user") {
     if (actor.projectId !== found.id) throw err(403, "forbidden", "API key does not belong to this project");
-    return { ...found, role: null };
+    return { ...found, role: null, access: actor.access };
   }
-  if (found.owner_id === actor.userId) return { ...found, role: "owner" };
+  if (found.owner_id === actor.userId) return { ...found, role: "owner", access: FULL_ACCESS };
   const member = await db
     .prepare(
-      `SELECT ${memberSeatSql("tm", "a")}
+      `SELECT pm.permission, pm.languages, ${memberSeatSql("tm", "a")}
        FROM project_members pm
        JOIN team_members tm ON tm.owner_id = ?1 AND tm.user_id = pm.user_id
        LEFT JOIN account_plans a ON a.user_id = tm.owner_id
        WHERE pm.project_id = ?2 AND pm.user_id = ?3`,
     )
     .bind(found.owner_id, found.id, actor.userId)
-    .first<MemberSeat>();
+    .first<MemberSeat & { permission: string; languages: string | null }>();
   if (!member) throw err(404, "not_found", "Project not found");
   if (!options.allowSuspended && memberSuspended(member, billingEnabled(env))) {
     throw err(403, "seat_suspended", SEAT_SUSPENDED_MESSAGE);
   }
-  return { ...found, role: "member" };
+  return { ...found, role: "member", access: readAccess(member) };
 }
 
 // ---------- what members create: project API keys and webhooks ----------
 
 // A project API key or a webhook records who created it (created_by). One the owner created, or one
 // from before creators were recorded (NULL), always works. One a member of the owner's team created
-// works only while that member could make the same request themselves (getProjectForActor): while
-// they work in the project and their seat is not suspended. Removing them from the project or the
-// team, their leaving and a suspension pause it; nothing is deleted, so it works again once they
-// have access again, and the owner or a member can delete it meanwhile.
+// works only while that member could reach the project themselves (getProjectForActor): while they work
+// in it and their seat is not suspended. Removing them from the project or the team, their leaving and a
+// suspension pause it; nothing is deleted, so it works again once they have access again, and the
+// owner or a member who may manage the project can delete it meanwhile.
+//
+// A key does at most what its creator may do in the project now (creatorRights), so a right that is
+// taken from them is taken from their keys with the next request. A webhook only tells its URL what
+// everyone in the project may read, so it is delivered to whatever its creator's right is.
 export type CreatorAccess = "active" | "removed" | "suspended";
 
 // SQL: the joins that find the creator's place in the project, for a query naming the row whose
 // column `column` holds the creator `row` and its project `project` (with id and owner_id). With
 // CREATOR_COLUMNS_SQL, and that column selected as created_by, they read a CreatorRow; nothing joins
-// for a row the owner created.
+// for a row the owner created, whose creator_ columns are NULL.
 export const creatorJoinsSql = (row: string, project: string, column = "created_by"): string =>
   `LEFT JOIN project_members cpm ON cpm.project_id = ${project}.id AND cpm.user_id = ${row}.${column}
      AND ${row}.${column} <> ${project}.owner_id
    LEFT JOIN team_members ctm ON ctm.owner_id = ${project}.owner_id AND ctm.user_id = cpm.user_id
    LEFT JOIN account_plans cap ON cap.user_id = ctm.owner_id`;
-export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, ${memberSeatSql("ctm", "cap")}`;
-export type CreatorRow = MemberSeat & { created_by: string | null; owner_id: string; creator_member: string | null };
+export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, cpm.permission AS creator_permission,
+  cpm.languages AS creator_languages, ${memberSeatSql("ctm", "cap")}`;
+export type CreatorRow = MemberSeat & {
+  created_by: string | null;
+  owner_id: string;
+  creator_member: string | null;
+  creator_permission: string | null;
+  creator_languages: string | null;
+};
 
 // What someone is called where their id is still on record but their account is gone.
 export const DELETED_ACCOUNT = "Deleted account";
@@ -112,6 +129,14 @@ export function creatorAccess(row: CreatorRow, enforced: boolean): CreatorAccess
   return memberSuspended(row, enforced) ? "suspended" : "active";
 }
 
+// What the creator of a key may do in the project now, from a CreatorRow: everything for the owner and for
+// a key from before creators were recorded. Someone who is out of the project has nothing but reading
+// here, and creatorAccess says that their key does not work at all.
+export function creatorRights(row: CreatorRow): Access {
+  if (row.created_by === null || row.created_by === row.owner_id) return FULL_ACCESS;
+  return readAccess({ permission: row.creator_permission ?? "view", languages: row.creator_languages });
+}
+
 // Renaming or deleting a project and managing its members are the owner's: a member gets 403.
 // `action` completes "Only the project's owner can ...".
 export function requireOwner(project: Project, action: string): void {
@@ -125,6 +150,25 @@ export async function getLanguage(db: D1Database, projectId: string, tag: string
     .first<Language>();
   if (!lang) throw err(404, "not_found", `Language '${tag}' not found`);
   return lang;
+}
+
+/** The languages with these tags, each once and in their order; 404 names the first that the project has not. */
+export async function getLanguages(db: D1Database, projectId: string, tags: string[]): Promise<Language[]> {
+  const { results } = await db
+    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ?")
+    .bind(projectId)
+    .all<Language>();
+  // tags are told apart without regard to case, as in the database, and ASCII
+  const byTag = new Map(results.map((l) => [l.tag.toLowerCase(), l]));
+  return [
+    ...new Set(
+      tags.map((tag) => {
+        const language = byTag.get(tag.toLowerCase());
+        if (!language) throw err(404, "not_found", `Language '${tag}' not found`);
+        return language;
+      }),
+    ),
+  ];
 }
 
 export async function getBaseLanguage(db: D1Database, projectId: string): Promise<Language> {
@@ -168,16 +212,21 @@ const nextState = (newText: string, givenState: string, text: string, state: str
 // only one that is still empty, so a translation someone saved since the read stays.
 const mayChange = (onlyMissing: string, text: string) => `(${onlyMissing} = 0 OR ${text} = '')`;
 
-// A cell that was missing when the write was planned. Another request may have saved it since.
+// A cell that was missing when the write was planned. Another request may have saved it since, or moved
+// its key to the trash: then nothing is written, as the text would belong to no string.
 // Every statement that sets a text sets its words (?8) too: the count while billing is on, else
 // NULL, so a count from an earlier text never outlives it.
 const INSERT_CELL = `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words)
-  VALUES (?1, ?2, ?3, ?4, CASE WHEN ?4 = '' THEN 'untranslated' ELSE COALESCE(?5, 'translated') END, ?6, ?7, ?8)
+  SELECT ?1, ?2, ?3, ?4, CASE WHEN ?4 = '' THEN 'untranslated' ELSE COALESCE(?5, 'translated') END, ?6, ?7, ?8
+  WHERE EXISTS (SELECT 1 FROM keys WHERE id = ?2)
   ON CONFLICT (key_id, language_id) DO NOTHING`;
-// The history of the cell, written before the update below so that it holds the text the update
-// replaces: the row this write inserted (?2, no old text), or a row it is about to change.
-const RECORD_CELL = `INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name)
-  SELECT ?1, t.id, CASE WHEN t.id = ?2 THEN NULL ELSE t.text END, ?3, ?4, ?5, ?6 FROM translations t
+// The history of the cell, written before the update below so that it holds what the update replaces: the
+// row this write inserted (?2, nothing before it), or a row it is about to change.
+const RECORD_CELL = `INSERT INTO translation_history
+    (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, operation_id, old_state, old_mt, old_words)
+  SELECT ?1, t.id, CASE WHEN t.id = ?2 THEN NULL ELSE t.text END, ?3, ?4, ?5, ?6, ?11,
+    CASE WHEN t.id = ?2 THEN NULL ELSE t.state END, CASE WHEN t.id = ?2 THEN NULL ELSE t.mt END, CASE WHEN t.id = ?2 THEN NULL ELSE t.words END
+  FROM translations t
   WHERE t.key_id = ?7 AND t.language_id = ?8
     AND (t.id = ?2 OR (${mayChange("?10", "t.text")} AND (t.text <> ?3 OR t.state <> ${nextState("?3", "?9", "t.text", "t.state")})))`;
 // A row this write did not insert, when the write changes it.
@@ -190,10 +239,16 @@ const UPDATE_CELL = `UPDATE translations SET text = ?1, words = ?8, state = ${ne
 type Cell = { keyId: string; languageId: string; text: string; mt: number };
 const insertCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null) =>
   db.prepare(INSERT_CELL).bind(id, it.keyId, it.languageId, it.text, state, it.mt, now, words);
-const recordCell = (db: D1Database, id: string, it: Cell, by: HistoryActor, state: string | null, fills: 0 | 1) =>
-  db.prepare(RECORD_CELL).bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills);
+const recordCell = (db: D1Database, id: string, it: Cell, by: HistoryActor, state: string | null, fills: 0 | 1, part?: OperationPart) =>
+  db
+    .prepare(RECORD_CELL)
+    .bind(`${part?.stamp ?? ""}${uuid()}`, id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills, part?.id ?? null);
 const updateCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null, fills: 0 | 1) =>
   db.prepare(UPDATE_CELL).bind(it.text, state, it.mt, now, it.keyId, it.languageId, id, words, fills);
+
+// What of an action on many strings (worker/operations.ts) one write is: the history entries it makes are the
+// operation's, and their ids start with the write's stamp.
+export type OperationPart = { id: string; stamp: string };
 
 /**
  * Stores machine translations with their history in one transaction, each only where the cell is missing or
@@ -253,7 +308,8 @@ type TranslationPlan = {
  * store NULL.
  *
  * With `onlyMissing`, the write fills cells that are missing or empty and keeps every other text. That
- * too is decided when the statements run, for the words as well.
+ * too is decided when the statements run, for the words as well, and so is whether the key is still there:
+ * nothing is written for one that is in the trash by then.
  */
 async function planTranslationWrites(
   db: D1Database,
@@ -261,6 +317,7 @@ async function planTranslationWrites(
   by: HistoryActor,
   account: WordsAccount | null,
   onlyMissing = false,
+  part?: OperationPart,
 ): Promise<TranslationPlan> {
   const pair = (keyId: string, languageId: string) => `${keyId}\n${languageId}`;
   const languageIds = JSON.stringify([...new Set(items.map((it) => it.languageId))]);
@@ -321,7 +378,7 @@ async function planTranslationWrites(
       insertAt = cellStatements.length;
       cellStatements.push(insertCell(db, id, it, given, now, words));
     }
-    cellStatements.push(recordCell(db, id, it, by, given, fills));
+    cellStatements.push(recordCell(db, id, it, by, given, fills, part));
     written.push({ insertAt, updateAt: cellStatements.length });
     cellStatements.push(updateCell(db, id, it, given, now, words, fills));
   }
@@ -372,17 +429,19 @@ export async function currentTexts(db: D1Database, languageId: string, keyIds: s
  * Idempotent bulk upsert of translations in any number of languages, in one transaction. Returns
  * what happened to each item, in order. Records history for inserts and updates. `account` is the
  * project owner's words account (wordsAccount), null when billing is off. With `onlyMissing` it fills
- * cells that are missing or empty, and keeps every other text.
+ * cells that are missing or empty, and keeps every other text. As part of an operation, `record` stores
+ * the operation at the end of the transaction.
  */
 export async function upsertTranslations(
   db: D1Database,
   items: TranslationWrite[],
   by: HistoryActor,
   account: WordsAccount | null = null,
-  onlyMissing = false,
+  { onlyMissing = false, operation }: { onlyMissing?: boolean; operation?: OperationPart & { record: D1PreparedStatement } } = {},
 ): Promise<WriteOutcome[]> {
-  const plan = await planTranslationWrites(db, items, by, account, onlyMissing);
-  return plan.outcomes(await runBatch(db, plan.statements, plan));
+  const plan = await planTranslationWrites(db, items, by, account, onlyMissing, operation);
+  const statements = plan.statements.length && operation ? [...plan.statements, operation.record] : plan.statements;
+  return plan.outcomes(await runBatch(db, statements, plan));
 }
 
 // `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on.
@@ -407,6 +466,8 @@ export type CellWriteOptions = {
   createKeys?: boolean;
   // write nothing, and answer what would happen
   dryRun?: boolean;
+  // for the keys that the write creates
+  tags?: string[];
 };
 
 const keyName = (namespace: string, key: string) => JSON.stringify([namespace, key]);
@@ -417,11 +478,22 @@ const DESCRIBE_CHUNK = 250;
 const DESCRIBE_KEYS = `UPDATE keys SET description = json_extract(j.value, '$[1]') FROM json_each(?) j
   WHERE keys.id = json_extract(j.value, '$[0]') AND keys.description = ''`;
 
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// Whether a statement failed because a string already has the name it gives one.
+export const nameTaken = (e: unknown): boolean => /UNIQUE constraint failed: keys\./.test(messageOf(e));
+
+// Fails, and with it its batch, when one of these keys (a JSON array of IDs) is gone, by adding a key of no
+// project. Without this a write would lose the texts of a key that is moved to the trash meanwhile.
+const KEYS_STAY = `INSERT INTO keys (id, project_id, namespace, key) SELECT '', NULL, '', ''
+  WHERE EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT EXISTS (SELECT 1 FROM keys k WHERE k.id = j.value))`;
+const keyGone = (e: unknown): boolean => /NOT NULL constraint failed: keys\.project_id/.test(messageOf(e));
+
 /**
  * Upserts translations of keys named by namespace and key, and creates the keys that do not exist.
  * The keys, the translations and their history go out in one batch, which D1 runs as one
  * transaction: the write happens in full or not at all. When another request creates one of the
- * keys first, the transaction fails on the key's unique name and the write is planned again from a
+ * keys first, or moves one to the trash, the transaction fails and the write is planned again from a
  * fresh read; after three such failures in a row it gives up with 409. `account` is the project
  * owner's words account (wordsAccount), null when billing is off: with one, a write that would take
  * it over its plan's words is refused with 402 plan_limit and writes nothing, also when other
@@ -439,9 +511,9 @@ export async function writeCells(
     try {
       return await writeCellsOnce(db, projectId, cells, by, account, options);
     } catch (e) {
-      if (!/UNIQUE constraint failed: keys\./.test(e instanceof Error ? e.message : String(e))) throw e;
+      if (!nameTaken(e) && !keyGone(e)) throw e;
       if (attempt === 3) {
-        throw err(409, "conflict", "Other requests kept creating the same keys meanwhile; nothing was written. Send the request again.");
+        throw err(409, "conflict", "Other requests kept creating or deleting the same keys meanwhile; nothing was written. Send the request again.");
       }
     }
   }
@@ -453,7 +525,7 @@ async function writeCellsOnce(
   cells: CellWrite[],
   by: HistoryActor,
   account: WordsAccount | null,
-  { onlyMissing = false, createKeys = true, dryRun = false }: CellWriteOptions,
+  { onlyMissing = false, createKeys = true, dryRun = false, tags = [] }: CellWriteOptions,
 ): Promise<CellWriteResult> {
   const names = [...new Map(cells.map((c) => [keyName(c.namespace, c.key), [c.namespace, c.key]])).values()];
   const descriptions = new Map(cells.flatMap((c) => (c.description ? [[keyName(c.namespace, c.key), c.description] as const] : [])));
@@ -462,8 +534,9 @@ async function writeCellsOnce(
   for (let i = 0; i < names.length; i += D1_LIST_CHUNK) {
     const rows = await db
       .prepare(
+        // CROSS JOIN looks each name up; without it SQLite may compare every key of the project with every name
         `SELECT k.id, k.namespace, k.key, k.description = '' AS bare FROM json_each(?) j
-         JOIN keys k ON k.project_id = ? AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`,
+         CROSS JOIN keys k ON k.project_id = ? AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`,
       )
       .bind(JSON.stringify(names.slice(i, i + D1_LIST_CHUNK)), projectId)
       .all<{ id: string; namespace: string; key: string; bare: number }>();
@@ -474,23 +547,24 @@ async function writeCellsOnce(
       if (r.bare && description) toDescribe.push([r.id, description]);
     }
   }
+  const known = [...keyIds.values()];
   const created = new Set<string>();
-  const keyInserts: D1PreparedStatement[] = [];
+  const keyWrites: D1PreparedStatement[] = [];
   for (const [namespace, key] of names) {
     const name = keyName(namespace, key);
     if (keyIds.has(name) || !createKeys) continue;
     const id = uuid();
     keyIds.set(name, id);
     created.add(name);
-    keyInserts.push(
+    keyWrites.push(
       db
         .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, ?)")
         .bind(id, projectId, namespace, key, descriptions.get(name) ?? ""),
     );
   }
-  const keyUpdates: D1PreparedStatement[] = [];
+  if (created.size && tags.length) keyWrites.push(tagStrings([...created].map((name) => keyIds.get(name)!), tags).on(db));
   for (let i = 0; i < toDescribe.length; i += DESCRIBE_CHUNK) {
-    keyUpdates.push(db.prepare(DESCRIBE_KEYS).bind(JSON.stringify(toDescribe.slice(i, i + DESCRIBE_CHUNK))));
+    keyWrites.push(db.prepare(DESCRIBE_KEYS).bind(JSON.stringify(toDescribe.slice(i, i + DESCRIBE_CHUNK))));
   }
   // the key of each cell; undefined for one that does not exist and is not created
   const ids = cells.map((c) => keyIds.get(keyName(c.namespace, c.key)));
@@ -504,9 +578,8 @@ async function writeCellsOnce(
     account,
     onlyMissing,
   );
-  const outcomes = dryRun
-    ? plan.expected
-    : plan.outcomes((await runBatch(db, [...keyInserts, ...keyUpdates, ...plan.statements], plan)).slice(keyInserts.length + keyUpdates.length));
+  if (plan.statements.length && known.length) keyWrites.push(db.prepare(KEYS_STAY).bind(JSON.stringify(known)));
+  const outcomes = dryRun ? plan.expected : plan.outcomes((await runBatch(db, [...keyWrites, ...plan.statements], plan)).slice(keyWrites.length));
   let next = 0;
   return { outcomes: ids.map((id) => (id === undefined ? "skipped" : outcomes[next++])), keyIds, created, described: toDescribe.length };
 }
@@ -548,4 +621,13 @@ export function actorLabel(actor: Actor | null): HistoryActor {
     return { actorType: "user", actorId: actor.userId, actorName: null };
   }
   return { actorType: "api_key", actorId: actor.apiKeyId, actorName: null };
+}
+
+/**
+ * Who did something, for the answer to `reader`. Project keys can stand in a public page, so only people
+ * who work in the project see the names of the others. `user_name` is the name of the account now.
+ */
+export function actorView(row: { actor_type: string; actor_id: string | null; actor_name: string | null; user_name: string | null }, reader: Actor) {
+  if (row.actor_type !== "user") return { type: row.actor_type, name: row.actor_name };
+  return { type: row.actor_type, name: reader.type === "user" && row.actor_id ? (row.user_name ?? DELETED_ACCOUNT) : null };
 }

@@ -13,6 +13,7 @@ let billingPromise = null;
 let configPromise = null;
 const projectCache = new Map();
 const listeners = new Set();
+let takenBackHandler = () => {};
 
 export function onSessionChange(fn) {
   listeners.add(fn);
@@ -143,6 +144,17 @@ export function invalidateProject(slug) {
 export function invalidateProjects() {
   projectsPromise = null;
   emit();
+}
+
+// An action on a project's strings can be taken back from its message on any page. Whoever does it says so
+// here, and app.js brings up to date what is on the page by then.
+export function onTakenBack(fn) {
+  takenBackHandler = fn;
+}
+
+export function takenBack(slug) {
+  invalidateProject(slug);
+  return takenBackHandler(slug);
 }
 
 // After a project is deleted: drop it from both caches and notify once, so listeners see it as

@@ -870,7 +870,7 @@ test("login --project asks for a new key when the saved one cannot write, and th
 
   const replaced = config().api_keys[BASE]["pull-only"];
   assert.notEqual(replaced, reader.body.key);
-  assert.deepEqual((await api("/v1/projects/pull-only", { token: replaced })).body.access, { scopes: ["read", "write"] });
+  assert.deepEqual((await api("/v1/projects/pull-only", { token: replaced })).body.access, { scopes: ["read", "write"], permission: "manage", languages: null });
   // the setup's next steps work with it, and a login run again keeps it
   const added = keep(await run("languages", "add", "fr", "--project", "pull-only"));
   assert.equal(added.status, 0, added.stderr);
@@ -1115,7 +1115,7 @@ test("login --project keeps a saved key that may translate unless --replace says
   assert.deepEqual(JSON.parse(done.stdout).scopes, ["read", "write"]);
   const replaced = config().api_keys[BASE]["mt-reader"];
   assert.notEqual(replaced, translator.body.key);
-  assert.deepEqual((await api("/v1/projects/mt-reader", { token: replaced })).body.access, { scopes: ["read", "write"] });
+  assert.deepEqual((await api("/v1/projects/mt-reader", { token: replaced })).body.access, { scopes: ["read", "write"], permission: "manage", languages: null });
   for (const text of outputs) {
     assert.ok(!text.includes(replaced) && !text.includes(translator.body.key), "no key is printed");
   }

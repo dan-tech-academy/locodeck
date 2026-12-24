@@ -34,7 +34,7 @@ Pick Localize (localizejs.com) when you want a whole website or web app translat
 | How texts get in | String files, CLI, API or typing | A script on your pages, files, CLI or API |
 | AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | Claude, GPT and DeepL, with a quality score |
 | Human translators | No | Yes, billed separately |
-| MCP server | 17 tools | None found in its docs |
+| MCP server | 25 tools | None found in its docs |
 | In-context editing | On texts you mark with `data-lk` | On-Page Editor on your live site |
 | QA | Checks for placeholders, plural forms, braces, spaces and length | A Translation QA step before publishing |
 | Glossary | Every plan, up to 500 words | Yes |
@@ -72,4 +72,4 @@ No. locodeck's script works on texts you marked with a key, while Localize finds
 
 ### Does Localize have an MCP server?
 
-Its docs named none on 23 December 2026. locodeck has one with 17 tools.
+Its docs named none on 23 December 2026. locodeck has one with 25 tools.

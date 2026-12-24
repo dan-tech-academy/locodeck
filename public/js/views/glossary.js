@@ -1,7 +1,8 @@
 // The glossary: words that are never translated, and words that always read the same. AI follows it,
 // and an open string shows which of its words it holds. A word is added above the list and changed
-// where it stands.
+// where it stands, by whoever may edit; for everybody else it is a list to read.
 import { api, projectPath } from "../api.js";
+import { may, mayWrite, writable } from "../rights.js";
 import { termKey } from "../terms.js";
 import { debounce, el, fmtNumber, fold, html, nextId, plural, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -46,23 +47,28 @@ export function findWords(entries, q) {
 const wordChip = (l, text) =>
   html`<span class="chip chip--lang ${langClass(l.tag)}">${langShape(l.tag, { own: false })}<span class="sr-only">${languageName(l.tag)}: </span><span lang="${l.tag}" dir="auto">${text}</span></span>`;
 
-// `languages` are those of the project without its base language, in their order.
-export function wordRow(entry, languages) {
+// `languages` are those of the project without its base language, in their order. A word that cannot be
+// changed is no button.
+export function wordRow(entry, languages, { edits = true } = {}) {
   const said = entry.keep ? chip("Never translated") : languages.filter((l) => entry.translations[l.tag]).map((l) => wordChip(l, entry.translations[l.tag]));
-  return html`<div class="word__say"><button type="button" class="word__term" data-edit aria-label="Edit ${entry.term}">${entry.term}</button>${entry.note ? html`<span class="t-label">${entry.note}</span>` : ""}</div>
+  const term = edits ? html`<button type="button" class="word__term" data-edit aria-label="Edit ${entry.term}">${entry.term}</button>` : html`<b class="word__term">${entry.term}</b>`;
+  return html`<div class="word__say">${term}${entry.note ? html`<span class="t-label">${entry.note}</span>` : ""}</div>
     <div class="word__in">${said}</div>
-    <button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="More for ${entry.term}">${icon("more-horizontal")}</button>`;
+    ${edits ? html`<button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="More for ${entry.term}">${icon("more-horizontal")}</button>` : ""}`;
 }
 
-export function wordForm(entry, languages) {
+// `languages` are the ones whose texts may be written, and `shut` those of the project that may not. A word
+// that has a text in one of these cannot become one that is never translated, which would clear it.
+export function wordForm(entry, languages, { shut = [] } = {}) {
   const id = nextId("word");
   const keep = Boolean(entry?.keep);
+  const keeps = !shut.some((l) => entry?.translations[l.tag]);
   return makerForm({
     fields: html`<div class="word__what">
         <label class="field field--block"><span class="field__label">Word</span><input name="term" value="${entry?.term}" placeholder="stop" maxlength="100" autocomplete="off" autocapitalize="off" /></label>
         <label class="field field--block"><span class="field__label">Note</span><input name="note" value="${entry?.note}" placeholder="Where a bus stops" maxlength="200" autocomplete="off" /></label>
       </div>
-      <div class="word__keep">${switchButton({ id, checked: keep, label: "Never translated", attrs: "data-keep" })}<label for="${id}">Never translated</label></div>
+      ${keeps ? html`<div class="word__keep">${switchButton({ id, checked: keep, label: "Never translated", attrs: "data-keep" })}<label for="${id}">Never translated</label></div>` : ""}
       <div class="word__langs" ${keep ? html`hidden` : ""}>${languages.map(
         (l) => html`<label class="field ${langClass(l.tag)}">${langShape(l.tag, { own: false })}<span class="field__label">${langName(l)}</span><input name="in:${l.tag}" value="${entry?.translations[l.tag]}" lang="${l.tag}" dir="auto" maxlength="100" autocomplete="off" autocapitalize="off" /></label>`,
       )}</div>`,
@@ -91,6 +97,9 @@ export async function render(ctx) {
   if (!loaded) return;
   const [project, { data, limit }] = loaded;
   const languages = project.languages.filter((l) => !l.is_base);
+  const edits = may(project.access, "edit");
+  const mine = writable(project.access, languages);
+  const shut = project.languages.filter((l) => !mayWrite(project.access, l));
   let entries = data;
   let q = "";
   ctx.setTitle("Glossary", project.name);
@@ -121,14 +130,14 @@ export async function render(ctx) {
     }
     const shows = JSON.stringify(entry);
     if (!isOpen(row) && drawn.get(row) !== shows) {
-      setHtml(row, wordRow(entry, languages));
+      setHtml(row, wordRow(entry, languages, { edits }));
       drawn.set(row, shows);
     }
     return row;
   };
   const paintTop = () => {
     const open = !make.hidden;
-    const state = open ? "open" : entries.length >= limit ? "full" : entries.length ? "new" : "none";
+    const state = !edits ? "none" : open ? "open" : entries.length >= limit ? "full" : entries.length ? "new" : "none";
     if (top.dataset.state === state) return;
     top.dataset.state = state;
     const focused = top.contains(document.activeElement);
@@ -171,6 +180,8 @@ export async function render(ctx) {
     slot.dataset.kind = kind;
     if (kind === "match") {
       setHtml(slot, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: "No match", actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>Show all</button>` }));
+    } else if (kind === "words" && !edits) {
+      setHtml(slot, emptyState({ icon: "book-open", shape: "clover", palette: "lime", title: "No words yet" }));
     } else if (kind === "words") {
       setHtml(slot, emptyState({ icon: "book-open", shape: "clover", palette: "lime", title: "Your own words", text: "Names that AI must not translate, and words it should always translate your way.", actions: html`<button type="button" class="btn btn--lang btn--lg" data-new>${icon("plus")}<span>New word</span></button>` }));
     } else slot.replaceChildren();
@@ -192,8 +203,8 @@ export async function render(ctx) {
   const read = (form) => ({
     term: form.elements.term.value.trim(),
     note: form.elements.note.value.trim(),
-    keep: form.querySelector("[data-keep]").getAttribute("aria-checked") === "true",
-    translations: Object.fromEntries(languages.map((l) => [l.tag, form.elements[`in:${l.tag}`].value.trim()])),
+    keep: form.querySelector("[data-keep]")?.getAttribute("aria-checked") === "true",
+    translations: Object.fromEntries(mine.map((l) => [l.tag, form.elements[`in:${l.tag}`].value.trim()])),
   });
   const store = async (form, entry) => {
     const now = read(form);
@@ -220,7 +231,7 @@ export async function render(ctx) {
   };
   const wireKeep = (form) => {
     const flip = form.querySelector("[data-keep]");
-    flip.addEventListener("click", () => {
+    flip?.addEventListener("click", () => {
       const on = flip.getAttribute("aria-checked") !== "true";
       flip.setAttribute("aria-checked", String(on));
       form.querySelector(".word__langs").hidden = on;
@@ -236,7 +247,7 @@ export async function render(ctx) {
     ctx.root.querySelector("[data-new]:not([disabled])")?.focus({ preventScroll: true });
   };
   const openNew = () => {
-    setHtml(make, wordForm(null, languages));
+    setHtml(make, wordForm(null, mine));
     make.hidden = false;
     paint();
     const form = make.querySelector("form");
@@ -251,7 +262,7 @@ export async function render(ctx) {
         if (entries.length < limit) {
           // it stays open for the next word, with what was typed for it meanwhile
           setBusy(form.querySelector('[type="submit"]'), false);
-          const was = { term: sent.term, note: sent.note, ...Object.fromEntries(languages.map((l) => [`in:${l.tag}`, sent.translations[l.tag]])) };
+          const was = { term: sent.term, note: sent.note, ...Object.fromEntries(mine.map((l) => [`in:${l.tag}`, sent.translations[l.tag]])) };
           for (const [name, text] of Object.entries(was)) if (form.elements[name].value.trim() === text) form.elements[name].value = "";
           paint();
           form.elements.term.focus({ preventScroll: true });
@@ -290,7 +301,7 @@ export async function render(ctx) {
   const edit = (entry) => {
     const row = rows.get(entry.id);
     row.classList.add("is-open");
-    setHtml(row, wordForm(entry, languages));
+    setHtml(row, wordForm(entry, mine, { shut }));
     drawn.delete(row);
     const form = row.querySelector("form");
     const close = () => {

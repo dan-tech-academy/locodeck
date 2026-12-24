@@ -734,13 +734,14 @@ test("collecting a key approved in the browser counts its rows for the project's
   assert.equal(rowsUsed("rows") - before.instance, owner, "and for the instance, once");
 });
 
-test("writes stop at the account's daily budget; reading, deleting and signing out go on", { skip: NEEDS_STATE }, async () => {
+test("writes stop at the account's daily budget; reading, deleting, taking an action back and signing out go on", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("budget");
   const metric = await accountMetric(u.token);
   const slug = await newProject(u.token, "budget");
   const apiKey = (await post(`/v1/projects/${slug}/api-keys`, { name: "writer", scopes: "read,write" }, { token: u.token })).body;
   const other = await newUser("budget-other");
   const createKey = (token) => post(`/v1/projects/${slug}/keys`, { key: "budget.new" }, { token });
+  assert.equal((await post(`/v1/projects/${slug}/keys`, { key: "budget.old" }, { token: u.token })).status, 201);
 
   try {
     setRowsUsed(metric, ACCOUNT_DAILY_WRITES);
@@ -772,8 +773,23 @@ test("writes stop at the account's daily budget; reading, deleting and signing o
     assert.equal(tool.body.result.isError, true);
     assert.match(tool.body.result.content[0].text, /\(quota_exceeded\)/);
 
-    // reading, deleting and signing out are never refused, and other accounts are not affected
+    // reading, deleting, taking that back and signing out go on, and other accounts are not affected
     assert.equal((await get(`/v1/projects/${slug}/keys`, { token: u.token })).status, 200);
+    const deleted = await call("DELETE", `/v1/projects/${slug}/keys/budget.old`, { token: u.token });
+    assert.equal(deleted.status, 200);
+    assert.equal((await post(`/v1/projects/${slug}/operations/${deleted.body.operation}/undo`, {}, { token: u.token })).status, 200);
+    assert.equal((await post(`/v1/projects/${slug}/bulk`, { action: "delete", filter: {} }, { token: u.token })).status, 429);
+    // out of the trash too, and both up to twice the budget: deleting and bringing back in turns has an end
+    const again = await call("DELETE", `/v1/projects/${slug}/keys/budget.old`, { token: u.token });
+    const ids = (await get(`/v1/projects/${slug}/trash`, { token: u.token })).body.data.map((k) => k.id);
+    const restore = () => post(`/v1/projects/${slug}/trash/restore`, { ids }, { token: u.token });
+    setRowsUsed(metric, 2 * ACCOUNT_DAILY_WRITES);
+    for (const refused of [await restore(), await post(`/v1/projects/${slug}/operations/${again.body.operation}/undo`, {}, { token: u.token })]) {
+      assert.equal(refused.status, 429);
+      assert.equal(refused.body.error.details.limit, ACCOUNT_DAILY_WRITES);
+    }
+    setRowsUsed(metric, ACCOUNT_DAILY_WRITES);
+    assert.equal((await restore()).body.restored.length, 1);
     assert.equal((await post(`/v1/projects/${slug}/export`, { language: "en", format: "arb" }, { token: u.token })).status, 200);
     assert.equal((await call("DELETE", `/v1/projects/${slug}/api-keys/${apiKey.id}`, { token: u.token })).status, 200);
     const session = await post("/v1/auth/login", { email: u.email, password: u.password });
@@ -784,6 +800,39 @@ test("writes stop at the account's daily budget; reading, deleting and signing o
     d1(`DELETE FROM usage_daily WHERE metric = '${metric}'`);
   }
   assert.equal((await createKey(u.token)).status, 201);
+});
+
+test("large writes sent at the same time do not pass the daily budget together", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("burst");
+  const metric = await accountMetric(u.token);
+  const slug = await newProject(u.token, "burst");
+  const languages = ["vi", "ja", "de", "fr"];
+  for (const tag of languages) assert.equal((await post(`/v1/projects/${slug}/languages`, { tag }, { token: u.token })).status, 201);
+  assert.equal((await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: flat(50, "burst") }, { token: u.token })).status, 200);
+  await delay(1500);
+  const copy = (language) => post(`/v1/projects/${slug}/bulk`, { action: "copy", from: "en", languages: [language], filter: {} }, { token: u.token });
+  try {
+    // room for less than one of them
+    const before = ACCOUNT_DAILY_WRITES - 10;
+    setRowsUsed(metric, before);
+    const answers = await Promise.all(languages.map(copy));
+    assert.deepEqual(answers.map((r) => r.status).sort(), [200, 429, 429, 429]);
+    for (const { body } of answers.filter((r) => r.status === 429)) {
+      assert.deepEqual([body.error.code, body.error.details.scope], ["quota_exceeded", "account"]);
+    }
+    assert.equal(answers.find((r) => r.status === 200).body.changed, 50);
+    // what it took ahead goes back, and what it wrote stays
+    await delay(1500);
+    const wrote = rowsUsed(metric) - before;
+    assert.ok(wrote >= 50 * 3 && wrote <= 50 * 9 + 20, `${wrote} rows for 50 texts`);
+
+    // those that find nothing to do take nothing, and are not in each other's way
+    setRowsUsed(metric, before);
+    const idle = () => post(`/v1/projects/${slug}/bulk`, { action: "unapprove", languages, filter: {} }, { token: u.token });
+    assert.deepEqual((await Promise.all([idle(), idle(), idle(), idle()])).map((r) => [r.status, r.body.changed]), Array(4).fill([200, 0]));
+  } finally {
+    d1(`DELETE FROM usage_daily WHERE metric = '${metric}'`);
+  }
 });
 
 test("writes stop at the instance's daily budget, for every account", { skip: NEEDS_STATE }, async () => {

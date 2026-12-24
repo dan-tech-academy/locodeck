@@ -13,7 +13,7 @@ Press Fill on a language, run `locodeck translate --lang vi` or call the API, an
 ## Fill a language
 
 - In the dashboard: open the project and press Fill on a language. In a project without strings, type a line and press Enter, and it is translated into every language. On Strings, Fill in an open text translates that one, also when it has a translation already.
-- In a terminal: `locodeck translate --lang vi`.
+- In a terminal: `locodeck translate --lang vi`. For [chosen strings](/docs/bulk-actions#change-many-strings) in several languages, `locodeck bulk fill --lang vi,ja --tag release-2`.
 - With an agent: the `machine_translate` tool of the [MCP server](/docs/mcp).
 - With the REST API: `POST /v1/projects/:slug/translate`.
 
@@ -21,7 +21,7 @@ The command, the tool and the API fill one namespace at a time, and the dashboar
 
 ## What you get
 
-A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Read it before you ship it.
+A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Read it before you ship it. To take a whole run back within 24 hours, use [undo](/docs/bulk-actions#take-it-back).
 
 The model is Gemma 4, `@cf/google/gemma-4-26b-a4b-it`, on Cloudflare Workers AI. It does not see your screens or your code.
 
@@ -85,12 +85,15 @@ curl -X POST https://locodeck.app/v1/projects/my-app/translate \
 | `namespace` | The namespace to fill. Without it, `default`. |
 | `limit` | The most keys of this call, up to 100. Without it, 50. |
 | `keys` | Translate these keys, also those that have a translation |
+| `only_missing` | With `keys`: leave the translations that are there |
+| `operation` | The `operation` of an earlier answer. This call is then undone together with that one. |
 | `skip_keys` | Pass over these keys, up to 1,000. Send the ones that failed, or they take the first places of the next call. |
 
 | In the answer | What it says |
 |---|---|
 | `translated` | How many texts were written |
 | `remaining_missing` | How many are still missing. Call again until only keys that failed are left. |
+| `operation` | What an undo takes back, or null when nothing was written |
 | `failed_keys` | Keys without an answer an app could show. Nothing is stored for them, so try again or write them yourself. |
 | `deferred_keys` | Keys that did not fit today's limit or the credits |
 | `mt_quota` | The daily limit with less left, yours or the instance's: `limit`, `used` and `resets_at` |

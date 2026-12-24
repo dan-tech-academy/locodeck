@@ -1,12 +1,13 @@
 // Approve a sign-in that `locodeck login --project <slug>` started in a terminal or an AI agent.
 // Shown without the app shell, like the OAuth consent screen: the user signs in inline when
 // needed, enters or compares the code, sees which project is asked for and what the key may do,
-// then approves or refuses. The key itself goes to the terminal that asked, never to this page.
-import { api, getToken, enc } from "../api.js";
+// then approves or refuses. Someone who may not make keys there can only refuse. The key itself goes to the terminal that asked, never to this page.
+import { api, getToken, isRefused, enc } from "../api.js";
 import { navigate } from "../router.js";
 import { getMe, listProjects, logout } from "../session.js";
 import { answerStage, askMe, askPage } from "../ui/ask.js";
 import { html, fmtRelative } from "../ui/dom.js";
+import { may, rightSays } from "../rights.js";
 import { icon } from "../ui/icons.js";
 import { bones, chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
 import { authForm, modeSwitch } from "./auth.js";
@@ -130,6 +131,53 @@ export async function render(ctx) {
     });
   };
 
+  // Brings the buttons of a request to life.
+  const wireAnswer = () => {
+    const errorEl = ctx.root.querySelector(".oops");
+    const approve = ctx.root.querySelector('[data-action="approve"]');
+    const deny = ctx.root.querySelector('[data-action="deny"]');
+
+    const decide = async (action) => {
+      const yes = action === "approve";
+      const btn = yes ? approve : deny;
+      showErrorBox(errorEl, null);
+      setBusy(btn, true, yes ? "Letting it in" : "Closing");
+      const others = [approve, deny].filter((x) => x && x !== btn);
+      for (const x of others) x.disabled = true;
+      try {
+        const res = await api(`/v1/auth/device/${enc(code)}/${action}`, { method: "POST" });
+        if (ctx.signal.aborted) return;
+        if (res.status === "approved") showApproved(res.project);
+        else showDenied();
+      } catch (err) {
+        if (ctx.signal.aborted) return;
+        if (err?.status === 401) return showSignIn("login");
+        // decided meanwhile (in another tab, or the request expired), or no longer theirs to decide: show
+        // what it is now
+        if (err?.status === 409 || isRefused(err)) return loadRequest();
+        if (err?.status === 404) return showGone();
+        setBusy(btn, false);
+        for (const x of others) x.disabled = false;
+        // a plan with no room for another key in this project shows its Upgrade action here
+        showErrorBox(errorEl, err || "Something went wrong. Try again.");
+      }
+    };
+    approve?.addEventListener("click", () => decide("approve"), { signal: ctx.signal });
+    deny.addEventListener("click", () => decide("deny"), { signal: ctx.signal });
+  };
+
+  // The key would do more than this person may, and a token of their own does what they may.
+  const showNotTheirs = (req, me, access) => {
+    paint({
+      title: "Not yours to let in.",
+      body: html`<p>${rightSays(access).replace(/^Can/, "You can")}${access.permission === "view" ? "" : " in"} <strong>${req.project.name}</strong>. A key takes someone who can edit it. A token of your own lets your terminal do what you can.</p>${errorBox()}`,
+      actions: html`<a class="btn btn--lang btn--xl" href="#/developers/tokens">Make a token</a><button type="button" class="btn btn--text btn--xl" data-action="deny">Turn it away</button>`,
+      foot: askMe(me),
+      stage: terminal({ slug: req.project.slug, code: req.user_code }),
+    });
+    wireAnswer();
+  };
+
   const showRequest = (req, me) => {
     const project = req.project;
     paint({
@@ -143,36 +191,7 @@ export async function render(ctx) {
       foot: askMe(me),
       stage: terminal({ slug: project.slug, code: req.user_code }),
     });
-    const errorEl = ctx.root.querySelector(".oops");
-    const approve = ctx.root.querySelector('[data-action="approve"]');
-    const deny = ctx.root.querySelector('[data-action="deny"]');
-
-    const decide = async (action) => {
-      const yes = action === "approve";
-      const btn = yes ? approve : deny;
-      showErrorBox(errorEl, null);
-      setBusy(btn, true, yes ? "Letting it in" : "Closing");
-      (yes ? deny : approve).disabled = true;
-      try {
-        const res = await api(`/v1/auth/device/${enc(code)}/${action}`, { method: "POST" });
-        if (ctx.signal.aborted) return;
-        if (res.status === "approved") showApproved(res.project);
-        else showDenied();
-      } catch (err) {
-        if (ctx.signal.aborted) return;
-        if (err?.status === 401) return showSignIn("login");
-        // decided meanwhile (in another tab, or the request expired): show what it is now
-        if (err?.status === 409) return loadRequest();
-        if (err?.status === 404) return showGone();
-        setBusy(btn, false);
-        approve.disabled = false;
-        deny.disabled = false;
-        // a plan with no room for another key in this project shows its Upgrade action here
-        showErrorBox(errorEl, err || "Something went wrong. Try again.");
-      }
-    };
-    approve.addEventListener("click", () => decide("approve"), { signal: ctx.signal });
-    deny.addEventListener("click", () => decide("deny"), { signal: ctx.signal });
+    wireAnswer();
   };
 
   async function loadRequest() {
@@ -183,7 +202,12 @@ export async function render(ctx) {
       if (req.status === "approved") showApproved(req.project, "Already in.");
       else if (req.status !== "pending") showDenied();
       else if (!req.project) showNoAccess(req, me);
-      else showRequest(req, me);
+      else {
+        const access = (await listProjects({ force: true })).find((p) => p.slug === req.project.slug);
+        if (ctx.signal.aborted) return;
+        if (access && !may(access, "edit")) showNotTheirs(req, me, access);
+        else showRequest(req, me);
+      }
     } catch (err) {
       if (ctx.signal.aborted || err?.name === "AbortError") return;
       if (err?.status === 401) return showSignIn("login");
