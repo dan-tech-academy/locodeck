@@ -37,3 +37,30 @@ CLI: `comments [key] [--lang vi] [--all]`, `comment <key> "text" [--lang vi]`, `
 - Email: `mention` and `reply`, on by default, sent within a minute; several within that time are one email. It holds the text of the comment, the string and the project's name, and links to the string and to turning them off (`List-Unsubscribe`, one press, no sign-in). The names in it are what people typed, so they are shown as text and cut at 60 characters. Without email set up, an instance has the bell alone.
 - `GET /v1/notifications?unread=1&cursor=`, `POST /v1/notifications/read` with `{ ids }` or `{ all: true }`, `GET` and `PATCH /v1/notifications/settings` with `{ email: { mention, reply }, projects: { <slug>: "all" | "none" } }`. For people only, not for project API keys. Kept for 90 days.
 - CLI: `inbox`. MCP: `list_notifications` for a personal token or a connected app.
+
+## What the server settled beyond that
+
+Comments:
+
+- `POST` answers 201 `{ id, thread, not_found }`, `PATCH` `{ id, thread }` and with `text` also `not_found`, `DELETE` `{ ok, thread }` with `thread: null` when it went along. Writing takes the scopes `read` and `write`. Each comment also has `yours`, each name in `mentions` also `user_id` (for people; `null` for somebody who is out of the project). `start` and `end` count as JavaScript does.
+- `thread` may be the id of any comment in it. `thread` together with `key`, `namespace` or `language` answers 400, as do `text` and `resolved` in one `PATCH`, and `resolved` for an answer. A first comment that was deleted has `text: ""`; its thread goes with the last answer.
+- **Different from above:** only the project's owner names people by email, and everybody themselves, since members do not see each other's addresses. For anybody else an address is `not_found`, whether it exists or not.
+- **Different from above:** a project API key names nobody. Its `@name` stays text and is `not_found`, as a match would tell it a name. It reads people as `@someone`, with `name: null`.
+- A name that two people have needs `mentions: [<user_id>, ...]` in `POST` or `PATCH`, in the order they are named; otherwise it is `not_found`. A change of the text keeps the one who was meant.
+- A key that has neither `write` nor `translate` may be public: 403 for comments and for the filter, and no `comments` in its lists.
+- `comments` in the lists: a number for each string in `GET /keys` (all languages) and `GET /translations` (that language and the string as a whole); in the matrix `{ "": n, "<tag>": n }` for each row, since a cell without a text is `null`. `comments=open` means the languages asked for and the string as a whole. It is on `/keys`, `/translations`, the matrix, `/qa`, the filter of `/bulk`, and both exports.
+- Whoever is out of the project is "Former member" in it, also after deleting their account.
+- At most 100 answers in a thread (409), 20 names in a comment (400), and 500 comments and changes a day for an account (429 `quota_exceeded`); a key counts for the project's owner.
+- `comment.created` has `{ id, thread, namespace, key, language, text }` with people as `@someone`, `comment.resolved` `{ thread, namespace, key, language }`. Changes, deletions and opening again send nothing.
+
+Notifications:
+
+- A line about a comment: `{ id, kind, project: { slug, name }, namespace, key, language, thread, by, text, created_at, read_at }`; `id` is the comment's. `strings`: `{ id, kind, project, waiting: "translate" | "review", count, languages: [{ language, count }], created_at: null, read_at }`. `invite`: `{ id, kind, invite, by, projects, created_at, read_at }`. The last two come first, on the first page only. The answer also has `unread`, over all pages.
+- One person hears of a comment once: `mention` before `reply` before `comment`. A changed text tells those it names now and did not before.
+- A `strings` line is read until more texts wait than when it was read. The base language waits for nobody. The numbers of a project with more than 5,000 strings and texts are kept for 3 ms each: half an hour for 60,000 strings in ten languages, six to nine minutes in two.
+- The settings also have `email_status`: `on`, `unconfirmed` (nobody proved the address yet: signing in with a code or a password reset does) or `unavailable` (the instance sends none). Changing them takes a sign-in, not an app. What came while a project was `none` is not told later.
+- An email is sent 20 seconds after the comment, by the request that wrote it, with all that came for the person meanwhile; the hourly job sends what was missed. When Cloudflare stops the Worker between taking the lines and sending them, that email is lost and the bell has it. None is ever sent twice.
+- Limits a UTC day: 500 emails for the instance (`NOTIFICATION_EMAIL_DAILY_LIMIT`, 0 turns them off), 30 to a person, and 150 people told by email for whoever writes. Past them there is the bell.
+- `/v1/notifications/unsubscribe?t=<secret>`: `GET` shows a page with a button, as programs that check links open them; `POST` turns both emails off.
+- The link to a string is `/#/p/{slug}/translations?q=<key>&open=<namespace>&langs=<tag>&thread=<id>`.
+- The worst that somebody can do with names: only people who accepted an invite into a project with them hear of it. One account reaches at most 150 of them a day by email, and nobody gets more than 30. Several accounts together can use up the instance's 500 emails for the day; the bell goes on, and sign-in codes and reset links have limits of their own.
