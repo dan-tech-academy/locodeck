@@ -1587,6 +1587,7 @@ commands.translate = async ({ flags, jsonMode }) => {
   // and would come first again, so the calls after that pass over them.
   const failed = new Set();
   let total = 0;
+  let left = Infinity;
   let res;
   for (let calls = 0; calls < TRANSLATE_CALLS && failed.size <= TRANSLATE_SKIPPED; calls++) {
     const known = failed.size;
@@ -1601,8 +1602,10 @@ commands.translate = async ({ flags, jsonMode }) => {
     total += res.translated;
     for (const key of res.failed_keys ?? []) failed.add(key);
     // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
-    // the AI credits of the project's owner ran short: another call would fail
-    if (res.remaining_missing <= failed.size || res.deferred_keys?.length || !(res.translated || failed.size > known)) break;
+    // the AI credits of the project's owner ran short: another call would fail. An answer with nothing done
+    // says that nothing can be, unless another call did the same strings.
+    if (res.remaining_missing <= failed.size || res.deferred_keys?.length || !(res.translated || failed.size > known || res.remaining_missing < left)) break;
+    left = res.remaining_missing;
   }
 
   const deferred = res.deferred_keys ?? [];

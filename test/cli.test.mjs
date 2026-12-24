@@ -1677,8 +1677,9 @@ test("cli qa checks every key of a project, however many there are", async () =>
 
 // An instance with a project whose strings are translated as the real one does it: `strings` are all
 // missing at first, in the order it takes them, and those that `fails` picks never get a text. Where
-// `stops` picks the first string of a call, the model breaks down there. `may` says what each credential can do.
-async function translating({ strings, fails = () => false, stops = () => false, may, budget = Infinity }) {
+// `stops` picks the first string of a call, the model breaks down there. Those that `theirs` picks are done by
+// someone else while the model is at them. `may` says what each credential can do.
+async function translating({ strings, fails = () => false, stops = () => false, theirs = () => false, may, budget = Infinity }) {
   const missing = new Set(strings);
   const calls = [];
   const server = createServer((req, res) => {
@@ -1706,7 +1707,7 @@ async function translating({ strings, fails = () => false, stops = () => false, 
       budget -= batch.length;
       const failed_keys = batch.filter(fails);
       for (const key of batch) if (!fails(key)) missing.delete(key);
-      const translated = batch.length - failed_keys.length;
+      const translated = batch.filter((key) => !theirs(key)).length - failed_keys.length;
       answer(200, { language: "vi", namespace: "default", translated, failed_keys, deferred_keys: wanted.slice(batch.length), remaining_missing: missing.size, mt_quota: null, credits: null });
     });
   });
@@ -1750,6 +1751,18 @@ test("translate goes on past strings that fail every time, and names them", asyn
       `vi: 0 translated, 121 still missing\n121 keys could not be translated. Another run tries again:\n${failed.slice(0, 20).map((key) => `  ${key}\n`).join("")}  and 101 more, which --json lists\n`,
     );
     assert.equal(app.calls.length, 3);
+  } finally {
+    app.close();
+  }
+});
+
+test("translate goes on when someone else fills the same language", async () => {
+  const strings = Array.from({ length: 250 }, (_, i) => `k${String(i).padStart(3, "0")}`);
+  const app = await translating({ strings, theirs: (key) => key < "k200", may: { login: ["translate"] } });
+  try {
+    app.saved(app.login);
+    const done = await app.run();
+    assert.deepEqual([done.status, done.stdout], [0, "vi: 50 translated, 0 still missing\n"], done.stderr);
   } finally {
     app.close();
   }

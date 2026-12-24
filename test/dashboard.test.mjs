@@ -143,7 +143,8 @@ test("what a check found is said in a few words", () => {
 
 // Plays POST /translate for a namespace: `strings` holds what the model makes of each one that is
 // missing, "ok", "broken" or "error". `asked` lists the keys that each call sent to the model.
-function translating(t, strings) {
+// `meanwhile` hears of each call before the answer, as someone else who is at work there.
+function translating(t, strings, meanwhile = () => {}) {
   const missing = new Map(Object.entries(strings));
   const asked = [];
   globalThis.localStorage = { getItem: () => null };
@@ -153,12 +154,14 @@ function translating(t, strings) {
     const page = [...missing.keys()].filter((key) => !skip_keys.includes(key)).slice(0, limit);
     asked.push(page);
     if (asked.length > 50) throw new Error("it goes round and round");
+    meanwhile(page, missing);
     if (missing.get(page[0]) === "error") {
       return Response.json({ error: { code: "mt_unavailable", message: "Machine translation backend failed", details: { key: page[0] } } }, { status: 502 });
     }
-    const failed_keys = page.filter((key) => missing.get(key) !== "ok");
-    for (const key of page) if (missing.get(key) === "ok") missing.delete(key);
-    return Response.json({ translated: page.length - failed_keys.length, failed_keys, deferred_keys: [], remaining_missing: missing.size });
+    const own = page.filter((key) => missing.has(key));
+    const failed_keys = own.filter((key) => missing.get(key) !== "ok");
+    for (const key of own) if (missing.get(key) === "ok") missing.delete(key);
+    return Response.json({ translated: own.length - failed_keys.length, failed_keys, deferred_keys: [], remaining_missing: missing.size });
   });
   return { asked, missing };
 }
@@ -174,6 +177,17 @@ test("filling a language gets past the strings that the model cannot do, and ask
   const sent = asked.flat();
   assert.equal(new Set(sent).size, sent.length, "no string goes to the model twice");
   assert.deepEqual(steps, [0, 8, 7, 0]);
+});
+
+test("filling a language goes on when someone else fills it at the same time", async (t) => {
+  // the first two pages are done by the other one while the model is at them
+  const { asked, missing } = translating(t, keysOf(45, "ok", "a"), (page, all) => asked.length < 3 && page.forEach((key) => all.delete(key)));
+  assert.equal(await fillLanguage("app", "vi", { missing: 45, only: "default" }), 0);
+  assert.deepEqual([missing.size, asked.length], [0, 5]);
+  // strings that nobody can do are asked for once more and no longer
+  const stuck = translating(t, { a: "gone" }, (page) => (page.length = 0));
+  await fillLanguage("app", "vi", { only: "default" });
+  assert.deepEqual([stuck.missing.size, stuck.asked.length], [1, 2]);
 });
 
 test("one string that stops the model does not stop the others, and a model that is down does", async (t) => {

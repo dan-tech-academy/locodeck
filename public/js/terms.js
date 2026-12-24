@@ -27,7 +27,8 @@ function patternOf(entry) {
   const term = entry.term.normalize("NFC").trim();
   const chars = [...term];
   const [first, last] = [chars[0] ?? "", chars.at(-1) ?? ""].map(longer);
-  const before = first && `(?<!${first})`;
+  // what Korean writes onto a noun comes after it: "역" is not in "지역"
+  const before = /\p{Script=Hangul}/u.test(chars[0] ?? "") ? "(?<!\\p{Script=Hangul})" : first && `(?<!${first})`;
   const after = last && `(?:['’]s|es|s)?(?!${last})`;
   // a text may store an accent as a character of its own
   const forms = [...new Set([term, term.normalize("NFD")])].map((form) => form.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&").replace(/\s+/g, "\\s+"));

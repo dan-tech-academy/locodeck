@@ -312,6 +312,7 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
     // the strings that failed: they stay missing, and would take the places of the ones after them
     const skip = [];
     let stopped = false;
+    let left = Infinity;
     while (skip.length <= MAX_SKIPPED) {
       let res;
       try {
@@ -328,7 +329,9 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
       stopped = false;
       skip.push(...res.failed_keys);
       onStep(res);
-      if (!res.remaining_missing || !(res.translated || res.failed_keys.length)) break;
+      // an answer with nothing done says that nothing can be, unless another call did the same strings
+      if (!res.remaining_missing || !(res.translated || res.failed_keys.length || res.remaining_missing < left)) break;
+      left = res.remaining_missing;
     }
     failed += skip.length;
   }

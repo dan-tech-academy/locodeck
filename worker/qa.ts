@@ -6,8 +6,10 @@ import { ApiError } from "./util.ts";
 export type QaIssue = { code: string; detail: string };
 
 // Placeholders of Android and iOS texts, such as %s, %1$d, %@ and %lld. A flag may be a space there,
-// but "20% discount" has one too, so that is not looked for. %(name)s is Python's, not one of these.
-export const PRINTF = /%%|%(?!\([^\s()]+\))(?:(\d+)\$)?[-+#0,(]*(?:\d+|\*)?(?:\.\d+)?(?:hh|h|ll|l|q|z|t|j|L)?([@sSdDiuUxXoOfFeEgGcCaApb])/g;
+// but "20% discount" has one too, so that is not looked for. %(name)s is Python's, not one of these, and
+// "%-o" of the Hungarian "20%-os" is none either: a - is about a width. A row of 100,000 zeros would take
+// minutes without the limits on what repeats.
+export const PRINTF = /%%|%(?!\([^\s()]+\)|-[a-zA-Z])(?:(\d{1,3})\$)?[-+#0,(]{0,6}(?:\d{1,4}|\*)?(?:\.\d{1,4})?(?:hh|h|ll|l|q|z|t|j|L)?([@sSdDiuUxXoOfFeEgGcCaApb])/g;
 
 // The placeholders by the number of the value they print, which is their place when they name none.
 // What an app puts there has to fit, so the kind counts too: a whole number, a decimal, a text.

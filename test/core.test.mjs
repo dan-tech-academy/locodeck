@@ -1658,6 +1658,21 @@ test("automatic translation asks for all new texts of a language at once, and ke
   assert.deepEqual(sent.find(({ key, language }) => key === "a" && language === "vi"), { key: "a", namespace: "default", language: "vi", text: "vi: one two", state: "translated" });
 });
 
+test("automatic translation does the other languages when the database fails at the credits of one", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  automatic(db);
+  const { batch } = db;
+  let failures = 0;
+  db.batch = async (statements) => {
+    if (statements.some(({ sql }) => /SET plan_credits = plan_credits - min/.test(sql)) && !failures++) throw new Error("D1 is not there");
+    return batch(statements);
+  };
+  await save(db, model(), SOURCES);
+  assert.equal(failures, 2);
+  assert.deepEqual(machineTexts(db), ["zu a: vi: one two", "zu b: vi: three four five", "zu c: vi: six"]);
+  assert.equal(balances(db).plan_credits, 100 - 6);
+});
+
 test("automatic translation passes over a text that was changed or deleted while the model worked", { skip: NO_ROUTE }, async () => {
   const db = database();
   automatic(db);

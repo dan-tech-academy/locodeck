@@ -167,7 +167,7 @@ export function otherCases(text: string): string {
   return out + text.slice(at);
 }
 
-function selectPlural(count: number, langTag: string, kind: Block["kind"]): string {
+export function selectPlural(count: number, langTag: string, kind: Block["kind"]): string {
   try {
     return new Intl.PluralRules(langTag, { type: kind === "plural" ? "cardinal" : "ordinal" }).select(count);
   } catch {
@@ -175,32 +175,35 @@ function selectPlural(count: number, langTag: string, kind: Block["kind"]): stri
   }
 }
 
-// What a message shows for these values: of every plural, ordinal and select the case they lead to, also of
-// one inside another. A # that prints a number stands there as {count}, or as {count-1} with an offset.
-export function shownFor(text: string, values: Record<string, string | number>, langTag: string): string {
+type Values = Record<string, string | number>;
+
+// What a message shows, by the values it gets: of every plural, ordinal and select the case they lead to,
+// also of one inside another. A # that prints a number stands there as {count}, or as {count-1} with an
+// offset, with a space before it, so that $# does not turn into the ${count} of a template.
+export function showing(text: string, langTag: string): (values: Values) => string {
   const read = readable(text);
   const blocks = blocksOf(read);
-  const caseOf = ({ kind, name, offset, cases }: Block): string => {
+  const caseOf = ({ kind, name, offset, cases }: Block, values: Values): string => {
     const value = values[name];
     const led = kind === "select" ? String(value) : Object.hasOwn(cases, `=${value}`) ? `=${value}` : selectPlural(Number(value) - offset, langTag, kind);
     return Object.hasOwn(cases, led) ? led : "other";
   };
-  const show = (start: number, end: number, number: string): string => {
+  const show = (values: Values, start: number, end: number, number: string): string => {
     const plain = (from: number, to: number) =>
       number ? read.slice(from, to).replace(/'#'|#/g, (mark) => (mark === "#" ? number : "#")) : read.slice(from, to);
     let out = "";
     let at = start;
     for (const b of blocks) {
       if (b.start < at || b.start >= end) continue;
-      const led = caseOf(b);
+      const led = caseOf(b, values);
       const body = b.bodies.findLast(({ name }) => name === led);
-      const inside = b.kind === "select" ? number : `{${b.name}${b.offset ? `-${b.offset}` : ""}}`;
-      out += plain(at, b.start) + (body ? show(body.start, body.end, inside) : "");
+      const inside = b.kind === "select" ? number : ` {${b.name}${b.offset ? `-${b.offset}` : ""}}`;
+      out += plain(at, b.start) + (body ? show(values, body.start, body.end, inside) : "");
       at = b.end;
     }
     return out + plain(at, end);
   };
-  return show(0, read.length, "");
+  return (values) => show(values, 0, read.length, "");
 }
 
 const fillVars = (text: string, vars: Record<string, unknown>) =>

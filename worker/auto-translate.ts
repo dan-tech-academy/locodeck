@@ -3,7 +3,7 @@
 // translate stays missing like any other string.
 import { MACHINE, currentTexts, fillCells, type Language, type Project } from "./core.ts";
 import { mtAllowance, mtChars, mtLeft, reserveMt, spendMt } from "./limits.ts";
-import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted } from "./plans.ts";
+import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted, type CreditReservation } from "./plans.ts";
 import { glossaryTerms } from "./routes/glossary.ts";
 import { BACKGROUND_CALL_SECONDS, inTime, translateTexts } from "./translate.ts";
 import type { Bindings } from "./types.ts";
@@ -109,14 +109,15 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
 
     const fill = async (gap: Gap): Promise<void> => {
       const wanted = sum(gap.strings, "credits");
-      const held = account ? await reserveCredits(db, account, wanted) : null;
-      if (account && !held) {
-        stopped = true;
-        return;
-      }
+      let held: CreditReservation | null = null;
       // credits pay for stored translations and for nothing else
       let spent = 0;
       try {
+        held = account ? await reserveCredits(db, account, wanted) : null;
+        if (account && !held) {
+          stopped = true;
+          return;
+        }
         spent = sum(await store(gap, await translate(gap)), "credits");
       } catch (e) {
         // other writes used up the words meanwhile; after anything else the next language has its turn

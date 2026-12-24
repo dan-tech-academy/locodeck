@@ -1,6 +1,6 @@
 // Machine translation: what the model is asked, and which of its answers an app can show.
 import { termsIn } from "../public/js/terms.js";
-import { CATEGORIES, messageBlocks, shownFor, type Block } from "./icu.ts";
+import { CATEGORIES, messageBlocks, selectPlural, showing, type Block } from "./icu.ts";
 import { PRINTF, formsOf, printfArgs, qaPair } from "./qa.ts";
 import { pairTags } from "./tags.ts";
 
@@ -45,20 +45,33 @@ type Sample = {
 
 type Plan = { pieces: Piece[]; build: (answers: string[]) => string };
 
-// The part before the @ has 64 characters at most. Without that limit, a long text without spaces, such as
-// an image in base64, would take minutes.
+// The part before the @ has 64 characters at most. Without that limit, and those on what repeats below, a
+// long text without spaces, such as an image in base64, would take minutes.
 const EMAIL = /(?<![\w.+-])[\w.+-]{1,64}@[\w-]+\.[\w.-]*\w/;
 // Letters outside of placeholders and tags: without any, there is nothing to translate.
-const SYNTAX = /\{\{[^{}]*\}\}|[$%]?\{[^{}]*\}|<(?:\/?[A-Za-z]|[!?])[^<>]*>|%\([^()\s]+\)\w|%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?(?:l{1,2}|h{1,2})?[@a-zA-Z]|https?:\/\/\S+|\\[nrt]/;
+const SYNTAX = /\{\{[^{}]*\}\}|[$%]?\{[^{}]*\}|<(?:\/?[A-Za-z]|[!?])[^<>]*>|%\([^()\s]+\)\w|%(?:\d{1,3}\$)?[-+#0]{0,6}\d{0,4}(?:\.\d{1,4})?(?:l{1,2}|h{1,2})?[@a-zA-Z]|https?:\/\/\S+|\\[nrt]/;
 const CODE = new RegExp(`${SYNTAX.source}|${EMAIL.source}`, "g");
 const hasWords = (text: string) => /\p{L}/u.test(text.replace(CODE, " "));
 
-function planOf(job: Job, context: TranslationContext): Plan {
+// Each case of a plural or a select goes out with all that stands around it, so a text could make the model
+// read many times its own length. One that would take more than this is left to people.
+const MOST_PIECES = 500;
+const MOST_CHARS = 40_000;
+
+function isTooMuch(text: string, block: Block, target: string): boolean {
+  const pieces = block.kind === "select" ? Object.keys(block.cases).length : casesOf(block, target).length;
+  const around = text.length - (block.end - block.start);
+  return pieces > MOST_PIECES || pieces * (around + Math.max(...Object.values(block.cases).map((body) => body.length))) > MOST_CHARS;
+}
+
+// null when it is too much for the model.
+function planOf(job: Job, context: TranslationContext): Plan | null {
   const text = job.text.trim();
   const before = job.text.slice(0, job.text.length - job.text.trimStart().length);
   const after = text && job.text.slice(job.text.trimEnd().length);
   const blocks = blocksIn(text);
   const [block] = blocks;
+  if (blocks.length === 1 && isTooMuch(text, block, context.target)) return null;
   const plan = blocks.length !== 1 ? null : block.kind === "select" ? selectPlan(job, text, block) : countPlan(job, text, block, context);
   if (plan) return { pieces: plan.pieces, build: (answers) => before + plan.build(answers) + after };
   const when = blocks.length ? `this is an ICU message: keep its syntax, and give each plural the cases ${formsFor(context.target).join(", ")}` : "";
@@ -91,7 +104,7 @@ function selectPlan(job: Job, text: string, block: Block): Plan | null {
 
 function countPlan(job: Job, text: string, block: Block, context: TranslationContext): Plan | null {
   if (!("other" in block.cases)) return null;
-  const type = block.kind === "plural" ? "cardinal" : "ordinal";
+  const type = typeOf(block);
   const forms = formsOf(context.target)[type];
   const bodyFor = (n: number) => {
     try {
@@ -102,6 +115,10 @@ function countPlan(job: Job, text: string, block: Block, context: TranslationCon
   };
   const cases = casesOf(block, context.target);
   const taken = numbersIn(text.slice(0, block.start) + Object.values(block.cases).join(" ") + text.slice(block.end));
+  // In the text of an Android or iOS app the count is the only whole number that any case prints. With a
+  // second one, as in "%1$d messages in %2$d chats", nothing says which it is.
+  const whole = new Set(Object.values(block.cases).flatMap((body) => [...printfArgs(around(text, block, body)).keys()].filter(isWhole)));
+  const count = whole.size === 1 && !block.offset ? [...whole][0] : "";
   const pieces = cases.map(({ name, numbers }) => {
     // a number that stands in the text anyway could not be told from the one of the plural
     const free = numbers.filter((n) => n >= 0 && !taken.includes(n));
@@ -109,8 +126,9 @@ function countPlan(job: Job, text: string, block: Block, context: TranslationCon
     const number = free.find((n) => n > 2) ?? free.at(-1) ?? numbers[0];
     // the body of a form is that of the number it is shown with
     const exact = name.startsWith("=");
-    const sample = { number: free.length ? number : NaN, only: isAlone(numbers) };
-    return pieceFor(job, text, block, exact ? block.cases[name] : bodyFor(number), exact ? name.slice(1) : String(number), sample);
+    // =0 may be about another number: "No files, %d MB free"
+    const sample = { number: free.length ? number : NaN, only: isAlone(numbers) && !(exact && count) };
+    return pieceFor(job, text, block, exact ? block.cases[name] : bodyFor(number), exact ? name.slice(1) : String(number), sample, count);
   });
   return {
     pieces,
@@ -119,11 +137,14 @@ function countPlan(job: Job, text: string, block: Block, context: TranslationCon
   };
 }
 
+const typeOf = ({ kind }: Block) => (kind === "plural" ? "cardinal" : "ordinal");
+
 // The cases that a plural or an ordinal needs in a language: its exact ones and every form, each with the
 // numbers that lead to it. An exact case is about the number itself, a form about what the offset leaves of
 // it, and that is the number here.
-function casesOf({ kind, cases, offset }: Block, target: string): { name: string; numbers: number[] }[] {
-  const forms = formsOf(target)[kind === "plural" ? "cardinal" : "ordinal"];
+function casesOf(block: Block, target: string): { name: string; numbers: number[] }[] {
+  const { cases, offset } = block;
+  const forms = formsOf(target)[typeOf(block)];
   const exact = Object.keys(cases).filter((name) => name.startsWith("="));
   const needed = exact.map((name) => ({ name, numbers: [Number(name.slice(1)) - offset] }));
   for (const name of CATEGORIES) {
@@ -138,9 +159,9 @@ function casesOf({ kind, cases, offset }: Block, target: string): { name: string
 const isAlone = (numbers: number[]) => numbers.length === 1 && Number.isInteger(numbers[0]);
 
 // The sentence for one case, with a number where the message prints it: as #, or else as {count}, or as the
-// %d of an Android or iOS text. `is` is the number of the case, in words for the model where the text does
-// not show it. `number` is NaN when none is free, and {number} stands for it.
-function pieceFor(job: Job, text: string, block: Block, body: string, is: string, { number, only }: Omit<Sample, "mark">): Piece {
+// value `count` of printfArgs. `is` is the number of the case, in words for the model where the text does not
+// show it. `number` is NaN when none is free, and {number} stands for it.
+function pieceFor(job: Job, text: string, block: Block, body: string, is: string, { number, only }: Omit<Sample, "mark">, count: string): Piece {
   const shown = Number.isNaN(number) ? "{number}" : String(number);
   const placeholder = new RegExp(`\\{\\s*${block.name}\\s*\\}`, "g");
   let sentence = around(text, block, body.replaceAll("#", shown)).trim();
@@ -150,15 +171,14 @@ function pieceFor(job: Job, text: string, block: Block, body: string, is: string
     sentence = sentence.replace(placeholder, shown);
   }
   const printed = printfArgs(sentence);
-  const whole = [...printed].filter(([arg]) => isWhole(arg));
-  if (!mark && !block.offset && whole.length === 1) {
-    mark = whole[0][1];
+  if (!mark && printed.has(count)) {
+    mark = printed.get(count)!;
     sentence = sentence.replace(PRINTF, (all) => (all === mark ? shown : all));
     // without its %d, the %s after it would print the value of the %d
     only &&= printed.size === 1 || [...printed.values()].every((written) => /^%\d+\$/.test(written));
   }
   // next to other digits the number could not be told, as in #.5
-  if (mark && !Number.isNaN(number) && !numbersIn(sentence).includes(number)) return pieceFor(job, text, block, body, is, { number: NaN, only });
+  if (mark && !Number.isNaN(number) && !numbersIn(sentence).includes(number)) return pieceFor(job, text, block, body, is, { number: NaN, only }, count);
   return { job, text: sentence, when: mark && shown !== "{number}" ? "" : `the number is ${is}`, sample: mark ? { number, mark, only } : null };
 }
 
@@ -199,7 +219,7 @@ const KEPT = new RegExp(`${/\{\{[^{}]*\}\}|[$%]\{[^{}]*\}|%\([^()\s]+\)\w|%%|\\[
 const listed = (text: string, pattern: RegExp) => (text.match(pattern) ?? []).sort();
 const pairsIn = (text: string) => pairTags([...text.matchAll(TAG)] as RegExpExecArray[]).size;
 // the placeholders in single braces: {name}, {0}, {user.name}, {price, number, currency}
-const holesIn = (text: string) => [...new Set((text.match(/\{[^{}]*\}/g) ?? []).map((hole) => hole.replace(/\s+/g, "")))];
+const holesIn = (text: string) => new Set((text.match(/\{[^{}]*\}/g) ?? []).map((hole) => hole.replace(/\s+/g, "")));
 
 // The first of `wanted` that `got` has not as often, or else one that it has too often. Both are sorted.
 function difference(wanted: string[], got: string[]): string {
@@ -215,32 +235,41 @@ function difference(wanted: string[], got: string[]): string {
 }
 
 // The placeholders that an answer may leave out or add, since they print a number that it may have as a word:
-// some in braces, and those for whole numbers in an Android or iOS text.
-type Spare = { hole: (hole: string) => boolean; whole: boolean };
+// some in braces, and a value of printfArgs.
+type Spare = { hole: (hole: string) => boolean; count: string };
 
 // The placeholder or tag that a text has and its translation does not, or the other way round, in words for
 // the model, or "".
-function lossIn(text: string, answer: string, spare: Spare = { hole: () => false, whole: false }): string {
+function lossIn(text: string, translation: string, spare: Spare = { hole: () => false, count: "" }): string {
+  // Turkish writes "{n}%" as "%{n}", which is a placeholder of its own only where the text has it
+  const answer = translation.replace(/%(\{[^{}]*\})/g, (all, hole) => (text.includes(`${hole}%`) && !text.includes(all) ? `${hole}%` : all));
   const fault = difference(listed(text, TAG), listed(answer, TAG)) || difference(listed(text, KEPT), listed(answer, KEPT));
   if (fault) return fault;
   if (pairsIn(text) !== pairsIn(answer)) return "its tags do not open and close as those of the text";
   const holes = holesIn(text);
   const got = holesIn(answer);
-  const lost = holes.find((hole) => !got.includes(hole) && !spare.hole(hole));
+  const lost = [...holes].find((hole) => !got.has(hole) && !spare.hole(hole));
   if (lost) return `it lost ${lost}`;
-  const added = got.find((hole) => !holes.includes(hole) && !spare.hole(hole));
+  const added = [...got].find((hole) => !holes.has(hole) && !spare.hole(hole));
   if (added) return `${added} is not in the text`;
   const wanted = printfArgs(text);
   const prints = printfArgs(answer);
-  const missing = [...wanted].filter(([arg]) => !prints.has(arg) && !(spare.whole && isWhole(arg)));
-  const more = [...prints].filter(([arg]) => !wanted.has(arg) && !(spare.whole && isWhole(arg)));
+  const missing = [...wanted].filter(([arg]) => !prints.has(arg) && arg !== spare.count);
+  const more = [...prints].filter(([arg]) => !wanted.has(arg) && arg !== spare.count);
   if (missing.length && more.length) return `it must have ${[...wanted.values()].join(" and ")}${wanted.size > 1 ? " in this order" : ""}, not ${[...prints.values()].join(" and ")}`;
   if (missing.length) return `it lost ${missing[0][1]}`;
-  return more.length ? `${more[0][1]} is not in the text` : "";
+  if (more.length) return `${more[0][1]} is not in the text`;
+  // "%.2f" as "%f" would show a price with six decimals
+  const changed = [...wanted].find(([arg, written]) => prints.has(arg) && withoutPlace(prints.get(arg)!) !== withoutPlace(written));
+  return changed ? `it must have ${changed[1]}, not ${prints.get(changed[0])}` : "";
 }
 
-// the most cases of a message that are compared: four plurals in Russian
+const withoutPlace = (written: string) => written.replace(/^%\d+\$/, "%");
+
+// The most cases of a message with several plurals or selects that are compared: four plurals in Russian.
+// A long text takes longer for each.
 const MAX_CASES = 256;
+const MAX_CASE_CHARS = 4_000_000;
 
 // The same for a message with plurals or selects, in every case it can show: for each form of the target
 // language, for each exact number and for each name of a select.
@@ -256,18 +285,33 @@ function messageLoss(text: string, answer: string, { source, target }: Translati
   // number alone
   const values = new Map<string, Map<string | number, boolean>>();
   const valuesOf = (name: string) => values.get(name) ?? values.set(name, new Map()).get(name)!;
+  // a language with one form does without a plural, and any other needs it
+  const headOf = ({ name, kind }: Block) => `{${name}, ${kind}, ...}`;
+  const heads = new Set(got.map(headOf));
+  const bare = asked.find((block) => block.kind !== "select" && formsOf(target)[typeOf(block)].size > 1 && !heads.has(headOf(block)));
+  if (bare) return `it must have ${headOf(bare)} as the text has`;
+  // the values come from the app, and so do the names of the cases of a select
+  const idOf = (block: Block) => headOf(block) + (block.kind === "select" ? Object.keys(block.cases).sort().join(" ") : "");
+  const known = new Set(asked.map(idOf));
+  const strange = got.find((block) => !known.has(idOf(block)));
+  if (strange) {
+    const own = asked.find((block) => headOf(block) === headOf(strange));
+    return own ? `${own.name} must have the cases ${Object.keys(own.cases).join(", ")}` : `${headOf(strange)} is not in the text`;
+  }
   for (const block of [...asked, ...got]) {
     const all = valuesOf(block.name);
     if (block.kind === "select") {
-      const names = Object.keys(block.cases);
-      const same = asked.filter(({ kind, name }) => kind === "select" && name === block.name).flatMap(({ cases }) => Object.keys(cases));
-      const strange = names.find((name) => !same.includes(name)) ?? same.find((name) => !names.includes(name) && got.includes(block));
-      if (strange) return `${block.name} must have the cases ${[...new Set(same)].join(", ")}`;
-      for (const name of names) all.set(name, false);
+      for (const name of Object.keys(block.cases)) all.set(name, false);
     } else {
+      const type = typeOf(block);
       for (const { numbers } of casesOf(block, target)) {
         const value = (numbers.find((n) => n > 2) ?? numbers.at(-1)!) + block.offset;
         all.set(value, isAlone(numbers) && all.get(value) !== false);
+      }
+      // forms for fractions or millions alone, such as "many" in Czech and in Spanish
+      for (const n of [1.5, 1_000_000]) {
+        const form = selectPlural(n, target, block.kind);
+        if (form !== "other" && Object.hasOwn(block.cases, form) && !formsOf(target)[type].has(form)) all.set(n + block.offset, false);
       }
     }
   }
@@ -275,19 +319,23 @@ function messageLoss(text: string, answer: string, { source, target }: Translati
   let cases: Record<string, string | number>[] = [{}];
   for (const name of names) {
     cases = cases.flatMap((it) => [...values.get(name)!.keys()].map((value) => ({ ...it, [name]: value })));
-    if (cases.length > MAX_CASES) return "it has too many cases to check";
+    if (names.length > 1 && (cases.length > MAX_CASES || cases.length * text.length > MAX_CASE_CHARS)) return "it has too many cases to check";
   }
-  const shown = cases.map((it) => shownFor(text, it, source));
+  const shown = cases.map(showing(text, source));
+  const answered = showing(answer, target);
   // what the text prints in any case
-  const holes = new Set(shown.flatMap(holesIn));
+  const holes = new Set(shown.flatMap((it) => [...holesIn(it)]));
+  const isExact = (name: string, value: string | number) => asked.some((block) => block.name === name && Object.hasOwn(block.cases, `=${value}`));
+  const whole = new Set(shown.flatMap((it) => [...printfArgs(it).keys()].filter(isWhole)));
   for (const [i, it] of cases.entries()) {
     const counted = names.filter((name) => typeof it[name] === "number");
     const alone = counted.filter((name) => values.get(name)!.get(it[name]));
     const spare: Spare = {
       hole: (hole) => holes.has(hole) && alone.some((name) => hole === `{${name}}` || /^-\d+\}$/.test(hole.slice(name.length + 1)) && hole.startsWith(`{${name}`)),
-      whole: counted.length > 0 && alone.length === counted.length,
+      // with one count and one whole number, that number is the count
+      count: whole.size === 1 && counted.length === 1 && alone.length === 1 && !isExact(counted[0], it[counted[0]]) ? [...whole][0] : "",
     };
-    const loss = lossIn(shown[i], shownFor(answer, it, target), spare);
+    const loss = lossIn(shown[i], answered(it), spare);
     if (loss) return `${loss}, where ${names.map((name) => `${name} is ${it[name]}`).join(" and ")}`;
   }
   return "";
@@ -300,7 +348,7 @@ function faultOf(piece: Piece, answer: string, context: TranslationContext): str
   if (answer.length > text.length * 5 + 40) return "it was far longer than the text";
   const loss = blocksIn(text).length
     ? messageLoss(text, answer, context)
-    : lossIn(text, answer, { hole: (hole) => hole === "{number}" && !!sample?.only, whole: false });
+    : lossIn(text, answer, { hole: (hole) => hole === "{number}" && !!sample?.only, count: "" });
   if (loss) return loss;
   if (sample && !Number.isNaN(sample.number)) {
     const times = numbersIn(text).filter((n) => n === sample.number).length;
@@ -313,17 +361,15 @@ function faultOf(piece: Piece, answer: string, context: TranslationContext): str
     const inOrder = [...wanted.values()].map((written) => (written !== sample.mark ? written : Number.isNaN(sample.number) ? "{number}" : sample.number));
     if ([...wanted.keys()].some((arg) => !got.has(arg) && !(sample.only && isWhole(arg)))) return `it must have ${inOrder.join(" and ")} in this order`;
   }
-  for (const { entry, start, end } of termsIn(text, context.terms.filter((t) => t.keep))) {
-    // as the glossary writes it or as the text does
-    if (!holdsName(answer, entry.term) && !holdsName(answer, text.slice(start, end))) return `it must have "${entry.term}" as it is`;
-  }
-  return "";
+  const lost = namesIn(text, context).find((ways) => !ways.some((name) => answer.includes(name)));
+  return lost ? `it must have "${lost[0]}" as it is` : "";
 }
 
-// Whether a name stands in a text as it is written. Some languages put endings on names, as the Finnish
-// "Locodeckissa" does. Of a short one that could be another word: "Pro" is not in "Profil".
-const holdsName = (text: string, name: string) =>
-  name.length > 4 ? text.includes(name) : termsIn(text, [{ term: name }]).some(({ start, end }) => text.slice(start, end).startsWith(name));
+// The names in a text that are never translated, each as the glossary writes it and as the text does.
+const namesIn = (text: string, { terms }: TranslationContext): string[][] => {
+  const found = termsIn(text, terms.filter((t) => t.keep)).map(({ entry, start, end }) => [entry.term, text.slice(start, end)]);
+  return [...new Map(found.map((ways) => [ways.join("\n"), ways])).values()];
+};
 
 // What no app could show, in words for the model, or "". The rest of what the checks find is for a
 // person to judge.
@@ -335,9 +381,16 @@ function brokenBy(source: string, answer: string, target: string): string {
   return `${code.replaceAll("_", " ")}: ${issues.filter((issue) => issue.code === code).map(({ detail }) => detail).join(", ")}`;
 }
 
-// What is worth a second try and no fault if it comes back: a list of brand names stays as it is.
-const doubt = ({ text }: Piece, answer: string, { source, target }: TranslationContext) =>
-  answer === text && source.split("-")[0] !== target.split("-")[0] && text.split(/\s+/).length > 3 ? "it was not translated" : "";
+// What is worth a second try and no fault if it comes back. A list of brand names stays as it is. A short
+// name inside of a longer word may be another word, as "Pro" in "Profil", or have an ending, as "Visa" in the
+// Finnish "Visalla".
+function doubt({ text }: Piece, answer: string, context: TranslationContext): string {
+  if (answer === text && context.source.split("-")[0] !== context.target.split("-")[0] && text.split(/\s+/).length > 3) return "it was not translated";
+  const inside = namesIn(text, context).find(
+    (ways) => ways[0].length <= 4 && !ways.some((name) => termsIn(answer, [{ term: name }]).some(({ start, end }) => answer.slice(start, end).startsWith(name))),
+  );
+  return inside ? `"${inside[0]}" must stand as a word of its own` : "";
+}
 
 // ---------- the model ----------
 
@@ -520,7 +573,7 @@ function callsFor(asks: Ask[]): Ask[][] {
 // `seconds` is how long one call of the first round may take, and the whole second round.
 export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: TranslationContext, seconds = CALL_SECONDS): Promise<string[]> {
   const plans = jobs.map((job) => planOf(job, context));
-  const all = plans.flatMap(({ pieces }) => pieces);
+  const all = plans.flatMap((plan) => plan?.pieces ?? []);
   // what holds no words, such as "{a} / {b}", stays as it is
   const answers = new Map(all.map((piece) => [piece, hasWords(piece.text) ? "" : piece.text]));
   let asks: Ask[] = all.filter((piece) => hasWords(piece.text)).map((piece) => ({ piece, fault: "" }));
@@ -563,10 +616,10 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
   }
   if (!answered) throw failure;
   const lost = new Set(asks.map(({ piece }) => piece));
-  return plans.map(({ pieces, build }, i) => {
-    if (pieces.some((piece) => lost.has(piece))) return "";
+  return plans.map((plan, i) => {
+    if (!plan || plan.pieces.some((piece) => lost.has(piece))) return "";
     const { text } = jobs[i];
-    const answer = build(pieces.map((piece) => answers.get(piece)!));
+    const answer = plan.build(plan.pieces.map((piece) => answers.get(piece)!));
     return brokenBy(text, answer, context.target) || (blocksIn(text).length && messageLoss(text, answer, context)) ? "" : answer;
   });
 }

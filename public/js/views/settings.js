@@ -349,10 +349,13 @@ export async function render(ctx) {
       save.hidden = now === stored() || (needed && !now);
     };
     input.addEventListener("input", check, { signal });
+    // while a Save is under way: its text, and the request
+    let sent = null;
     if (leaves) {
-      const keep = () => {
+      const keep = async () => {
         const now = input.value.trim();
-        if (save.hidden || save.dataset.busy) return;
+        if (now === (sent ? sent.text : stored())) return;
+        await sent?.answer.catch(() => {});
         api(projectPath(slug), { method: "PATCH", body: { [name]: now } }).then(
           () => invalidateProject(slug),
           // whoever deleted the project or logged out has left more than this
@@ -379,7 +382,8 @@ export async function render(ctx) {
         if (save.hidden || save.dataset.busy) return;
         setBusy(save, true, "Saving");
         try {
-          await api(projectPath(slug), { method: "PATCH", body: { [name]: now } });
+          sent = { text: now, answer: api(projectPath(slug), { method: "PATCH", body: { [name]: now } }) };
+          await sent.answer;
           project[name] = now;
           invalidateProject(slug);
           onSaved(now);
@@ -387,6 +391,7 @@ export async function render(ctx) {
         } catch (err) {
           if (!signal.aborted) toastError(err, failed);
         } finally {
+          sent = null;
           setBusy(save, false);
           check();
           if (save.hidden && document.activeElement === document.body) input.focus({ preventScroll: true });
