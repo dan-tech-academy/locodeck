@@ -598,7 +598,7 @@ test("checks compare the placeholders of phone apps by place and kind", () => {
   assert.deepEqual(found("{n, plural, one {# item} other {# items}}", "{n, plural, other {vài mục}}"), []);
 });
 
-test("the words of a select are no placeholders", () => {
-  assert.deepEqual(extractVars("{name}: {who, select, he {He} other {{x} They}} {n, plural, one {file} other {#}}"), ["n", "name", "who"]);
+test("the words of a select are no placeholders, and a placeholder between them is one", () => {
+  assert.deepEqual(extractVars("{name}: {who, select, he {He} other {{x} They}} {n, plural, one {file} other {#}}"), ["n", "name", "who", "x"]);
   assert.deepEqual(qaPair("{who, select, he {He} other {They}}", "{who, select, he {Anh} other {Họ}}", "vi"), []);
 });

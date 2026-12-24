@@ -188,7 +188,7 @@ test("one string that stops the model does not stop the others, and a model that
 test("a daily limit says what is used up and by whom, and AI is not taken for changes", async () => {
   const resets_at = "2026-12-25T00:00:00.000Z";
   const time = new Date(resets_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const refused = (scope, limit) => mtErrorMessage(apiError("Paused until 00:00 UTC.", "quota_exceeded", 429, { scope, limit, used: limit, resets_at }));
+  const refused = (scope, limit) => mtErrorMessage(apiError("Paused until 00:00 UTC.", "quota_exceeded", 429, { metric: "mt_characters", scope, limit, used: limit, resets_at }));
   assert.deepEqual(refused("account", 600_000), { title: "Enough AI for today", detail: `This project’s account has used its 600,000 characters. More at ${time}.` });
   assert.deepEqual(refused("instance", 6_000_000), { title: "Enough AI for today", detail: `This server has used its 6,000,000 characters. More at ${time}.` });
 

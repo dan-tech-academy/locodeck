@@ -231,14 +231,13 @@ export async function findSlips(slug, tag, signal) {
 
 // ---------- filling with machine translation ----------
 
-// A daily limit that is used up. Two of them can stop the machine, with the same code and the same
-// details: the characters it may translate, and the database rows that any change writes. Only the
-// words of the second one name what it counts (worker/limits.ts).
+// A daily limit that is used up. Two of them can stop the machine, with the same code: the characters
+// it may translate, and the database rows that any change writes (worker/limits.ts).
 function enoughForToday(err) {
-  const { scope, limit, resets_at } = err.details || {};
+  const { metric, scope, limit, resets_at } = err.details || {};
   const resumes = Date.parse(resets_at);
   const time = Number.isFinite(resumes) ? new Date(resumes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
-  if (/\brows written\b/.test(err.message)) {
+  if (metric === "writes") {
     return { title: "Enough changes for today", detail: `${err.message}${time ? ` That is ${time} your time.` : ""}` };
   }
   const who = scope === "account" ? "This project’s account" : "This server";
