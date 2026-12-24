@@ -578,7 +578,8 @@ function csvStrings(text) {
   return rows.slice(1); // the first one names the columns
 }
 
-// An entry ends at an empty line, or where the comments, the context or the msgid of the next begin.
+// An entry ends where the comments, the context or the msgid of the next begin. An empty line ends none:
+// it can stand in an entry, or between one and the flag above it.
 function poStrings(text) {
   const entries = [];
   let entry = null;
@@ -595,8 +596,8 @@ function poStrings(text) {
     at += raw.length + 1;
     const word = /^(?:#|[a-z_]+)/.exec(line)?.[0];
     const next = word === "#" ? entry?.ends : (word === "msgid" || word === "msgctxt") && typeof entry?.key === "string";
-    if (!line || next) close();
     if (!line) continue;
+    if (next) close();
     entry ??= { start, end: at, key: null, ends: false };
     entry.end = at;
     if (word === "#") continue;
@@ -1528,9 +1529,10 @@ function deferredNote(count, res, baseUrl) {
   );
 }
 
-// The most calls of one run, and the most strings one call takes.
+// The most calls of one run, the most strings one call takes, and the most it passes over.
 const TRANSLATE_CALLS = 50;
 const TRANSLATE_KEYS = 100;
+const TRANSLATE_SKIPPED = 1000;
 
 commands.translate = async ({ flags, jsonMode }) => {
   const auth = resolveAuth(flags);
@@ -1546,16 +1548,22 @@ commands.translate = async ({ flags, jsonMode }) => {
   // saved key for that, the login on this machine takes its place. A key given for this run is not
   // swapped for the login, which nobody asked to use: the message says what to do.
   let token = auth.token;
+  let stopped = false; // whether the model failed at the last call
   const translate = async (body) => {
     const asLogin = token === auth.login;
     const res = await request(
       `${baseUrl}${api}/translate`,
       { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) },
-      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404] : [403] },
+      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404, 502] : [403, 502] },
     );
     if (res.ok) return res.json();
     const answer = await res.json().catch(() => null);
     const message = apiErrorMessage(res, answer, jsonMode);
+    if (res.status === 502) {
+      const { code = "http", details } = answer?.error ?? {};
+      if (code === "mt_unavailable" && details?.key !== undefined && !stopped) return { stopped_at: details.key };
+      die(message, 1, jsonMode, { code, details });
+    }
     // refused for another reason than what the key may do, such as a paused seat
     if (!asLogin && answer?.error?.code !== "forbidden") die(message, 1, jsonMode, { code: answer?.error?.code || "http", details: answer?.error?.details });
     if (!asLogin && auth.login) {
@@ -1574,41 +1582,26 @@ commands.translate = async ({ flags, jsonMode }) => {
     );
   };
 
+  // The instance picks what is missing, in the same order each time. Strings that failed stay missing
+  // and would come first again, so the calls after that pass over them.
   const failed = new Set();
   let total = 0;
-  let calls = 0;
   let res;
-  // One call. Tells whether another one can do more: deferred keys mean today's machine translation
-  // limit is reached, or, on an instance with plans, the AI credits of the project's owner ran short.
-  const run = async (what) => {
-    res = await translate({ language: lang, namespace, ...what });
-    calls++;
-    total += res.translated;
-    for (const key of res.failed_keys ?? []) failed.add(key);
-    return res.remaining_missing > failed.size && !res.deferred_keys?.length && calls < TRANSLATE_CALLS;
-  };
-
-  // The instance picks what is missing, in the same order each time. Strings that failed would come
-  // first again, and keep it from the ones behind them. So once some have failed, the others are
-  // looked up and asked for by name, each of them once. Looking up needs the read scope: without it
-  // the instance goes on picking for as long as that brings something.
-  let more = await run({ limit: TRANSLATE_KEYS });
-  let mayRead = true;
-  let cursor = null;
-  while (more) {
-    if (!failed.size || !mayRead) {
-      more = res.translated > 0 && (await run({ limit: TRANSLATE_KEYS }));
+  for (let calls = 0; calls < TRANSLATE_CALLS && failed.size <= TRANSLATE_SKIPPED; calls++) {
+    const known = failed.size;
+    const answer = await translate({ language: lang, namespace, limit: TRANSLATE_KEYS, skip_keys: [...failed] });
+    // one string can be too much for the model; when it fails at the next one too, it is down
+    stopped = answer.stopped_at !== undefined;
+    if (stopped) {
+      failed.add(answer.stopped_at);
       continue;
     }
-    const qs = new URLSearchParams({ languages: lang, namespace, missing: "1", limit: String(TRANSLATE_KEYS), ...(cursor ? { cursor } : {}) });
-    const page = await call("GET", `${api}/translations/matrix?${qs}`, { token, baseUrl, jsonMode, allow: [403] });
-    mayRead = page !== null;
-    if (!page) continue;
-    // a key without a base text is missing too, but there is nothing to translate
-    const keys = page.data.filter((row) => row.base_text && !failed.has(row.key)).map((row) => row.key);
-    if (keys.length) more = await run({ keys });
-    cursor = page.next_cursor;
-    if (!cursor) break;
+    res = answer;
+    total += res.translated;
+    for (const key of res.failed_keys ?? []) failed.add(key);
+    // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
+    // the AI credits of the project's owner ran short: another call would fail
+    if (res.remaining_missing <= failed.size || res.deferred_keys?.length || !(res.translated || failed.size > known)) break;
   }
 
   const deferred = res.deferred_keys ?? [];

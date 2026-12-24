@@ -431,10 +431,13 @@ const LARGE = {
     file: "en.po",
     data:
       '# Translators\nmsgid ""\nmsgstr ""\n"Language: en\\n"\n\nmsgid "twice"\nmsgstr "First"\n' +
+      // an empty line in an entry, and one between a flag and its entry
+      '\nmsgid "apart"\n\nmsgstr "Apart"\n\n#, fuzzy\n\nmsgid "guess"\nmsgstr "A guess"\n' +
       // no blank line between the entries: a comment, a context or a msgid starts the next one
       each((key, text) => `#: src/${key}.c\nmsgid ""\n"${key}"\nmsgstr "Text "\n"${text.slice(5)}"\n`) +
       'msgctxt "menu"\nmsgid "twice"\nmsgstr "Last"\n\n#~ msgid "gone"\n#~ msgstr "Gone"\n',
-    texts: { ...many, twice: "Last" },
+    texts: { ...many, twice: "First", apart: "Apart", "menu\u2404twice": "Last" },
+    left_out: [{ key: "guess", language: "en", reason: "is marked fuzzy" }],
   },
   xliff: {
     file: "en.xlf",

@@ -1597,9 +1597,9 @@ test("cli qa checks every key of a project, however many there are", async () =>
 });
 
 // An instance with a project whose strings are translated as the real one does it: `strings` are all
-// missing at first, in the order it takes them, and those that `fails` picks never get a text. `may`
-// says what each credential can do there.
-async function translating({ strings, fails = () => false, may, budget = Infinity }) {
+// missing at first, in the order it takes them, and those that `fails` picks never get a text. Where
+// `stops` picks the first string of a call, the model breaks down there. `may` says what each credential can do.
+async function translating({ strings, fails = () => false, stops = () => false, may, budget = Infinity }) {
   const missing = new Set(strings);
   const calls = [];
   const server = createServer((req, res) => {
@@ -1612,27 +1612,17 @@ async function translating({ strings, fails = () => false, may, budget = Infinit
         res.writeHead(status, { "content-type": "application/json" });
         res.end(JSON.stringify(data));
       };
-      const refuse = (status, code, message) => answer(status, { error: { code, message } });
+      const refuse = (status, code, message, details) => answer(status, { error: { code, message, details } });
       const what = url.pathname.split("/").at(-1);
       calls.push({ what, credential, ...(body ? { body: JSON.parse(body) } : {}) });
       const scopes = may[credential];
       if (!scopes) return refuse(401, "unauthorized", "Missing or invalid credentials");
       if (scopes === "no access") return refuse(404, "not_found", "Project not found");
       if (scopes === "paused") return refuse(403, "seat_suspended", "The seat is paused");
-      const scope = what === "translate" ? "translate" : "read";
-      if (!scopes.includes(scope)) return refuse(403, "forbidden", `API key lacks the '${scope}' scope`);
-      if (what === "matrix") {
-        const [limit, after] = [Number(url.searchParams.get("limit")), url.searchParams.get("cursor") ?? ""];
-        assert.deepEqual(["languages", "namespace", "missing"].map((name) => url.searchParams.get(name)), ["vi", "default", "1"]);
-        const rows = [...missing, "no-base-text"].sort().filter((key) => key > after);
-        return answer(200, {
-          languages: ["vi"],
-          data: rows.slice(0, limit).map((key) => ({ key, base_text: key === "no-base-text" ? null : "Text" })),
-          next_cursor: rows.length > limit ? rows[limit - 1] : null,
-        });
-      }
+      if (!scopes.includes(what)) return refuse(403, "forbidden", `API key lacks the '${what}' scope`);
       const sent = JSON.parse(body);
-      const wanted = sent.keys ?? [...missing].slice(0, sent.limit);
+      const wanted = [...missing].filter((key) => !sent.skip_keys.includes(key)).slice(0, sent.limit);
+      if (wanted.length && stops(wanted[0])) return refuse(502, "mt_unavailable", "Machine translation backend failed", { key: wanted[0] });
       const batch = wanted.slice(0, budget);
       budget -= batch.length;
       const failed_keys = batch.filter(fails);
@@ -1661,7 +1651,7 @@ test("translate goes on past strings that fail every time, and names them", asyn
   const strings = Array.from({ length: 330 }, (_, i) => `k${String(i).padStart(3, "0")}`);
   // more of them than one call takes, in front of the others: picking what is missing never gets past them
   const fails = (key) => key < "k120" || key === "k329";
-  const app = await translating({ strings, fails, may: { login: ["read", "write", "translate"], "translate-only": ["translate"] } });
+  const app = await translating({ strings, fails, stops: (key) => key === "k100", may: { login: ["translate"] } });
   try {
     app.saved(app.login);
     const done = await app.run(["--json"]);
@@ -1670,11 +1660,7 @@ test("translate goes on past strings that fail every time, and names them", asyn
     const failed = strings.filter(fails);
     assert.deepEqual([answer.translated, answer.remaining_missing], [209, 121]);
     assert.deepEqual(answer.failed_keys.sort(), failed);
-    const tried = app.calls.filter((c) => c.what === "translate");
-    assert.ok(tried.length <= 6, `${tried.length} calls`);
-    const named = tried.flatMap((c) => c.body.keys ?? []);
-    assert.equal(new Set(named).size, named.length, "each string is asked for by name once");
-    assert.ok(!named.includes("no-base-text"));
+    assert.equal(app.calls.length, 5, "none of them is tried twice");
 
     // nothing but those is left: another run tries them again, and ends
     app.calls.length = 0;
@@ -1684,13 +1670,20 @@ test("translate goes on past strings that fail every time, and names them", asyn
       again.stdout,
       `vi: 0 translated, 121 still missing\n121 keys could not be translated. Another run tries again:\n${failed.slice(0, 20).map((key) => `  ${key}\n`).join("")}  and 101 more, which --json lists\n`,
     );
-    assert.ok(app.senders().length <= 2);
+    assert.equal(app.calls.length, 3);
+  } finally {
+    app.close();
+  }
+});
 
-    // a key that may only translate cannot look up the others: it ends there too
-    const blind = await app.run(["--api-key", "translate-only", "--json"]);
-    assert.equal(blind.status, 0, blind.stderr);
-    assert.equal(JSON.parse(blind.stdout).failed_keys.length, 100);
-    assert.ok(app.senders().length <= 2);
+test("translate stops with an error when the model is down", async () => {
+  const app = await translating({ strings: ["a", "b", "c"], stops: () => true, may: { login: ["translate"] } });
+  try {
+    app.saved(app.login);
+    const run = await app.run(["--json"]);
+    assert.equal(run.status, 1);
+    assert.equal(JSON.parse(run.stdout || run.stderr).error.code, "mt_unavailable");
+    assert.equal(app.calls.length, 2, "one string can be the reason, two are not");
   } finally {
     app.close();
   }
