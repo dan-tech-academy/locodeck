@@ -1,6 +1,6 @@
 # AI translation that knows the app, a glossary, fair limits and a status page: 0.6.0
 
-Status: in progress
+Status: released on 2026-12-24
 
 Objective: AI translation on hosted locodeck gets as good as a small app needs, follows a glossary, cannot be used up by one account, and customers can see whether the service works. Released as 0.6.0 on https://locodeck.app.
 
@@ -74,3 +74,14 @@ The setting `SITE_STATUS_URL` (stored on the hosted instance, like the other `SI
 - An answer is stored only when it holds the same placeholders and tags as the source, has every plural form the language needs, and keeps the glossary's untranslated terms. Otherwise it is asked once more, and then counts as missing: its credits go back. Its characters of the day do not, since the model has read them: a text that always fails would else cost money without an end. They go back only when the model itself failed.
 - A call counts at least one character for every 8 tokens that the model reads, a token it writes as 3. Ordinary texts stay below that. Without it, one account could have the model read long descriptions for 600,000 texts of one letter, which costs many times the 5 USD a day that the instance is meant to stay within.
 - The status page draws nothing from the main Worker, so it opens when that one is down. Both stand on Cloudflare: an outage of Cloudflare itself takes both.
+
+## Release record
+
+- App: Worker version `67413468-2061-464c-96fc-8b4a497a8185`. The ones before it are `050c4e13-e5fa-45e7-ac75-d417d8df9240` (0.6.0 without the two prompt fixes below) and `1a298d23-e082-45ca-b463-22315f75bcb7` (0.5.0). `SITE_STATUS_URL` is stored from 0.6.0 on.
+- Migration `0017_about_and_glossary.sql` was applied before the new Worker. It only adds, so 0.5.0 runs on it too. Time Travel bookmark from just before it: `000000d9-00000000-0000514b-7872fcc83d01dcedf2ea4b273fadddff`.
+- Status page: Worker `locodeck-status` with a database of its own, live at https://status.locodeck.app. Its first run came about 7 minutes after the deploy: Cloudflare takes that long to start a new schedule.
+- Translations, with the real model and the released wording: 320 of 320 texts of the set (40 texts, 8 languages) stored in the first round. Of 280 pairs that differ from the old model's, a judge who did not know which is which preferred the new one in 271, measured on an earlier wording. The judge was an AI, not a native speaker.
+- The isolated review took three rounds, the last without a blocker. Its fuzz test ran again on the fixes: 16,676 stored translations, and none lost a number that the text shows, but for forms that stand for one number alone.
+- Found in the live check and fixed at once: a glossary word with a note but no translation stayed in English, and "1 stop left" was asked for twice in French, since the model wrote the 1 as a word.
+- Checked at the real address, first without traffic, then for everybody: translation into three languages, glossary and description through the API, CLI and MCP with a test account that deleted itself, 52 pages and 128 addresses.
+- Known limits: a message with two plurals, or a plural in a select, is often left missing in languages with many forms: about half the tries in Arabic. Many calls of one account at the same moment can go past its daily limit, since the cost is known only after the answer.
