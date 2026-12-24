@@ -249,6 +249,29 @@ button.tag:hover { border-radius: 13px; background: var(--primary-container); co
 .did > :is(.btn, .t-label) { flex: none; }
 .did > .t-label { padding-inline-end: 14px; color: var(--on-surface-variant); }
 
+/* ---------- the bell's list ---------- */
+
+.bell { width: min(460px, calc(100vw - 16px)); max-height: min(680px, calc(100dvh - 16px)); }
+.bell__top { display: flex; align-items: center; gap: 2px; min-height: 52px; padding: 0 2px 6px 14px; }
+.bell__top .btn { --h: 44px; }
+.bell [data-list] { display: grid; gap: 8px; min-height: 0; }
+.bell .menu__scroll { border-radius: 22px; }
+.bell .menu__scroll ul { display: grid; gap: 4px; }
+.news { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 22px; }
+.news.is-new { background: var(--fill); }
+.news__go { display: flex; flex: 1; gap: 14px; min-width: 0; padding: 10px 14px 10px 10px; border-radius: 22px; color: inherit; }
+.news:hover { background: var(--fill-high); }
+.news__go:focus-visible { outline-offset: -3px; }
+.news__go .shape { --size: 48px; flex: none; }
+.news__say { display: grid; flex: 1; align-content: center; gap: 2px; min-width: 0; font-weight: 540; line-height: 1.4; overflow-wrap: anywhere; }
+.news__say b { font-weight: 700; }
+.news__text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.news__say .t-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--on-surface-variant); }
+.news__key { min-width: 0; font-weight: 640; }
+.news__in { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 0; }
+.news > .btn { --h: 44px; flex: none; margin-inline-end: 6px; }
+.news__more { justify-self: center; margin: 4px 0; }
+
 /* ---------- the bar ---------- */
 
 .dock { position: fixed; z-index: var(--z-rail); right: 20px; bottom: 20px; left: 108px; width: fit-content; max-width: min(1040px, 100vw - 128px); margin-inline: auto; border-radius: 40px; background: var(--l-wave); color: var(--l-on); box-shadow: var(--lift); animation: dock-in 0.5s var(--spring); }
@@ -361,6 +384,9 @@ a.kind__lang:hover { border-radius: 22px; background: var(--l-wave); }
 
 /* in the settings: what each of them is worth */
 .set > .set__checks { grid-column: 1 / -1; }
+.told { display: grid; align-content: start; gap: 18px; }
+.told__hint { font-size: 1.0625rem; font-weight: 560; overflow-wrap: anywhere; }
+.told .set__flip .t-label { font-weight: 560; }
 .set__checks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; scroll-margin-top: 20px; }
 .set__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; min-height: 48px; }
 .set__head .btn .shape { --size: 36px; margin-inline-start: -14px; }
