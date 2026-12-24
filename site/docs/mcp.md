@@ -111,7 +111,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | `list_translations` | read | Lists keys with the base text and up to 10 languages side by side, filtered by missing, state, tag, key name or namespace |
 | `run_qa` | read | Runs [the checks](/docs/review-and-qa#qa-checks) on one language. With `spelling: true` AI reads the texts first, which takes the `translate` scope. |
 | `search_memory` | read | Finds what was translated before for a text or one like it |
-| `export_translations` | read | Gives a file in any of the nine formats, or your app's own file with the new translations in it |
+| `export_translations` | read | Gives a file in any of the [file formats](/docs/file-formats), or your own file with the new translations in it. An Excel workbook comes as base64. |
 | `get_translation_history` | read | Shows who changed a translation, when, and the old and new text |
 | `list_tags` | read | Lists the tags and how many keys have each |
 | `list_trash` | read | Lists deleted keys, who deleted them and until when they stay |
@@ -130,7 +130,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | `restore_keys` | write | Brings keys back from the trash |
 | `review_translation` | write | Approves a translation or sends it back |
 | `ignore_finding` | write | Puts a finding that is no mistake out of sight, or brings it back |
-| `import_translations` | write | Reads a file in any of the nine formats |
+| `import_translations` | write | Reads a file in any of these formats, and tells the format from its name. With `dry_run` it only says what would change. |
 | `set_member_access` | write | Changes what someone can do in a project of yours |
 | `invite_member` | write | Makes a link that invites someone to a project of yours |
 | `machine_translate` | translate | Fills a language from the memory and with AI, up to 100 keys a call |

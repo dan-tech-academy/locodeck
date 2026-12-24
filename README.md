@@ -11,7 +11,7 @@ Open source translation management for apps. Bring the string files you have, le
 
 ## What it does
 
-- Files: reads and writes [JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings and .xcstrings, and Flutter .arb](https://locodeck.app/docs/file-formats)
+- Files: reads and writes [19 formats](https://locodeck.app/docs/file-formats): JSON, i18next, YAML, Rails, Java .properties, .NET .resx, CSV, Excel, PO, XLIFF, and the files of Android, iOS, Flutter and Compose apps
 - AI: [fills what is missing](https://locodeck.app/docs/ai-translation) with Gemma 4 on Workers AI, once or after every change in the dashboard. It looks at your screenshots and reads the key, your notes and what you say about your app
 - Memory: [a text you approved once fills the same text in every project](https://locodeck.app/docs/translation-memory), without AI, and TMX files go in and out
 - Glossary: [names that stay as they are, and terms with one translation](https://locodeck.app/docs/glossary)

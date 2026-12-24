@@ -87,6 +87,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 | 404 | `not_found`, `billing_disabled` | It does not exist, or you cannot see it |
 | 409 | `conflict` | It exists already, or something changed meanwhile |
 | 410 | `expired` | A code, a link or a sign-in request ran out |
+| 413 | `too_large` | A file of more than 10 MB. Split it. |
 | 429 | `rate_limited`, `quota_exceeded` | Wait. See [limits](#limits). |
 | 502, 503 | `mt_unavailable`, `billing_unavailable`, `database_unavailable`, `read_only` and others | A service behind the instance does not answer, or is turned off |
 
@@ -101,7 +102,8 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 | What | Most |
 |---|---|
 | Texts in one batch | 500, in up to 10 pairs of language and namespace |
-| Strings in one import | 2,000 |
+| Strings in one import | 2,000, and more with `offset` |
+| File in one import or export | 10 MB |
 | Keys in one delete, one request of a bulk action or one restore | 500 |
 | Texts in one request of a bulk action | 5,000, which is keys times languages |
 | Keys named in one export | 2,000 |
@@ -252,14 +254,21 @@ A deleted key stays in the trash for 30 days with its translations, history, tag
 
 | Method | Path | What it does |
 |---|---|---|
-| POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, tags?, only_missing?, create_keys?, dry_run?}` |
+| POST | `/v1/projects/:slug/import` | Read a file: `{language, format or file_name, data, namespace?, tags?, only_missing?, create_keys?, dry_run?, offset?}` |
 | GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, `tag`, `state`, and `download=1` to get it as a download |
-| POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file a phone app has: `{format, language?, namespace?, tag?, state?, keys?, data?, source?}` |
+| POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file you have: `{format, language?, namespace?, tag?, state?, keys?, data?, source?}` |
 | POST | `/v1/projects/:slug/translate` | Fill missing translations from the memory and with AI: `{language, namespace?, keys?, only_missing?, skip_keys?, limit?, operation?}` |
 
-An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. For PO, XLIFF and the files of phone apps, `left_out` lists what did not go in: `{key, language, reason}`.
+An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. `left_out` lists what did not go in: `{key, language, reason}`.
 
-The POST export takes every format, and `keys` picks the strings by name. For `android-xml`, `ios-strings`, `xcstrings` and `arb`, `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
+- `file_name`, such as `config/locales/vi.yml`, stands in for `format`: the name and the content tell it. Every answer says the `format`. A name that tells nothing is a 400 with `details.field` `format`.
+- `data` is the text of the file, or for JSON formats the object. An `.xlsx` file goes in as base64. More than 10 MB is a 413 `too_large`.
+- A file with more than 2,000 strings goes in part by part. Send it with `offset: 0`, then again with the `next_offset` of each answer, until that is `null`. Each answer counts its own part, except `total_entries`, which is the whole file. Without `offset`, such a file is a 400.
+- For `csv`, `xlsx` and `xcstrings`, a `dry_run` without `language` answers with `file_languages`, a list of `{tag, language}`. `tag` is what the file says, and `language` is the tag in your project, or `null` when it has none like it.
+
+The POST export takes every format, and `keys` picks the strings by name. `data` is the file as it is now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{format, language, namespace, encoding, data, total_entries, left_out}`, and the `read` scope is enough. `encoding` is `base64` for `xlsx` and `text` for the others. GET gives the file itself.
+
+`csv`, `xlsx` and `xcstrings` can hold several languages: `language` is then a list, or in GET has commas between the tags. Without it, they hold every language. See [file formats](/docs/file-formats).
 
 `translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `operation` is what an [undo](#many-strings-at-once) takes back. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`. Its `details.scope` says which of the two it was, `account` or `instance`, and `details.metric` is `mt_characters`, or `writes` when the daily [database rows](/docs/plans-and-limits#what-happens-at-a-rate-limit) ran out instead.
 
