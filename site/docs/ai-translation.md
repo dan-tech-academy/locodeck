@@ -4,7 +4,7 @@ description: Fill what a language lacks with one press, one command or one API c
 heading: Mind the gaps. Then fill them.
 label: AI translation
 summary: Fill the gaps once, or on every change.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /features/ai-translation, /docs/review-and-qa, /docs/plans-and-limits
 ---
 
@@ -17,7 +17,7 @@ Press Fill on a language, run `locodeck translate --lang vi` or call the API, an
 - With an agent: the `machine_translate` tool of the [MCP server](/docs/mcp).
 - With the REST API: `POST /v1/projects/:slug/translate`.
 
-The command, the tool and the API fill one namespace at a time, and the dashboard goes through all of them. An API key needs the `translate` scope. A key approved in the browser by `locodeck login --project` does not have it, so use a login or make a key in the project's settings.
+The command, the tool and the API fill one namespace at a time, and the dashboard goes through all of them. An API key needs the `translate` scope. A key approved in the browser by `locodeck login --project` does not have it. The command then uses your login if you have one; otherwise make a key in the project's settings.
 
 ## What you get
 

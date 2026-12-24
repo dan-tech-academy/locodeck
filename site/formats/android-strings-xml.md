@@ -4,7 +4,7 @@ description: Push strings.xml, fill in the gaps with AI and pull every language 
 heading: strings.xml, in every language.
 label: Android strings.xml
 summary: Plurals, arrays and comments stay put.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/mobile-files, /features/ai-translation, /blog/android-plurals-strings-xml
 ---
 
@@ -79,4 +79,4 @@ Good enough for a first draft. The built-in model is small and sees one string a
 
 ### How large can strings.xml be?
 
-One file can bring 2,000 strings per push. Split a larger one and push the parts with `--file`.
+With `locodeck push`, any size: more than 2,000 strings go up in parts. In the dashboard a file holds up to 2,000.

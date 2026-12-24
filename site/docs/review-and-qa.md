@@ -4,7 +4,7 @@ description: Approve translations one by one, see who changed what, and catch a 
 heading: Read it once. Approve it. Done.
 label: Review and QA
 summary: Approve texts and catch broken ones.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /features/review, /features/qa-checks, /docs/ai-translation
 ---
 
@@ -67,6 +67,6 @@ The checks compare each translation with the text of the base language. The proj
 | `length_outlier` | A text longer than 5 times the base text plus 40 characters |
 | `empty_target` | No translation yet |
 
-In a terminal, `locodeck qa --lang vi` prints the first keys with issues. With the API, `GET /v1/projects/:slug/qa?language=vi` lists them, and `missing=0` leaves out keys without a translation. An agent uses the `run_qa` tool. The base language has nothing to be compared with, so it cannot be checked.
+In a terminal, `locodeck qa --lang vi` checks every key and prints those with issues. With the API, `GET /v1/projects/:slug/qa?language=vi` lists them, and `missing=0` leaves out keys without a translation. An agent uses the `run_qa` tool. The base language has nothing to be compared with, so it cannot be checked.
 
 The checks warn and stop nothing. What is refused at once, however it comes in, is a text with braces that do not balance or a plural without `other`.

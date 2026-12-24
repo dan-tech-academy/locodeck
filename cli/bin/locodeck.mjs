@@ -2028,8 +2028,8 @@ commands:
     --dry-run                                        show what a push would do and change nothing
   keys [--q text] [--namespace ns]                   list keys
   stats                                              per-language completion
-  translate --lang vi                                machine-translate missing keys (loops until done)
-  qa --lang vi                                       report QA issues (placeholder/brace/trailing-space mismatches)
+  translate --lang vi                                machine-translate missing keys, and name those that fail
+  qa --lang vi                                       report QA issues of every key (placeholder/brace/trailing-space mismatches)
   settings --auto-mt on|off                          auto machine-translate on base-language edits
   set <key> --lang vi --text "..."                   upsert one translation
   review <key> approve|reject --lang vi              review workflow state transition

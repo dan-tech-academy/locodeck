@@ -4,7 +4,7 @@ description: Find translations that lost {min}, %1$s or %@, gained a placeholder
 heading: Lost a {min}?
 label: QA checks
 summary: Placeholders, spaces and length.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/review-and-qa, /features/review, /blog/icu-plurals-by-language
 art: catch
 ---
@@ -34,7 +34,7 @@ Some mistakes never get that far. A text with a brace that does not close, or a 
 ## Where you see it
 
 - In the dashboard, on the row. In the open string, each missing placeholder is a button that puts it back.
-- In a terminal, with `locodeck qa --lang ja`. It reads the first 250 strings and lists up to 50 with a problem; the dashboard reads them all.
+- In a terminal, with `locodeck qa --lang ja`. It reads every string, as the dashboard does.
 - In your agent, with `run_qa` over [MCP](/features/mcp-server).
 
 The checks advise. They do not block a save, a push or a pull.

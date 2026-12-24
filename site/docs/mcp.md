@@ -4,7 +4,7 @@ description: Give an AI agent the address https://locodeck.app/mcp and it reads,
 heading: One address for every agent.
 label: MCP server
 summary: Connect Claude, ChatGPT, Cursor and VS Code.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /features/mcp-server, /docs/agent-setup, /blog/mcp-for-localization
 ---
 
@@ -133,7 +133,10 @@ An app asks for `read`, `write` or `translate`, the same scopes that API keys ha
 
 ## For people who build clients
 
-- Transport is Streamable HTTP with POST and no session. Protocol versions are 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05.
+- Transport is Streamable HTTP with POST and no session. Protocol versions are 2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05, all at the same address.
+- With 2026-07-28 there is no `initialize`. Send `MCP-Protocol-Version`, `Mcp-Method` and, for a tool, `Mcp-Name` with each request, and the version and your client's capabilities in `_meta`. With the earlier versions, start with `initialize`.
+- To find out which versions the server speaks, call `server/discover`. A version it does not speak gets error -32022 with the list.
+- `locodeck mcp` takes clients of both kinds.
 - Sign-in is OAuth 2.1 with PKCE. A client registers itself with dynamic client registration, or uses a client ID metadata document.
 - Discovery starts at `https://locodeck.app/.well-known/oauth-protected-resource/mcp`.
 - Access tokens last one hour and work only on `/mcp`, not on the REST API. Refresh tokens last 30 days and change at every use. Using an old one again ends that one sign-in, not the same app on your other devices.

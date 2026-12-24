@@ -4,7 +4,7 @@ description: Install one command, link a folder, then push and pull JSON, PO, CS
 heading: Push. Pull. Done.
 label: CLI
 summary: Every command, flag and exit code.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/github-actions, /docs/mobile-files, /docs/agent-setup
 ---
 
@@ -65,7 +65,7 @@ Pick one of these. What is saved goes to `~/.locodeck/config.json`, which only y
 - A request lasts 15 minutes. Running either command again goes on with it.
 - When someone denies it, the command exits with `access_denied`. When it ran out, with `expired`.
 - When this machine already has a key for the project that can read and write, nobody is asked. A key with fewer rights is replaced.
-- An approved key cannot run AI translation. If the saved key can do that but cannot both read and write, the command stops with `replace_required`. Add `--replace` to replace it anyway, or make a key with all three scopes in the project's settings and save it as shown below.
+- An approved key cannot run AI translation. `locodeck translate` uses your login for that when you have one on the same instance. If the saved key can translate but cannot both read and write, the command stops with `replace_required`. Add `--replace` to replace it anyway, or make a key with all three scopes in the project's settings and save it as shown below.
 
 You can revoke the key in the project's settings, under API keys.
 
@@ -148,7 +148,13 @@ A plain push overwrites every text that differs from the files. These switches c
 
 > What `--prune` deletes cannot be brought back. When more than half of the keys would go, it writes nothing and stops with `prune_needs_force`, unless you add `--force`. A base file without strings always stops it.
 
-All three need an instance with version 0.3.0 or newer, which the CLI checks before it sends anything. One push takes up to 2,000 strings a file.
+All three need an instance with version 0.3.0 or newer, which the CLI checks before it sends anything.
+
+### Large files
+
+One import takes up to 2,000 strings. A file with more goes up in parts, in every format, and you get one answer for the whole file. `--missing`, `--prune` and `--dry-run` work as for a small file.
+
+If a part fails, the message says how many parts are in and with how many strings. Run the same push again for the rest: what is in counts as `unchanged`.
 
 ## Pull
 
@@ -184,7 +190,11 @@ en   5           5           100      0         0
 vi   5           5           100      0         5
 ```
 
-`translate`, `qa` and `keys` look at the namespace the folder is linked to, or at the one you name with `--namespace`. `translate` needs a login, a personal token or a key with the `translate` scope. A key approved in the browser does not have it. `qa` looks at up to 250 keys and prints up to 50 with issues. For a bigger project, page through the [REST API](/docs/rest-api#lists).
+`translate`, `qa` and `keys` look at the namespace the folder is linked to, or at the one you name with `--namespace`. `qa` checks every key there.
+
+`translate` needs a login, a personal token or a key with the `translate` scope. A key approved in the browser does not have it, so the CLI uses your login where there is one.
+
+When strings fail, `translate` goes on with the others and names the failed ones at the end, under `failed_keys` with `--json`. Another run tries them again. It ends with exit code 0 also when strings are left.
 
 ## Every command
 
@@ -233,7 +243,7 @@ The CLI takes the first of these it finds:
 3. A key saved for this project on this instance.
 4. The saved login.
 
-`projects` and `settings` act for your account, so they use the login even where a project key is saved.
+`projects` and `settings` act for your account, so they use the login even where a project key is saved. `translate` uses it when the saved key may not translate. A key or token you pass is never replaced by the login.
 
 ## Which instance it goes to
 

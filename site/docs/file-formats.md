@@ -4,7 +4,7 @@ description: Nine formats go in and out: JSON, flat JSON, CSV, PO, XLIFF, Androi
 heading: Nine formats, in and out.
 label: File formats
 summary: What each format keeps and leaves out.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /formats/json, /docs/mobile-files, /docs/cli
 ---
 
@@ -32,7 +32,7 @@ Every format works in both directions, on Files in the dashboard, in [the CLI](/
 - A text that is the same stays as it is and keeps its approval. A text that differs is replaced and waits for review again.
 - An empty text clears the translation.
 - When a key appears twice in one of the first five formats, the last one counts.
-- One import takes up to 2,000 strings. Split a bigger file.
+- One import takes up to 2,000 strings. `locodeck push` sends a bigger file [in parts](/docs/cli#large-files). In the dashboard and with the API, split it.
 - The first five formats go in as a whole or not at all: one bad entry stops the file, and the message names it. In an app's file, a string that does not fit is left out and named, and the rest goes in.
 
 The answer counts the strings as `inserted`, `updated` and `unchanged`. [Push](/docs/cli#push) shows how to keep what is there or to look before you write.
