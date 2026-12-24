@@ -228,7 +228,9 @@ test("the team page changes what somebody may do in a project, adds one and take
   await dialog.locator('[data-lang="ja"]').click();
   await dialog.getByText("Can review").click();
   await dialog.getByRole("button", { name: "Save" }).click();
-  await dialog.waitFor({ state: "detached" });
+  // A dialog that is shut has no role any more. The browser says that it closed a moment later, and only
+  // then is it taken out and the focus goes back to the project.
+  await page.locator("dialog").waitFor({ state: "detached" });
   assert.equal(await focused(page), "Trail Guide: Can review Japanese and Vietnamese");
   assert.deepEqual(await rowsNow(), [[slug, "review", ["ja", "vi"]]]);
 
