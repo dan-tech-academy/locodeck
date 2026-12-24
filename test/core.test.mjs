@@ -26,7 +26,7 @@ import {
   reserveCredits,
   wordsAccount,
 } from "../worker/plans.ts";
-import { MAX_SLUG_LENGTH, sha256hex, slugify, slugsFor } from "../worker/util.ts";
+import { MAX_SLUG_LENGTH, sha256hex, slugify, slugsFor, toItsEnd } from "../worker/util.ts";
 import { checkWebhookUrl } from "../worker/webhook-url.ts";
 import { slugify as slugifyInDashboard } from "../public/js/ui/dom.js";
 
@@ -528,6 +528,32 @@ test("machine translation fills only cells that are empty as its batch runs, all
   await fillCells(db, cells.slice(0, 1), MACHINE, { id: "user-1", allowed: null });
   await fillCells(db, cells.slice(1, 2).map((cell) => ({ ...cell, words: null })), MACHINE, null);
   assert.deepEqual([stored(db).words_used, cellWords(db)], [12, { "a:lang-vi": 3, "b:lang-vi": null }]);
+});
+
+test("a route that takes credits runs to its end when the client has gone", async () => {
+  const { Hono } = await import("hono");
+  for (const fails of [false, true]) {
+    let finish;
+    let isDone = false;
+    const routes = new Hono();
+    routes.onError((_, c) => c.text("failed", 500));
+    routes.use("/work", toItsEnd);
+    routes.post("/work", async (c) => {
+      await new Promise((resolve) => (finish = resolve));
+      isDone = true;
+      if (fails) throw new Error("no backend");
+      return c.text("done");
+    });
+    const kept = [];
+    // nobody waits for the answer; Cloudflare lets the request go on for what waitUntil holds
+    const answer = routes.request("/work", { method: "POST" }, {}, { waitUntil: (work) => kept.push(work), passThroughOnException() {} });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual([kept.length, isDone], [1, false]);
+    finish();
+    await Promise.all(kept);
+    assert.ok(isDone);
+    assert.equal((await answer).status, fails ? 500 : 200);
+  }
 });
 
 test("a cell is not filled once the text it was made from is another one, or gone, and its words do not count", { skip: NO_SQLITE }, async () => {

@@ -142,9 +142,9 @@ const chosen = (groups) =>
 // browser. The limits suite fills the instance-wide daily counters (machine translation characters, rows
 // written), which would fail the calls of the other suites, so it runs after them. The writes suite adds
 // triggers to the database; it runs last, so no other suite's writes meet them. These need no server:
-// checks-api, context-api, dashboard, formats, icu, memory-api, memory-core, mobile-formats, near, pages, pictures, proofread, qa,
+// auto-translate, checks-api, context-api, dashboard, formats, icu, memory-api, memory-core, mobile-formats, near, pages, pictures, proofread, qa,
 // status, translate, turnstile.
-const parallel = ["api", "bulk", "checks-api", "cli", "cli-checks", "cli-strings", "context-api", "dashboard", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-routes", "pages", "pictures", "proofread", "qa", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
+const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-strings", "context-api", "dashboard", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-routes", "pages", "pictures", "proofread", "qa", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
 const runs = chosen([parallel, ["account", "core", "dashboard-checks", "dashboard-memory", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]]);
 let status = 0;
 const dev = runs.length ? startServer({ port: PORT, state: STATE, vars: VARS }) : null;

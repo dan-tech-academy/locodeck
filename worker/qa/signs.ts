@@ -37,14 +37,14 @@ function signsOf(plain: string): Sign[] {
   return [...plain.matchAll(SIGN)].map((m) => ({ id: signId(m[0]), written: m[0], start: m.index, end: m.index + m[0].length }));
 }
 
-export function checkSigns({ view, base }: Pair, language: string): Found[] {
+export function checkSigns({ view, base }: Pair, baseLanguage: string, language: string): Found[] {
   if (!base) return [];
   const own = signsOf(view.plain);
   const theirs = signsOf(base.plain);
   if (!own.length && !theirs.length) return [];
   const have = new Set(own.map(({ id }) => id));
   const need = new Set(theirs.map(({ id }) => id));
-  const mirrored = RIGHT_TO_LEFT.has(tongueOf(language));
+  const mirrored = RIGHT_TO_LEFT.has(tongueOf(language)) !== RIGHT_TO_LEFT.has(tongueOf(baseLanguage));
   const isIn = (id: string, set: Set<string>) => set.has(id) || (mirrored && set.has(MIRROR[id]));
   const missing = [...need].filter((id) => !isIn(id, have) && !CURRENCY[id]?.test(view.plain));
   const extra = [...have].filter((id) => !isIn(id, need) && !CURRENCY[id]?.test(base.plain));
@@ -87,10 +87,11 @@ function edgeEdit(plain: string, base: string, { start, end }: Sign): Edit[] | u
 
 type Link = { written: string; start: number; end: number };
 
+const plainLink = (link: string) => link.replace(/^https?:\/\/(?:www\.)?|^www\./i, "").replace(/\/$/, "").toLowerCase();
+
 // The parts of a link that name a language: /en/, /de-DE/, en.wikipedia.org, ?hl=en
 function isSameLink(own: string, theirs: string, languages: string[]): boolean {
-  const plain = (link: string) => link.replace(/^https?:\/\/(?:www\.)?|^www\./, "").replace(/\/$/, "").toLowerCase();
-  const [a, b] = [plain(own), plain(theirs)];
+  const [a, b] = [plainLink(own), plainLink(theirs)];
   if (a === b) return own.startsWith("http://") === theirs.startsWith("http://");
   const parts = (link: string) => link.split(/[/.?&=#_]/);
   // the page may have a name of its own in the language
@@ -131,8 +132,9 @@ export function checkLinks({ view, base }: Pair, language: string): Found[] {
     extra = extra.filter(({ written }) => written !== twin.written);
   }
   const others = new Set(extra.map(({ written }) => written));
-  const isMail = (link: string) => link.includes("@") && !link.includes("/");
-  const edits = missing.length === 1 && others.size === 1 && isMail(missing[0]) === isMail(extra[0].written) ? extra.map(({ start, end }) => ({ start, end, text: missing[0] })) : undefined;
+  // Another address can be the right one for this language, such as /aide or example.co.jp, and only people know.
+  // What is certain is the base text's way to write the same address.
+  const edits = missing.length === 1 && others.size === 1 && plainLink(missing[0]) === plainLink(extra[0].written) ? extra.map(({ start, end }) => ({ start, end, text: missing[0] })) : undefined;
   const found: Found[] = missing.map((link) => ({ code: "link_mismatch", detail: `${link} is missing`, edits }));
   for (const { written, start, end } of extra) found.push({ code: "link_mismatch", detail: `${written} is not in the base text`, at: [start, end], edits });
   return found;

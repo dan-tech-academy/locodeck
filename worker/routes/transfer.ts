@@ -43,7 +43,7 @@ import { openOperation, operationError, recordTexts } from "../operations.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import { translateTexts, type Translated } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { ApiError, err, json, jsonObject, reqString, optBoolean, optString, checkKey } from "../util.ts";
+import { ApiError, err, json, jsonObject, reqString, optBoolean, optString, checkKey, toItsEnd } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -358,6 +358,7 @@ async function translated(env: Bindings, project: Project, chars: number, prepar
   }
 }
 
+transferRoutes.use("/:slug/translate", toItsEnd);
 transferRoutes.post("/:slug/translate", async (c) => {
   const a = requireScope(actor(c), "translate");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));

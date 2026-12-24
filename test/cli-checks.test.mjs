@@ -50,11 +50,11 @@ wait [vi]
 x (web) [vi]
   warning trailing_space_mismatch: The space at the end is missing
 `;
-  const fixable = ". 2 have one right answer: `locodeck qa --fix` puts them right\n";
+  const fixable = (part = "") => `. 2 have one right answer: \`locodeck qa --fix${part}\` puts them right\n`;
   const all = await me.run("qa");
   assert.deepEqual([all.status, all.stderr], [1, ""]);
-  assert.equal(all.stdout, `x (web) [en]\n  warning untrimmed: The text ends with a space\n${vi}3 errors and 3 warnings in en, ja and vi${fixable}`);
-  assert.deepEqual(await me.run("qa", "--lang", "vi"), { status: 1, stdout: `${vi}3 errors and 2 warnings in vi${fixable}`, stderr: "" });
+  assert.equal(all.stdout, `x (web) [en]\n  warning untrimmed: The text ends with a space\n${vi}3 errors and 3 warnings in en, ja and vi${fixable()}`);
+  assert.deepEqual(await me.run("qa", "--lang", "vi"), { status: 1, stdout: `${vi}3 errors and 2 warnings in vi${fixable(" --lang vi")}`, stderr: "" });
   assert.deepEqual(await me.run("qa", "--lang", "ja"), { status: 0, stdout: "no issues for ja\n", stderr: "" });
 
   // what ends a build is the caller's choice
@@ -69,6 +69,22 @@ x (web) [vi]
   assert.deepEqual([report.languages, report.errors, report.warnings, report.data.map((row) => row.key)], [["ja", "vi"], 3, 1, ["pair", "title", "wait"]]);
   const [{ fix, at }] = report.data[1].issues;
   assert.deepEqual([fix, at], ["Tìm xe buýt", [3, 5]]);
+});
+
+test("what somebody wrote does not steer the terminal of who reads it", async () => {
+  const p = await newProject(owner, "cli-qa-controls", ["vi"]);
+  await p.write({ "default/title": { en: "Hi \u001b[2J", vi: "\u001b]0;Mine\u0007 {name}\u009b1A" } });
+  await p.ok("PATCH", "/languages/vi", { note: "Say\u001b[2J bạn\r\nalways" });
+  const me = shell(p, owner);
+  // everything but the ends of lines and tabs
+  const isPlain = (text) => assert.doesNotMatch(text, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/, JSON.stringify(text));
+  const { stdout } = await me.run("qa", "--lang", "vi");
+  isPlain(stdout);
+  assert.match(stdout, /\{name\} is not in the base text/);
+  assert.equal(await me.text("languages", "note", "vi"), "Say\\u001b[2J bạn\\u000d\nalways\n");
+  // JSON says the same as before
+  const { note } = await me.json("languages", "note", "vi");
+  assert.equal(note, "Say\u001b[2J bạn\r\nalways");
 });
 
 test("qa with a slip in it does not pass for a check without findings", async () => {
@@ -125,7 +141,7 @@ test("qa --fix puts right what has one right answer, and undo takes it back", as
   const before = await textsOf(p, "vi");
   const some = await me.run("qa", "--fix", "--code", "space_mismatch,too_long");
   assert.equal(some.status, 1, "the errors stay");
-  assert.ok(some.stdout.startsWith("fixed 1 text in 1 string\nto undo it within 24 hours: locodeck undo "), some.stdout);
+  assert.ok(some.stdout.startsWith("fixed 1 text in 1 string\n  title [vi]: space_mismatch\nto undo it within 24 hours: locodeck undo "), some.stdout);
   assert.ok(!some.stdout.includes("space_mismatch: There"), "what is fixed is not in the list");
   assert.deepEqual(await textsOf(p, "vi"), { ...before, title: "Tìm xe buýt" });
   assert.equal(await me.text("undo", operationIn(some.stdout)), "undid fix: 1 text\n");
@@ -133,6 +149,10 @@ test("qa --fix puts right what has one right answer, and undo takes it back", as
 
   const report = JSON.parse((await me.run("qa", "--fix", "--json")).stdout);
   assert.deepEqual([report.fixed.changed, report.fixed.changed_keys, report.errors, report.warnings], [2, 2, 3, 1]);
+  assert.deepEqual(report.fixed.texts, [
+    { namespace: "default", key: "title", language: "vi", codes: ["space_mismatch"] },
+    { namespace: "web", key: "x", language: "vi", codes: ["trailing_space_mismatch"] },
+  ]);
   assert.deepEqual(await textsOf(p, "vi"), { ...before, title: "Tìm xe buýt", x: "Chào " });
   const again = await me.run("qa", "--fix", "--fail-on", "never");
   assert.ok(again.stdout.startsWith("nothing to fix: no finding has one right answer\n"), again.stdout);
@@ -251,7 +271,7 @@ test("qa --spelling says what a reading costs, asks, and reads what nobody had r
       "45 texts are read, for 134 AI credits",
       "k44 [vi]",
       '  warning spelling: "Strase" should be "Straße": a rule',
-      "0 errors and 1 warning in vi. 1 has one right answer: `locodeck qa --fix` puts it right",
+      "0 errors and 1 warning in vi. 1 has one right answer: `locodeck qa --fix --lang vi` puts it right",
       "",
     ]);
     assert.equal(readings.length, 4, "one look at the costs, and three pages");

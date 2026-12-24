@@ -66,12 +66,23 @@ function refuseTwice(twice, cmd, jsonMode) {
 
 // ---------- output ----------
 
+// What the CLI prints holds texts that other people wrote. In a terminal, control characters in them could clear
+// the screen or write over a line, so they are shown as \u001b. That is also how JSON writes them. What draws on
+// the terminal by itself, and a file that goes to stdout, are written as they are.
+const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+const visible = (text) => text.replace(CONTROLS, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`);
+const [writeAsIs, drawAsIs] = [process.stdout, process.stderr].map((stream) => {
+  const write = stream.write.bind(stream);
+  stream.write = (text, ...rest) => write(typeof text === "string" ? visible(text) : text, ...rest);
+  return write;
+});
+
 // On a terminal, one line on stderr says how far a long command is. It is written over, and gone before
 // anything else is said.
 let progressShown = false;
 function progress(text) {
   if (!process.stderr.isTTY || (!text && !progressShown)) return;
-  process.stderr.write(`\r\x1b[K${text}`);
+  drawAsIs(`\r\x1b[K${visible(text)}`);
   progressShown = text !== "";
 }
 
@@ -2202,7 +2213,8 @@ async function confirmed(what, jsonMode, { after = "It can be undone for 24 hour
   if (jsonMode || !process.stdin.isTTY || !process.stderr.isTTY) {
     die(`this would ${what}: pass --yes to do it${or}`, 2, jsonMode, { code: "yes_required" });
   }
-  const lines = createInterface({ input: process.stdin, output: process.stderr });
+  // the terminal does the editing of the line itself, which takes no control characters
+  const lines = createInterface({ input: process.stdin, output: process.stderr, terminal: false });
   const answer = await new Promise((resolve) => {
     lines.once("close", () => resolve(""));
     lines.question(`${what}? ${after}[y/N] `, resolve);
@@ -2437,7 +2449,13 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
   let fixed = null;
   if (fix) {
     fixed = await fixFindings(report.data, codes, to);
-    if (fixed.changed) report = await findingsOf(languages, where, flags.ignored, to);
+    if (fixed.changed) {
+      report = await findingsOf(languages, where, flags.ignored, to);
+      // one that somebody changed meanwhile has its finding still
+      const left = new Map(report.data.map((row) => [textName(row), row.issues]));
+      fixed.texts = fixed.texts.filter((it) => !left.get(textName(it))?.some(({ code, fix }) => fix !== undefined && it.codes.includes(code)));
+    }
+    if (!jsonMode) printFixed(fixed, codes, namespace);
   }
 
   const issues = report.data.flatMap((row) => row.issues).filter((issue) => !issue.ignored);
@@ -2465,7 +2483,7 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
     );
   }
   for (const row of report.data) {
-    process.stdout.write(`${row.key}${namespace || row.namespace === "default" ? "" : ` (${row.namespace})`} [${row.language}]\n`);
+    process.stdout.write(`${placeOf(row, namespace)}\n`);
     for (const { code, detail, severity, ignored } of row.issues) {
       process.stdout.write(`  ${ignored ? "ignored " : severity ? `${severity} ` : ""}${code}: ${detail}\n`);
     }
@@ -2475,10 +2493,17 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
     if (namespace && !report.data.length && !(await hasStrings(where, to))) process.stderr.write(`note: '${namespace}' of project '${project}' has no strings\n`);
   } else if (!untold) {
     const certain = issues.filter((issue) => issue.fix !== undefined).length;
-    const hint = certain ? `. ${certain === 1 ? "1 has" : `${certain} have`} one right answer: \`locodeck qa --fix\` puts ${certain === 1 ? "it" : "them"} right` : "";
+    // the same part of the project that was looked at, and no more
+    const part = ["lang", "tag", "namespace", "project"].filter((name) => flags[name] !== undefined).map((name) => ` --${name} ${inShell(flags[name])}`).join("");
+    const hint = certain ? `. ${certain === 1 ? "1 has" : `${certain} have`} one right answer: \`locodeck qa --fix${part}\` puts ${certain === 1 ? "it" : "them"} right` : "";
     process.stdout.write(`${count(errors, "error")} and ${count(warnings, "warning")} in ${inWords(report.languages)}${hint}\n`);
   }
 };
+
+// "title (web) [vi]", without the namespace where all of them are of one
+const placeOf = (row, namespace) => `${row.key}${namespace || row.namespace === "default" ? "" : ` (${row.namespace})`} [${row.language}]`;
+const textName = ({ namespace, key, language }) => JSON.stringify([namespace, key, language]);
+const inShell = (value) => (/^[\w.,:/-]+$/.test(value) ? value : `"${String(value).replace(/["\\$`]/g, "\\$&")}"`);
 
 const inWords = (languages) => (languages.length > 8 ? count(languages.length, "language") : words(languages, "and"));
 
@@ -2513,21 +2538,31 @@ async function requireChecks(codes, { api, token, baseUrl, jsonMode }) {
 async function fixFindings(rows, codes, to) {
   const strings = new Map();
   const [languages, found] = [new Set(), new Set()];
+  const texts = [];
   for (const { namespace, key, language, issues } of rows) {
-    for (const { code, fix } of issues) {
-      if (fix === undefined || (codes && !codes.includes(code))) continue;
-      strings.set(JSON.stringify([namespace, key]), { namespace, key });
-      languages.add(language);
-      found.add(code);
-    }
+    const own = [...new Set(issues.filter(({ code, fix }) => fix !== undefined && (!codes || codes.includes(code))).map(({ code }) => code))];
+    if (!own.length) continue;
+    strings.set(JSON.stringify([namespace, key]), { namespace, key });
+    languages.add(language);
+    for (const code of own) found.add(code);
+    texts.push({ namespace, key, language, codes: own });
   }
   const { operation, changed, changed_keys, undo_until } = strings.size
     ? await changeStrings({ action: "fix", languages: [...languages], codes: [...found] }, { keys: [...strings.values()] }, to, { total: strings.size })
     : { operation: null, changed: 0, changed_keys: 0, undo_until: null };
-  if (!to.jsonMode) {
-    process.stdout.write(changed ? `fixed ${amount(true, { changed, changed_keys })}\n${undoHint(operation)}` : `nothing to fix: no finding${codes ? ` of ${words(codes, "or")}` : ""} has one right answer\n`);
+  return { operation, changed, changed_keys, undo_until, texts: changed ? texts : [] };
+}
+
+// Which texts are other ones now, since somebody may have approved them as they were.
+function printFixed({ operation, changed, changed_keys, texts }, codes, namespace) {
+  if (!changed) {
+    process.stdout.write(`nothing to fix: no finding${codes ? ` of ${words(codes, "or")}` : ""} has one right answer\n`);
+    return;
   }
-  return { operation, changed, changed_keys, undo_until };
+  process.stdout.write(`fixed ${amount(true, { changed, changed_keys })}\n`);
+  for (const text of texts.slice(0, LEFT_OUT_SHOWN)) process.stdout.write(`  ${placeOf(text, namespace)}: ${text.codes.join(", ")}\n`);
+  if (texts.length > LEFT_OUT_SHOWN) process.stdout.write(`  and ${texts.length - LEFT_OUT_SHOWN} more, which --json lists\n`);
+  process.stdout.write(undoHint(operation));
 }
 
 // Has AI read the texts that it did not read yet, and says before that what it costs. A request reads 20.
@@ -2815,7 +2850,7 @@ async function exportMemory(flags, to) {
   const text = await call("GET", `/v1/memory/export?${query}`, { ...to, raw: true });
   if (flags.out === undefined) {
     if (to.jsonMode) return out({ data: text }, to.jsonMode);
-    process.stdout.write(text);
+    writeAsIs(text);
     return;
   }
   mkdirSync(dirname(flags.out), { recursive: true });

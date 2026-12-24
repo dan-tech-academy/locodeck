@@ -40,9 +40,11 @@ export type CheckInput = {
   read?: Mistake[];
   // what the project chose, and over that what it chose for the language
   severities?: Severities;
+  // whether somebody said that a finding is none
+  isIgnored?: (finding: { code: string; detail: string }) => boolean;
 };
 
-// One mistake can be all over a long text.
+// One mistake can be all over a long text. Those that somebody ignored do not count toward the others.
 const MOST_OF_A_CODE = 20;
 
 export function checkText(input: CheckInput): Finding[] {
@@ -57,7 +59,9 @@ export function checkText(input: CheckInput): Finding[] {
     const severity = input.severities?.[code] ?? DEFAULT_SEVERITIES[code];
     if (severity === "off") continue;
     const fix = fixFor(input, code, all, byCode);
-    for (const { detail, form, at } of all.slice(0, MOST_OF_A_CODE)) {
+    let [open, ignored] = [0, 0];
+    for (const { detail, form, at } of all) {
+      if ((input.isIgnored?.({ code, detail }) ? ignored++ : open++) >= MOST_OF_A_CODE) continue;
       out.push({ code, severity, detail, ...(form && { form }), ...(at && { at }), ...(fix !== undefined && { fix }) });
     }
   }
@@ -70,7 +74,9 @@ export function checkText(input: CheckInput): Finding[] {
 // the code may be left, and no other code may have more to say than before.
 function fixFor(input: CheckInput, code: QaCode, all: Placement[], before: Map<QaCode, Placement[]>): string | undefined {
   if (!all.every(({ edits }) => edits?.length)) return undefined;
-  const fixed = edited(input.text, all.flatMap(({ edits }) => edits!));
+  // Findings share their lists, which put right all of them at once. A long text has thousands of each.
+  const lists = new Set(all.flatMap(({ edits }) => edits!));
+  const fixed = edited(input.text, [...lists].flat());
   if (fixed === null || fixed === input.text) return undefined;
   const after = new Map<QaCode, number>();
   // what AI found of this code is put right with it
@@ -100,8 +106,9 @@ function edited(text: string, edits: Edit[]): string | null {
 
 // ---------- the checks ----------
 
-// A finding with its places in the text as it is stored.
-type Placement = Omit<Found, "note"> & { form?: string };
+// A finding with its places in the text as it is stored, and the lists of edits that put it right.
+type Placement = Omit<Found, "note" | "edits"> & { form?: string; edits?: Edit[][] };
+const asPlaced = ({ note: _, edits, ...it }: Found): Placement => ({ ...it, edits: edits && [edits] });
 
 function findAll({ source, text, language, baseLanguage, maxLength, terms, read }: CheckInput): Placement[] {
   const isBase = language === baseLanguage;
@@ -116,19 +123,19 @@ function findAll({ source, text, language, baseLanguage, maxLength, terms, read 
   const base = hasSource ? messageOf(source, baseLanguage, named) : null;
   const pairs: Pair[] = viewsOf(target).map(({ view, values }) => ({ view, values, base: base && viewFor(base, values) }));
   const out: Placement[] = [];
-  if (target.fault) out.push(...checkFault(target));
+  if (target.fault) out.push(...checkFault(target).map(asPlaced));
   else {
-    if (target.blocks.length) out.push(...checkForms(target, language));
+    if (target.blocks.length) out.push(...checkForms(target, language).map(asPlaced));
     if (base?.fault) out.push(...checkBraces(target, base));
   }
-  if (isBase) out.push(...checkTrimmed(text));
-  if (read?.length) out.push(...checkReading(text, read));
-  if (maxLength) out.push(...checkLength(pairs, maxLength));
+  if (isBase) out.push(...checkTrimmed(text).map(asPlaced));
+  if (read?.length) out.push(...checkReading(text, read).map(asPlaced));
+  if (maxLength) out.push(...checkLength(pairs, maxLength).map(asPlaced));
 
   const found: Placed[] = base ? checkPlaceholders(base, target, pairs) : [];
   // the brace that "{name" lacks is what makes the text unreadable
   const lost = target.fault && found.find(({ found: it }) => it.code === "missing_placeholder" && it.edits)?.found;
-  if (lost) for (const it of out) if (it.code === "malformed_text") it.edits = lost.edits;
+  if (lost) for (const it of out) if (it.code === "malformed_text") it.edits = [lost.edits!];
   // the words of a plural that cannot be read are not to be told from its syntax
   const hasWords = !(target.fault && HEAD.test(text)) && !(base?.fault && HEAD.test(source));
   for (const pair of pairs) {
@@ -151,7 +158,7 @@ function findAll({ source, text, language, baseLanguage, maxLength, terms, read 
     add(checkEnd(pair, baseLanguage, language));
     add(checkOpening(pair, language));
     add(checkBrackets(pair, language));
-    add(checkSigns(pair, language));
+    add(checkSigns(pair, baseLanguage, language));
     add(checkLinks(pair, language));
     add(checkRepeats(pair, language));
     if (terms) add(checkTerms(pair, terms, language));
@@ -169,15 +176,24 @@ const isMuchLonger = (text: string, base: string) => text.length > base.length *
 // Of the cases of a text, what was found in several ones once, each with its place in the text. What only
 // some of them have is said with the name of the case.
 function placed(found: Placed[], pairs: Pair[]): Placement[] {
-  if (pairs.length === 1 && !pairs[0].view.parts.length) return found.map(({ found: { note: _, ...it } }) => it);
+  if (pairs.length === 1 && !pairs[0].view.parts.length) return found.map(({ found: it }) => asPlaced(it));
   const groups = new Map<string, Placed[]>();
+  // the findings of a view share their lists, and still do afterwards
+  const moved = new Map<Edit[], Edit[]>();
+  const inText = (view: View, edits: Edit[]): Edit[] => {
+    let own = moved.get(edits);
+    if (!own) {
+      own = edits.map(({ start, end, text }) => {
+        const [from, to] = rangeOf(view, start, end);
+        return { start: from, end: to, text };
+      });
+      moved.set(edits, own);
+    }
+    return own;
+  };
   for (const { view, found: it } of found) {
     const at = it.at && view ? rangeOf(view, ...it.at) : it.at;
-    const edits = it.edits?.map((edit) => {
-      if (!view) return edit;
-      const [start, end] = rangeOf(view, edit.start, edit.end);
-      return { start, end, text: edit.text };
-    });
+    const edits = it.edits && view ? inText(view, it.edits) : it.edits;
     const id = `${it.code}\n${it.detail}\n${at ?? ""}`;
     const own = { view, found: { ...it, at, edits } };
     const group = groups.get(id);
@@ -189,15 +205,15 @@ function placed(found: Placed[], pairs: Pair[]): Placement[] {
   const out: Placement[] = [];
   for (const group of groups.values()) {
     const views = new Set(group.map(({ view }) => view));
-    const { note: _, ...first } = group[0].found;
-    const edits = group.every(({ found }) => found.edits) ? group.flatMap(({ found }) => found.edits!) : undefined;
+    const { note: _, edits: __, ...first } = group[0].found;
+    const edits = group.every(({ found }) => found.edits) ? group.map(({ found }) => found.edits!) : undefined;
     const mayLack = first.code === "missing_placeholder" || first.code === "missing_number";
     if (views.has(null) || views.size === pairs.length || (mayLack && full.size && [...full].every((view) => views.has(view)))) {
       out.push({ ...first, edits });
       continue;
     }
     // one place is one finding, and what is missing is missing in each of them
-    for (const { view, found: it } of first.at ? group.slice(0, 1) : group) out.push({ ...first, ...inCase(view!, it), edits: first.at ? edits : it.edits });
+    for (const { view, found: it } of first.at ? group.slice(0, 1) : group) out.push({ ...first, ...inCase(view!, it), edits: first.at ? edits : it.edits && [it.edits] });
   }
   return out;
 }

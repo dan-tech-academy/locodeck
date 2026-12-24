@@ -2,7 +2,7 @@
 import { termsIn } from "../../public/js/terms.js";
 import { HOLE } from "./code.ts";
 import type { Found } from "./findings.ts";
-import { hasNounCapitals, isDoubledByMistake, isSpaced, tongueOf } from "./languages.ts";
+import { hasNounCapitals, isDoubledByMistake, isSpaced, neverDoubles, tongueOf } from "./languages.ts";
 import type { Pair, View } from "./views.ts";
 
 // ---------- the first letter ----------
@@ -52,6 +52,8 @@ export function checkCase({ view, base }: Pair, baseLanguage: string, language: 
     return [{ code: "case_mismatch", detail: "Starts with a capital, the base text with a small letter", at: [own.at, own.at + 1] }];
   }
   if (tongueOf(baseLanguage) === "en" && ENGLISH_CAPITAL.test(theirs.word)) return [];
+  // "Dateien" says nothing about "files"
+  if (hasNounCapitals(baseLanguage)) return [];
   // the Dutch "'s avonds" and "'n"
   if (/['’‘]$/.test(view.plain.slice(0, own.at)) && own.word.length === 1) return [];
   const length = tongueOf(language) === "nl" && own.word.startsWith("ij") ? 2 : 1;
@@ -88,7 +90,7 @@ export function checkRepeats({ view, base }: Pair, language: string): Found[] {
   const doubles = doublesIn(view, language).filter(({ word }) => isDoubledByMistake(word.toLowerCase(), language));
   // "Knock knock" in both
   if (!doubles.length || (base && doublesIn(base, "").length)) return [];
-  return doubles.map(({ word, first, start, end }) => ({ code: "repeated_word", detail: `"${word}" stands twice`, at: [first, end], edits: [{ start, end, text: "" }] }));
+  return doubles.map(({ word, first, start, end }) => ({ code: "repeated_word", detail: `"${word}" stands twice`, at: [first, end], edits: neverDoubles(language) ? [{ start, end, text: "" }] : undefined }));
 }
 
 // ---------- the glossary ----------

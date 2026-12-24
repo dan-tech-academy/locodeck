@@ -164,8 +164,13 @@ const TWICE: Record<string, Set<string>> = {
 // its own in Vietnamese: "chỉ định định dạng". Only the words in the list are never doubled there.
 const DOUBLING = words("vi kk ky uz tk tt ug ur bn ne mr pa gu ta te kn ml or as si ps ckb ku tl fil jv su mn sw zu xh rw ha yo ig mi haw sm to fj mg ka hy am ti ht");
 const NEVER_TWICE: Record<string, Set<string>> = {
-  vi: words("và của các những là được cho với để trong bạn này đã sẽ khi hoặc nếu tệp vào có một trên bởi rằng thì mà nhưng vì về tới không"),
+  vi: words("và của các những là được với trong bạn này đã sẽ khi hoặc nếu tệp vào một trên bởi rằng thì mà nhưng vì"),
 };
+// Languages where the second one can go: they make no other word by saying one twice, or the checks know the
+// words that never stand twice.
+const NEVER_DOUBLING = words("en de nl da sv nb nn no fr es pt gl ca pl cs sk sl hr ru uk ro vi");
+export const neverDoubles = (language: string) => NEVER_DOUBLING.has(tongueOf(language));
+
 export function isDoubledByMistake(word: string, language: string): boolean {
   const tongue = tongueOf(language);
   if (DOUBLING.has(tongue)) return NEVER_TWICE[tongue]?.has(word) ?? false;

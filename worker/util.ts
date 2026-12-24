@@ -1,3 +1,5 @@
+import type { MiddlewareHandler } from "hono";
+
 export const VERSION = "0.9.0";
 
 // Fields are assigned in the constructor rather than declared as parameter properties, so that
@@ -38,6 +40,16 @@ export function inBackground(c: { readonly executionCtx: { waitUntil(work: Promi
     /* no execution context (in-process callers): the work still runs, unawaited */
   }
 }
+
+/**
+ * For a route that takes credits first and stores what they paid for at the end: it runs to that end also when the
+ * client goes away in the middle.
+ */
+export const toItsEnd: MiddlewareHandler = (c, next) => {
+  const work = next();
+  inBackground(c, work.catch(() => {}));
+  return work;
+};
 
 export function uuid(): string {
   return crypto.randomUUID();

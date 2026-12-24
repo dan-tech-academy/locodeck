@@ -87,6 +87,8 @@ function isAsGood(from: End, to: End, base: Pair["base"] & object, plain: string
     return mayBeShortened(plain, to) || isOrdinal(plain, to, base.plain) || endsWithVerb(plain.slice(Math.max(0, to.end - 10), to.end), language) || lacksLastStop(base.plain);
   }
   if (from.mark === "?" && !hasQuestionMark(language)) return true;
+  // the Armenian marks of a question and of a call stand within a word
+  if (tongueOf(language) === "hy" && ((from.mark === "?" && plain.includes("՞")) || (from.mark === "!" && plain.includes("՜")))) return true;
   // the Japanese and Korean question has its own ending
   if (from.mark === "?" && tongueOf(language) === "ja") return /か[。]?$/.test(plain.slice(0, to.end));
   // "Hello Ana," is "Witaj, Ana!" in many languages
@@ -106,7 +108,10 @@ export function checkEnd({ view, base }: Pair, baseLanguage: string, language: s
   const mark = from.mark && right.trim();
   const detail = !to.mark ? `${quoted(mark || from.written)} is missing at the end` : !from.mark ? `${quoted(to.written)} at the end is not in the base text` : from.mark === to.mark ? `Ends with ${quoted(to.written)}, which this language writes ${quoted(mark)}` : `Ends with ${quoted(to.written)}, the base text with ${quoted(from.written)}`;
   let edits: Edit[] | undefined;
-  if (!from.mark) edits = [{ start: to.start, end: to.end, text: "" }];
+  // "What's new?" is "Neuigkeiten" without a mark as well, so only its sign is certain, not whether it is there
+  const isUpToPeople = from.mark !== to.mark && (from.mark === "?" || to.mark === "?");
+  if (isUpToPeople) edits = undefined;
+  else if (!from.mark) edits = [{ start: to.start, end: to.end, text: "" }];
   // the mark goes where the base text has it: with the same tags after it, or nothing
   else if (right && (to.mark || base.text.slice(from.end) === view.text.slice(to.end))) edits = [{ start: to.start, end: to.end, text: right }];
   return [{ code: "punctuation_mismatch", detail, at: to.mark ? [to.end - to.written.length, to.end] : undefined, edits }];
