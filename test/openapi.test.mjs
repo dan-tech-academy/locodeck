@@ -405,7 +405,8 @@ test("answers about the checks, the memory and the limits of keys have the field
 
   await own("updateProject", { body: { memory_fill: true, shares_memory: false, checks: { spelling: "error", missing_number: "off" } } });
   await own("updateProject", { body: { checks: { spelling: null } } });
-  await own("updateLanguage", { path: { tag: "vi" }, body: { checks: { case_mismatch: "off" } } });
+  await own("updateLanguage", { path: { tag: "vi" }, body: { note: "Say bạn, never quý khách.", checks: { case_mismatch: "off" } } });
+  await own("updateLanguage", { path: { tag: "vi" }, body: { note: "x".repeat(501) } }, 400);
   await own("updateProject", { body: { checks: { nothing: "off" } } }, 400);
   const { checks, languages } = await own("getProject");
   const { QACode, QASeverity } = doc.components.schemas;
@@ -428,6 +429,11 @@ test("answers about the checks, the memory and the limits of keys have the field
   await own("listKeys");
   await own("listTranslations", { query: { language: "vi", checks: "1", ignored: "1" } });
   await own("getTranslationMatrix", { query: { languages: "en,vi,de", checks: "1" } });
+  assert.deepEqual((await own("listTranslations", { query: { language: "vi", checks: "1", findings: "error" } })).data.map(({ key }) => key), ["hello"]);
+  assert.deepEqual((await own("getTranslationMatrix", { query: { languages: "vi,de", checks: "1", codes: "too_long,spelling" } })).data.map(({ key }) => key), ["hello"]);
+  for (const query of [{ findings: "error" }, { checks: "1", findings: "off" }, { checks: "1", codes: "nothing" }, { checks: "1", codes: "too_long", count: "1" }]) {
+    await own("getTranslationMatrix", { query: { languages: "vi", ...query } }, 400);
+  }
   await own("listQaIssues", { query: { language: "en" } });
   const [{ issues }] = (await own("listQaIssues", { query: { language: "vi", missing: "0" } })).data;
   assert.deepEqual(issues.map(({ code }) => code).sort(), ["missing_placeholder", "space_mismatch", "too_long"]);

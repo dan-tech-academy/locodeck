@@ -24,6 +24,9 @@ const LANGUAGES_AT_ONCE = 6;
 // does not begin.
 const GIVE_UP_MS = 27_000;
 const LAST_START_MS = 19_000;
+// A second look at the drafts takes the time that is left once no other language waits for it. It ends here, so
+// that the drafts are stored in any case.
+const LOOK_END_MS = 23_000;
 // What new pictures may take of that time, before the first language begins.
 const PICTURE_SECONDS = 6;
 
@@ -121,8 +124,11 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
         stopped = true;
         return [];
       }
+      const now = Date.now() - start;
+      const left = (LOOK_END_MS - now) / 1000;
+      const look = queue.length ? Math.min(BACKGROUND_CALL_SECONDS, left) : left;
       return spendMt(env, reservation, (ai) =>
-        inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS), start + GIVE_UP_MS - Date.now()),
+        inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS, look), GIVE_UP_MS - now),
       );
     };
 

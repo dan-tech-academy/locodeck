@@ -508,6 +508,10 @@ test("whatever goes wrong with a second look, the draft stays", async () => {
   assert.deepEqual(await translateTexts(slow, [given], CONTEXT, 0.5), ["Gửi {name}"]);
   assert.equal(slow.calls.length, 2);
   assert.ok(performance.now() - start < 2000);
+  // unless whoever asks has more time for it
+  const patient = model(({ draft }) => (draft ? new Promise((resolve) => setTimeout(() => resolve("Gửi cái này cho {name}"), 500)) : "Gửi {name}"));
+  assert.deepEqual(await translateTexts(patient, [given], CONTEXT, 0.3), ["Gửi {name}"]);
+  assert.deepEqual(await translateTexts(patient, [given], CONTEXT, 0.3, 2), ["Gửi cái này cho {name}"]);
   // with hardly any time left there is none
   const late = model(({ draft }) => (draft ? "Gửi cái này cho {name}" : new Promise((resolve) => setTimeout(() => resolve("Gửi {name}"), 800))));
   assert.deepEqual(await translateTexts(late, [given], CONTEXT, 1), ["Gửi {name}"]);

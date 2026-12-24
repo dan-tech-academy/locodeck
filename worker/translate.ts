@@ -929,9 +929,10 @@ function sideBySide(queue: Work[]): Promise<void> {
 // One answer for each job, in order: the translation, or "" when the model gave none that an app could
 // show. Throws only when every call to the model failed, with TooLate when one of them took too long.
 // `seconds` is how long one call of the first round may take, and the whole second round. The second look at
-// the drafts has to be done in the time for one call, so it never makes the work longer than the two rounds.
-export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: TranslationContext, seconds = CALL_SECONDS): Promise<string[]> {
-  const lookEnd = Date.now() + seconds * 1000;
+// the drafts ends `lookSeconds` after the start. In the time for one call it never makes the work longer than the
+// two rounds; whoever has more to give gets more texts looked at.
+export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: TranslationContext, seconds = CALL_SECONDS, lookSeconds = seconds): Promise<string[]> {
+  const lookEnd = Date.now() + lookSeconds * 1000;
   const plans = jobs.map((job) => planOf(job, context));
   const all = plans.flatMap((plan) => plan?.pieces ?? []);
   // what holds no words, such as "{a} / {b}", stays as it is
