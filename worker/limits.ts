@@ -324,8 +324,9 @@ export function writeMetrics(actor: Actor | null): string[] {
 // refused, and neither is deleting, which only takes away what earlier writes were counted for.
 export const isBudgetedWrite = (method: string) => method === "POST" || method === "PUT" || method === "PATCH";
 
-// Refuses the request when the budget of the actor's account or of the instance is used up today.
-export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Actor, now = new Date()): Promise<void> {
+// Refuses the request when the budget of the actor's account or of the instance is used up today, or for
+// one that may go past it, used up that many `times`.
+export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Actor, { times = 1, now = new Date() } = {}): Promise<void> {
   const limits = writeLimits(env);
   const [instanceMetric, accountMetric] = writeMetrics(actor);
   const { results } = await db
@@ -333,11 +334,11 @@ export async function checkWriteBudget(db: D1Database, env: Bindings, actor: Act
     .bind(utcDay(now), instanceMetric, accountMetric)
     .all<{ metric: string; used: number }>();
   const used = (metric: string) => results.find((r) => r.metric === metric)?.used ?? 0;
-  if (used(accountMetric) >= limits.account) {
+  if (used(accountMetric) >= times * limits.account) {
     const whose = actor.type === "user" ? "Your account" : "The account that owns this project";
     throw writeBudgetExceeded("account", whose, limits.account, used(accountMetric), now);
   }
-  if (used(instanceMetric) >= limits.instance) {
+  if (used(instanceMetric) >= times * limits.instance) {
     throw writeBudgetExceeded("instance", "This instance", limits.instance, used(instanceMetric), now);
   }
 }

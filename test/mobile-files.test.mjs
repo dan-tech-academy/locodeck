@@ -228,7 +228,7 @@ test("an export into the app's file changes only what differs, and a read key is
   const at = (body, as) => api(`${p.at}/export`, { method: "POST", body, as });
   assert.equal((await at({ language: "vi", format: "arb" }, writer)).status, 403);
   assert.equal((await at({ language: "vi", format: "arb" }, null)).status, 401);
-  assert.match((await at({ language: "vi", format: "csv" })).body.error.message, /GET writes the others/);
+  assert.match((await at({ language: "vi", format: "csv", data: "key,text" })).body.error.message, /data is only for the formats of phone apps/);
   assert.match((await at({ format: "android-xml" })).body.error.message, /language/);
   assert.equal((await at({ format: "xcstrings", language: "fr" })).status, 404);
   assert.match((await at({ language: "vi", format: "android-xml", data: VI_XML, source: "<resources>" })).body.error.message, /source, the file of the base language, is not valid XML/);

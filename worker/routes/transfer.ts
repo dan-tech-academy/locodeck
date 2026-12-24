@@ -29,13 +29,17 @@ import {
   reserveCredits,
   wordsAccount,
 } from "../plans.ts";
-import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat } from "../formats.ts";
+import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat, type Format } from "../formats.ts";
+import { findNames, keysWhere, namesField, parseStates, type KeyFilter, type State } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
-import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
+import { checkTagRoom, parseTagFilter, tagsField } from "../key-tags.ts";
+import { hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
 import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
+import { openOperation, operationError, recordTexts } from "../operations.ts";
+import { inList, sql, type Sql } from "../sql.ts";
 import { translateTexts } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { ApiError, err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
+import { ApiError, err, json, jsonObject, reqString, optBoolean, optString, checkKey } from "../util.ts";
 import { glossaryTerms } from "./glossary.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -61,6 +65,8 @@ transferRoutes.post("/:slug/import", async (c) => {
   const onlyMissing = optBoolean(body, "only_missing", false);
   const createKeys = optBoolean(body, "create_keys", true);
   const dryRun = optBoolean(body, "dry_run", false);
+  // for the keys that the import creates
+  const tags = tagsField(body) ?? [];
   // a dry run names keys of the project, which a credential that may only write must not learn
   if (dryRun) requireScope(a, "read");
   if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
@@ -94,6 +100,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   // Whoever may not edit the project writes to the strings that are there, and leaves what describes them.
   const edits = may(project.access, "edit");
   if (createKeys) await requireStringsExist(c.env.DB, project, entries.map(({ key }) => ({ namespace, key })));
+  await checkTagRoom(c.env.DB, project.id, tags);
 
   // the keys that do not exist yet, the translations and their history, in one transaction. State
   // left unspecified: review approvals survive when the text is unchanged, and a changed text
@@ -105,7 +112,7 @@ transferRoutes.post("/:slug/import", async (c) => {
     entries.map(({ key, text, description }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0, description: edits ? description : undefined })),
     actorLabel(a),
     wordsAccount(c.env, project, originOf(c)),
-    { onlyMissing, createKeys: createKeys && edits, dryRun },
+    { onlyMissing, createKeys: createKeys && edits, dryRun, tags },
   );
   const createdKeys = written.created.size;
   const counts = countOutcomes(written.outcomes);
@@ -153,15 +160,27 @@ function fileText(data: unknown, format: MobileFormat, field = "data"): string {
   return file;
 }
 
+// What an export takes of a project. The namespace, the tags and the names pick strings, the states pick
+// texts of the language, all of them when none is named.
+type Selection = { where: Sql; states: State[]; namespace: string | null };
+
+const selection = (projectId: string, filter: KeyFilter, state: string | null): Selection => ({
+  where: keysWhere(projectId, filter),
+  states: parseStates(state),
+  namespace: filter.namespace ?? null,
+});
+const inStates = (states: State[]): Sql => (states.length ? sql`t.state IN ${inList(states)}` : sql`true`);
+
 // A phone app's file with the project's texts in it: one language, or for a string catalog every
 // language when none is named. `data` is the file as the app has it now, `source` the one of the base
-// language, which tells the strings that left the code from those the project could not take.
+// language, which tells the strings that left the code from those the project could not take. Where
+// base texts are only the source of the others, they go in whatever their state.
 async function exportMobile(
   db: D1Database,
   projectId: string,
   format: MobileFormat,
   langTag: string | null,
-  namespace: string | null,
+  { where, states, namespace }: Selection,
   data: string | null,
   source: string | null = null,
 ) {
@@ -172,41 +191,69 @@ async function exportMobile(
     .bind(projectId)
     .all<{ id: string; tag: string; is_base: number }>();
   const languages = (all.results ?? []).filter((l) => !wanted || l.id === wanted.id || l.is_base);
-  const base = languages.find((l) => l.is_base)?.tag ?? wanted?.tag ?? "en";
+  const base = languages.find((l) => l.is_base);
+  const sourceId = base && base.id !== wanted?.id ? base.id : null;
   // Every key, also one without a text. Where namespaces share a key, the default one counts.
-  const rows = await db
-    .prepare(
-      `SELECT k.key, l.tag, t.text FROM keys k
-       LEFT JOIN translations t ON t.key_id = k.id AND t.text <> '' AND t.language_id IN (SELECT value FROM json_each(?))
-       LEFT JOIN languages l ON l.id = t.language_id
-       WHERE k.project_id = ?${namespace ? " AND k.namespace = ?" : ""}
-       ORDER BY k.key, k.namespace = 'default'`,
-    )
-    .bind(...[JSON.stringify(languages.map((l) => l.id)), projectId, ...(namespace ? [namespace] : [])])
+  const rows = await sql`SELECT k.key, l.tag, t.text FROM keys k
+      LEFT JOIN translations t ON t.key_id = k.id AND t.text <> '' AND t.language_id IN ${inList(languages.map((l) => l.id))}
+        AND (t.language_id = ${sourceId} OR ${inStates(states)})
+      LEFT JOIN languages l ON l.id = t.language_id
+      WHERE ${where} ORDER BY k.key, k.namespace = 'default'`
+    .on(db)
     .all<{ key: string; tag: string | null; text: string | null }>();
   const strings: Strings = new Map();
   for (const { key, tag, text } of rows.results ?? []) {
     if (!strings.has(key)) strings.set(key, Object.create(null));
     if (tag) strings.get(key)![tag] = text!;
   }
-  const file = writeMobileFile(format, data, strings, wanted ? [wanted.tag] : languages.map((l) => l.tag), base, source);
+  const file = writeMobileFile(format, data, strings, wanted ? [wanted.tag] : languages.map((l) => l.tag), base?.tag ?? wanted?.tag ?? "en", source);
   return { format, language: wanted?.tag ?? null, namespace, data: file.data, total_entries: file.total, left_out: file.leftOut };
 }
 
-// The phone app formats again, with the file the app has now, so that only what differs changes in it.
+// The texts of one language in one of the other formats. An XLIFF file has the source of each beside it.
+async function exportTexts(db: D1Database, projectId: string, format: Format, langTag: string, { where, states }: Selection) {
+  const lang = await getLanguage(db, projectId, langTag);
+  const base =
+    format === "xliff"
+      ? await db.prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 1").bind(projectId).first<{ id: string; tag: string }>()
+      : null;
+  const { results } = await sql`SELECT k.key, k.namespace AS ns, t.text${base ? sql`, bt.text AS source` : sql``} FROM keys k
+      JOIN translations t ON t.key_id = k.id AND t.language_id = ${lang.id}
+      ${base ? sql`LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${base.id}` : sql``}
+      WHERE t.text <> '' AND ${inStates(states)} AND ${where} ORDER BY k.key`
+    .on(db)
+    .all<{ key: string; ns: string; text: string; source?: string }>();
+  return { language: lang.tag, total: results.length, ...serializeEntries(format, results, lang.tag, base?.tag) };
+}
+
+const EXPORT_MAX_KEYS = 2000;
+
+// An export as JSON: with more to choose than a link has room for, and for the phone app formats with the
+// file the app has now, so that only what differs changes in it.
 transferRoutes.post("/:slug/export", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
-  const body = await c.req.json().catch(() => ({}));
-  const format = reqString(body, "format", 20);
-  if (!isMobileFormat(format)) {
-    throw err(400, "validation", `format must be one of: ${MOBILE_FORMATS.join(", ")}. GET writes the others, which start from no file`);
-  }
+  const body = await jsonObject(c);
+  const format = checkFormat(reqString(body, "format", 20));
   const langTag = optString(body, "language", 20) || null;
-  const namespace = optString(body, "namespace", 200) || null;
-  const data = body["data"] == null ? null : fileText(body["data"], format);
-  const source = body["source"] == null ? null : fileText(body["source"], format, "source");
-  return json(await exportMobile(c.env.DB, project.id, format, langTag, namespace, data, source));
+  const names = body.keys == null ? null : namesField(body, EXPORT_MAX_KEYS);
+  const filter: KeyFilter = {
+    namespace: optString(body, "namespace", 200) || null,
+    tag: parseTagFilter(optString(body, "tag")),
+    ids: names ? (await findNames(c.env.DB, project.id, names)).ids : undefined,
+  };
+  const wanted = selection(project.id, filter, optString(body, "state", 100));
+  if (isMobileFormat(format)) {
+    const data = body.data == null ? null : fileText(body.data, format);
+    const source = body.source == null ? null : fileText(body.source, format, "source");
+    return json(await exportMobile(c.env.DB, project.id, format, langTag, wanted, data, source));
+  }
+  for (const field of ["data", "source"]) {
+    if (body[field] != null) throw err(400, "validation", `${field} is only for the formats of phone apps; '${format}' starts from no file`, { field });
+  }
+  if (!langTag) throw err(400, "validation", "Missing field: language", { field: "language" });
+  const file = await exportTexts(c.env.DB, project.id, format, langTag, wanted);
+  return json({ format, language: file.language, namespace: wanted.namespace, data: file.body, total_entries: file.total, left_out: [] });
 });
 
 transferRoutes.get("/:slug/export", async (c) => {
@@ -217,54 +264,18 @@ transferRoutes.get("/:slug/export", async (c) => {
   const format = checkFormat(url.searchParams.get("format") || "json");
   if (!langTag && hasOneLanguage(format)) throw err(400, "validation", "Missing required query param: language");
   const namespace = url.searchParams.get("namespace");
+  const wanted = selection(project.id, { namespace, tag: parseTagFilter(url.searchParams.get("tag")) }, url.searchParams.get("state"));
   const headers: Record<string, string> = {};
   if (url.searchParams.get("download") === "1") {
     const name = [project.slug, langTag, namespace].filter(Boolean).join("-");
     headers["content-disposition"] = `attachment; filename="${name}.${FILE_EXTENSIONS[format]}"`;
   }
   if (isMobileFormat(format)) {
-    const file = await exportMobile(c.env.DB, project.id, format, langTag, namespace, null);
+    const file = await exportMobile(c.env.DB, project.id, format, langTag, wanted, null);
     const type = { "android-xml": "application/xml", "ios-strings": "text/plain", xcstrings: "application/json", arb: "application/json" }[format];
     return new Response(file.data, { headers: { ...headers, "content-type": `${type}; charset=utf-8` } });
   }
-  const lang = await getLanguage(c.env.DB, project.id, langTag!);
-
-  const conds = ["k.project_id = ?"];
-  if (namespace) conds.push("k.namespace = ?");
-
-  let sourceTag: string | undefined;
-  type ExportRow = { key: string; text: string; source_text?: string; ns: string };
-  let rows: { results?: ExportRow[] };
-  if (format === "xliff") {
-    const base = await c.env.DB
-      .prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 1")
-      .bind(project.id)
-      .first<{ id: string; tag: string }>();
-    sourceTag = base?.tag;
-    rows = await c.env.DB
-      .prepare(
-        `SELECT k.key, k.namespace AS ns, t.text${base ? ", bt.text AS source_text" : ""} FROM keys k
-         JOIN translations t ON t.key_id = k.id AND t.language_id = ?
-         ${base ? "LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?" : ""}
-         WHERE ${conds.join(" AND ")} AND t.text <> ''
-         ORDER BY k.key`,
-      )
-      .bind(...[lang.id, ...(base ? [base.id] : []), project.id, ...(namespace ? [namespace] : [])])
-      .all<ExportRow>();
-  } else {
-    rows = await c.env.DB
-      .prepare(
-        `SELECT k.key, k.namespace AS ns, t.text FROM keys k
-         JOIN translations t ON t.key_id = k.id AND t.language_id = ?
-         WHERE ${conds.join(" AND ")} AND t.text <> ''
-         ORDER BY k.key`,
-      )
-      .bind(...[lang.id, project.id, ...(namespace ? [namespace] : [])])
-      .all<ExportRow>();
-  }
-
-  const entries = (rows.results ?? []).map((r) => ({ key: r.key, text: r.text, source: r.source_text, ns: r.ns }));
-  const { body, contentType } = serializeEntries(format, entries, lang.tag, sourceTag);
+  const { body, contentType } = await exportTexts(c.env.DB, project.id, format, langTag!, wanted);
   return new Response(body, { headers: { ...headers, "content-type": contentType } });
 });
 
@@ -355,6 +366,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
     throw err(400, "validation", "keys must be an array of key names (strings)", { field: "keys" });
   }
   const keysFilter = Array.isArray(rawKeys) ? (rawKeys as string[]).slice(0, 100) : null;
+  // named strings are translated again, unless the texts that are there are to stay; without names they always do
+  const onlyMissing = optBoolean(body, "only_missing", false) || !keysFilter;
   // the strings that failed before in the same run: they come first every time, and would fail again
   const skipKeys = body["skip_keys"] ?? [];
   if (!Array.isArray(skipKeys) || skipKeys.length > MAX_SKIPPED_KEYS || skipKeys.some((k) => typeof k !== "string")) {
@@ -371,6 +384,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
   requireLanguage(project, target);
   const base = await getBaseLanguage(c.env.DB, project.id);
   if (target.id === base.id) throw err(400, "validation", "Target language is the base language");
+  const given = optString(body, "operation", 100) || null;
+  const operation = await openOperation(c.env.DB, project, a, "translate", [target.tag], given);
 
   const conds = ["k.project_id = ?", "k.namespace = ?"];
   const params: string[] = [project.id, namespace];
@@ -378,9 +393,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
     for (const k of keysFilter) checkKey(k);
     conds.push("k.key IN (SELECT value FROM json_each(?))");
     params.push(JSON.stringify(keysFilter));
-  } else {
-    conds.push("(tt.text IS NULL OR tt.text = '')");
   }
+  if (onlyMissing) conds.push("(tt.text IS NULL OR tt.text = '')");
   if (skipKeys.length) {
     conds.push("k.key NOT IN (SELECT value FROM json_each(?))");
     params.push(JSON.stringify(skipKeys));
@@ -464,14 +478,17 @@ transferRoutes.post("/:slug/translate", async (c) => {
     // The output's words count for the project's owner: over the plan's limit nothing is written. A text
     // that someone saved meanwhile stays, unless the caller named the keys to translate again. A text the
     // model writes just as it was loses its approval only to somebody who may take it.
+    // They are part of an operation, which can be taken back (worker/operations.ts).
     const state = mayWrite(project.access, target, "review") ? "translated" : undefined;
     const outcomes = await upsertTranslations(
       c.env.DB,
       done.map(({ row, text }) => ({ keyId: row.key_id, languageId: target.id, tag: target.tag, text, state, mt: 1 })),
       MACHINE,
       wordsAccount(c.env, project, origin),
-      !keysFilter,
-    );
+      { onlyMissing, operation: { ...operation, record: recordTexts(c.env.DB, operation) } },
+    ).catch((e: unknown) => {
+      throw operationError(e);
+    });
     stored = done.filter((_, i) => outcomes[i] === "inserted" || outcomes[i] === "updated").map(({ row }) => row);
   } finally {
     // Every credit held and not spent goes back: all of them when anything stopped the call before
@@ -497,6 +514,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
     failed_keys: failures,
     deferred_keys: deferred,
     remaining_missing: remaining?.n ?? 0,
+    operation: stored.length || given ? operation.id : null,
     mt_quota: quotaAfter,
     // the owner's AI credits after this call; null when the instance has no plans
     credits: account ? creditsSummary(await getAccountPlan(c.env.DB, c.env, account.user_id)) : null,

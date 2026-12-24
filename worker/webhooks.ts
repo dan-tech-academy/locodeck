@@ -16,6 +16,8 @@ export const WEBHOOK_EVENTS = [
   "translation.updated",
   "import.completed",
   "translate.completed",
+  "bulk.completed",
+  "key.restored",
 ] as const;
 
 const te = new TextEncoder();

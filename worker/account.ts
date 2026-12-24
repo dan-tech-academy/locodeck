@@ -1,7 +1,7 @@
 // Deleting an account (DELETE /v1/me). The signed-in person confirms with their password or with a code
 // sent to their address, or, where they can do neither, with Google or GitHub once more. Then
 // everything of theirs goes at once: the projects they own with every key, translation, screenshot,
-// API key and webhook in them, their team and its invites, their place in other people's projects,
+// API key and webhook in them and all that is in their trash, their team and its invites, their place in other people's projects,
 // their sign-ins, tokens and connected apps, and their plan and credits. Nothing is kept to undo it.
 //
 // With plans, Polar goes first: it ends the subscription at once and removes the customer's personal

@@ -485,8 +485,17 @@ test("a deletion the database refuses keeps every picture, and one that goes thr
     d1(`DROP TRIGGER refuse_${RUN}`);
   }
 
-  for (const [what, run] of Object.entries(deletions)) {
-    expectStatus(await run(), 200, what);
+  // a deleted key waits in the trash with its picture, until it is deleted there
+  const trash = (method, body) => call(method, `/v1/projects/${project.slug}/trash`, { token: user.token, body });
+  expectStatus(await deletions.key(), 200);
+  assert.equal(expectStatus(await trash("GET"), 200).total, 1);
+  assert.equal(stored(pictures.key.object), true);
+  expectStatus(await trash("DELETE", { all: true }), 200);
+  assert.equal(await imageGone(pictures.key.object), true, "the picture of the key");
+  // a project and an account take their trash with them
+  expectStatus(await call("DELETE", `/v1/projects/${second.slug}/keys/home.title`, { token: user.token }), 200);
+  for (const what of ["project", "account"]) {
+    expectStatus(await deletions[what](), 200, what);
     assert.equal(await imageGone(pictures[what].object), true, `the picture of the ${what}`);
   }
 });
@@ -501,14 +510,27 @@ test("a picture that storage could not delete goes with the next hourly cleanup"
   assert.equal(await imageGone(object), true);
 });
 
-test("the hourly cleanup forgets reset links after a day and deleted accounts after 30", { skip: SKIP }, async () => {
+test("the hourly cleanup forgets reset links and actions on strings after a day, and deleted accounts and strings after 30", { skip: SKIP }, async () => {
   const user = await newUser("cleanup");
   const ago = (time) => `strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-${time}')`;
   d1(
     `INSERT INTO password_resets (token_hash, user_id, created_at, expires_at) VALUES ('old-${RUN}', '${user.id}', ${ago("25 hours")}, '${LONG_AGO}'), ('new-${RUN}', '${user.id}', ${ago("23 hours")}, '${LONG_AGO}');
      INSERT INTO deleted_accounts (id, deleted_at) VALUES ('old-${RUN}', ${ago("31 days")}), ('new-${RUN}', ${ago("29 days")})`,
   );
+  // a string with a picture in the trash for 31 days, and one for 29, each deleted by an action of its own
+  const project = await newProject(user, "cleanup");
+  const pictures = { old: await newPicture(user, project, "old"), new: await newPicture(user, project, "new") };
+  for (const key of ["old", "new"]) expectStatus(await call("DELETE", `/v1/projects/${project.slug}/keys/${key}`, { token: user.token }), 200);
+  d1(
+    `UPDATE trashed_keys SET deleted_at = ${ago("31 days")} WHERE project_id = '${project.id}' AND key = 'old';
+     UPDATE trashed_keys SET deleted_at = ${ago("29 days")} WHERE project_id = '${project.id}' AND key = 'new';
+     UPDATE operations SET created_at = ${ago("25 hours")} WHERE id = (SELECT operation_id FROM trashed_keys WHERE project_id = '${project.id}' AND key = 'old')`,
+  );
   assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
   assert.deepEqual(d1(`SELECT token_hash FROM password_resets WHERE user_id = '${user.id}'`), [{ token_hash: `new-${RUN}` }]);
   assert.deepEqual(d1(`SELECT id FROM deleted_accounts WHERE id LIKE '%-${RUN}'`), [{ id: `new-${RUN}` }]);
+  assert.deepEqual(d1(`SELECT key FROM trashed_keys WHERE project_id = '${project.id}'`), [{ key: "new" }]);
+  assert.equal(d1(`SELECT COUNT(*) AS n FROM operations WHERE project_id = '${project.id}'`)[0].n, 1);
+  assert.equal(await imageGone(pictures.old.object), true);
+  assert.equal(stored(pictures.new.object), true);
 });
