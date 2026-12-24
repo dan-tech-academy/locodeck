@@ -1,0 +1,350 @@
+// The glossary: words that are never translated, and words that always read the same. AI follows it,
+// and an open string shows which of its words it holds. A word is added above the list and changed
+// where it stands.
+import { api, projectPath } from "../api.js";
+import { debounce, el, fmtNumber, fold, html, nextId, plural, setHtml } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
+import { langClass, langShape } from "../ui/look.js";
+import { openMenu } from "../ui/menu.js";
+import { toastError } from "../ui/toast.js";
+import { announce, bones, chip, emptyState, fieldError, pageBar, setBusy, sure, switchButton } from "../ui/widgets.js";
+import { makerForm, wireMaker } from "./owned.js";
+import { langName, languageName, openProject } from "./shared.js";
+
+// from this many words on, there is a search
+const MANY = 12;
+
+// ---------- what is stored ----------
+
+// What a form changes about a word, as an entry of `set` in PATCH /glossary, or null for nothing. Only
+// what is new is sent, so what someone else changed meanwhile stays. `keep` never goes along with
+// translations: the API refuses both together, and translations alone turn it off.
+export function wordPatch(entry, now) {
+  const was = entry || { term: "", note: "", keep: false, translations: {} };
+  const patch = {};
+  if (now.term !== was.term) patch.term = now.term;
+  if (now.note !== was.note) patch.note = now.note;
+  const texts = now.keep ? [] : Object.entries(now.translations).filter(([tag, text]) => text !== (was.translations[tag] || ""));
+  if (texts.length) patch.translations = Object.fromEntries(texts.map(([tag, text]) => [tag, text || null]));
+  else if (now.keep !== was.keep) patch.keep = now.keep;
+  if (!Object.keys(patch).length) return null;
+  return entry ? { id: entry.id, ...patch } : patch;
+}
+
+const sameTerm = (a, b) => a.toLowerCase() === b.toLowerCase();
+
+// The words that match what was typed: by the word itself, its note or any of its translations.
+export function findWords(entries, q) {
+  const text = fold(q.trim());
+  return text ? entries.filter((e) => fold([e.term, e.note, ...Object.values(e.translations)].join("\n")).includes(text)) : entries;
+}
+
+// ---------- markup ----------
+
+const wordChip = (l, text) =>
+  html`<span class="chip chip--lang ${langClass(l.tag)}">${langShape(l.tag, { own: false })}<span class="sr-only">${languageName(l.tag)}: </span><span lang="${l.tag}" dir="auto">${text}</span></span>`;
+
+// `languages` are those of the project without its base language, in their order.
+export function wordRow(entry, languages) {
+  const said = entry.keep ? chip("Never translated") : languages.filter((l) => entry.translations[l.tag]).map((l) => wordChip(l, entry.translations[l.tag]));
+  return html`<div class="word__say"><button type="button" class="word__term" data-edit aria-label="Edit ${entry.term}">${entry.term}</button>${entry.note ? html`<span class="t-label">${entry.note}</span>` : ""}</div>
+    <div class="word__in">${said}</div>
+    <button type="button" class="btn btn--text btn--icon" data-more aria-haspopup="menu" aria-expanded="false" aria-label="More for ${entry.term}">${icon("more-horizontal")}</button>`;
+}
+
+export function wordForm(entry, languages) {
+  const id = nextId("word");
+  const keep = Boolean(entry?.keep);
+  return makerForm({
+    fields: html`<div class="word__what">
+        <label class="field field--block"><span class="field__label">Word</span><input name="term" value="${entry?.term}" placeholder="stop" maxlength="100" autocomplete="off" autocapitalize="off" /></label>
+        <label class="field field--block"><span class="field__label">Note</span><input name="note" value="${entry?.note}" placeholder="Where a bus stops" maxlength="200" autocomplete="off" /></label>
+      </div>
+      <div class="word__keep">${switchButton({ id, checked: keep, label: "Never translated", attrs: "data-keep" })}<label for="${id}">Never translated</label></div>
+      <div class="word__langs" ${keep ? html`hidden` : ""}>${languages.map(
+        (l) => html`<label class="field ${langClass(l.tag)}">${langShape(l.tag, { own: false })}<span class="field__label">${langName(l)}</span><input name="in:${l.tag}" value="${entry?.translations[l.tag]}" lang="${l.tag}" dir="auto" maxlength="100" autocomplete="off" autocapitalize="off" /></label>`,
+      )}</div>`,
+    end: entry ? html`<button type="button" class="btn btn--text btn--lg" data-drop aria-label="Delete ${entry.term}"><span data-word>Delete</span></button>` : "",
+    submit: entry ? "Save" : "Add",
+    cancel: entry ? "Cancel" : "",
+  });
+}
+
+// The button beside the title. A glossary that is full says so there.
+export function newWordButton({ count, limit, open }) {
+  if (open) return html`<button type="button" class="btn btn--lg" data-new aria-expanded="true">${icon("x")}<span>Close</span></button>`;
+  if (count >= limit) return html`<button type="button" class="btn btn--lg" data-new disabled><span>Full at ${plural(limit, "word")}</span></button>`;
+  return html`<button type="button" class="btn btn--primary btn--lg" data-new aria-expanded="false">${icon("plus")}<span>New word</span></button>`;
+}
+
+// ---------- the page ----------
+
+export async function render(ctx) {
+  const { slug } = ctx.params;
+  const { signal } = ctx;
+  ctx.setTitle("Glossary");
+  setHtml(ctx.root, html`${pageBar({ title: "Glossary" })}<section class="tile">${bones(3)}</section>`);
+
+  const loaded = await openProject(ctx, "/glossary");
+  if (!loaded) return;
+  const [project, { data, limit }] = loaded;
+  const languages = project.languages.filter((l) => !l.is_base);
+  let entries = data;
+  let q = "";
+  ctx.setTitle("Glossary", project.name);
+
+  setHtml(
+    ctx.root,
+    html`${pageBar({ title: "Glossary", actions: html`<span data-top></span>` })}
+    <div class="texts">
+      <div class="tools" data-tools hidden><label class="search">${icon("search")}<input type="search" placeholder="Search" aria-label="Search words" maxlength="100" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="search__hits num" data-hits aria-hidden="true" hidden></span></label></div>
+      <section class="tile list words" aria-label="Words" data-tile><div data-make hidden></div><ul></ul></section>
+      <div data-none></div>
+    </div>`,
+  );
+  const $ = (sel) => ctx.root.querySelector(sel);
+  const [top, make, list, search] = [$("[data-top]"), $("[data-make]"), $("ul"), $(".search input")];
+
+  // ---------- the list ----------
+
+  // the row of each word, by its id; one that is open for editing is left alone until it closes
+  const rows = new Map();
+  const isOpen = (row) => row.classList.contains("is-open");
+  const drawn = new WeakMap();
+  const paintRow = (entry) => {
+    let row = rows.get(entry.id);
+    if (!row) {
+      row = el(html`<li class="word" data-id="${entry.id}"></li>`);
+      rows.set(entry.id, row);
+    }
+    const shows = JSON.stringify(entry);
+    if (!isOpen(row) && drawn.get(row) !== shows) {
+      setHtml(row, wordRow(entry, languages));
+      drawn.set(row, shows);
+    }
+    return row;
+  };
+  const paintTop = () => {
+    const open = !make.hidden;
+    const state = open ? "open" : entries.length >= limit ? "full" : entries.length ? "new" : "none";
+    if (top.dataset.state === state) return;
+    top.dataset.state = state;
+    const focused = top.contains(document.activeElement);
+    // without a word the way to the first one is in the middle of the page
+    setHtml(top, state === "none" ? "" : newWordButton({ count: entries.length, limit, open }));
+    if (focused) top.querySelector("button")?.focus({ preventScroll: true });
+  };
+  const visible = () => [...list.children].filter((row) => !row.hidden);
+  const paint = () => {
+    const found = new Set(findWords(entries, q));
+    const ids = new Set(entries.map((e) => e.id));
+    for (const [id, row] of rows) {
+      if (ids.has(id)) continue;
+      row.remove();
+      rows.delete(id);
+    }
+    entries.forEach((entry, i) => {
+      const row = paintRow(entry);
+      row.hidden = !found.has(entry) && !isOpen(row);
+      // a row that is where it belongs is not moved, so it keeps the keyboard
+      if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null);
+    });
+    const shown = visible().length;
+    $("[data-tools]").hidden = entries.length < MANY && !q;
+    $("[data-hits]").hidden = !q;
+    $("[data-hits]").textContent = fmtNumber(found.size);
+    list.hidden = !shown;
+    $("[data-tile]").hidden = !shown && make.hidden;
+    paintNone(!shown && make.hidden);
+    paintTop();
+  };
+  const paintNone = (none) => {
+    const kind = !none ? "" : entries.length ? "match" : "words";
+    const slot = $("[data-none]");
+    if (slot.dataset.kind === kind) return;
+    slot.dataset.kind = kind;
+    if (kind === "match") {
+      setHtml(slot, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: "No match", actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>Show all</button>` }));
+    } else if (kind === "words") {
+      setHtml(slot, emptyState({ icon: "book-open", shape: "clover", palette: "lime", title: "Your own words", text: "Names that AI must not translate, and words it should always translate your way.", actions: html`<button type="button" class="btn btn--lang btn--lg" data-new>${icon("plus")}<span>New word</span></button>` }));
+    } else slot.replaceChildren();
+  };
+
+  // ---------- changes ----------
+
+  // One change at a time: every answer is the whole glossary, so an older one must not come last.
+  let before = Promise.resolve();
+  const change = (body) => {
+    const request = before.then(() => api(projectPath(slug, "/glossary"), { method: "PATCH", body }));
+    before = request.catch(() => {});
+    return request.then((res) => {
+      entries = res.data;
+    });
+  };
+
+  const read = (form) => ({
+    term: form.elements.term.value.trim(),
+    note: form.elements.note.value.trim(),
+    keep: form.querySelector("[data-keep]").getAttribute("aria-checked") === "true",
+    translations: Object.fromEntries(languages.map((l) => [l.tag, form.elements[`in:${l.tag}`].value.trim()])),
+  });
+  const store = async (form, entry) => {
+    const now = read(form);
+    if (!now.term) throw fieldError("term", "Which word?");
+    // a word sent without an id would change the one that is there
+    const twin = entries.find((e) => e.id !== entry?.id && sameTerm(e.term, now.term));
+    if (twin) throw fieldError("term", `${twin.term} is there already.`);
+    const patch = wordPatch(entry, now);
+    if (patch) {
+      await change({ set: [patch] }).catch((err) => {
+        if (err.status === 409) err.details = { ...err.details, field: "term" };
+        throw err;
+      });
+    }
+    return now;
+  };
+  const wireKeep = (form) => {
+    const flip = form.querySelector("[data-keep]");
+    flip.addEventListener("click", () => {
+      const on = flip.getAttribute("aria-checked") !== "true";
+      flip.setAttribute("aria-checked", String(on));
+      form.querySelector(".word__langs").hidden = on;
+    });
+  };
+
+  // ---------- a new word ----------
+
+  const shutNew = () => {
+    make.hidden = true;
+    make.replaceChildren();
+    paint();
+    ctx.root.querySelector("[data-new]:not([disabled])")?.focus({ preventScroll: true });
+  };
+  const openNew = () => {
+    setHtml(make, wordForm(null, languages));
+    make.hidden = false;
+    paint();
+    const form = make.querySelector("form");
+    wireKeep(form);
+    wireMaker(form, {
+      signal,
+      busy: "Adding",
+      send: () => store(form, null),
+      onDone: (sent) => {
+        const { id } = entries.find((e) => sameTerm(e.term, sent.term)) || {};
+        announce(`${sent.term} added`);
+        if (entries.length < limit) {
+          // it stays open for the next word, with what was typed for it meanwhile
+          setBusy(form.querySelector('[type="submit"]'), false);
+          const was = { term: sent.term, note: sent.note, ...Object.fromEntries(languages.map((l) => [`in:${l.tag}`, sent.translations[l.tag]])) };
+          for (const [name, text] of Object.entries(was)) if (form.elements[name].value.trim() === text) form.elements[name].value = "";
+          paint();
+          form.elements.term.focus({ preventScroll: true });
+        } else {
+          shutNew();
+          focusWord(id);
+        }
+        rows.get(id)?.classList.add("in");
+      },
+    });
+    form.elements.term.focus({ preventScroll: true });
+  };
+  make.addEventListener("keydown", (e) => e.key === "Escape" && !e.isComposing && shutNew(), { signal });
+
+  // ---------- a word that is there ----------
+
+  const focusWord = (id) => (rows.get(id)?.querySelector("[data-edit], input") || ctx.root.querySelector("[data-new]:not([disabled])"))?.focus({ preventScroll: true });
+  const remove = async (entry) => {
+    const row = rows.get(entry.id);
+    const near = visible();
+    const next = near[near.indexOf(row) + 1] || near[near.indexOf(row) - 1];
+    row.classList.add("is-going");
+    try {
+      await change({ remove: [entry.id] });
+    } catch (err) {
+      row.classList.remove("is-going");
+      throw err;
+    }
+    if (signal.aborted) return;
+    paint();
+    announce(`${entry.term} deleted`);
+    focusWord(next?.dataset.id);
+  };
+  // The form takes the row's place.
+  const edit = (entry) => {
+    const row = rows.get(entry.id);
+    row.classList.add("is-open");
+    setHtml(row, wordForm(entry, languages));
+    drawn.delete(row);
+    const form = row.querySelector("form");
+    const close = () => {
+      row.classList.remove("is-open");
+      paint();
+      focusWord(entry.id);
+    };
+    wireKeep(form);
+    form.querySelector("[data-cancel]").addEventListener("click", close);
+    form.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.isComposing) close();
+    });
+    const drop = form.querySelector("[data-drop]");
+    drop.addEventListener("click", async () => {
+      if (!sure(drop, `Delete ${entry.term}`)) return;
+      setBusy(drop, true);
+      try {
+        await remove(entry);
+      } catch (err) {
+        if (signal.aborted) return;
+        setBusy(drop, false);
+        toastError(err, `Still there: ${entry.term}`);
+      }
+    });
+    wireMaker(form, { signal, busy: "Saving", send: () => store(form, entry), onDone: close });
+    form.elements.term.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "nearest" });
+  };
+  const moreMenu = (btn, entry) =>
+    openMenu(btn, {
+      align: "end",
+      label: `More for ${entry.term}`,
+      items: [
+        { label: "Edit", icon: "pencil", onSelect: () => edit(entry) },
+        { label: "Delete", icon: "trash", danger: true, ask: "Sure?", onSelect: () => remove(entry).catch((err) => signal.aborted || toastError(err, `Still there: ${entry.term}`)) },
+      ],
+    });
+
+  // ---------- what is pressed ----------
+
+  const show = (text) => {
+    q = text;
+    paint();
+    if (q) announce(plural(findWords(entries, q).length, "word"));
+  };
+  const searchSoon = debounce(() => show(search.value.trim()), 120);
+  search.addEventListener("input", searchSoon);
+  search.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !search.value) return;
+    e.preventDefault();
+    search.value = "";
+    show("");
+  });
+  ctx.root.addEventListener(
+    "click",
+    (e) => {
+      const btn = e.target.closest("[data-new], [data-edit], [data-more], [data-all]");
+      if (!btn) return;
+      if (btn.matches("[data-new]")) return make.hidden ? openNew() : shutNew();
+      if (btn.matches("[data-all]")) {
+        search.value = "";
+        show("");
+        return search.focus({ preventScroll: true });
+      }
+      const entry = entries.find((x) => x.id === btn.closest("[data-id]").dataset.id);
+      if (btn.matches("[data-edit]")) edit(entry);
+      else moreMenu(btn, entry);
+    },
+    { signal },
+  );
+
+  paint();
+}

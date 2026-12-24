@@ -217,6 +217,8 @@ a.lang--more:hover .shape { --s: var(--shape-circle); }
 .src > :is(.btn, .thumb) { position: relative; z-index: 1; }
 .src__note { color: var(--on-surface-variant); font-size: 0.875rem; font-weight: 520; line-height: 1.4; overflow-wrap: anywhere; }
 :is(.src__text, .cell__text) mark, .src__key mark { border-radius: 0.3em; background: var(--attention-container); color: var(--on-attention-container); }
+/* a word of the glossary, in the color of the language that is open */
+.src__text .term { padding: 0.02em 0.22em; border-radius: 0.35em; background: var(--l-wave); color: var(--l-on); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .thumb { appearance: none; grid-column: 1 / -1; justify-self: start; width: min(220px, 100%); margin: 8px 0 4px -8px; padding: 8px; border: 0; border-radius: 24px; background: var(--fill); cursor: zoom-in; transition: border-radius 0.35s var(--spring-fast); animation: pop 0.45s var(--spring-fast); }
 .thumb:hover { border-radius: 16px; }
 .thumb img { width: 100%; max-height: 180px; border-radius: 16px; object-fit: cover; object-position: top; }
@@ -266,6 +268,10 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
 .cell__acts .btn--block:not(.btn--lang):hover { background: var(--block); }
 .cell__acts .btn--block[aria-pressed="true"]:not(.btn--lang) { background: var(--l-bg); }
 .cell__acts .chip { min-height: 40px; }
+.word-chip { gap: 8px; max-width: 100%; height: auto; min-height: var(--h); padding-block: 6px; background: color-mix(in srgb, var(--block) 72%, transparent); color: var(--l-on); font-weight: 570; line-height: 1.25; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.word-chip:hover { background: var(--block); }
+.word-chip b { font-weight: 760; }
+.word-chip .icon { width: 16px; height: 16px; }
 .cell--open .oops { font-size: 1rem; line-height: 1.4; }
 .hist { display: grid; gap: 4px; max-height: 40vh; overflow-y: auto; border-radius: 18px; }
 .hist li { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-radius: 18px; background: color-mix(in srgb, var(--block) 58%, transparent); font-size: 1rem; }
@@ -274,6 +280,39 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
 .hist del { min-width: 0; opacity: 0.78; text-decoration: none; overflow-wrap: anywhere; }
 .hist .t-label { flex: none; max-width: 50%; margin-inline-start: auto; text-align: end; overflow-wrap: anywhere; }
 .hist__none { padding: 10px 18px; font-size: 1rem; }
+
+/* ---------- glossary: a word, and what it is in each language ---------- */
+
+.words .word:not(.is-open) { position: relative; align-items: flex-start; padding: 20px 14px 20px 24px; transition: background-color 0.2s var(--fade); }
+.words .word:not(.is-open):hover { background: var(--fill); }
+.words .word.is-open { background: none; }
+.words .word.is-going { opacity: 0.4; pointer-events: none; }
+.word__say { display: grid; flex: 0 0 250px; justify-items: start; gap: 4px; min-width: 0; padding-top: 6px; overflow-wrap: anywhere; }
+.word__term { appearance: none; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font-size: 1.375rem; font-weight: 700; letter-spacing: -0.015em; line-height: 1.3; text-align: start; overflow-wrap: anywhere; cursor: pointer; }
+/* all of the row opens it; its menu stays a button of its own */
+.word__term::after { content: ""; position: absolute; inset: 0; border-radius: 32px; }
+.word__term:focus-visible { outline: 0; }
+.word:has(.word__term:focus-visible) { outline: 3px solid var(--primary); outline-offset: 3px; }
+.word > .btn { position: relative; z-index: 1; margin-block: -2px; }
+.word__in { display: flex; flex: 1; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.word__in .chip { min-height: 44px; max-width: 100%; padding: 5px 18px; border-radius: 22px; background: var(--fill-high); font-size: 1.0625rem; line-height: 1.3; white-space: normal; overflow-wrap: anywhere; }
+.word__in .chip--lang { padding-inline-start: 6px; background: var(--l-bg); }
+.words .word__in .shape { --size: 34px; font-size: 0.75rem; }
+
+/* it says why there is no new word, so it is not dimmed */
+.bar [data-new][disabled] { background: var(--fill-high); color: var(--on-surface-variant); opacity: 1; }
+
+.word__what { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.word__keep { display: flex; align-items: center; gap: 14px; padding: 6px 12px; font-weight: 650; }
+.word__keep label { cursor: pointer; }
+.word__langs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: 8px; }
+.word__langs .field { grid-template-columns: auto minmax(0, 1fr); align-content: center; column-gap: 14px; padding-inline-start: 14px; }
+.word__langs .field:not(:has([aria-invalid="true"])) { background: var(--l-bg); color: var(--l-on); }
+.word__langs .field:not(:has([aria-invalid="true"])):is(:hover, :focus-within) { background: var(--l-wave); }
+.word__langs .field:is(:hover, :focus-within) .shape { background: var(--l-bg); }
+.word__langs .field__label { color: inherit; }
+.words .word__langs .shape { --size: 44px; grid-row: 1 / 3; align-self: center; }
+.words .maker__end .grow { flex: 1; }
 
 /* pictures of where a string appears */
 .shots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -313,6 +352,19 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
 .set__name > input:focus { background: var(--primary-container); color: var(--on-primary-container); }
 .set__name > .btn { --h: calc(var(--box) - 24px); grid-row: 2; align-self: end; justify-self: end; margin: 12px; font-size: 1.1875rem; }
 .set__name:has(> .btn:not([hidden])) > input { padding-right: 3.6em; }
+
+.set > .set__words { grid-column: span 5; }
+.set__words { display: grid; align-content: space-between; gap: 40px; min-height: 276px; transition: border-radius 0.45s var(--spring); }
+.set__words:hover { border-radius: 64px; }
+.set__words small { font-size: 0.5em; letter-spacing: -0.02em; }
+
+.set > .set__about { grid-column: span 7; }
+.set__about { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto; gap: 18px; min-height: 276px; }
+.set__about textarea { appearance: none; width: 100%; min-height: 104px; padding: 20px 24px; border: 0; border-radius: var(--r-l); background: var(--fill); font-size: 1.25rem; font-weight: 560; line-height: 1.45; outline: 0; resize: none; field-sizing: content; transition: background-color 0.2s var(--fade); }
+.set__about textarea:hover { background: var(--fill-high); }
+.set__about textarea:focus { background: var(--primary-container); color: var(--on-primary-container); }
+/* as high with its Save as without it */
+.set__save { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; }
 
 .set > .set__auto { grid-column: span 5; }
 .set__auto { display: grid; align-content: space-between; gap: 40px; min-height: 276px; }
@@ -355,6 +407,19 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
 
 /* ---------- smaller screens ---------- */
 
+/* the tools stay on one line as long as they can: the way to the glossary is its icon */
+@media (max-width: 1439px) {
+  .tools .search { flex-basis: 160px; }
+  .tools > a.btn { width: var(--h); padding: 0; }
+  .tools > a.btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+/* then the filters stand below the search and the buttons */
+@media (max-width: 1180px) {
+  .tools > :is(.btn, .tools__ns) { order: 1; }
+  .tools .group { flex: 1 1 100%; order: 2; }
+}
+
 @media (min-width: 921px) and (max-width: 1240px) {
   .tubes { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); }
   .make { grid-template-columns: minmax(0, 1fr) 340px; }
@@ -380,10 +445,8 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .bring .tile { min-height: 420px; }
   .tools { position: static; padding: 0; }
   .tools::after, .search__key { display: none; }
-  /* the search and the button for a new string share a line, and the filters stand below */
-  .tools > :is(.btn, .tools__ns) { order: 1; }
-  .tools .group { flex: 1 1 100%; order: 2; }
   .srow, .srow :is(.src, .slot, [data-nav], .newrow) { scroll-margin-block: 16px 104px; }
+  .word__say { flex-basis: 200px; }
   .bar .deck[data-deck] { order: 3; }
   .bar [data-all] { display: contents; }
   .bar [data-all] > .btn { flex: 1 1 100%; order: 4; }
@@ -395,8 +458,8 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .drop__pad b { font-size: 2.5rem; }
   .out .codebox { height: 320px; padding: 20px; border-radius: 28px; font-size: 0.8125rem; }
   .tally dd { font-size: 3rem; }
-  .set > *, .set > .set__name, .set > .set__auto { grid-column: 1 / -1; }
-  .set__name, .set__auto { min-height: 0; }
+  .set > *, .set > :is(.set__name, .set__words, .set__about, .set__auto) { grid-column: 1 / -1; }
+  .set__name, .set__words, .set__about, .set__auto { min-height: 0; }
   .set__name { gap: 20px; }
   .set__auto { gap: 56px; }
   .set__people { flex-wrap: wrap; gap: 24px; }
@@ -425,6 +488,12 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .newrow > .btn { --h: 60px; order: 5; }
   .newrow > .oops { order: 4; }
   .newrow__more .mini-field--text { flex: 1 1 100%; }
+  /* what a word is elsewhere goes below it */
+  .words .word:not(.is-open) { flex-wrap: wrap; padding: 16px 10px 16px 18px; }
+  .words .word__say { flex: 1 1 170px; }
+  .words .word__in { flex: 1 1 100%; order: 1; }
+  .words .word__in:empty { display: none; }
+  .word__what { grid-template-columns: minmax(0, 1fr); }
   .cell__acts > .chips { flex: 1 1 100%; }
   .cell__acts > .grow { display: none; }
   .cell__acts > .btn { flex: 1 1 auto; gap: 6px; padding: 0 14px; }

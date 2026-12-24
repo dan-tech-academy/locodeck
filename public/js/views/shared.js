@@ -8,6 +8,7 @@ import { langShape } from "../ui/look.js";
 import { toast } from "../ui/toast.js";
 import { coverageParts, emptyState } from "../ui/widgets.js";
 import { isPlanLimit, planLimitTitle } from "../plans.js";
+import { termsIn } from "../terms.js";
 
 // ---------- names ----------
 
@@ -146,15 +147,48 @@ function partsOf(text) {
 }
 
 // A text with its placeholders drawn as the holes they are. `draw` can turn the parts of it into
-// markup of their own, such as what a search found.
+// markup of their own, such as what a search found; it also gets where in the text the part begins.
 export function withHoles(text, draw = (part) => part) {
-  return partsOf(text).map((part, i) => (i % 2 ? html`<span class="hole">${draw(part)}</span>` : html`${draw(part)}`));
+  let at = 0;
+  return partsOf(text).map((part, i) => {
+    const drawn = draw(part, at);
+    at += part.length;
+    return i % 2 ? html`<span class="hole">${drawn}</span>` : html`${drawn}`;
+  });
 }
 
 export function placeholdersOf(text) {
   const holes = partsOf(text).filter((_, i) => i % 2);
   return [...new Set(holes.map((hole) => hole.replace(/^\{\s*|\s*\}$/g, (brace) => brace.trim())))];
 }
+
+// ---------- the glossary in a text ----------
+
+// The words of the glossary that a text holds and that have something to say in this language, as
+// { entry, start, end, text }: `text` is what the word is in the translation.
+export function wordsIn(text, glossary, tag) {
+  return termsIn(text ?? "", glossary)
+    .map((hit) => ({ ...hit, text: hit.entry.keep ? hit.entry.term : hit.entry.translations[tag] }))
+    .filter((hit) => hit.text);
+}
+
+// For withHoles(): marks these words, and lets `draw` do the rest.
+export function markWords(words, draw = (part) => part) {
+  return (part, at) => {
+    const out = [];
+    let from = 0;
+    for (const word of words) {
+      const start = Math.max(word.start - at, from);
+      const end = Math.min(word.end - at, part.length);
+      if (start >= end) continue;
+      out.push(draw(part.slice(from, start)), html`<mark class="term">${draw(part.slice(start, end))}</mark>`);
+      from = end;
+    }
+    return [...out, draw(part.slice(from))];
+  };
+}
+
+// ---------- checks ----------
 
 // What a check found, in two or three words (GET /qa).
 export function slipText(issue) {
@@ -197,16 +231,23 @@ export async function findSlips(slug, tag, signal) {
 
 // ---------- filling with machine translation ----------
 
+// A daily limit that is used up. Two of them can stop the machine, with the same code and the same
+// details: the characters it may translate, and the database rows that any change writes. Only the
+// words of the second one name what it counts (worker/limits.ts).
+function enoughForToday(err) {
+  const { scope, limit, resets_at } = err.details || {};
+  const resumes = Date.parse(resets_at);
+  const time = Number.isFinite(resumes) ? new Date(resumes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  if (/\brows written\b/.test(err.message)) {
+    return { title: "Enough changes for today", detail: `${err.message}${time ? ` That is ${time} your time.` : ""}` };
+  }
+  const who = scope === "account" ? "This project’s account" : "This server";
+  return { title: "Enough AI for today", detail: `${who} has used its ${fmtNumber(limit)} characters.${time ? ` More at ${time}.` : ""}` };
+}
+
 export function mtErrorMessage(err) {
   if (isPlanLimit(err)) return { title: planLimitTitle(err), detail: err.message };
-  if (err?.code === "quota_exceeded") {
-    const resumes = Date.parse(err.details?.resets_at);
-    const local = Number.isFinite(resumes)
-      ? ` That is ${new Date(resumes).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} your time.`
-      : "";
-    // details.scope marks the daily write budget, which pauses every change, not only this one
-    return { title: err.details?.scope ? "Enough changes for today" : "Enough AI for today", detail: `${err.message}${local}` };
-  }
+  if (err?.code === "quota_exceeded") return enoughForToday(err);
   if (err?.code === "rate_limited") return { title: "Too fast", detail: err.message };
   if (err?.code === "mt_unavailable" || err?.status === 503 || err?.status === 502) {
     return { title: "AI is not answering", detail: "Your strings are unchanged." };
