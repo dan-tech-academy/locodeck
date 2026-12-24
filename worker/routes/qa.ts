@@ -53,6 +53,8 @@ const issuesOf = (row: Row, language: Language, issues: Listed[]) => ({
 
 // strings a page goes over for each one it may list
 const SCAN = 5;
+// strings that a request can name, as many as the largest page lists
+const MOST_NAMED = 200;
 
 qaRoutes.get("/:slug/qa", async (c) => {
   const a = requireScope(actor(c), "read");
@@ -74,8 +76,12 @@ qaRoutes.get("/:slug/qa", async (c) => {
   // a gap is a finding too, and a language with many of them would leave no room for the others
   const there = url.searchParams.get("missing") === "0" ? sql`tt.text <> ''` : sql`true`;
   const cursor = url.searchParams.get("cursor");
+  // of the strings that a page shows, for example
+  const ids = url.searchParams.get("ids")?.split(",").filter(Boolean);
+  if (ids && (!ids.length || ids.length > MOST_NAMED)) throw err(400, "validation", `ids must be 1-${MOST_NAMED} comma-separated key ids`, { field: "ids" });
+  const named = ids ? sql`k.id IN ${inList(ids)}` : sql`true`;
   const scan = limit * SCAN;
-  const { results: list } = await textsOf(target, base, sql`${there} AND ${after(cursor ? decodeKeyCursor(cursor) : null)} AND ${where}`, scan + 1)
+  const { results: list } = await textsOf(target, base, sql`${there} AND ${after(cursor ? decodeKeyCursor(cursor) : null)} AND ${named} AND ${where}`, scan + 1)
     .on(c.env.DB)
     .all<Row>();
 

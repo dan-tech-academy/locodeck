@@ -35,7 +35,7 @@ export function columnsOf(header: string[] | undefined): Columns | null {
   return columns.key < 0 ? null : columns;
 }
 
-export const languagesIn = (tables: Table[]): string[] => {
+const languagesIn = (tables: Table[]): string[] => {
   const all = new Map(tables.flatMap(({ rows }) => [...(columnsOf(rows[0])?.languages ?? [])]));
   return [...all.values()].map(({ tag }) => tag);
 };
@@ -43,11 +43,26 @@ export const languagesIn = (tables: Table[]): string[] => {
 const idOf = (key: string, namespace: string | undefined) => JSON.stringify([namespace || "default", key]);
 const cellOf = (row: string[], at: number) => (at < 0 ? "" : row[at] ?? "");
 
+// What a file says before anybody has chosen a language: the tags of those it has, and how many strings
+export type Contents = { languages: string[]; total: number };
+
+export function contentsOf(tables: Table[]): Contents {
+  const all = new Set<string>();
+  for (const { rows } of tables) {
+    const { key, namespace } = columnsOf(rows[0])!;
+    rows.forEach((row, i) => i && cellOf(row, key) && all.add(idOf(cellOf(row, key), cellOf(row, namespace).trim())));
+  }
+  return { languages: languagesIn(tables), total: all.size };
+}
+
+const AGAIN = "is in more than one row, and the last one counts";
+
+// The strings in one language. The texts are as they stand: whether a project can take them is for index.ts.
 export function readTables(tables: Table[], language: string): FileStrings {
   const keys = new Set<string>();
-  const seen = new Set<string>();
-  const file: FileStrings = { entries: [], unread: [], has: (key) => keys.has(key) };
-  let found = false;
+  const entries = new Map<string, FileEntry>();
+  const reasons = new Map<string, FileStrings["unread"][number]>();
+  let found = !tables.length;
   for (const { rows, odd } of tables) {
     const columns = columnsOf(rows[0])!;
     const own = columns.languages.get(plainTag(language));
@@ -56,48 +71,47 @@ export function readTables(tables: Table[], language: string): FileStrings {
     found = true;
     rows.forEach((row, i) => {
       const key = cellOf(row, columns.key);
-      if (!i || !key) return;
+      if (!i || !key || row.every((cell) => !cell?.trim())) return;
       const namespace = cellOf(row, columns.namespace).trim();
-      const text = cellOf(row, at);
-      const id = idOf(key, namespace);
+      // a row that names no namespace is in the one that the import names
+      const id = JSON.stringify([namespace, key]);
       const description = asDescription(cellOf(row, columns.description));
-      const why = odd?.get(`${i},${at}`) ?? (seen.has(id) ? "has the key of another row" : !text && own ? "is not translated" : refusal(key, text));
+      // an empty cell under "text" clears a text, as key,text files have always done
+      const why = odd?.get(`${i},${at}`) ?? (row[at] === undefined || (own && !row[at]) ? "is not translated" : null);
+      const reason = why ?? (entries.has(id) || reasons.has(id) ? AGAIN : null);
       keys.add(key);
-      seen.add(id);
-      if (why) file.unread.push({ key, reason: why });
-      else {
-        const entry: FileEntry = { key, text };
-        if (namespace) entry.namespace = namespace;
-        if (description) entry.description = description;
-        file.entries.push(entry);
-      }
+      if (reason) reasons.set(id, { key, reason });
+      if (why) entries.delete(id);
+      else entries.set(id, { key, text: row[at], ...(namespace ? { namespace } : {}), ...(description ? { description } : {}) });
     });
   }
   if (!found) throw err(400, "validation", `data has no column for ${language}. Its columns with texts are: ${languagesIn(tables).join(", ") || "none"}`);
-  return file;
+  return { entries: [...entries.values()], unread: [...reasons.values()], has: (key) => keys.has(key) };
 }
 
 // ---------- writing ----------
 
 // What to change in a table: cells of the rows that are there, by row and column, and rows for its end.
 export type TableChanges = { cells: Map<number, Map<number, string>>; rows: string[][]; width: number };
-export type Checks = {
-  // throws an Unfit for a text that no cell can hold
-  text: (text: string) => void;
-  // a file that has a column "text" for its one language
-  single: boolean;
-};
 
 const hasNamespace = ({ namespace }: ProjectString) => Boolean(namespace) && namespace !== "default";
 
-export function headerFor(strings: ProjectString[], languages: string[], single: boolean): string[] {
+export function headerFor(strings: ProjectString[], languages: string[]): string[] {
   const texts = strings.filter((s) => languages.some((language) => s.texts[language]));
-  const more = [...(texts.some(hasNamespace) ? ["namespace"] : []), ...(texts.some((s) => asDescription(s.description)) ? ["description"] : [])];
-  return ["key", ...more, ...(single && languages.length === 1 && !more.length ? ["text"] : languages)];
+  return ["key", ...(texts.some(hasNamespace) ? ["namespace"] : []), ...(texts.some((s) => asDescription(s.description)) ? ["description"] : []), ...languages];
 }
 
 // The changes that put the project's texts into some tables. Strings that are new go into the first one.
-export function changesFor(tables: Table[], strings: ProjectString[], languages: string[], base: string, check: Checks): { changes: TableChanges[]; leftOut: LeftOut[]; total: number } {
+// `unnamed` is the namespace of a row that names none. `checkText` throws an Unfit for a text that no cell
+// can hold.
+export function changesFor(
+  tables: Table[],
+  strings: ProjectString[],
+  languages: string[],
+  base: string,
+  unnamed: string,
+  checkText: (text: string) => void = () => {},
+): { changes: TableChanges[]; leftOut: LeftOut[]; total: number } {
   const leftOut: LeftOut[] = [];
   let total = 0;
   const all = tables.map(({ rows, odd }) => ({ rows, odd, columns: columnsOf(rows[0])!, changes: { cells: new Map(), rows: [], width: 0 } as TableChanges }));
@@ -105,8 +119,8 @@ export function changesFor(tables: Table[], strings: ProjectString[], languages:
   for (const table of all) {
     table.changes.width = Math.max(table.columns.width, ...(function* () { for (const row of table.rows) yield row.length; })());
     table.rows.forEach((row, i) => {
-      const id = idOf(cellOf(row, table.columns.key), cellOf(row, table.columns.namespace).trim());
-      if (i && !places.has(id)) places.set(id, { table, row: i });
+      // of two rows the last one counts, as it does for the reader
+      if (i) places.set(idOf(cellOf(row, table.columns.key), cellOf(row, table.columns.namespace).trim() || unnamed), { table, row: i });
     });
   }
   const set = (table: (typeof all)[number], row: number, at: number, text: string) => {
@@ -117,7 +131,7 @@ export function changesFor(tables: Table[], strings: ProjectString[], languages:
   const columnFor = ({ columns, changes, ...table }: (typeof all)[number], language: string): number => {
     const own = columns.languages.get(plainTag(language))?.at;
     if (own !== undefined) return own;
-    if (columns.text >= 0 && languages.length === 1 && check.single) return columns.text;
+    if (columns.text >= 0 && languages.length === 1) return columns.text;
     const at = changes.width++;
     columns.languages.set(plainTag(language), { tag: language, at });
     set({ columns, changes, ...table }, 0, at, language);
@@ -130,7 +144,7 @@ export function changesFor(tables: Table[], strings: ProjectString[], languages:
     const leave = (language: string, e: unknown) => leftOut.push({ key, language, reason: reasonOf(e) });
     const fits = (language: string): boolean => {
       try {
-        check.text(texts[language]);
+        checkText(texts[language]);
         return true;
       } catch (e) {
         leave(language, e);
@@ -141,8 +155,8 @@ export function changesFor(tables: Table[], strings: ProjectString[], languages:
     if (!target) {
       const [table] = all;
       try {
-        check.text(key);
-        if (hasNamespace(string) && table.columns.namespace < 0) throw new Unfit(`is in the namespace ${string.namespace}, and the file has no column for that`);
+        checkText(key);
+        if ((string.namespace || "default") !== unnamed && table.columns.namespace < 0) throw new Unfit(`is in the namespace ${string.namespace}, and the file has no column for that`);
       } catch (e) {
         for (const language of wanted) leave(language, e);
         continue;
@@ -165,7 +179,7 @@ export function changesFor(tables: Table[], strings: ProjectString[], languages:
     for (const language of languages) {
       const text = texts[language];
       if (!text) {
-        const at = table.columns.languages.get(plainTag(language))?.at ?? (languages.length === 1 && check.single ? table.columns.text : -1);
+        const at = table.columns.languages.get(plainTag(language))?.at ?? (languages.length === 1 ? table.columns.text : -1);
         if (language !== base && cellOf(now, at) && !table.odd?.has(`${row},${at}`) && !refusal(key, cellOf(now, at))) set(table, row, at, "");
         continue;
       }

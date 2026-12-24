@@ -119,6 +119,7 @@ test("an import reads what it can and names the rest", async () => {
     inserted: 3,
     updated: 0,
     unchanged: 0,
+    format: "android-xml",
     left_out: [{ key: "tip", language: "en", reason: "differs by product" }],
   });
   assert.deepEqual(await p.texts("en"), {
@@ -138,8 +139,8 @@ test("an import reads what it can and names the rest", async () => {
   assert.match(broken.body.error.message, /not valid XML \(line 1\)/);
   const wrong = await api(`${p.at}/import`, { method: "POST", body: { language: "en", format: "ios-strings", data: {} } });
   assert.match(wrong.body.error.message, /must be a string/);
-  const unknown = await api(`${p.at}/import`, { method: "POST", body: { language: "en", format: "yaml", data: "" } });
-  assert.match(unknown.body.error.message, /json, flat-json, csv, po, xliff, android-xml, ios-strings, xcstrings, arb/);
+  const unknown = await api(`${p.at}/import`, { method: "POST", body: { language: "en", format: "toml", data: "" } });
+  assert.match(unknown.body.error.message, /json, flat-json, i18next, yaml, .*, xcstrings, arb/);
 
   const issues = async () => (await ok(`${p.at}/qa?language=vi&missing=0`)).data.flatMap((row) => row.issues.map((i) => `${i.code} ${i.detail}`));
   await p.set("vi", { hello: "Chào", files: "{count, plural, other {# tệp}}" });
@@ -206,7 +207,7 @@ test("an export into the app's file changes only what differs, and a read key is
   const writer = (await post(`${p.at}/api-keys`, { name: "writer", scopes: "write" })).key;
 
   const same = await post(`${p.at}/export`, { language: "en", format: "android-xml", data: EN_XML }, reader);
-  assert.deepEqual(same, { format: "android-xml", language: "en", namespace: null, data: EN_XML, total_entries: 3, left_out: [] });
+  assert.deepEqual(same, { format: "android-xml", language: "en", namespace: null, encoding: "text", data: EN_XML, total_entries: 3, left_out: [] });
 
   const vi = await post(`${p.at}/export`, { language: "vi", format: "android-xml", data: VI_XML, namespace: "default" }, reader);
   assert.equal(
@@ -228,11 +229,11 @@ test("an export into the app's file changes only what differs, and a read key is
   const at = (body, as) => api(`${p.at}/export`, { method: "POST", body, as });
   assert.equal((await at({ language: "vi", format: "arb" }, writer)).status, 403);
   assert.equal((await at({ language: "vi", format: "arb" }, null)).status, 401);
-  assert.match((await at({ language: "vi", format: "csv", data: "key,text" })).body.error.message, /data is only for the formats of phone apps/);
   assert.match((await at({ format: "android-xml" })).body.error.message, /language/);
   assert.equal((await at({ format: "xcstrings", language: "fr" })).status, 404);
   assert.match((await at({ language: "vi", format: "android-xml", data: VI_XML, source: "<resources>" })).body.error.message, /source, the file of the base language, is not valid XML/);
-  assert.match((await at({ language: "vi", format: "ios-strings", data: " ".repeat(10_000_001) })).body.error.message, /data is too large/);
+  const large = await at({ language: "vi", format: "ios-strings", data: " ".repeat(10 * 1024 * 1024 + 1) });
+  assert.deepEqual([large.status, large.body.error.code], [413, "too_large"]);
 
   // GET writes a new file; a catalog holds every language when none is named
   const file = await request(`${p.at}/export?language=vi&format=ios-strings&download=1`);

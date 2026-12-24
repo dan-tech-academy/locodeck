@@ -128,9 +128,12 @@ function checksTile(slug, base, found, more) {
   const { lang, row, item, issue } = found[0];
   const tags = new Set(found.map((f) => f.lang.tag));
   const where = tags.size === 1 && !more ? langName(lang) : plural(tags.size, "language");
+  // a source text stands alone
+  const source = row?.base_text ?? item.key;
+  const own = lang.tag === base.tag;
   return html`<a class="tile tile--warn slip in" href="${href}">
     <h2 class="t-head">${fmtNumber(found.length)}${more ? "+" : ""} to fix in ${where}</h2>
-    <div class="slip__demo"><p lang="${base.tag}" dir="auto"><span>${withHoles(row?.base_text ?? item.key)}</span></p><p><span lang="${lang.tag}" dir="auto">${withHoles(row?.translations?.[lang.tag]?.text ?? "")}</span><span class="chip chip--${issue.severity === "error" ? "bad" : "warn"}">${severityIcon(issue.severity)}<span>${issue.detail}</span></span></p></div>
+    <div class="slip__demo">${own ? "" : html`<p lang="${base.tag}" dir="auto"><span>${withHoles(source)}</span></p>`}<p><span lang="${lang.tag}" dir="auto">${withHoles(own ? source : (row?.translations?.[lang.tag]?.text ?? ""))}</span><span class="chip chip--${issue.severity === "error" ? "bad" : "warn"}">${severityIcon(issue.severity)}<span>${issue.detail}</span></span></p></div>
   </a>`;
 }
 
@@ -389,8 +392,8 @@ export async function render(ctx) {
     const slot = $("[data-checks]");
     if (!slot) return;
     const mine = ++looks;
-    // the ones this person can put right
-    const langs = writable(project.access, targets()).filter((l) => l.translated);
+    // the ones this person can put right, the source among them
+    const langs = writable(project.access, stats.languages).filter((l) => l.translated);
     slot.hidden = !langs.length;
     if (!langs.length) return;
     try {
@@ -487,7 +490,7 @@ export async function render(ctx) {
         actions: html`<span data-credits-slot hidden></span>${langs.length ? html`<span data-all data-next="${next.mode}">${fillAllMarkup(next)}</span>` : ""}`,
       })}
       ${langs.length || manages() ? html`<section class="tubes${langs.length > 6 ? " tubes--many" : ""}" aria-label="Languages">${langs.map((l, i) => tube(slug, l, i, runOf(l.tag), project.access))}${manages() ? addTile() : ""}</section>` : ""}
-      <section class="two">${writable(project.access, langs).length ? html`<div data-checks><div class="tile bone slip"></div></div>` : ""}${shipTile(slug)}</section>`,
+      <section class="two">${writable(project.access, stats.languages).length ? html`<div data-checks><div class="tile bone slip"></div></div>` : ""}${shipTile(slug)}</section>`,
     );
     if (pick || (!langs.length && manages())) openPick(pick);
     paintChecks();

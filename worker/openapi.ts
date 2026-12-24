@@ -6,9 +6,9 @@
 import { COMMENT_MAX_LENGTH, MAX_ANSWERS } from "./comments.ts";
 import { QA_CODES } from "./findings.ts";
 import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
+import { FORMAT_IDS } from "./formats/index.ts";
 import { COMMENTS_A_DAY } from "./limits.ts";
 import { MAX_MENTIONS } from "./mentions.ts";
-import { MOBILE_FORMATS } from "./mobile/index.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS, type Permission } from "./permissions.ts";
 import { DEFAULT_SEVERITIES } from "./qa.ts";
@@ -189,6 +189,8 @@ type SchemaName =
   | "FileFormat"
   | "ImportRequest"
   | "ImportResult"
+  | "FileLanguages"
+  | "FileContents"
   | "LeftOut"
   | "ExportRequest"
   | "ExportResult"
@@ -276,6 +278,7 @@ type ResponseName =
   | "Forbidden"
   | "NotFound"
   | "Conflict"
+  | "TooLarge"
   | "TooManyRequests"
   | "CaptchaFailed"
   | "SignupUnavailable"
@@ -305,7 +308,7 @@ type ResponseName =
   | "CheckoutConflict"
   | "WebhookSignatureInvalid";
 
-type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 429;
+type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 413 | 429;
 
 const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
   400: "BadRequest",
@@ -314,6 +317,7 @@ const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
   403: "Forbidden",
   404: "NotFound",
   409: "Conflict",
+  413: "TooLarge",
   429: "TooManyRequests",
 };
 
@@ -663,7 +667,7 @@ const tags: Json[] = [
   { name: "Notifications", description: "What is new for a person in all of their projects, and which emails about comments they get." },
   {
     name: "Import and export",
-    description: "Bulk upsert and download of translation files: json, flat-json, csv, po and xliff.",
+    description: "Bring translation files in and get them back, in the formats that FileFormat lists.",
   },
   { name: "Machine translation", description: "Fill missing translations with Workers AI." },
   { name: "Screenshots", description: "Images attached to keys as context for translators." },
@@ -709,7 +713,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             type: "string",
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, seat_suspended, not_found,",
-              "conflict, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
+              "conflict, too_large, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
               "mt_unavailable, storage_unavailable, database_unavailable or internal.",
             ),
             examples: ["validation"],
@@ -2456,42 +2460,73 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- import, export, machine translation -----
   FileFormat: {
     type: "string",
-    enum: ["json", "flat-json", "csv", "po", "xliff", ...MOBILE_FORMATS],
+    enum: [...FORMAT_IDS],
     description: text(
       "json: nested objects, keys joined with dots. A key that begins others (nav, nav.map) stands beside them.",
       "flat-json: one object mapping key to text.",
-      "csv: header row key,text, RFC 4180 quoting.",
+      "i18next: JSON of i18next, with {{name}} and plurals in keys such as item_one and item_other.",
+      "yaml: nested YAML. flat-yaml: one key to a line.",
+      "rails-yaml: YAML of Ruby on Rails, with the language as the root, %{name} and plurals as maps of one and other.",
+      "properties: a Java .properties file. The comment above a string is its description.",
+      "resx: a .NET .resx file. The comment of a string is its description.",
+      "csv: a header row key,text for one language, or key, then namespace and description where there are any,",
+      "and a column for each language tag. xlsx: the same columns in an Excel workbook, in base64 in JSON.",
       "po: gettext catalog where msgid is the key and msgstr the text. An entry with a msgctxt has the key",
-      "msgctxt, the sign U+2404 and msgid, such as menu\u2404Open. Fuzzy entries are left out. Plural entries",
-      "(msgid_plural) are refused with 400: write each as one ICU plural message in a json file instead.",
+      "msgctxt, the sign U+2404 and msgid, such as menu\u2404Open. msgid_plural is one ICU plural message. Fuzzy",
+      "entries are left out. A file with a broken line is refused with 400, which names the line.",
       "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source. Inline elements",
       "such as <x id=\"1\"/> stay in the text. A unit without a target is left out, except in the base language,",
-      "where its source is the text. XLIFF 2.x is refused with 400.",
-      "The files of phone apps, which POST export writes back into the file the app has:",
+      "where its source is the text. maxwidth with size-unit=\"char\" is the length limit of the string. XLIFF 2.x is",
+      "refused with 400.",
+      "apple-xliff: the XLIFF that Xcode exports for each language.",
       "android-xml: strings.xml, with <string>, <plurals> and <string-array>, whose items have the keys name[0], name[1].",
-      "ios-strings: a .strings file.",
+      "compose-xml: strings.xml of Compose Multiplatform.",
+      "ios-strings: a .strings file. ios-stringsdict: a .stringsdict file, whose variables are ICU plurals.",
       "xcstrings: an Xcode string catalog, one file for every language.",
       "arb: a Flutter .arb file. On import, the description in @key goes to a key that has none.",
-      "Plurals of android-xml and xcstrings are ICU messages here: {count, plural, one {%d file} other {%d files}}.",
+      "Plurals are ICU messages here, whatever the file: {count, plural, one {%d file} other {%d files}}.",
     ),
   },
   ImportRequest: {
     type: "object",
-    required: ["language", "format", "data"],
+    required: ["data"],
     properties: {
       language: {
         $ref: "#/components/schemas/LanguageTag",
-        description: "Language the texts are written in; it must exist in the project.",
+        description: text(
+          "Language the texts are written in; it must exist in the project. Required, except for a dry run on a",
+          "csv, xlsx or xcstrings file, which then only tells the languages of the file.",
+        ),
       },
-      format: schemaRef("FileFormat"),
-      namespace: schemaRef("Namespace"),
+      format: { $ref: "#/components/schemas/FileFormat", description: "Required, unless file_name tells it. When both are there, format counts." },
+      file_name: {
+        type: "string",
+        maxLength: 1000,
+        description: text(
+          "Name of the file, with or without its folders. Where format is left out, its extension and the content tell",
+          "the format, and the answer says which one it is. A name that tells nothing gets 400 with details.field format.",
+        ),
+        examples: ["config/locales/vi.yml"],
+      },
+      namespace: {
+        $ref: "#/components/schemas/Namespace",
+        description: "Namespace of the keys. In a csv or xlsx file with a namespace column, the one of the row counts.",
+      },
       data: {
         type: ["object", "string"],
         description: text(
           "File content. json and flat-json: a JSON object (or the same object serialized as a string) whose values",
-          "are strings (json also allows nested objects). arb and xcstrings: the raw file text or the JSON object.",
-          "Every other format: the raw file text. At most 2000 distinct keys; a key has at most 500 characters.",
-          "The file of a phone app has at most 10,000,000 characters.",
+          "are strings (json also allows nested objects). i18next, arb and xcstrings: the raw file text or the JSON object.",
+          "xlsx: the file in base64. Every other format: the raw file text. At most 10 MB, and a key has at most 500 characters.",
+          "A file with more than 2000 distinct keys goes in part by part, with offset.",
+        ),
+      },
+      offset: {
+        type: "integer",
+        minimum: 0,
+        description: text(
+          "Imports at most 2000 strings of the file, from this one on: 0 first, then next_offset of each answer with",
+          "the same file, until that is null. Without it, a file with more than 2000 distinct keys is refused with 400.",
         ),
       },
       only_missing: {
@@ -2524,23 +2559,54 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       language: { type: "string" },
       namespace: { type: "string" },
-      total_entries: { ...COUNT, description: "Distinct keys found in the file." },
+      format: { $ref: "#/components/schemas/FileFormat", description: "On the import of a file: the format it was read as." },
+      total_entries: { ...COUNT, description: "Distinct keys found in the file, also when offset imports a part of it." },
       created_keys: { ...COUNT, description: "Keys that did not exist and were created." },
       inserted: { ...COUNT, description: "Translations that did not exist in this language." },
       updated: { ...COUNT, description: "Existing translations whose text or state changed." },
       unchanged: { ...COUNT, description: "Existing translations left as they were." },
       kept: { ...COUNT, description: "With only_missing: texts that differ from the file and were left alone." },
       skipped: { ...COUNT, description: "With create_keys false: entries passed over because their key does not exist." },
+      next_offset: { ...NULLABLE_COUNT, description: "With offset: where the next part starts; null when the whole file is in." },
       dry_run: { type: "boolean", const: true, description: "Present on a dry run: nothing was written." },
-      new_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the file that the namespace does not have." },
-      absent_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the namespace that the file does not have." },
+      file_languages: schemaRef("FileLanguages"),
+      new_keys: {
+        ...arrayOf({ type: "string" }),
+        description: "With dry_run: keys of the file, or with offset of this part of it, that the namespace does not have.",
+      },
+      absent_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the namespace that the whole file does not have." },
       left_out: {
         ...arrayOf(schemaRef("LeftOut")),
         description: text(
-          "For the files of phone apps: strings of the file that could not be read. For po and xliff: entries that",
-          "are fuzzy or have no target. The rest was imported, and the project keeps what it has for these.",
+          "Strings of the file that did not go in, each with the reason, such as a text that is not translated yet or",
+          "one that the format says in a way ICU cannot. The rest was imported, and the project keeps what it has for",
+          "these. With offset, only the answer to the first part names them. Absent for json, flat-json and csv when",
+          "there are none.",
         ),
       },
+    },
+  },
+  FileLanguages: {
+    type: ["array", "null"],
+    description: "With dry_run: the languages that a csv, xlsx or xcstrings file has. null for the formats that hold one language.",
+    items: {
+      type: "object",
+      required: ["tag", "language"],
+      properties: {
+        tag: { type: "string", description: "The language as the file writes it." },
+        language: { type: ["string", "null"], description: "The project's tag for it; null when the project does not have it." },
+      },
+    },
+  },
+  FileContents: {
+    type: "object",
+    required: ["dry_run", "format", "file_languages", "total_entries"],
+    description: "What a dry run without language tells about a csv, xlsx or xcstrings file.",
+    properties: {
+      dry_run: { type: "boolean", const: true },
+      format: schemaRef("FileFormat"),
+      file_languages: schemaRef("FileLanguages"),
+      total_entries: { ...COUNT, description: "Distinct keys found in the file." },
     },
   },
   LeftOut: {
@@ -2558,8 +2624,12 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       format: schemaRef("FileFormat"),
       language: {
-        $ref: "#/components/schemas/LanguageTag",
-        description: "Required, except for xcstrings: without it the catalog gets every language of the project.",
+        anyOf: [schemaRef("LanguageTag"), { ...arrayOf(schemaRef("LanguageTag")), minItems: 1, maxItems: 500 }],
+        description: text(
+          "One language. A csv, xlsx or xcstrings file can have several: a list of tags, or every language of the",
+          "project when this is left out. The other formats require it. A csv file of one tag has the columns key,text,",
+          "unless data has a column for each language.",
+        ),
       },
       namespace: {
         $ref: "#/components/schemas/Namespace",
@@ -2576,34 +2646,35 @@ const schemas: Record<SchemaName, JsonObject> = {
       data: {
         type: ["object", "string"],
         description: text(
-          "For the formats of phone apps; refused with the others (400). The file as the app has it now: its text, or for arb and xcstrings also the JSON object. Without it a",
-          "new file is written. At most 10,000,000 characters.",
+          "The file as it is now, for any format: its text, for xlsx the file in base64, and for the formats that are",
+          "JSON also the object. Only the texts that differ change in it. Without it a new file is written. At most 10 MB.",
         ),
       },
       source: {
         type: ["object", "string"],
         description: text(
-          "Goes with data. The app's file of the base language, when data is in another one. A translation whose key neither that",
-          "file nor the project has is taken out of data. Not used for xcstrings, which holds every language.",
+          "Goes with data. The file of the base language, when data is in another one. A translation whose key neither",
+          "that file nor the project has is taken out of data. Not used for csv, xlsx and xcstrings, which hold every language.",
         ),
       },
     },
   },
   ExportResult: {
     type: "object",
-    required: ["format", "language", "namespace", "data", "total_entries", "left_out"],
+    required: ["format", "language", "namespace", "encoding", "data", "total_entries", "left_out"],
     properties: {
       format: schemaRef("FileFormat"),
-      language: { type: ["string", "null"], description: "null when the file holds every language." },
+      language: {
+        anyOf: [{ type: ["string", "null"] }, arrayOf({ type: "string" })],
+        description: "The tag, or the list of them, that was asked for; null when the file holds every language.",
+      },
       namespace: { type: ["string", "null"], description: "null when all namespaces were merged." },
+      encoding: { type: "string", enum: ["text", "base64"], description: "How data holds the file: base64 for xlsx, text for the others." },
       data: { type: "string", description: "The file with the project's texts in it." },
       total_entries: { ...COUNT, description: "The project's texts that the file holds." },
       left_out: {
         ...arrayOf(schemaRef("LeftOut")),
-        description: text(
-          "Texts of the project that the file of a phone app has no place for. What the file has for them stays as it",
-          "is. Empty for the other formats.",
-        ),
+        description: "Texts of the project that the file has no place for. What the file has for them stays as it is.",
       },
     },
   },
@@ -4051,6 +4122,12 @@ const responses: Record<ResponseName, JsonObject> = {
         "conflict",
         "This webhook is on hold: the person who created it no longer has access to the project. It is delivered to again if they get access back.",
       ),
+    }),
+  },
+  TooLarge: {
+    description: "The file is larger than 10 MB (code too_large). Split it into several files.",
+    content: errorContent({
+      file: errorExample("File over 10 MB", "too_large", "data is larger than 10 MB. Split it into several files"),
     }),
   },
   TooManyRequests: {
@@ -6210,6 +6287,15 @@ const paths: JsonObject = {
           description: "Set to 0 to leave out keys whose translation is empty or absent. Other values are ignored.",
           schema: { type: "string", enum: ["0"] },
         },
+        {
+          name: "ids",
+          in: "query",
+          required: false,
+          description: "Comma-separated key ids, 1 to 200, as a list of translations has them in key_id: only these keys are checked. Ids that the project does not have are ignored.",
+          style: "form",
+          explode: false,
+          schema: { ...arrayOf({ type: "string" }), minItems: 1, maxItems: 200 },
+        },
         parameterRef("WithIgnored"),
         parameterRef("Limit"),
         parameterRef("Cursor"),
@@ -6448,21 +6534,22 @@ const paths: JsonObject = {
       tag: "Import and export",
       summary: "Import a translation file",
       description: text(
-        "Upserts the entries of a file into one language and namespace, creating missing keys. Every text is",
-        "validated as an ICU message and every key checked before anything is written, so one bad entry rejects",
-        "the whole request. At most 2000 distinct keys per request; split larger files into chunks. When a key",
-        "appears twice, the last entry wins. Keys, translations and history are written in one transaction: when",
-        "the request fails, nothing is written. 409 means other requests kept creating the same keys meanwhile;",
+        "Upserts the entries of a file into one language and namespace, creating missing keys. Every key is checked",
+        "before anything is written. A text that is no ICU message rejects the whole file in json, flat-json, csv, po",
+        "and xliff; in the other formats left_out names it and the rest goes in. One request writes at most 2000",
+        "distinct keys: a file with more goes in with offset, part by part. When a key appears twice, the last entry",
+        "wins. Keys, translations and history of a request are written in one transaction: when the request fails,",
+        "nothing is written. 409 means other requests kept creating the same keys meanwhile;",
         "send the request again. Idempotent: the counters report what changed, unchanged texts keep their review",
         "state and changed texts become translated. Fires import.completed. Does not trigger auto-MT. On an",
         "instance with plans, an import that would take the project owner's words over the plan's limit gets",
         "402 plan_limit and writes nothing. To bring a repository's files in without overwriting what",
         "translators changed, send only_missing; to see what an import would do, send dry_run. An instance older",
-        "than 0.3.0 ignores only_missing, create_keys and dry_run and imports as if they were not sent: check",
-        "GET /v1/health first when that matters. The files of phone apps (android-xml, ios-strings, xcstrings,",
-        "arb) have strings that belong to the app alone, so there one bad entry rejects nothing: left_out names",
-        "what could not be read, and the rest is imported. In po and xliff files left_out names the entries that",
-        "are not translated yet, which change nothing in the project. The right has to hold for the language; a file of",
+        "than 0.3.0 ignores only_missing, create_keys and dry_run and imports as if they were not sent, and one older",
+        "than 0.10.0 does not know file_name, offset and the formats that came with it: check",
+        "GET /v1/health first when that matters. A description goes to a key that has none, and a length limit of an",
+        "xliff file takes the place of the one the key has, both for whoever may edit the project. The right has to",
+        "hold for the language; a file of",
         "the base language, and one with keys that do not exist yet, take the right to edit (create_keys false passes",
         "those over instead).",
       ),
@@ -6493,6 +6580,18 @@ const paths: JsonObject = {
           summary: "Android strings.xml",
           value: { language: "vi", format: "android-xml", data: ANDROID_FILE("Bắt đầu") },
         },
+        fileName: {
+          summary: "A file by its name",
+          value: { language: "vi", file_name: "config/locales/vi.yml", data: "vi:\n  home:\n    start: Bắt đầu\n" },
+        },
+        fileLanguages: {
+          summary: "Which languages a file has",
+          value: { format: "csv", dry_run: true, data: "key,en,vi\nhome.start,Start,Bắt đầu\n" },
+        },
+        part: {
+          summary: "The second part of a large file",
+          value: { language: "en", format: "yaml", offset: 2000, data: "home:\n  start: Start\n" },
+        },
         onlyMissing: {
           summary: "Fill only what is missing",
           value: { language: "vi", format: "json", only_missing: true, data: { home: { start: "Bắt đầu" } } },
@@ -6516,9 +6615,13 @@ const paths: JsonObject = {
           },
         },
       }),
-      errors: [400, 402, 404, 409],
+      errors: [400, 402, 404, 409, 413],
       responses: {
-        "200": jsonResponse("Import counters.", schemaRef("ImportResult"), EXAMPLE_IMPORT_RESULT),
+        "200": jsonResponse(
+          "Import counters, or what a dry run without language tells about the file.",
+          { anyOf: [schemaRef("ImportResult"), schemaRef("FileContents")] },
+          { ...EXAMPLE_IMPORT_RESULT, format: "json" },
+        ),
       },
     }),
   },
@@ -6529,13 +6632,12 @@ const paths: JsonObject = {
       tag: "Import and export",
       summary: "Export translations as a file",
       description: text(
-        "Serializes the non-empty translations of one language, sorted by key; tag, state and comments pick some of them. The content type depends on",
-        "format: application/json for json, flat-json, arb and xcstrings, text/csv for csv, text/plain for po and",
-        "ios-strings, application/xml for android-xml and",
-        "application/xliff+xml for xliff (all UTF-8). Without namespace, all namespaces are merged and keys with",
-        "the same name in different namespaces collide (xliff prefixes their unit ids with the namespace instead),",
+        "Writes the non-empty translations of one language into a new file, sorted by key; tag, state and comments pick some of them.",
+        "A csv, xlsx or xcstrings file can hold several languages, or all of them when none is named. Without",
+        "namespace, all namespaces are merged and of keys with the same name the one in default counts (xliff prefixes",
+        "their unit ids with the namespace instead, and xlsx and a csv file of several languages have a column for it),",
         "so export one namespace at a time when names repeat. download=1 adds a Content-Disposition attachment",
-        "header. No side effects. A phone app has more in its files than the texts: send its file with POST to keep that.",
+        "header. No side effects. To change only what differs in a file you have, send that file with POST.",
       ),
       access: projectKey("read"),
       parameters: [
@@ -6543,8 +6645,11 @@ const paths: JsonObject = {
           name: "language",
           in: "query",
           required: false,
-          description: "Language tag; the language must exist in the project. Required, except for xcstrings: without it the catalog gets every language.",
-          schema: schemaRef("LanguageTag"),
+          description: text(
+            "Language tag; the language must exist in the project. For csv, xlsx and xcstrings also several, with commas",
+            "between or as the parameter again, and every language when it is left out. The other formats require one.",
+          ),
+          schema: { type: "string" },
           example: "vi",
         },
         {
@@ -6571,7 +6676,7 @@ const paths: JsonObject = {
           required: false,
           description: text(
             "Set to 1 to get a Content-Disposition attachment header with the file name",
-            "<slug>-<language>[-<namespace>].<json|csv|po|xlf|xml|strings|xcstrings|arb>. Other values are ignored.",
+            "<slug>[-<language>][-<namespace>] and the extension of the format. Other values are ignored.",
           ),
           schema: { type: "string", enum: ["1"] },
         },
@@ -6590,7 +6695,7 @@ const paths: JsonObject = {
             "application/json": {
               schema: {
                 type: "object",
-                description: "json: nested object split on dots. flat-json: flat object of key to text. arb and xcstrings: the file.",
+                description: "json: nested object split on dots. flat-json: flat object of key to text. i18next, arb and xcstrings: the file.",
               },
               examples: {
                 json: { summary: "format=json", value: { home: { start: "Bắt đầu", title: "Tìm xe buýt" } } },
@@ -6602,7 +6707,7 @@ const paths: JsonObject = {
               example: "key,text\nhome.start,Bắt đầu\nhome.title,Tìm xe buýt\n",
             },
             "text/plain": {
-              schema: { type: "string", description: "PO catalog (format=po) or .strings file (format=ios-strings)." },
+              schema: { type: "string", description: "PO catalog (format=po), .strings file (format=ios-strings) or .properties file (format=properties)." },
               example: [
                 'msgid ""',
                 'msgstr ""',
@@ -6614,12 +6719,19 @@ const paths: JsonObject = {
                 "",
               ].join("\n"),
             },
+            "application/yaml": {
+              schema: { type: "string", description: "format=yaml, flat-yaml and rails-yaml." },
+              example: "vi:\n  home:\n    start: Bắt đầu\n",
+            },
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+              schema: { type: "string", format: "binary", description: "The workbook as it is (format=xlsx)." },
+            },
             "application/xml": {
-              schema: { type: "string", description: "Android strings.xml (format=android-xml)." },
+              schema: { type: "string", description: "strings.xml (format=android-xml and compose-xml), .resx or .stringsdict file." },
               example: '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="start">Bắt đầu</string>\n</resources>\n',
             },
             "application/xliff+xml": {
-              schema: { type: "string" },
+              schema: { type: "string", description: "format=xliff and apple-xliff." },
               example: [
                 '<?xml version="1.0" encoding="UTF-8"?>',
                 '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">',
@@ -6642,17 +6754,18 @@ const paths: JsonObject = {
     post: operation({
       operationId: "exportIntoFile",
       tag: "Import and export",
-      summary: "Export translations as JSON, or into a phone app's file",
+      summary: "Export translations into the file that is there, or as JSON",
       description: text(
-        "Exports as GET does, with the file in data of a JSON answer, and picks strings by name too (keys). With a",
-        "format of a phone app and its file in data, it writes the project's texts into the file the app has: Android strings.xml, iOS .strings, an Xcode string",
-        "catalog or a Flutter .arb file. Only the texts that differ change in it. Comments, order, spacing and",
-        "everything that is no translation stay as they are, and strings the file does not have yet are added. A",
-        "translation is taken out of the file when the project has its key without a text in that language, or",
-        "when source, the app's file of the base language, does not have the key either. One that the project",
-        "could not take stays. Nothing is taken out of the file of the base language, since the app's code needs",
-        "the strings that one has. left_out names the texts the file has no place for, with the reason. No side",
-        "effects: it costs 1 unit like a read and does not count against the daily write budget.",
+        "Exports as GET does, with the file in data of a JSON answer, and picks strings by name too (keys). With the",
+        "file that is there in data, in any format, it writes the project's texts into that file. Only the texts that",
+        "differ change in it. Comments, order, spacing and everything that is no translation stay as they are, and",
+        "strings the file does not have yet are added. A translation is taken out of the file when the project has",
+        "its key without a text in that language, or when source, the file of the base language, does not have the",
+        "key either. One that the project could not take stays. Nothing is taken out of the file of the base",
+        "language, since the code needs the strings that one has. left_out names the texts the file has no place",
+        "for, with the reason. xlsx comes and goes as base64. No side effects: it costs 1 unit like a read and does",
+        "not count against the daily write budget. An instance older than 0.10.0 takes data for the formats of phone",
+        "apps alone.",
       ),
       access: projectKey("read"),
       requestBody: jsonBodyExamples("ExportRequest", {
@@ -6668,13 +6781,18 @@ const paths: JsonObject = {
           summary: "A new Xcode string catalog with every language",
           value: { format: "xcstrings" },
         },
+        table: {
+          summary: "One CSV file with two languages",
+          value: { format: "csv", language: ["en", "vi"] },
+        },
       }),
-      errors: [400, 404],
+      errors: [400, 404, 413],
       responses: {
         "200": jsonResponse("The file, with the project's texts in it.", schemaRef("ExportResult"), {
           format: "android-xml",
           language: "vi",
           namespace: null,
+          encoding: "text",
           data: ANDROID_FILE("Bắt đầu"),
           total_entries: 1,
           left_out: [{ key: "home.title", language: "vi", reason: "has no text in en, which Android needs" }],
@@ -8000,7 +8118,7 @@ function describeApi(origin: string): string {
       "Codes: `validation` (400), `unauthorized` (401), `plan_limit` (402, see Plans), `forbidden` and",
       "`seat_suspended` (403, see Teams),",
       "`not_found` (404, also for unknown",
-      "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `rate_limited` and `quota_exceeded`",
+      "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `too_large` (413), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` and `database_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
       "(410) when collecting a sign-in approved in the browser, `expired` (410) and `email_unavailable` (503)",

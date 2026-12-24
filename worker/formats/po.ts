@@ -1,9 +1,7 @@
-// gettext's PO files. parsePo and serializePo take and give single texts, as the import and export have
-// always done; readPo and writePo know plurals and notes, and write into the file that is there.
+// gettext's PO files, with their contexts, plurals and notes.
 import { Unfit, applyEdits, asDescription, hasCases, invalidFile, newlineOf, reasonOf, refusal } from "../mobile/shared.ts";
 import type { Edit, FileEntry, FileStrings, LeftOut, WrittenFile } from "../mobile/shared.ts";
 import { err } from "../util.ts";
-import type { Entry } from "./json.ts";
 import { formsFor, headerOf, messageOf, readRule, ruleOf } from "./plural-forms.ts";
 import type { PluralRule } from "./plural-forms.ts";
 import { noteIn, sourceIn, textIn } from "./types.ts";
@@ -131,44 +129,12 @@ function hasIn(all: PoEntry[]): (key: string) => boolean {
   return (key) => key !== "" && keys.has(key);
 }
 
-// ---------- single texts ----------
-
-export function serializePo(entries: Entry[], language: string): string {
-  const head = `msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n"Language: ${escape(language)}\\n"\n`;
-  const body = entries.map((e) => `${idOf(e.key, "\n")}\nmsgstr "${escape(e.text)}"`).join("\n\n");
-  return `${head}\n${body}\n`;
-}
-
 function idOf(key: string, newline: string): string {
   const end = key.indexOf(CONTEXT_END);
   return `${end < 0 ? "" : `msgctxt "${escape(key.slice(0, end))}"${newline}`}msgid "${escape(key.slice(end + 1))}"`;
 }
 
-// An entry flagged fuzzy is a guess that nobody has checked, so it is left out, as msgfmt does. A key
-// holds one text, so plural entries (msgid_plural with msgstr[0], msgstr[1] ...) have no place to go.
-// They are refused rather than imported empty: an empty text clears the translation. ICU plural
-// messages hold every form in one text.
-export function parsePo(data: string): FileStrings {
-  const all = readEntries(data).filter((entry) => keyOf(entry) !== "");
-  const plurals = all.filter((entry) => !entry.fuzzy && isPlural(entry)).map(keyOf);
-  if (plurals.length) {
-    const sample = plurals.slice(0, 5).map((id) => JSON.stringify(id)).join(", ");
-    throw err(
-      400,
-      "validation",
-      `Gettext plural entries are not supported (${plurals.length}: ${sample}${plurals.length > 5 ? ", ..." : ""}). ` +
-        "Write each as one ICU plural message, such as {count, plural, one {# file} other {# files}}, and import it as JSON.",
-      { plural_entries: plurals.length },
-    );
-  }
-  return {
-    entries: all.filter((entry) => !entry.fuzzy).map((entry) => ({ key: keyOf(entry), text: entry.texts.get(0)?.text ?? "" })),
-    unread: [...new Set(all.filter((entry) => entry.fuzzy).map(keyOf))].map((key) => ({ key, reason: FUZZY })),
-    has: hasIn(all),
-  };
-}
-
-// ---------- plurals and notes ----------
+// ---------- reading ----------
 
 const GERMANIC = readRule("nplurals=2; plural=(n != 1);");
 
@@ -194,12 +160,13 @@ function ruleFor(all: PoEntry[], language: string): (forms: number) => PluralRul
 // language of the code, which is what gettext shows for an entry without a msgstr.
 const isName = (msgid: string) => /^[\w-]+(?:[._:/][\w-]+)+$/.test(msgid);
 
-// What an entry says in ICU, or null when nobody has translated it.
+// What an entry says in ICU, or null for a plural that nobody has translated. The empty msgstr of a single
+// text clears that text, as it always has.
 function textOf(entry: PoEntry, ruleOfFile: (forms: number) => PluralRule, language: string, isBase: boolean): { text: string; unused: number[] } | null {
   const msgid = entry.msgid!.text;
   const texts = [...entry.texts.values()].map((literal) => literal.text);
   if (texts.every((text) => text === "")) {
-    if (!isBase || !msgid || isName(msgid)) return null;
+    if (!isBase || !msgid || isName(msgid)) return isPlural(entry) ? null : { text: "", unused: [] };
     if (!entry.plural) return { text: msgid, unused: [] };
     return { text: messageOf([msgid, entry.plural.text], GERMANIC, language).message, unused: [] };
   }
@@ -212,6 +179,7 @@ function textOf(entry: PoEntry, ruleOfFile: (forms: number) => PluralRule, langu
   return { text: message, unused };
 }
 
+// An entry flagged fuzzy is a guess that nobody has checked, so it is left out, as msgfmt does.
 export function readPo(data: string, language: string, isBase: boolean): FileStrings {
   const all = readEntries(data);
   const rule = ruleFor(all, language);
@@ -224,8 +192,6 @@ export function readPo(data: string, language: string, isBase: boolean): FileStr
       if (entry.fuzzy) throw new Unfit(FUZZY);
       const found = textOf(entry, rule, language, isBase);
       if (!found) throw new Unfit("is not translated");
-      const reason = refusal(key, found.text);
-      if (reason) throw new Unfit(reason);
       const description = asDescription(entry.notes.join("\n"));
       entries.set(key, { key, text: found.text, ...(description ? { description } : {}) });
       reasons.delete(key);
@@ -278,11 +244,11 @@ export function writePo(data: string | null, task: Task): WrittenFile {
   for (const [key, entry] of inFile) {
     if (key === "") continue;
     const text = textIn(task, key);
-    let now: string | null = null;
+    let now = "";
     let readable = true;
     try {
-      now = textOf(entry, ruleInFile, language, isBase)?.text ?? null;
-      if (now !== null && refusal(key, now)) readable = false;
+      now = textOf(entry, ruleInFile, language, isBase)?.text ?? "";
+      if (refusal(key, now)) readable = false;
     } catch (e) {
       reasonOf(e);
       readable = false;

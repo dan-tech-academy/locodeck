@@ -186,7 +186,7 @@ In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translat
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/v1/projects/:slug/qa?language=` | What the [checks](/docs/review-and-qa#qa-checks) find in a language, the base language too. `missing=0` leaves out keys without a translation, and `ignored=1` adds what was ignored. |
+| GET | `/v1/projects/:slug/qa?language=` | What the [checks](/docs/review-and-qa#qa-checks) find in a language, the base language too. `missing=0` leaves out keys without a translation, `ignored=1` adds what was ignored, and `ids` asks about up to 200 keys alone. |
 | PUT | `/v1/projects/:slug/qa/ignored` | Ignore a finding, or bring it back: `{key, language, code, detail, ignored, namespace?}` |
 | POST | `/v1/projects/:slug/qa/read` | Have AI read up to 20 texts for spelling and grammar: `{language, keys?, namespace?, tag?, comments?, limit?, cursor?}`. With `dry_run: true` it says how many are left and what they cost. |
 | GET | `/v1/projects/:slug/memory?language=` | What [the memory](/docs/translation-memory) has for a `key` or a `text`, best first |

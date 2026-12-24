@@ -1,78 +1,10 @@
-// CSV files with the quoting of RFC 4180. parseCsv and serializeCsv take and give key,text, as the import
-// and export have always done; readCsv and writeCsv know a column for each language, and write into the
-// file that is there.
+// CSV files with the quoting of RFC 4180: key,text for one language, or a column for each (table.ts).
 import { applyEdits, invalidFile, newlineOf } from "../mobile/shared.ts";
 import type { Edit, FileStrings, WrittenFile } from "../mobile/shared.ts";
 import { err } from "../util.ts";
-import type { Entry } from "./json.ts";
-import { MAX_CELLS, changesFor, columnsOf, headerFor, languagesIn, readTables, tooManyCells } from "./table.ts";
-import type { Table } from "./table.ts";
+import { MAX_CELLS, changesFor, columnsOf, contentsOf, headerFor, readTables, tooManyCells } from "./table.ts";
+import type { Contents, Table } from "./table.ts";
 import type { ProjectString } from "./types.ts";
-
-export function serializeCsv(entries: Entry[]): string {
-  const esc = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
-  const lines = entries.map((e) => `${esc(e.key)},${esc(e.text)}`);
-  return `key,text\n${lines.join("\n")}\n`;
-}
-
-export function parseCsv(data: string): Entry[] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let inQuotes = false;
-  let i = 0;
-  const pushField = () => {
-    row.push(field);
-    field = "";
-  };
-  const pushRow = () => {
-    pushField();
-    rows.push(row);
-    row = [];
-  };
-  while (i < data.length) {
-    const c = data[i];
-    if (inQuotes) {
-      if (c === '"') {
-        if (data[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += c;
-      }
-    } else if (c === '"') {
-      inQuotes = true;
-    } else if (c === ",") {
-      pushField();
-    } else if (c === "\n") {
-      pushRow();
-    } else if (c === "\r") {
-      // skip, \n handles row end
-    } else {
-      field += c;
-    }
-    i++;
-  }
-  if (field !== "" || row.length > 0) pushRow();
-
-  if (rows.length === 0) return [];
-  const header = rows[0].map((h) => h.trim());
-  if (header[0] !== "key" || header[1] !== "text") {
-    throw err(400, "validation", "CSV must start with header row: key,text");
-  }
-  const out: Entry[] = [];
-  for (const r of rows.slice(1)) {
-    if (r.length < 2 || r[0] === "") continue;
-    out.push({ key: r[0], text: r[1] ?? "" });
-  }
-  return out;
-}
-
-
-// ---------- tables with several languages, and changes in place ----------
 
 type Cell = { text: string; start: number; end: number; quoted: boolean };
 type Csv = { cells: Cell[][]; delimiter: string };
@@ -135,15 +67,17 @@ function readTable(data: string): Csv & { table: Table } {
   return { cells, delimiter, table };
 }
 
-export const readCsv = (data: string, language: string): FileStrings => readTables([readTable(data).table], language);
-export const csvLanguages = (data: string): string[] => languagesIn([readTable(data).table]);
+// a blank file is one without strings
+const tablesOf = (data: string): Table[] => (data.replace("\uFEFF", "").trim() ? [readTable(data).table] : []);
+export const readCsv = (data: string, language: string): FileStrings => readTables(tablesOf(data), language);
+export const csvContents = (data: string): Contents => contentsOf(tablesOf(data));
 
-export function writeCsv(data: string | null, strings: ProjectString[], languages: string[], base: string): WrittenFile {
-  const file = data ?? `${headerFor(strings, languages, true).join(",")}\n`;
+export function writeCsv(data: string | null, strings: ProjectString[], languages: string[], base: string, unnamed: string): WrittenFile {
+  const file = data ?? `${headerFor(strings, languages).join(",")}\n`;
   const { cells, delimiter, table } = readTable(file);
   const newline = newlineOf(file);
   const encode = (text: string, quoted = false) => (quoted || text.includes(delimiter) || /["\r\n]|^\s|\s$/.test(text) ? `"${text.replace(/"/g, '""')}"` : text);
-  const { changes, leftOut, total } = changesFor([table], strings, languages, base, { text: () => {}, single: true });
+  const { changes, leftOut, total } = changesFor([table], strings, languages, base, unnamed);
   const [{ cells: changed, rows, width }] = changes;
   const edits: Edit[] = [];
   const before = Math.max(...(function* () { for (const row of table.rows) yield row.length; })());
@@ -163,3 +97,7 @@ export function writeCsv(data: string | null, strings: ProjectString[], language
   if (lines) edits.push({ start: file.length, end: file.length, text: (/[\r\n]$/.test(file) ? "" : newline) + lines });
   return { data: applyEdits(file, edits), leftOut, total };
 }
+
+// The texts of one language in a new file, as key,text. A string stands in it once for each namespace it is in.
+export const writeKeyText = (strings: ProjectString[], language: string, base: string): WrittenFile =>
+  writeCsv("key,text\n", strings.map(({ key, texts }) => ({ key, texts })), [language], base, "default");

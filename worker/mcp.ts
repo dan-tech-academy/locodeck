@@ -8,6 +8,7 @@ import { hasScope, internalActors, pausedKeyError, type Actor } from "./auth.ts"
 import { OAUTH_SCOPES, resolveMcpActor } from "./oauth.ts";
 import { COMMENT_MAX_LENGTH } from "./comments.ts";
 import { QA_CODES } from "./findings.ts";
+import { FORMAT_IDS, fileFormat } from "./formats/index.ts";
 import { TAGS_PER_KEY, TAG_MAX_LENGTH } from "./key-tags.ts";
 import { chargeRequest } from "./limits.ts";
 import {
@@ -28,7 +29,6 @@ import {
 } from "./mcp-bulk.ts";
 import { runQa } from "./mcp-checks.ts";
 import { addComment, listComments, listNotifications, resolveComment } from "./mcp-comments.ts";
-import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat } from "./mobile/index.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS } from "./permissions.ts";
 import { DEFAULT_SEVERITIES, type QaCode } from "./qa.ts";
@@ -212,9 +212,9 @@ const DESCRIPTION: Schema = { type: "string", maxLength: 1000, description: "Con
 const MAX_LENGTH: Schema = { type: "integer", minimum: 1, maximum: TEXT_MAX_LENGTH, description: "The most characters a text of this key may have, for a place with little room. run_qa reports longer ones (too_long)." };
 const FORMAT: Schema = {
   type: "string",
-  enum: ["json", "flat-json", "csv", "po", "xliff", ...MOBILE_FORMATS],
+  enum: [...FORMAT_IDS],
   description:
-    "File format: json (nested), flat-json (key -> text), csv (key,text), po (gettext), xliff (1.2), android-xml (strings.xml), ios-strings (.strings), xcstrings (Xcode string catalog) or arb (Flutter).",
+    "File format: json (nested), flat-json (key -> text), i18next, yaml (nested), flat-yaml, rails-yaml, properties (Java), resx (.NET), csv and xlsx (a column for each language), po (gettext), xliff (1.2), apple-xliff (from Xcode), android-xml (strings.xml), compose-xml (Compose Multiplatform), ios-strings, ios-stringsdict, xcstrings (Xcode string catalog) or arb (Flutter).",
 };
 
 // ---------- tool runtime ----------
@@ -838,67 +838,72 @@ const TOOLS: Tool[] = [
     name: "import_translations",
     title: "Import translations",
     description:
-      "Import a translation file for one language (at most 2000 entries). Keys that do not exist yet are created. Texts that differ from the file are overwritten, unless only_missing is true. For the files of phone apps (android-xml, ios-strings, xcstrings, arb), left_out names the strings that could not be read, with the reason; for po and xliff, the entries that are not translated yet (fuzzy, or without a target).",
+      "Import a translation file, one language each time. Keys that do not exist yet are created. Texts that differ from the file are overwritten, unless only_missing is true. left_out names the strings that did not go in, with the reason. For a file with several languages (csv, xlsx, xcstrings), dry_run without language tells which ones it has.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
       {
         project: PROJECT,
-        language: LANGUAGE,
-        format: FORMAT,
-        data: { type: "string", minLength: 1, maxLength: 2_000_000, description: "File content." },
+        language: { ...LANGUAGE, description: `${LANGUAGE.description} Required, except for a dry run on a file with several languages.` },
+        format: { ...FORMAT, description: `${FORMAT.description} Default: what file_name and the data tell.` },
+        file_name: { type: "string", minLength: 1, maxLength: 1000, description: 'Name of the file, such as "config/locales/vi.yml", in place of format.' },
+        data: { type: "string", minLength: 1, maxLength: 2_000_000, description: "File content. For xlsx, the file in base64." },
         namespace: NAMESPACE,
         only_missing: {
           type: "boolean",
           description: "true writes only texts that are missing or empty and keeps every other one, such as a translator's edit. Default: false.",
         },
+        create_keys: { type: "boolean", description: "false passes over keys that the project does not have. Default: true." },
+        tags: { type: "array", maxItems: TAGS_PER_KEY, items: TAG, description: "Tags for the keys that the import creates." },
+        dry_run: { type: "boolean", description: "true writes nothing and tells what the import would do. Default: false." },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: "For a file of more than 2,000 strings: 0 first, then next_offset of each answer with the same file, until that is null.",
+        },
       },
-      ["language", "format", "data"],
+      ["data"],
     ),
     async run(ctx, a) {
-      return api(ctx, "POST", `${await projectPath(ctx, a)}/import`, {
-        body: { language: a.language, format: a.format, data: a.data, namespace: a.namespace, only_missing: a.only_missing },
-      });
+      const { project: _, ...body } = a;
+      return api(ctx, "POST", `${await projectPath(ctx, a)}/import`, { body });
     },
   },
   {
     name: "export_translations",
     title: "Export translations",
     description:
-      "Export the non-empty translations of one language as a file (returned as text in `content`). For the files of phone apps (android-xml, ios-strings, xcstrings, arb), pass the file the app has now as data: only the texts that differ change in it, and left_out names the strings the format cannot hold.",
+      "Export translations as a file, returned in content: a text, or for xlsx the file in base64 (encoding says which). Pass the file that is there as data, and only the texts that differ change in it. left_out names the strings that the format cannot hold.",
     scope: "read",
     annotations: read,
     inputSchema: obj({
       project: PROJECT,
-      language: { ...LANGUAGE, description: `${LANGUAGE.description} Required, except for xcstrings, which holds every language.` },
-      format: FORMAT,
-      namespace: NAMESPACE,
-      tag: TAG_FILTER,
-      data: {
+      language: {
         type: "string",
-        maxLength: 2_000_000,
-        description: "The app's current file, for android-xml, ios-strings, xcstrings and arb. Without it a new file is written.",
+        minLength: 1,
+        maxLength: 1000,
+        description: 'Language tag, e.g. "vi". For csv, xlsx and xcstrings also several with commas between ("vi,de"), and without it every language. Required for the others.',
       },
+      format: { ...FORMAT, description: `${FORMAT.description} Default: json.` },
+      namespace: { ...NAMESPACE, description: NAMESPACE_FILTER.description },
+      tag: TAG_FILTER,
+      state: { type: "string", maxLength: 100, description: "Only texts in this state, or in one of several with commas between: translated, reviewed." },
+      keys: { type: "array", minItems: 1, maxItems: 500, items: KEY, description: "Only these keys of the namespace." },
+      data: { type: "string", maxLength: 2_000_000, description: "The file as it is now, for xlsx in base64. Without it a new file is written." },
+      source: { type: "string", maxLength: 2_000_000, description: "With data in another language: the file of the base language. A string that neither it nor the project has is taken out of data." },
     }),
     async run(ctx, a) {
-      const format = a.format ?? "json";
-      if (!a.language && hasOneLanguage(format)) throw new ToolFailure("Missing required argument: language");
-      if (isMobileFormat(format)) {
-        const { data, ...rest } = await api(ctx, "POST", `${await projectPath(ctx, a)}/export`, {
-          body: { language: a.language, format, namespace: a.namespace, tag: a.tag, data: a.data },
-        });
-        return { ...rest, content: data };
-      }
-      if (a.data) throw new ToolFailure(`A file of format ${format} is written anew: leave out data`);
-      const { payload } = await call(ctx, "GET", `${await projectPath(ctx, a)}/export`, {
-        query: { language: a.language, format, namespace: a.namespace, tag: a.tag },
+      const { project: _, format = "json", language, keys, ...rest } = a;
+      if (!language && fileFormat(format).holds === "one") throw new ToolFailure("Missing required argument: language");
+      const { data, ...answer } = await api(ctx, "POST", `${await projectPath(ctx, a)}/export`, {
+        body: {
+          ...rest,
+          format,
+          language: language?.includes(",") ? language.split(",").map((tag: string) => tag.trim()).filter(Boolean) : language,
+          keys: keys?.map((key: string) => ({ key, namespace: a.namespace })),
+        },
       });
-      return {
-        language: a.language,
-        format,
-        namespace: a.namespace ?? null,
-        content: typeof payload === "string" ? payload : JSON.stringify(payload, null, 2),
-      };
+      return { ...answer, content: data };
     },
   },
   {

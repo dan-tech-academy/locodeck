@@ -109,7 +109,9 @@ export async function render(ctx) {
 
   const targets = () => stats.languages.filter((l) => !l.is_base);
   const find = (tag) => stats.languages.find((l) => l.tag === tag);
-  const inOrder = (tags) => targets().map((l) => l.tag).filter((t) => tags.includes(t)).slice(0, MOST_SHOWN);
+  // for whoever writes the source too it is one of them, with what the checks find in it
+  const mostShown = writesBase ? MOST_SHOWN - 1 : MOST_SHOWN;
+  const inOrder = (tags) => targets().map((l) => l.tag).filter((t) => tags.includes(t)).slice(0, mostShown);
   // how many languages stand beside the source; more of them go below it
   const room = () => Math.floor((ctx.root.clientWidth - 260) / 250);
 
@@ -127,12 +129,16 @@ export async function render(ctx) {
   let filter = filterOf(ctx.query);
   // the one check whose findings are shown, when the filter is for what there is to fix
   let only = filter === "fix" && ctx.query.get("fix") !== "1" ? ctx.query.get("fix") : "";
+  // whether what there is to fix in the source text counts there; a link to the texts of a language leaves it out
+  let sourceCounts = filter !== "fix" || ctx.query.get("source") !== "0";
   let tagged = readTags(ctx.query.get("tag"));
 
   // ---------- strings ----------
 
   let rows = [];
   let cursor = "";
+  // what went wrong when the rest of the list was asked for; it goes on once somebody wants it to
+  let broke = null;
   const byId = new Map();
   const lines = new Map();
   // the cell that is open: { row, tag, was, editor }
@@ -141,7 +147,10 @@ export async function render(ctx) {
   const forms = new Map();
   // when this page last stored a text, so an answer that was already under way does not undo it
   const stored = new WeakMap();
-  const markStored = (row, what) => stored.set(row, { ...stored.get(row), [what]: Date.now() });
+  // which came first of two things on this page: two of them can happen in the same millisecond
+  let moments = 0;
+  const moment = () => (moments += 1);
+  const markStored = (row, what) => stored.set(row, { ...stored.get(row), [what]: moment() });
   // the project's words, all of them: an open text is searched for them
   let glossary = [];
   const wordsFor = (row, tag) => (tag === base.tag ? [] : wordsIn(row.base_text, glossary, tag));
@@ -181,7 +190,8 @@ export async function render(ctx) {
   };
   // what the checks found and nobody ignored: that of the one check that is shown, then errors
   const slipsFor = (row, tag) => {
-    const found = textOf(row, tag) ? openFindings(row.issues?.[tag]) : [];
+    // those of the source text are for whoever may change it
+    const found = textOf(row, tag) && (tag !== base.tag || writesBase) ? openFindings(row.issues?.[tag]) : [];
     return only ? [...found.filter((it) => it.code === only), ...found.filter((it) => it.code !== only)] : found;
   };
   // the state of a base text is in no list, so it is not known
@@ -444,7 +454,8 @@ export async function render(ctx) {
       if (!$("[data-new] form")) openNew({ focus: false });
     } else if (cursor) {
       // nothing so far, and there is more to look through
-      if (!slot.querySelector(".bones")) setHtml(slot, bones(4));
+      if (broke) setHtml(slot, errorState(broke, { retry: false }));
+      else if (!slot.querySelector(".bones")) setHtml(slot, bones(4));
     } else {
       const done = !q && !tagged.length && !only && FILTERS.find((f) => f.id === filter)?.none;
       setHtml(
@@ -463,11 +474,14 @@ export async function render(ctx) {
     const slot = $("[data-more]");
     slot.hidden = !cursor;
     // what there is to fix comes in while the strings are looked through
-    if (slot.dataset.of !== filter) setHtml(slot.firstElementChild, filter === "fix" ? html`<span class="spinner" aria-hidden="true"></span><span>Looking for more</span>` : "More");
-    slot.dataset.of = filter;
+    const says = broke ? "broke" : filter === "fix" ? "looks" : "more";
+    if (slot.dataset.says !== says) {
+      setHtml(slot.firstElementChild, { broke: html`${icon("refresh-cw")}<span>Try again</span>`, looks: html`<span class="spinner" aria-hidden="true"></span><span>Looking for more</span>`, more: "More" }[says]);
+    }
+    slot.dataset.says = says;
     // asking anew makes the observer answer again when the end is still in view
     ending.unobserve(slot);
-    if (cursor) ending.observe(slot);
+    if (cursor && !broke) ending.observe(slot);
   };
   // How many strings the search found, next to what was typed. A screen reader is told by announce().
   const paintHits = () => {
@@ -489,11 +503,17 @@ export async function render(ctx) {
   // whether the filter looks at texts, and so at the languages that are shown
   const looksAtTexts = () => filter !== "all" || Boolean(q);
   const looked = () => (shown.length ? shown : [base.tag]);
+  // the languages whose texts come with their findings: the shown ones, and the source for whoever may change it
+  const checked = () => (writesBase ? [...shown, base.tag] : looked());
+  // whether what there is to fix in the source text is listed as well
+  const fixesSource = () => writesBase && (sourceCounts || !shown.length);
+  // whether the filter is for the state of translations, which the source has none of
+  const byState = () => filter === "missing" || Boolean(STATES[filter]);
   // What reads the list as the filter is now: whoever reads page after page stays with it, also when
   // another one is chosen meanwhile. `languages` says which texts to bring along where the filter leaves
   // that open, ten of them at the most.
   const listPaths = () => {
-    const [free, seen] = [!looksAtTexts(), looked()];
+    const [free, seen] = [!looksAtTexts(), byState() ? looked() : checked()];
     const held = `${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}`;
     return (limit, from, languages = null) =>
       projectPath(slug, `/translations/matrix?languages=${enc((languages && free ? languages.slice(0, MOST_SHOWN) : seen).join(","))}&limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
@@ -514,10 +534,19 @@ export async function render(ctx) {
   // round that is.
   const pageReader = () => {
     const path = listPaths();
-    if (filter !== "fix") return (size, from, signal) => api(`${path(size, from)}&checks=1`, { signal });
-    const [code, tags] = [only, looked()];
+    if (filter !== "fix") {
+      const apart = writesBase && byState() && shown.length > 0;
+      return async (size, from, signal) => {
+        const page = await api(`${path(size, from)}&checks=1`, { signal });
+        return apart ? withSource(page, signal) : page;
+      };
+    }
+    const code = only;
+    const tags = [...shown, ...(fixesSource() ? [base.tag] : [])];
     const has = (r, severity) => tags.some((tag) => openFindings(r.issues?.[tag], code).some((it) => it.severity === severity));
     return async (_, from, signal) => {
+      // the source text alone, for somebody who may not change it
+      if (!tags.length) return { data: [], next_cursor: null };
       const round = from.startsWith("warning:") ? "warning" : "error";
       const page = await api(`${path(LOOKED_THROUGH, from.slice(round.length + 1))}&checks=1&findings=${round}${code ? `&codes=${enc(code)}` : ""}`, { signal });
       return {
@@ -526,6 +555,15 @@ export async function render(ctx) {
         next_cursor: page.next_cursor ? `${round}:${page.next_cursor}` : round === "error" ? "warning:" : null,
       };
     };
+  };
+  // A page of a list that goes by the state of translations, with what the checks find in its source texts:
+  // named in that filter, the source would be one of the languages it looks at.
+  const withSource = async (page, signal) => {
+    if (!page.data.length) return page;
+    const found = await api(projectPath(slug, `/qa?language=${enc(base.tag)}&missing=0&limit=200&ids=${page.data.map((r) => r.key_id).join(",")}`), { signal });
+    const issues = new Map(found.data.map((r) => [`${r.namespace} ${r.key}`, r.issues]));
+    for (const r of page.data) r.issues = { ...r.issues, [base.tag]: issues.get(`${r.namespace} ${r.key}`) || [] };
+    return page;
   };
   let listing = null;
   ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
@@ -536,7 +574,7 @@ export async function render(ctx) {
     listing?.abort();
     const request = new AbortController();
     listing = request;
-    const askedAt = Date.now();
+    const askedAt = moment();
     // what there is to fix is shown as it is found
     const least = filter === "fix" ? 0 : PAGE;
     const want = how === "again" ? Math.max(rows.length, least) : least;
@@ -545,6 +583,11 @@ export async function render(ctx) {
     let next = how === "more" ? cursor : "";
     $("[data-loading]").hidden = false;
     grid.setAttribute("aria-busy", "true");
+    if (broke) {
+      broke = null;
+      paintNone();
+      paintMore();
+    }
     try {
       do {
         const size = Math.min(200, Math.max(PAGE, want - got.length));
@@ -560,6 +603,10 @@ export async function render(ctx) {
       const gaps = rows.some((r) => shown.some((t) => stateOf(r, t) === "loading"));
       if (how === "more" || (how === "again" && !gaps)) {
         if (how === "more") toastError(err, "Didn’t load");
+        // nothing would ask again by itself
+        if (cursor) broke = err;
+        paintNone();
+        paintMore();
         return;
       }
       rows = inUse(how);
@@ -588,13 +635,16 @@ export async function render(ctx) {
       return r;
     }
     const at = stored.get(row) || {};
-    const older = (what) => at[what] >= askedAt;
+    const older = (what) => at[what] > askedAt;
     for (const [tag, tr] of Object.entries(r.translations)) {
       if (older(tag)) continue;
       row.translations[tag] = tr;
       row.issues = { ...row.issues, [tag]: r.issues?.[tag] || [] };
     }
-    if (!older(base.tag)) row.base_text = r.base_text;
+    if (!older(base.tag)) {
+      row.base_text = r.base_text;
+      if (r.issues?.[base.tag]) row.issues = { ...row.issues, [base.tag]: r.issues[base.tag] };
+    }
     if (!older("talk")) row.comments = { ...row.comments, ...r.comments };
     if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, max_length: r.max_length, tags: r.tags });
     return row;
@@ -636,7 +686,7 @@ export async function render(ctx) {
     return null;
   };
   const loadRow = async (row, tags = shown) => {
-    const askedAt = Date.now();
+    const askedAt = moment();
     const now = await readString(tags, row.namespace, row.key, (r) => r.key_id === row.key_id);
     if (now) merge(now, askedAt);
     return now;
@@ -645,8 +695,8 @@ export async function render(ctx) {
   const stringNamed = async (key, namespace) => {
     const it = (r) => r.key === key && r.namespace === namespace;
     if (rows.some(it)) return rows.find(it);
-    const askedAt = Date.now();
-    const now = await readString(shown, namespace, key, it);
+    const askedAt = moment();
+    const now = await readString(checked(), namespace, key, it);
     if (!now) return null;
     const row = merge(now, askedAt);
     rows.unshift(row);
@@ -654,7 +704,7 @@ export async function render(ctx) {
     paint();
     return row;
   };
-  const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
+  const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !broke && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
 
   const refreshStats = async () => {
@@ -826,6 +876,8 @@ export async function render(ctx) {
       const m = mtErrorMessage(err);
       throw new Error(`${m.title}. ${m.detail}`);
     }
+    // what was asked for before this knows nothing of it
+    markStored(row, tag);
     await loadRow(row, [tag]);
     if (!res.translated && !textOf(row, tag)) throw new Error("The AI has no answer for this one.");
     changed(row, tag, was);
@@ -833,24 +885,51 @@ export async function render(ctx) {
   };
 
   // Puts right what one check finds in a text, where there is one right answer.
-  const fixOne = async (row, tag, code) => {
+  const fixOne = async (row, tag, { code, fix }, asFound) => {
     const was = stateOf(row, tag);
     const res = await api(projectPath(slug, "/bulk"), { method: "POST", body: { action: "fix", codes: [code], languages: [tag], keys: [{ namespace: row.namespace, key: row.key }] } });
-    await loadRow(row, [tag]);
+    // what was asked for before this knows nothing of it
+    markStored(row, tag);
+    // said before the text is read again: that can fail, and the way back is there all the same
+    if (res.changed) doneMessage("Put right", { detail: checkName(code), slug, action: "fix", operation: res.operation, changed: res.changed });
+    else toast("Nothing to fix any more", { type: "info" });
+    try {
+      await loadRow(row, [tag]);
+    } catch (err) {
+      if (ctx.signal.aborted) return dataOf(row, tag);
+      if (!res.changed) throw err;
+      // the finding knows the text without it, unless something else was typed and stored first
+      if (!asFound) throw new Error("Put right, but it didn’t load. Reload the page.");
+      if (tag === base.tag) row.base_text = fix;
+      else row.translations[tag] = { text: fix, state: "translated", mt: 0, updated_at: new Date().toISOString() };
+      row.issues = { ...row.issues, [tag]: [] };
+      checkSoon(row, [tag]);
+    }
     changed(row, tag, was);
     // the translations are checked against the base text
     if (tag === base.tag) checkSoon(row, shown);
     if (open?.row === row && open.tag === tag) open.editor.check(slipsFor(row, tag));
-    if (res.changed) doneMessage("Put right", { detail: checkName(code), slug, action: "fix", operation: res.operation, changed: res.changed });
-    else toast("Nothing to fix any more", { type: "info" });
     return dataOf(row, tag);
   };
   const ignoreOne = async (row, tag, finding) => {
-    await ignoreFinding(slug, row, tag, finding);
-    await loadRow(row, [tag]);
+    const { text } = dataOf(row, tag);
+    let gone = false;
+    try {
+      await ignoreFinding(slug, row, tag, finding);
+    } catch (err) {
+      // the server names the check when it does not find that in the text any more
+      if (err?.status !== 404 || !err.details?.code) throw err;
+      gone = true;
+    }
+    row.issues = { ...row.issues, [tag]: (row.issues?.[tag] || []).filter((it) => it.code !== finding.code || it.detail !== finding.detail) };
+    // without this the finding is out of sight all the same
+    await loadRow(row, [tag]).catch(() => {});
     if (ctx.signal.aborted) return;
+    if (gone) toast("Nothing to ignore any more", { type: "info", detail: textOf(row, tag) === text ? "" : "The text has changed" });
     drawFound(row);
-    if (open?.row === row && open.tag === tag) open.editor.check(slipsFor(row, tag));
+    if (open?.row !== row || open.tag !== tag) return;
+    open.editor.renew(dataOf(row, tag));
+    open.editor.check(slipsFor(row, tag));
   };
 
   const filler = languageFiller({
@@ -962,7 +1041,7 @@ export async function render(ctx) {
       save: (text) => store(row, tag, text),
       review: (approve) => decide(row, tag, approve),
       fill: isBase ? null : () => translateOne(row, tag),
-      fix: (code) => fixOne(row, tag, code),
+      fix: (finding, asFound) => fixOne(row, tag, finding, asFound),
       ignore: (finding) => ignoreOne(row, tag, finding),
       recall:
         isBase || !row.base_text
@@ -1217,7 +1296,7 @@ export async function render(ctx) {
           several ||= row.namespace !== "default";
           paintRow(row);
           if (ns && body.namespace) refreshStatsSoon();
-          checkSoon(row, shown);
+          checkSoon(row, checked());
         }
         if (now.text !== was.text) await storeSource(row, now.text);
         close();
@@ -1280,7 +1359,7 @@ export async function render(ctx) {
     signal: ctx.signal,
     choice,
     tags,
-    list: { languages: () => stats.languages, shown: () => shown, rows: () => rows, filter: listFilter, paths: listPaths, more: () => filter !== "fix" && Boolean(cursor), check: () => only },
+    list: { languages: () => stats.languages, shown: () => shown, source: fixesSource, rows: () => rows, filter: listFilter, paths: listPaths, more: () => filter !== "fix" && Boolean(cursor), check: () => only },
     settle: () => settle(),
     onChoice: () => {
       paintChoice();
@@ -1376,6 +1455,7 @@ export async function render(ctx) {
       state: STATES[filter],
       fix: filter === "fix" ? only || "1" : "",
       comments: filter === "talk" ? "open" : "",
+      source: sourceCounts ? "" : "0",
       tag: writeTags(tagged),
       langs: inAddress ? shown.join(",") || base.tag : "",
       open: "",
@@ -1385,7 +1465,7 @@ export async function render(ctx) {
   const show = async (next) => {
     if (!(await settle())) return;
     if (next.q !== undefined) q = next.q;
-    if (next.filter !== undefined) [filter, only] = [next.filter, ""];
+    if (next.filter !== undefined) [filter, only, sourceCounts] = [next.filter, "", true];
     if (next.tagged !== undefined) tagged = next.tagged;
     // another list: what was chosen in the one before is not all in sight any more
     choice.clear();
@@ -1408,8 +1488,8 @@ export async function render(ctx) {
 
   const flipLanguage = async (tag) => {
     const on = shown.includes(tag);
-    if (!on && shown.length >= MOST_SHOWN) {
-      toast(`${MOST_SHOWN} languages at a time`, { type: "info" });
+    if (!on && shown.length >= mostShown) {
+      toast(`${mostShown} languages at a time`, { type: "info" });
       return;
     }
     if (!(await settle())) return;
@@ -1441,8 +1521,8 @@ export async function render(ctx) {
           lead: langShape(l.tag, { level: coverageParts(l).level }),
           checked: shown.includes(l.tag),
           onSelect: (on) => {
-            if (on && shown.length >= MOST_SHOWN) {
-              toast(`${MOST_SHOWN} languages at a time`, { type: "info" });
+            if (on && shown.length >= mostShown) {
+              toast(`${mostShown} languages at a time`, { type: "info" });
               return false;
             }
             flipLanguage(l.tag);
@@ -1678,7 +1758,7 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     if (row && thread) openCell(row, shown.find((t) => named.includes(t)) || base.tag, { part: "talk", thread });
     else if (!row && thread) toast("This string is gone", { type: "info" });
-    else if (row) openCell(row, shown.find((t) => (filter === "fix" ? slipsFor(row, t).length : FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
+    else if (row) openCell(row, checked().find((t) => (filter === "fix" ? slipsFor(row, t).length : t !== base.tag && FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
   }
   keepAddress();
 }
