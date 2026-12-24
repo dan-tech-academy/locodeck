@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodS
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -16,7 +16,7 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep"]);
 
 function parseArgs(argv) {
   const flags = {};
@@ -1293,9 +1293,10 @@ const PUSH_FLAGS = new Set([
   ...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "project", "base-url", "api-key", "token", "json",
 ]);
 // The first version whose import knows these switches, the first one that reads the files of phone
-// apps, and the keys one request deletes at most.
+// apps, the first one with a glossary and a text about the app, and the keys one request deletes at most.
 const SAFE_PUSH_VERSION = "0.3.0";
 const APP_FILES_VERSION = "0.3.0";
+const GLOSSARY_VERSION = "0.6.0";
 const DELETE_KEYS_MAX = 500;
 
 // An instance ignores request fields it does not know, so an older one would overwrite what a switch
@@ -1513,13 +1514,13 @@ commands.stats = async ({ flags, jsonMode }) => {
   printTable(res.languages, ["tag", "translated", "total_keys", "percent", "reviewed", "machine"]);
 };
 
-// Why `translate` stopped with keys left: the instance's characters for today, or, when the instance
-// has plans and the owner's monthly credits are limited, possibly the owner's AI credits as well.
+// Why `translate` stopped with keys left: the characters for today, or, when the instance has plans and
+// the owner's monthly credits are limited, possibly the owner's AI credits as well.
 function deferredNote(count, res, baseUrl) {
   const resets = res.mt_quota?.resets_at ?? "00:00 UTC";
   const credits = res.credits;
   if (!credits || credits.plan === null) {
-    return `note: this instance's daily machine translation limit is reached; translate the rest after ${resets}\n`;
+    return `note: the daily machine translation limit is reached; translate the rest after ${resets}\n`;
   }
   const left = credits.plan + credits.purchased;
   return (
@@ -1662,16 +1663,50 @@ commands.settings = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags, { user: true });
   const project = resolveProject(flags, jsonMode);
   const autoMt = flags["auto-mt"];
-  if (autoMt === undefined) die("usage: locodeck settings --auto-mt on|off", 2, jsonMode);
-  const val = autoMt === true || autoMt === "on" || autoMt === "true";
-  await call("PATCH", `/v1/projects/${encodeURIComponent(project)}`, {
-    token,
-    baseUrl,
-    jsonMode,
-    body: { auto_mt: val },
-  });
-  if (!jsonMode) process.stdout.write(`auto-mt ${val ? "on" : "off"} for ${project}\n`);
-  out({ project, auto_mt: val }, jsonMode);
+  if (autoMt === undefined && flags.about === undefined) die("usage: locodeck settings [--auto-mt on|off] [--about <text>]", 2, jsonMode);
+  const body = {};
+  if (autoMt !== undefined) body.auto_mt = autoMt === true || autoMt === "on" || autoMt === "true";
+  if (flags.about !== undefined) {
+    body.about = flags.about.trim();
+    await requireInstanceVersion(GLOSSARY_VERSION, "--about", { baseUrl, jsonMode });
+  }
+  await call("PATCH", `/v1/projects/${encodeURIComponent(project)}`, { token, baseUrl, jsonMode, body });
+  if (!jsonMode) {
+    if (body.auto_mt !== undefined) process.stdout.write(`auto-mt ${body.auto_mt ? "on" : "off"} for ${project}\n`);
+    if (body.about !== undefined) process.stdout.write(`about ${body.about ? "saved" : "cleared"} for ${project}\n`);
+  }
+  out({ project, ...body }, jsonMode);
+};
+
+const GLOSSARY_USAGE =
+  "usage: locodeck glossary [list], locodeck glossary set <term> [--note <text>] [--keep] [--lang <tag> --text <text>], or locodeck glossary rm <term>";
+
+commands.glossary = async ({ flags, positional, jsonMode }) => {
+  const [sub = "list", term, ...rest] = positional;
+  if (!["list", "set", "rm"].includes(sub) || (sub === "list") === (term !== undefined)) die(GLOSSARY_USAGE, 2, jsonMode);
+  if (rest.length) die(`glossary ${sub} takes one term: put quotes around one of several words`, 2, jsonMode);
+  const { note, keep, lang, text } = flags;
+  if (sub === "set") {
+    if (keep !== undefined && keep !== true) die("--keep takes no value", 2, jsonMode);
+    if ((lang === undefined) !== (text === undefined)) die("--lang and --text go together: the language, and the term in it", 2, jsonMode);
+    if (keep && text) die("--keep means that the term is never translated: leave out --lang and --text", 2, jsonMode);
+  }
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(GLOSSARY_VERSION, "glossary", { baseUrl, jsonMode });
+  const path = `/v1/projects/${encodeURIComponent(project)}/glossary`;
+
+  if (sub === "list") {
+    const res = await call("GET", path, { token, baseUrl, jsonMode });
+    if (jsonMode) return out(res, jsonMode);
+    const inWords = (entry) => (entry.keep ? "(never translated)" : Object.entries(entry.translations).map(([tag, word]) => `${tag}: ${word}`).join(", "));
+    printTable(res.data.map((entry) => ({ ...entry, translations: inWords(entry) })), ["term", "translations", "note"]);
+    return;
+  }
+  const change = sub === "rm" ? { remove: [term] } : { set: [{ term, note, keep, ...(lang === undefined ? {} : { translations: { [lang]: text } }) }] };
+  const res = await call("PATCH", path, { token, baseUrl, jsonMode, body: change });
+  if (!jsonMode) process.stdout.write(sub === "rm" ? `'${term}' is out of the glossary\n` : `'${term}' saved\n`);
+  out(res, jsonMode);
 };
 
 commands.set = async ({ flags, jsonMode, positional }) => {
@@ -2023,7 +2058,12 @@ commands:
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys, and name those that fail
   qa --lang vi                                       report QA issues of every key (placeholder/brace/trailing-space mismatches)
+  glossary                                           list the words that are translated one way everywhere, or never
+  glossary set <term> [--lang vi --text "..."]       add a term, or change it: how it is translated,
+    [--keep] [--note "..."]                          that it never is (a product name), what it means
+  glossary rm <term>                                 delete a term
   settings --auto-mt on|off                          auto machine-translate on base-language edits
+  settings --about "..."                             what your app is and how it speaks to people: AI translation reads it
   set <key> --lang vi --text "..."                   upsert one translation
   review <key> approve|reject --lang vi              review workflow state transition
   shot <key> --file image.png                        attach a screenshot to a key
@@ -2052,7 +2092,7 @@ exit codes: 0 ok, 1 error (details on stderr / error envelope with --json), 2 us
 // mistake to report, never a switch that silently falls back to other credentials or defaults.
 const VALUE_FLAGS = [
   "api-key", "token", "base-url", "project", "email", "password", "file", "lang", "format", "dir",
-  "namespace", "q", "text", "state", "url", "events", "secret", "action", "name",
+  "namespace", "q", "text", "state", "url", "events", "secret", "action", "name", "about", "note",
 ];
 
 async function main() {

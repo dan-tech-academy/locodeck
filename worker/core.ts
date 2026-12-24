@@ -19,7 +19,7 @@ import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 // What the caller is in a project: its owner, a member of the owner's team working in it, or null
 // for a project API key, which belongs to the project.
 export type ProjectRole = "owner" | "member" | null;
-export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; role: ProjectRole };
+export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; about: string; role: ProjectRole };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
 
@@ -43,7 +43,7 @@ export async function getProjectForActor(
 ): Promise<Project> {
   const db = env.DB;
   const found = await db
-    .prepare("SELECT id, slug, name, owner_id, auto_mt FROM projects WHERE slug = ?")
+    .prepare("SELECT id, slug, name, owner_id, auto_mt, about FROM projects WHERE slug = ?")
     .bind(slug)
     .first<Omit<Project, "role">>();
   if (!found) throw err(404, "not_found", "Project not found");
@@ -185,6 +185,45 @@ const UPDATE_CELL = `UPDATE translations SET text = ?1, words = ?8, state = ${ne
   WHERE key_id = ?5 AND language_id = ?6 AND id <> ?7 AND ${mayChange("?9", "text")}
     AND (text <> ?1 OR state <> ${nextState("?1", "?2", "text", "state")})`;
 
+// These three with their values, in the order they run. `id` is the row that the first one inserts,
+// `state` the one that the caller gives, and `fills` is 1 when only an empty cell may change.
+type Cell = { keyId: string; languageId: string; text: string; mt: number };
+const insertCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null) =>
+  db.prepare(INSERT_CELL).bind(id, it.keyId, it.languageId, it.text, state, it.mt, now, words);
+const recordCell = (db: D1Database, id: string, it: Cell, by: HistoryActor, state: string | null, fills: 0 | 1) =>
+  db.prepare(RECORD_CELL).bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills);
+const updateCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null, fills: 0 | 1) =>
+  db.prepare(UPDATE_CELL).bind(it.text, state, it.mt, now, it.keyId, it.languageId, id, words, fills);
+
+/**
+ * Stores machine translations with their history in one transaction, each only where the cell is missing or
+ * empty when it runs: a text that a person saved meanwhile stays. It reads nothing before, and returns for
+ * each cell whether it was filled.
+ *
+ * With an `owner` (billing on), each cell comes with the words of its text, and the owner's total moves by
+ * the words of the cells that are filled. When that would take the total past `allowed` (null: unlimited),
+ * nothing is stored and the error is one that wordsLimitAborted knows.
+ */
+export async function fillCells(
+  db: D1Database,
+  cells: { keyId: string; languageId: string; text: string; words: number | null }[],
+  by: HistoryActor,
+  owner: { id: string; allowed: number | null } | null,
+): Promise<boolean[]> {
+  const now = nowIso();
+  const total = owner
+    ? [wordsDeltaStatement(db, owner.id, cells.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1]), owner.allowed)]
+    : [];
+  const statements = cells.flatMap(({ keyId, languageId, text, words }) => {
+    const id = uuid();
+    const it = { keyId, languageId, text, mt: 1 };
+    return [insertCell(db, id, it, null, now, words), recordCell(db, id, it, by, null, 1), updateCell(db, id, it, null, now, words, 1)];
+  });
+  const results = (await db.batch([...total, ...statements])).slice(total.length);
+  const wrote = (i: number) => (results[i].meta?.changes ?? 0) > 0;
+  return cells.map((_, i) => wrote(3 * i) || wrote(3 * i + 2));
+}
+
 type TranslationPlan = {
   statements: D1PreparedStatement[];
   // what the read says will happen to each item
@@ -280,15 +319,11 @@ async function planTranslationWrites(
     let insertAt = -1;
     if (!existing) {
       insertAt = cellStatements.length;
-      cellStatements.push(db.prepare(INSERT_CELL).bind(id, it.keyId, it.languageId, it.text, given, it.mt, now, words));
+      cellStatements.push(insertCell(db, id, it, given, now, words));
     }
-    cellStatements.push(
-      db
-        .prepare(RECORD_CELL)
-        .bind(uuid(), id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, given, fills),
-    );
+    cellStatements.push(recordCell(db, id, it, by, given, fills));
     written.push({ insertAt, updateAt: cellStatements.length });
-    cellStatements.push(db.prepare(UPDATE_CELL).bind(it.text, given, it.mt, now, it.keyId, it.languageId, id, words, fills));
+    cellStatements.push(updateCell(db, id, it, given, now, words, fills));
   }
 
   const counter: D1PreparedStatement[] = [];

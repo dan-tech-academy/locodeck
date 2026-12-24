@@ -3,7 +3,7 @@
 // offset:1 too. A {var, select, ...} is checked and never formatted.
 // validateIcu runs at write time so malformed messages are rejected early;
 // formatIcu does what the SDK does in the browser (public/sdk/locodeck.js): change both together.
-import { inlineTags, withoutInlineTags } from "./tags.ts";
+import { withoutInlineTags } from "./tags.ts";
 import { err } from "./util.ts";
 
 // `bodies` are the places in the text of what the cases hold
@@ -138,19 +138,6 @@ export const CATEGORIES = ["zero", "one", "two", "few", "many", "other"];
 export function unknownForms(text: string): string[] {
   const names = countedBlocks(text).flatMap((b) => Object.keys(b.cases));
   return [...new Set(names)].filter((name) => !CATEGORIES.includes(name) && !/^=\d+$/.test(name));
-}
-
-// What machine translation gave for `source`, or "" when no app could show it: the model breaks plurals,
-// for example by translating "one" and "other", and tags such as <x id="1"/>. It then counts as no answer.
-export function usableAnswer(text: string | undefined, source: string): string {
-  if (!text) return "";
-  const tags = (of: string) => inlineTags(of).map(([tag]) => tag).sort().join();
-  try {
-    validateIcu(text);
-    return unknownForms(text).length || tags(text) !== tags(source) ? "" : text;
-  } catch {
-    return "";
-  }
 }
 
 // Placeholder names: simple {var}, also in the cases of plurals and selects, plus the names that these

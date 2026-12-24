@@ -12,6 +12,7 @@ const ALL_TOOLS = [
   "create_project",
   "delete_key",
   "export_translations",
+  "get_glossary",
   "get_project",
   "get_translation_history",
   "import_translations",
@@ -21,6 +22,7 @@ const ALL_TOOLS = [
   "review_translation",
   "run_qa",
   "set_translations",
+  "update_glossary",
   "update_key",
   "update_project",
 ];
@@ -201,6 +203,42 @@ test("tools cover the translation workflow end to end", async () => {
   await client.close();
 });
 
+test("an agent says what the app is and keeps its glossary", async () => {
+  const { client } = await connect(state.token);
+  const project = "mcp-demo";
+  assert.equal((await ok(client, "get_project", { project })).about, "");
+  await ok(client, "update_project", { project, about: "A shop for students" });
+  assert.equal((await ok(client, "get_project", { project })).about, "A shop for students");
+  assert.match(await toolError(client, "update_project", { project, about: "x".repeat(501) }), /about is too long \(max 500\)/);
+
+  assert.deepEqual((await ok(client, "get_glossary", { project })).data, []);
+  // null means "not given", but for a translation it takes the language away
+  const added = await ok(client, "update_glossary", {
+    project,
+    set: [
+      { id: null, term: "cart", note: "where goods wait", keep: null, translations: { vi: "giỏ hàng" } },
+      { term: "Shoply", keep: true },
+    ],
+  });
+  assert.deepEqual(added.data.map(({ term, note, keep, translations }) => [term, note, keep, translations]), [
+    ["cart", "where goods wait", false, { vi: "giỏ hàng" }],
+    ["Shoply", "", true, {}],
+  ]);
+  const changed = await ok(client, "update_glossary", { project, set: [{ term: "CART", note: null, translations: { vi: null } }] });
+  assert.deepEqual(changed.data, [{ ...added.data[0], translations: {}, updated_at: changed.data[0].updated_at }], "only what was set comes back");
+  const renamed = await ok(client, "update_glossary", { project, set: [{ id: added.data[0].id, term: "basket" }], remove: ["shoply", "not there"] });
+  assert.deepEqual(renamed.data.map(({ id, term }) => [id, term]), [[added.data[0].id, "basket"]]);
+  assert.deepEqual((await ok(client, "get_glossary", { project })).data.map(({ term }) => term), ["basket"]);
+
+  const refused = (args) => toolError(client, "update_glossary", { project, ...args });
+  assert.match(await refused({}), /Nothing to change: pass set or remove/);
+  assert.match(await refused({ set: [{ term: "a", translations: { vi: 1 } }] }), /set\[0\]\.translations\.vi must be a string/);
+  assert.match(await refused({ set: [{ term: "a", text: "b" }] }), /Unknown argument: set\[0\]\.text \(accepted: id, term, note, keep, translations\)/);
+  assert.match(await refused({ set: [{ term: "a", translations: { xx: "b" } }] }), /Language 'xx' not found/);
+  assert.match(await refused({ set: [{ note: "a" }] }), /set\[0\]: Missing or invalid field: term/);
+  await client.close();
+});
+
 test("bad arguments come back as tool errors the model can fix", async () => {
   const { client } = await connect(state.token);
   assert.match(await toolError(client, "set_translations", { project: "mcp-demo", language: "vi", items: [{ key: "a" }] }), /items\[0\]\.text/);
@@ -253,6 +291,7 @@ test("a project API key implies its project and only sees tools its scopes allow
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     "export_translations",
+    "get_glossary",
     "get_project",
     "get_translation_history",
     "list_projects",
@@ -280,6 +319,7 @@ test("a project API key implies its project and only sees tools its scopes allow
   assert.ok(names.includes("set_translations") && !names.includes("create_project") && !names.includes("machine_translate"));
   const res = await ok(writer.client, "set_translations", { language: "vi", items: [{ key: "home.subtitle", text: "Chào" }] });
   assert.equal(res.results[0].created_keys, 1);
+  assert.equal((await ok(writer.client, "update_glossary", { set: [{ term: "home", translations: { vi: "nhà" } }] })).data[0].term, "home");
   await writer.client.close();
 });
 

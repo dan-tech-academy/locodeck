@@ -10,9 +10,11 @@ import {
   countOutcomes,
   actorLabel,
   MACHINE,
+  type Language,
+  type Project,
 } from "../core.ts";
 import { fireWebhooks } from "../webhooks.ts";
-import { chargeWork, mtChars, mtQuota, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
+import { chargeWork, mtAllowance, mtChars, mtLeft, mtQuotaExceeded, refundMt, reserveMt, workUnits } from "../limits.ts";
 import type { MtQuota } from "../limits.ts";
 import {
   billingEnabled,
@@ -26,11 +28,13 @@ import {
   wordsAccount,
 } from "../plans.ts";
 import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat } from "../formats.ts";
-import { usableAnswer, validateIcu } from "../icu.ts";
+import { validateIcu } from "../icu.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
 import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
+import { translateTexts } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { ApiError, err, json, reqString, optBoolean, optString, checkKey } from "../util.ts";
+import { glossaryTerms } from "./glossary.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -307,6 +311,27 @@ transferRoutes.get("/:slug/stats", async (c) => {
 // how many keys a call can pass over; as key names in one JSON text, they stay below D1's 2 MB
 const MAX_SKIPPED_KEYS = 1000;
 
+// The translation of each string into `target`, or "" where the model gave none that an app could show.
+// 502 when it answered nothing at all. The error names the first string, so that a client can pass it
+// over: one alone can be too much for the model.
+async function translated(
+  ai: Ai,
+  db: D1Database,
+  project: Project,
+  source: string,
+  target: Language,
+  strings: { key: string; description: string; source_text: string }[],
+): Promise<string[]> {
+  const terms = await glossaryTerms(db, project.id, [target.id]);
+  const jobs = strings.map((s) => ({ key: s.key, about: s.description, text: s.source_text }));
+  try {
+    return await translateTexts(ai, jobs, { source, target: target.tag, about: project.about, terms: terms.get(target.id)! });
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    throw err(502, "mt_unavailable", `Machine translation backend failed: ${reason}`, { key: strings[0].key });
+  }
+}
+
 transferRoutes.post("/:slug/translate", async (c) => {
   const a = requireScope(actor(c), "translate");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -349,14 +374,14 @@ transferRoutes.post("/:slug/translate", async (c) => {
     conds.push("k.key NOT IN (SELECT value FROM json_each(?))");
     params.push(JSON.stringify(skipKeys));
   }
-  // The instance-wide daily cap on characters sent to the model (worker/limits.ts). Strings that
-  // fit what is left today come first, so near the cap a long string cannot keep shorter ones out
-  // of the page (SQLite's length() counts characters the way mtChars does).
-  const quota = await mtQuota(c.env);
-  const left = Math.max(0, quota.limit - quota.used);
+  // The daily limits on characters sent to the model, of the project's owner and of the instance
+  // (worker/limits.ts). Strings that fit what is left today come first, so near a limit a long string
+  // cannot keep shorter ones out of the page (SQLite's length() counts characters the way mtChars does).
+  const allowance = await mtAllowance(c.env, project.owner_id);
+  const left = mtLeft(allowance);
   const rows = await c.env.DB
     .prepare(
-      `SELECT k.id AS key_id, k.key, bt.text AS source_text
+      `SELECT k.id AS key_id, k.key, k.description, bt.text AS source_text
        FROM keys k
        JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ?
        LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ?
@@ -364,11 +389,9 @@ transferRoutes.post("/:slug/translate", async (c) => {
        ORDER BY length(bt.text) > ?, k.id LIMIT ?`,
     )
     .bind(base.id, target.id, ...params, left, String(limit))
-    .all<{ key_id: string; key: string; source_text: string }>();
+    .all<{ key_id: string; key: string; description: string; source_text: string }>();
 
   const candidates = rows.results ?? [];
-  const items: { keyId: string; text: string; state: string; mt: number }[] = [];
-  const failures: string[] = [];
 
   // With plans on, a string costs the project owner's AI credits: one per word of its source text.
   // Words are counted for the owner whoever calls, so the credits are theirs too.
@@ -404,8 +427,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
     batchCredits += credits;
   }
   if (candidates.length && !batch.length) {
-    // nothing fits: the owner's credits when some strings fit today's characters, else the daily cap
-    throw account && fitChars ? creditsExceeded(account, creditsWanted, origin) : mtQuotaExceeded(quota);
+    // nothing fits: the owner's credits when some strings fit today's characters, else the daily limit
+    throw account && fitChars ? creditsExceeded(account, creditsWanted, origin) : mtQuotaExceeded(allowance);
   }
   const held = account ? await reserveCredits(c.env.DB, account, batchCredits) : null;
   if (account && !held) {
@@ -413,60 +436,43 @@ transferRoutes.post("/:slug/translate", async (c) => {
     throw creditsExceeded(await getAccountPlan(c.env.DB, c.env, account.user_id), batchCredits, origin);
   }
 
-  const srcLang = base.tag.split("-")[0].toLowerCase();
-  const tgtLang = target.tag.split("-")[0].toLowerCase();
+  const items: { keyId: string; text: string; state: string; mt: number }[] = [];
+  const failures: string[] = [];
   let translatedCredits = 0;
   // the credits of the strings stored, which are all the call spends: none until the write succeeds
   let spentCredits = 0;
   let quotaAfter: MtQuota;
   let counts: { inserted: number; updated: number; unchanged: number };
   try {
-    const reservation = await reserveMt(c.env, batchChars);
-    if (!reservation) throw mtQuotaExceeded(await mtQuota(c.env));
+    const reservation = await reserveMt(c.env, project.owner_id, batchChars);
+    if (!reservation) throw mtQuotaExceeded(await mtAllowance(c.env, project.owner_id));
     let translatedChars = 0;
     try {
-      for (const r of batch) {
-        try {
-          const result = (await c.env.AI.run("@cf/meta/m2m100-1.2b", {
-            text: r.source_text,
-            source_lang: srcLang,
-            target_lang: tgtLang,
-          })) as { translated_text?: string };
-          // an answer that no app could show is as good as none, and does not mean that the model is down
-          const text = usableAnswer(result?.translated_text, r.source_text);
-          if (text) {
-            items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
-            translatedChars += mtChars(r.source_text);
-            translatedCredits += creditsOf(r);
-          } else {
-            failures.push(r.key);
-          }
-        } catch (e) {
+      const texts = batch.length ? await translated(c.env.AI, c.env.DB, project, base.tag, target, batch) : [];
+      for (const [i, r] of batch.entries()) {
+        if (texts[i]) {
+          items.push({ keyId: r.key_id, text: texts[i], state: "translated", mt: 1 });
+          translatedChars += mtChars(r.source_text);
+          translatedCredits += creditsOf(r);
+        } else {
           failures.push(r.key);
-          if (items.length === 0 && failures.length === 1) {
-            throw err(
-              502,
-              "mt_unavailable",
-              `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
-              { key: r.key },
-            );
-          }
         }
       }
     } finally {
-      // characters of strings that failed or came back empty or broken go back
+      // characters of strings that failed go back
       await refundMt(c.env, reservation, batchChars - translatedChars);
     }
     await chargeWork(c, workUnits.machineTranslated(batch.length));
     // read again: other calls may have used some of today's allowance meanwhile
-    quotaAfter = await mtQuota(c.env);
+    const { scope: _, ...quota } = await mtAllowance(c.env, project.owner_id);
+    quotaAfter = quota;
     // the output's words count for the project's owner: over the plan's limit nothing is written
     counts = await bulkUpsertTranslations(c.env.DB, target, items, MACHINE, wordsAccount(c.env, project, origin));
     spentCredits = translatedCredits;
   } finally {
     // Every credit held and not spent goes back: all of them when anything stopped the call before
     // the translations were stored (today's characters, the model, the words limit, a database
-    // error), and those of strings that failed or came back empty or broken once they were stored.
+    // error), and those of strings that failed once they were stored.
     if (held) await refundCredits(c.env.DB, held, batchCredits - spentCredits);
   }
 
