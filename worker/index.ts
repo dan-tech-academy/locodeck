@@ -205,7 +205,8 @@ export default {
   // screenshots that storage still has (worker/deletion.ts), what is kept for a day to take actions on many
   // strings back (worker/operations.ts), notifications older than 90 days (worker/notifications.ts), and
   // daily usage totals and the ids of deleted accounts older than 30 days; sends the emails about comments
-  // that no request could send (worker/notification-emails.ts); while billing is on, counts the words of translations stored without them, a chunk at a time,
+  // that no request could send (worker/notification-emails.ts); while billing is on, counts the words of
+  // translations stored without them, a chunk at a time,
   // recounts every account's words (worker/plans.ts), settles seat decreases whose answer from Polar was lost, reads the
   // subscriptions whose renewal or end Polar never reported, and finds the plans and credit packs whose
   // purchase it never reported (worker/billing.ts); and forgets billing webhook deliveries older than

@@ -14,7 +14,7 @@
 // the email, that nobody deleted the comment, and that they have not read it at the bell already.
 
 import { COMMENTS, THERE, type PlacedRow } from "./comments.ts";
-import { commentsEmail, sendEmail, type CommentInEmail, type Mailer } from "./email.ts";
+import { commentsEmail, sendEmail, shortName, type CommentInEmail, type Mailer } from "./email.ts";
 import { addToday, notificationEmailLimit, recordWrites } from "./limits.ts";
 import { byView, peopleOf, written, type Reader } from "./mentions.ts";
 import { EMAIL_DELAY_MS, commentMailer, openProjects, wantsEmail } from "./notifications.ts";
@@ -96,6 +96,8 @@ async function sendRound(env: Bindings, mail: Mailer, now: number): Promise<{ pe
   ]);
   const open = new Map((await openProjects(env, userIds)).filter((p) => !p.muted).map((p) => [`${p.user_id} ${p.id}`, p]));
   const byProject = await peopleOf(db, [...new Set(found.results.map((row) => row.project_id))]);
+  // the names in the text of a comment too
+  for (const members of byProject.values()) for (const person of members.values()) person.name = shortName(person.name);
 
   const emails = userIds.flatMap((userId) => {
     const rows = found.results.filter((row) => row.reader_id === userId && open.has(`${userId} ${row.project_id}`));

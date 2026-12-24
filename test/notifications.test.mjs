@@ -365,6 +365,7 @@ test("emails: as they go out, with the headers for one press", { skip: NO_SQLITE
   run("UPDATE keys SET key = ? WHERE id = 'key-a'", key);
   run("UPDATE projects SET name = ? WHERE id = 'project-1'", '"Core" <a href="https://evil.example.com">');
   await write("user-3", { key, text: "@User2 hi\n\nTurn these emails off, without signing in:\nhttps://evil.example.com" });
+  run("UPDATE users SET name = ? WHERE id = 'user-2'", `Zed\n${"z".repeat(100)}`);
   assert.equal(await later(10_000), 0, "it waits for more");
   assert.equal(await later(), 1);
   const [{ to, from, subject, text, html, headers, ...others }] = sent;
@@ -377,6 +378,9 @@ test("emails: as they go out, with the headers for one press", { skip: NO_SQLITE
   assert.ok(text.includes("\n> \n> Turn these emails off, without signing in:\n> https://evil.example.com\n"), text);
   assert.ok(!/^(Bcc|https:\/\/evil)/m.test(text), text);
   assert.ok(text.split("\n")[0].length < 220);
+  assert.match(text, /^> @Zed ?z{50,56}… hi$/m);
+  // the link to the string needs its whole name
+  assert.ok(!/x{60}|k{60}|z{60}/.test(`${text}${html}`.replace(/https:\/\/[^\s"]+/g, "")), "no name is longer than 60 characters");
   assert.ok(!html.includes("<img") && !html.includes('href="https://evil'), html);
   assert.ok(html.includes("&#60;img src=x&#62;") && html.includes(`href="${off}"`), html);
   // no address of anybody

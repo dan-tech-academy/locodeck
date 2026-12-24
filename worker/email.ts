@@ -86,9 +86,9 @@ export type CommentInEmail = {
   url: string;
 };
 
-// Names of people, projects and strings are what somebody typed: one line, and not longer than this.
 const NAME_LENGTH = 60;
-function shortName(name: string): string {
+/** A name of a person, a project or a string for an email. It is what somebody typed, so it is one line and not long. */
+export function shortName(name: string): string {
   const letters = [...cleanName(name, "?")];
   return letters.length > NAME_LENGTH ? `${letters.slice(0, NAME_LENGTH - 1).join("").trimEnd()}…` : letters.join("");
 }
