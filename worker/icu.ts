@@ -127,7 +127,7 @@ export function countedBlocks(text: string): Block[] {
 // the forms that a number can lead to, in the order of CLDR
 export const CATEGORIES = ["zero", "one", "two", "few", "many", "other"];
 
-// The names in plurals and ordinals that no number leads to, such as a translated "andere".
+// The names in plurals and ordinals that no number leads to, such as a translated "eins".
 export function unknownForms(text: string): string[] {
   const names = countedBlocks(text).flatMap((b) => Object.keys(b.cases));
   return [...new Set(names)].filter((name) => !CATEGORIES.includes(name) && !/^=\d+$/.test(name));

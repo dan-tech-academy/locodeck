@@ -1541,8 +1541,8 @@ const schemas: Record<SchemaName, JsonObject> = {
           "Android or iOS text (%1$s, %@) differs from the base text (detail names it).",
           "missing_plural_form: a plural or selectordinal lacks a form that the language uses for whole numbers",
           "from 0 to 200 and that no exact cases such as =1 cover (detail is the form, such as few).",
-          "unknown_plural_form: a plural or selectordinal has a form that no language has, such as a translated",
-          "other (detail is its name).",
+          "unknown_plural_form: a plural or selectordinal has a form that no language has, such as eins for one",
+          "(detail is its name).",
           "brace_mismatch: brace structure differs.",
           "trailing_space_mismatch: only one of the texts ends with whitespace.",
           "length_outlier: the translation is longer than 5 times the base text plus 40 characters.",
@@ -1768,7 +1768,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       language: { type: "string" },
       namespace: { type: "string" },
       translated: { ...COUNT, description: "Translations written by this call." },
-      failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model returned no text for, or a text that no app could read. They stay missing." },
+      failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model returned no text for, or a text that no app could read. Nothing is stored for them." },
       deferred_keys: {
         ...arrayOf({ type: "string" }),
         description: text(

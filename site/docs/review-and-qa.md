@@ -64,7 +64,7 @@ The checks compare each translation with the text of the base language. The proj
 | `extra_placeholder` | A placeholder the base text does not have |
 | `malformed_text` | Braces, a plural or a `select` that no app can read. It says what is wrong. |
 | `missing_plural_form` | A plural form the language needs is not there, such as `few` in Polish |
-| `unknown_plural_form` | A plural form no language has, such as a translated `andere` |
+| `unknown_plural_form` | A plural form no language has, such as `eins` for `one` |
 | `brace_mismatch` | Braces that do not match those of the base text |
 | `trailing_space_mismatch` | A space at the end of one text and not of the other |
 | `length_outlier` | A text longer than 5 times the base text plus 40 characters |

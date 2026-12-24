@@ -25,7 +25,7 @@ stop.wait [ja]
 | Extra placeholder | `in {min} min` | `あと{minute}分` |
 | Wrong type | `%1$s of %2$d` | `%2$s / %1$s` |
 | Missing plural form | `one` and `other` in English | Polish without `few` and `many` |
-| Unknown plural form | `other` | `andere` |
+| Unknown plural form | `one` | `eins` |
 | Space at the end | `Save` | `Lưu` with a space after it |
 | Much longer | `OK` | 51 characters or more |
 

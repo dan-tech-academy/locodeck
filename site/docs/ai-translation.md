@@ -75,7 +75,7 @@ curl -X POST https://locodeck.app/v1/projects/my-app/translate \
 |---|---|
 | `translated` | How many texts were written |
 | `remaining_missing` | How many are still missing. Call again until only keys that failed are left. |
-| `failed_keys` | Keys the model gave no answer for, or a broken one. They stay missing, so write them yourself. |
+| `failed_keys` | Keys the model gave no answer for, or a broken one. Nothing is stored for them, so write them yourself. |
 | `deferred_keys` | Keys that did not fit today's limit or the credits |
 | `mt_quota` | The instance's daily limit: `limit`, `used` and `resets_at` |
 | `credits` | What the owner has left: `plan`, `purchased` and `period_end`. Null on an instance without plans. |
