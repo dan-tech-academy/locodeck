@@ -3,7 +3,7 @@
 
 import { Hono } from "hono";
 import { requireScope, type Actor } from "../auth.ts";
-import { currentTexts, getBaseLanguage, getKey, getLanguage, getProjectForActor, type Language } from "../core.ts";
+import { getBaseLanguage, getKey, getLanguage, getProjectForActor, type Language } from "../core.ts";
 import { after, findNames, keysWhere, namesField } from "../filters.ts";
 import { Checker, codeField, keptDetail, type Listed, type Stored } from "../findings.ts";
 import { TAGS_COLUMN, parseTagFilter } from "../key-tags.ts";
@@ -14,7 +14,7 @@ import { proofread, type Mistake } from "../proofread.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import { TooLate, inTime } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso, optString, reqString, sha256hex } from "../util.ts";
+import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso, optBoolean, optString, reqString, sha256hex } from "../util.ts";
 import { glossaryTerms } from "./glossary.ts";
 
 export const qaRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -29,16 +29,16 @@ function actor(c: { get: (k: string) => unknown }): Actor {
 
 type Row = { key_id: string; namespace: string; key: string; max_length: number | null; source_text: string | null; text: string | null; tags: string };
 
-// The strings that `where` picks, with their text in a language and, for a translation, the base text that it
-// goes with: one without a base text has nothing to be a translation of. A base text has no source.
-const textsOf = (target: Language, base: Language, where: Sql, most: number): Sql => {
-  const isBase = target.id === base.id;
-  return sql`SELECT k.id AS key_id, k.namespace, k.key, k.max_length, ${isBase ? sql`NULL` : sql`bt.text`} AS source_text, tt.text, ${TAGS_COLUMN} AS tags
-    FROM keys k
-    ${isBase ? sql`` : sql`JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${base.id} AND bt.text <> ''`}
-    LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ${target.id}
-    WHERE ${where} ORDER BY k.namespace, k.key LIMIT ${most}`;
-};
+// Strings (k) with their text in a language (tt) and, for a translation, the base text that it goes with (bt):
+// one without a base text has nothing to be a translation of. A base text has no source.
+const textsIn = (target: Language, base: Language): Sql => sql`keys k
+    ${target.id === base.id ? sql`` : sql`JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${base.id} AND bt.text <> ''`}
+    LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ${target.id}`;
+
+// Those that `where` picks, in the order of the lists.
+const textsOf = (target: Language, base: Language, where: Sql, most: number): Sql =>
+  sql`SELECT k.id AS key_id, k.namespace, k.key, k.max_length, ${target.id === base.id ? sql`NULL` : sql`bt.text`} AS source_text, tt.text, ${TAGS_COLUMN} AS tags
+    FROM ${textsIn(target, base)} WHERE ${where} ORDER BY k.namespace, k.key LIMIT ${most}`;
 
 const storedOf = (row: Row): Stored => ({ keyId: row.key_id, source: row.source_text ?? "", text: row.text ?? "", maxLength: row.max_length });
 
@@ -181,16 +181,50 @@ async function unreadTexts(
   return { unread, next: at };
 }
 
+// texts that a request may have to look at itself to say how many are unread, in one call to the database
+const UNSURE_AT_ONCE = 5_000;
+
+/**
+ * All texts that `where` picks and nobody had read as they are now, and their words, which are null when no
+ * account pays. A text without a reading is counted where it is stored, by the count of words it has there. One
+ * that changed after it was read may be the same again, and only for such a one its hash is worked out.
+ */
+async function countUnread(db: D1Database, target: Language, base: Language, where: Sql, paid: boolean): Promise<{ texts: number; credits: number | null }> {
+  const from = sql`${textsIn(target, base)} LEFT JOIN readings r ON r.key_id = k.id AND r.language_id = ${target.id}`;
+  const sure = sql`r.key_id IS NULL AND ${paid ? sql`tt.words IS NOT NULL` : sql`true`}`;
+  // an approval writes the row as well, and the history tells that it left the text alone
+  const unsure = sql`CASE WHEN r.key_id IS NULL THEN ${paid ? sql`tt.words IS NULL` : sql`false`}
+    ELSE r.read_at < tt.updated_at AND EXISTS (SELECT 1 FROM translation_history h WHERE h.translation_id = tt.id AND h.created_at > r.read_at AND h.old_text IS NOT h.new_text) END`;
+  const sum = await sql`SELECT COUNT(*) FILTER (WHERE ${sure}) AS texts, COALESCE(SUM(tt.words) FILTER (WHERE ${sure}), 0) AS words,
+      COUNT(*) FILTER (WHERE ${unsure}) AS unsure
+    FROM ${from} WHERE tt.text <> '' AND ${where}`.on(db).first<{ texts: number; words: number; unsure: number }>();
+  let { texts, words } = sum!;
+  if (!sum!.unsure) return { texts, credits: paid ? words : null };
+  let last = "";
+  for (;;) {
+    const { results } = await sql`SELECT k.id, tt.text, tt.words, r.text_hash FROM ${from}
+      WHERE tt.text <> '' AND k.id > ${last} AND ${unsure} AND ${where} ORDER BY k.id LIMIT ${UNSURE_AT_ONCE}`
+      .on(db)
+      .all<{ id: string; text: string; words: number | null; text_hash: string | null }>();
+    for (const row of results) {
+      if (row.text_hash !== null && row.text_hash === (await sha256hex(row.text))) continue;
+      texts++;
+      if (paid) words += row.words ?? countWords(row.text, target.tag);
+    }
+    if (results.length < UNSURE_AT_ONCE) return { texts, credits: paid ? words : null };
+    last = results[results.length - 1].id;
+  }
+}
+
 /** Keeps what was read, for the texts that are still the same, and returns the IDs of the strings that it was new for. */
 async function keepReadings(db: D1Database, language: Language, read: (Unread & { mistakes: Mistake[] })[]): Promise<Set<string>> {
   if (!read.length) return new Set();
-  const current = await currentTexts(db, language.id, read.map(({ row }) => row.key_id));
-  const same = read.filter(({ row, text }) => current.get(row.key_id) === text);
   // another request may have read the same text at the same time: it counts once
   const { results } = await sql`INSERT INTO readings (key_id, language_id, text_hash, mistakes, read_at)
     SELECT t.key_id, t.language_id, json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), ${nowIso()}
-    FROM json_each(${JSON.stringify(same.map(({ row, hash, mistakes }) => [row.key_id, hash, JSON.stringify(mistakes)]))}) j
-    CROSS JOIN translations t ON t.key_id = json_extract(j.value, '$[0]') AND t.language_id = ${language.id} WHERE true
+    FROM json_each(${JSON.stringify(read.map(({ row, hash, mistakes, text }) => [row.key_id, hash, JSON.stringify(mistakes), text]))}) j
+    CROSS JOIN translations t ON t.key_id = json_extract(j.value, '$[0]') AND t.language_id = ${language.id}
+    WHERE t.text = json_extract(j.value, '$[3]')
     ON CONFLICT (key_id, language_id) DO UPDATE SET text_hash = excluded.text_hash, mistakes = excluded.mistakes, read_at = excluded.read_at
       WHERE readings.text_hash <> excluded.text_hash
     RETURNING key_id`
@@ -232,6 +266,8 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
     tag: parseTagFilter(optString(body, "tag")),
     ids: names ? (await findNames(db, project.id, names)).ids : undefined,
   });
+  // what all of it would cost, whatever fits into one request
+  if (optBoolean(body, "dry_run", false)) return json({ language: language.tag, dry_run: true, ...(await countUnread(db, language, base, where, billingEnabled(c.env))) });
 
   let { unread, next } = await unreadTexts(db, language, base, where, { cursor: cursor ? decodeKeyCursor(cursor) : null, limit });
 
@@ -260,6 +296,7 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
   const held = account ? await reserveCredits(db, account, credits) : null;
   if (account && !held) throw creditsExceeded(await getAccountPlan(db, c.env, account.user_id), credits, origin);
   let answers: (Mistake[] | null)[] = [];
+  let spent = 0;
   let kept = new Set<string>();
   try {
     if (unread.length) {
@@ -279,7 +316,8 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
     }
   } finally {
     // credits pay for texts that were read: not for those without an answer, nor for one that changed meanwhile
-    if (held) await refundCredits(db, held, credits - unread.reduce((n, it) => n + (kept.has(it.row.key_id) ? creditsOf(it) : 0), 0));
+    spent = unread.reduce((n, it) => n + (kept.has(it.row.key_id) ? creditsOf(it) : 0), 0);
+    if (held) await refundCredits(db, held, credits - spent);
   }
 
   const checker = await Checker.of(db, project, base, [language], [...kept]);
@@ -298,7 +336,8 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
     data,
     next_cursor: next && encodeKeyCursor(...next),
     mt_quota: quota,
-    // the owner's AI credits after this call; null when the instance has no plans
+    // what this call took of the owner's AI credits, and what they have after it; null when the instance has no plans
+    credits_spent: account ? spent : null,
     credits: account ? creditsSummary(await getAccountPlan(db, c.env, account.user_id)) : null,
   });
 });
