@@ -13,13 +13,15 @@ import {
   type WordsCell,
   type WordsChange,
 } from "./plans.ts";
+import { FULL_ACCESS, readAccess } from "./permissions.ts";
+import type { Access } from "./permissions.ts";
 import type { Bindings } from "./types.ts";
 import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 
 // What the caller is in a project: its owner, a member of the owner's team working in it, or null
 // for a project API key, which belongs to the project.
 export type ProjectRole = "owner" | "member" | null;
-export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; about: string; role: ProjectRole };
+export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; about: string; role: ProjectRole; access: Access };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
 
@@ -45,28 +47,28 @@ export async function getProjectForActor(
   const found = await db
     .prepare("SELECT id, slug, name, owner_id, auto_mt, about FROM projects WHERE slug = ?")
     .bind(slug)
-    .first<Omit<Project, "role">>();
+    .first<Omit<Project, "role" | "access">>();
   if (!found) throw err(404, "not_found", "Project not found");
   if (actor.type !== "user") {
     if (actor.projectId !== found.id) throw err(403, "forbidden", "API key does not belong to this project");
-    return { ...found, role: null };
+    return { ...found, role: null, access: FULL_ACCESS };
   }
-  if (found.owner_id === actor.userId) return { ...found, role: "owner" };
+  if (found.owner_id === actor.userId) return { ...found, role: "owner", access: FULL_ACCESS };
   const member = await db
     .prepare(
-      `SELECT ${memberSeatSql("tm", "a")}
+      `SELECT pm.permission, pm.languages, ${memberSeatSql("tm", "a")}
        FROM project_members pm
        JOIN team_members tm ON tm.owner_id = ?1 AND tm.user_id = pm.user_id
        LEFT JOIN account_plans a ON a.user_id = tm.owner_id
        WHERE pm.project_id = ?2 AND pm.user_id = ?3`,
     )
     .bind(found.owner_id, found.id, actor.userId)
-    .first<MemberSeat>();
+    .first<MemberSeat & { permission: string; languages: string | null }>();
   if (!member) throw err(404, "not_found", "Project not found");
   if (!options.allowSuspended && memberSuspended(member, billingEnabled(env))) {
     throw err(403, "seat_suspended", SEAT_SUSPENDED_MESSAGE);
   }
-  return { ...found, role: "member" };
+  return { ...found, role: "member", access: readAccess(member) };
 }
 
 // ---------- what members create: project API keys and webhooks ----------
