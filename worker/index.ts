@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { deleteAccountHandler, pruneDeletedAccounts } from "./account.ts";
-import { deleteNotedImages } from "./deletion.ts";
+import { deleteNotedImages, purgeTrash } from "./deletion.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -9,6 +9,10 @@ import { catalogRoutes } from "./routes/catalog.ts";
 import { glossaryRoutes } from "./routes/glossary.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
+import { tagRoutes } from "./routes/tags.ts";
+import { bulkRoutes } from "./routes/bulk.ts";
+import { trashRoutes } from "./routes/trash.ts";
+import { pruneOperations } from "./operations.ts";
 import { webhookRoutes } from "./webhooks.ts";
 import { billingRoutes, findUnreportedPacks, findUnreportedPlans, followOverdueSubscriptions, settleSeatHolds } from "./billing.ts";
 import { inviteRoutes, projectMemberRoutes, teamRoutes } from "./team.ts";
@@ -87,13 +91,16 @@ app.use("/v1/*", async (c, next) => {
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
   // An export is a POST when the app's file comes with it. It writes nothing, so it counts as a read.
   const exportFile = c.req.method === "POST" && /^\/v1\/projects\/[^/]+\/export$/.test(c.req.path);
+  // Taking an action back is never refused for want of budget either: it writes at most what the action did,
+  // once, and the action itself may be what used the budget up.
+  const undo = c.req.method === "POST" && /^\/v1\/projects\/[^/]+\/operations\/[^/]+\/undo$/.test(c.req.path);
   if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
     await chargeRequest(c, actor, exportFile ? READ_UNITS : undefined);
     // a project API key whose creator has no access to the project now is refused, once counted
     const paused = pausedKeyError(actor);
     if (paused) throw paused;
-    if (actor && !exportFile && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
+    if (actor && !exportFile && !undo && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor);
   }
   // the D1 rows this request and its background work write count against today's write budgets
   const meter = new WriteMeter(db, writeMetrics(actor), waitUntil);
@@ -142,6 +149,9 @@ app.route("/v1/projects", catalogRoutes);
 app.route("/v1/projects", glossaryRoutes);
 app.route("/v1/projects", transferRoutes);
 app.route("/v1/projects", screenshotRoutes);
+app.route("/v1/projects", tagRoutes);
+app.route("/v1/projects", bulkRoutes);
+app.route("/v1/projects", trashRoutes);
 app.route("/v1/projects", webhookRoutes);
 app.route("/v1/projects", projectMemberRoutes);
 app.route("/v1/team", teamRoutes);
@@ -184,10 +194,11 @@ export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
   // grants with nothing left and clients nobody uses, expired sign-in requests, password reset links and
-  // login codes older than a day, the images of deleted screenshots that storage still has (worker/deletion.ts),
-  // and daily usage totals and the ids of deleted accounts older than 30 days; while billing is on,
-  // counts the words of translations stored without them, a chunk at a time, recounts every account's
-  // words (worker/plans.ts), settles seat decreases whose answer from Polar was lost, reads the
+  // login codes older than a day, strings that were in the trash for 30 days and the images of deleted
+  // screenshots that storage still has (worker/deletion.ts), what is kept for a day to take actions on many
+  // strings back (worker/operations.ts), and daily usage totals and the ids of deleted accounts older than
+  // 30 days; while billing is on, counts the words of translations stored without them, a chunk at a time,
+  // recounts every account's words (worker/plans.ts), settles seat decreases whose answer from Polar was lost, reads the
   // subscriptions whose renewal or end Polar never reported, and finds the plans and credit packs whose
   // purchase it never reported (worker/billing.ts); and forgets billing webhook deliveries older than
   // 30 days. With billing off, the words tasks write nothing but forget the counting pass's place once.
@@ -201,6 +212,9 @@ export default {
       ["password reset cleanup", () => cleanupPasswordResets(env.DB)],
       ["login code cleanup", () => cleanupLoginCodes(env.DB)],
       ["deleted account pruning", () => pruneDeletedAccounts(env.DB)],
+      ["operation pruning", () => pruneOperations(env.DB)],
+      // the trash first, which notes the images of its strings
+      ["trash cleanup", () => purgeTrash(env.DB)],
       ["deleted image cleanup", () => deleteNotedImages(env)],
       ["usage pruning", () => pruneUsage(env.DB)],
       ["seat hold settling", () => settleSeatHolds(env)],

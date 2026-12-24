@@ -6,7 +6,8 @@
 //
 // Words are those of every stored translation (base language, every target language, machine
 // output included) in every project the account owns, whoever writes them: the user, a member of
-// the owner's team, a project API key or a connected app. Words are counted only while billing is on, so a write on an instance
+// the owner's team, a project API key or a connected app. Strings in the trash (worker/deletion.ts) count
+// nothing until they come back. Words are counted only while billing is on, so a write on an instance
 // without plans costs what it did before plans existed: each translation's count
 // (translations.words) is then NULL, as for rows from before counting, and the hourly cron counts
 // those once billing is on. With billing on, the account's total (account_plans.words_used) moves by
@@ -16,7 +17,7 @@
 // limit holds exactly, also for requests that run at the same time: the statement that moves the
 // total aborts the write's whole batch when the write lengthens its texts and the new total would
 // pass the limit. A check before the write, from the planning read, refuses most writes over the
-// limit without sending the batch.
+// limit without sending the batch. Taking an action back (worker/operations.ts) is never refused.
 //
 // One AI credit is one source word machine translated into one language. The plan's credits renew
 // each month, also on a plan paid by the year, and do not roll over; purchased credits never expire
@@ -24,6 +25,7 @@
 // purchased balance too, so what tells a purchase is its grant (credit_grants.kind), never the balance.
 
 import { writeLimits } from "./limits.ts";
+import { inList, sql, type Sql } from "./sql.ts";
 import { withoutInlineTags } from "./tags.ts";
 import type { Bindings } from "./types.ts";
 import { ApiError, err, uuid } from "./util.ts";
@@ -423,6 +425,11 @@ export function wordsAccount(env: Bindings, project: { owner_id: string }, origi
   return billingEnabled(env) ? { env, ownerId: project.owner_id, origin } : null;
 }
 
+/** The words the owner's plan allows, null when unlimited: the limit for moveWords. */
+export async function allowedWords(db: D1Database, { env, ownerId }: WordsAccount): Promise<number | null> {
+  return (await getAccountPlan(db, env, ownerId)).limits.words;
+}
+
 // What a write does to the words, as two figures that differ only for rows never counted:
 // - delta, what it does to the account's total. A row whose words were never counted (NULL) was
 //   never part of the total, so changing it adds its new words in full and takes nothing off.
@@ -453,48 +460,50 @@ export async function checkWords(db: D1Database, account: WordsAccount, change: 
 // when the write may only fill the cell while it is empty (0 when it replaces what is there).
 export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number, fills: 0 | 1];
 
-// The change a write's cells (?1, a JSON array of WordsCell) make to the words (WordsChange), from
+// The change a write's cells make to the words (WordsChange), from
 // the rows as they are when it runs: a cell another request saved since the read counts with its
-// words, a cell planned as an update that is gone by then counts nothing, and one planned as an
-// insert that exists by then is updated by the write, so it counts as an update. A cell the write may
+// words, a cell planned as an update that is gone by then counts nothing, nor does one planned as an
+// insert whose key is gone, and one planned as an insert that exists by then is updated by the write, so
+// it counts as an update. After a batch that failed, the keys it creates are not there: `newKeys` counts
+// their cells all the same. A cell the write may
 // only fill counts nothing once it holds a text, which the write then keeps. A row still not
 // counted when the write runs holds the text the read counted, since every write while billing is
 // on stores a count.
-const CELLS_CHANGE = `SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
+const cellsChange = (cells: WordsCell[], newKeys = false): Sql => sql`SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN (k.id IS NOT NULL OR ${newKeys ? 1 : 0}) * c.inserts * c.words
                                        WHEN c.fills = 1 AND t.text <> '' THEN 0
                                        WHEN t.words IS NULL THEN c.words
                                        ELSE c.words - t.words END), 0) AS delta,
-                             COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts * c.words
+                             COALESCE(SUM(CASE WHEN t.id IS NULL THEN (k.id IS NOT NULL OR ${newKeys ? 1 : 0}) * c.inserts * c.words
                                        WHEN c.fills = 1 AND t.text <> '' THEN 0
                                        WHEN t.words IS NULL THEN c.words - c.found
                                        ELSE c.words - t.words END), 0) AS growth
   FROM (SELECT json_extract(value, '$[0]') AS key_id, json_extract(value, '$[1]') AS language_id,
                json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts,
                json_extract(value, '$[4]') AS found, json_extract(value, '$[5]') AS fills
-        FROM json_each(?1)) c
+        FROM json_each(${JSON.stringify(cells)})) c
+  LEFT JOIN keys k ON k.id = c.key_id
   LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id`;
 
 /**
- * The statement that moves the account's total by the delta a write makes (CELLS_CHANGE), for the
- * start of the write's batch, before its cells change. When the write grows its texts and would take
- * the total past `allowed`, the plan's limit (null: unlimited), it sets words_used to NULL. That column
- * is NOT NULL, so this aborts the statement and with it the whole batch, which D1 runs as one
- * transaction: nothing of the write is stored. The guard sees the total as the batch runs, so requests
- * that run at the same time cannot pass the limit together.
+ * The statement that moves an account's total by what a write does to the words, for the start of the
+ * write's batch, before its cells change. `change` selects one row with `delta` and `growth`
+ * (WordsChange). When the write grows its texts and would take the total past `allowed`, the plan's
+ * limit (null: unlimited), it sets words_used to NULL. That column is NOT NULL, so this aborts the
+ * statement and with it the whole batch, which D1 runs as one transaction: nothing of the write is
+ * stored. The guard sees the total as the batch runs, so requests that run at the same time cannot pass
+ * the limit together.
  */
-export function wordsDeltaStatement(db: D1Database, ownerId: string, cells: WordsCell[], allowed: number | null): D1PreparedStatement {
-  return db
-    .prepare(
-      `UPDATE account_plans SET words_used = CASE
-         WHEN ?3 IS NOT NULL AND d.growth > 0 AND account_plans.words_used + d.delta > ?3 THEN NULL
-         ELSE max(0, account_plans.words_used + d.delta) END
-       FROM (${CELLS_CHANGE}) AS d
-       WHERE account_plans.user_id = ?2`,
-    )
-    .bind(JSON.stringify(cells), ownerId, allowed);
+export function moveWords(db: D1Database, ownerId: string, change: Sql, allowed: number | null): D1PreparedStatement {
+  return sql`UPDATE account_plans SET words_used = CASE
+      WHEN ${allowed} IS NOT NULL AND d.growth > 0 AND account_plans.words_used + d.delta > ${allowed} THEN NULL
+      ELSE max(0, account_plans.words_used + d.delta) END
+    FROM (${change}) AS d WHERE account_plans.user_id = ${ownerId}`.on(db);
 }
 
-// Whether a batch failed because the words guard of wordsDeltaStatement refused it, in which case
+export const wordsDeltaStatement = (db: D1Database, ownerId: string, cells: WordsCell[], allowed: number | null): D1PreparedStatement =>
+  moveWords(db, ownerId, cellsChange(cells), allowed);
+
+// Whether a batch failed because the words guard of moveWords refused it, in which case
 // nothing of it was written.
 export function wordsLimitAborted(e: unknown): boolean {
   return /NOT NULL constraint failed: account_plans\.words_used/.test(e instanceof Error ? e.message : String(e));
@@ -502,16 +511,43 @@ export function wordsLimitAborted(e: unknown): boolean {
 
 /**
  * The 402 plan_limit for a write whose batch the words guard aborted, with the figures read after
- * the failure: the account's words and limit, and what the write's cells would add now.
+ * the failure: the account's words and limit, and what the write would add now.
  */
-export async function wordsLimitRefusal(db: D1Database, account: WordsAccount, cells: WordsCell[]): Promise<ApiError> {
+export async function wordsRefusal(db: D1Database, account: WordsAccount, change: Sql): Promise<ApiError> {
   const plan = await getAccountPlan(db, account.env, account.ownerId);
-  const row = await db.prepare(CELLS_CHANGE).bind(JSON.stringify(cells)).first<{ delta: number }>();
+  const row = await change.on(db).first<{ delta: number }>();
   return planLimitError(
     "words",
     { plan: plan.plan, used: plan.words_used, allowed: plan.limits.words, needed: Math.max(1, row?.delta ?? 1) },
     account.origin,
   );
+}
+
+export const wordsLimitRefusal = (db: D1Database, account: WordsAccount, cells: WordsCell[]): Promise<ApiError> =>
+  wordsRefusal(db, account, cellsChange(cells, true));
+
+/**
+ * Counts the texts of these strings that have no count, from before migration 0009 or while billing was
+ * off, and adds them to the owner's total, as if they were written now. Copying a text and bringing one
+ * back take over the count it has, and the hourly pass (countUncountedWords) may have gone past its
+ * place. Does nothing when billing is off.
+ */
+export async function countTexts(db: D1Database, account: WordsAccount | null, keyIds: string[]): Promise<void> {
+  if (!account) return;
+  const { results } = await sql`SELECT t.id, t.text, l.tag FROM translations t JOIN languages l ON l.id = t.language_id
+    WHERE t.key_id IN ${inList(keyIds)} AND t.words IS NULL`.on(db).all<{ id: string; text: string; tag: string }>();
+  if (!results.length) return;
+  const counts = sql`(SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS words
+    FROM json_each(${JSON.stringify(results.map((t) => [t.id, countWords(t.text, t.tag)]))}))`;
+  await db.batch([
+    moveWords(
+      db,
+      account.ownerId,
+      sql`SELECT COALESCE(SUM(c.words), 0) AS delta, 0 AS growth FROM ${counts} c JOIN translations t ON t.id = c.id WHERE t.words IS NULL`,
+      null,
+    ),
+    sql`UPDATE translations SET words = c.words FROM ${counts} AS c WHERE translations.id = c.id AND translations.words IS NULL`.on(db),
+  ]);
 }
 
 export type WordsScope = { keyIds: string[] } | { languageId: string } | { projectId: string };

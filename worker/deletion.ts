@@ -1,71 +1,307 @@
-// Deleting keys (worker/routes/catalog.ts), and projects with everything in them: one project from
-// its settings (worker/routes/projects.ts), or all the projects of an account that goes
-// (worker/account.ts).
+// Deleting strings, and projects with everything in them: one project from its settings
+// (worker/routes/projects.ts), or all the projects of an account that goes (worker/account.ts).
+//
+// A deleted string goes to the trash for 30 days (trashKeys), whoever deletes it and however: with its
+// translations, their history, its tags and its pictures it moves to tables of their own (trashed_*), so
+// nothing that reads strings can meet it and its name is free. It comes back from there in full
+// (restoreKeys), or is deleted for good: by hand, or by the hourly job (purgeTrash). A project takes its
+// trash with it at once.
 //
 // The images of screenshots are in R2, which no D1 transaction covers. So the batch that deletes the
 // rows notes where the images are (deleted_images), and they go once it is through: a deletion that
-// fails leaves every image where it was, and one that storage refuses is not forgotten.
+// fails leaves every image where it was, and one that storage refuses is not forgotten. Those of a string
+// in the trash stay where they are, named by the ids that the string and its pictures keep.
 
-import { releaseWords, type WordsAccount } from "./plans.ts";
+import { nameTaken, type HistoryActor } from "./core.ts";
+import { addTags } from "./key-tags.ts";
+import { allowedWords, countTexts, moveWords, releaseWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
+import { inList, sql, type Sql } from "./sql.ts";
 import type { Bindings } from "./types.ts";
+import { MAX_KEY_LENGTH, err, isoAt, nowIso } from "./util.ts";
 
 export type ProjectScope = { projectId: string } | { ownerId: string };
 
-const projectsIn = (scope: ProjectScope): [where: string, id: string] =>
-  "projectId" in scope ? ["id = ?1", scope.projectId] : ["owner_id = ?1", scope.ownerId];
-
 // Notes where the images of these screenshots are stored, as worker/routes/screenshots.ts names them.
-const noteImages = (where: string) =>
-  `INSERT INTO deleted_images (object_key) SELECT project_id || '/' || key_id || '/' || id FROM screenshots WHERE ${where}
-   ON CONFLICT (object_key) DO NOTHING`;
+const noteImages = (table: "screenshots" | "trashed_screenshots", where: Sql): Sql =>
+  sql`INSERT INTO deleted_images (object_key) SELECT project_id || '/' || key_id || '/' || id FROM ${table === "screenshots" ? sql`screenshots` : sql`trashed_screenshots`}
+    WHERE ${where} ON CONFLICT (object_key) DO NOTHING`;
+
+// ---------- the trash ----------
+
+export const TRASH_DAYS = 30;
+
+/** When a string must have been deleted to be in the trash still: one from before is as good as gone. */
+export const trashSince = (now = Date.now()): string => isoAt(now - TRASH_DAYS * 86_400_000);
+export const deletesAt = (deletedAt: string): string => isoAt(Date.parse(deletedAt) + TRASH_DAYS * 86_400_000);
+
+export type KeyName = { id: string; namespace: string; key: string };
 
 /**
- * For one batch: the statements that delete keys, by their IDs, with their translations in every
- * language, the history of those and the screenshots. `account` is the project owner's words account
- * (wordsAccount), null when billing is off: the words come off its total in the same transaction.
- * Call deleteNotedImages after the batch.
+ * Moves strings to the trash, by their IDs, in one transaction, and returns those that were still there.
+ * Their words come off the owner's total (`account` is their words account, null when billing is off).
+ * It is part of an operation, whose statement `record` runs last.
  */
-export function deleteKeys(db: D1Database, account: WordsAccount | null, keyIds: string[]): D1PreparedStatement[] {
-  const keys = "(SELECT value FROM json_each(?1))";
-  return [
+export async function trashKeys(
+  db: D1Database,
+  account: WordsAccount | null,
+  keyIds: string[],
+  operation: { id: string; by: HistoryActor; record: D1PreparedStatement },
+): Promise<KeyName[]> {
+  const keys = inList(keyIds);
+  const { id, by, record } = operation;
+  const [trashed] = await db.batch<KeyName>([
+    sql`INSERT INTO trashed_keys (id, project_id, namespace, key, description, tags, created_at, deleted_at, operation_id, actor_type, actor_id, actor_name)
+      SELECT k.id, k.project_id, k.namespace, k.key, k.description,
+        (SELECT json_group_array(tag) FROM (SELECT tag FROM key_tags WHERE key_id = k.id ORDER BY tag)),
+        k.created_at, ${nowIso()}, ${id}, ${by.actorType}, ${by.actorId}, ${by.actorName}
+      FROM keys k WHERE k.id IN ${keys} RETURNING id, namespace, key`.on(db),
     ...releaseWords(db, account, { keyIds }),
     ...[
-      noteImages(`key_id IN ${keys}`),
-      `DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id IN ${keys})`,
-      `DELETE FROM translations WHERE key_id IN ${keys}`,
-      `DELETE FROM screenshots WHERE key_id IN ${keys}`,
-      `DELETE FROM keys WHERE id IN ${keys}`,
-    ].map((sql) => db.prepare(sql).bind(JSON.stringify(keyIds))),
+      sql`INSERT INTO trashed_translations (key_id, language_id, id, text, state, mt, updated_at, words)
+        SELECT key_id, language_id, id, text, state, mt, updated_at, words FROM translations WHERE key_id IN ${keys}`,
+      sql`INSERT INTO trashed_history (key_id, id, position, translation_id, old_text, new_text, actor_type, actor_id, actor_name, created_at,
+          operation_id, old_state, old_mt, old_words)
+        SELECT t.key_id, h.id, h.rowid, h.translation_id, h.old_text, h.new_text, h.actor_type, h.actor_id, h.actor_name, h.created_at,
+          h.operation_id, h.old_state, h.old_mt, h.old_words
+        FROM translations t JOIN translation_history h ON h.translation_id = t.id WHERE t.key_id IN ${keys}`,
+      sql`INSERT INTO trashed_screenshots (key_id, id, project_id, filename, content_type, size, created_at)
+        SELECT key_id, id, project_id, filename, content_type, size, created_at FROM screenshots WHERE key_id IN ${keys}`,
+      sql`DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id IN ${keys})`,
+      sql`DELETE FROM translations WHERE key_id IN ${keys}`,
+      sql`DELETE FROM screenshots WHERE key_id IN ${keys}`,
+      sql`DELETE FROM key_tags WHERE key_id IN ${keys}`,
+      sql`DELETE FROM keys WHERE id IN ${keys}`,
+    ].map((statement) => statement.on(db)),
+    record,
+  ]);
+  return trashed.results ?? [];
+}
+
+export type RestoredKey = KeyName & { renamed_from?: string };
+
+// "_2" and so on; what is left of the longest names has room for it
+const SUFFIX_ROOM = 5;
+const LAST_SUFFIX = 9_999;
+
+// The names under which strings come back: their own, or where one is taken the first of _2, _3 and so on
+// that is free. Two strings of the trash can want the same one too.
+async function freeNames(db: D1Database, projectId: string, keys: KeyName[]): Promise<RestoredKey[]> {
+  const id = (namespace: string, key: string) => JSON.stringify([namespace, key]);
+  // CROSS JOIN looks each name up; without it SQLite may compare every string of the project with every name
+  const { results: taken } = await sql`SELECT k.namespace, k.key FROM json_each(${JSON.stringify(keys.map((k) => [k.namespace, k.key]))}) j
+    CROSS JOIN keys k ON k.project_id = ${projectId} AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`
+    .on(db)
+    .all<{ namespace: string; key: string }>();
+  const used = new Set(taken.map((k) => id(k.namespace, k.key)));
+  const waiting: KeyName[] = [];
+  const named = new Map<string, RestoredKey>();
+  for (const k of keys) {
+    if (used.has(id(k.namespace, k.key))) waiting.push(k);
+    else {
+      used.add(id(k.namespace, k.key));
+      named.set(k.id, k);
+    }
+  }
+  if (waiting.length) {
+    const stem = (key: string) => key.slice(0, MAX_KEY_LENGTH - SUFFIX_ROOM);
+    // the other strings here that may take a number before this one gets it
+    const rivals = (k: KeyName) => keys.filter((o) => o !== k && o.namespace === k.namespace && o.key.startsWith(stem(k.key))).length;
+    const { results } = await sql`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < ${LAST_SUFFIX})
+      SELECT (SELECT json_group_array(i) FROM (SELECT n.i FROM n WHERE NOT EXISTS (
+          SELECT 1 FROM keys k WHERE k.project_id = ${projectId} AND k.namespace = json_extract(j.value, '$[0]')
+            AND k.key = json_extract(j.value, '$[1]') || '_' || n.i)
+        LIMIT ${1 + Math.max(...waiting.map(rivals))})) AS free
+      FROM json_each(${JSON.stringify(waiting.map((k) => [k.namespace, stem(k.key)]))}) j ORDER BY j.key`
+      .on(db)
+      .all<{ free: string }>();
+    for (const [i, k] of waiting.entries()) {
+      const names = (JSON.parse(results[i].free) as number[]).map((n) => `${stem(k.key)}_${n}`);
+      const key = names.find((name) => !used.has(id(k.namespace, name)));
+      if (key === undefined) throw err(409, "conflict", `Too many strings are named like '${k.key}' in '${k.namespace}'. Restore it by itself, under another name.`);
+      used.add(id(k.namespace, key));
+      named.set(k.id, { ...k, key, renamed_from: k.key });
+    }
+  }
+  return keys.map((k) => named.get(k.id)!);
+}
+
+/**
+ * Brings strings of a project back from the trash, by their IDs, in one transaction: with the ids and
+ * dates they had, their texts in the languages that are still there, the history, the tags and the
+ * pictures. One whose name is taken by then comes back under another (freeNames), or with `name`, the one
+ * the caller chose for it, is refused with 409. Returns those that came back; the others are not in the
+ * trash, or no longer.
+ *
+ * The words count again. Over the limit of the owner's plan nothing comes back (402 plan_limit), unless
+ * this takes a deletion back: then `alongside` holds the statements of the operation, which run first.
+ */
+export async function restoreKeys(
+  db: D1Database,
+  projectId: string,
+  account: WordsAccount | null,
+  ids: string[],
+  { name, alongside }: { name?: { namespace?: string; key?: string }; alongside?: D1PreparedStatement[] } = {},
+): Promise<RestoredKey[]> {
+  for (let attempt = 1; ; attempt++) {
+    const { results } = await sql`SELECT t.id, t.namespace, t.key FROM json_each(${JSON.stringify(ids)}) j CROSS JOIN trashed_keys t ON t.id = j.value
+      WHERE t.project_id = ${projectId} AND t.deleted_at > ${trashSince()} ORDER BY j.key`.on(db).all<KeyName>();
+    if (!results.length && !alongside) return [];
+    const wanted = results.map((k): KeyName => ({ id: k.id, namespace: name?.namespace ?? k.namespace, key: name?.key ?? k.key }));
+    const names = await freeNames(db, projectId, wanted);
+    if (name && names[0]?.renamed_from !== undefined) {
+      throw err(409, "conflict", `Key '${wanted[0].key}' already exists in namespace '${wanted[0].namespace}'`);
+    }
+    const restored = names.map((k, i): RestoredKey => ({
+      id: k.id,
+      namespace: k.namespace,
+      key: k.key,
+      ...(k.key === results[i].key ? {} : { renamed_from: results[i].key }),
+    }));
+    try {
+      const back = await bringBack(db, account, restored, alongside);
+      await countTexts(db, account, [...back]);
+      return restored.filter((k) => back.has(k.id));
+    } catch (e) {
+      // another request took one of the names since the read
+      if (!nameTaken(e)) throw e;
+      if (attempt === 3) throw err(409, "conflict", "Other requests kept taking the same names meanwhile; nothing was restored. Send the request again.");
+    }
+  }
+}
+
+// Returns the IDs of the strings that were still in the trash when the transaction ran.
+async function bringBack(db: D1Database, account: WordsAccount | null, names: RestoredKey[], alongside?: D1PreparedStatement[]): Promise<Set<string>> {
+  const keys = inList(names.map((k) => k.id));
+  const texts = sql`FROM trashed_translations t JOIN languages l ON l.id = t.language_id WHERE t.key_id IN ${keys}`;
+  const words = sql`SELECT COALESCE(SUM(t.words), 0) AS delta, COALESCE(SUM(t.words), 0) AS growth ${texts}`;
+  const first = [
+    ...(alongside ?? []),
+    ...(account ? [moveWords(db, account.ownerId, words, alongside ? null : await allowedWords(db, account))] : []),
+  ];
+  const statements = [
+    sql`INSERT INTO keys (id, project_id, namespace, key, description, created_at)
+      SELECT t.id, t.project_id, json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), t.description, t.created_at
+      FROM json_each(${JSON.stringify(names.map((k) => [k.id, k.namespace, k.key]))}) j CROSS JOIN trashed_keys t ON t.id = json_extract(j.value, '$[0]')
+      RETURNING id`,
+    sql`INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words)
+      SELECT t.id, t.key_id, t.language_id, t.text, t.state, t.mt, t.updated_at, t.words ${texts}`,
+    sql`INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, created_at,
+        operation_id, old_state, old_mt, old_words)
+      SELECT h.id, h.translation_id, h.old_text, h.new_text, h.actor_type, h.actor_id, h.actor_name, h.created_at,
+        h.operation_id, h.old_state, h.old_mt, h.old_words
+      FROM trashed_history h WHERE h.key_id IN ${keys} AND h.translation_id IN (SELECT t.id ${texts}) ORDER BY h.position`,
+    sql`INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at)
+      SELECT id, project_id, key_id, filename, content_type, size, created_at FROM trashed_screenshots WHERE key_id IN ${keys}`,
+    addTags(sql`SELECT t.id AS key_id, g.value AS tag FROM trashed_keys t JOIN json_each(t.tags) g WHERE t.id IN ${keys}`),
+    ...forget(keys),
+  ];
+  try {
+    const results = await db.batch<{ id: string }>([...first, ...statements.map((statement) => statement.on(db))]);
+    return new Set((results[first.length].results ?? []).map((row) => row.id));
+  } catch (e) {
+    throw account && wordsLimitAborted(e) ? await wordsRefusal(db, account, words) : e;
+  }
+}
+
+// The rows of strings in the trash, `keys` being their IDs as SQL.
+const forget = (keys: Sql): Sql[] => [
+  sql`DELETE FROM trashed_history WHERE key_id IN ${keys}`,
+  sql`DELETE FROM trashed_translations WHERE key_id IN ${keys}`,
+  sql`DELETE FROM trashed_screenshots WHERE key_id IN ${keys}`,
+  sql`DELETE FROM trashed_keys WHERE id IN ${keys}`,
+];
+
+// Strings deleted for good in one transaction. With ten languages and some history they are 15,000 rows.
+const PURGE_KEYS = 500;
+// Transactions a request, or a run of the hourly job, makes at most for it: both have a limited number of
+// D1 calls (see D1_LIST_CHUNK in worker/util.ts). What is left goes the next time.
+const PURGES = 4;
+
+// Deletes the oldest strings of the trash that `where` picks for good, and returns how many went. Call
+// deleteNotedImages afterwards.
+async function purge(db: D1Database, where: Sql): Promise<number> {
+  const keys = sql`(SELECT id FROM trashed_keys WHERE ${where} ORDER BY deleted_at, id LIMIT ${PURGE_KEYS})`;
+  const statements = [noteImages("trashed_screenshots", sql`key_id IN ${keys}`), ...forget(keys)];
+  let deleted = 0;
+  for (let i = 0; i < PURGES; i++) {
+    const results = await db.batch(statements.map((statement) => statement.on(db)));
+    const went = results[results.length - 1].meta.changes;
+    deleted += went;
+    if (went < PURGE_KEYS) break;
+  }
+  return deleted;
+}
+
+/** Deletes these strings of a project's trash for good, at most 500. Returns how many were in it. */
+export const deleteTrashed = (db: D1Database, projectId: string, ids: string[]): Promise<number> =>
+  purge(db, sql`project_id = ${projectId} AND id IN ${inList(ids)}`);
+
+/**
+ * Empties a project's trash. A big one takes longer than a request has: what is left then is marked as
+ * deleted long ago, which nothing shows or brings back any more, and the hourly job takes it away.
+ */
+export async function emptyTrash(db: D1Database, projectId: string): Promise<number> {
+  const all = sql`project_id = ${projectId} AND deleted_at <= ${nowIso()}`;
+  const deleted = await purge(db, sql`${all} AND deleted_at > ${trashSince()}`);
+  if (deleted < PURGES * PURGE_KEYS) return deleted;
+  const left = await sql`UPDATE trashed_keys SET deleted_at = ${isoAt(0)} WHERE ${all} AND deleted_at > ${trashSince()}`.on(db).run();
+  return deleted + left.meta.changes;
+}
+
+/** Hourly (the scheduled handler in index.ts): deletes for good what is in the trash for longer than 30 days. */
+export const purgeTrash = (db: D1Database, now = Date.now()): Promise<number> => purge(db, sql`deleted_at <= ${trashSince(now)}`);
+
+/**
+ * For the batch that deletes a language: takes its texts, with their history, out of the project's trash
+ * as well. Strings come back without them.
+ */
+export function forgetTrashedLanguage(db: D1Database, language: { id: string; project_id: string }): D1PreparedStatement[] {
+  const keys = sql`(SELECT id FROM trashed_keys WHERE project_id = ${language.project_id})`;
+  const texts = sql`key_id IN ${keys} AND language_id = ${language.id}`;
+  return [
+    sql`DELETE FROM trashed_history WHERE key_id IN ${keys} AND translation_id IN (SELECT id FROM trashed_translations WHERE ${texts})`.on(db),
+    sql`DELETE FROM trashed_translations WHERE ${texts}`.on(db),
   ];
 }
 
+// ---------- projects ----------
+
 /**
- * For one batch: the statements that delete the projects and everything in them, in dependency
- * order, so nothing relies on foreign key actions. The projects' members keep their seats on the
- * owner's team; only their place in these projects goes. Call deleteNotedImages after the batch.
+ * For one batch: the statements that delete the projects and everything in them, their trash included, in
+ * dependency order, so nothing relies on foreign key actions. The projects' members keep their seats on
+ * the owner's team; only their place in these projects goes. Call deleteNotedImages after the batch.
  */
 export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedStatement[] {
-  const [where, id] = projectsIn(scope);
-  const projects = `(SELECT id FROM projects WHERE ${where})`;
+  const where = "projectId" in scope ? sql`id = ${scope.projectId}` : sql`owner_id = ${scope.ownerId}`;
+  const projects = sql`(SELECT id FROM projects WHERE ${where})`;
+  const keys = sql`(SELECT id FROM keys WHERE project_id IN ${projects})`;
+  const trashed = sql`(SELECT id FROM trashed_keys WHERE project_id IN ${projects})`;
   return [
-    noteImages(`project_id IN ${projects}`),
-    `DELETE FROM translation_history WHERE translation_id IN
-       (SELECT t.id FROM translations t JOIN keys k ON k.id = t.key_id WHERE k.project_id IN ${projects})`,
-    `DELETE FROM translations WHERE key_id IN (SELECT id FROM keys WHERE project_id IN ${projects})`,
-    `DELETE FROM screenshots WHERE project_id IN ${projects}`,
-    `DELETE FROM keys WHERE project_id IN ${projects}`,
-    `DELETE FROM glossary_translations WHERE term_id IN (SELECT id FROM glossary_terms WHERE project_id IN ${projects})`,
-    `DELETE FROM glossary_terms WHERE project_id IN ${projects}`,
-    `DELETE FROM languages WHERE project_id IN ${projects}`,
-    `DELETE FROM api_keys WHERE project_id IN ${projects}`,
-    `DELETE FROM device_logins WHERE project_id IN ${projects} OR project_slug IN (SELECT slug FROM projects WHERE ${where})`,
-    `DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT id FROM webhooks WHERE project_id IN ${projects})`,
-    `DELETE FROM webhooks WHERE project_id IN ${projects}`,
-    `DELETE FROM project_members WHERE project_id IN ${projects}`,
-    `DELETE FROM team_invite_projects WHERE project_id IN ${projects}`,
-    `DELETE FROM projects WHERE ${where}`,
-  ].map((sql) => db.prepare(sql).bind(id));
+    noteImages("screenshots", sql`project_id IN ${projects}`),
+    noteImages("trashed_screenshots", sql`key_id IN ${trashed}`),
+    sql`DELETE FROM translation_history WHERE translation_id IN
+      (SELECT t.id FROM translations t JOIN keys k ON k.id = t.key_id WHERE k.project_id IN ${projects})`,
+    sql`DELETE FROM translations WHERE key_id IN ${keys}`,
+    sql`DELETE FROM screenshots WHERE project_id IN ${projects}`,
+    sql`DELETE FROM key_tags WHERE project_id IN ${projects}`,
+    sql`DELETE FROM keys WHERE project_id IN ${projects}`,
+    ...forget(trashed),
+    sql`DELETE FROM operation_steps WHERE operation_id IN (SELECT id FROM operations WHERE project_id IN ${projects})`,
+    sql`DELETE FROM operations WHERE project_id IN ${projects}`,
+    sql`DELETE FROM glossary_translations WHERE term_id IN (SELECT id FROM glossary_terms WHERE project_id IN ${projects})`,
+    sql`DELETE FROM glossary_terms WHERE project_id IN ${projects}`,
+    sql`DELETE FROM languages WHERE project_id IN ${projects}`,
+    sql`DELETE FROM api_keys WHERE project_id IN ${projects}`,
+    sql`DELETE FROM device_logins WHERE project_id IN ${projects} OR project_slug IN (SELECT slug FROM projects WHERE ${where})`,
+    sql`DELETE FROM webhook_deliveries WHERE webhook_id IN (SELECT id FROM webhooks WHERE project_id IN ${projects})`,
+    sql`DELETE FROM webhooks WHERE project_id IN ${projects}`,
+    sql`DELETE FROM project_members WHERE project_id IN ${projects}`,
+    sql`DELETE FROM team_invite_projects WHERE project_id IN ${projects}`,
+    sql`DELETE FROM projects WHERE ${where}`,
+  ].map((statement) => statement.on(db));
 }
+
+// ---------- images ----------
 
 // R2 deletes at most this many objects a call.
 const R2_DELETE_KEYS = 1000;

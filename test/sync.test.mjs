@@ -196,7 +196,8 @@ test("deleting several keys takes the named ones of one namespace, with one webh
     const send = (body, as) => api(`${p.at}/keys`, { method: "DELETE", body, as });
 
     const res = await send({ keys: ["b", "a", "nope", "a"] }, await p.key("write"));
-    assert.deepEqual([res.status, res.body], [200, { namespace: "default", deleted: ["a", "b"] }]);
+    const { operation, ...deletion } = res.body;
+    assert.deepEqual([res.status, deletion, typeof operation], [200, { namespace: "default", deleted: ["a", "b"] }, "string"]);
     const left = await p.all();
     assert.deepEqual(left.keys.map((k) => [k.namespace, k.key]), [["default", "c"], ["other", "a"]]);
     assert.deepEqual([left.en, left.vi, await p.texts("en", "other")], [{ c: "C" }, {}, { a: "Another A" }]);
@@ -206,8 +207,8 @@ test("deleting several keys takes the named ones of one namespace, with one webh
     assert.equal((await p.history("a", "en")).length, 1);
 
     // sent again, there is nothing to delete and nothing to announce
-    assert.deepEqual((await send({ keys: ["b"] })).body, { namespace: "default", deleted: [] });
-    assert.deepEqual((await send({ namespace: "other", keys: ["a"] })).body, { namespace: "other", deleted: ["a"] });
+    assert.deepEqual((await send({ keys: ["b"] })).body, { namespace: "default", deleted: [], operation: null });
+    assert.deepEqual((await send({ namespace: "other", keys: ["a"] })).body.deleted, ["a"]);
     for (let i = 0; i < 80 && events.length < 2; i++) await new Promise((resolve) => setTimeout(resolve, 100));
     assert.deepEqual(
       events.map((e) => [e.event, e.project, e.data]).sort((x, y) => x[2].namespace.localeCompare(y[2].namespace)),
