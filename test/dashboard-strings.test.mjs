@@ -1341,3 +1341,30 @@ test("on a phone everything is large enough to press, and the bar takes the plac
   await s.message("1 string back");
   await s.close();
 });
+
+test("on the smallest phone there is room for what one searches, and nothing sticks out of its place", { skip: SKIP }, async () => {
+  const world = await newWorld(null, { languages: ["vi"] });
+  await imported(world, "checkout.title", 130);
+  await world.project.ok("POST", "/bulk", { action: "tag", tags: ["ios"], keys: [{ namespace: "default", key: "checkout.title.0000" }] });
+  const s = await open(world.owner, world.slug, "/translations", { width: 320, height: 800, touch: true });
+  const { page } = s;
+  const out = (sel, of = "body") => page.locator(sel).evaluateAll((all, box) => all.filter((b) => b.getClientRects().length && b.getBoundingClientRect().right > b.closest(box).getBoundingClientRect().right).map((b) => b.textContent.trim()), of);
+  assert.deepEqual(await out(".tools button"), []);
+  await page.getByRole("searchbox", { name: "Search strings" }).fill("checkout.title");
+  await page.waitForFunction(() => document.querySelector("[data-hits]:not([hidden])")?.textContent === "100+");
+  assert.ok((await page.locator(".tools input").evaluate((input) => input.clientWidth)) >= 88);
+  await s.box("checkout.title.0000").tap();
+  await page.locator("[data-more-acts]").tap();
+  await page.getByRole("menuitem", { name: "Export" }).tap();
+  await page.locator(".asks").waitFor();
+  assert.deepEqual(await out(".asks button", ".asks"), []);
+  await page.locator("[data-over]").tap();
+  await s.row("checkout.title.0000").getByRole("button", { name: /^More for/ }).tap();
+  await page.getByRole("menuitem", { name: "Edit" }).tap();
+  // as it is laid out: while it comes in it is drawn smaller
+  assert.ok((await page.locator(".newrow .tagfield__held .chip").evaluate((chip) => chip.offsetHeight)) >= 44);
+  await page.goto(`${BASE}/#/p/${world.slug}/settings`);
+  await page.getByRole("heading", { name: "Webhooks" }).waitFor();
+  assert.deepEqual(await out(".list__top button", ".list__top"), []);
+  await s.close();
+});

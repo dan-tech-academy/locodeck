@@ -176,7 +176,7 @@ export async function render(ctx) {
     <div class="tools">
       ${topBox}
       <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
-      <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="Tags" data-tip="Tags">${icon("tag")}</button>
+      <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="Tags" data-tip="Tags">${icon("tag")}<span>Tags</span></button>
       <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}">${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
       ${edits ? html`<button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>` : ""}
       <div class="tools__held" data-held hidden></div>

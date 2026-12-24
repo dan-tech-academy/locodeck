@@ -187,6 +187,8 @@ body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); 
 .out__only > .btn { --h: 48px; }
 .out__held { display: contents; }
 
+.tools__tag span { display: none; }
+
 @media (max-width: 1180px) {
   .tools > .tools__tag { order: 1; }
 }
@@ -195,6 +197,9 @@ body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); 
   .tag { height: 32px; padding: 0 12px; border-radius: 11px; font-size: 0.875rem; }
   .tags { gap: 8px; margin-block: 8px 4px; }
   button.tag::after { inset: -6px -4px; }
+  .tagfield__held .chip, .tagfield--mini .tagfield__held .chip { min-height: 44px; border-radius: 22px; }
+  .tagfield--mini .tagfield__in input { min-height: 44px; }
+  .tagfield--mini .mini-field > label { line-height: 44px; }
   .tick--all { margin-inline: 0 -4px; }
 
   /* the bar stands where the rail does as long as it is there */
@@ -211,11 +216,15 @@ body:has(.dock:not([hidden])) .toasts { bottom: calc(var(--dock, 80px) + 32px); 
 }
 
 @media (max-width: 599px) {
+  /* what one types needs the line; the buttons say their names on the next one */
+  .tools:has(> .group) > .search { flex: 1 1 calc(100% - 66px); }
+  .tools > .tools__tag, .tools__tag ~ .btn { flex: 1 1 0; }
+  .tools__tag span { display: inline; }
   .act--late { display: none; }
   .act--more { display: grid; }
   .dock__acts:has(.act--late[aria-expanded="true"]) .act--more { border-radius: 30px; background: var(--l-strong); color: var(--l-on-strong); }
   .asks .group { flex: 1 1 100%; flex-wrap: nowrap; }
-  .asks .group .btn { flex: 1 1 auto; padding: 0 10px; }
+  .asks .group .btn { flex: 1 1 auto; gap: 6px; padding: 0 6px; }
   .asks__do { flex: 1 1 100%; }
   .asks__do > .btn { flex: 1 1 auto; }
   .asks__do [data-warn] { flex: 1 1 100%; justify-content: center; }
