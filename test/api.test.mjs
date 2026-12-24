@@ -132,7 +132,7 @@ test("project create, duplicate slug, get, list", async () => {
   assert.deepEqual(got.body.languages, [{ tag: "en", name: "en", is_base: true }]);
   assert.equal(got.body.key_count, 0);
   // a signed-in owner may do everything in their project
-  assert.deepEqual(got.body.access, { scopes: ["read", "write", "translate"] });
+  assert.deepEqual(got.body.access, { scopes: ["read", "write", "translate"], permission: "manage", languages: null });
 
   const list = await api("/v1/projects", { token: state.token });
   assert.equal(list.status, 200);
@@ -417,7 +417,7 @@ test("api keys scopes enforced", async () => {
   const canRead = await api("/v1/projects/demo-app/keys", { token: roKey });
   assert.equal(canRead.status, 200);
   // the project tells a key what it may do there, so a client can check before it starts a job
-  assert.deepEqual((await api("/v1/projects/demo-app", { token: roKey })).body.access, { scopes: ["read"] });
+  assert.deepEqual((await api("/v1/projects/demo-app", { token: roKey })).body.access, { scopes: ["read"], permission: "manage", languages: null });
 
   const cannotWrite = await api("/v1/projects/demo-app/keys", {
     method: "POST",
@@ -438,6 +438,8 @@ test("api keys scopes enforced", async () => {
   state.projectKey = rw.body.key;
   assert.deepEqual((await api("/v1/projects/demo-app", { token: state.projectKey })).body.access, {
     scopes: ["read", "write", "translate"],
+    permission: "manage",
+    languages: null,
   });
 
   const wrongProject = await api("/v1/projects/other/keys", { token: state.projectKey });

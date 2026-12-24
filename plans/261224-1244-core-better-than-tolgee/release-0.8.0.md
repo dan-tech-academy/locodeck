@@ -45,7 +45,9 @@ The owner stands above them: renaming and deleting the project, its people and p
 - Somebody with `translate` who writes to a string leaves it `translated`, never `reviewed`. Sending `state: "reviewed"`, or taking `reviewed` away without changing the text, needs `review`.
 - `PUT /translations/batch` and `POST /import` write in one transaction, so one language outside the list, or a string that would have to be created without `edit`, refuses the whole request.
 - `POST /import` with `create_keys: false` needs `translate` for its language.
-- The refusal is 403 `forbidden`, with `details: { permission: "<the one it needs>", language?: "<tag>" }` and a message that says what the person can do and whom to ask. Reading never needs more than `view`.
+- The refusal is 403 `forbidden`, with `details: { permission: "<the one it needs>", language?: "<tag>" }` and a message that says what the person can do and whom to ask. Reading never needs more than `view`, with one exception: webhooks, whose addresses can be secrets, show only to `manage`. The list of API keys shows each person their own, and all of them to `manage`.
+- Whoever gives a right names it: an object without `permission`, or a project named twice with rights, is refused with 400, so a slip of the pen gives nobody more than was meant.
+- Translations of glossary words are held to the person's languages too.
 
 A project API key does at most what the person who made it can do now, in the languages they have now, and no more than its scopes: the lookup of the key reads both. `edit` and up may make keys. A key made by the owner, or one from before creators were recorded, is held to its scopes alone. Approving `locodeck login --project` follows the same rule.
 
