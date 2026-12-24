@@ -1,7 +1,7 @@
 // Empty translations that the memory fills: with what people approved for the very same base text, before AI is
 // asked, and without credits. Where two approved translations differ nobody can tell which is right, so nothing
 // is filled there.
-import { MEMORY, fillCells, type Project } from "../core.ts";
+import { MEMORY, fillCells, type Language, type Project } from "../core.ts";
 import { billingEnabled, countWords, getAccountPlan, wordsLimitAborted } from "../plans.ts";
 import type { Bindings } from "../types.ts";
 import { findApproved, type MemoryScope } from "./find.ts";
@@ -33,10 +33,11 @@ export async function approvedFor<S extends Source, L extends InLanguage>(db: D1
 }
 
 /**
- * Stores what the memory has, each text only where the translation is still empty, and returns those that it
- * filled. Their words count for the project's owner: those that the plan has no room for stay out.
+ * Stores what the memory has, each text only where the translation is still empty and the base text is still the
+ * one that it was looked up for, and returns those that it filled. Their words count for the project's owner:
+ * those that the plan has no room for stay out.
  */
-export async function storeFills(env: Bindings, project: Project, fills: Fill[]): Promise<Fill[]> {
+export async function storeFills(env: Bindings, project: Project, base: Pick<Language, "id">, fills: Fill[]): Promise<Fill[]> {
   if (!fills.length) return [];
   const account = billingEnabled(env) ? await getAccountPlan(env.DB, env, project.owner_id) : null;
   const allowed = account?.limits.words ?? null;
@@ -46,10 +47,10 @@ export async function storeFills(env: Bindings, project: Project, fills: Fill[])
     const words = account ? countWords(text, language.tag) : null;
     if (words && allowed !== null && used + words > allowed) return [];
     used += words ?? 0;
-    return [{ fill, keyId: source.id, languageId: language.id, text, words }];
+    return [{ fill, keyId: source.id, languageId: language.id, text, words, source: source.text }];
   });
   try {
-    const filled = await fillCells(env.DB, cells, MEMORY, account && { id: project.owner_id, allowed });
+    const filled = await fillCells(env.DB, cells, MEMORY, account && { id: project.owner_id, allowed }, base.id);
     return cells.filter((_, i) => filled[i]).map(({ fill }) => fill);
   } catch (e) {
     // other requests used up the words meanwhile

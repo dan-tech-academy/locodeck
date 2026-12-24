@@ -157,7 +157,7 @@ export class Checker {
     let severities = this.severities.get(language.id);
     if (!severities) this.severities.set(language.id, (severities = severitiesOf(this.project, language)));
     const find = (read: Mistake[]) =>
-      checkText({ source, text, language: language.tag, baseLanguage: this.base.tag, maxLength, terms: this.terms.get(language.id), read, severities });
+      checkText({ source, text, language: language.tag, baseLanguage: this.base.tag, maxLength, terms: this.terms.get(language.id), read, severities, isIgnored: ignored.size ? isIgnored : undefined });
     if (!ignored.size) return find(mistakes).map((it) => ({ ...it, ignored: false }));
 
     // A fix puts everything of its code right at once. What AI found and somebody ignored is kept from it, and

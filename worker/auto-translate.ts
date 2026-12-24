@@ -4,14 +4,14 @@
 // missing like any other string.
 import type { Actor } from "./auth.ts";
 import { gather, readFor, type Ready } from "./context/gather.ts";
-import { MACHINE, currentTexts, fillCells, type Language, type Project } from "./core.ts";
+import { MACHINE, fillCells, type Language, type Project } from "./core.ts";
 import { mtAllowance, mtChars, mtLeft, reserveMt, spendMt } from "./limits.ts";
 import { approvedFor, storeFills, type Fill, type Gap as GapIn, type Source as Text } from "./memory/fill.ts";
 import type { MemoryScope } from "./memory/find.ts";
 import { memoryScope } from "./memory/scope.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted, type CreditReservation } from "./plans.ts";
-import { BACKGROUND_CALL_SECONDS, inTime, translateTexts, type Translated } from "./translate.ts";
+import { BACKGROUND_CALL_SECONDS, inTime, translateTexts, type LookTurn, type Translated } from "./translate.ts";
 import type { Bindings } from "./types.ts";
 import { fireWebhookEvents } from "./webhooks.ts";
 
@@ -24,11 +24,14 @@ const LANGUAGES_AT_ONCE = 6;
 // does not begin.
 const GIVE_UP_MS = 27_000;
 const LAST_START_MS = 19_000;
-// A second look at the drafts takes the time that is left once no other language waits for it. It ends here, so
+// A second look at the drafts takes the time that is left once every language has its drafts. It ends here, so
 // that the drafts are stored in any case.
 const LOOK_END_MS = 23_000;
-// What new pictures may take of that time, before the first language begins.
+// What new pictures may take of that time, before the first language begins. With more languages than two calls
+// one after the other get through, the last ones would pay for that with their translation. The pictures then
+// wait for somebody who fills a language.
 const PICTURE_SECONDS = 6;
+const LANGUAGES_WITH_PICTURES = 2 * LANGUAGES_AT_ONCE;
 
 export type Source = Text & { description: string };
 type GapOf<S extends Source> = GapIn<S, Pick<Language, "id" | "tag" | "note">>;
@@ -45,6 +48,7 @@ const sum = (strings: Costed[], of: "credits" | "chars") => strings.reduce((n, s
 export async function fillFromMemory(
   env: Bindings,
   project: Project,
+  base: Language,
   scope: MemoryScope,
   gaps: Gap[],
   reserve: (texts: number) => Promise<void> = async () => {},
@@ -53,7 +57,7 @@ export async function fillFromMemory(
   const { fills, left } = await approvedFor(env.DB, scope, gaps);
   const now = fills.slice(0, TEXTS_AT_ONCE);
   if (now.length) await reserve(now.length);
-  return { filled: await storeFills(env, project, now), left };
+  return { filled: await storeFills(env, project, base, now), left };
 }
 
 /** Fills the gaps of one base text that a request saved, from the memory and, with `ai`, by AI. It ends without an error. */
@@ -62,7 +66,7 @@ export async function fillGapsOf(ctx: ExecutionContext, env: Bindings, project: 
     const gaps = await findGaps(env.DB, project, [keyId], base);
     if (!gaps.length) return;
     const scope = await memoryScope(env.DB, actor, project, base);
-    const { filled, left } = await fillFromMemory(env, project, scope, gaps);
+    const { filled, left } = await fillFromMemory(env, project, base, scope, gaps);
     if (filled.length) fireWebhookEvents(ctx, env, project, filled.map(updated));
     if (ai) await autoTranslate(ctx, env, project, left, base, scope);
   } catch {
@@ -108,7 +112,7 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
       if (fit.length) queue.push({ language, strings: fit });
     }
     if (!queue.length) return;
-    const gathered = await gather(env, project, base, scope, queue, { seconds: PICTURE_SECONDS, chars });
+    const gathered = await gather(env, project, base, scope, queue, { seconds: PICTURE_SECONDS, chars: queue.length > LANGUAGES_WITH_PICTURES ? 0 : chars });
     const ready = new Map(queue.map(({ language }, i) => [language.id, gathered[i]]));
 
     // the owner's words limit, null when unlimited or without plans. The words are checked against one
@@ -117,49 +121,63 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     let wordsUsed = account?.words_used ?? 0;
     let stopped = false;
 
-    // The translations of a language, with an empty text where there is none.
-    const translate = async (strings: Costed[], { jobs, context }: Ready): Promise<Translated[]> => {
+    const lanes = new Lanes(LANGUAGES_AT_ONCE);
+    const passed = () => Date.now() - start;
+
+    // The translations of a language, with an empty text where there is none. `drafted` ends its turn: the look at
+    // the drafts waits for one of its own, behind the languages that have no drafts yet.
+    const translate = async (strings: Costed[], { jobs, context }: Ready, drafted: () => void): Promise<Translated[]> => {
       const reservation = await reserveMt(env, project.owner_id, sum(strings, "chars"));
       if (!reservation) {
         stopped = true;
         return [];
       }
-      const now = Date.now() - start;
-      const left = (LOOK_END_MS - now) / 1000;
-      const look = queue.length ? Math.min(BACKGROUND_CALL_SECONDS, left) : left;
-      return spendMt(env, reservation, (ai) =>
-        inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS, look), GIVE_UP_MS - now),
-      );
+      const inTurn: LookTurn = async (look) => {
+        drafted();
+        if (!(await lanes.take(LOOK_END_MS - passed(), true))) return;
+        try {
+          await look(LOOK_END_MS - passed());
+        } finally {
+          lanes.give();
+        }
+      };
+      return spendMt(env, reservation, (ai) => inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS, inTurn), GIVE_UP_MS - passed()));
     };
 
     // Stores the translations that fit the words limit, and returns the strings that got theirs.
     const store = async ({ language, strings }: GapOf<Costed>, { jobs, context }: Ready, translations: Translated[]): Promise<Costed[]> => {
-      const current = await currentTexts(db, base.id, strings.map((s) => s.id));
-      const cells: { source: Costed; keyId: string; languageId: string; text: string; words: number | null; context: string }[] = [];
+      const cells: { of: Costed; source: string; keyId: string; languageId: string; text: string; words: number | null; context: string }[] = [];
       for (const [i, source] of strings.entries()) {
         const { text, read } = translations[i] ?? {};
-        if (!text || current.get(source.id) !== source.text) continue;
+        if (!text) continue;
         const words = account ? countWords(text, language.tag) : null;
         if (words && allowed !== null && wordsUsed + words > allowed) {
           stopped = true;
           break;
         }
         wordsUsed += words ?? 0;
-        cells.push({ source, keyId: source.id, languageId: language.id, text, words, context: readFor(jobs[i], context, read!) });
+        cells.push({ of: source, source: source.text, keyId: source.id, languageId: language.id, text, words, context: readFor(jobs[i], context, read!) });
       }
       if (!cells.length) return [];
-      const filled = await fillCells(db, cells, MACHINE, account && { id: project.owner_id, allowed });
+      const filled = await fillCells(db, cells, MACHINE, account && { id: project.owner_id, allowed }, base.id);
       const stored = cells.filter((_, i) => filled[i]);
       fireWebhookEvents(
         ctx,
         env,
         project,
-        stored.map(({ source, text }) => updated({ source, language, text })),
+        stored.map(({ of, text }) => updated({ source: of, language, text })),
       );
-      return stored.map(({ source }) => source);
+      return stored.map(({ of }) => of);
     };
 
     const fill = async (gap: GapOf<Costed>): Promise<void> => {
+      if (!(await lanes.take(LAST_START_MS - passed()))) return;
+      let isMine = true;
+      const drafted = () => {
+        if (isMine) lanes.give();
+        isMine = false;
+      };
+      if (stopped) return drafted();
       const wanted = sum(gap.strings, "credits");
       let held: CreditReservation | null = null;
       // credits pay for stored translations and for nothing else
@@ -171,21 +189,56 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
           return;
         }
         const known = ready.get(gap.language.id)!;
-        spent = sum(await store(gap, known, await translate(gap.strings, known)), "credits");
+        spent = sum(await store(gap, known, await translate(gap.strings, known, drafted)), "credits");
       } catch (e) {
         // other writes used up the words meanwhile; after anything else the next language has its turn
         if (wordsLimitAborted(e)) stopped = true;
       } finally {
+        drafted();
         if (held) await refundCredits(db, held, wanted - spent);
       }
     };
-
-    const work = async () => {
-      while (queue.length && !stopped && Date.now() - start < LAST_START_MS) await fill(queue.shift()!);
-    };
-    await Promise.all(Array.from({ length: LANGUAGES_AT_ONCE }, work));
+    await Promise.all(queue.map(fill));
   } catch {
     // the request it belongs to has its answer
+  }
+}
+
+// Turns for so many at once. Whoever asks for one with `behind` waits until nobody else does.
+class Lanes {
+  #free: number;
+  #waiting: (() => void)[] = [];
+  #behind: (() => void)[] = [];
+
+  constructor(free: number) {
+    this.#free = free;
+  }
+
+  /** Whether there was a turn within `ms`. Every turn that was taken has to be given back. */
+  async take(ms: number, behind = false): Promise<boolean> {
+    if (ms <= 0) return false;
+    if (this.#free) {
+      this.#free--;
+      return true;
+    }
+    const line = behind ? this.#behind : this.#waiting;
+    return new Promise((resolve) => {
+      const go = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        line.splice(line.indexOf(go), 1);
+        resolve(false);
+      }, ms);
+      line.push(go);
+    });
+  }
+
+  give(): void {
+    const next = this.#waiting.shift() ?? this.#behind.shift();
+    if (next) next();
+    else this.#free++;
   }
 }
 
@@ -196,8 +249,9 @@ export async function findGaps(db: D1Database, project: Project, keyIds: string[
   const [sources, filled, languages] = await db.batch<any>([
     db
       .prepare(
+        // CROSS JOIN keeps the order: SQLite would else read every base text of the project once for each key
         `SELECT k.id, k.namespace, k.key, k.description, t.text FROM json_each(?1) j
-         JOIN keys k ON k.id = j.value JOIN translations t ON t.key_id = k.id AND t.language_id = ?2
+         CROSS JOIN keys k ON k.id = j.value CROSS JOIN translations t ON t.key_id = k.id AND t.language_id = ?2
          WHERE t.text <> '' ORDER BY j.key`,
       )
       .bind(ids, base.id),

@@ -216,7 +216,7 @@ When strings fail, `translate` goes on with the others and names the failed ones
 # one part of the project
 locodeck qa --lang vi,ja --tag release-2
 
-# put right what has one right answer
+# put right what has one right answer, and list the texts that changed
 locodeck qa --fix
 
 # one finding out of sight
@@ -226,7 +226,7 @@ locodeck qa ignore home.title --lang vi --code missing_number
 locodeck qa --lang vi --spelling
 ```
 
-> Before version 0.9.0, `qa` looked at one language and ended with 0 whatever it found. If a job runs it and must go on as before, add `--fail-on never`.
+> Before version 0.9.0, `qa` looked at one language and ended with 0 whatever it found. If a job runs it and must go on as before, add `--fail-on never`. A job that reads `data` from `--json` and stops when it is not empty now also stops for warnings, whatever version of the CLI it has: look at `errors` instead.
 
 With `--json`, `data` lists each string with its `issues`, and `errors` and `warnings` count them. Each issue has a `severity`. These need an instance with version 0.9.0 or newer.
 

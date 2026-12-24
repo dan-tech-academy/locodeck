@@ -194,7 +194,7 @@ A finding has `code`, `severity`, `detail` and `ignored`. Where they are known, 
 
 With `checks=1`, both lists of translations have the findings of each text as `issues`. `findings=error` or `codes=missing_placeholder,too_long` then keep only the keys with such a finding. A page can be short or empty while `next_cursor` says that more follows, so go on until it is null.
 
-`/v1/memory` belongs to an account and takes no project API key. A key that can only read gets nothing from the memory of a project either.
+`/v1/memory` belongs to an account and takes no project API key, and a connected app cannot delete entries. A key that can only read gets nothing from the memory of a project either.
 
 ## Many strings at once
 

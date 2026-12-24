@@ -38,6 +38,9 @@ function holesOf(view: View, count: string): Hole[] {
   return holes;
 }
 
+/** Whether a case of a plural prints its number. */
+export const printsCount = (view: View): boolean => holesOf(view, view.of).some(({ id }) => id === `{${view.of}}`);
+
 export const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&");
 
 // Placeholders that lost a brace or got a space, as people and translation tools write them: "{name",
@@ -65,6 +68,9 @@ function isPercent(written: string, source: string): boolean {
   const number = /^%(\d+)[a-zA-Z]$/.exec(written)?.[1];
   return !!number && [`${number}%`, `${number} %`].some((it) => source.includes(it));
 }
+
+// "%2d$" was meant to be "%2$d"
+const withDollar = (text: string, end: number, meant: string) => (/^%\d+\$/.test(meant) && text[end] === "$" ? end + 1 : end);
 
 export type Placed = { view: View | null; found: Found };
 
@@ -118,14 +124,15 @@ export function checkPlaceholders(source: Message, target: Message, pairs: Pair[
     meant.set(unclear[0], written);
     left.delete(id);
   }
-  const clear = meant.size === extra.size;
+  // "{n, plural, one {# file other {# files}}" lacks a brace of its own, and no placeholder
+  const clear = meant.size === extra.size && !(target.fault && source.blocks.length);
 
   const lost = [...left.values()];
   for (const { view, holes } of shown) {
     const repairs = [...new Set(lost)].map((written) => repairsOf(view.text, written, lost.filter((it) => it === written).length));
     const edits =
       clear && !repairs.includes(null) && extra.size + repairs.length
-        ? [...holes.filter(({ id }) => meant.has(id)).map(({ id, start, end }) => ({ start, end, text: meant.get(id)! })), ...repairs.flatMap((it) => it ?? [])]
+        ? [...holes.filter(({ id }) => meant.has(id)).map(({ id, start, end }) => ({ start, end: withDollar(view.text, end, meant.get(id)!), text: meant.get(id)! })), ...repairs.flatMap((it) => it ?? [])]
         : undefined;
     for (const { id, written, start, end } of holes) {
       if (extra.has(id)) add(view, { code: "extra_placeholder", detail: `${written} is not in the base text`, at: [start, end], edits });

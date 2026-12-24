@@ -129,7 +129,7 @@ locodeck qa --fix
 locodeck qa --fix --code space_mismatch --lang vi
 ```
 
-It says what it changed, and `locodeck undo` takes all of it back within 24 hours. A text that was approved goes back to Review when a fix changes it. Fixing a translation takes the right to translate, and a base text the right to edit.
+It says which texts it changed, and `locodeck undo` takes all of it back within 24 hours. What only people can know has no fix: another link may be the right one for a language, and a title may do without the question mark of the base text. A text that was approved goes back to Review when a fix changes it. Fixing a translation takes the right to translate, and a base text the right to edit.
 
 ### Ignore a finding
 

@@ -4866,7 +4866,7 @@ const paths: JsonObject = {
       operationId: "deleteMemoryEntries",
       tag: "Translation memory",
       summary: "Delete entries that came from files",
-      description: "Deletes entries by their IDs, or all of the signed-in user's. Cannot be undone; an export keeps a copy. The texts of projects are not touched.",
+      description: "Deletes entries by their IDs, or all of the signed-in user's. Cannot be undone, so a connected app gets a 403; an export keeps a copy. The texts of projects are not touched.",
       access: USER_ONLY,
       requestBody: jsonBodyExamples("MemoryDeleteRequest", {
         some: { summary: "One entry", value: { ids: [MEMORY_ID] } },

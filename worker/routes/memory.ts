@@ -2,7 +2,7 @@
 // from other tools as TMX files. The texts of the projects are in it by themselves (worker/memory/find.ts).
 
 import { Hono } from "hono";
-import { requireInsider, requireScope, requireUser, type Actor } from "../auth.ts";
+import { requireInsider, requireScope, requireSessionUser, requireUser, type Actor } from "../auth.ts";
 import { getBaseLanguage, getKey, getLanguage, getProjectForActor, type Project } from "../core.ts";
 import { checkSearch, searchIn } from "../filters.ts";
 import { chargeWork, workUnits } from "../limits.ts";
@@ -175,7 +175,8 @@ const countEntries = async (db: D1Database, userId: string): Promise<{ n: number
   (await sql`SELECT COUNT(*) AS n FROM memory_entries WHERE owner_id = ${userId}`.on(db).first<{ n: number }>()) ?? { n: 0 };
 
 memoryRoutes.delete("/", async (c) => {
-  const a = requireUser(requireScope(actor(c), "write"));
+  // an entry has no trash to come back from, so an app that acts for somebody cannot delete any
+  const a = requireSessionUser(actor(c));
   const body = await jsonObject(c);
   const { ids, all } = body;
   if ((ids === undefined) === (all === undefined)) throw err(400, "validation", "Send either ids or all: true", { field: "ids" });
@@ -194,38 +195,43 @@ memoryRoutes.delete("/", async (c) => {
 // large a memory can be that goes into one file.
 const EXPORT_PAGE = 2000;
 
-type Exported = { source: string; translations: [language: string, text: string][]; changed: string };
+type Exported = { source: string; language: string; text: string; changed: string };
 
 /** The approved translations of a project, each text once with what it has in every language, in pages. */
 async function* approvedOf(db: D1Database, project: { id: string; base_id: string; base_tag: string }, language: string | null): AsyncGenerator<TmxUnit[]> {
   const isWanted = language ? sql`lower(l.tag) IN ${inList(tagsLike(language))}` : sql`true`;
   let after = "";
   while (true) {
-    const { results } = await sql`SELECT b.text AS source, json_group_array(DISTINCT json_array(l.tag, t.text)) AS translations, max(t.updated_at) AS changed
-      FROM translations b
-      CROSS JOIN translations t ON t.key_id = b.key_id AND t.state = 'reviewed' AND t.text <> ''
-      CROSS JOIN languages l ON l.id = t.language_id AND l.is_base = 0
-      WHERE b.language_id = ${project.base_id} AND b.text > ${after} AND ${isWanted}
-      GROUP BY b.text ORDER BY b.text LIMIT ${EXPORT_PAGE}`
+    // One row for each translation, since a value in D1 holds 2 MB, which long texts in many languages can pass
+    // together. The last row says where the page ends, whether anything in it was approved or not.
+    const { results } = await sql`WITH page AS MATERIALIZED (
+        SELECT DISTINCT text FROM translations WHERE language_id = ${project.base_id} AND text > ${after} ORDER BY text LIMIT ${EXPORT_PAGE}
+      )
+      SELECT * FROM (
+        SELECT b.text AS source, l.tag AS language, t.text AS text, max(t.updated_at) AS changed
+        FROM page
+        CROSS JOIN translations b ON b.language_id = ${project.base_id} AND b.text = page.text
+        CROSS JOIN translations t ON t.key_id = b.key_id AND t.state = 'reviewed' AND t.text <> ''
+        CROSS JOIN languages l ON l.id = t.language_id AND l.is_base = 0
+        WHERE ${isWanted} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+      )
+      UNION ALL SELECT max(text), NULL, NULL, count(*) FROM page`
       .on(db)
-      .all<Exported & { translations: string }>();
-    yield results.flatMap(({ source, translations, changed }) => {
+      .all<Exported>();
+    const end = results.pop() as unknown as { source: string | null; changed: number };
+    yield [...Map.groupBy(results, ({ source }) => source)].flatMap(([source, rows]) => {
       // a unit has one text for each language: where people approved two, the second goes into a unit of its own
-      const units: Map<string, string>[] = [];
-      for (const [tag, text] of JSON.parse(translations) as Exported["translations"]) {
-        let unit = units.find((it) => !it.has(tag));
+      const units: Map<string, Exported>[] = [];
+      for (const row of rows) {
+        let unit = units.find((it) => !it.has(row.language));
         if (!unit) units.push((unit = new Map()));
-        unit.set(tag, text);
+        unit.set(row.language, row);
       }
-      return units.map((unit) => ({
-        source,
-        language: project.base_tag,
-        translations: [...unit].sort().map(([language, text]) => ({ language, text })),
-        changed,
-      }));
+      const changed = rows.reduce((last, row) => (row.changed > last ? row.changed : last), "");
+      return units.map((unit) => ({ source, language: project.base_tag, translations: [...unit.values()].map(({ language, text }) => ({ language, text })), changed }));
     });
-    if (results.length < EXPORT_PAGE) return;
-    after = results[results.length - 1].source;
+    if (end.changed < EXPORT_PAGE) return;
+    after = end.source!;
   }
 }
 

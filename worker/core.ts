@@ -5,6 +5,7 @@ import {
   countWords,
   memberSeatSql,
   memberSuspended,
+  hasText,
   wordsDeltaStatement,
   wordsLimitAborted,
   wordsLimitRefusal,
@@ -280,7 +281,9 @@ export type OperationPart = { id: string; stamp: string };
 
 /**
  * Stores translations that nobody typed, each cell once, with their history in one transaction, and each only
- * where the cell is missing or empty when it runs: a text that a person saved meanwhile stays. `by` is AI, whose
+ * where the cell is missing or empty when it runs: a text that a person saved meanwhile stays. With `baseId`, the
+ * base language, each cell comes with the base text that it was made from, and one whose base text is another by
+ * then, or gone, is not filled: nobody would see that its translation is of an old text. `by` is AI, whose
  * texts are marked as such, or the translation memory. It reads nothing before, and returns for each cell
  * whether it was filled. The memory can fill thousands of cells at once, so they go in lists.
  *
@@ -290,34 +293,35 @@ export type OperationPart = { id: string; stamp: string };
  */
 export async function fillCells(
   db: D1Database,
-  cells: { keyId: string; languageId: string; text: string; words: number | null; context?: string }[],
+  cells: { keyId: string; languageId: string; text: string; words: number | null; context?: string; source?: string }[],
   by: HistoryActor,
   owner: { id: string; allowed: number | null } | null,
+  baseId: string | null = null,
 ): Promise<boolean[]> {
   if (!cells.length) return [];
-  const total = owner
-    ? [wordsDeltaStatement(db, owner.id, cells.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1]), owner.allowed)]
-    : [];
   const field = (n: number) => sql`json_extract(j.value, ${`$[${n}]`})`;
-  const statements = listsThatFit(cells, ({ text, context = "" }) => text.length + context.length).flatMap((list) => {
-    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [uuid(), it.keyId, it.languageId, it.text, it.words, uuid(), it.context ?? null]))}) j`;
+  const isOfNow = baseId ? hasText(field(1), baseId, field(7)) : sql`true`;
+  const statements = listsThatFit(cells, ({ text, context = "", source = "" }) => text.length + context.length + source.length).flatMap((list) => {
+    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [uuid(), it.keyId, it.languageId, it.text, it.words, uuid(), it.context ?? null, it.source ?? null]))}) j`;
+    const counted = list.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1, it.source]);
     // as in RECORD_CELL: the row this write inserts has nothing before it
     const record = (before: Sql, row: Sql) => sql`INSERT INTO translation_history
         (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, context, old_state, old_mt, old_words)
       SELECT ${field(5)}, t.id, ${before}, ${field(3)}, ${by.actorType}, ${by.actorId}, ${by.actorName}, ${field(6)}, ${row}`;
     return [
+      ...(owner ? [wordsDeltaStatement(db, owner.id, counted, owner.allowed, baseId)] : []),
       sql`${record(sql`t.text`, sql`t.state, t.mt, t.words`)} ${from}
-        CROSS JOIN translations t ON t.key_id = ${field(1)} AND t.language_id = ${field(2)} WHERE t.text = ''`,
+        CROSS JOIN translations t ON t.key_id = ${field(1)} AND t.language_id = ${field(2)} WHERE t.text = '' AND ${isOfNow}`.on(db),
       sql`INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words)
         SELECT ${field(0)}, k.id, ${field(2)}, ${field(3)}, 'translated', ${by.actorType === MACHINE.actorType ? 1 : 0}, ${nowIso()}, ${field(4)}
-        ${from} CROSS JOIN keys k ON k.id = ${field(1)} WHERE true
+        ${from} CROSS JOIN keys k ON k.id = ${field(1)} WHERE ${isOfNow}
         ON CONFLICT (key_id, language_id) DO UPDATE SET text = excluded.text, state = excluded.state, mt = excluded.mt,
           updated_at = excluded.updated_at, words = excluded.words WHERE translations.text = ''
-        RETURNING key_id, language_id`,
-      sql`${record(sql`NULL`, sql`NULL, NULL, NULL`)} ${from} CROSS JOIN translations t ON t.id = ${field(0)}`,
+        RETURNING key_id, language_id`.on(db),
+      sql`${record(sql`NULL`, sql`NULL, NULL, NULL`)} ${from} CROSS JOIN translations t ON t.id = ${field(0)}`.on(db),
     ];
   });
-  const results = await db.batch<{ key_id: string; language_id: string }>([...total, ...statements.map((statement) => statement.on(db))]);
+  const results = await db.batch<{ key_id: string; language_id: string }>(statements);
   const filled = new Set(results.flatMap(({ results }) => (results ?? []).map((row) => `${row.key_id}\n${row.language_id}`)));
   return cells.map(({ keyId, languageId }) => filled.has(`${keyId}\n${languageId}`));
 }

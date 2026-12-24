@@ -2,6 +2,7 @@
 // other digits, or in units of ten thousand.
 import type { Found } from "./findings.ts";
 import { tongueOf } from "./languages.ts";
+import { printsCount } from "./placeholders.ts";
 import { isAlone, type Pair } from "./views.ts";
 
 // 1,000.50 and 1.000,50, and 1 000 with any space or with an apostrophe. A space only counts between groups
@@ -84,30 +85,48 @@ const ONE: Record<string, RegExp> = Object.fromEntries(
 
 // 十二 and 二十 are rare in the texts of apps, 三天 is not.
 const HAN = "零一二三四五六七八九十";
-const TEN_THOUSANDS: Record<string, number> = { 万: 1e4, 萬: 1e4, 만: 1e4, 億: 1e8, 亿: 1e8, 억: 1e8, 千: 1e3, 천: 1e3, 百: 100, 백: 100 };
-const LARGE: Record<string, number> = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, billion: 1e9 };
 
-// Whether the translation has a number in another way than its digits.
-function isSaidOtherwise({ value, end }: Written, base: string, plain: string, language: string): boolean {
+// What a number is counted in, right after it: "2 billion" is "2000 millones", and "100,000" is "1 lakh".
+const UNITS: [RegExp, number][] = [
+  [/^\s?[百백]/u, 100],
+  [/^\s?(?:[千천]|(?:k|thousand|mil|mila|mille|tausend|duizend|tusen|tusind|tys|tisíc|ezer|bin|nghìn|ngàn|ribu|тыс\p{L}*|тис\p{L}*)(?!\p{L}))/iu, 1e3],
+  [/^\s?[万萬만]/u, 1e4],
+  [/^\s?(?:lakh|lac|लाख|লাখ|لاکھ)/iu, 1e5],
+  [/^\s?(?:m|mn|mio|million|millions|millionen|millioner|millón|millones|milhão|milhões|milione|milioni|milion\p{L}{0,3}|miljoen|miljoner|milyon|triệu|juta|млн|миллион\p{L}*|мільйон\p{L}*)(?!\p{L})/iu, 1e6],
+  [/^\s?(?:crore|करोड़|কোটি|کروڑ)/iu, 1e7],
+  [/^\s?[億亿억]/u, 1e8],
+  [/^\s?(?:bn|billion|mrd|milliards?|milliarden|milliarder|miliard\p{L}{0,3}|miljard|miljarder|milyar|miliar|tỷ|tỉ|млрд|миллиард\p{L}*|мільярд\p{L}*)(?!\p{L})/iu, 1e9],
+];
+const amountOf = ({ value, end }: Written, plain: string): number => {
+  const after = plain.slice(end, end + 14);
+  return Number(value) * (UNITS.find(([unit]) => unit.test(after))?.[1] ?? 1);
+};
+
+// Whether the translation has a number in another way than its digits. `values` are the numbers it has, and
+// `amounts` what those come to with their units.
+function isSaidOtherwise(number: Written, base: string, plain: string, language: string, values: Set<string>, amounts: () => Set<number>): boolean {
+  const { value, start, end } = number;
   const after = base.slice(end, end + 12);
   // the ordinals of English are words elsewhere: "the 1st seat"
   if (/^(?:st|nd|rd|th)(?!\p{L})/iu.test(after)) return true;
   const n = Number(value);
-  // 5 PM is 17:00
-  if (/^\s?p\.?m/i.test(after) && numbersIn(plain).some((it) => it.value === String(n + 12))) return true;
+  // 5 PM is 17:00, and 12:30 AM is 0:30
+  const half = /^(?::\p{Nd}{2})?\s?([ap])\.?\s?m(?!\p{L})/iu.exec(after)?.[1].toLowerCase();
+  if (half && values.has(String((n % 12) + (half === "p" ? 12 : 0)))) return true;
+  // "around the clock"
+  if ((value === "24" && after.startsWith("/7")) || (value === "7" && base.slice(0, start).endsWith("24/"))) return true;
+  const amount = amountOf(number, base);
+  if (amount >= 1000 && amounts().has(amount)) return true;
   const tongue = tongueOf(language);
   if (value === "1" && ONE[tongue]?.test(plain)) return true;
   if (tongue === "zh" || tongue === "ja" || tongue === "yue" || tongue === "ko") {
     if ((n === 100 && plain.includes("百")) || (n === 1000 && plain.includes("千"))) return true;
     if (n <= 10 && (plain.includes(HAN[n]) || (n === 2 && plain.includes("两")) || (n === 2 && plain.includes("兩")))) return true;
-    const times = LARGE[/^\s?([a-z]+)/i.exec(after)?.[1].toLowerCase() ?? ""] ?? 1;
-    const wanted = n * times;
-    if (numbersIn(plain).some((it) => Number(it.value) * (TEN_THOUSANDS[plain[it.end]] ?? 1) === wanted)) return true;
   }
   return false;
 }
 
-export function checkNumbers({ view, base }: Pair, language: string): Found[] {
+export function checkNumbers({ view, base, values: shown }: Pair, language: string): Found[] {
   if (!base) return [];
   const wanted = numbersIn(base.plain);
   if (!wanted.length) return [];
@@ -115,6 +134,8 @@ export function checkNumbers({ view, base }: Pair, language: string): Found[] {
   const values = new Set(have.map(({ value }) => value));
   // 24.12.2026 for 12/24/2026
   for (const { written } of have) if (/\D/.test(plainDigits(written))) for (const [digits] of plainDigits(written).matchAll(/\d+/g)) values.add(canonical(digits));
+  let kept: Set<number> | undefined;
+  const amounts = () => (kept ??= new Set(have.map((it) => amountOf(it, view.plain))));
   const found: Found[] = [];
   const seen = new Set<string>();
   for (const number of wanted) {
@@ -125,7 +146,9 @@ export function checkNumbers({ view, base }: Pair, language: string): Found[] {
     if (parts.length > 1 && parts.every(([digits]) => values.has(canonical(digits)))) continue;
     // "one seat" where the base text has "1 seat"
     if (isAlone(view) && view.numbers.some((n) => String(n) === value)) continue;
-    if (isSaidOtherwise(number, base.plain, view.plain, language)) continue;
+    // "{n} файл" for "1 file": the form is for 21 too, so it prints the number that the base text writes out
+    if (view.kind === "form" && String(shown.get(view.of)) === value && printsCount(view)) continue;
+    if (isSaidOtherwise(number, base.plain, view.plain, language, values, amounts)) continue;
     found.push({ code: "missing_number", detail: `${written} is missing` });
   }
   return found;

@@ -17,7 +17,8 @@ An empty translation gets the approved translation of the same base text, in thi
 - It fills when a base text is saved: in the dashboard, with `locodeck set`, by an agent, or in a batch over the API. Filling a language with AI looks in the memory first too, and AI translates what is left.
 - It does not fill when you push or import files. Fill the languages after that.
 - The base text has to be the same to the letter. For one that is only alike, you get a suggestion.
-- When two approved translations of a text differ, nobody can tell which is right. Nothing is filled then, and AI sees both.
+- When two approved translations of a text differ, nobody can tell which is right. Nothing is filled then. AI sees both, except for one short word, which can mean something else in another place.
+- It fills every language that is empty, whoever saves the base text. A member who can edit only the base language sets it off too, as with [automatic translation](/docs/ai-translation).
 - What it fills counts toward the [words of your plan](/docs/plans-and-limits#how-words-are-counted), like any other text.
 
 `locodeck translate` says what came from it:

@@ -84,7 +84,7 @@ Version 0.9.0 brings the [translation memory](/docs/translation-memory), more [c
 For scripts and for your bill, three things change in 0.9.0:
 
 - `locodeck qa` ends with exit code 1 when it finds an error. Before, it ended with 0 whatever it found. Add `--fail-on never` where a job has to go on as it did. It also stops at a flag it does not know, with exit code 2.
-- `GET /v1/projects/:slug/qa` and `run_qa` also report the new checks, most of them as warnings. Each issue has a `severity`.
+- `GET /v1/projects/:slug/qa` and `run_qa` also report the new checks, most of them as warnings. Each issue has a `severity`, and a script that stops when the list is not empty should look at that.
 - The first translation of a string with pictures sends them to Workers AI once.
 
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.

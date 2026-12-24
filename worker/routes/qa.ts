@@ -15,7 +15,7 @@ import { proofread, type Mistake } from "../proofread.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import { TooLate, inTime } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso, optBoolean, optString, reqString, sha256hex } from "../util.ts";
+import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso, optBoolean, optString, reqString, sha256hex, toItsEnd } from "../util.ts";
 import { glossaryTerms } from "./glossary.ts";
 
 export const qaRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -247,6 +247,7 @@ function forSeconds(ai: Pick<Ai, "run">, seconds: number): Pick<Ai, "run"> {
   return { run } as Pick<Ai, "run">;
 }
 
+qaRoutes.use("/:slug/qa/read", toItsEnd);
 qaRoutes.post("/:slug/qa/read", async (c) => {
   // it spends what AI translation spends, and tells what is in the texts
   const a = requireScope(requireScope(actor(c), "translate"), "read");

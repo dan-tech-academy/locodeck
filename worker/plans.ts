@@ -457,8 +457,13 @@ export async function checkWords(db: D1Database, account: WordsAccount, change: 
 // A cell a write plans to change: its key and language, the words of its new text, 1 when the plan
 // inserts it (0 when it updates a row the read found), the words of the text the read found: its
 // stored count, or for a row never counted the count of its text then (0 for a cell not found), and 1
-// when the write may only fill the cell while it is empty (0 when it replaces what is there).
-export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number, fills: 0 | 1];
+// when the write may only fill the cell while it is empty (0 when it replaces what is there). A cell that was made
+// from a base text comes with it, and counts nothing once the base text is another one.
+export type WordsCell = [keyId: string, languageId: string, words: number, inserts: 0 | 1, found: number, fills: 0 | 1, source?: string];
+
+/** Whether a key has this text in a language when a statement runs. */
+export const hasText = (keyId: Sql, languageId: string, text: Sql): Sql =>
+  sql`EXISTS (SELECT 1 FROM translations b WHERE b.key_id = ${keyId} AND b.language_id = ${languageId} AND b.text = ${text})`;
 
 // The change a write's cells make to the words (WordsChange), from
 // the rows as they are when it runs: a cell another request saved since the read counts with its
@@ -469,7 +474,7 @@ export type WordsCell = [keyId: string, languageId: string, words: number, inser
 // only fill counts nothing once it holds a text, which the write then keeps. A row still not
 // counted when the write runs holds the text the read counted, since every write while billing is
 // on stores a count.
-const cellsChange = (cells: WordsCell[], newKeys = false): Sql => sql`SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN (k.id IS NOT NULL OR ${newKeys ? 1 : 0}) * c.inserts * c.words
+const cellsChange = (cells: WordsCell[], newKeys = false, baseId: string | null = null): Sql => sql`SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN (k.id IS NOT NULL OR ${newKeys ? 1 : 0}) * c.inserts * c.words
                                        WHEN c.fills = 1 AND t.text <> '' THEN 0
                                        WHEN t.words IS NULL THEN c.words
                                        ELSE c.words - t.words END), 0) AS delta,
@@ -479,10 +484,11 @@ const cellsChange = (cells: WordsCell[], newKeys = false): Sql => sql`SELECT COA
                                        ELSE c.words - t.words END), 0) AS growth
   FROM (SELECT json_extract(value, '$[0]') AS key_id, json_extract(value, '$[1]') AS language_id,
                json_extract(value, '$[2]') AS words, json_extract(value, '$[3]') AS inserts,
-               json_extract(value, '$[4]') AS found, json_extract(value, '$[5]') AS fills
+               json_extract(value, '$[4]') AS found, json_extract(value, '$[5]') AS fills, json_extract(value, '$[6]') AS source
         FROM json_each(${JSON.stringify(cells)})) c
   LEFT JOIN keys k ON k.id = c.key_id
-  LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id`;
+  LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id
+  WHERE ${baseId ? hasText(sql`c.key_id`, baseId, sql`c.source`) : sql`true`}`;
 
 /**
  * The statement that moves an account's total by what a write does to the words, for the start of the
@@ -500,8 +506,9 @@ export function moveWords(db: D1Database, ownerId: string, change: Sql, allowed:
     FROM (${change}) AS d WHERE account_plans.user_id = ${ownerId}`.on(db);
 }
 
-export const wordsDeltaStatement = (db: D1Database, ownerId: string, cells: WordsCell[], allowed: number | null): D1PreparedStatement =>
-  moveWords(db, ownerId, cellsChange(cells), allowed);
+// `baseId` is the language of the texts that the cells were made from, when they come with those.
+export const wordsDeltaStatement = (db: D1Database, ownerId: string, cells: WordsCell[], allowed: number | null, baseId: string | null = null): D1PreparedStatement =>
+  moveWords(db, ownerId, cellsChange(cells, false, baseId), allowed);
 
 // Whether a batch failed because the words guard of moveWords refused it, in which case
 // nothing of it was written.

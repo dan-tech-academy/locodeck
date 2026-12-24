@@ -38,6 +38,7 @@ test("placeholders that are missing, too many or broken are errors", () => {
     ["%d files", "Dateien", "de", "missing_placeholder", null, null],
     ["%d files", "%s Dateien", "de", "missing_placeholder", null, "%d Dateien"],
     ["Saved %s", "Gespeichert: % s", "de", "missing_placeholder", null, "Gespeichert: %s"],
+    ["%1$s of %2$d", "%1$s von %2d$", "de", "extra_placeholder", "%2d", "%1$s von %2$d"],
     ["{count} new", "{count neu", "de", "missing_placeholder", null, "{count} neu"],
     ["{count} new", "{count neu", "de", "malformed_text", "{", "{count} neu"],
     ["%(user)s left", "Đã rời đi", "vi", "missing_placeholder", null, null],
@@ -130,11 +131,11 @@ test("the mark at the end follows the language", () => {
     ["Saved.", "Đã lưu", "vi", "punctuation_mismatch", null, "Đã lưu."],
     ["Saved.", "保存しました", "ja", "punctuation_mismatch", null, "保存しました。"],
     ["Saved.", "保存しました.", "ja", "punctuation_mismatch", ".", "保存しました。"],
-    ["Delete it?", "Supprimer", "fr", "punctuation_mismatch", null, "Supprimer\u202F?"],
-    ["Delete it?", "Supprimer", "fr-CA", "punctuation_mismatch", null, "Supprimer?"],
+    ["Delete it?", "Supprimer", "fr", "punctuation_mismatch", null, null],
+    ["Delete it?", "Supprimer", "fr-CA", "punctuation_mismatch", null, null],
     ["Name:", "Nom", "fr", "punctuation_mismatch", null, "Nom\u00A0:"],
-    ["Delete it?", "هل تريد الحذف", "ar", "punctuation_mismatch", null, "هل تريد الحذف؟"],
-    ["Delete it?", "Να διαγραφεί.", "el", "punctuation_mismatch", ".", "Να διαγραφεί;"],
+    ["Delete it?", "هل تريد الحذف", "ar", "punctuation_mismatch", null, null],
+    ["Delete it?", "Να διαγραφεί.", "el", "punctuation_mismatch", ".", null],
     ["Delete it?", "Να διαγραφεί?", "el", "punctuation_mismatch", "?", "Να διαγραφεί;"],
     ["Delete it?", "هل تريد الحذف?", "ar", "punctuation_mismatch", "?", "هل تريد الحذف؟"],
     ["It is saved.", "यह सहेजा गया", "hi", "punctuation_mismatch", null, "यह सहेजा गया।"],
@@ -142,7 +143,10 @@ test("the mark at the end follows the language", () => {
     ["Loading…", "Wird geladen", "de", "punctuation_mismatch", null, "Wird geladen…"],
     ["Hello, {name}!", "Hallo, {name}", "de", "punctuation_mismatch", null, "Hallo, {name}!"],
     ["Is it gone?", "Eliminado?", "es", "punctuation_mismatch", "?", "¿Eliminado?"],
-    ["Is it gone? 🎉", "Ist es weg 🎉", "de", "punctuation_mismatch", null, "Ist es weg? 🎉"],
+    ["Is it done! 🎉", "Alles fertig 🎉", "de", "punctuation_mismatch", null, "Alles fertig! 🎉"],
+    // whether a text asks is up to people
+    ["What's new?", "Neuigkeiten", "de", "punctuation_mismatch", null, null],
+    ["Forgot your password", "パスワードを忘れた場合？", "ja", "punctuation_mismatch", "？", null],
   ]);
   isQuiet([
     ["Saved.", "保存しました。", "ja"],
@@ -150,6 +154,7 @@ test("the mark at the end follows the language", () => {
     ["Saved.", "저장했습니다.", "ko"],
     ["Saved.", "บันทึกแล้ว", "th"],
     ["Delete it?", "ลบไหม", "th"],
+    ["Are you sure?", "Համոզվա՞ծ եք", "hy"],
     ["Saved.", "सहेजा गया।", "hi"],
     ["Delete {name}?", "¿Eliminar {name}?", "es"],
     ["Hi! Delete {name}?", "¡Hola! ¿Eliminar {name}?", "es"],
@@ -201,6 +206,19 @@ test("the base text is checked with what needs no other text", () => {
   assert.deepEqual(base("Save the file."), []);
   // the app may put something behind it, so nobody but its people can say what is right
   assert.equal(base("Name: ")[0].fix, undefined);
+});
+
+test("a plural or a select that lost a brace is for people to put right", () => {
+  const source = "{who, select, male {He saved {n} files.} other {They saved {n} files.}}";
+  for (const text of [
+    "{who, select, male {Er hat {n} Dateien gesichert. other {Sie haben {n} Dateien gesichert.}}",
+    "{who, select, male {Er hat {{n} Dateien gesichert.} other {Sie haben {n} Dateien gesichert.}}",
+    "{who, select, male {Er hat {n} Dateien gesichert.} other {Sie haben {n} Dateien gesichert.}",
+  ]) {
+    const found = check(source, text, "de");
+    assert.ok(codes(found).includes("malformed_text"), text);
+    for (const { code, fix } of found) assert.equal(fix, undefined, `${code}: ${text}`);
+  }
 });
 
 test("no text at all", () => {
@@ -260,6 +278,24 @@ test("numbers, in the digits and with the separators of any language", () => {
   ]);
 });
 
+test("numbers that a text says in another way", () => {
+  isQuiet([
+    // the form of a plural prints its number, which can be 21 as well
+    ["{n, plural, one {1 file} other {{n} files}}", "{n, plural, one {{n} файл} few {{n} файла} many {{n} файлов} other {{n} файла}}", "ru"],
+    ["{n, plural, one {1 file} other {# files}}", "{n, plural, one {# fichier} many {# de fichiers} other {# fichiers}}", "fr"],
+    ["{n, plural, one {1 file} other {{n} files}}", "{n, plural, other {{n} 件のファイル}}", "ja"],
+    ["{n, plural, =1 {1 file} other {{n} files}}", "{n, plural, one {{n} arquivo} many {{n} de arquivos} other {{n} arquivos}}", "pt-BR"],
+    ["Starts at 2:30 PM", "Beginnt um 14:30 Uhr", "de"],
+    ["Closes at 12:30 AM", "Schließt um 0:30 Uhr", "de"],
+    ["Open 24/7", "Rund um die Uhr geöffnet", "de"],
+    ["Up to 100,000 files", "1 लाख तक फ़ाइलें", "hi"],
+    ["Over 2 billion users", "Más de 2000 millones de usuarios", "es"],
+  ]);
+  // the other numbers of a plural are still missed
+  assert.deepEqual(codes(check("{n, plural, one {1 file of 5} other {# files of 5}}", "{n, plural, one {# Datei} other {# Dateien}}", "de")), ["missing_number"]);
+  assert.equal(checkText({ source: "100万人以上", text: "Over 1 million people", language: "en", baseLanguage: "ja" }).length, 0);
+});
+
 test("brackets", () => {
   finds([
     ["Name (optional)", "Tên", "vi", "bracket_mismatch", null, null],
@@ -296,7 +332,11 @@ test("signs", () => {
 
 test("links and addresses", () => {
   finds([
-    ["See https://example.com/a.", "Xem https://example.com/b.", "vi", "link_mismatch", null, "Xem https://example.com/a."],
+    ["See https://example.com/a.", "Xem http://example.com/a.", "vi", "link_mismatch", null, "Xem https://example.com/a."],
+    // another address may be the right one for the language
+    ["See https://example.com/help", "Voir https://example.com/aide", "fr", "link_mismatch", null, null],
+    ["See https://example.com/help", "https://example.co.jp/help を見る", "ja", "link_mismatch", null, null],
+    ["Write to help@example.com", "Schreib an hilfe@example.com", "de", "link_mismatch", null, null],
     ["Write to help@example.com", "Viết cho chúng tôi", "vi", "link_mismatch", null, null],
     ["Write to us", "Viết cho a@example.com", "vi", "link_mismatch", "a@example.com", null],
   ]);
@@ -312,12 +352,16 @@ test("a word that stands twice", () => {
   finds([
     ["Save the file", "Die Datei Datei speichern", "de", "repeated_word", "Datei Datei", "Die Datei speichern"],
     ["The files of the team", "Các tệp của của nhóm", "vi", "repeated_word", "của của", "Các tệp của nhóm"],
+    // which can be a word of its own, so people decide
+    ["New files", "Yeni yeni dosyalar", "tr", "repeated_word", "Yeni yeni", null],
+    ["Small files", "छोटे छोटे फ़ाइलें", "hi", "repeated_word", "छोटे छोटे", null],
   ]);
   isQuiet([
     ["You sign in", "Vous vous connectez", "fr"],
     ["Files that they need", "Dateien, die die Gruppe braucht", "de"],
     ["One by one", "Tek tek", "tr"],
     ["Always on", "Luôn luôn bật", "vi"],
+    ["Shut down to save", "Tắt máy để để dành pin", "vi"],
     ["Knock knock", "Klopf klopf", "de"],
   ]);
 });
@@ -494,7 +538,6 @@ test("one break and its fix give the text back", () => {
     [8, "case_mismatch"],
     [13, "missing_placeholder"],
     [14, "broken_tag"],
-    [16, "link_mismatch"],
   ];
   for (const [i, code] of back) {
     let seen = 0;
@@ -509,6 +552,14 @@ test("one break and its fix give the text back", () => {
     }
     assert.ok(seen, code);
   }
+});
+
+test("ignored findings do not take the place of others", () => {
+  const names = Array.from({ length: 30 }, (_, i) => `{n${i}}`);
+  const ignored = new Set(names.slice(0, 20).map((name) => `${name} is missing`));
+  const found = check(names.join(" "), "Nichts", "de", { isIgnored: ({ detail }) => ignored.has(detail) }).filter(({ code }) => code === "missing_placeholder");
+  assert.deepEqual(found.map(({ detail }) => detail).filter((detail) => !ignored.has(detail)), names.slice(20).map((name) => `${name} is missing`));
+  assert.equal(check(names.join(" "), "Nichts", "de").filter(({ code }) => code === "missing_placeholder").length, 20);
 });
 
 // ---------- speed ----------
@@ -530,7 +581,7 @@ test("1,000 texts take less than 50 ms", () => {
 });
 
 test("no text of 100,000 characters takes long", () => {
-  const units = ["a", " ", ".", "!", "?", "(", "()", "a (b) ", "<", "<a ", '<a b="', "<!--", "{", "}", "{a}", "{{", "%", "%s", "s%", "% s", "%(a", "1", "1,", "1 ", "\u00A0", "\n", "\\n", "&", "http://a", "a@", "@", "a@b.", "-", "$t(", "€", "🎉", "e\u0301", "\u0301", "語", "가", "a a ", "…", "'{", "{a, plural, ", "{a, plural, one {a} other {b}} ", "<b>", "<b>a</b>", '<x id="1"/>'];
+  const units = ["a", " ", ".", "!", "?", "(", "()", "a (b) ", "<", "<a ", '<a b="', "<!--", "{", "}", "{a}", "{{", "%", "%s", "s%", "% s", "%(a", "1", "1,", "1 ", "\u00A0", "\n", "\\n", "&", "http://a", "http://b ", "a@b.c ", "{b} ", "1 file ", "a@", "@", "a@b.", "-", "$t(", "€", "🎉", "e\u0301", "\u0301", "語", "가", "a a ", "…", "'{", "{a, plural, ", "{a, plural, one {a} other {b}} ", "<b>", "<b>a</b>", '<x id="1"/>'];
   const languages = ["fr", "de", "es", "ja", "ar", "tr"];
   const terms = [{ term: "a", keep: false, text: "b" }];
   for (const [i, unit] of units.entries()) {
