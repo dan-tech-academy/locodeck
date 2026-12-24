@@ -2290,7 +2290,8 @@ commands.undo = async ({ flags, positional, jsonMode }) => {
   const [id] = positional;
   const mine = [];
   const login = auth.login && auth.login !== auth.token ? auth.login : null;
-  const list = (token, allow) => call("GET", `${api}/operations`, { token, baseUrl, jsonMode, allow });
+  // only one's own: of everybody's, an instance lists the newest 50
+  const list = (token, allow) => call("GET", `${api}/operations?mine=1`, { token, baseUrl, jsonMode, allow });
   // a key that may only write cannot list them, and takes back one that is named; one that only reads does neither
   const ofKey = await list(auth.token, login || id !== undefined ? [403] : []);
   const ofLogin = login && (await list(login, [401, 403, 404]));
