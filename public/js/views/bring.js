@@ -76,8 +76,7 @@ export function wireBring(root, slug, { languages, signal, onKeys }) {
     // a name can tell a language that the project does not have, also one much like one it has (zh-CN
     // beside zh-Hans, en-GB beside en-US): which of them it is for is not ours to say
     const named = languageInName(given.name, languageOffers("", { exclude: tags }).map((o) => o.tag));
-    if (tags.includes(named)) return put([named]);
-    fresh = named && languageOffers(named, { first: [named] }).find((o) => o.tag === named);
+    fresh = named && !tags.includes(named) && languageOffers(named, { first: [named] }).find((o) => o.tag === named);
     if (languages.length === 1 && !fresh) return put(tags);
     paint(asking(given, fresh ? [fresh, ...languages] : languages));
     tile.querySelector("[data-into]").focus({ preventScroll: true });
