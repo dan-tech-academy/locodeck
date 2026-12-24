@@ -24,18 +24,36 @@ const MOST_LISTED = 200;
 const LOOKED_AT = 1000;
 // languages that are looked through side by side
 const AT_ONCE = 3;
+// Pages of findings that are asked for at the most in so long. Somebody may send 100 requests in ten seconds,
+// and a project can have more languages than that: the rest is for what they do meanwhile.
+const PAGES = 60;
+const PAGES_MS = 10_000;
 // what one request of a fix names, and of a reading
 const MOST_NAMED = 500;
 const MOST_READ = 20;
 // languages that have a button of their own; more of them are in a menu
 const DECK = 8;
-// languages of a kind that a row has room for, and those the strings page shows side by side
+// languages of a kind that a row has room for, and those the strings page shows side by side, the source
+// among them
 const MARKS = 5;
 const SIDE_BY_SIDE = 10;
 const IGNORED_SHOWN = 100;
 
 const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 const sum = (list, of) => list.reduce((n, it) => n + of(it), 0);
+
+// when each of the last pages was asked for, on this visit of the page or on one before
+const asked = [];
+// Waits until one more page may be asked for. False once `going` says that nobody waits for it any more.
+async function roomForOne(going) {
+  while (going()) {
+    const now = performance.now();
+    while (asked.length && now - asked[0] >= PAGES_MS) asked.shift();
+    if (asked.length < PAGES) return Boolean(asked.push(now));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
 
 /**
  * What the checks find in one language, by kind: `add` takes a page of GET /qa. A text counts once for each
@@ -109,7 +127,8 @@ export async function render(ctx) {
   // language → what was found in it, and how far it is looked through, 0 to 100
   const reports = new Map();
   const seen = new Map();
-  let failed = null;
+  // language → what went wrong when it was looked through; the others go on
+  const failed = new Map();
   let showsIgnored = false;
 
   setHtml(
@@ -180,8 +199,14 @@ export async function render(ctx) {
 
   // ---------- the kinds ----------
 
-  const reading = () => held().some((l) => seen.get(l.tag) !== 100);
-  const linkTo = (code, tags) => stringsHref(slug, { langs: tags.slice(0, SIDE_BY_SIDE).join(","), fix: code });
+  const reading = () => held().some((l) => seen.get(l.tag) !== 100 && !failed.has(l.tag));
+  // The strings page lists what there is to fix in the source text too, for whoever may change it: the link of
+  // other languages says that it is not among them, so the list has what is counted here.
+  const linkTo = (code, tags) => {
+    const source = tags.filter((tag) => tag === base.tag);
+    const langs = [...tags.filter((tag) => tag !== base.tag).slice(0, find(base.tag) ? SIDE_BY_SIDE - 1 : SIDE_BY_SIDE), ...source];
+    return stringsHref(slug, { langs: langs.join(","), fix: code, source: find(base.tag) && !source.length ? "0" : "" });
+  };
   // the texts of a kind that this person may put right
   const fixesOf = (kind) => kind.languages.filter(({ tag, fixable }) => fixable.length && mayWrite(access, find(tag)));
   const kindRow = (kind) => {
@@ -190,29 +215,62 @@ export async function render(ctx) {
     return html`<li class="kind kind--${kind.severity}" data-kind="${kind.id}">
       <span class="shape ${kind.severity === "error" ? "s-burst" : "s-cookie12"}"><b class="num" data-size="${kind.texts > 999 ? "s" : ""}">${fmtNumber(kind.texts)}</b></span>
       <a class="kind__name" href="${linkTo(kind.code, kind.languages.map((it) => it.tag))}">${checkName(kind.code)}<span class="sr-only">, ${plural(kind.texts, "text")}</span></a>
-      ${languages.length > 1 ? html`<span class="kind__in">${shown.map(({ tag, texts }) => html`<a class="kind__lang ${langClass(tag)}" href="${linkTo(kind.code, [tag])}" aria-label="${checkName(kind.code)} in ${languageName(tag)}, ${plural(texts, "text")}"><b>${tag.toUpperCase()}</b> <span class="num">${fmtNumber(texts)}</span></a>`)}${kind.languages.length > shown.length ? html`<span class="kind__lang l-off">+${kind.languages.length - shown.length}</span>` : ""}</span>` : ""}
+      ${languages.length > 1 ? html`<span class="kind__in">${shown.map(({ tag, texts }) => html`<a class="kind__lang ${langClass(tag)}" href="${linkTo(kind.code, [tag])}" aria-label="${checkName(kind.code)} in ${languageName(tag)}, ${plural(texts, "text")}"><b>${tag.toUpperCase()}</b> <span class="num">${fmtNumber(texts)}</span></a>`)}${kind.languages.length > shown.length ? html`<button type="button" class="kind__lang l-off" data-do="others" aria-haspopup="menu" aria-expanded="false" aria-label="${checkName(kind.code)} in ${kind.languages.length - shown.length} more languages">+${kind.languages.length - shown.length}</button>` : ""}</span>` : ""}
       ${n ? html`<button type="button" class="btn" data-do="fix" aria-label="Fix ${plural(n, "text")}: ${checkName(kind.code)}">${icon("wrench")}<span>Fix ${fmtNumber(n)}</span></button>` : ""}
       <span class="kind__go" aria-hidden="true">${icon("arrow-right")}</span>
     </li>`;
   };
+  // The languages of a kind that its row has no room for, each with its number and its link.
+  const othersOf = (btn, kind) =>
+    openMenu(btn, {
+      align: "end",
+      label: checkName(kind.code),
+      search: kind.languages.length > DECK,
+      searchPlaceholder: "Name or tag",
+      items: kind.languages.slice(MARKS - 1).map(({ tag, texts }) => {
+        const [name, english] = [langName(find(tag)), languageName(tag)];
+        return { label: name, description: sameAsTag(english, name) ? "" : english, keywords: tag, lead: langShape(tag), meta: html`<span class="num">${fmtNumber(texts)}</span>`, href: linkTo(kind.code, [tag]) };
+      }),
+      // the row can be another one by then: more of it came in while the menu was open
+      onClose: () => btn.isConnected || document.activeElement !== document.body || $(`[data-kind="${CSS.escape(kind.id)}"] [data-do="others"]`)?.focus({ preventScroll: true }),
+    });
   const kindsOf = (title, severity, kinds) =>
     kinds.length ? html`<section class="kinds" aria-label="${title}"><h2 class="t-head">${severityIcon(severity)}${title}</h2><ul>${kinds.map(kindRow)}</ul></section>` : "";
   let kinds = [];
   let ignored = [];
-  const ignoredRow = (it, i) => html`<li class="kept"><i class="may__in ${langClass(it.tag)}" data-tip="${langName(find(it.tag))}">${it.tag}</i>
+  // the ones that are drawn, so the keyboard can stay where it is when others come or go
+  let ignoredShown = [];
+  const sameFinding = (a, b) => ["tag", "namespace", "key", "code", "detail"].every((what) => a[what] === b[what]);
+  const ignoredRow = (it, i) => html`<li class="kept" data-i="${i}"><i class="may__in ${langClass(it.tag)}" data-tip="${langName(find(it.tag))}">${it.tag}</i>
     <a class="kept__say" href="${stringsHref(slug, { langs: it.tag, q: it.key, open: it.namespace })}"><span class="src__key">${it.namespace === "default" ? "" : html`<span class="src__ns">${it.namespace}</span>`}${it.key}</span><b dir="auto">${it.detail}</b></a>
-    ${mayWrite(access, find(it.tag)) ? html`<button type="button" class="btn" data-do="back" data-i="${i}" aria-label="Bring back ${it.detail}, ${it.key}">${icon("undo")}<span>Bring back</span></button>` : ""}
+    ${mayWrite(access, find(it.tag)) ? html`<button type="button" class="btn" data-do="back" aria-label="Bring back ${it.detail}, ${it.key}">${icon("undo")}<span>Bring back</span></button>` : ""}
   </li>`;
+  // the row at this place, or the one that is last by now
+  const focusIgnored = (at, does = "") => {
+    const line = $(`.kept[data-i="${Math.min(at, ignoredShown.length - 1)}"]`);
+    (line?.querySelector(does ? `[data-do="${does}"]` : "a") || line?.querySelector("a") || $('[data-do="ignored"]') || $(".kind a, .state a, .state button"))?.focus({ preventScroll: true });
+  };
   const paintIgnored = () => {
     const slot = $("[data-out]");
-    if (!ignored.length) return setHtml(slot, "");
-    const shown = ignored.slice(0, IGNORED_SHOWN);
+    const focused = slot.contains(document.activeElement) ? { was: ignoredShown[document.activeElement.closest(".kept")?.dataset.i], does: document.activeElement.dataset.do } : null;
+    const old = ignoredShown;
+    ignoredShown = ignored.slice(0, IGNORED_SHOWN);
     setHtml(
       slot,
-      html`<section class="kinds" aria-label="Ignored"><button type="button" class="btn btn--block btn--lg" data-do="ignored" aria-expanded="${String(showsIgnored)}">${icon("eye-off")}<span>${plural(ignored.length, "ignored", "ignored")}</span>${icon("chevron-down")}</button>
-        ${showsIgnored ? html`<ul>${shown.map(ignoredRow)}</ul>${ignored.length > shown.length ? html`<p class="t-sub kinds__more">The first ${fmtNumber(shown.length)}</p>` : ""}` : ""}</section>`,
+      ignored.length
+        ? html`<section class="kinds" aria-label="Ignored"><button type="button" class="btn btn--block btn--lg" data-do="ignored" aria-expanded="${String(showsIgnored)}">${icon("eye-off")}<span>${plural(ignored.length, "ignored", "ignored")}</span>${icon("chevron-down")}</button>
+        ${showsIgnored ? html`<ul>${ignoredShown.map(ignoredRow)}</ul>${ignored.length > ignoredShown.length ? html`<p class="t-sub kinds__more">The first ${fmtNumber(ignoredShown.length)}</p>` : ""}` : ""}</section>`
+        : "",
     );
+    if (!focused) return;
+    const { was, does } = focused;
+    const now = was ? ignoredShown.findIndex((it) => sameFinding(it, was)) : -1;
+    if (was) focusIgnored(now < 0 ? old.indexOf(was) : now, does);
+    else ($('[data-do="ignored"]') || $(".kind a, .state a, .state button"))?.focus({ preventScroll: true });
   };
+  const missedOf = (missed) => `Didn’t look through ${missed.length === 1 ? langName(missed[0]) : plural(missed.length, "language")}`;
+  const missedRow = (missed) =>
+    html`<div class="looking looking--off">${icon("alert-triangle")}<p><b>${missedOf(missed)}</b><span>${failed.get(missed[0].tag).message}</span></p><button type="button" class="btn" data-do="again">${icon("refresh-cw")}<span>Try again</span></button></div>`;
   const paint = () => {
     paintDeck();
     const mine = held().flatMap((l) => (reports.has(l.tag) ? [[l.tag, reports.get(l.tag)]] : []));
@@ -221,66 +279,71 @@ export async function render(ctx) {
     const slot = $("[data-kinds]");
     const focused = slot.contains(document.activeElement) ? { kind: document.activeElement.closest("[data-kind]")?.dataset.kind, does: document.activeElement.dataset.do } : null;
     const [errors, warnings] = ["error", "warning"].map((severity) => kinds.filter((kind) => kind.severity === severity));
-    if (failed) setHtml(slot, errorState(failed));
-    else if (!languages.length) setHtml(slot, emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: "No texts yet", actions: html`<a class="btn btn--lang btn--lg" href="${stringsHref(slug)}">Strings</a>` }));
-    else if (kinds.length) setHtml(slot, html`${kindsOf("Errors", "error", errors)}${kindsOf("Warnings", "warning", warnings)}${reading() ? html`<p class="looking"><span class="spinner" aria-hidden="true"></span>Looking for more</p>` : ""}`);
+    const missed = held().filter((l) => failed.has(l.tag));
+    if (!languages.length) setHtml(slot, emptyState({ icon: "strings", shape: "cookie12", palette: "peri", title: "No texts yet", actions: html`<a class="btn btn--lang btn--lg" href="${stringsHref(slug)}">Strings</a>` }));
+    else if (kinds.length) setHtml(slot, html`${kindsOf("Errors", "error", errors)}${kindsOf("Warnings", "warning", warnings)}${missed.length ? missedRow(missed) : ""}${reading() ? html`<p class="looking" tabindex="-1"><span class="spinner" aria-hidden="true"></span>Looking for more</p>` : ""}`);
     else if (reading()) setHtml(slot, bones(4));
+    else if (missed.length) setHtml(slot, errorState(failed.get(missed[0].tag)));
     else setHtml(slot, emptyState({ icon: "check-double", shape: "cookie12", palette: "mint", title: "Nothing to fix", actions: html`<a class="btn btn--lang btn--lg" href="${stringsHref(slug)}">Strings</a>` }));
     if (focused) {
       const line = focused.kind && slot.querySelector(`[data-kind="${CSS.escape(focused.kind)}"]`);
-      (line?.querySelector(focused.does ? `[data-do="${focused.does}"]` : "a") || line?.querySelector("a") || slot.querySelector(".kind a, .state a, .state button"))?.focus({ preventScroll: true });
+      const again = !focused.kind && (slot.querySelector('[data-do="again"]') || slot.querySelector(".looking[tabindex]"));
+      (line?.querySelector(focused.does ? `[data-do="${focused.does}"]` : "a") || line?.querySelector("a") || again || slot.querySelector(".kind a, .state a, .state button"))?.focus({ preventScroll: true });
     }
     paintIgnored();
   };
 
   // ---------- looking through the texts ----------
 
-  // goes up when a language is to be looked through anew: what an older look finds is not shown
+  // language → its newest look: what an older one finds is not shown
   const looks = new Map();
+  let turns = 0;
   const lookThrough = async (tag) => {
-    const mine = (looks.get(tag) || 0) + 1;
+    const mine = (turns += 1);
     looks.set(tag, mine);
+    failed.delete(tag);
     const report = tally();
     // the first look shows what it finds as it goes, a later one replaces the one before once it is done
     const first = !reports.has(tag);
     seen.set(tag, 0);
     const { translated } = find(tag);
-    for (let cursor = "", pages = 0; cursor !== null; ) {
-      const page = await patiently(() => api(projectPath(slug, `/qa?language=${enc(tag)}&missing=0&ignored=1&limit=${MOST_LISTED}${cursor ? `&cursor=${enc(cursor)}` : ""}`), { signal: ctx.signal }), { going: () => !ctx.signal.aborted && looks.get(tag) === mine });
-      if (!page || looks.get(tag) !== mine) return;
-      report.add(page.data);
-      cursor = page.next_cursor;
-      seen.set(tag, cursor === null ? 100 : Math.min(95, share((pages += 1) * LOOKED_AT, translated)));
-      if (first || cursor === null) reports.set(tag, report);
+    const going = () => !ctx.signal.aborted && looks.get(tag) === mine;
+    const ask = async (cursor) => (await roomForOne(going)) && api(projectPath(slug, `/qa?language=${enc(tag)}&missing=0&ignored=1&limit=${MOST_LISTED}${cursor ? `&cursor=${enc(cursor)}` : ""}`), { signal: ctx.signal });
+    try {
+      for (let cursor = "", pages = 0; cursor !== null; ) {
+        const from = cursor;
+        const page = await patiently(() => ask(from), { going });
+        if (!page || !going()) return;
+        report.add(page.data);
+        cursor = page.next_cursor;
+        seen.set(tag, cursor === null ? 100 : Math.min(95, share((pages += 1) * LOOKED_AT, translated)));
+        if (first || cursor === null) reports.set(tag, report);
+        paint();
+      }
+    } catch (err) {
+      if (!going()) return;
+      failed.set(tag, err);
       paint();
     }
   };
-  // Looks through the languages that are held to, and were not yet; all of them again with `anew`.
+  // Looks through the languages that are held to, and were not yet or not to the end; those of `anew` again.
   const look = async (anew = null) => {
-    failed = null;
-    const queue = held().map((l) => l.tag).filter((tag) => (anew ? anew.includes(tag) : !looks.has(tag)));
+    const queue = held().map((l) => l.tag).filter((tag) => (anew ? anew.includes(tag) : !looks.has(tag) || failed.has(tag)));
     if (!queue.length) return;
-    try {
-      await Promise.all(
-        Array.from({ length: AT_ONCE }, async () => {
-          while (queue.length && !ctx.signal.aborted) await lookThrough(queue.shift());
-        }),
-      );
-    } catch (err) {
-      if (ctx.signal.aborted) return;
-      for (const l of held()) if (seen.get(l.tag) !== 100) looks.delete(l.tag);
-      if (reports.size) toastError(err, "Didn’t look through all of it");
-      else failed = err;
-      paint();
-      return;
-    }
-    if (!ctx.signal.aborted && !reading()) announce(kinds.length ? plural(kinds.length, "kind of finding", "kinds of findings") : "Nothing to fix");
+    await Promise.all(
+      Array.from({ length: AT_ONCE }, async () => {
+        while (queue.length && !ctx.signal.aborted) await lookThrough(queue.shift());
+      }),
+    );
+    if (ctx.signal.aborted || reading()) return;
+    const missed = held().filter((l) => failed.has(l.tag));
+    announce(missed.length ? missedOf(missed) : kinds.length ? plural(kinds.length, "kind of finding", "kinds of findings") : "Nothing to fix");
   };
   // Of languages that are not held to now what is known is old: they are looked through once they are.
   const lookAgain = (tags) => {
     for (const l of languages) {
       if (!tags.includes(l.tag) || held().includes(l)) continue;
-      for (const kept of [reports, seen, looks]) kept.delete(l.tag);
+      for (const kept of [reports, seen, looks, failed]) kept.delete(l.tag);
     }
     return look(tags);
   };
@@ -324,8 +387,8 @@ export async function render(ctx) {
   };
 
   const bringBack = async (btn) => {
-    const it = ignored[btn.dataset.i];
-    const at = Number(btn.dataset.i);
+    const at = Number(btn.closest(".kept").dataset.i);
+    const it = ignoredShown[at];
     setBusy(btn, true);
     try {
       await setIgnored(slug, it, it.tag, it, false);
@@ -337,9 +400,11 @@ export async function render(ctx) {
     if (ctx.signal.aborted) return;
     const report = reports.get(it.tag);
     report.ignored.splice(report.ignored.findIndex((other) => other.namespace === it.namespace && other.key === it.key && other.code === it.code && other.detail === it.detail), 1);
-    paintIgnored();
-    ($(`[data-do="back"][data-i="${Math.min(at, ignored.length - 1)}"]`) || $('[data-do="ignored"]') || $(".kind a"))?.focus({ preventScroll: true });
+    paint();
+    focusIgnored(at, "back");
     await lookAgain([it.tag]);
+    // what it stood on can be gone while the texts are looked through
+    if (!ctx.signal.aborted && document.activeElement === document.body) focusIgnored(at, "back");
   };
 
   // ---------- spelling and grammar ----------
@@ -402,7 +467,7 @@ export async function render(ctx) {
     ];
     if (read.texts || !read.error) toast(read.texts ? `${plural(read.texts, "text")} read` : "Nothing read", { type: read.texts ? "success" : "info", detail: says.filter(Boolean).join(". "), duration: 9000 });
     if (read.error) {
-      const m = mtErrorMessage(read.error);
+      const m = mtErrorMessage(read.error, "Didn’t read");
       toast(m.title, { type: "error", detail: read.texts ? m.detail.replace("Your strings are unchanged.", "The rest is not read.") : m.detail, error: read.error });
     }
     if (!ctx.signal.aborted && read.texts) await lookAgain(jobs.map((job) => job.tag));
@@ -495,6 +560,11 @@ export async function render(ctx) {
           return openReading(btn);
         case "fix":
           return fixAll(kinds.find((kind) => kind.id === btn.closest("[data-kind]").dataset.kind));
+        case "others":
+          return othersOf(btn, kinds.find((kind) => kind.id === btn.closest("[data-kind]").dataset.kind));
+        case "again":
+          look();
+          return paint();
         case "ignored":
           showsIgnored = !showsIgnored;
           paintIgnored();
