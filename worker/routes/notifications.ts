@@ -48,8 +48,8 @@ notificationRoutes.get("/", async (c) => {
   const cursor = sent ? decodeKeyCursor(sent) : null;
   const projects = await openProjects(c.env, [actor.userId]);
   const heard = projects.filter((p) => !p.muted).map((p) => p.id);
-  const mine = sql`FROM notifications n JOIN ${COMMENTS} ON c.id = n.comment_id
-    WHERE n.user_id = ${actor.userId} AND c.project_id IN ${inList(heard)} AND ${THERE}`;
+  const mine = sql`FROM notifications n, ${COMMENTS}
+    WHERE c.id = n.comment_id AND n.user_id = ${actor.userId} AND c.project_id IN ${inList(heard)} AND ${THERE}`;
   const onlyUnread = sql`AND n.read_at IS NULL`;
   const [rows, count] = await db.batch<Row & { n: number }>([
     sql`SELECT c.*, k.namespace, k.key, l.tag AS language, n.kind, n.created_at AS told_at, n.read_at ${mine}

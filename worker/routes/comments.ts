@@ -75,10 +75,11 @@ const COMMENTS_A_PAGE = 500;
 
 type Place = [createdAt: string, id: string];
 
-// Threads of a project that fit the conditions on `comments c`, `keys k` and `languages l`, newest first.
-async function readThreads(db: D1Database, project: Project, reader: Reader, conditions: Sql[], limit: number, cursor: Place | null = null) {
+// Threads that fit the conditions on `comments c`, `keys k` and `languages l`, newest first. The first
+// condition holds them to the project, by its own ID or that of something in it.
+async function readThreads(db: D1Database, reader: Reader, conditions: Sql[], limit: number, cursor: Place | null = null) {
   const where = allOf([
-    sql`c.project_id = ${project.id} AND c.thread_id IS NULL AND ${THERE}`,
+    sql`c.thread_id IS NULL AND ${THERE}`,
     ...(cursor ? [sql`(c.created_at, c.id) < (${cursor[0]}, ${cursor[1]})`] : []),
     ...conditions,
   ]);
@@ -105,7 +106,7 @@ async function readThreads(db: D1Database, project: Project, reader: Reader, con
 }
 
 const readThread = async (db: D1Database, project: Project, reader: Reader, id: string) =>
-  (await readThreads(db, project, reader, [sql`c.id = ${id}`], 1)).data[0] ?? null;
+  (await readThreads(db, reader, [sql`c.project_id = ${project.id}`, sql`c.id = ${id}`], 1)).data[0] ?? null;
 
 commentRoutes.get("/:slug/comments", async (c) => {
   const a = requireInsider(actor(c));
@@ -119,9 +120,11 @@ commentRoutes.get("/:slug/comments", async (c) => {
   if (key) {
     const row = await getKey(db, project.id, namespace || "default", key);
     if (!row) throw err(404, "not_found", "Key not found");
+    // alone, as with the project's ID beside it SQLite reads all comments of the project
     conditions.push(sql`c.key_id = ${row.id}`);
-  } else if (namespace) {
-    conditions.push(sql`k.namespace = ${namespace}`);
+  } else {
+    conditions.push(sql`c.project_id = ${project.id}`);
+    if (namespace) conditions.push(sql`k.namespace = ${namespace}`);
   }
   const language = query("language");
   if (language) conditions.push(sql`c.language_id = ${(await getLanguage(db, project.id, language)).id}`);
@@ -131,7 +134,7 @@ commentRoutes.get("/:slug/comments", async (c) => {
   if (state) conditions.push(state === "open" ? sql`c.resolved_at IS NULL` : sql`c.resolved_at IS NOT NULL`);
   const cursor = query("cursor");
   const place = cursor ? decodeKeyCursor(cursor) : null;
-  const { data, next } = await readThreads(db, project, await readerOf(db, project, a), conditions, limitParam(url, THREADS, MAX_THREADS), place);
+  const { data, next } = await readThreads(db, await readerOf(db, project, a), conditions, limitParam(url, THREADS, MAX_THREADS), place);
   return json({ data, next_cursor: next });
 });
 

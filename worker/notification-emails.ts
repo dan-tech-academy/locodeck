@@ -14,7 +14,7 @@
 // the email, that nobody deleted the comment, and that they have not read it at the bell already.
 
 import { COMMENTS, THERE, type PlacedRow } from "./comments.ts";
-import { commentsEmail, sendEmail, type CommentInEmail } from "./email.ts";
+import { commentsEmail, sendEmail, type CommentInEmail, type Mailer } from "./email.ts";
 import { addToday, notificationEmailLimit, recordWrites } from "./limits.ts";
 import { byView, peopleOf, written, type Reader } from "./mentions.ts";
 import { EMAIL_DELAY_MS, commentMailer, openProjects, wantsEmail } from "./notifications.ts";
@@ -24,8 +24,10 @@ import { inBackground, isoAt, randomSecret } from "./util.ts";
 
 // Emails one person gets per UTC day. What comes after is at the bell.
 export const EMAILS_A_PERSON = 30;
-// People one run sends to, so that a request is done in the seconds it has left; the rest are still due.
-const PEOPLE_A_RUN = 40;
+// People that get their email at once, and how often a run goes on with the next ones: a request has to be
+// done in the seconds it has left. Whoever is after them is still due.
+const PEOPLE_AT_ONCE = 40;
+const ROUNDS = 5;
 // An email that could not be sent is tried again an hour later. After a day it is no news any more, also when
 // the instance could not send email until then.
 const RETRY_MS = 3_600_000;
@@ -57,18 +59,28 @@ type Row = PlacedRow & { reader_id: string; email: string; unsubscribe: string; 
  */
 export async function sendDueEmails(env: Bindings, now = Date.now()): Promise<number> {
   const mail = commentMailer(env);
-  if (!mail) return 0;
+  let sent = 0;
+  for (let round = 0; mail && round < ROUNDS; round++) {
+    const done = await sendRound(env, mail, now);
+    sent += done.sent;
+    if (done.people < PEOPLE_AT_ONCE) break;
+  }
+  return sent;
+}
+
+async function sendRound(env: Bindings, mail: Mailer, now: number): Promise<{ people: number; sent: number }> {
   const db = env.DB;
+  // the + keeps SQLite from reading the lines of everybody, which lie in the order it groups them by
   const taken = (
     await sql`UPDATE notifications SET email_at = NULL WHERE email_at IS NOT NULL AND user_id IN (
-        SELECT user_id FROM notifications WHERE email_at <= ${isoAt(now)} GROUP BY user_id ORDER BY MIN(email_at) LIMIT ${PEOPLE_A_RUN})
+        SELECT user_id FROM notifications WHERE email_at <= ${isoAt(now)} GROUP BY +user_id ORDER BY MIN(email_at) LIMIT ${PEOPLE_AT_ONCE})
       RETURNING user_id, comment_id, email_origin`
       .on(db)
       .all<Taken>()
   ).results;
-  if (!taken.length) return 0;
-
   const userIds = [...new Set(taken.map((t) => t.user_id))];
+  const people = userIds.length;
+  if (!people) return { people, sent: 0 };
   const lines = JSON.stringify(taken.map((t) => [t.user_id, t.comment_id]));
   const [, found] = await db.batch<Row>([
     // the secret of their link, for those who get their first email
@@ -79,12 +91,11 @@ export async function sendDueEmails(env: Bindings, now = Date.now()): Promise<nu
     sql`SELECT c.*, k.namespace, k.key, l.tag AS language, n.kind, u.id AS reader_id, u.email, s.unsubscribe
       FROM json_each(${lines}) j
       JOIN notifications n ON n.user_id = json_extract(j.value, '$[0]') AND n.comment_id = json_extract(j.value, '$[1]') AND n.read_at IS NULL
-      JOIN users u ON u.id = n.user_id JOIN notification_settings s ON s.user_id = u.id
-      JOIN ${COMMENTS} ON c.id = n.comment_id
-      WHERE ${THERE} AND ${wantsEmail("n.kind")} AND n.created_at > ${isoAt(now - GIVE_UP_MS)} ORDER BY n.created_at, n.comment_id`.on(db),
+      JOIN users u ON u.id = n.user_id JOIN notification_settings s ON s.user_id = u.id, ${COMMENTS}
+      WHERE c.id = n.comment_id AND ${THERE} AND ${wantsEmail("n.kind")} AND n.created_at > ${isoAt(now - GIVE_UP_MS)} ORDER BY n.created_at, n.comment_id`.on(db),
   ]);
   const open = new Map((await openProjects(env, userIds)).filter((p) => !p.muted).map((p) => [`${p.user_id} ${p.id}`, p]));
-  const people = await peopleOf(db, [...new Set(found.results.map((row) => row.project_id))]);
+  const byProject = await peopleOf(db, [...new Set(found.results.map((row) => row.project_id))]);
 
   const emails = userIds.flatMap((userId) => {
     const rows = found.results.filter((row) => row.reader_id === userId && open.has(`${userId} ${row.project_id}`));
@@ -92,7 +103,7 @@ export async function sendDueEmails(env: Bindings, now = Date.now()): Promise<nu
     const { email_origin: origin } = taken.findLast((t) => t.user_id === userId)!;
     const comments = rows.map((row): CommentInEmail => {
       const project = open.get(`${userId} ${row.project_id}`)!;
-      const reader: Reader = { actor: { type: "user", userId, tokenId: "" }, people: people.get(row.project_id)! };
+      const reader: Reader = { actor: { type: "user", userId, tokenId: "" }, people: byProject.get(row.project_id)! };
       const { type, name } = byView(row.actor_type, row.actor_id, row.actor_name, reader);
       return {
         kind: row.kind,
@@ -106,7 +117,7 @@ export async function sendDueEmails(env: Bindings, now = Date.now()): Promise<nu
     });
     return [{ userId, to: rows[0].email, ids: rows.map((row) => row.id), comments, off: `${origin}/v1/notifications/unsubscribe?t=${rows[0].unsubscribe}` }];
   });
-  if (!emails.length) return 0;
+  if (!emails.length) return { people, sent: 0 };
 
   // counted before they go out, so runs at the same time cannot pass a limit together
   const totals = (userId: string) => [
@@ -135,7 +146,7 @@ export async function sendDueEmails(env: Bindings, now = Date.now()): Promise<nu
       }
     }),
   );
-  return sent.reduce<number>((n, one) => n + one, 0);
+  return { people, sent: sent.reduce<number>((n, one) => n + one, 0) };
 }
 
 // The string in the dashboard, opened in its language with the thread.

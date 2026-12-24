@@ -36,8 +36,8 @@ export type CommentRow = {
 // a comment with the name of its string and the tag of its language
 export type PlacedRow = CommentRow & { namespace: string; key: string; language: string | null };
 
-// Comments `c` with their strings `k` and languages `l`, for a WHERE that has THERE in it. One on a string
-// in the trash is not there, nor one in a language that is gone.
+// Comments `c` with their strings `k` and languages `l`, for the end of a FROM and a WHERE that has THERE in
+// it. One on a string in the trash is not there, nor one in a language that is gone.
 export const COMMENTS = sql`comments c JOIN keys k ON k.id = c.key_id LEFT JOIN languages l ON l.id = c.language_id`;
 export const THERE = sql`(c.language_id IS NULL OR l.id IS NOT NULL)`;
 
