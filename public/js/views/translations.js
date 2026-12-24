@@ -64,6 +64,9 @@ function marked(text, q) {
   return out;
 }
 
+// The shapes of a list that is on its way.
+const COMING = html`<div class="strings" style="--tracks: minmax(0, 1fr) minmax(0, 1fr)" aria-hidden="true" data-coming>${Array.from({ length: 7 }, () => html`<div class="srow"><div class="src bone"></div><div class="slot"><div class="cell bone"></div></div></div>`)}</div>`;
+
 export async function render(ctx) {
   const { slug } = ctx.params;
   // the one namespace that is shown; empty for all of them
@@ -72,7 +75,7 @@ export async function render(ctx) {
   ctx.setTitle("Strings");
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Strings" })}<div class="texts"><div class="strings" style="--tracks: minmax(0, 1fr) minmax(0, 1fr)" aria-hidden="true">${Array.from({ length: 7 }, () => html`<div class="srow"><div class="src bone"></div><div class="slot"><div class="cell bone"></div></div></div>`)}</div></div>`,
+    html`${pageBar({ title: "Strings" })}<div class="texts">${COMING}</div>`,
   );
   const loaded = await openProject(ctx, statsPath());
   if (!loaded) return;
@@ -178,6 +181,7 @@ export async function render(ctx) {
     </div>
     <div data-new></div>
     <div class="strings" role="grid" aria-label="Strings" aria-multiselectable="true"></div>
+    ${COMING}
     <div data-dock></div>
     <div data-none></div>
     <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-action="more-rows">More</button></div>
@@ -495,6 +499,7 @@ export async function render(ctx) {
   };
   const loadingOver = () => {
     listing = null;
+    $("[data-coming]")?.remove();
     $("[data-loading]").hidden = true;
     grid.removeAttribute("aria-busy");
   };
