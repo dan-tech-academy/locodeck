@@ -19,7 +19,7 @@ import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
 // What the caller is in a project: its owner, a member of the owner's team working in it, or null
 // for a project API key, which belongs to the project.
 export type ProjectRole = "owner" | "member" | null;
-export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; role: ProjectRole };
+export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; about: string; role: ProjectRole };
 export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
 
@@ -43,7 +43,7 @@ export async function getProjectForActor(
 ): Promise<Project> {
   const db = env.DB;
   const found = await db
-    .prepare("SELECT id, slug, name, owner_id, auto_mt FROM projects WHERE slug = ?")
+    .prepare("SELECT id, slug, name, owner_id, auto_mt, about FROM projects WHERE slug = ?")
     .bind(slug)
     .first<Omit<Project, "role">>();
   if (!found) throw err(404, "not_found", "Project not found");

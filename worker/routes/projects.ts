@@ -132,6 +132,7 @@ projectRoutes.get("/:slug", async (c) => {
     slug: project.slug,
     name: project.name,
     auto_mt: !!project.auto_mt,
+    about: project.about,
     languages: (langs.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })),
     key_count: counts?.n ?? 0,
     // what the credential of this request may do here, so a client can tell whether a key it holds
@@ -143,6 +144,8 @@ projectRoutes.get("/:slug", async (c) => {
   });
 });
 
+const ABOUT_MAX_LENGTH = 500;
+
 projectRoutes.patch("/:slug", async (c) => {
   const actor = requireUser(c.get("actor"));
   requireScope(actor, "write");
@@ -150,9 +153,13 @@ projectRoutes.patch("/:slug", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 200);
   const autoMt = body["auto_mt"];
-  if (!name && autoMt === undefined) throw err(400, "validation", "Nothing to update (supported: name, auto_mt)");
+  // what the app is, which AI translation reads; an empty text takes it away
+  const about = body["about"] === undefined ? undefined : optString(body, "about", ABOUT_MAX_LENGTH).trim();
+  if (!name && autoMt === undefined && about === undefined) {
+    throw err(400, "validation", "Nothing to update (supported: name, auto_mt, about)");
+  }
   if (autoMt !== undefined && typeof autoMt !== "boolean") throw err(400, "validation", "auto_mt must be a boolean");
-  // members may turn auto_mt on or off; the name is the owner's
+  // members may turn auto_mt on or off and say what the app is; the name is the owner's
   if (name) requireOwner(project, "rename it");
   // automatic machine translation spends Workers AI on every later base-language edit, which is
   // what the translate scope gates
@@ -161,6 +168,7 @@ projectRoutes.patch("/:slug", async (c) => {
   if (autoMt !== undefined) {
     await c.env.DB.prepare("UPDATE projects SET auto_mt = ? WHERE id = ?").bind(autoMt ? 1 : 0, project.id).run();
   }
+  if (about !== undefined) await c.env.DB.prepare("UPDATE projects SET about = ? WHERE id = ?").bind(about, project.id).run();
   return json({ ok: true });
 });
 

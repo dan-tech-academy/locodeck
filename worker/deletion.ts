@@ -54,6 +54,8 @@ export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedS
     `DELETE FROM translations WHERE key_id IN (SELECT id FROM keys WHERE project_id IN ${projects})`,
     `DELETE FROM screenshots WHERE project_id IN ${projects}`,
     `DELETE FROM keys WHERE project_id IN ${projects}`,
+    `DELETE FROM glossary_translations WHERE term_id IN (SELECT id FROM glossary_terms WHERE project_id IN ${projects})`,
+    `DELETE FROM glossary_terms WHERE project_id IN ${projects}`,
     `DELETE FROM languages WHERE project_id IN ${projects}`,
     `DELETE FROM api_keys WHERE project_id IN ${projects}`,
     `DELETE FROM device_logins WHERE project_id IN ${projects} OR project_slug IN (SELECT slug FROM projects WHERE ${where})`,

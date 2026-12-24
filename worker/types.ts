@@ -44,6 +44,8 @@ export type Bindings = {
   SITE_OPERATOR?: string;
   SITE_CONTACT?: string;
   SITE_COUNTRY?: string;
+  // the https address of its status page, which the public pages link to
+  SITE_STATUS_URL?: string;
   // The address people open this instance at (https://…), and the hosts it had before, separated by
   // commas: pages asked for there move to it, while programs keep their answers (worker/site.ts)
   SITE_URL?: string;

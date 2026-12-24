@@ -6,6 +6,7 @@ import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
 import { catalogRoutes } from "./routes/catalog.ts";
+import { glossaryRoutes } from "./routes/glossary.ts";
 import { transferRoutes } from "./routes/transfer.ts";
 import { screenshotRoutes } from "./routes/screenshots.ts";
 import { webhookRoutes } from "./webhooks.ts";
@@ -24,7 +25,7 @@ import { missingPage, pageRoutes } from "./pages/routes.ts";
 import { READ_UNITS, WriteMeter, chargeRequest, checkWriteBudget, isBudgetedWrite, meteredDb, pruneUsage, writeMetrics } from "./limits.ts";
 import { billingEnabled, countUncountedWords, forgetWordsCursor, pruneBillingEvents, recountWords, wordsPerRun } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
-import { ApiError, VERSION, json } from "./util.ts";
+import { ApiError, VERSION, err, json } from "./util.ts";
 
 export const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -116,6 +117,16 @@ app.onError((e, c) => {
 });
 
 app.get("/v1/health", (c) => json({ ok: true, version: VERSION }));
+// Whether the database answers too, for whoever watches the instance from outside: /v1/health never asks it.
+app.get("/v1/health/db", async (c) => {
+  try {
+    await c.env.DB.prepare("SELECT id FROM projects LIMIT 1").first();
+  } catch (e) {
+    console.error(JSON.stringify({ level: "error", message: "the database does not answer", error: e instanceof Error ? e.message : String(e) }));
+    throw err(503, "database_unavailable", "The database does not answer");
+  }
+  return json({ ok: true });
+});
 app.get("/v1/openapi.json", (c) => json(openApiDocument(new URL(c.req.url).origin)));
 app.get("/v1/me", meHandler);
 app.delete("/v1/me", deleteAccountHandler);
@@ -128,6 +139,7 @@ app.route("/v1/auth", authRoutes);
 app.route("/v1/oauth", oauthApiRoutes);
 app.route("/v1/projects", projectRoutes);
 app.route("/v1/projects", catalogRoutes);
+app.route("/v1/projects", glossaryRoutes);
 app.route("/v1/projects", transferRoutes);
 app.route("/v1/projects", screenshotRoutes);
 app.route("/v1/projects", webhookRoutes);

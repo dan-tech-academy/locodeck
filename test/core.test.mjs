@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { STATE, d1 } from "./local-d1.mjs";
 import { bulkUpsertTranslations, writeCells } from "../worker/core.ts";
-import { deleteNotedImages } from "../worker/deletion.ts";
+import { deleteNotedImages, deleteProjects } from "../worker/deletion.ts";
 import {
   applySubscription,
   countUncountedWords,
@@ -1228,13 +1228,14 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
 const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  const [{ Hono }, { transferRoutes }, { catalogRoutes }, { billingRoutes }] = await Promise.all([
+  const [{ Hono }, { transferRoutes }, { catalogRoutes }, { glossaryRoutes }, { billingRoutes }] = await Promise.all([
     import("hono"),
     import("../worker/routes/transfer.ts"),
     import("../worker/routes/catalog.ts"),
+    import("../worker/routes/glossary.ts"),
     import("../worker/billing.ts"),
   ]);
-  routeModules = { Hono, transferRoutes, catalogRoutes, billingRoutes };
+  routeModules = { Hono, transferRoutes, catalogRoutes, glossaryRoutes, billingRoutes };
 }
 
 // Workers AI as the route calls it: the answer for a source text, `vi: <text>` unless `answers`
@@ -1455,6 +1456,54 @@ test("automatic translation leaves a language missing when no app could show the
   const texts = db.sqlite.prepare("SELECT l.tag, t.text FROM translations t JOIN languages l ON l.id = t.language_id WHERE l.is_base = 0").all().map((r) => ({ ...r }));
   assert.deepEqual(texts, [{ tag: calls[1], text: "good" }]);
   assert.deepEqual([balances(db).plan_credits, charsUsed(db)], [98, "one two".length]);
+});
+
+// ---------- glossary ----------
+
+const setGlossary = (db, body) => inProject(routeModules.glossaryRoutes, db, model(), "PATCH", "/glossary", body);
+const entryOf = (res, term) => res.body.data.find((entry) => entry.term === term);
+// another request adds an entry, as worker/routes/glossary.ts does
+const theirEntry = (db, term, note = "theirs") => {
+  db.prepare("UPDATE projects SET glossary_revision = glossary_revision + 1").run();
+  db.prepare("INSERT INTO glossary_terms (id, project_id, term, note) VALUES (?, 'project-1', ?, ?)").run(`their-${term}`, term, note);
+};
+
+test("a glossary change that another request overtakes is made to the glossary as it is by then", { skip: NO_ROUTE }, async () => {
+  // the first batch reads and the second writes: they add the same term in between, in other letters
+  const db = database((sqlite, batch) => batch === 2 && theirEntry(sqlite, "ĐÈN"));
+  const res = await setGlossary(db, { set: [{ term: "đèn", translations: { vi: "đèn" } }, { term: "ga" }] });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(db.batches(), 4, "read, refused, read again, written");
+  const { id, note, translations } = entryOf(res, "ĐÈN");
+  assert.deepEqual([id, note, translations], ["their-ĐÈN", "theirs", { vi: "đèn" }]);
+  assert.equal(res.body.data.length, 2);
+
+  // others that never stop: 409, and nothing of the change is there
+  const busy = database((sqlite, batch) => batch % 2 === 0 && theirEntry(sqlite, `their ${batch}`));
+  const refused = await setGlossary(busy, { set: [{ term: "mine" }] });
+  assert.deepEqual([refused.status, refused.body.error.code], [409, "conflict"]);
+  assert.equal(busy.sqlite.prepare("SELECT COUNT(*) AS n FROM glossary_terms WHERE term = 'mine'").get().n, 0);
+});
+
+test("a language that is deleted while the glossary gets texts in it leaves none behind", { skip: NO_ROUTE }, async () => {
+  const db = database((sqlite, batch) => {
+    if (batch !== 2) return;
+    sqlite.exec("UPDATE projects SET glossary_revision = glossary_revision + 1; DELETE FROM languages WHERE id = 'lang-vi'");
+  });
+  const res = await setGlossary(db, { set: [{ term: "ga", translations: { vi: "ga" } }] });
+  assert.deepEqual([res.status, res.body.error.code], [404, "not_found"]);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM glossary_terms").get().n, 0);
+});
+
+test("a deleted project leaves nothing of its glossary, also where the database does not cascade", { skip: NO_ROUTE }, async () => {
+  for (const scope of [{ projectId: "project-1" }, { ownerId: "user-1" }]) {
+    const db = database();
+    await setGlossary(db, { set: [{ term: "ga", translations: { vi: "ga" } }, { term: "locodeck", keep: true }] });
+    db.sqlite.exec("PRAGMA foreign_keys = OFF");
+    await db.batch(deleteProjects(db, scope));
+    const left = db.sqlite.prepare("SELECT (SELECT COUNT(*) FROM glossary_terms) + (SELECT COUNT(*) FROM glossary_translations) AS n").get().n;
+    assert.equal(left, 0);
+  }
 });
 
 test("the checks of a language go on past a text that cannot be read", { skip: NO_ROUTE }, async () => {

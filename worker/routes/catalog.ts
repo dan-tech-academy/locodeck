@@ -27,6 +27,7 @@ import {
   wordsAccount,
   wordsLimitAborted,
 } from "../plans.ts";
+import { forgetGlossaryLanguage } from "./glossary.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -185,6 +186,7 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
       )
       .bind(lang.id),
     c.env.DB.prepare("DELETE FROM translations WHERE language_id = ?").bind(lang.id),
+    ...forgetGlossaryLanguage(c.env.DB, lang),
     c.env.DB.prepare("DELETE FROM languages WHERE id = ?").bind(lang.id),
   ]);
   return json({ ok: true });
