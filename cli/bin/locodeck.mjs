@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodS
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 
-const VERSION = "0.4.1";
+const VERSION = "0.5.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -173,29 +173,32 @@ function apiErrorMessage(res, body, jsonMode) {
 
 // Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
 // failure, except for the statuses in `allow`, which the caller handles. `about` names the file the
-// request is about, for the message of a refusal.
-async function request(url, init, { baseUrl, jsonMode, allow = [], about }) {
+// request is about, for the message of a refusal, and `after` says what was done before it.
+async function request(url, init, { baseUrl, jsonMode, allow = [], about, after }) {
   requireSecureInstance(url, jsonMode);
+  const tell = (message) => (after ? `${message.replace(/\.$/, "")}. ${after}` : message);
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
       res = await fetch(url, { ...init, redirect: "manual" });
     } catch (e) {
-      die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
+      die(tell(`cannot reach ${baseUrl}: ${e.message}`), 1, jsonMode, { code: "network" });
     }
-    if (isRedirect(res)) die(redirectMessage(url, res), 2, jsonMode, { code: "redirected" });
+    if (isRedirect(res)) die(tell(redirectMessage(url, res)), 2, jsonMode, { code: "redirected" });
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
-    const message = apiErrorMessage(res, j, jsonMode);
-    if (wait === null) die(about && res.status === 400 ? `${about}: ${message}` : message, 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
+    if (wait === null) {
+      const message = apiErrorMessage(res, j, jsonMode);
+      die(tell(about && res.status === 400 ? `${about}: ${message}` : message), 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
+    }
     process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
     await sleep(wait * 1000);
   }
 }
 
 // The response body, or null for a status in `allow`.
-async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about }) {
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after }) {
   const res = await request(
     `${baseUrl}${path}`,
     {
@@ -206,7 +209,7 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { baseUrl, jsonMode, allow, about },
+    { baseUrl, jsonMode, allow, about, after },
   );
   if (!res.ok) return null;
   return raw ? res.text() : res.json().catch(() => null);
@@ -255,7 +258,8 @@ function savedKeyInstance(cfg, project, jsonMode) {
 //   browser: its own project on its own instance. When keys for the project are saved for several
 //   instances, --base-url, LOCODECK_BASE_URL or the linked project has to name one.
 // - the saved login: the instance that issued it.
-// Commands whose endpoints need a signed-in user (`user: true`) skip saved project keys.
+// Commands whose endpoints need a signed-in user (`user: true`) skip saved project keys. With a saved
+// key comes `login`, the login on the same instance if there is one, for what the key may not do.
 function resolveAuth(flags, { user = false } = {}) {
   const jsonMode = !!flags.json;
   const cfg = loadConfig();
@@ -283,7 +287,7 @@ function resolveAuth(flags, { user = false } = {}) {
     const project = contextProject(flags);
     baseUrl = trimSlash(given || linkBase || savedKeyInstance(cfg, project, jsonMode) || loginBase || DEFAULT_BASE_URL);
     const key = savedKey(cfg, baseUrl, project);
-    if (key) return { token: key, baseUrl, source: "saved-key", project };
+    if (key) return { token: key, baseUrl, source: "saved-key", project, login: baseUrl === loginBase ? cfg.token : null };
   }
   if (cfg.token && baseUrl === loginBase) return { token: cfg.token, baseUrl, source: "login" };
   if (cfg.token) {
@@ -410,13 +414,14 @@ function arbName(file) {
   }
 }
 
-function parsedFile(file) {
+function jsonOf(text) {
   try {
-    return JSON.parse(readText(file).text.replace(/^\uFEFF/, ""));
+    return JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     return null; // the instance says what is wrong with it
   }
 }
+const parsedFile = (file) => jsonOf(readText(file).text);
 
 // Where Android Studio, Xcode and Flutter keep each language. `dir` is where a project usually has
 // them, `files` lists those under it, `languages` tells which ones a file holds (null for the base
@@ -493,6 +498,211 @@ const defaultDir = (format) => APP_FILES[format]?.dir ?? "locales";
 function filesDir(format, flags, link) {
   const elsewhere = link.format !== format && (APP_FILES[format] || APP_FILES[link.format]);
   return flags.dir || (!elsewhere && link.dir) || defaultDir(format);
+}
+
+// ---------- files with more strings than one import takes ----------
+
+// The most strings an instance takes in one import (worker/routes/transfer.ts). A file with more goes
+// up in parts.
+const IMPORT_MAX = 2000;
+
+// How the files of each format come apart. `strings` lists what is a string in the file by `key`, with
+// `entries` where one makes several strings of the project, and `part` gives the file with only the
+// strings whose key `here` takes. The keys only sort the strings into parts: what they and their texts
+// mean is for the instance to read.
+const isBranch = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const keep = (object, takes) => Object.fromEntries(Object.entries(object).filter(([name]) => takes(name)));
+
+function jsonFile(data) {
+  if (!isBranch(data)) return null;
+  const under = (path, name) => (path ? `${path}.${name}` : name);
+  const leaves = (node, path) =>
+    Object.entries(node).flatMap(([name, value]) => (isBranch(value) ? leaves(value, under(path, name)) : [{ key: under(path, name) }]));
+  const prune = (node, path, here) =>
+    Object.fromEntries(
+      Object.entries(node)
+        .filter(([name, value]) => isBranch(value) || here(under(path, name)))
+        .map(([name, value]) => [name, isBranch(value) ? prune(value, under(path, name), here) : value]),
+    );
+  return { strings: leaves(data, ""), part: (here) => prune(data, "", here) };
+}
+
+function catalogFile(text) {
+  const catalog = jsonOf(text);
+  if (!isBranch(catalog?.strings)) return null;
+  return {
+    strings: Object.keys(catalog.strings).map((key) => ({ key })),
+    part: (here) => JSON.stringify({ ...catalog, strings: keep(catalog.strings, here) }),
+  };
+}
+
+// What @title says about title goes along with it, and @@locale and the like are in every part.
+function arbFile(text) {
+  const file = jsonOf(text);
+  if (!isBranch(file)) return null;
+  return {
+    strings: Object.keys(file).filter((name) => !name.startsWith("@")).map((key) => ({ key })),
+    part: (here) => JSON.stringify(keep(file, (name) => name.startsWith("@@") || here(name.replace(/^@/, "")))),
+  };
+}
+
+// In the other formats a part is the file without the strings of the other parts, so that the header
+// of a .po file, the <file> around an XLIFF unit and whatever else a string needs are in each. The
+// lines of the strings left out are there too, empty: a line that an error names is that of the file.
+const textFile = (find) => (text) => {
+  const strings = find(text);
+  const part = (here) => {
+    let out = "";
+    let at = 0;
+    for (const { key, start, end } of strings) {
+      if (here(key)) continue;
+      out += text.slice(at, start) + text.slice(start, end).replace(/[^\n]+/g, "");
+      at = end;
+    }
+    return out + text.slice(at);
+  };
+  return { strings, part };
+};
+
+function csvStrings(text) {
+  const rows = [];
+  let [start, comma, quoted] = [0, -1, false];
+  for (let at = 0; at <= text.length; at++) {
+    if (text[at] === '"') quoted = !quoted;
+    else if (text[at] === "," && !quoted && comma < 0) comma = at;
+    else if (at === text.length || (text[at] === "\n" && !quoted)) {
+      if (comma >= 0) rows.push({ start, end: at + 1, key: text.slice(start, comma).replace(/"("?)/g, "$1") });
+      [start, comma] = [at + 1, -1];
+    }
+  }
+  return rows.slice(1); // the first one names the columns
+}
+
+// An entry ends at an empty line, or where the comments, the context or the msgid of the next begin.
+function poStrings(text) {
+  const entries = [];
+  let entry = null;
+  let field = "";
+  let at = 0;
+  const close = () => {
+    // the header is the entry whose msgid is empty
+    if (entry?.key) entries.push(entry);
+    [entry, field] = [null, ""];
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const start = at;
+    at += raw.length + 1;
+    const word = /^(?:#|[a-z_]+)/.exec(line)?.[0];
+    const next = word === "#" ? entry?.ends : (word === "msgid" || word === "msgctxt") && typeof entry?.key === "string";
+    if (!line || next) close();
+    if (!line) continue;
+    entry ??= { start, end: at, key: null, ends: false };
+    entry.end = at;
+    if (word === "#") continue;
+    field = word ?? field;
+    if (field === "msgstr") entry.ends = true;
+    if (field === "msgid") entry.key = (entry.key ?? "") + line.slice(line.indexOf('"') + 1, -1);
+  }
+  close();
+  return entries;
+}
+
+const XML = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([^\s\/>!?]+)((?:"[^"]*"|'[^']*'|[^"'>])*)>/g;
+function xmlAttribute(attributes, wanted) {
+  for (const [, name, double, single] of attributes.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (name === wanted) return double ?? single;
+  return null;
+}
+
+// The elements that `keyOf` finds a key for, by their name and attributes.
+const xmlStrings = (keyOf) => (text) => {
+  const elements = [];
+  let open = null;
+  for (const { 0: token, 1: closing, 2: name, 3: attributes, index } of text.matchAll(XML)) {
+    if (!name) continue;
+    if (!open) {
+      const key = closing ? null : keyOf(name, attributes);
+      if (!key) continue;
+      open = { name, key, start: index, items: 0 };
+    } else if (name === "item" && !closing) open.items++;
+    if (name !== open.name || !(closing || attributes.endsWith("/"))) continue;
+    elements.push({ start: open.start, end: index + token.length, key: open.key, entries: name === "string-array" ? open.items : 1 });
+    open = null;
+  }
+  return elements;
+};
+
+const ANDROID_STRINGS = new Set(["string", "plurals", "string-array"]);
+const androidKey = (name, attributes) =>
+  ANDROID_STRINGS.has(name) || (name === "item" && xmlAttribute(attributes, "type") === "string") ? xmlAttribute(attributes, "name") : null;
+
+// key = value; or key; where the value may be a ( list ) or a { dictionary } with a ; of its own
+const IOS_TOKEN = /\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\/|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^'\\]*(?:\\[\s\S][^'\\]*)*'|[\w$\/:.-]+|[(){}<>;]/g;
+function iosStrings(text) {
+  const pairs = [];
+  let [start, key, depth] = [0, null, 0];
+  for (const { 0: token, index } of text.matchAll(IOS_TOKEN)) {
+    if (token.startsWith("//") || token.startsWith("/*")) continue;
+    if ("({<".includes(token)) depth++;
+    else if (")}>".includes(token)) depth--;
+    else if (token !== ";") key ??= token.replace(/^["']|["']$/g, "");
+    else if (depth === 0) {
+      const end = index + 1;
+      if (key !== null) pairs.push({ start, end, key });
+      [start, key] = [end, null];
+    }
+  }
+  return pairs;
+}
+
+const LARGE_FILES = new Map([
+  ["json", jsonFile],
+  ["flat-json", jsonFile],
+  ["csv", textFile(csvStrings)],
+  ["po", textFile(poStrings)],
+  ["xliff", textFile(xmlStrings((name, attributes) => (name === "trans-unit" ? xmlAttribute(attributes, "id") : null)))],
+  ["android-xml", textFile(xmlStrings(androidKey))],
+  ["ios-strings", textFile(iosStrings)],
+  ["xcstrings", catalogFile],
+  ["arb", arbFile],
+]);
+
+// What to send for a file, one import each. Strings with the same key go into the same part, in their
+// order, so the instance decides between them as it does in a whole file. A file that cannot be read
+// here goes up as it is, and the instance says what is wrong with it.
+function importParts(format, data) {
+  const file = LARGE_FILES.get(format)?.(data);
+  if (!file) return [data];
+  const sizes = new Map();
+  for (const { key, entries = 1 } of file.strings) sizes.set(key, (sizes.get(key) ?? 0) + entries);
+  const partOf = new Map();
+  let [last, room] = [0, IMPORT_MAX];
+  for (const [key, size] of sizes) {
+    if (size > room && room < IMPORT_MAX) [last, room] = [last + 1, IMPORT_MAX];
+    partOf.set(key, last);
+    room -= size;
+  }
+  if (last === 0) return [data];
+  return Array.from({ length: last + 1 }, (_, n) => file.part((key) => (partOf.get(key) ?? 0) === n));
+}
+
+// The answers to the parts of a file, as one import of the whole file would answer.
+function wholeAnswer([first, ...others]) {
+  if (!others.length) return first;
+  const all = { ...first };
+  for (const answer of others) {
+    for (const [name, value] of Object.entries(answer)) if (typeof value === "number") all[name] = (all[name] ?? 0) + value;
+    if (answer.new_keys) all.new_keys = [...all.new_keys, ...answer.new_keys];
+    if (answer.absent_keys) {
+      // what one part lacks may be in another
+      const absent = new Set(answer.absent_keys);
+      all.absent_keys = all.absent_keys.filter((key) => absent.has(key));
+    }
+    if (answer.left_out) all.left_out = [...(all.left_out ?? []), ...answer.left_out];
+  }
+  // what stands around the strings is in every part, and is named once
+  if (all.left_out) all.left_out = [...new Map(all.left_out.map((it) => [JSON.stringify([it.key, it.language, it.reason]), it])).values()];
+  return all;
 }
 
 // What a file of the app or the project had no place for, below the line about the file.
@@ -1171,15 +1381,34 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   }
 
   // all files are read first, so one that cannot be parsed stops the push before it wrote anything
-  files = files.map((f) => ({ ...f, ...readEntries(f.file, app ? format : fileFormat(f.file, flags.format, linkedFormat), jsonMode) }));
-  const send = (f, options) =>
-    call("POST", `${api}/import`, {
-      token,
-      baseUrl,
-      jsonMode,
-      about: f.file,
-      body: { language: f.lang, format: f.format, namespace, data: f.data, ...options },
-    });
+  files = files.map((f) => {
+    const { format: as, data } = readEntries(f.file, app ? format : fileFormat(f.file, flags.format, linkedFormat), jsonMode);
+    return { ...f, format: as, parts: importParts(as, data) };
+  });
+  for (const [file, parts] of new Map(files.map((f) => [f.file, f.parts.length]))) {
+    if (parts > 1) process.stderr.write(`note: ${file} has more than ${IMPORT_MAX} strings, so it goes up in ${parts} parts\n`);
+  }
+  const send = async (f, options) => {
+    const answers = [];
+    for (const data of f.parts) {
+      const sent = answers.length;
+      const strings = answers.reduce((n, answer) => n + answer.total_entries, 0);
+      const after =
+        `${sent} of the ${f.parts.length} parts of ${f.file} ${sent === 1 ? "is" : "are"} in, with ${count(strings, "string")}. ` +
+        "Run the same push again for the rest: what is in stays as it is";
+      answers.push(
+        await call("POST", `${api}/import`, {
+          token,
+          baseUrl,
+          jsonMode,
+          about: f.file,
+          after: sent && !options.dry_run ? after : undefined,
+          body: { language: f.lang, format: f.format, namespace, data, ...options },
+        }),
+      );
+    }
+    return wholeAnswer(answers);
+  };
 
   // --prune: the keys that the file of the base language does not have, listed before anything is
   // written and deleted by name once every file went through. Keys created meanwhile are not on it.
@@ -1299,51 +1528,112 @@ function deferredNote(count, res, baseUrl) {
   );
 }
 
+// The most calls of one run, and the most strings one call takes.
+const TRANSLATE_CALLS = 50;
+const TRANSLATE_KEYS = 100;
+
 commands.translate = async ({ flags, jsonMode }) => {
-  const { token, baseUrl } = resolveAuth(flags);
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
   const lang = flags.lang;
   if (!lang) die("usage: locodeck translate --lang <tag> [--namespace ns]", 2, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace || "default";
+  const api = `/v1/projects/${encodeURIComponent(project)}`;
 
-  let total = 0;
-  let rounds = 0;
-  for (;;) {
-    const res = await call("POST", `/v1/projects/${encodeURIComponent(project)}/translate`, {
-      token,
-      baseUrl,
-      jsonMode,
-      body: { language: lang, namespace, limit: 100 },
-    });
-    total += res.translated;
-    rounds++;
-    // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
-    // the AI credits of the project's owner ran short: another call would fail
-    const deferred = res.deferred_keys ?? [];
-    if (res.remaining_missing === 0 || res.translated === 0 || deferred.length || rounds >= 50) {
-      out(
-        {
-          language: lang,
-          namespace,
-          translated: total,
-          remaining_missing: res.remaining_missing,
-          failed_keys: res.failed_keys,
-          deferred_keys: deferred,
-          mt_quota: res.mt_quota,
-          credits: res.credits ?? null,
-        },
-        jsonMode,
-      );
-      if (!jsonMode) {
-        process.stdout.write(
-          `${lang}: ${total} translated, ${res.remaining_missing} still missing\n`,
-        );
-        if (deferred.length) process.stderr.write(deferredNote(deferred.length, res, baseUrl));
-      }
-      return;
+  // A key from `login --project` may read and write but not translate. Where the instance refuses a
+  // saved key for that, the login on this machine takes its place. A key given for this run is not
+  // swapped for the login, which nobody asked to use: the message says what to do.
+  let token = auth.token;
+  const translate = async (body) => {
+    const asLogin = token === auth.login;
+    const res = await request(
+      `${baseUrl}${api}/translate`,
+      { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) },
+      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404] : [403] },
+    );
+    if (res.ok) return res.json();
+    const answer = await res.json().catch(() => null);
+    const message = apiErrorMessage(res, answer, jsonMode);
+    // refused for another reason than what the key may do, such as a paused seat
+    if (!asLogin && answer?.error?.code !== "forbidden") die(message, 1, jsonMode, { code: answer?.error?.code || "http", details: answer?.error?.details });
+    if (!asLogin && auth.login) {
+      token = auth.login;
+      return translate(body);
     }
+    const on = baseUrl === DEFAULT_BASE_URL ? "" : ` --base-url ${baseUrl}`;
+    const saved = `the key saved for project '${project}' on ${baseUrl} may not translate`;
+    const why = asLogin ? `${saved}, and your login was refused (${message})` : auth.source === "saved-key" ? saved : `${message}. Pass a key that has it, or pass none`;
+    die(
+      `${why}: sign in to your account with \`locodeck login --email <email>${on}\`, or save a key that has the translate scope ` +
+        `with \`locodeck login --api-key <key> --project ${project}${on}\``,
+      1,
+      jsonMode,
+      { code: "forbidden" },
+    );
+  };
+
+  const failed = new Set();
+  let total = 0;
+  let calls = 0;
+  let res;
+  // One call. Tells whether another one can do more: deferred keys mean today's machine translation
+  // limit is reached, or, on an instance with plans, the AI credits of the project's owner ran short.
+  const run = async (what) => {
+    res = await translate({ language: lang, namespace, ...what });
+    calls++;
+    total += res.translated;
+    for (const key of res.failed_keys ?? []) failed.add(key);
+    return res.remaining_missing > failed.size && !res.deferred_keys?.length && calls < TRANSLATE_CALLS;
+  };
+
+  // The instance picks what is missing, in the same order each time. Strings that failed would come
+  // first again, and keep it from the ones behind them. So once some have failed, the others are
+  // looked up and asked for by name, each of them once. Looking up needs the read scope: without it
+  // the instance goes on picking for as long as that brings something.
+  let more = await run({ limit: TRANSLATE_KEYS });
+  let mayRead = true;
+  let cursor = null;
+  while (more) {
+    if (!failed.size || !mayRead) {
+      more = res.translated > 0 && (await run({ limit: TRANSLATE_KEYS }));
+      continue;
+    }
+    const qs = new URLSearchParams({ languages: lang, namespace, missing: "1", limit: String(TRANSLATE_KEYS), ...(cursor ? { cursor } : {}) });
+    const page = await call("GET", `${api}/translations/matrix?${qs}`, { token, baseUrl, jsonMode, allow: [403] });
+    mayRead = page !== null;
+    if (!page) continue;
+    // a key without a base text is missing too, but there is nothing to translate
+    const keys = page.data.filter((row) => row.base_text && !failed.has(row.key)).map((row) => row.key);
+    if (keys.length) more = await run({ keys });
+    cursor = page.next_cursor;
+    if (!cursor) break;
   }
+
+  const deferred = res.deferred_keys ?? [];
+  const names = [...failed];
+  out(
+    {
+      language: lang,
+      namespace,
+      translated: total,
+      remaining_missing: res.remaining_missing,
+      failed_keys: names,
+      deferred_keys: deferred,
+      mt_quota: res.mt_quota,
+      credits: res.credits ?? null,
+    },
+    jsonMode,
+  );
+  if (jsonMode) return;
+  process.stdout.write(`${lang}: ${total} translated, ${res.remaining_missing} still missing\n`);
+  if (names.length) {
+    process.stdout.write(`${count(names.length, "key")} could not be translated. Another run tries again:\n`);
+    for (const key of names.slice(0, LEFT_OUT_SHOWN)) process.stdout.write(`  ${key}\n`);
+    if (names.length > LEFT_OUT_SHOWN) process.stdout.write(`  and ${names.length - LEFT_OUT_SHOWN} more, which --json lists\n`);
+  }
+  if (deferred.length) process.stderr.write(deferredNote(deferred.length, res, baseUrl));
 };
 
 commands.qa = async ({ flags, jsonMode }) => {
@@ -1353,16 +1643,22 @@ commands.qa = async ({ flags, jsonMode }) => {
   if (!lang) die("usage: locodeck qa --lang <tag> [--namespace ns]", 2, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
-  const qs =
-    `?language=${encodeURIComponent(lang)}` +
-    (namespace ? `&namespace=${encodeURIComponent(namespace)}` : "");
-  const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa${qs}`, { token, baseUrl, jsonMode });
-  if (jsonMode) return out(res, jsonMode);
-  if (res.data.length === 0) {
+  // a page of 200 findings looks at up to 1,000 keys, so a large project takes few requests
+  const data = [];
+  let res;
+  let cursor = null;
+  do {
+    const qs = new URLSearchParams({ language: lang, limit: "200", ...(namespace ? { namespace } : {}), ...(cursor ? { cursor } : {}) });
+    res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa?${qs}`, { token, baseUrl, jsonMode });
+    data.push(...res.data);
+    cursor = res.next_cursor;
+  } while (cursor);
+  if (jsonMode) return out({ ...res, data }, jsonMode);
+  if (data.length === 0) {
     process.stdout.write(`no issues for ${lang}\n`);
     return;
   }
-  for (const row of res.data) {
+  for (const row of data) {
     process.stdout.write(`${row.key} [${row.language}]\n`);
     for (const i of row.issues) process.stdout.write(`  ${i.code}: ${i.detail}\n`);
   }
@@ -1521,6 +1817,13 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
 // For agents that launch MCP servers as local commands (Claude Desktop, Cursor, Windsurf, ...).
 // Reads newline-delimited JSON-RPC on stdin, posts each message to <base-url>/mcp with the
 // saved login or API key, and writes the replies to stdout. Logs go to stderr only.
+// A client of protocol version 2026-07-28 or later names the version in every message, where one of an
+// earlier version settles it in `initialize`. Over HTTP the same goes into headers, along with the
+// method and the name of a tool; a name that is not plain ASCII goes there in Base64.
+const namedVersion = (msg) => msg?.params?._meta?.["io.modelcontextprotocol/protocolVersion"];
+const plainHeader = (text) => /^[!-~]([ -~]*[!-~])?$/.test(text) && !text.startsWith("=?base64?");
+const headerText = (text) => (plainHeader(text) ? text : `=?base64?${Buffer.from(text).toString("base64")}?=`);
+
 commands.mcp = async ({ flags }) => {
   const { token, baseUrl, source, project } = resolveAuth({ ...flags, json: false });
   const endpoint = `${baseUrl}/mcp`;
@@ -1538,6 +1841,8 @@ commands.mcp = async ({ flags }) => {
   const log = (msg) => process.stderr.write(`[locodeck mcp] ${msg}\n`);
   const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
   let protocolVersion = null;
+  // the running requests of clients that name the version, by id: each with a function that ends it
+  const running = new Map();
 
   const failAll = (requests, message) => {
     for (const r of requests) write({ jsonrpc: "2.0", id: r.id, error: { code: -32603, message } });
@@ -1584,6 +1889,14 @@ commands.mcp = async ({ flags }) => {
       (m) => m && typeof m.method === "string" && (typeof m.id === "string" || typeof m.id === "number"),
     );
     const answered = new Set();
+    const named = namedVersion(msg);
+    const control = new AbortController();
+    if (msg?.method === "notifications/cancelled" && running.has(msg.params?.requestId)) {
+      // such a client wants to hear nothing more of the request, and over HTTP closing it cancels it
+      running.get(msg.params.requestId)();
+      return;
+    }
+    if (named && requests.length) running.set(msg.id, () => control.abort());
     try {
       const headers = {
         "content-type": "application/json",
@@ -1591,26 +1904,32 @@ commands.mcp = async ({ flags }) => {
         authorization: `Bearer ${token}`,
         "user-agent": `locodeck-cli/${VERSION}`,
       };
-      if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
+      if (named) {
+        headers["mcp-protocol-version"] = named;
+        headers["mcp-method"] = msg.method;
+        if (msg.method === "tools/call" && typeof msg.params.name === "string") headers["mcp-name"] = headerText(msg.params.name);
+      } else if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
       let res;
       let text;
       // an error the server sent outside JSON-RPC, such as a rate limit: { error: { code, message } }
       let failure = null;
       for (let attempt = 0; ; attempt++) {
+        let late = false;
+        const timer = setTimeout(() => {
+          late = true;
+          control.abort();
+        }, MCP_REQUEST_TIMEOUT_MS);
         try {
-          res = await fetch(endpoint, {
-            method: "POST",
-            headers,
-            body: line,
-            redirect: "manual",
-            signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS),
-          });
+          res = await fetch(endpoint, { method: "POST", headers, body: line, redirect: "manual", signal: control.signal });
           text = await res.text();
         } catch (e) {
-          const why = e?.name === "TimeoutError" ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
+          if (control.signal.aborted && !late) return; // cancelled
+          const why = late ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
           log(`request to ${endpoint} failed: ${why}`);
           failAll(requests, `Request to ${endpoint} failed: ${why}`);
           return;
+        } finally {
+          clearTimeout(timer);
         }
         try {
           failure = res.ok ? null : JSON.parse(text);
@@ -1624,7 +1943,10 @@ commands.mcp = async ({ flags }) => {
       }
       const contentType = res.headers.get("content-type") || "";
       const replies = parseReplies(text, contentType);
-      if (!res.ok) {
+      // for a client that names the version, a refusal has an HTTP status of its own, and says what the
+      // client needs to go on, such as the versions that are spoken here
+      const refusal = named && requests.length ? replies.find((r) => r.error && r.id === msg.id) : undefined;
+      if (!res.ok && !refusal) {
         const first = replies[0] || {};
         let message = first.error?.message || failure?.error?.message || `HTTP ${res.status}`;
         if (res.status === 401) message = `Unauthorized (${message}). ${unauthorizedHint}`;
@@ -1650,6 +1972,8 @@ commands.mcp = async ({ flags }) => {
     } catch (e) {
       log(`unexpected error: ${e.message}`);
       failAll(requests.filter((q) => !answered.has(q.id)), `Unexpected error in the bridge: ${e.message}`);
+    } finally {
+      if (named) running.delete(msg.id);
     }
   }
 
@@ -1704,8 +2028,8 @@ commands:
     --dry-run                                        show what a push would do and change nothing
   keys [--q text] [--namespace ns]                   list keys
   stats                                              per-language completion
-  translate --lang vi                                machine-translate missing keys (loops until done)
-  qa --lang vi                                       report QA issues (placeholder/brace/trailing-space mismatches)
+  translate --lang vi                                machine-translate missing keys, and name those that fail
+  qa --lang vi                                       report QA issues of every key (placeholder/brace/trailing-space mismatches)
   settings --auto-mt on|off                          auto machine-translate on base-language edits
   set <key> --lang vi --text "..."                   upsert one translation
   review <key> approve|reject --lang vi              review workflow state transition

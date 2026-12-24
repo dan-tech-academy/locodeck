@@ -4,7 +4,7 @@ description: Push app strings from your repository and pull translations back wi
 heading: Init. Push. Pull.
 label: CLI
 summary: Your files, in sync from a terminal.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/cli, /docs/quick-start, /features/github-actions
 art: terminal
 ---
@@ -46,7 +46,7 @@ Pushing the same files twice reports everything as `unchanged`.
 
 - `locodeck stats` shows how complete each language is.
 - `locodeck qa --lang ja` lists lost placeholders.
-- `locodeck translate --lang ja` fills gaps by machine. It needs a key with the `translate` scope, which the one from `login --project` does not have. The Fill button in the dashboard does the same.
+- `locodeck translate --lang ja` fills gaps by machine. It uses your login, or a key with the `translate` scope, which the one from `login --project` does not have. The Fill button in the dashboard does the same.
 - `locodeck review stop.next approve --lang ja` approves one string.
 - `locodeck shot stop.next --file stop.png` pins a screenshot to a string.
 
@@ -68,4 +68,4 @@ Set `LOCODECK_API_KEY`, `LOCODECK_PROJECT` and `LOCODECK_BASE_URL`, and skip the
 
 ### Is there a size limit?
 
-A file can hold up to 2,000 strings per push. Split larger ones and give each part a `--namespace`.
+Not for a file. `push` sends one with more than 2,000 strings in parts and answers as for one. If it stops half-way, run it again: what is in stays.

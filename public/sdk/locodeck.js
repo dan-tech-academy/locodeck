@@ -12,7 +12,7 @@
  *       namespace: "default",       // optional
  *       edit: true,                 // Alt + click any translated text to edit it
  *     });
- *     await Locodeck.load();        // fetch + apply to all [data-lk] elements
+ *     Locodeck.load();              // fetch + apply to all [data-lk] elements
  *   </script>
  *
  * Markup: <span data-lk="home.title">Fallback text</span>
@@ -395,7 +395,7 @@
   }
 
   window.Locodeck = {
-    version: "0.3.0",
+    version: "0.5.0",
     init: init,
     load: load,
     t: t,

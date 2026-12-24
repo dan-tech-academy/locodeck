@@ -356,6 +356,26 @@ test("locodeck mcp bridges a local MCP client to the instance", async () => {
   await rejected.close().catch(() => {});
 });
 
+// What `locodeck mcp` writes for these messages, once it has read them all.
+const throughBridge = (messages, { base, key }) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, "mcp"], {
+      env: { HOME: mkdtempSync(join(tmpdir(), "locodeck-bridge-")), LOCODECK_BASE_URL: base, LOCODECK_API_KEY: key },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`the bridge did not finish; output so far: ${out}`));
+    }, 20_000);
+    child.on("exit", () => {
+      clearTimeout(timer);
+      resolve(out.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
+    });
+    child.stdin.end(messages.map((m) => JSON.stringify(m)).join("\n") + "\n");
+  });
+
 test("locodeck mcp answers every request, even when the server does not", async () => {
   // a stand-in for a wrong base URL or a failing network, one behavior per request
   let mode = "html";
@@ -378,25 +398,7 @@ test("locodeck mcp answers every request, even when the server does not", async 
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const home = mkdtempSync(join(tmpdir(), "locodeck-bridge-"));
-  const bridge = (messages) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [CLI, "mcp"], {
-        env: { HOME: home, LOCODECK_BASE_URL: `http://127.0.0.1:${server.address().port}`, LOCODECK_API_KEY: "ldk_prj_stand_in" },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      let out = "";
-      child.stdout.on("data", (d) => (out += d));
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(new Error(`the bridge did not finish; output so far: ${out}`));
-      }, 20_000);
-      child.on("exit", () => {
-        clearTimeout(timer);
-        resolve(out.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
-      });
-      child.stdin.end(messages.map((m) => JSON.stringify(m)).join("\n") + "\n");
-    });
+  const bridge = (messages) => throughBridge(messages, { base: `http://127.0.0.1:${server.address().port}`, key: "ldk_prj_stand_in" });
   try {
     mode = "html";
     const [html] = await bridge([{ jsonrpc: "2.0", id: 1, method: "ping" }]);
@@ -1500,4 +1502,278 @@ test("cli push --file takes a .po file in a repository linked to JSON files", as
   const error = JSON.parse(plural.stdout).error;
   assert.equal(error.code, "validation");
   assert.match(error.message, /Gettext plural entries are not supported/);
+});
+
+// A request of protocol version 2026-07-28, which says in its body what it speaks.
+const modernRequest = (id, method, params = {}, version = "2026-07-28") => ({
+  jsonrpc: "2.0",
+  id,
+  method,
+  params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} } },
+});
+
+test("locodeck mcp takes clients of protocol version 2026-07-28 too, which open without a handshake", async () => {
+  const { body } = await api("/v1/projects/cli-demo/api-keys", { method: "POST", token: state.token, body: { name: "modern agent", scopes: "read" } });
+  const replies = await throughBridge(
+    [
+      modernRequest(1, "server/discover"),
+      modernRequest(2, "tools/list"),
+      modernRequest(3, "tools/call", { name: "get_project", arguments: {} }),
+      modernRequest(4, "tools/call", { name: "dịch", arguments: {} }),
+      modernRequest(5, "ping"),
+      modernRequest(6, "server/discover", {}, "2099-01-01"),
+      // a client of an earlier version is still answered in its own way
+      { jsonrpc: "2.0", id: 7, method: "ping" },
+    ],
+    { base: BASE, key: body.key },
+  );
+  const reply = new Map(replies.map((r) => [r.id, r]));
+  assert.deepEqual([...reply.keys()].sort(), [1, 2, 3, 4, 5, 6, 7]);
+  assert.ok(reply.get(1).result.supportedVersions.includes("2026-07-28"));
+  assert.ok(reply.get(2).result.tools.length > 0);
+  assert.equal(reply.get(3).result.structuredContent.slug, "cli-demo");
+  assert.match(reply.get(4).error.message, /Unknown tool: dịch/);
+  // what the server refuses reaches the client as it is: this is how it learns what is spoken here
+  assert.equal(reply.get(5).error.code, -32601);
+  assert.equal(reply.get(6).error.code, -32022);
+  assert.ok(reply.get(6).error.data.supported.includes("2025-11-25"));
+  assert.deepEqual(reply.get(7), { jsonrpc: "2.0", id: 7, result: {} });
+
+  const [refused] = await throughBridge([modernRequest(1, "server/discover")], { base: BASE, key: "ldk_prj_not_a_real_key" });
+  assert.match(refused.error.message, /^Unauthorized .*Run 'locodeck login'/);
+});
+
+test("locodeck mcp writes nothing more for a request that a client of 2026-07-28 cancelled", async () => {
+  // never answers a tool call
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const { id, method } = JSON.parse(body);
+      if (method === "tools/call") return;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: {} }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const replies = await throughBridge(
+      [
+        modernRequest("slow", "tools/call", { name: "translate_missing", arguments: {} }),
+        { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "slow" } },
+        modernRequest("next", "tools/list"),
+      ],
+      { base: `http://127.0.0.1:${server.address().port}`, key: "ldk_prj_stand_in" },
+    );
+    assert.deepEqual(replies.map((r) => r.id), ["next"]);
+  } finally {
+    server.close();
+  }
+});
+
+// ---------- commands that take more than one request ----------
+
+test("cli qa checks every key of a project, however many there are", async () => {
+  await api("/v1/projects", { method: "POST", token: state.token, body: { name: "CLI QA", slug: "cli-qa", base_language: "en" } });
+  await api("/v1/projects/cli-qa/languages", { method: "POST", token: state.token, body: { tag: "vi", name: "Tiếng Việt" } });
+  const names = Array.from({ length: 1100 }, (_, i) => `k${String(i).padStart(4, "0")}`);
+  const load = (language, text) =>
+    api("/v1/projects/cli-qa/import", { method: "POST", token: state.token, body: { language, format: "flat-json", data: Object.fromEntries(names.map((key) => [key, text(key)])) } });
+  assert.equal((await load("en", () => "Hi {name}")).status, 200);
+  // one lost placeholder at the start, one at the very end, and more findings in between than a page holds
+  const lost = ["k0000", ...names.slice(300, 560), "k1099"];
+  assert.equal((await load("vi", (key) => (lost.includes(key) ? "Chào" : "Chào {name}"))).status, 200);
+
+  const report = cliJson(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir);
+  assert.deepEqual(Object.keys(report), ["language", "data", "next_cursor"]);
+  assert.deepEqual([report.language, report.next_cursor], ["vi", null]);
+  assert.deepEqual(report.data.map((row) => row.key), lost);
+  assert.deepEqual(report.data[0].issues, [{ code: "missing_placeholder", detail: "{name}" }]);
+  const shown = cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir);
+  assert.ok(shown.stdout.endsWith("k1099 [vi]\n  missing_placeholder: {name}\n"), shown.stdout.slice(-200));
+
+  assert.equal((await load("vi", () => "Chào {name}")).status, 200);
+  assert.equal(cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir).stdout, "no issues for vi\n");
+});
+
+// An instance with a project whose strings are translated as the real one does it: `strings` are all
+// missing at first, in the order it takes them, and those that `fails` picks never get a text. `may`
+// says what each credential can do there.
+async function translating({ strings, fails = () => false, may, budget = Infinity }) {
+  const missing = new Set(strings);
+  const calls = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const url = new URL(req.url, "http://x");
+      const credential = req.headers.authorization?.slice("Bearer ".length);
+      const answer = (status, data) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(data));
+      };
+      const refuse = (status, code, message) => answer(status, { error: { code, message } });
+      const what = url.pathname.split("/").at(-1);
+      calls.push({ what, credential, ...(body ? { body: JSON.parse(body) } : {}) });
+      const scopes = may[credential];
+      if (!scopes) return refuse(401, "unauthorized", "Missing or invalid credentials");
+      if (scopes === "no access") return refuse(404, "not_found", "Project not found");
+      if (scopes === "paused") return refuse(403, "seat_suspended", "The seat is paused");
+      const scope = what === "translate" ? "translate" : "read";
+      if (!scopes.includes(scope)) return refuse(403, "forbidden", `API key lacks the '${scope}' scope`);
+      if (what === "matrix") {
+        const [limit, after] = [Number(url.searchParams.get("limit")), url.searchParams.get("cursor") ?? ""];
+        assert.deepEqual(["languages", "namespace", "missing"].map((name) => url.searchParams.get(name)), ["vi", "default", "1"]);
+        const rows = [...missing, "no-base-text"].sort().filter((key) => key > after);
+        return answer(200, {
+          languages: ["vi"],
+          data: rows.slice(0, limit).map((key) => ({ key, base_text: key === "no-base-text" ? null : "Text" })),
+          next_cursor: rows.length > limit ? rows[limit - 1] : null,
+        });
+      }
+      const sent = JSON.parse(body);
+      const wanted = sent.keys ?? [...missing].slice(0, sent.limit);
+      const batch = wanted.slice(0, budget);
+      budget -= batch.length;
+      const failed_keys = batch.filter(fails);
+      for (const key of batch) if (!fails(key)) missing.delete(key);
+      const translated = batch.length - failed_keys.length;
+      answer(200, { language: "vi", namespace: "default", translated, failed_keys, deferred_keys: wanted.slice(batch.length), remaining_missing: missing.size, mt_quota: null, credits: null });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const home = mkdtempSync(join(tmpdir(), "locodeck-translate-"));
+  mkdirSync(join(home, ".locodeck"));
+  const saved = (config) => writeFileSync(join(home, ".locodeck", "config.json"), JSON.stringify(config));
+  const run = (args = [], vars = {}) => {
+    const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: base, ...vars };
+    if (!("LOCODECK_API_KEY" in vars)) delete env.LOCODECK_API_KEY;
+    delete env.LOCODECK_PROJECT;
+    return runNode(CLI, ["translate", "--project", "app", "--lang", "vi", ...args], { cwd: home, env });
+  };
+  // who sent each translate call
+  const senders = () => calls.splice(0).filter((c) => c.what === "translate").map((c) => c.credential);
+  return { base, calls, missing, saved, run, senders, login: { base_url: base, token: "login" }, close: () => server.close() };
+}
+
+test("translate goes on past strings that fail every time, and names them", async () => {
+  const strings = Array.from({ length: 330 }, (_, i) => `k${String(i).padStart(3, "0")}`);
+  // more of them than one call takes, in front of the others: picking what is missing never gets past them
+  const fails = (key) => key < "k120" || key === "k329";
+  const app = await translating({ strings, fails, may: { login: ["read", "write", "translate"], "translate-only": ["translate"] } });
+  try {
+    app.saved(app.login);
+    const done = await app.run(["--json"]);
+    assert.equal(done.status, 0, done.stderr);
+    const answer = JSON.parse(done.stdout);
+    const failed = strings.filter(fails);
+    assert.deepEqual([answer.translated, answer.remaining_missing], [209, 121]);
+    assert.deepEqual(answer.failed_keys.sort(), failed);
+    const tried = app.calls.filter((c) => c.what === "translate");
+    assert.ok(tried.length <= 6, `${tried.length} calls`);
+    const named = tried.flatMap((c) => c.body.keys ?? []);
+    assert.equal(new Set(named).size, named.length, "each string is asked for by name once");
+    assert.ok(!named.includes("no-base-text"));
+
+    // nothing but those is left: another run tries them again, and ends
+    app.calls.length = 0;
+    const again = await app.run();
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(
+      again.stdout,
+      `vi: 0 translated, 121 still missing\n121 keys could not be translated. Another run tries again:\n${failed.slice(0, 20).map((key) => `  ${key}\n`).join("")}  and 101 more, which --json lists\n`,
+    );
+    assert.ok(app.senders().length <= 2);
+
+    // a key that may only translate cannot look up the others: it ends there too
+    const blind = await app.run(["--api-key", "translate-only", "--json"]);
+    assert.equal(blind.status, 0, blind.stderr);
+    assert.equal(JSON.parse(blind.stdout).failed_keys.length, 100);
+    assert.ok(app.senders().length <= 2);
+  } finally {
+    app.close();
+  }
+});
+
+test("translate without failures picks what is missing, call by call, and stops at the daily limit", async () => {
+  const strings = Array.from({ length: 250 }, (_, i) => `k${i}`);
+  const app = await translating({ strings, may: { "translate-only": ["translate"] }, budget: 230 });
+  try {
+    // a CI job that has a key and nothing else
+    const done = await app.run(["--json"], { LOCODECK_API_KEY: "translate-only" });
+    assert.equal(done.status, 0, done.stderr);
+    const { translated, remaining_missing, failed_keys, deferred_keys } = JSON.parse(done.stdout);
+    assert.deepEqual([translated, remaining_missing, failed_keys, deferred_keys.length], [230, 20, [], 20]);
+    assert.deepEqual(app.calls.map((c) => [c.what, c.body.limit]), Array(3).fill(["translate", 100]));
+  } finally {
+    app.close();
+  }
+});
+
+test("translate uses the login where the saved key may not translate, and any key that may", async () => {
+  const app = await translating({
+    strings: ["a", "b"],
+    fails: () => true,
+    may: { login: ["read", "write", "translate"], approved: ["read", "write"], full: ["read", "write", "translate"], outside: "no access", paused: "paused" },
+  });
+  const keys = (key) => ({ api_keys: { [app.base]: { app: key } } });
+  const fails = async (...args) => {
+    const res = await app.run(["--json"], ...args);
+    assert.equal(res.status, 1, res.stdout);
+    return JSON.parse(res.stdout).error;
+  };
+  const ways =
+    `sign in to your account with \`locodeck login --email <email> --base-url ${app.base}\`, or save a key that has the translate scope ` +
+    `with \`locodeck login --api-key <key> --project app --base-url ${app.base}\``;
+  const refused = `the key saved for project 'app' on ${app.base} may not translate`;
+  try {
+    // the key that `login --project` saves, next to a login
+    app.saved({ ...app.login, ...keys("approved") });
+    assert.equal((await app.run()).status, 0);
+    assert.deepEqual(app.senders(), ["approved", "login"]);
+    // a key that may translate is used, wherever it comes from
+    app.saved({ ...app.login, ...keys("full") });
+    assert.equal((await app.run()).status, 0);
+    app.saved({ ...app.login, ...keys("approved") });
+    assert.equal((await app.run([], { LOCODECK_API_KEY: "full" })).status, 0);
+    assert.equal((await app.run(["--api-key", "full"])).status, 0);
+    assert.deepEqual(new Set(app.senders()), new Set(["full"]));
+
+    // a key given for this run is not swapped for the login
+    assert.deepEqual(await fails({ LOCODECK_API_KEY: "approved" }), { code: "forbidden", message: `API key lacks the 'translate' scope. Pass a key that has it, or pass none: ${ways}` });
+    assert.deepEqual(app.senders(), ["approved"]);
+    // no login, or one that is for another instance, over, or without access to the project
+    app.saved(keys("approved"));
+    assert.deepEqual(await fails(), { code: "forbidden", message: `${refused}: ${ways}` });
+    app.saved({ base_url: "https://other.example", token: "login", ...keys("approved") });
+    assert.deepEqual(await fails(), { code: "forbidden", message: `${refused}: ${ways}` });
+    assert.deepEqual(app.senders(), ["approved", "approved"], "a login goes to its own instance only");
+    app.saved({ ...app.login, token: "over", ...keys("approved") });
+    assert.equal((await fails()).message, `${refused}, and your login was refused (Missing or invalid credentials): ${ways}`);
+    app.saved({ ...app.login, token: "outside", ...keys("approved") });
+    assert.equal((await fails()).message, `${refused}, and your login was refused (Project not found): ${ways}`);
+    // refused for another reason, the answer stays what it was
+    app.saved({ ...app.login, ...keys("paused") });
+    assert.deepEqual(await fails(), { code: "seat_suspended", message: "The seat is paused" });
+  } finally {
+    app.close();
+  }
+});
+
+test("translate falls back from a key approved in the browser on the instance itself", async () => {
+  const { body } = await api("/v1/projects/cli-demo/api-keys", { method: "POST", token: state.token, body: { name: "approved", scopes: "read,write" } });
+  const home = mkdtempSync(join(tmpdir(), "locodeck-fallback-"));
+  mkdirSync(join(home, ".locodeck"));
+  const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: BASE };
+  delete env.LOCODECK_API_KEY;
+  // the base language, which nobody can translate into: the login gets that far, the key does not
+  const run = (config) => {
+    writeFileSync(join(home, ".locodeck", "config.json"), JSON.stringify(config));
+    const res = spawnSync(process.execPath, [CLI, "translate", "--project", "cli-demo", "--lang", "en", "--json"], { cwd: home, env, encoding: "utf8" });
+    return JSON.parse(res.stdout).error;
+  };
+  const api_keys = { [BASE]: { "cli-demo": body.key } };
+  assert.equal(run({ api_keys }).code, "forbidden");
+  assert.notEqual(run({ base_url: BASE, token: state.token, api_keys }).code, "forbidden");
 });

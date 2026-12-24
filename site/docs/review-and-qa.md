@@ -72,6 +72,6 @@ The checks compare each translation with the text of the base language. The proj
 
 The forms are those the language uses for the whole numbers from 0 to 200, so French is not asked for `many`, which is for millions. A form is not missing when each of its numbers has a text of its own, as `=1` can be all there is to the English `one`. The checks look at `plural` and at `selectordinal`, which has forms of its own.
 
-In a terminal, `locodeck qa --lang vi` prints the first keys with issues. With the API, `GET /v1/projects/:slug/qa?language=vi` lists them, and `missing=0` leaves out keys without a translation. An agent uses the `run_qa` tool. The base language has nothing to be compared with, so it cannot be checked.
+In a terminal, `locodeck qa --lang vi` checks every key and prints those with issues. With the API, `GET /v1/projects/:slug/qa?language=vi` lists them, and `missing=0` leaves out keys without a translation. An agent uses the `run_qa` tool. The base language has nothing to be compared with, so it cannot be checked.
 
 The checks warn and stop nothing. What is refused at once, however it comes in, is a text with braces that do not balance, or a plural, a `selectordinal` or a `select` without `other`.

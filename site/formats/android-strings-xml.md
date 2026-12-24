@@ -79,4 +79,4 @@ Good enough for a first draft. The built-in model is small and sees one string a
 
 ### How large can strings.xml be?
 
-One file can bring 2,000 strings per push. Split a larger one and push the parts with `--file`.
+With `locodeck push`, any size: more than 2,000 strings go up in parts. In the dashboard a file holds up to 2,000.

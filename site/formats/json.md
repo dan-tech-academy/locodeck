@@ -81,4 +81,4 @@ No. Convert them to JSON first, or let a coding agent do that when it [sets up t
 
 ### How many strings fit in one file?
 
-Up to 2,000 per push. Split a larger one into namespaces, each with a file of its own.
+With `locodeck push`, any number: more than 2,000 go up in parts. In the dashboard a file holds up to 2,000.

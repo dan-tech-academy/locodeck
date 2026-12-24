@@ -1,4 +1,5 @@
-// Remote MCP server (Streamable HTTP, stateless, JSON responses) at /mcp.
+// Remote MCP server (Streamable HTTP, stateless, JSON responses) at /mcp, for clients of every version of
+// the protocol up to 2026-07-28.
 //
 // Every tool runs the matching /v1 route in-process with the caller's actor, so permissions,
 // validation, webhooks and history behave exactly as they do for the REST API and the dashboard.
@@ -13,8 +14,12 @@ import { VERSION, json } from "./util.ts";
 type Env = { Bindings: Bindings; Variables: Variables };
 export type Dispatch = (req: Request) => Promise<Response>;
 
-export const MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const LATEST_PROTOCOL_VERSION = MCP_PROTOCOL_VERSIONS[0];
+// Up to 2025-11-25 a client opens with `initialize`, which settles the version. From 2026-07-28 on there
+// is no handshake: every request names its version and what the client can do, in its headers and in
+// params._meta. This server keeps nothing between requests, so it speaks both ways at one address.
+const HANDSHAKE_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const REQUEST_VERSIONS = ["2026-07-28"];
+export const MCP_PROTOCOL_VERSIONS = [...REQUEST_VERSIONS, ...HANDSHAKE_VERSIONS];
 // A request without MCP-Protocol-Version comes from a client that predates the header.
 const VERSION_WITHOUT_HEADER = "2025-03-26";
 
@@ -23,6 +28,14 @@ const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 const INTERNAL_ERROR = -32603;
+// from version 2026-07-28
+const HEADER_MISMATCH = -32020;
+const UNSUPPORTED_PROTOCOL_VERSION = -32022;
+
+// what a request and an answer say of themselves in _meta, from version 2026-07-28
+const PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
+const SERVER_INFO = "io.modelcontextprotocol/serverInfo";
 
 const INSTRUCTIONS = [
   "locodeck is a translation management system: projects hold languages, keys (grouped in namespaces, default \"default\") and one translation per key and language.",
@@ -37,7 +50,8 @@ const INSTRUCTIONS = [
 
 type JsonRpcId = string | number;
 type RpcError = { code: number; message: string; data?: unknown };
-type RpcResponse = { jsonrpc: "2.0"; id: JsonRpcId | null; result?: unknown; error?: RpcError };
+// The id of a request that could not be read is null up to 2025-11-25, and left out (undefined) after it.
+type RpcResponse = { jsonrpc: "2.0"; id: JsonRpcId | null | undefined; result?: unknown; error?: RpcError };
 
 class RpcFailure extends Error {
   constructor(public code: number, message: string, public data?: unknown) {
@@ -53,7 +67,7 @@ class ToolFailure extends Error {
   }
 }
 
-const rpcError = (id: JsonRpcId | null, code: number, message: string, data?: unknown): RpcResponse => ({
+const rpcError = (id: JsonRpcId | null | undefined, code: number, message: string, data?: unknown): RpcResponse => ({
   jsonrpc: "2.0",
   id,
   error: data === undefined ? { code, message } : { code, message, data },
@@ -670,13 +684,28 @@ async function callTool(ctx: ToolCtx, params: Record<string, unknown>) {
   }
 }
 
+const CAPABILITIES = { tools: { listChanged: false } };
+const serverInfo = (origin: string) => ({ name: "locodeck", title: "locodeck", version: VERSION, websiteUrl: origin });
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+const idOf = (msg: unknown): JsonRpcId | null => (isObject(msg) && (typeof msg.id === "string" || typeof msg.id === "number") ? msg.id : null);
+
+// What an error in answering a request says: one meant for the client, or that something broke here.
+function failure(id: JsonRpcId, method: string, e: unknown): RpcResponse {
+  if (e instanceof RpcFailure) return rpcError(id, e.code, e.message, e.data);
+  console.error(JSON.stringify({ level: "error", where: "mcp", method, message: e instanceof Error ? e.message : String(e) }));
+  return rpcError(id, INTERNAL_ERROR, "Internal error");
+}
+
+// ---------- versions with a handshake, up to 2025-11-25 ----------
+
 async function handleMessage(ctx: ToolCtx, msg: unknown): Promise<RpcResponse | null> {
-  if (msg === null || typeof msg !== "object" || Array.isArray(msg)) {
+  if (!isObject(msg)) {
     return rpcError(null, INVALID_REQUEST, "Invalid request: expected a JSON-RPC 2.0 object");
   }
-  const m = msg as Record<string, unknown>;
+  const m = msg;
   const rawId = m.id;
-  const id: JsonRpcId | null = typeof rawId === "string" || typeof rawId === "number" ? rawId : null;
+  const id = idOf(m);
   if (m.jsonrpc !== "2.0") return rpcError(id, INVALID_REQUEST, 'Invalid request: jsonrpc must be "2.0"');
   // responses to server requests and notifications need no answer
   if (m.method === undefined) return null;
@@ -694,9 +723,9 @@ async function handleMessage(ctx: ToolCtx, msg: unknown): Promise<RpcResponse | 
       case "initialize": {
         const asked = typeof p.protocolVersion === "string" ? p.protocolVersion : "";
         result = {
-          protocolVersion: MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : LATEST_PROTOCOL_VERSION,
-          capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "locodeck", title: "locodeck", version: VERSION, websiteUrl: ctx.origin },
+          protocolVersion: HANDSHAKE_VERSIONS.includes(asked) ? asked : HANDSHAKE_VERSIONS[0],
+          capabilities: CAPABILITIES,
+          serverInfo: serverInfo(ctx.origin),
           instructions: INSTRUCTIONS,
         };
         break;
@@ -725,9 +754,83 @@ async function handleMessage(ctx: ToolCtx, msg: unknown): Promise<RpcResponse | 
     }
     return { jsonrpc: "2.0", id, result };
   } catch (e) {
-    if (e instanceof RpcFailure) return rpcError(id, e.code, e.message, e.data);
-    console.error(JSON.stringify({ level: "error", where: "mcp", method: m.method, message: e instanceof Error ? e.message : String(e) }));
-    return rpcError(id, INTERNAL_ERROR, "Internal error");
+    return failure(id, m.method, e);
+  }
+}
+
+// ---------- versions without one, from 2026-07-28 ----------
+
+// How long a client may keep an answer, in milliseconds. The tools change with a new release or with
+// what the credential may do; who the server is, with a new release only.
+const TOOLS_TTL = 5 * 60_000;
+const DISCOVER_TTL = 60 * 60_000;
+
+// The version a request names in its body, whatever that is; undefined when it names none.
+function namedVersion(msg: unknown): unknown {
+  const meta = isObject(msg) && isObject(msg.params) ? msg.params._meta : undefined;
+  return isObject(meta) ? meta[PROTOCOL_VERSION] : undefined;
+}
+
+// The text of an Mcp-Name header, which a client sends as =?base64?...?= when it is not plain ASCII.
+// Null when that cannot be read.
+function headerText(value: string): string | null {
+  if (!value.startsWith("=?base64?") || !value.endsWith("?=")) return value;
+  try {
+    const bytes = Uint8Array.from(atob(value.slice(9, -2)), (ch) => ch.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+// Answers one request. The headers repeat parts of the body for whatever stands between the client and
+// the server, so a request whose two accounts differ is refused before anything is done.
+async function handleRequest(ctx: ToolCtx, msg: unknown, header: (name: string) => string | undefined): Promise<Response> {
+  const id = idOf(msg) ?? undefined;
+  const refuse = (code: number, message: string, status = 400) => json(rpcError(id, code, message), status);
+  if (!isObject(msg)) return refuse(INVALID_REQUEST, "Invalid request: expected one JSON-RPC 2.0 object");
+  if (msg.jsonrpc !== "2.0") return refuse(INVALID_REQUEST, 'Invalid request: jsonrpc must be "2.0"');
+  const { method } = msg;
+  if (typeof method !== "string") return refuse(INVALID_REQUEST, "Invalid request: method must be a string");
+  // a notification: this version has none that a client sends over HTTP, and they get no answer
+  if (msg.id === undefined) return new Response(null, { status: 202 });
+  if (id === undefined) return refuse(INVALID_REQUEST, "Invalid request: id must be a string or number");
+
+  const params = isObject(msg.params) ? msg.params : {};
+  const meta = isObject(params._meta) ? params._meta : {};
+  const repeats = [
+    ["MCP-Protocol-Version", header("mcp-protocol-version"), meta[PROTOCOL_VERSION]],
+    ["Mcp-Method", header("mcp-method"), method],
+    ...(method === "tools/call" ? [["Mcp-Name", header("mcp-name"), params.name]] : []),
+  ] as [name: string, sent: string | undefined, inBody: unknown][];
+  for (const [name, sent, inBody] of repeats) {
+    if (sent === undefined) return refuse(HEADER_MISMATCH, `Header mismatch: the ${name} header is missing`);
+    // a body that lacks the field is told so below
+    if (typeof inBody !== "string" || (name === "Mcp-Name" ? headerText(sent) : sent) === inBody) continue;
+    return refuse(HEADER_MISMATCH, `Header mismatch: the ${name} header says '${sent}' and the body '${inBody}'`);
+  }
+  if (typeof meta[PROTOCOL_VERSION] !== "string") return refuse(INVALID_PARAMS, `Missing in params._meta: ${PROTOCOL_VERSION}`);
+  if (!isObject(meta[CLIENT_CAPABILITIES])) return refuse(INVALID_PARAMS, `Missing in params._meta: ${CLIENT_CAPABILITIES}`);
+
+  try {
+    let result: Record<string, unknown>;
+    switch (method) {
+      case "server/discover":
+        result = { supportedVersions: MCP_PROTOCOL_VERSIONS, capabilities: CAPABILITIES, instructions: INSTRUCTIONS, ttlMs: DISCOVER_TTL, cacheScope: "public" };
+        break;
+      case "tools/list":
+        // the tools depend on who asks (visibleTools)
+        result = { tools: visibleTools(ctx.actor).map(describeTool), ttlMs: TOOLS_TTL, cacheScope: "private" };
+        break;
+      case "tools/call":
+        result = await callTool(ctx, params);
+        break;
+      default:
+        return refuse(METHOD_NOT_FOUND, `Method not found: ${method}`, 404);
+    }
+    return json({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result, _meta: { [SERVER_INFO]: serverInfo(ctx.origin) } } });
+  } catch (e) {
+    return json(failure(id, method, e));
   }
 }
 
@@ -780,20 +883,27 @@ export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Re
     return res;
   }
 
-  const headerVersion = c.req.header("mcp-protocol-version");
-  if (headerVersion && !MCP_PROTOCOL_VERSIONS.includes(headerVersion)) {
-    return json(
-      rpcError(null, INVALID_REQUEST, `Unsupported MCP-Protocol-Version: ${headerVersion} (supported: ${MCP_PROTOCOL_VERSIONS.join(", ")})`),
-      400,
-    );
-  }
-
+  const headerVersion = c.req.header("mcp-protocol-version") || undefined;
   let body: unknown;
   try {
     body = JSON.parse(await c.req.text());
   } catch {
-    return json(rpcError(null, PARSE_ERROR, "Parse error: the body is not valid JSON"), 400);
+    const id = headerVersion && REQUEST_VERSIONS.includes(headerVersion) ? undefined : null;
+    return json(rpcError(id, PARSE_ERROR, "Parse error: the body is not valid JSON"), 400);
   }
+
+  const ctx: ToolCtx = { actor, origin, dispatch, db: c.env.DB, clientIp: c.req.header("cf-connecting-ip") ?? null };
+  // Header and body name the version. Where they differ, handleRequest says so, as only a client of the
+  // versions without a handshake names one in the body.
+  const inBody = namedVersion(body);
+  const differ = headerVersion !== undefined && inBody !== undefined && headerVersion !== inBody;
+  const version = headerVersion ?? inBody;
+  if (!differ && version !== undefined && !MCP_PROTOCOL_VERSIONS.includes(version as string)) {
+    const supported = MCP_PROTOCOL_VERSIONS;
+    const message = `Unsupported protocol version: ${version} (supported: ${supported.join(", ")})`;
+    return json(rpcError(idOf(body), UNSUPPORTED_PROTOCOL_VERSION, message, { supported, requested: String(version) }), 400);
+  }
+  if (differ || REQUEST_VERSIONS.includes(version as string)) return handleRequest(ctx, body, (name) => c.req.header(name) || undefined);
 
   const batch = Array.isArray(body);
   if (batch) {
@@ -805,7 +915,6 @@ export async function handleMcp(c: Context<Env>, dispatch: Dispatch): Promise<Re
     if ((body as unknown[]).length > 50) return json(rpcError(null, INVALID_REQUEST, "Batch too large (max 50)"), 400);
   }
 
-  const ctx: ToolCtx = { actor, origin, dispatch, db: c.env.DB, clientIp: c.req.header("cf-connecting-ip") ?? null };
   const responses: RpcResponse[] = [];
   for (const msg of batch ? (body as unknown[]) : [body]) {
     const r = await handleMessage(ctx, msg);
