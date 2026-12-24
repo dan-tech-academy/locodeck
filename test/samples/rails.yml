@@ -1,0 +1,30 @@
+---
+en:
+  # The name in the browser tab
+  title: Garden diary
+  hello: "Good morning, %{name}!"
+  price: "%<amount>.2f for %{what}"
+  score: "%<points>d points"
+  sale: "10% off"
+  plants: &plants
+    zero: No plants
+    one: One plant
+    other: "%{count} plants"
+  shrubs: *plants
+  errors:
+    messages:
+      blank: can't be blank
+      too_long:
+        one: is too long (maximum is 1 character)
+        other: is too long (maximum is %{count} characters)
+  date:
+    abbr_day_names: [Sun, Mon, Tue, Wed, Thu, Fri, Sat]
+    month_names:
+    - ~
+    - January
+    - February
+    order:
+    - :year
+    - :month
+  "yes": "Yes"
+  precision: 2

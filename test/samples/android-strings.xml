@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name" translatable="false">Garden</string>
+    <!-- Shown before noon -->
+    <string name="hello">Good morning, <b>%1$s</b>! It\'s day %2$d</string>
+    <plurals name="plants">
+        <item quantity="one">%d plant</item>
+        <item quantity="other">%d plants</item>
+    </plurals>
+    <string-array name="tips">
+        <item>Water early</item>
+        <item>Rest</item>
+    </string-array>
+    <string name="html"><![CDATA[<a href=\"x\">Read</a>]]></string>
+</resources>

@@ -1,0 +1,25 @@
+# Texts of the garden diary
+title: Garden diary
+hello: "Good morning, {name}!"   # shown before noon
+
+nav:
+    # the first page
+    home: Home
+    beds: 'Beds & borders, it''s all here'
+plants: "{count, plural, one {# plant} other {# plants}}"
+help: |
+    Water early.
+
+    Don't water at noon: it burns.
+note: >-
+    One long line that somebody
+    folded in the file
+tips:
+    - Water early
+    - "Rest: a lot"
+yes: Agreed
+"on": Switched on
+year: 2026
+frost: true
+empty:
+emoji: "Nice 🌱"

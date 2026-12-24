@@ -1,0 +1,8 @@
+{
+    "title": "Garden diary",
+    "nav.home": "Home",
+    "plants.count": "{count, plural, one {# plant} other {# plants}}",
+    "__proto__": "A key like any other",
+    "constructor": "Made by {name}",
+    "rtl": "مرحبا {name}"
+}

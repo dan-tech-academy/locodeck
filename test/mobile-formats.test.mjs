@@ -478,6 +478,19 @@ test("a language keeps the spelling of the catalog, and a blank file its byte or
   assert.ok(write("arb", "\uFEFF", { en: { a: "1" } }).data.startsWith("\uFEFF{\n"));
 });
 
+test("keys with names of Object.prototype are written like any other, or left out by name", () => {
+  const keys = ["__proto__", "a", "constructor", "hasOwnProperty", "toString"];
+  const strings = new Map(keys.map((key) => [key, { en: `T ${key}` }]));
+  for (const format of ["android-xml", "ios-strings", "xcstrings", "arb"]) {
+    const { data, leftOut } = writeMobileFile(format, null, strings, ["en"], "en");
+    // Dart takes no name that starts with _
+    const missing = format === "arb" ? ["__proto__"] : [];
+    assert.deepEqual(leftOut.map((l) => l.key), missing, format);
+    const { entries } = readMobileFile(format, data, "en");
+    assert.deepEqual(entries.map((e) => [e.key, e.text]), keys.filter((key) => !missing.includes(key)).map((key) => [key, `T ${key}`]), format);
+  }
+});
+
 test("files with Windows line ends and a byte order mark keep them", () => {
   for (const [format, data] of [["android-xml", ANDROID], ["ios-strings", IOS], ["xcstrings", xcode(CATALOG)], ["arb", ARB]]) {
     const file = `\uFEFF${data.replace(/\n/g, "\r\n")}`;

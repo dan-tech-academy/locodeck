@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- In a bed -->
+	<key>%d plants</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@plants@ &amp; more</string>
+		<key>plants</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>d</string>
+			<key>zero</key>
+			<string>No plants</string>
+			<key>one</key>
+			<string>%d plant</string>
+			<key>other</key>
+			<string>%d plants</string>
+		</dict>
+	</dict>
+	<key>%d in beds</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@plants@ in %#@beds@</string>
+		<key>plants</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld plant</string>
+			<key>other</key>
+			<string>%ld plants</string>
+		</dict>
+		<key>beds</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>one bed</string>
+			<key>other</key>
+			<string>%ld beds</string>
+		</dict>
+	</dict>
+	<key>wide</key>
+	<dict>
+		<key>NSStringVariableWidthRuleType</key>
+		<dict>
+			<key>20</key>
+			<string>Short</string>
+		</dict>
+	</dict>
+</dict>
+</plist>
