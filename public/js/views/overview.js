@@ -217,6 +217,13 @@ export async function render(ctx) {
     paintSlips();
   };
 
+  // A project that has no strings begins with another page, which stays while somebody types in it.
+  ctx.refresh = async () => {
+    const empty = !stats.total_keys;
+    await refresh();
+    if (empty && stats.total_keys && !first.on && !first.text) ctx.rerender();
+  };
+
   // ---------- languages ----------
 
   const baseMenu = (btn) =>

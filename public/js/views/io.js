@@ -467,6 +467,11 @@ export async function render(ctx) {
     paintSave();
   }
 
+  ctx.refresh = () => {
+    kept.clear();
+    return show();
+  };
+
   // The file holds the strings as they are now, which can be newer than what the page shows.
   const save = async () => {
     const { query } = body.dataset;
