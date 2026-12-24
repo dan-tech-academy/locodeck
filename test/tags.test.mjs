@@ -162,7 +162,6 @@ test("exports of the approved texts, of a tag and of named strings, in every for
   assert.deepEqual(Object.keys(catalog.strings.b.localizations), ["en"], "a catalog of all languages keeps the source of a string whose translation is not approved");
 
   assert.deepEqual(problem(await p.api("POST", "/export", { format: "json" })), [400, "validation"]);
-  assert.deepEqual(problem(await p.api("POST", "/export", { format: "csv", language: "vi", data: "key,text" })), [400, "validation"]);
   assert.deepEqual(problem(await p.api("GET", "/export?language=vi&state=done")), [400, "validation"]);
   const many = Array.from({ length: 2001 }, (_, i) => ({ key: `k${i}` }));
   assert.deepEqual(problem(await p.api("POST", "/export", { format: "json", language: "vi", keys: many })), [400, "validation"]);

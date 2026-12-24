@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -112,6 +112,7 @@ test("an import with only_missing fills what is empty and keeps every text that 
     updated: 1,
     unchanged: 0,
     kept: 1,
+    format: "flat-json",
   });
   assert.deepEqual(await p.texts("vi"), { cancel: "Huỷ", save: "Lưu", title: "Tìm xe buýt" });
   assert.deepEqual(await p.history("title", "vi"), before, "a kept text gets no history");
@@ -132,6 +133,7 @@ test("an import with only_missing fills what is empty and keeps every text that 
     inserted: 0,
     updated: 1,
     unchanged: 0,
+    format: "flat-json",
   });
   // a switch in quotes is refused instead of guessed at
   for (const field of ["only_missing", "create_keys", "dry_run"]) {
@@ -161,7 +163,9 @@ test("a dry run writes nothing and names the keys only one side has", async () =
     inserted: 1,
     updated: 1,
     unchanged: 1,
+    format: "flat-json",
     dry_run: true,
+    file_languages: null,
     new_keys: ["save"],
     absent_keys: ["old"],
   });
@@ -292,9 +296,8 @@ test("push --prune keeps the key that an entry with a context had before", async
   assert.deepEqual(after.keys.map((k) => k.key).sort(), ["Home", "Open", "menu␄Open"].sort());
   assert.deepEqual(after.vi, { Home: "Nhà", Open: "Mở" });
 
-  // the way to the new key that site/formats/po.md describes
+  // the way to the new key: the old one goes from the project before a pull adds it to the files
   await p.load("vi", { "menu␄Open": "Mở" });
-  await repo.json("pull", "--format", "po");
   await ok(`${p.at}/keys/Open`, { method: "DELETE" });
   await repo.json("pull", "--format", "po");
   assert.deepEqual((await repo.json("push", "--missing", "--prune")).pruned_keys, []);
@@ -368,12 +371,22 @@ test("push --tag tags the strings it creates, and pull --tag and --state write o
 
   await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "save", language: "vi", action: "approve" } });
   await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "title", language: "vi", action: "approve" } });
+  // a new file has what fits alone
+  const fresh = async (...filter) => {
+    await repo.json("pull", "--lang", "vi", "--file", join("locales", "new.json"), ...filter);
+    const texts = repo.read("new.json");
+    rmSync(join(repo.cwd, "locales", "new.json"));
+    return texts;
+  };
+  assert.deepEqual(await fresh("--tag", "release-*"), { cancel: "Hủy", save: "Lưu" });
+  assert.deepEqual(await fresh("--state", "reviewed"), { save: "Lưu", title: "Tìm xe" });
+  assert.deepEqual(await fresh("--tag", "-ios", "--state", "reviewed"), { title: "Tìm xe" });
+  // in one that is there, a text that the project has in another state goes, and a string without the tag stays
+  repo.write("vi.json", { title: "Cũ", save: "Cũ", cancel: "Cũ" });
   await repo.json("pull", "--lang", "vi", "--tag", "release-*");
-  assert.deepEqual(repo.read("vi.json"), { cancel: "Hủy", save: "Lưu" });
+  assert.deepEqual(repo.read("vi.json"), { title: "Cũ", save: "Lưu", cancel: "Hủy" });
   await repo.json("pull", "--lang", "vi", "--state", "reviewed");
-  assert.deepEqual(repo.read("vi.json"), { save: "Lưu", title: "Tìm xe" });
-  await repo.json("pull", "--lang", "vi", "--tag", "-ios", "--state", "reviewed");
-  assert.deepEqual(repo.read("vi.json"), { title: "Tìm xe" });
+  assert.deepEqual(repo.read("vi.json"), { title: "Tìm xe", save: "Lưu" });
   assert.equal((await repo.fails(1, "pull", "--state", "done")).code, "validation");
 });
 
@@ -390,8 +403,9 @@ test("pull --state leaves the file of the base language alone unless --lang name
   assert.match(said.stderr, /^note: locales\/en\.json is left alone, .*--lang en to write it\n$/);
   assert.doesNotMatch(said.stdout, /en\.json/);
   // named, it is written, and without --state it always was
-  assert.equal((await repo.json("pull", "--state", "reviewed", "--lang", "en")).skipped, undefined);
-  assert.deepEqual(repo.read("en.json"), {});
+  const named = await repo.json("pull", "--state", "reviewed", "--lang", "en");
+  assert.deepEqual([named.skipped, named.written.map((w) => w.language)], [undefined, ["en"]]);
+  repo.write("en.json", { title: "Old title" });
   assert.deepEqual((await repo.json("pull")).written.map((w) => w.language).sort(), ["en", "vi"]);
   assert.deepEqual(repo.read("en.json"), { title: "Find a bus" });
 
@@ -588,7 +602,7 @@ test("push sends a file of more than 2,000 strings in parts, and answers as for 
   const done = await repo.json("push", "--prune");
   assert.deepEqual(done.results.map(({ dry_run, ...rest }) => rest), seen.results.map(({ dry_run, ...rest }) => rest));
   const counts = { total_entries: 2501, created_keys: 2500, inserted: 2500, updated: 1, unchanged: 0 };
-  assert.deepEqual(done.results[0], { language: "en", file: join("locales", "en.json"), namespace: "default", ...counts });
+  assert.deepEqual(done.results[0], { language: "en", file: join("locales", "en.json"), namespace: "default", ...counts, format: "json" });
   assert.deepEqual(done.pruned_keys, ["old"]);
   assert.deepEqual(await p.texts("en"), en);
   assert.deepEqual(await p.texts("vi"), { "list.k0000": "Một", "list.k2499": "Cuối" });
@@ -607,6 +621,10 @@ const LARGE = {
     file: "en.csv",
     data: `key,text\r\ntwice,First\r\n"a ""b"", c","One,\r\n\r\n""two"""\r\n${each((key, text) => `${key},${text}\r\n`)}\r\nno text\r\ntwice,Last`,
     texts: { ...many, twice: "Last", 'a "b", c': 'One,\r\n\r\n"two"' },
+    left_out: [
+      { key: "no text", language: "en", reason: "is not translated" },
+      { key: "twice", language: "en", reason: "is in more than one row, and the last one counts" },
+    ],
   },
   po: {
     file: "en.po",

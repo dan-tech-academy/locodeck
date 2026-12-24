@@ -4,6 +4,7 @@ import type { Actor } from "../auth.ts";
 import {
   getProjectForActor,
   getLanguage,
+  getLanguages,
   getBaseLanguage,
   currentTexts,
   upsertTranslations,
@@ -32,19 +33,19 @@ import {
   wordsAccount,
   type CreditReservation,
 } from "../plans.ts";
-import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat, type Format } from "../formats.ts";
+import { formatOfFile } from "../formats/detect.ts";
+import { FORMAT_IDS, fileFormat, fromBase64, toBase64 } from "../formats/index.ts";
+import type { FileData, FileFormat, FileStrings, ProjectString, Written } from "../formats/index.ts";
+import { sameTag } from "../formats/types.ts";
 import { findNames, keysWhere, namesField, parseStates, type KeyFilter, type State } from "../filters.ts";
-import { validateIcu } from "../icu.ts";
 import { checkTagRoom, parseTagFilter, tagsField } from "../key-tags.ts";
 import { approvedFor } from "../memory/fill.ts";
 import { memoryScope } from "../memory/scope.ts";
-import { hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
-import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
 import { openOperation, operationError, recordTexts } from "../operations.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import { translateTexts, type Translated } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { ApiError, err, json, jsonObject, reqString, optBoolean, optString, checkKey, toItsEnd } from "../util.ts";
+import { err, json, jsonObject, reqString, optBoolean, optString, checkKey, toItsEnd } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -57,53 +58,98 @@ function actor(c: { get: (k: string) => unknown }): Actor {
 // The origin the dashboard is served from, for the upgrade link of a plan_limit error.
 const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
 
+// ---------- files ----------
+
+const languagesOf = async (db: D1Database, projectId: string) =>
+  (
+    await db
+      .prepare("SELECT id, tag, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag")
+      .bind(projectId)
+      .all<{ id: string; tag: string; is_base: number }>()
+  ).results;
+
+// A file as it stands in JSON: bytes in base64, a text, or for a format that is JSON itself also the object.
+function fileData({ id, binary, contentType }: FileFormat, value: unknown, field: string): FileData {
+  if (typeof value !== "string") {
+    if (contentType.startsWith("application/json")) return JSON.stringify(value, null, 2);
+    throw err(400, "validation", `${field} for format '${id}' must be a string${binary ? ", the file in base64" : ""}`, { field });
+  }
+  return binary ? fromBase64(value) : value;
+}
+
 // ---------- import ----------
+
+// How many strings one request writes
+const IMPORT_MAX = 2000;
+
+// The format that the request names, or the one that the name of the file and what is in it tell.
+async function importFormat(db: D1Database, project: Project, body: Record<string, unknown>): Promise<FileFormat> {
+  const name = optString(body, "file_name", 1000);
+  if (body.format != null || !name) return fileFormat(reqString(body, "format", 20));
+  const { data } = body;
+  const languages = await languagesOf(db, project.id);
+  const told = formatOfFile(name, typeof data === "string" ? data : (JSON.stringify(data) ?? ""), languages.map(({ tag }) => tag));
+  if (!told) throw err(400, "validation", `file_name does not tell the format of the file. Name it in format: ${FORMAT_IDS.join(", ")}`, { field: "format" });
+  return fileFormat(told);
+}
+
+function offsetField({ offset }: Record<string, unknown>): number | null {
+  if (offset === undefined || offset === null) return null;
+  if (typeof offset === "number" && Number.isSafeInteger(offset) && offset >= 0) return offset;
+  throw err(400, "validation", "offset must be a whole number, 0 or more", { field: "offset" });
+}
+
+const nameOf = ({ namespace, key }: { namespace: string; key: string }) => JSON.stringify([namespace, key]);
 
 transferRoutes.post("/:slug/import", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await c.req.json().catch(() => ({}));
-  const langTag = reqString(body, "language", 20);
-  const format = checkFormat(reqString(body, "format", 20));
+  const dryRun = optBoolean(body, "dry_run", false);
+  // a dry run can ask a file with several languages which ones it has, before one is chosen
+  const langTag = dryRun ? optString(body, "language", 20) : reqString(body, "language", 20);
+  const format = await importFormat(c.env.DB, project, body);
+  if (!langTag && !format.contents) reqString(body, "language", 20);
   const namespace = optString(body, "namespace", 200) || "default";
   const onlyMissing = optBoolean(body, "only_missing", false);
   const createKeys = optBoolean(body, "create_keys", true);
-  const dryRun = optBoolean(body, "dry_run", false);
+  const offset = offsetField(body);
   // for the keys that the import creates
   const tags = tagsField(body) ?? [];
   // a dry run names keys of the project, which a credential that may only write must not learn
   if (dryRun) requireScope(a, "read");
   if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
+  const data = fileData(format, body["data"], "data");
+
+  const contents = dryRun && format.contents ? await format.contents(data) : null;
+  const known = contents ? await languagesOf(c.env.DB, project.id) : [];
+  const fileLanguages = contents && contents.languages.map((tag) => ({ tag, language: known.find((l) => sameTag(l.tag, tag))?.tag ?? null }));
+  if (!langTag) return json({ dry_run: true, format: format.id, file_languages: fileLanguages, total_entries: contents!.total });
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
   requireLanguage(project, lang);
-  // A phone app's file has strings that belong to the app alone, and PO and XLIFF files have entries
-  // that are not translated yet: those are named, and the rest goes in. Apart from that, a file that is
-  // not one of a phone app goes in as a whole or not at all.
-  const file = isMobileFormat(format)
-    ? readMobileFile(format, fileText(body["data"], format), lang.tag)
-    : parseEntries(format, body["data"], lang.is_base === 1);
+  const base = lang.is_base === 1 ? lang : await getBaseLanguage(c.env.DB, project.id);
+  // A file has strings that belong to the app alone, or that nobody has translated yet: those are named, and
+  // the rest goes in. Some formats go in as a whole or not at all (worker/formats/index.ts).
+  const file = await format.read(data, lang.tag, base.tag);
 
-  const byKey = new Map<string, FileStrings["entries"][number]>();
+  const byName = new Map<string, FileStrings["entries"][number] & { namespace: string }>();
   for (const e of file.entries) {
-    checkKey(e.key);
     if (e.key === "") continue;
-    try {
-      validateIcu(e.text);
-    } catch (error) {
-      if (error instanceof ApiError) throw err(error.status, error.code, `Text of '${e.key}': ${error.message}`, { key: e.key });
-      throw error;
-    }
-    byKey.set(e.key, e);
+    // a table can name the namespace of each string
+    const entry = { ...e, namespace: e.namespace || namespace };
+    if (entry.namespace.length > 200) throw err(400, "validation", `The namespace of '${e.key}' is too long (max 200 characters)`, { key: e.key });
+    byName.set(nameOf(entry), entry);
   }
-  const entries = [...byKey.values()];
-  if (entries.length > 2000) {
-    throw err(400, "validation", "Too many entries in one request (max 2000); split the file and import in chunks");
+  const all = [...byName.values()];
+  if (offset === null && all.length > IMPORT_MAX) {
+    throw err(400, "validation", `Too many entries in one request (max ${IMPORT_MAX}); split the file and import in chunks, or send offset and import it part by part`);
   }
+  const entries = all.slice(offset ?? 0, (offset ?? 0) + IMPORT_MAX);
 
   // Whoever may not edit the project writes to the strings that are there, and leaves what describes them.
   const edits = may(project.access, "edit");
-  if (createKeys) await requireStringsExist(c.env.DB, project, entries.map(({ key }) => ({ namespace, key })));
+  if (createKeys) await requireStringsExist(c.env.DB, project, entries);
   await checkTagRoom(c.env.DB, project.id, tags);
 
   // the keys that do not exist yet, the translations and their history, in one transaction. State
@@ -113,7 +159,15 @@ transferRoutes.post("/:slug/import", async (c) => {
   const written = await writeCells(
     c.env.DB,
     project.id,
-    entries.map(({ key, text, description }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0, description: edits ? description : undefined })),
+    entries.map(({ namespace, key, text, description, maxLength }) => ({
+      namespace,
+      key,
+      languageId: lang.id,
+      tag: lang.tag,
+      text,
+      mt: 0,
+      ...(edits ? { description, maxLength } : {}),
+    })),
     actorLabel(a),
     wordsAccount(c.env, project, originOf(c)),
     { onlyMissing, createKeys: createKeys && edits, dryRun, tags },
@@ -123,7 +177,8 @@ transferRoutes.post("/:slug/import", async (c) => {
   const summary = {
     language: lang.tag,
     namespace,
-    total_entries: entries.length,
+    // of the whole file, whatever part of it this request writes
+    total_entries: all.length,
     created_keys: createdKeys,
     inserted: counts.inserted,
     updated: counts.updated,
@@ -131,38 +186,35 @@ transferRoutes.post("/:slug/import", async (c) => {
     ...(onlyMissing ? { kept: counts.kept } : {}),
     ...(createKeys ? {} : { skipped: counts.skipped }),
   };
-  const leftOut = file.unread ? { left_out: file.unread.map(({ key, reason }) => ({ key, language: lang.tag, reason })) } : {};
+  const next = (offset ?? 0) + entries.length;
+  const answer = { ...summary, format: format.id, ...(offset === null ? {} : { next_offset: next < all.length ? next : null }) };
+  // Named once, with the first part of a file. JSON and CSV files seldom have any, and their answer says so
+  // by leaving the field out.
+  const leftOut = offset ? [] : file.unread.map(({ key, reason }) => ({ key, language: lang.tag, reason }));
+  const left = leftOut.length || !["json", "flat-json", "csv"].includes(format.id) ? { left_out: leftOut } : {};
   if (dryRun) {
-    const rows = await c.env.DB
-      .prepare("SELECT key FROM keys WHERE project_id = ? AND namespace = ? ORDER BY key")
-      .bind(project.id, namespace)
-      .all<{ key: string }>();
-    const known = new Set((rows.results ?? []).map((row) => row.key));
+    const { results } = await sql`SELECT namespace, key FROM keys
+        WHERE project_id = ${project.id} AND namespace IN ${inList([...new Set([namespace, ...all.map((e) => e.namespace)])])} ORDER BY key`
+      .on(c.env.DB)
+      .all<{ namespace: string; key: string }>();
+    const there = new Set(results.map(nameOf));
     return json({
-      ...summary,
+      ...answer,
       dry_run: true,
-      new_keys: [...byKey.keys()].filter((key) => !known.has(key)),
-      absent_keys: [...known].filter((key) => !byKey.has(key) && !file.has?.(key)),
-      ...leftOut,
+      file_languages: fileLanguages,
+      new_keys: [...new Set(entries.filter((e) => !there.has(nameOf(e))).map(({ key }) => key))],
+      // of the one namespace that the request is about, since the answer has only their keys
+      absent_keys: results.filter((row) => row.namespace === namespace && !byName.has(nameOf(row)) && !file.has(row.key)).map(({ key }) => key),
+      ...left,
     });
   }
   // rows written count against the caller's rate limit allowance; unchanged entries cost nothing
   await chargeWork(c, workUnits.imported(createdKeys + written.described + counts.inserted + counts.updated));
   fireWebhooks(c.executionCtx, c.env, project, "import.completed", summary);
-  return json({ ...summary, ...leftOut });
+  return json({ ...answer, ...left });
 });
 
 // ---------- export ----------
-
-// The text of a phone app's file. Those that are JSON may come as an object.
-const MAX_FILE_LENGTH = 10_000_000;
-function fileText(data: unknown, format: MobileFormat, field = "data"): string {
-  const asObject = (format === "arb" || format === "xcstrings") && data !== null && typeof data === "object";
-  const file = asObject ? JSON.stringify(data, null, 2) : data;
-  if (typeof file !== "string") throw err(400, "validation", `${field} for format '${format}' must be a string`, { field });
-  if (file.length > MAX_FILE_LENGTH) throw err(400, "validation", `${field} is too large (max ${MAX_FILE_LENGTH} characters)`, { field });
-  return file;
-}
 
 // What an export takes of a project. The namespace, the tags and the names pick strings, the states pick
 // texts of the language, all of them when none is named.
@@ -173,77 +225,72 @@ const selection = (projectId: string, filter: KeyFilter, state: string | null): 
   states: parseStates(state),
   namespace: filter.namespace ?? null,
 });
-// Comments that a file is filtered by are those on its language and on the string as a whole. A file of every
-// language takes them all.
-const askedIn = async (db: D1Database, projectId: string, comments: KeyFilter["comments"], langTag: string | null) =>
-  comments && langTag ? [(await getLanguage(db, projectId, langTag)).id] : undefined;
-const inStates = (states: State[]): Sql => (states.length ? sql`t.state IN ${inList(states)}` : sql`true`);
 
-// A phone app's file with the project's texts in it: one language, or for a string catalog every
-// language when none is named. `data` is the file as the app has it now, `source` the one of the base
-// language, which tells the strings that left the code from those the project could not take. Where
-// base texts are only the source of the others, they go in whatever their state.
-async function exportMobile(
-  db: D1Database,
-  projectId: string,
-  format: MobileFormat,
-  langTag: string | null,
-  { where, states, namespace }: Selection,
-  data: string | null,
-  source: string | null = null,
-) {
-  if (!langTag && hasOneLanguage(format)) throw err(400, "validation", "Missing field: language");
-  const wanted = langTag ? await getLanguage(db, projectId, langTag) : null;
-  const all = await db
-    .prepare("SELECT id, tag, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag")
-    .bind(projectId)
-    .all<{ id: string; tag: string; is_base: number }>();
-  const languages = (all.results ?? []).filter((l) => !wanted || l.id === wanted.id || l.is_base);
-  const base = languages.find((l) => l.is_base);
-  const sourceId = base && base.id !== wanted?.id ? base.id : null;
-  // Every key, also one without a text. Where namespaces share a key, the default one counts.
-  const rows = await sql`SELECT k.key, l.tag, t.text FROM keys k
-      LEFT JOIN translations t ON t.key_id = k.id AND t.text <> '' AND t.language_id IN ${inList(languages.map((l) => l.id))}
-        AND (t.language_id = ${sourceId} OR ${inStates(states)})
-      LEFT JOIN languages l ON l.id = t.language_id
-      WHERE ${where} ORDER BY k.key, k.namespace = 'default'`
-    .on(db)
-    .all<{ key: string; tag: string | null; text: string | null }>();
-  const strings: Strings = new Map();
-  for (const { key, tag, text } of rows.results ?? []) {
-    if (!strings.has(key)) strings.set(key, Object.create(null));
-    if (tag) strings.get(key)![tag] = text!;
-  }
-  const file = writeMobileFile(format, data, strings, wanted ? [wanted.tag] : languages.map((l) => l.tag), base?.tag ?? wanted?.tag ?? "en", source);
-  return { format, language: wanted?.tag ?? null, namespace, data: file.data, total_entries: file.total, left_out: file.leftOut };
+// One language tag, a list of them, or null for every language, which only some files can hold.
+type Languages = string | string[] | null;
+
+// Comments that a file is filtered by are those on its languages and on the string as a whole. A file of every
+// language takes them all.
+const askedIn = async (db: D1Database, projectId: string, comments: KeyFilter["comments"], languages: Languages) =>
+  comments && languages ? (await getLanguages(db, projectId, typeof languages === "string" ? [languages] : languages)).map((l) => l.id) : undefined;
+
+const MAX_LANGUAGES = 500;
+function languageList(tags: unknown[]): string[] {
+  if (tags.length && tags.length <= MAX_LANGUAGES && tags.every((tag) => typeof tag === "string" && tag !== "" && tag.length <= 20)) return tags as string[];
+  throw err(400, "validation", `language must be one tag, or a list of 1 to ${MAX_LANGUAGES} tags`, { field: "language" });
 }
 
-// The texts of one language in one of the other formats. An XLIFF file has the source of each beside it.
-async function exportTexts(db: D1Database, projectId: string, format: Format, langTag: string, { where, states }: Selection) {
-  const lang = await getLanguage(db, projectId, langTag);
-  const base =
-    format === "xliff"
-      ? await db.prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 1").bind(projectId).first<{ id: string; tag: string }>()
-      : null;
-  const { results } = await sql`SELECT k.key, k.namespace AS ns, t.text${base ? sql`, bt.text AS source` : sql``} FROM keys k
-      JOIN translations t ON t.key_id = k.id AND t.language_id = ${lang.id}
-      ${base ? sql`LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${base.id}` : sql``}
-      WHERE t.text <> '' AND ${inStates(states)} AND ${where} ORDER BY k.key`
-    .on(db)
-    .all<{ key: string; ns: string; text: string; source?: string }>();
-  return { language: lang.tag, total: results.length, ...serializeEntries(format, results, lang.tag, base?.tag) };
+function checkLanguages({ id, holds }: FileFormat, languages: Languages, missing: string): void {
+  if (holds === "all" || typeof languages === "string") return;
+  throw err(400, "validation", languages ? `A file of the format '${id}' holds one language. Name one` : missing, { field: "language" });
+}
+
+// The project's texts in a file. `data` is the file as it is now, and `source` the one of the base language,
+// which tells the strings that left the code from those the project could not take. Where base texts are only
+// the source of the others, and where nobody chose languages, they go in whatever their state.
+async function exportFile(
+  db: D1Database,
+  project: Project,
+  format: FileFormat,
+  languages: Languages,
+  { where, states, namespace }: Selection,
+  data: FileData | null = null,
+  source: FileData | null = null,
+): Promise<Written & { language: Languages }> {
+  const all = await languagesOf(db, project.id);
+  const chosen = languages === null ? all : await getLanguages(db, project.id, typeof languages === "string" ? [languages] : languages);
+  const base = all.find((l) => l.is_base) ?? all[0];
+  const asSource = languages === null || !chosen.some((l) => l.id === base.id) ? base.id : null;
+  // every string that is picked, also one without a text
+  const [keys, texts] = await db.batch([
+    sql`SELECT k.id, k.key, k.namespace, k.description, k.max_length FROM keys k WHERE ${where} ORDER BY k.key, k.namespace`.on(db),
+    sql`SELECT t.key_id, l.tag, t.text FROM keys k
+        JOIN translations t ON t.key_id = k.id AND t.text <> '' AND t.language_id IN ${inList([...chosen.map((l) => l.id), base.id])}
+          AND (t.language_id = ${asSource} OR ${states.length ? sql`t.state IN ${inList(states)}` : sql`true`})
+        JOIN languages l ON l.id = t.language_id
+        WHERE ${where}`.on(db),
+  ]);
+  const strings = new Map<string, ProjectString>();
+  for (const k of keys.results as { id: string; key: string; namespace: string; description: string; max_length: number | null }[]) {
+    strings.set(k.id, { key: k.key, namespace: k.namespace, description: k.description, maxLength: k.max_length ?? undefined, texts: Object.create(null) });
+  }
+  for (const t of texts.results as { key_id: string; tag: string; text: string }[]) strings.get(t.key_id)!.texts[t.tag] = t.text;
+  const tags = chosen.map((l) => l.tag);
+  const language = typeof languages === "string" ? tags[0] : tags;
+  const file = await format.write(data, [...strings.values()], language, base.tag, { source, namespace: namespace ?? undefined });
+  return { ...file, language: languages && language };
 }
 
 const EXPORT_MAX_KEYS = 2000;
 
-// An export as JSON: with more to choose than a link has room for, and for the phone app formats with the
-// file the app has now, so that only what differs changes in it.
+// An export as JSON: with more to choose than a link has room for, and with the file that is there now, so
+// that only what differs changes in it.
 transferRoutes.post("/:slug/export", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const body = await jsonObject(c);
-  const format = checkFormat(reqString(body, "format", 20));
-  const langTag = optString(body, "language", 20) || null;
+  const format = fileFormat(reqString(body, "format", 20));
+  const languages: Languages = Array.isArray(body.language) ? languageList(body.language) : optString(body, "language", 20) || null;
   const names = body.keys == null ? null : namesField(body, EXPORT_MAX_KEYS);
   const filter: KeyFilter = {
     namespace: optString(body, "namespace", 200) || null,
@@ -251,44 +298,42 @@ transferRoutes.post("/:slug/export", async (c) => {
     comments: commentsFilter(a, optString(body, "comments", 20)),
     ids: names ? (await findNames(c.env.DB, project.id, names)).ids : undefined,
   };
-  filter.languages = await askedIn(c.env.DB, project.id, filter.comments, langTag);
+  filter.languages = await askedIn(c.env.DB, project.id, filter.comments, languages);
   const wanted = selection(project.id, filter, optString(body, "state", 100));
-  if (isMobileFormat(format)) {
-    const data = body.data == null ? null : fileText(body.data, format);
-    const source = body.source == null ? null : fileText(body.source, format, "source");
-    return json(await exportMobile(c.env.DB, project.id, format, langTag, wanted, data, source));
-  }
-  for (const field of ["data", "source"]) {
-    if (body[field] != null) throw err(400, "validation", `${field} is only for the formats of phone apps; '${format}' starts from no file`, { field });
-  }
-  if (!langTag) throw err(400, "validation", "Missing field: language", { field: "language" });
-  const file = await exportTexts(c.env.DB, project.id, format, langTag, wanted);
-  return json({ format, language: file.language, namespace: wanted.namespace, data: file.body, total_entries: file.total, left_out: [] });
+  checkLanguages(format, languages, "Missing field: language");
+  const data = body.data == null ? null : fileData(format, body.data, "data");
+  // a file with every language has the texts of the base language in it
+  const source = body.source == null || format.holds === "all" ? null : fileData(format, body.source, "source");
+  const file = await exportFile(c.env.DB, project, format, languages, wanted, data, source);
+  return json({
+    format: format.id,
+    language: file.language,
+    namespace: wanted.namespace,
+    ...(typeof file.data === "string" ? { encoding: "text", data: file.data } : { encoding: "base64", data: toBase64(file.data) }),
+    total_entries: file.total,
+    left_out: file.leftOut,
+  });
 });
 
 transferRoutes.get("/:slug/export", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
-  const url = new URL(c.req.url);
-  const langTag = url.searchParams.get("language");
-  const format = checkFormat(url.searchParams.get("format") || "json");
-  if (!langTag && hasOneLanguage(format)) throw err(400, "validation", "Missing required query param: language");
-  const namespace = url.searchParams.get("namespace");
-  const filter: KeyFilter = { namespace, tag: parseTagFilter(url.searchParams.get("tag")), comments: commentsFilter(a, url.searchParams.get("comments")) };
-  filter.languages = await askedIn(c.env.DB, project.id, filter.comments, langTag);
-  const wanted = selection(project.id, filter, url.searchParams.get("state"));
-  const headers: Record<string, string> = {};
-  if (url.searchParams.get("download") === "1") {
-    const name = [project.slug, langTag, namespace].filter(Boolean).join("-");
-    headers["content-disposition"] = `attachment; filename="${name}.${FILE_EXTENSIONS[format]}"`;
+  const { searchParams } = new URL(c.req.url);
+  const format = fileFormat(searchParams.get("format") || "json");
+  // both ?language=vi&language=de and ?language=vi,de are a list
+  const tags = searchParams.getAll("language").flatMap((value) => value.split(",")).map((tag) => tag.trim()).filter(Boolean);
+  const languages: Languages = tags.length > 1 ? languageList(tags) : tags[0] ?? null;
+  checkLanguages(format, languages, "Missing required query param: language");
+  const namespace = searchParams.get("namespace");
+  const filter: KeyFilter = { namespace, tag: parseTagFilter(searchParams.get("tag")), comments: commentsFilter(a, searchParams.get("comments")) };
+  filter.languages = await askedIn(c.env.DB, project.id, filter.comments, languages);
+  const file = await exportFile(c.env.DB, project, format, languages, selection(project.id, filter, searchParams.get("state")));
+  const headers: Record<string, string> = { "content-type": format.contentType };
+  if (searchParams.get("download") === "1") {
+    const name = [project.slug, typeof languages === "string" ? languages : null, namespace].filter(Boolean).join("-");
+    headers["content-disposition"] = `attachment; filename="${name}.${format.extension}"`;
   }
-  if (isMobileFormat(format)) {
-    const file = await exportMobile(c.env.DB, project.id, format, langTag, wanted, null);
-    const type = { "android-xml": "application/xml", "ios-strings": "text/plain", xcstrings: "application/json", arb: "application/json" }[format];
-    return new Response(file.data, { headers: { ...headers, "content-type": `${type}; charset=utf-8` } });
-  }
-  const { body, contentType } = await exportTexts(c.env.DB, project.id, format, langTag!, wanted);
-  return new Response(body, { headers: { ...headers, "content-type": contentType } });
+  return new Response(file.data, { headers });
 });
 
 // ---------- stats ----------

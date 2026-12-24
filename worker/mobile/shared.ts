@@ -8,9 +8,9 @@ export type LeftOut = Unread & { language: string };
 
 // The strings of a file in one language. `has` tells whether the file has a key in any form, also one
 // that is not among the entries: it could not be read, is not for translation, or has no text here.
-// `description` is what the file tells translators about a string, and `namespace` the one it names, where
-// the format has a place for them.
-export type FileEntry = { key: string; text: string; description?: string; namespace?: string };
+// `description` is what the file tells translators about a string, `namespace` the one it names, and
+// `maxLength` how many characters its text may have, where the format has a place for them.
+export type FileEntry = { key: string; text: string; description?: string; namespace?: string; maxLength?: number };
 export type FileStrings = { entries: FileEntry[]; unread: Unread[]; has: (key: string) => boolean };
 
 // The project's strings: every key, with its text per language tag. An empty text is not listed.

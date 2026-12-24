@@ -3,12 +3,12 @@
 // back changes nothing else. Runs without a server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { deflateRawSync } from "node:zlib";
 import { FILE_FORMATS, FORMAT_IDS, fileFormat, fromBase64, toBase64 } from "../worker/formats/index.ts";
 import { headerOf, ruleOf } from "../worker/formats/plural-forms.ts";
 import { openZip, writeZip } from "../worker/formats/zip.ts";
 import { formsOf } from "../worker/qa.ts";
+import { SAMPLES, sample } from "./file-samples.mjs";
 
 const own = (object, key) => (Object.hasOwn(object, key) ? object[key] : undefined);
 const byKey = (entries, what) => Object.fromEntries(entries.filter((e) => e[what] !== undefined).map((e) => [e.key, e[what]]));
@@ -19,17 +19,17 @@ async function read(id, data, language = "en", base = "en") {
   return { ...file, texts: byKey(file.entries, "text"), notes: byKey(file.entries, "description"), spaces: byKey(file.entries, "namespace"), reasons: reasonsOf(file.unread) };
 }
 
-// Writes a project given as { language: { key: text } } into a file, with notes and namespaces by key, and
-// with the file of the base language as `source`.
-async function write(id, data, project, languages = ["en"], { base = "en", notes = {}, spaces = {}, source = null } = {}) {
+// Writes a project given as { language: { key: text } } into a file, with notes, namespaces and limits by
+// key, and with the file of the base language as `source`.
+async function write(id, data, project, languages = ["en"], { base = "en", notes = {}, spaces = {}, limits = {}, source = null, namespace } = {}) {
   const strings = new Map();
   for (const [language, texts] of Object.entries(project)) {
     for (const [key, text] of Object.entries(texts)) {
-      if (!strings.has(key)) strings.set(key, { key, namespace: own(spaces, key), description: own(notes, key), texts: Object.create(null) });
+      if (!strings.has(key)) strings.set(key, { key, namespace: own(spaces, key), description: own(notes, key), maxLength: own(limits, key), texts: Object.create(null) });
       if (text) strings.get(key).texts[language] = text;
     }
   }
-  const file = await fileFormat(id).write(data, [...strings.values()], languages, base, source);
+  const file = await fileFormat(id).write(data, [...strings.values()], languages, base, { source, namespace });
   return { ...file, reasons: reasonsOf(file.leftOut) };
 }
 
@@ -41,220 +41,6 @@ function replaced(text, from, to) {
 
 // ---------- a sample of every format ----------
 
-const NOON = "Shown before noon";
-const PLANTS = "{count, plural, one {# plant} other {# plants}}";
-const sample = (name) => readFileSync(new URL(`./samples/${name}`, import.meta.url), name.endsWith(".xlsx") ? null : "utf8");
-
-// The file, the language it is read in, the texts and notes in it, and what is left out. `change` is the new
-// text for a key, and what that changes in the file: this for that.
-const SAMPLES = {
-  json: {
-    file: "nested.json",
-    texts: {
-      title: "Garden diary",
-      "nav.home": "Home",
-      "nav.beds": "Beds & borders",
-      "plants.count": PLANTS,
-      "plants.10": "Ten in a row",
-      "plants.2": "Two of them",
-      ["__proto__"]: "A key like any other",
-      greeting: "Good morning, {name}! 🌱",
-      path: "C:\\garden\\new",
-    },
-    change: ["plants.2", "Both \"of them\"", '"Two of them"', '"Both \\"of them\\""'],
-  },
-  "flat-json": {
-    file: "flat.json",
-    texts: {
-      title: "Garden diary",
-      "nav.home": "Home",
-      "plants.count": PLANTS,
-      ["__proto__"]: "A key like any other",
-      constructor: "Made by {name}",
-      rtl: "مرحبا {name}",
-    },
-    change: ["__proto__", "Changed", '"A key like any other"', '"Changed"'],
-  },
-  i18next: {
-    file: "i18next.json",
-    texts: {
-      title: "Garden diary",
-      hello: "Good morning, {name}!",
-      raw: "Notes: {html, unescaped}",
-      area: "{size, number} square metres, 100% yours",
-      plant: "{count, plural, one {{count} plant} other {{count} plants}}",
-      place: "{count, selectordinal, one {{count}st place} two {{count}nd place} few {{count}rd place} other {{count}th place}}",
-      friend_male: "A gardener and his {tool}",
-      friend_female: "A gardener and her {tool}",
-      "tips[0]": "Water early",
-      "tips[1]": "Don't cut {what} in frost",
-      "tips[2]": "Rest",
-      link: "Read $t(title) again",
-      "beds.empty": "Nothing grows here",
-      "beds.new": "New bed",
-      quoted: "Say \"hello\" – or it's quiet",
-    },
-    reasons: { version: /number/, beta: /true or false/ },
-    change: ["plant", "{count, plural, one {A plant} other {{count} plants}}", '"{{count}} plant"', '"A plant"'],
-  },
-  yaml: {
-    file: "nested.yaml",
-    texts: {
-      title: "Garden diary",
-      hello: "Good morning, {name}!",
-      "nav.home": "Home",
-      "nav.beds": "Beds & borders, it's all here",
-      plants: PLANTS,
-      help: "Water early.\n\nDon't water at noon: it burns.\n",
-      note: "One long line that somebody folded in the file",
-      "tips[0]": "Water early",
-      "tips[1]": "Rest: a lot",
-      yes: "Agreed",
-      on: "Switched on",
-      emoji: "Nice 🌱",
-    },
-    reasons: { year: /number/, frost: /true or false/, empty: /no text/ },
-    change: ["nav.beds", "It's: new", "'Beds & borders, it''s all here'", "'It''s: new'"],
-  },
-  "flat-yaml": {
-    file: "flat.yaml",
-    texts: { title: "Garden diary", "nav.home": "Home", "nav.beds": "Beds: all of them", "plants.count": PLANTS, rtl: "مرحبا {name}" },
-    change: ["nav.home", "Home: sweet", "nav.home: Home", 'nav.home: "Home: sweet"'],
-  },
-  "rails-yaml": {
-    file: "rails.yml",
-    texts: {
-      title: "Garden diary",
-      hello: "Good morning, {name}!",
-      price: "{amount, number, 0.00} for {what}",
-      score: "{points, number} points",
-      sale: "10% off",
-      plants: "{count, plural, =0 {No plants} one {One plant} other {{count} plants}}",
-      shrubs: "{count, plural, =0 {No plants} one {One plant} other {{count} plants}}",
-      "errors.messages.blank": "can't be blank",
-      "errors.messages.too_long": "{count, plural, one {is too long (maximum is 1 character)} other {is too long (maximum is {count} characters)}}",
-      ...Object.fromEntries(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day, i) => [`date.abbr_day_names[${i}]`, day])),
-      "date.month_names[1]": "January",
-      "date.month_names[2]": "February",
-      yes: "Yes",
-    },
-    reasons: { "date.order[0]": /symbol/, "date.order[1]": /symbol/, precision: /number/ },
-    change: ["errors.messages.blank", "is missing", "can't be blank", "is missing"],
-  },
-  properties: {
-    file: "messages.properties",
-    texts: {
-      hello: "Good morning, {0}!",
-      plants: "{0, plural, one {# plant} other {# plants}}",
-      long: "Water early, rest at noon\nand don''t forget to eat",
-      "key with spaces": "value with trailing space ",
-      accent: "Café – 100% 🌱",
-      path: "C:\\garden",
-    },
-    notes: { hello: NOON, plants: "The number of plants in a bed" },
-    change: ["accent", "Thé", "Caf\\u00E9 \\u2013 100% \\uD83C\\uDF31", "Th\\u00E9"],
-  },
-  resx: {
-    file: "Resources.resx",
-    texts: { Hello: "Good morning, {0}!", Help: "Water early.\nDon't water at noon & <rest>.", Plants: "{0, plural, one {# plant} other {# plants}}", Total: "Total {0:N2}" },
-    notes: { Hello: NOON, Plants: "In a bed" },
-    change: ["Hello", "Hi <{0}>", "Good morning, {0}!", "Hi &lt;{0}&gt;"],
-  },
-  csv: {
-    file: "table.csv",
-    texts: { hello: "Good morning, {name}!", plants: PLANTS, quote: 'Say "hi"', sum: "=1+1" },
-    notes: { hello: NOON, quote: "Two\nlines" },
-    change: ["quote", 'Say "ho"', '"Say ""hi"""', '"Say ""ho"""'],
-  },
-  xlsx: {
-    file: "table.xlsx",
-    texts: { hello: "Good morning, {name}!", plants: PLANTS, quote: ' Say "hi" 🌱 ', sum: "x", year: "2026" },
-    notes: { hello: NOON, quote: "Two\nlines" },
-  },
-  po: {
-    file: "messages.po",
-    language: "ru",
-    texts: {
-      "Good morning, %s!": "Доброе утро, %s!",
-      "%d plant": "{count, plural, one {%d растение} few {%d растения} many {%d растений} other {%d растений}}",
-      "menu\u2404Open": "Открыть",
-      Help: 'Поливайте рано.\nНе в "полдень".',
-    },
-    notes: { "Good morning, %s!": NOON },
-    reasons: { Frost: /fuzzy/, "Not yet": /not translated/ },
-    change: ["menu\u2404Open", 'От"крыть', 'msgstr "Открыть"', 'msgstr "От\\"крыть"'],
-  },
-  xliff: {
-    file: "generic.xlf",
-    language: "vi",
-    texts: { hello: 'Chào <x id="NAME"/>!', plants: "{count, plural, other {# cây}}", help: "Luống & viền" },
-    notes: { hello: NOON },
-    reasons: { open: /no <target>/ },
-    change: ["help", "<b>Luống</b>", "Luống &amp; viền", "&lt;b&gt;Luống&lt;/b&gt;"],
-  },
-  "apple-xliff": {
-    file: "xcode.xliff",
-    language: "ru",
-    texts: {
-      "Good morning, %@!": "Доброе утро, %@!",
-      "%lld plants": "{count, plural, one {%lld растение} few {%lld растения} many {%lld растений} other {%lld растения}}",
-      Frost: "Мороз",
-      "%d in beds": "{plants, plural, one {%d растение} other {%d растения}} на {beds, plural, one {одной грядке} other {%d грядках}}",
-    },
-    notes: { "Good morning, %@!": NOON, "%lld plants": "In a bed" },
-    reasons: { Tap: /device/, "Not yet": /not translated/ },
-    change: ["Good morning, %@!", "Привет, %@ & Co", "Доброе утро, %@!", "Привет, %@ &amp; Co"],
-  },
-  "android-xml": {
-    file: "android-strings.xml",
-    texts: {
-      hello: "Good morning, <b>%1$s</b>! It's day %2$d",
-      plants: "{count, plural, one {%d plant} other {%d plants}}",
-      "tips[0]": "Water early",
-      "tips[1]": "Rest",
-      html: '&lt;a href="x">Read&lt;/a>',
-    },
-    change: ["tips[1]", "Don't", "<item>Rest</item>", "<item>Don\\'t</item>"],
-  },
-  "compose-xml": {
-    file: "compose-strings.xml",
-    texts: {
-      hello: 'Good morning, %1$s! It\'s "day" %2$d',
-      help: "Water early.\nRest at 100% & more\\",
-      plants: "{count, plural, one {%1$d plant} other {%1$d plants}}",
-      "tips[0]": "Water early",
-      "tips[1]": "Rest — a lot",
-    },
-    notes: { hello: NOON, plants: "In a bed" },
-    change: ["tips[0]", "Don't", "<item>Water early</item>", "<item>Don't</item>"],
-  },
-  "ios-strings": {
-    file: "Localizable.strings",
-    texts: { hello: "Good morning, %@!", "menu.open": 'Open "it"', percent: "100%%\nyours" },
-    change: ["hello", "Hi", '"Good morning, %@!"', '"Hi"'],
-  },
-  "ios-stringsdict": {
-    file: "Localizable.stringsdict",
-    texts: {
-      "%d plants": "{plants, plural, zero {No plants} one {%d plant} other {%d plants}} & more",
-      "%d in beds": "{plants, plural, one {%ld plant} other {%ld plants}} in {beds, plural, one {one bed} other {%ld beds}}",
-    },
-    notes: { "%d plants": "In a bed" },
-    reasons: { wide: /width/ },
-    change: ["%d plants", "{plants, plural, zero {None} one {%d plant} other {%d plants}} & more", "No plants", "None"],
-  },
-  xcstrings: {
-    file: "Localizable.xcstrings",
-    texts: { "%lld plants": "{count, plural, one {%lld plant} other {%lld plants}}", "Good morning, %@!": "Good morning, %@!" },
-    change: ["%lld plants", "{count, plural, one {One plant} other {%lld plants}}", '"%lld plant"', '"One plant"'],
-  },
-  arb: {
-    file: "app_en.arb",
-    texts: { hello: "Good morning, {name}!", plants: "{count, plural, one {{count} plant} other {{count} plants}}" },
-    notes: { hello: NOON },
-    change: ["hello", "Hi {name}", '"Good morning, {name}!"', '"Hi {name}"'],
-  },
-};
 // The formats that were here before the others take no notes from a file, or write none into a new one.
 const NO_NOTES = ["android-xml", "ios-strings", "xcstrings"];
 
@@ -267,10 +53,10 @@ test("the list of formats is complete, and each says what its files are", () => 
     assert.match(format.contentType, /^(?:text|application)\/[\w.+-]+(?:; charset=utf-8)?$/);
     assert.equal(format.binary, id === "xlsx");
     assert.equal(format.holds, ["csv", "xlsx", "xcstrings"].includes(id) ? "all" : "one");
-    assert.equal(typeof format.languagesOf === "function", format.holds === "all");
+    assert.equal(typeof format.contents === "function", format.holds === "all");
   }
   assert.throws(() => fileFormat("doc"), /format must be one of: json, flat-json, i18next/);
-  assert.throws(() => fileFormat("__proto__"), { status: 400 });
+  assert.throws(() => fileFormat("__proto__"), { status: 400, details: { field: "format" } });
 });
 
 for (const [id, { file, language = "en", texts, notes = {}, reasons = {}, change }] of Object.entries(SAMPLES)) {
@@ -284,14 +70,15 @@ for (const [id, { file, language = "en", texts, notes = {}, reasons = {}, change
     for (const key of [...Object.keys(texts), ...Object.keys(reasons)]) assert.ok(found.has(key), key);
     assert.ok(!found.has("nothing of the kind"));
 
-    // into a file that is not there yet
+    // into a file that is not there yet, which has only the strings with a text
+    const filled = Object.fromEntries(Object.entries(texts).filter(([, text]) => text));
     const project = { en: texts, [language]: texts };
     const more = { notes, spaces: found.spaces };
     const fresh = await write(id, null, project, [language], more);
     assert.deepEqual(fresh.reasons, {});
-    assert.equal(fresh.total, Object.keys(texts).length);
+    assert.equal(fresh.total, Object.keys(filled).length);
     const again = await read(id, fresh.data, language);
-    assert.deepEqual(again.texts, texts);
+    assert.deepEqual(again.texts, filled);
     assert.deepEqual(again.reasons, {});
     assert.deepEqual(again.spaces, found.spaces);
     if (!NO_NOTES.includes(id)) assert.deepEqual(again.notes, id === "arb" ? {} : notes);
@@ -299,7 +86,7 @@ for (const [id, { file, language = "en", texts, notes = {}, reasons = {}, change
     // into the file it came from, which has nothing to change
     const same = await write(id, data, project, [language], more);
     assert.deepEqual(same.data, data);
-    assert.equal(same.total, Object.keys(texts).length);
+    assert.equal(same.total, Object.keys(filled).length);
     if (!change) return;
 
     const [key, to, was, now] = change;
@@ -499,7 +286,7 @@ test("resx: the comment is the description, and what is for the designer is left
 
 test("csv: several languages, in the columns and with the signs that the file has", async () => {
   const data = 'key;en;"vi"\r\na;"x; y";\r\nb;B;"Bê"\r\n';
-  assert.deepEqual(await fileFormat("csv").languagesOf(data), ["en", "vi"]);
+  assert.deepEqual(await fileFormat("csv").contents(data), { languages: ["en", "vi"], total: 2 });
   const vi = await read("csv", data, "vi");
   assert.deepEqual([vi.texts, vi.reasons], [{ b: "Bê" }, { a: "is not translated" }]);
   await assert.rejects(read("csv", data, "ja"), /no column for ja.*en, vi/);
@@ -507,9 +294,14 @@ test("csv: several languages, in the columns and with the signs that the file ha
   assert.equal(more.data, 'key;en;"vi";ja\r\na;"x; y";x;\r\nb;B;"";日\r\nc;C;"=1;2";\r\n');
   assert.equal(more.total, 6);
 
-  // one language, as it always was
-  assert.equal((await write("csv", null, { vi: { a: "1,2", b: 'x"y' } }, ["vi"])).data, 'key,text\na,"1,2"\nb,"x""y"\n');
-  assert.deepEqual((await read("csv", "key,text\na,A\nb,\n", "vi")).texts, { a: "A", b: "" });
+  // one language, as it always was: a list of one is a table that can get others
+  const one = { vi: { a: "1,2", b: 'x"y' } };
+  assert.equal((await write("csv", null, one, "vi", { spaces: { a: "web" }, notes: { a: "First" } })).data, 'key,text\na,"1,2"\nb,"x""y"\n');
+  assert.equal((await write("csv", null, one, ["vi"])).data, 'key,vi\na,"1,2"\nb,"x""y"\n');
+  const twice = await read("csv", "key,text\na,First\nb,\nc\n  \na,A\n", "vi");
+  assert.deepEqual([twice.texts, twice.reasons], [{ a: "A", b: "" }, { a: "is in more than one row, and the last one counts", c: "is not translated" }]);
+  assert.equal((await write("csv", "key,vi\na,First\na,A\n", { vi: { a: "Á" } }, ["vi"])).data, "key,vi\na,First\na,Á\n");
+  assert.deepEqual((await read("csv", " \n", "vi")).texts, {});
   assert.equal((await write("csv", "key,text\na,A\n", { vi: { a: "Á" } }, ["vi"])).data, "key,text\na,Á\n");
 
   await assert.rejects(read("csv", 'key,en\na,"open'), (e) => e.status === 400 && /never closed \(line 2\)/.test(e.message));
@@ -517,6 +309,8 @@ test("csv: several languages, in the columns and with the signs that the file ha
   const spaces = { a: "web" };
   assert.equal((await write("csv", null, { en: { a: "A", b: "B" } }, ["en"], { spaces })).data, "key,namespace,en\na,web,A\nb,default,B\n");
   assert.match((await write("csv", "key,en\n", { en: { a: "A" } }, ["en"], { spaces })).reasons.a, /namespace web/);
+  // a file that names no namespace has the strings of the one that is asked for
+  assert.equal((await write("csv", "key,en\na,Old\n", { en: { a: "A" } }, ["en"], { spaces, namespace: "web" })).data, "key,en\na,A\n");
 });
 
 const partsOf = async (data) => {
@@ -526,7 +320,7 @@ const partsOf = async (data) => {
 
 test("xlsx: only the cells that differ change in a workbook, and each text is a text", async () => {
   const data = new Uint8Array(sample("table.xlsx"));
-  assert.deepEqual(await fileFormat("xlsx").languagesOf(data), ["en", "vi"]);
+  assert.deepEqual(await fileFormat("xlsx").contents(data), { languages: ["en", "vi"], total: 5 });
   const [en, vi] = [await read("xlsx", data), await read("xlsx", data, "vi")];
   assert.deepEqual(vi.texts, { hello: "Chào {name}!", plants: "{count, plural, other {# cây}}", sum: "=1+1", year: "2026" });
   assert.deepEqual(vi.reasons, { quote: "is not translated" });
@@ -644,7 +438,7 @@ test("po: contexts, notes, the fuzzy flag and the header", async () => {
     replaced(old, '"Language: vi\\n"\n', '"Language: vi\\n"\n"Plural-Forms: nplurals=1; plural=0;\\n"\n\n#. In a garden\nmsgid "beds"\nmsgid_plural "%d beds"\nmsgstr[0] "%d luống"\n\nmsgctxt "menu"\nmsgid "Cut"\nmsgstr "Cắt"\n'),
   );
   // in the base language the msgid is the text, unless it is a name
-  assert.deepEqual((await read("po", 'msgid "Open"\nmsgstr ""\n\nmsgid "menu.open"\nmsgstr ""\n')).texts, { Open: "Open" });
+  assert.deepEqual((await read("po", 'msgid "Open"\nmsgstr ""\n\nmsgid "menu.open"\nmsgstr ""\n')).texts, { Open: "Open", "menu.open": "" });
   await assert.rejects(read("po", 'msgid "a"\nmsgstr "x\n'), (e) => e.status === 400 && /line 2/.test(e.message));
   const python = '#, python-format\nmsgid "%(n)d bed"\nmsgid_plural "%(n)d beds"\nmsgstr[0] ""\nmsgstr[1] ""\n';
   assert.match((await write("po", python, { en: { "%(n)d bed": "{n, plural, one {# of # bed} other {# beds}}" } })).data, /msgstr\[0\] "%\(n\)d of %\(n\)d bed"/);
@@ -756,6 +550,12 @@ test("a string that two namespaces have goes in once, and the other is named", a
     if (id === "ios-stringsdict") continue;
     const { data, leftOut } = await format.write(null, strings, ["en"], "en");
     const { entries } = await format.read(data, "en", "en");
+    if (id === "xliff") {
+      assert.deepEqual([byKey(entries, "text"), leftOut], [{ "web:a": "Web", "default:a": "Default", "same:a": "Default" }, []]);
+      const inPlace = await format.write((await write(id, null, { en: { b: "B" } })).data, strings, ["en"], "en");
+      assert.deepEqual(byKey((await format.read(inPlace.data, "en", "en")).entries, "text"), { b: "B", a: "Default" });
+      continue;
+    }
     if (["csv", "xlsx"].includes(id)) {
       assert.deepEqual([entries.map(({ namespace, text }) => [namespace, text]), leftOut], [[["web", "Web"], ["default", "Default"], ["same", "Default"]], []]);
       continue;

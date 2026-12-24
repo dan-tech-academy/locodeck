@@ -4,8 +4,8 @@ import type { Edit, FileStrings, LeftOut } from "../mobile/shared.ts";
 import { NAMED, XML_LIMITS, decodeEntities, readXml } from "../mobile/xml.ts";
 import type { Element } from "../mobile/xml.ts";
 import { err } from "../util.ts";
-import { MAX_CELLS, changesFor, columnsOf, headerFor, languagesIn, readTables, tooManyCells } from "./table.ts";
-import type { Table, TableChanges } from "./table.ts";
+import { MAX_CELLS, changesFor, columnsOf, contentsOf, headerFor, readTables, tooManyCells } from "./table.ts";
+import type { Contents, Table, TableChanges } from "./table.ts";
 import type { ProjectString } from "./types.ts";
 import { contentEdit, plainText, xmlText } from "./xml-text.ts";
 import { openZip, writeZip } from "./zip.ts";
@@ -127,7 +127,7 @@ function readSheet(path: string, data: string, root: Element, body: Element, sha
 }
 
 export const readXlsx = async (data: Uint8Array, language: string): Promise<FileStrings> => readTables((await readWorkbook(data)).sheets, language);
-export const xlsxLanguages = async (data: Uint8Array): Promise<string[]> => languagesIn((await readWorkbook(data)).sheets);
+export const xlsxContents = async (data: Uint8Array): Promise<Contents> => contentsOf((await readWorkbook(data)).sheets);
 
 // ---------- writing ----------
 
@@ -188,15 +188,15 @@ function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, w
   return applyEdits(data, edits);
 }
 
-export async function writeXlsx(data: Uint8Array | null, strings: ProjectString[], languages: string[], base: string): Promise<{ data: Uint8Array; leftOut: LeftOut[]; total: number }> {
+export async function writeXlsx(data: Uint8Array | null, strings: ProjectString[], languages: string[], base: string, unnamed: string): Promise<{ data: Uint8Array; leftOut: LeftOut[]; total: number }> {
   if (!data?.length) {
-    const header = headerFor(strings, languages, false);
-    const { changes, leftOut, total } = changesFor([{ rows: [header] }], strings, languages, base, { text: checkText, single: false });
+    const header = headerFor(strings, languages);
+    const { changes, leftOut, total } = changesFor([{ rows: [header] }], strings, languages, base, unnamed, checkText);
     return { data: await newWorkbook(header, changes[0].rows), leftOut, total };
   }
   const { zip, sheets } = await readWorkbook(data);
   for (const { odd, formulas } of sheets) for (const cell of formulas) odd!.set(cell, "is worked out by a formula in the file");
-  const { changes, leftOut, total } = changesFor(sheets, strings, languages, base, { text: checkText, single: true });
+  const { changes, leftOut, total } = changesFor(sheets, strings, languages, base, unnamed, checkText);
   const texts = new Map<string, string>();
   sheets.forEach((sheet, i) => {
     if (changes[i].cells.size || changes[i].rows.length) texts.set(sheet.path, editSheet(sheet, changes[i]));

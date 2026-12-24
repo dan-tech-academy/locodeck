@@ -403,7 +403,8 @@ type Entry = { key: string; rest: string; text: string; forms: Map<string, strin
 type Branch = { list: boolean; inner: Map<string, Branch | string> };
 
 // The names on the way to a text. A key can be a text or a group, not both: one that begins another keeps
-// its place, and the longer one stands beside it with its dots, as unflattenJson has it.
+// its place, and the longer one stands beside it with its dots: {"nav": "...", "nav.map": "..."}. No order
+// of the keys changes that, and reading such a file gives the same keys again.
 function pathOf(rest: string, kindOf: (name: string, isFirst: boolean) => "text" | "list" | "group"): { name: string; index: boolean }[] {
   const path: { name: string; index: boolean }[] = [];
   let from = 0;

@@ -9,10 +9,7 @@ import { readXcstrings, writeXcstrings } from "./xcstrings.ts";
 
 export type { FileStrings, LeftOut, Strings, WrittenFile } from "./shared.ts";
 
-export const MOBILE_FORMATS = ["android-xml", "ios-strings", "xcstrings", "arb"] as const;
-export type MobileFormat = (typeof MOBILE_FORMATS)[number];
-
-export const isMobileFormat = (format: string): format is MobileFormat => (MOBILE_FORMATS as readonly string[]).includes(format);
+export type MobileFormat = "android-xml" | "ios-strings" | "xcstrings" | "arb";
 
 // A file with one language in it, unlike a string catalog, which has them all.
 export const hasOneLanguage = (format: string) => format !== "xcstrings";

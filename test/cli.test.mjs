@@ -1571,16 +1571,13 @@ test("cli push --file takes a .po file in a repository linked to JSON files", as
   const exported = await api("/v1/projects/cli-demo/export?language=vi&format=flat-json", { token: state.token });
   assert.equal(exported.body["home.stop"], "Dừng lại");
 
-  // the server refuses Gettext plural entries, and the CLI passes the reason on
-  writeFileSync(
-    join(dir, "plural.po"),
-    'msgid "home.files"\nmsgid_plural "home.files"\nmsgstr[0] "tệp"\n',
-  );
-  const plural = run(["push", "--file", "plural.po", "--lang", "vi", "--json"]);
-  assert.equal(plural.status, 1);
-  const error = JSON.parse(plural.stdout).error;
+  // the instance refuses a file with a broken line, and the CLI passes the reason on
+  writeFileSync(join(dir, "broken.po"), 'msgid "home.files"\nmsgstr "tệp\n');
+  const broken = run(["push", "--file", "broken.po", "--lang", "vi", "--json"]);
+  assert.equal(broken.status, 1);
+  const error = JSON.parse(broken.stdout).error;
   assert.equal(error.code, "validation");
-  assert.match(error.message, /Gettext plural entries are not supported/);
+  assert.match(error.message, /line 2/);
 });
 
 // A request of protocol version 2026-07-28, which says in its body what it speaks.
