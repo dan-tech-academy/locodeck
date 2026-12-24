@@ -173,29 +173,32 @@ function apiErrorMessage(res, body, jsonMode) {
 
 // Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
 // failure, except for the statuses in `allow`, which the caller handles. `about` names the file the
-// request is about, for the message of a refusal.
-async function request(url, init, { baseUrl, jsonMode, allow = [], about }) {
+// request is about, for the message of a refusal, and `after` says what was done before it.
+async function request(url, init, { baseUrl, jsonMode, allow = [], about, after }) {
   requireSecureInstance(url, jsonMode);
+  const tell = (message) => (after ? `${message.replace(/\.$/, "")}. ${after}` : message);
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
       res = await fetch(url, { ...init, redirect: "manual" });
     } catch (e) {
-      die(`cannot reach ${baseUrl}: ${e.message}`, 1, jsonMode, { code: "network" });
+      die(tell(`cannot reach ${baseUrl}: ${e.message}`), 1, jsonMode, { code: "network" });
     }
-    if (isRedirect(res)) die(redirectMessage(url, res), 2, jsonMode, { code: "redirected" });
+    if (isRedirect(res)) die(tell(redirectMessage(url, res)), 2, jsonMode, { code: "redirected" });
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
-    const message = apiErrorMessage(res, j, jsonMode);
-    if (wait === null) die(about && res.status === 400 ? `${about}: ${message}` : message, 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
+    if (wait === null) {
+      const message = apiErrorMessage(res, j, jsonMode);
+      die(tell(about && res.status === 400 ? `${about}: ${message}` : message), 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
+    }
     process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
     await sleep(wait * 1000);
   }
 }
 
 // The response body, or null for a status in `allow`.
-async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about }) {
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after }) {
   const res = await request(
     `${baseUrl}${path}`,
     {
@@ -206,7 +209,7 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { baseUrl, jsonMode, allow, about },
+    { baseUrl, jsonMode, allow, about, after },
   );
   if (!res.ok) return null;
   return raw ? res.text() : res.json().catch(() => null);
@@ -411,13 +414,14 @@ function arbName(file) {
   }
 }
 
-function parsedFile(file) {
+function jsonOf(text) {
   try {
-    return JSON.parse(readText(file).text.replace(/^\uFEFF/, ""));
+    return JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     return null; // the instance says what is wrong with it
   }
 }
+const parsedFile = (file) => jsonOf(readText(file).text);
 
 // Where Android Studio, Xcode and Flutter keep each language. `dir` is where a project usually has
 // them, `files` lists those under it, `languages` tells which ones a file holds (null for the base
@@ -494,6 +498,211 @@ const defaultDir = (format) => APP_FILES[format]?.dir ?? "locales";
 function filesDir(format, flags, link) {
   const elsewhere = link.format !== format && (APP_FILES[format] || APP_FILES[link.format]);
   return flags.dir || (!elsewhere && link.dir) || defaultDir(format);
+}
+
+// ---------- files with more strings than one import takes ----------
+
+// The most strings an instance takes in one import (worker/routes/transfer.ts). A file with more goes
+// up in parts.
+const IMPORT_MAX = 2000;
+
+// How the files of each format come apart. `strings` lists what is a string in the file by `key`, with
+// `entries` where one makes several strings of the project, and `part` gives the file with only the
+// strings whose key `here` takes. The keys only sort the strings into parts: what they and their texts
+// mean is for the instance to read.
+const isBranch = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const keep = (object, takes) => Object.fromEntries(Object.entries(object).filter(([name]) => takes(name)));
+
+function jsonFile(data) {
+  if (!isBranch(data)) return null;
+  const under = (path, name) => (path ? `${path}.${name}` : name);
+  const leaves = (node, path) =>
+    Object.entries(node).flatMap(([name, value]) => (isBranch(value) ? leaves(value, under(path, name)) : [{ key: under(path, name) }]));
+  const prune = (node, path, here) =>
+    Object.fromEntries(
+      Object.entries(node)
+        .filter(([name, value]) => isBranch(value) || here(under(path, name)))
+        .map(([name, value]) => [name, isBranch(value) ? prune(value, under(path, name), here) : value]),
+    );
+  return { strings: leaves(data, ""), part: (here) => prune(data, "", here) };
+}
+
+function catalogFile(text) {
+  const catalog = jsonOf(text);
+  if (!isBranch(catalog?.strings)) return null;
+  return {
+    strings: Object.keys(catalog.strings).map((key) => ({ key })),
+    part: (here) => JSON.stringify({ ...catalog, strings: keep(catalog.strings, here) }),
+  };
+}
+
+// What @title says about title goes along with it, and @@locale and the like are in every part.
+function arbFile(text) {
+  const file = jsonOf(text);
+  if (!isBranch(file)) return null;
+  return {
+    strings: Object.keys(file).filter((name) => !name.startsWith("@")).map((key) => ({ key })),
+    part: (here) => JSON.stringify(keep(file, (name) => name.startsWith("@@") || here(name.replace(/^@/, "")))),
+  };
+}
+
+// In the other formats a part is the file without the strings of the other parts, so that the header
+// of a .po file, the <file> around an XLIFF unit and whatever else a string needs are in each. The
+// lines of the strings left out are there too, empty: a line that an error names is that of the file.
+const textFile = (find) => (text) => {
+  const strings = find(text);
+  const part = (here) => {
+    let out = "";
+    let at = 0;
+    for (const { key, start, end } of strings) {
+      if (here(key)) continue;
+      out += text.slice(at, start) + text.slice(start, end).replace(/[^\n]+/g, "");
+      at = end;
+    }
+    return out + text.slice(at);
+  };
+  return { strings, part };
+};
+
+function csvStrings(text) {
+  const rows = [];
+  let [start, comma, quoted] = [0, -1, false];
+  for (let at = 0; at <= text.length; at++) {
+    if (text[at] === '"') quoted = !quoted;
+    else if (text[at] === "," && !quoted && comma < 0) comma = at;
+    else if (at === text.length || (text[at] === "\n" && !quoted)) {
+      if (comma >= 0) rows.push({ start, end: at + 1, key: text.slice(start, comma).replace(/"("?)/g, "$1") });
+      [start, comma] = [at + 1, -1];
+    }
+  }
+  return rows.slice(1); // the first one names the columns
+}
+
+// An entry ends at an empty line, or where the comments, the context or the msgid of the next begin.
+function poStrings(text) {
+  const entries = [];
+  let entry = null;
+  let field = "";
+  let at = 0;
+  const close = () => {
+    // the header is the entry whose msgid is empty
+    if (entry?.key) entries.push(entry);
+    [entry, field] = [null, ""];
+  };
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const start = at;
+    at += raw.length + 1;
+    const word = /^(?:#|[a-z_]+)/.exec(line)?.[0];
+    const next = word === "#" ? entry?.ends : (word === "msgid" || word === "msgctxt") && typeof entry?.key === "string";
+    if (!line || next) close();
+    if (!line) continue;
+    entry ??= { start, end: at, key: null, ends: false };
+    entry.end = at;
+    if (word === "#") continue;
+    field = word ?? field;
+    if (field === "msgstr") entry.ends = true;
+    if (field === "msgid") entry.key = (entry.key ?? "") + line.slice(line.indexOf('"') + 1, -1);
+  }
+  close();
+  return entries;
+}
+
+const XML = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<(\/?)([^\s\/>!?]+)((?:"[^"]*"|'[^']*'|[^"'>])*)>/g;
+function xmlAttribute(attributes, wanted) {
+  for (const [, name, double, single] of attributes.matchAll(/([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (name === wanted) return double ?? single;
+  return null;
+}
+
+// The elements that `keyOf` finds a key for, by their name and attributes.
+const xmlStrings = (keyOf) => (text) => {
+  const elements = [];
+  let open = null;
+  for (const { 0: token, 1: closing, 2: name, 3: attributes, index } of text.matchAll(XML)) {
+    if (!name) continue;
+    if (!open) {
+      const key = closing ? null : keyOf(name, attributes);
+      if (!key) continue;
+      open = { name, key, start: index, items: 0 };
+    } else if (name === "item" && !closing) open.items++;
+    if (name !== open.name || !(closing || attributes.endsWith("/"))) continue;
+    elements.push({ start: open.start, end: index + token.length, key: open.key, entries: name === "string-array" ? open.items : 1 });
+    open = null;
+  }
+  return elements;
+};
+
+const ANDROID_STRINGS = new Set(["string", "plurals", "string-array"]);
+const androidKey = (name, attributes) =>
+  ANDROID_STRINGS.has(name) || (name === "item" && xmlAttribute(attributes, "type") === "string") ? xmlAttribute(attributes, "name") : null;
+
+// key = value; or key; where the value may be a ( list ) or a { dictionary } with a ; of its own
+const IOS_TOKEN = /\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?\*\/|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^'\\]*(?:\\[\s\S][^'\\]*)*'|[\w$\/:.-]+|[(){}<>;]/g;
+function iosStrings(text) {
+  const pairs = [];
+  let [start, key, depth] = [0, null, 0];
+  for (const { 0: token, index } of text.matchAll(IOS_TOKEN)) {
+    if (token.startsWith("//") || token.startsWith("/*")) continue;
+    if ("({<".includes(token)) depth++;
+    else if (")}>".includes(token)) depth--;
+    else if (token !== ";") key ??= token.replace(/^["']|["']$/g, "");
+    else if (depth === 0) {
+      const end = index + 1;
+      if (key !== null) pairs.push({ start, end, key });
+      [start, key] = [end, null];
+    }
+  }
+  return pairs;
+}
+
+const LARGE_FILES = new Map([
+  ["json", jsonFile],
+  ["flat-json", jsonFile],
+  ["csv", textFile(csvStrings)],
+  ["po", textFile(poStrings)],
+  ["xliff", textFile(xmlStrings((name, attributes) => (name === "trans-unit" ? xmlAttribute(attributes, "id") : null)))],
+  ["android-xml", textFile(xmlStrings(androidKey))],
+  ["ios-strings", textFile(iosStrings)],
+  ["xcstrings", catalogFile],
+  ["arb", arbFile],
+]);
+
+// What to send for a file, one import each. Strings with the same key go into the same part, in their
+// order, so the instance decides between them as it does in a whole file. A file that cannot be read
+// here goes up as it is, and the instance says what is wrong with it.
+function importParts(format, data) {
+  const file = LARGE_FILES.get(format)?.(data);
+  if (!file) return [data];
+  const sizes = new Map();
+  for (const { key, entries = 1 } of file.strings) sizes.set(key, (sizes.get(key) ?? 0) + entries);
+  const partOf = new Map();
+  let [last, room] = [0, IMPORT_MAX];
+  for (const [key, size] of sizes) {
+    if (size > room && room < IMPORT_MAX) [last, room] = [last + 1, IMPORT_MAX];
+    partOf.set(key, last);
+    room -= size;
+  }
+  if (last === 0) return [data];
+  return Array.from({ length: last + 1 }, (_, n) => file.part((key) => (partOf.get(key) ?? 0) === n));
+}
+
+// The answers to the parts of a file, as one import of the whole file would answer.
+function wholeAnswer([first, ...others]) {
+  if (!others.length) return first;
+  const all = { ...first };
+  for (const answer of others) {
+    for (const [name, value] of Object.entries(answer)) if (typeof value === "number") all[name] = (all[name] ?? 0) + value;
+    if (answer.new_keys) all.new_keys = [...all.new_keys, ...answer.new_keys];
+    if (answer.absent_keys) {
+      // what one part lacks may be in another
+      const absent = new Set(answer.absent_keys);
+      all.absent_keys = all.absent_keys.filter((key) => absent.has(key));
+    }
+    if (answer.left_out) all.left_out = [...(all.left_out ?? []), ...answer.left_out];
+  }
+  // what stands around the strings is in every part, and is named once
+  if (all.left_out) all.left_out = [...new Map(all.left_out.map((it) => [JSON.stringify([it.key, it.language, it.reason]), it])).values()];
+  return all;
 }
 
 // What a file of the app or the project had no place for, below the line about the file.
@@ -1172,15 +1381,34 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   }
 
   // all files are read first, so one that cannot be parsed stops the push before it wrote anything
-  files = files.map((f) => ({ ...f, ...readEntries(f.file, app ? format : fileFormat(f.file, flags.format, linkedFormat), jsonMode) }));
-  const send = (f, options) =>
-    call("POST", `${api}/import`, {
-      token,
-      baseUrl,
-      jsonMode,
-      about: f.file,
-      body: { language: f.lang, format: f.format, namespace, data: f.data, ...options },
-    });
+  files = files.map((f) => {
+    const { format: as, data } = readEntries(f.file, app ? format : fileFormat(f.file, flags.format, linkedFormat), jsonMode);
+    return { ...f, format: as, parts: importParts(as, data) };
+  });
+  for (const [file, parts] of new Map(files.map((f) => [f.file, f.parts.length]))) {
+    if (parts > 1) process.stderr.write(`note: ${file} has more than ${IMPORT_MAX} strings, so it goes up in ${parts} parts\n`);
+  }
+  const send = async (f, options) => {
+    const answers = [];
+    for (const data of f.parts) {
+      const sent = answers.length;
+      const strings = answers.reduce((n, answer) => n + answer.total_entries, 0);
+      const after =
+        `${sent} of the ${f.parts.length} parts of ${f.file} ${sent === 1 ? "is" : "are"} in, with ${count(strings, "string")}. ` +
+        "Run the same push again for the rest: what is in stays as it is";
+      answers.push(
+        await call("POST", `${api}/import`, {
+          token,
+          baseUrl,
+          jsonMode,
+          about: f.file,
+          after: sent && !options.dry_run ? after : undefined,
+          body: { language: f.lang, format: f.format, namespace, data, ...options },
+        }),
+      );
+    }
+    return wholeAnswer(answers);
+  };
 
   // --prune: the keys that the file of the base language does not have, listed before anything is
   // written and deleted by name once every file went through. Keys created meanwhile are not on it.
