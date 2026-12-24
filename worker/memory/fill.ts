@@ -8,11 +8,12 @@ import { findApproved, type MemoryScope } from "./find.ts";
 
 // A string with its base text, and the strings that lack a translation into a language.
 export type Source = { id: string; namespace: string; key: string; text: string };
-export type Gap<S extends Source = Source> = { language: { id: string; tag: string }; strings: S[] };
-export type Fill<S extends Source = Source> = { source: S; language: { id: string; tag: string }; text: string };
+type InLanguage = { id: string; tag: string };
+export type Gap<S extends Source = Source, L extends InLanguage = InLanguage> = { language: L; strings: S[] };
+export type Fill<S extends Source = Source> = { source: S; language: InLanguage; text: string };
 
 /** What the memory has for these gaps, and those that are left. */
-export async function approvedFor<S extends Source>(db: D1Database, scope: MemoryScope, gaps: Gap<S>[]): Promise<{ fills: Fill<S>[]; left: Gap<S>[] }> {
+export async function approvedFor<S extends Source, L extends InLanguage>(db: D1Database, scope: MemoryScope, gaps: Gap<S, L>[]): Promise<{ fills: Fill<S>[]; left: Gap<S, L>[] }> {
   const approved = await findApproved(db, {
     ...scope,
     languages: gaps.map(({ language }) => language.tag),

@@ -24,6 +24,8 @@ import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tag
 import { Checker, checksField, chosenSeverities, type Listed } from "../findings.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, workUnits } from "../limits.ts";
+import type { MemoryScope } from "../memory/find.ts";
+import { memoryScope } from "../memory/scope.ts";
 import { ROWS_PER_TEXT, cellHistory, deleteStrings, openOperation } from "../operations.ts";
 import { may, mayWrite, requireLanguage, requirePermission, requireStringsExist } from "../permissions.ts";
 import { releaseWords, wordsAccount } from "../plans.ts";
@@ -81,9 +83,9 @@ catalogRoutes.get("/:slug/languages", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
-    .prepare("SELECT tag, name, is_base, checks, created_at FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
+    .prepare("SELECT tag, name, is_base, checks, note, created_at FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
-    .all<{ tag: string; name: string; is_base: number; checks: string; created_at: string }>();
+    .all<{ tag: string; name: string; is_base: number; checks: string; note: string; created_at: string }>();
   return json({ data: (rows.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1, checks: chosenSeverities(l) })) });
 });
 
@@ -113,7 +115,7 @@ catalogRoutes.post("/:slug/languages", async (c) => {
     .prepare("INSERT INTO languages (id, project_id, tag, name, is_base) VALUES (?, ?, ?, ?, ?)")
     .bind(id, project.id, tag, name, isBase)
     .run();
-  return json({ id, tag, name, is_base: isBase === 1 }, 201);
+  return json({ id, tag, name, is_base: isBase === 1, note: "" }, 201);
 });
 
 catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
@@ -126,6 +128,8 @@ catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
   const makeBase = body["is_base"] === true;
   // the severities of the checks in this language, over those of the project
   const checks = checksField(body);
+  // what a translator into it has to know, such as how to speak to people; "" takes it away
+  const note = body["note"] === undefined ? undefined : optString(body, "note", 500).trim();
 
   const stmts = [];
   if (name) {
@@ -136,7 +140,8 @@ catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
     stmts.push(c.env.DB.prepare("UPDATE languages SET is_base = 1 WHERE id = ?").bind(lang.id));
   }
   if (checks !== undefined) stmts.push(c.env.DB.prepare("UPDATE languages SET checks = json_patch(checks, ?) WHERE id = ?").bind(checks, lang.id));
-  if (stmts.length === 0) throw err(400, "validation", "Nothing to update (supported: name, is_base, checks)");
+  if (note !== undefined) stmts.push(c.env.DB.prepare("UPDATE languages SET note = ? WHERE id = ?").bind(note, lang.id));
+  if (stmts.length === 0) throw err(400, "validation", "Nothing to update (supported: name, is_base, checks, note)");
   await c.env.DB.batch(stmts);
   return json({ ok: true });
 });
@@ -687,8 +692,10 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
     // only empty translations are filled, read after this batch wrote its own: a key whose other
     // languages are all filled needs nothing
     let gaps = changed.length ? await findGaps(c.env.DB, project, changed, base) : [];
+    let scope: MemoryScope | null = null;
     try {
-      const { filled, left } = await fillFromMemory(c.env, project, a, base, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT.made));
+      if (gaps.length) scope = await memoryScope(c.env.DB, a, project, base);
+      const { filled, left } = scope ? await fillFromMemory(c.env, project, scope, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT.made)) : { filled: [], left: gaps };
       gaps = left;
       fromMemory = filled.length;
       if (fromMemory) {
@@ -712,7 +719,7 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
       }
       autoMt = { queued_keys: queued.size, skipped_keys: empty.size - queued.size };
       const queue = gaps.map(({ language, strings }) => ({ language, strings: strings.filter(({ id }) => queued.has(id)) })).filter(({ strings }) => strings.length);
-      if (queue.length) c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, queue, base));
+      if (queue.length && scope) c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, queue, base, scope));
     }
   }
   return json({ results, auto_mt: autoMt, from_memory: fromMemory });
@@ -780,7 +787,7 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   if (!keyRow) throw err(404, "not_found", "Key not found");
   const rows = await c.env.DB
     .prepare(
-      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at, h.actor_id, u.name AS user_name
+      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at, h.context, h.actor_id, u.name AS user_name
        FROM translation_history h
        JOIN translations t ON t.id = h.translation_id
        LEFT JOIN users u ON h.actor_type = 'user' AND u.id = h.actor_id
@@ -793,8 +800,10 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   // the others, as in its member list.
   const named = a.type === "user";
   return json({
-    data: (rows.results ?? []).map(({ actor_id, user_name, ...entry }) => ({
+    data: (rows.results ?? []).map(({ actor_id, user_name, context, ...entry }) => ({
       ...entry,
+      // what AI read for its text (worker/context/gather.ts); null for a text of anybody else
+      context: context ? JSON.parse(context) : null,
       user: named && entry.actor_type === "user" && actor_id ? { id: actor_id, name: user_name ?? DELETED_ACCOUNT } : null,
     })),
   });

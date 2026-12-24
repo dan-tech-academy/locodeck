@@ -257,8 +257,8 @@ const READ_TOKENS_PER_CHAR = 8;
 const READ_TOKENS_PER_WRITTEN = 3;
 
 // Asks the model for what the characters are reserved for. They are used once it was asked, whatever it
-// answered. Only when it failed do they go back.
-export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: Pick<Ai, "run">) => Promise<T>): Promise<T> {
+// answered. Only when it failed do they go back, and those that `ask` gives back because it did not get to them.
+export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: Pick<Ai, "run">, giveBack: (chars: number) => void) => Promise<T>): Promise<T> {
   let tokens = 0;
   const run = async (model: string, input: unknown): Promise<unknown> => {
     const result = await (env.AI!.run as (model: string, input: unknown) => Promise<unknown>).call(env.AI, model, input);
@@ -268,7 +268,7 @@ export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask:
   };
   let { chars } = reservation;
   try {
-    return await ask({ run } as Pick<Ai, "run">);
+    return await ask({ run } as Pick<Ai, "run">, (unused) => void (chars -= unused));
   } catch (e) {
     if (!(e instanceof TooLate)) chars = 0;
     throw e;

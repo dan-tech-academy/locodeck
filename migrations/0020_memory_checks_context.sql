@@ -18,9 +18,15 @@ ALTER TABLE languages ADD COLUMN note TEXT NOT NULL DEFAULT '';
 -- the most characters that a text of the string may have; NULL for no limit
 ALTER TABLE keys ADD COLUMN max_length INTEGER;
 ALTER TABLE trashed_keys ADD COLUMN max_length INTEGER;
--- what AI saw on the picture; NULL until it looked
+-- What AI saw on the picture: NULL until it looked, '' when the text is not on it. The two after it tell when
+-- somebody last began to look, so that no other request looks at the same time, and how often that was, so that
+-- a picture that no model can read is left alone in the end.
 ALTER TABLE screenshots ADD COLUMN seen TEXT;
+ALTER TABLE screenshots ADD COLUMN seen_at TEXT;
+ALTER TABLE screenshots ADD COLUMN seen_tries INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE trashed_screenshots ADD COLUMN seen TEXT;
+ALTER TABLE trashed_screenshots ADD COLUMN seen_at TEXT;
+ALTER TABLE trashed_screenshots ADD COLUMN seen_tries INTEGER NOT NULL DEFAULT 0;
 -- what was read for a translation of AI, as JSON
 ALTER TABLE translation_history ADD COLUMN context TEXT;
 ALTER TABLE trashed_history ADD COLUMN context TEXT;

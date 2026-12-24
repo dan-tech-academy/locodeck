@@ -87,7 +87,7 @@ screenshotRoutes.post("/:slug/keys/:key/screenshots", async (c) => {
   }
   // stored bytes count against the caller's rate limit allowance
   await chargeWork(c, workUnits.stored(body.byteLength));
-  return json({ id, key: keyRow.key, namespace, filename, content_type: contentType, size: body.byteLength }, 201);
+  return json({ id, key: keyRow.key, namespace, filename, content_type: contentType, size: body.byteLength, seen: null }, 201);
 });
 
 screenshotRoutes.get("/:slug/keys/:key/screenshots", async (c) => {
@@ -99,7 +99,7 @@ screenshotRoutes.get("/:slug/keys/:key/screenshots", async (c) => {
   if (!keyRow) throw err(404, "not_found", "Key not found");
   const rows = await c.env.DB
     .prepare(
-      "SELECT id, filename, content_type, size, created_at FROM screenshots WHERE key_id = ? ORDER BY created_at ASC",
+      "SELECT id, filename, content_type, size, created_at, seen FROM screenshots WHERE key_id = ? ORDER BY created_at ASC",
     )
     .bind(keyRow.id)
     .all();

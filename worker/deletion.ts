@@ -69,8 +69,8 @@ export async function trashKeys(
         SELECT t.key_id, h.id, h.rowid, h.translation_id, h.old_text, h.new_text, h.actor_type, h.actor_id, h.actor_name, h.created_at,
           h.operation_id, h.old_state, h.old_mt, h.old_words, h.context
         FROM translations t JOIN translation_history h ON h.translation_id = t.id WHERE t.key_id IN ${keys}`,
-      sql`INSERT INTO trashed_screenshots (key_id, id, project_id, filename, content_type, size, created_at, seen)
-        SELECT key_id, id, project_id, filename, content_type, size, created_at, seen FROM screenshots WHERE key_id IN ${keys}`,
+      sql`INSERT INTO trashed_screenshots (key_id, id, project_id, filename, content_type, size, created_at, seen, seen_at, seen_tries)
+        SELECT key_id, id, project_id, filename, content_type, size, created_at, seen, seen_at, seen_tries FROM screenshots WHERE key_id IN ${keys}`,
       sql`DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id IN ${keys})`,
       sql`DELETE FROM translations WHERE key_id IN ${keys}`,
       sql`DELETE FROM screenshots WHERE key_id IN ${keys}`,
@@ -195,8 +195,8 @@ async function bringBack(db: D1Database, account: WordsAccount | null, names: Re
       SELECT h.id, h.translation_id, h.old_text, h.new_text, h.actor_type, h.actor_id, h.actor_name, h.created_at,
         h.operation_id, h.old_state, h.old_mt, h.old_words, h.context
       FROM trashed_history h WHERE h.key_id IN ${keys} AND h.translation_id IN (SELECT t.id ${texts}) ORDER BY h.position`,
-    sql`INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at, seen)
-      SELECT id, project_id, key_id, filename, content_type, size, created_at, seen FROM trashed_screenshots WHERE key_id IN ${keys}`,
+    sql`INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at, seen, seen_at, seen_tries)
+      SELECT id, project_id, key_id, filename, content_type, size, created_at, seen, seen_at, seen_tries FROM trashed_screenshots WHERE key_id IN ${keys}`,
     addTags(sql`SELECT t.id AS key_id, g.value AS tag FROM trashed_keys t JOIN json_each(t.tags) g WHERE t.id IN ${keys}`),
     ...forget(keys),
   ];

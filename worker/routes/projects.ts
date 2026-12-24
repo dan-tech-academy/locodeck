@@ -130,9 +130,9 @@ projectRoutes.get("/:slug", async (c) => {
   if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const langs = await c.env.DB
-    .prepare("SELECT tag, name, is_base, checks FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
+    .prepare("SELECT tag, name, is_base, checks, note FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
-    .all<{ tag: string; name: string; is_base: number; checks: string }>();
+    .all<{ tag: string; name: string; is_base: number; checks: string; note: string }>();
   const counts = await c.env.DB
     .prepare("SELECT (SELECT COUNT(*) FROM keys WHERE project_id = ?1) AS n, (SELECT name FROM users WHERE id = ?2) AS owner_name")
     .bind(project.id, project.owner_id)

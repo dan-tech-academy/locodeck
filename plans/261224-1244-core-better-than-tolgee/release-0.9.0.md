@@ -1,6 +1,6 @@
 # 0.9.0: translation memory, AI that reads the context, every check
 
-Status: the core of the three parts is written, the context for AI still in progress; the server for memory and checks is being wired. Part of [plan.md](plan.md).
+Status: the core of the three parts is written and wired into the server; the instructions for AI are still being tuned. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -43,14 +43,26 @@ type TranslationContext = { source: string; target: string; about: string; terms
 
 ### Kept
 
-`screenshots.seen` (text; NULL until read), `languages.note` (at most 500 characters), and in `translation_history` what was read for an AI translation, as short JSON: `{ pictures, near: [keys], earlier, memory: n, note, about, terms: n }`.
+`screenshots.seen` (text; NULL until read), `languages.note` (at most 500 characters), and in `translation_history` what was read for an AI translation, as short JSON: `{ pictures: n, near: [keys], earlier, memory: n, note, about, description, terms: n }`. `note` is that of the language, `about` what the project says about its app, and `description` the string's own; these three and `earlier` are true or false. Beside `seen` a picture keeps when AI last began to look at it and how often (`seen_at`, `seen_tries`), which no route shows.
 
 ### In the routes
 
 - `PATCH .../languages/{tag}` takes `note` (at most 500 characters, `""` takes it away; right: `manage`), and languages answer with it.
 - A picture is read when a string it belongs to is about to be translated by AI and nobody read it yet, also by automatic translation, a few for one request, and then stands in `seen` on the lists of screenshots (`null` until then). It costs no credits and counts toward the day's characters. A picture that cannot be read never stops a translation, and is not tried again for ever.
-- `GET .../history` answers `context` on an entry of AI: `{ pictures, near: [keys], earlier, memory, note, about, terms }`, else `null`.
+- `GET .../history` answers `context` on an entry of AI: `{ pictures, near: [keys], earlier, memory, note, about, description, terms }`, else `null`.
 - `POST /translate`, the batch routes and automatic translation all give the model the same context. Where two approved translations of one source differ, AI gets both.
+
+### What the server settled beyond that
+
+- `gather` in `worker/context/gather.ts` is the one place that puts it together. For 50 strings in a project of 60,000 it takes four calls to the database and 0.3 seconds on a local one, nearly all of it for like texts.
+- To find like texts the database reads all base texts of the owner once for each string. A call reads at most 120,000 texts that way, and looks for at most 20 strings: 20 in a project of 5,000, two in one of 60,000. The approved translations of the very same text come without that, and for one short word there is no search.
+- The memory for AI is the one that fills: what the caller cannot open never reaches the model. It is approved translations alone, at most three for a text, and it is asked too where `memory_fill` is off. A string that is being translated is no example for itself.
+- A request looks at new pictures for at most 8 seconds, 6 after the response, six at a time and one for each string before a second one: about 18 and 12, never more than 24. The rest waits for the next translation, and those strings go out without them. The two newest pictures that say something go along with a string.
+- A second request that wants a picture while another one looks at it waits for that and reads nothing itself.
+- `seen` holds as long as the picture is there: it says where the text stands, which a new wording does not change. A new picture is a new entry and is read. `seen` is `""` where the text is not on the picture, and that holds until the base text changes. A picture that gave no answer is tried three times, and then again only when the text changes.
+- A new picture counts as 150 characters of the day, or as what the model says that it read, where that is more. It gets only what the translation leaves, so near the limit a text goes out without its pictures.
+- What a text was before counts when the source has changed since the last translation, also where that was taken away. The translation of the same source is no earlier one.
+- A translation that says the same as the one that stood there leaves no entry in the history, and so no `context`.
 
 ## Checks
 
@@ -151,7 +163,6 @@ writeTmx(units, { sourceLanguage, tool }): string
 - `POST /translate` looks for the first 500 strings of a call in the memory, fills at most `limit` texts, and gives AI the rest within the same operation. `translated` counts both and `from_memory` the filled ones. Where the memory filled something and AI cannot work (no binding, no credits, no characters left, a model that is down), the call answers 200, with the strings that it named or that a limit kept back in `deferred_keys`. Strings that are named and have a text go to AI only.
 - A search costs four requests of the rate limit. With 60,000 strings on a local database it takes 0.2 seconds; a batch of 500 base texts that finds 1,284 translations takes 0.2 seconds in place of 0.1.
 - An import takes `source_language` for files that name none, and answers `{ name, added, replaced, kept, unread, unformatted, total }`. More than 50,000 entries are a 409, and nothing of the file is stored.
-- `languages.note`, `screenshots.seen` and `translation_history.context` have their columns and go through the trash. No route reads or writes them yet.
 
 ## Surfaces
 

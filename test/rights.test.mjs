@@ -220,6 +220,7 @@ const ROUTES = [
   ["POST /languages", "manage", (at, token, id) => post(at("/languages"), { tag: `de-${id}` }, token)],
   ["PATCH /languages/{tag}", "manage", (at, token) => patch(at("/languages/vi"), { name: "Vietnamese" }, token)],
   ["PATCH /languages/{tag} with checks", "manage", (at, token) => patch(at("/languages/vi"), { checks: { repeated_word: "off" } }, token)],
+  ["PATCH /languages/{tag} with a note", "manage", (at, token) => patch(at("/languages/vi"), { note: "Call people bạn." }, token)],
   ["DELETE /languages/{tag}", "manage", (at, token, id) => del(at(`/languages/fr-${id}`), token), { once: (at, id) => post(at("/languages"), { tag: `fr-${id}` }, state.owner.token) }],
   ["GET /webhooks", "manage", (at, token) => get(at("/webhooks"), token)],
   ["POST /webhooks", "manage", (at, token) => post(at("/webhooks"), { url: "http://127.0.0.1:9/hook", events: ["key.deleted"] }, token)],

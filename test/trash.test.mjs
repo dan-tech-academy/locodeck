@@ -206,7 +206,7 @@ function full() {
       run("INSERT INTO ignored_findings (key_id, language_id, code, detail) VALUES (?, ?, 'repeated_word', ?)", `key-${key}`, `lang-${tag}`, `"${key}" stands twice`);
       run("INSERT INTO readings (key_id, language_id, text_hash, mistakes, read_at) VALUES (?, ?, 'hash', '[]', '2026-02-05T00:00:00.000Z')", `key-${key}`, `lang-${tag}`);
     });
-    run("INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, seen, created_at) VALUES (?, 'project-1', ?, ?, 'image/png', ?, ?, ?)", `shot-${key}`, `key-${key}`, `${key}.png`, 100 + i, `The button ${key}`, `2026-03-0${i + 1}T00:00:00.000Z`);
+    run("INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, seen, seen_at, seen_tries, created_at) VALUES (?, 'project-1', ?, ?, 'image/png', ?, ?, ?, ?, ?)", `shot-${key}`, `key-${key}`, `${key}.png`, 100 + i, `The button ${key}`, `2026-04-0${i + 1}T00:00:00.000Z`, i + 1, `2026-03-0${i + 1}T00:00:00.000Z`);
   });
   return db;
 }

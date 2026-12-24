@@ -38,8 +38,8 @@ export type Project = {
   role: ProjectRole;
   access: Access;
 };
-export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number; checks: string };
-export const LANGUAGE_COLUMNS = "id, project_id, tag, name, is_base, checks";
+export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number; checks: string; note: string };
+export const LANGUAGE_COLUMNS = "id, project_id, tag, name, is_base, checks, note";
 export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string; max_length: number | null };
 
 export const SEAT_SUSPENDED_MESSAGE =
@@ -212,6 +212,7 @@ export async function getKey(
 
 // `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on. `by` is who
 // wrote this one, where that is not who wrote the others, and with `onlyMissing` it fills an empty cell alone.
+// `context` is what AI read for the text (worker/context/gather.ts), for its history.
 export type TranslationWrite = {
   keyId: string;
   languageId: string;
@@ -221,6 +222,7 @@ export type TranslationWrite = {
   mt: number;
   by?: HistoryActor;
   onlyMissing?: boolean;
+  context?: string;
 };
 // kept: a write that only fills empty cells found a text and left it. skipped: the key does not exist
 // and the write creates none.
@@ -249,9 +251,9 @@ const INSERT_CELL = `INSERT INTO translations (id, key_id, language_id, text, st
 // The history of the cell, written before the update below so that it holds what the update replaces: the
 // row this write inserted (?2, nothing before it), or a row it is about to change.
 const RECORD_CELL = `INSERT INTO translation_history
-    (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, operation_id, old_state, old_mt, old_words)
+    (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, operation_id, old_state, old_mt, old_words, context)
   SELECT ?1, t.id, CASE WHEN t.id = ?2 THEN NULL ELSE t.text END, ?3, ?4, ?5, ?6, ?11,
-    CASE WHEN t.id = ?2 THEN NULL ELSE t.state END, CASE WHEN t.id = ?2 THEN NULL ELSE t.mt END, CASE WHEN t.id = ?2 THEN NULL ELSE t.words END
+    CASE WHEN t.id = ?2 THEN NULL ELSE t.state END, CASE WHEN t.id = ?2 THEN NULL ELSE t.mt END, CASE WHEN t.id = ?2 THEN NULL ELSE t.words END, ?12
   FROM translations t
   WHERE t.key_id = ?7 AND t.language_id = ?8
     AND (t.id = ?2 OR (${mayChange("?10", "t.text")} AND (t.text <> ?3 OR t.state <> ${nextState("?3", "?9", "t.text", "t.state")})))`;
@@ -262,13 +264,13 @@ const UPDATE_CELL = `UPDATE translations SET text = ?1, words = ?8, state = ${ne
 
 // These three with their values, in the order they run. `id` is the row that the first one inserts,
 // `state` the one that the caller gives, and `fills` is 1 when only an empty cell may change.
-type Cell = { keyId: string; languageId: string; text: string; mt: number };
+type Cell = { keyId: string; languageId: string; text: string; mt: number; context?: string };
 const insertCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null) =>
   db.prepare(INSERT_CELL).bind(id, it.keyId, it.languageId, it.text, state, it.mt, now, words);
 const recordCell = (db: D1Database, id: string, it: Cell, by: HistoryActor, state: string | null, fills: 0 | 1, part?: OperationPart) =>
   db
     .prepare(RECORD_CELL)
-    .bind(`${part?.stamp ?? ""}${uuid()}`, id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills, part?.id ?? null);
+    .bind(`${part?.stamp ?? ""}${uuid()}`, id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills, part?.id ?? null, it.context ?? null);
 const updateCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null, fills: 0 | 1) =>
   db.prepare(UPDATE_CELL).bind(it.text, state, it.mt, now, it.keyId, it.languageId, id, words, fills);
 
@@ -288,7 +290,7 @@ export type OperationPart = { id: string; stamp: string };
  */
 export async function fillCells(
   db: D1Database,
-  cells: { keyId: string; languageId: string; text: string; words: number | null }[],
+  cells: { keyId: string; languageId: string; text: string; words: number | null; context?: string }[],
   by: HistoryActor,
   owner: { id: string; allowed: number | null } | null,
 ): Promise<boolean[]> {
@@ -297,12 +299,12 @@ export async function fillCells(
     ? [wordsDeltaStatement(db, owner.id, cells.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1]), owner.allowed)]
     : [];
   const field = (n: number) => sql`json_extract(j.value, ${`$[${n}]`})`;
-  const statements = listsThatFit(cells, ({ text }) => text.length).flatMap((list) => {
-    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [uuid(), it.keyId, it.languageId, it.text, it.words, uuid()]))}) j`;
+  const statements = listsThatFit(cells, ({ text, context = "" }) => text.length + context.length).flatMap((list) => {
+    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [uuid(), it.keyId, it.languageId, it.text, it.words, uuid(), it.context ?? null]))}) j`;
     // as in RECORD_CELL: the row this write inserts has nothing before it
     const record = (before: Sql, row: Sql) => sql`INSERT INTO translation_history
-        (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, old_state, old_mt, old_words)
-      SELECT ${field(5)}, t.id, ${before}, ${field(3)}, ${by.actorType}, ${by.actorId}, ${by.actorName}, ${row}`;
+        (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, context, old_state, old_mt, old_words)
+      SELECT ${field(5)}, t.id, ${before}, ${field(3)}, ${by.actorType}, ${by.actorId}, ${by.actorName}, ${field(6)}, ${row}`;
     return [
       sql`${record(sql`t.text`, sql`t.state, t.mt, t.words`)} ${from}
         CROSS JOIN translations t ON t.key_id = ${field(1)} AND t.language_id = ${field(2)} WHERE t.text = ''`,
