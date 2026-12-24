@@ -142,8 +142,8 @@ const chosen = (groups) =>
 // browser. The limits suite fills the instance-wide daily counters (machine translation characters, rows
 // written), which would fail the calls of the other suites, so it runs after them. The writes suite adds
 // triggers to the database; it runs last, so no other suite's writes meet them. The dashboard, formats,
-// icu, memory-core, mobile-formats, pages, status, translate and turnstile suites need no server.
-const parallel = ["api", "bulk", "cli", "dashboard", "formats", "icu", "mcp", "memory-core", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
+// icu, memory-core, mobile-formats, pages, proofread, qa, status, translate and turnstile suites need no server.
+const parallel = ["api", "bulk", "cli", "dashboard", "formats", "icu", "mcp", "memory-core", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "proofread", "qa", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
 const runs = chosen([parallel, ["account", "core", "dashboard-people", "dashboard-strings", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]]);
 let status = 0;
 const dev = runs.length ? startServer({ port: PORT, state: STATE, vars: VARS }) : null;
