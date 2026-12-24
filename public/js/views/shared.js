@@ -188,6 +188,10 @@ export function markWords(words, draw = (part) => part) {
   };
 }
 
+// A key that belongs to the input method: the Enter that settles a word in Japanese or Chinese is no
+// Enter of the form. Safari sends that one after the word is settled, and only its old code tells.
+export const composing = (e) => e.isComposing || e.keyCode === 229;
+
 // ---------- a string without a key ----------
 
 // Names that Java, Kotlin, Dart or JavaScript keep for themselves: an app with a string called

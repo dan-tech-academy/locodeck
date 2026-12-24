@@ -10,7 +10,7 @@ import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
 import { isPlanLimit } from "../plans.js";
-import { addString, fillAllMarkup, fillAllState, findSlips, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
+import { addString, composing, fillAllMarkup, fillAllState, findSlips, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
 import { stringEditor } from "./string-editor.js";
 import { firstPicture, picturesDialog } from "./string-pictures.js";
@@ -828,7 +828,7 @@ export async function render(ctx) {
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();
-      } else if (e.key === "Enter" && !e.shiftKey && !e.isComposing && (e.target === text || e.target === description)) {
+      } else if (e.key === "Enter" && !e.shiftKey && !composing(e) && (e.target === text || e.target === description)) {
         // Enter ends a text here as in any other field; a line break takes Shift
         e.preventDefault();
         form.requestSubmit();

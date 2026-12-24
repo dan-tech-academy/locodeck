@@ -1,12 +1,13 @@
 // A project without strings asks for all of them at once: from a file, which goes in right here, or
 // from a coding agent.
+import { api, projectPath } from "../api.js";
 import { plural, html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { chip, errorBox, showErrorBox } from "../ui/widgets.js";
-import { langName } from "./shared.js";
+import { langName, languageOffers } from "./shared.js";
 import { agentSetupDialog } from "./agent-setup.js";
-import { fileInput, importFile, leftOutNote, lookInto } from "./io.js";
+import { detectLanguage, fileInput, importFile, leftOutNote, lookInto } from "./io.js";
 
 export const bring = () => html`<section class="bring" aria-label="Bring your words">
     <div class="tile tile--lang l-peri in" style="--n: 0" data-bring="file"></div>
@@ -23,14 +24,17 @@ const asking = (file, languages) =>
   html`${arch}<div class="bring__say"><h2 class="t-head">${file.name}</h2><p class="t-sub">Which language is it?</p><div class="deck deck--s" role="group" aria-label="Language of the file">${languages.map(
     (l) => html`<button type="button" class="lang ${langClass(l.tag)}" data-into="${l.tag}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
   )}</div></div><button type="button" class="btn btn--text btn--icon bring__no" data-back aria-label="Another file">${icon("x")}</button>`;
-const partly = (sum) =>
-  html`${wave(100, "xl")}<span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("check")}</span><div class="bring__say"><h2 class="t-head" tabindex="-1">${plural(sum.total_entries, "string")} in</h2>${leftOutNote(sum.left_out)}<button type="button" class="btn btn--lang btn--lg" data-on>${icon("arrow-right")}<span>Go on</span></button></div>`;
+const partly = (sum, others) =>
+  html`${wave(100, "xl")}<span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("check")}</span><div class="bring__say"><h2 class="t-head" tabindex="-1">${plural(sum.total_entries, "string")} in</h2>${others.length ? html`<p class="t-sub">Not in this project: ${namesOf(others)}</p>` : ""}${leftOutNote(sum.left_out)}<button type="button" class="btn btn--lang btn--lg" data-on>${icon("arrow-right")}<span>Go on</span></button></div>`;
+
+const namesOf = (tags) => tags.map((tag) => langName({ tag })).join(", ");
 
 // A file can be dropped anywhere on the page. `onKeys` runs once the strings of a file or of the
 // agent are in; of a file it gets how many.
 export function wireBring(root, slug, { languages, signal, onKeys }) {
   const tile = root.querySelector('[data-bring="file"]');
   let file = null;
+  let fresh = null;
   let busy = false;
   const paint = (markup) => setHtml(tile, markup);
   const back = (err = null) => {
@@ -40,15 +44,20 @@ export function wireBring(root, slug, { languages, signal, onKeys }) {
     showErrorBox(tile.querySelector(".oops"), err);
   };
 
-  const put = async (tags) => {
+  // `others` are languages of the file that stay out, and `fresh` one that the project gets for it.
+  const put = async (tags, { others = [], fresh = null } = {}) => {
     busy = true;
     paint(sending(file));
     try {
+      if (fresh) {
+        await api(projectPath(slug, "/languages"), { method: "POST", body: { tag: fresh.tag, name: fresh.name } });
+        languages = [...languages, fresh];
+      }
       const sum = await importFile(slug, file, { tags, going: () => !signal.aborted });
       if (!sum) return;
-      if (!sum.left_out.length) return onKeys(sum.total_entries);
       // what the project has no place for is said before the page moves on
-      paint(partly(sum));
+      if ((!sum.left_out.length && !others.length) || !tile.isConnected) return onKeys(sum.total_entries);
+      paint(partly(sum, others));
       tile.querySelector("h2").focus({ preventScroll: true });
       tile.querySelector("[data-on]").addEventListener("click", () => onKeys(sum.total_entries));
     } catch (err) {
@@ -61,18 +70,22 @@ export function wireBring(root, slug, { languages, signal, onKeys }) {
     const tags = languages.map((l) => l.tag);
     const { catalog, tag } = await lookInto(given, tags);
     if (file !== given || signal.aborted) return;
-    if (catalog && !catalog.tags.length) return back(`This project has none of its languages: ${catalog.others.map((t) => langName({ tag: t })).join(", ") || "it names none"}.`);
-    if (catalog) return put(catalog.tags);
+    if (catalog && !catalog.tags.length) return back(`This project has none of its languages: ${namesOf(catalog.others) || "it names none"}.`);
+    if (catalog) return put(catalog.tags, { others: catalog.others });
     if (tag) return put([tag]);
-    if (languages.length === 1) return put(tags);
-    paint(asking(given, languages));
+    // a name can tell a language that the project does not have yet
+    const others = languageOffers("", { exclude: tags });
+    const named = detectLanguage(given.name, others.map((o) => o.tag));
+    fresh = others.find((o) => o.tag === named) || null;
+    if (languages.length === 1 && !fresh) return put(tags);
+    paint(asking(given, fresh ? [fresh, ...languages] : languages));
     tile.querySelector("[data-into]").focus({ preventScroll: true });
   };
 
   tile.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn) return;
-    if (btn.dataset.into) put([btn.dataset.into]);
+    if (btn.dataset.into) put([btn.dataset.into], { fresh: fresh?.tag === btn.dataset.into ? fresh : null });
     else if ("back" in btn.dataset) {
       back();
       tile.querySelector("[data-choose]").focus({ preventScroll: true });

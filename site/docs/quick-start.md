@@ -22,13 +22,13 @@ The project also gets an ID from its name, such as `my-app`, or `my-app-2` when 
 
 ## Type a line and see it translated
 
-A project without strings opens with one large field. Type a line from your app, such as `Good morning`, and press Enter or the arrow. Its translation into every language of the project appears right below. If the project has no language to translate into yet, the languages to pick stand there.
+A project without strings opens with one large field. Type a line from your app, such as `Good morning`, and press Enter or the arrow. Its translation into every language of the project appears right below, also into one you add then. If the project has no language to translate into yet, the languages to pick stand there.
 
 The line is now a string of your project. Its key comes from the first five words of its text, here `good_morning`, and the next one like it gets `good_morning_2`. New string on Strings does the same when you leave the key empty.
 
 ## Bring your strings
 
-Below the field are two ways to bring all the texts you have.
+Below the field are two ways to bring all the texts you have. Later, once you come back to a project with strings, files go in on Files.
 
 - Drop a file: JSON, CSV, PO, XLIFF, or a file from an Android, iOS or Flutter app. Start with the base language. When the name of the file tells its language, as `en.json` does, it goes in at once. Otherwise you are asked which language it is. A file may hold up to 2,000 strings. Split a bigger one, or send it with [`locodeck push`](/docs/cli#large-files).
 - Ask your agent: copy one prompt into Claude Code, Cursor, Codex or another coding agent, and it pushes the files your repository already has. See [agent setup](/docs/agent-setup).

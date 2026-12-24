@@ -12,7 +12,8 @@ import { join } from "node:path";
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
-const { catalogLanguages, detectLanguage } = await import("../public/js/views/io.js");
+const { catalogLanguages, detectLanguage, importFile, lookInto } = await import("../public/js/views/io.js");
+const { translateLine } = await import("../public/js/views/first-line.js");
 const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
@@ -263,6 +264,81 @@ test("a key made from a text takes a number when it is in use, and a key someone
   asked.length = 0;
   assert.match((await addString("bus", { text: "おはよう" })).key, /^text_\d{4}$/);
   assert.ok(asked.length < 8);
+});
+
+// Stands in for a project with one string. `now` is its translation, `model` what the model writes and
+// `lost` drops the answer of the first call after its work is done. `asked` counts the model's calls.
+function lineOf(t, { now = "", model = "Chào", lost = false, later = 0 } = {}) {
+  const world = { now, asked: 0, looked: 0 };
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (url, { method = "GET", body }) => {
+    if (method === "GET") {
+      world.looked++;
+      if (later && world.looked === later) world.now = model;
+      return Response.json({ data: [{ key: "hi_there", translations: {} }, { key: "hi", translations: { vi: world.now ? { text: world.now } : null } }], next_cursor: null });
+    }
+    assert.deepEqual(JSON.parse(body), { language: "vi", namespace: "default", keys: ["hi"] });
+    world.asked++;
+    const translated = model && model !== world.now ? 1 : 0;
+    world.now = model || world.now;
+    if (lost && world.asked === 1) throw new TypeError("Failed to fetch");
+    return Response.json({ translated, credits: { plan_left: 99, purchased: 0 } });
+  });
+  return world;
+}
+const line = { key: "hi", namespace: "default" };
+
+test("a typed line is translated once, and what is stored counts", async (t) => {
+  const world = lineOf(t);
+  const left = [];
+  assert.equal(await translateLine("app", line, "vi", { onCredits: (c) => left.push(c.plan_left) }), "Chào");
+  assert.deepEqual([world.asked, left], [1, [99]]);
+  // the same words again count as nothing translated, and the translation is there all the same
+  assert.equal(await translateLine("app", line, "vi"), "Chào");
+});
+
+test("trying a line again after a lost answer finds the translation and does not pay for it twice", async (t) => {
+  const world = lineOf(t, { lost: true });
+  await assert.rejects(translateLine("app", line, "vi"));
+  assert.equal(await translateLine("app", line, "vi", { looks: 1 }), "Chào");
+  assert.equal(world.asked, 1);
+});
+
+test("a line waits for the project that translates by itself, and asks the model only when nothing came", async (t) => {
+  const world = lineOf(t, { later: 3 });
+  assert.equal(await translateLine("app", line, "vi", { looks: 5, every: 1 }), "Chào");
+  assert.deepEqual([world.looked, world.asked], [3, 0]);
+  const never = lineOf(t);
+  assert.equal(await translateLine("app", line, "vi", { looks: 2, every: 1 }), "Chào");
+  assert.equal(never.asked, 1);
+  const silent = lineOf(t, { model: "" });
+  assert.equal(await translateLine("app", line, "vi"), "");
+  assert.equal(silent.asked, 1);
+});
+
+test("a file goes into each language it is for, and says what it left out", async (t) => {
+  const sent = [];
+  globalThis.localStorage = { getItem: () => null };
+  t.after(() => delete globalThis.localStorage);
+  t.mock.method(globalThis, "fetch", async (_url, { body }) => {
+    const { language, ...rest } = JSON.parse(body);
+    sent.push([language, rest]);
+    return Response.json({ total_entries: 2, inserted: 1, updated: 1, unchanged: 0, created_keys: 1, left_out: language === "vi" ? [{ name: "days" }] : [] });
+  });
+  const going = () => true;
+  const catalog = new File([JSON.stringify({ sourceLanguage: "en", version: "1.0", strings: { Hi: { localizations: { vi: { stringUnit: { state: "translated", value: "Chào" } }, fr: { stringUnit: { state: "translated", value: "Salut" } } } } } })], "Localizable.xcstrings");
+  const says = await lookInto(catalog, ["en", "vi"]);
+  assert.deepEqual(says.catalog, { tags: ["en", "vi"], others: ["fr"] });
+  const sum = await importFile("app", catalog, { tags: says.catalog.tags, going });
+  assert.deepEqual(sent.map(([l, r]) => [l, r.format, r.namespace]), [["en", "xcstrings", "default"], ["vi", "xcstrings", "default"]]);
+  assert.deepEqual([sum.languages, sum.total_entries, sum.inserted, sum.left_out.length], [2, 2, 2, 1]);
+  sent.length = 0;
+  await assert.rejects(importFile("app", new File(["{ nope"], "en.json"), { tags: ["en"], going }), /en\.json is not valid JSON/);
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await lookInto(new File(["{}"], "vi.json"), ["en"]), { catalog: null, tag: null });
+  // it stops where the page was left
+  assert.equal(await importFile("app", catalog, { tags: ["en", "vi"], going: () => false }), null);
 });
 
 test("a String Catalog tells its languages, as the project names them", () => {

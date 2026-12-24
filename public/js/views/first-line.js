@@ -8,26 +8,56 @@ import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
 import { errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
 import { isPlanLimit } from "../plans.js";
-import { addString, langName, mtErrorMessage, patiently, stringsHref, withHoles } from "./shared.js";
+import { addString, composing, langName, mtErrorMessage, patiently, stringsHref, withHoles } from "./shared.js";
 
 // languages translated side by side
 const AT_ONCE = 4;
-// how often, and how many times, a project that translates every new text by itself is asked for it
+// A project that translates every new text by itself is looked at this often and this many times:
+// longer than its work can take (GIVE_UP_MS in worker/auto-translate.ts).
 const LOOK_EVERY = 1500;
-const LOOKS = 6;
+const LOOKS = 19;
 // more languages than this stand closer together
 const FEW = 6;
 // languages to pick from where the project has none
 const OFFERED = 3;
 
-const cellMarkup = (slug, l, { mode, text = "", row = null }) => {
-  const shape = langShape(l.tag, { own: false });
+// What is typed on the page, kept while the page is drawn anew around it: the text in the field,
+// the string of each line, and the line on show. One typed before it is still translated, only not
+// shown any more. `on` once a line was sent: from then on the page stays, though the project has
+// strings.
+export const firstLines = () => ({ on: false, text: "", lines: new Map(), current: null, storing: false, targets: [] });
+
+const storedText = async (slug, line, tag, signal) => {
+  const { data } = await api(projectPath(slug, `/translations/matrix?languages=${enc(tag)}&namespace=${enc(line.namespace)}&q=${enc(line.key)}&limit=200`), { signal });
+  return data.find((r) => r.key === line.key)?.translations?.[tag]?.text || "";
+};
+
+// What a line says in a language, "" when the model has no answer. The model writes a named string
+// again although it has a translation, and that costs its credits again. So a translation that may be
+// there by now is looked for first: once, or `looks` times with a pause before each. And what is stored
+// counts, not what the answer says, which tells nothing new when the model writes the same words again.
+export async function translateLine(slug, line, tag, { looks = 0, every = LOOK_EVERY, signal, onCredits = () => {} } = {}) {
+  const going = () => !signal?.aborted;
+  for (let n = 0; n < looks && going(); n++) {
+    if (looks > 1) await new Promise((resolve) => setTimeout(resolve, every));
+    const text = await storedText(slug, line, tag, signal);
+    if (text) return text;
+  }
+  const res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace: line.namespace, keys: [line.key] }, signal }), { going });
+  if (!res) return "";
+  if (res.credits) onCredits(res.credits);
+  return storedText(slug, line, tag, signal);
+}
+
+const cellMarkup = (slug, l, { mode, text = "", line = null }) => {
   const look = `first__in ${langClass(l.tag)}`;
+  // its name stands beside the shape only before there is anything else to say
+  const shape = langShape(l.tag, { own: false, label: mode === "idle" ? "" : langName(l) });
   switch (mode) {
     case "wait":
       return html`<div class="${look}" aria-busy="true">${shape}<span class="wiggle" aria-hidden="true"></span></div>`;
     case "in":
-      return html`<a class="${look} is-in" href="${stringsHref(slug, { langs: l.tag, q: row.key, open: row.namespace })}">${shape}<span lang="${l.tag}" dir="auto">${withHoles(text)}</span></a>`;
+      return html`<a class="${look} is-in" href="${stringsHref(slug, { langs: l.tag, q: line.key, open: line.namespace })}">${shape}<span lang="${l.tag}" dir="auto">${withHoles(text)}</span></a>`;
     case "again":
       return html`<button type="button" class="${look}" data-again="${l.tag}">${shape}<span>Try again</span></button>`;
     default:
@@ -45,28 +75,34 @@ export function firstLine(base, targets, offers) {
     ${errorBox({ box: true })}
     <div class="first__out${targets.length > FEW ? " first__out--many" : ""}${targets.length ? "" : " first__out--pick"}" data-out>${
       targets.length
-        ? targets.map((l) => html`<div data-cell="${l.tag}" aria-live="polite"></div>`)
+        ? targets.map((l) => html`<div data-cell="${l.tag}" aria-live="polite" tabindex="-1"></div>`)
         : html`${offers.slice(0, OFFERED).map((o) => html`<button type="button" class="first__in ${langClass(o.tag)}" data-action="pick" data-tag="${o.tag}">${langShape(o.tag, { own: false })}<span>${o.name}</span></button>`)}<button type="button" class="first__in first__in--more" data-action="add"><span class="shape s-cookie12" aria-hidden="true">${icon("plus")}</span><span>More</span></button>`
     }</div>
     <div class="first__next" data-next></div>
   </section>`;
 }
 
-// `draft` keeps what is typed while the page is drawn anew, and `onCredits` hears what an answer says
-// is left.
-export function wireFirstLine(root, { slug, project, base, targets, signal, draft, onCredits }) {
+// `typed` is a firstLines() that outlives the drawing of the page, and `onCredits` hears what an answer
+// says is left.
+export function wireFirstLine(root, { slug, project, base, targets, signal, typed, onCredits }) {
   const form = root.querySelector(".first__say");
   const { text: field } = form.elements;
   const submit = form.querySelector('[type="submit"]');
-  const oops = root.querySelector(".first > .oops");
-  const cell = (tag) => root.querySelector(`[data-cell="${CSS.escape(tag)}"]`);
-  const show = (l, state) => setHtml(cell(l.tag), cellMarkup(slug, l, state));
-
-  // the string of each line typed here, and one whose key is in while its text was refused
-  const lines = new Map();
-  let half = null;
-  // The line on show. One typed before it is still translated, only not shown any more.
-  let current = null;
+  const going = () => !signal.aborted;
+  // Answers come after the page was drawn anew, or without this field: what they say goes to what
+  // stands there then.
+  const say = (err) => showErrorBox(root.querySelector(".first > .oops"), err);
+  const show = (l, state) => {
+    const cell = root.querySelector(`[data-cell="${CSS.escape(l.tag)}"]`);
+    if (!cell) return;
+    const focused = cell.contains(document.activeElement);
+    setHtml(cell, cellMarkup(slug, l, state));
+    if (focused) (cell.querySelector("a, button") || cell).focus({ preventScroll: true });
+  };
+  const showNext = () => {
+    const next = root.querySelector("[data-next]");
+    if (next) setHtml(next, html`<a class="btn btn--primary btn--lg" href="${stringsHref(slug)}"><span>${`See ${plural(typed.lines.size, "string")}`}</span>${icon("arrow-right")}</a>`);
+  };
 
   // The field is as tall as its text, and a long line gets smaller letters.
   const fit = () => {
@@ -76,63 +112,50 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, draf
   };
 
   const store = async (text) => {
-    if (lines.has(text)) return lines.get(text);
-    const row = half || (await addString(slug, { text }));
-    half = row;
-    await api(projectPath(slug, "/translations"), { method: "PUT", body: { namespace: row.namespace, key: row.key, language: base.tag, text } });
-    half = null;
-    // its translations by language, "" where the model had none, and the languages it is being asked for
-    const line = { key: row.key, namespace: row.namespace, done: new Map(), asked: new Set() };
-    lines.set(text, line);
+    if (typed.lines.has(text)) return typed.lines.get(text);
+    const { key, namespace } = await addString(slug, { text });
+    try {
+      await api(projectPath(slug, "/translations"), { method: "PUT", body: { namespace, key, language: base.tag, text } });
+    } catch (err) {
+      // a string without its text is of no use, and the next line gets a key of its own
+      await api(projectPath(slug, `/keys/${enc(key)}?namespace=${enc(namespace)}`), { method: "DELETE" }).catch(() => {});
+      throw err;
+    }
+    // its translations by language, "" where there was none to be had, the languages asked for now, and
+    // those that a project which translates by itself does without being asked
+    const line = { key, namespace, done: new Map(), asked: new Set(), unasked: new Set(project.auto_mt ? targets.map((l) => l.tag) : []) };
+    typed.lines.set(text, line);
     invalidateProject(slug);
     return line;
   };
 
-  const stored = async (line, tag) => {
-    const { data } = await api(projectPath(slug, `/translations/matrix?languages=${enc(tag)}&namespace=${enc(line.namespace)}&q=${enc(line.key)}&limit=200`), { signal });
-    return data.find((r) => r.key === line.key)?.translations?.[tag]?.text || "";
-  };
-  const going = () => !signal.aborted;
-
-  // Its translation into one language, "" when the model has no answer.
-  const translate = async (line, tag) => {
-    // such a project has it translated a moment after it is stored, and doing it here too would cost
-    // its credits twice
-    for (let n = 0; project.auto_mt && !line.done.has(tag) && n < LOOKS && going(); n++) {
-      await new Promise((resolve) => setTimeout(resolve, LOOK_EVERY));
-      const text = await stored(line, tag);
-      if (text) return text;
-    }
-    const res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace: line.namespace, keys: [line.key] }, signal }), { going });
-    if (res?.credits) onCredits(res.credits);
-    return res?.translated ? stored(line, tag) : "";
-  };
-
   const fill = async (line, l) => {
-    const paint = (state) => current === line && going() && show(l, state);
+    const paint = (state) => typed.current === line && going() && show(l, state);
+    // whoever tries again may have it already, and a project that fills itself is given the time
+    const looks = line.done.has(l.tag) ? 1 : line.unasked.has(l.tag) ? LOOKS : 0;
     try {
-      const text = await translate(line, l.tag);
+      const text = await translateLine(slug, line, l.tag, { looks, signal, onCredits });
       line.done.set(l.tag, text);
-      paint(text ? { mode: "in", text, row: line } : { mode: "again" });
+      paint(text ? { mode: "in", text, line } : { mode: "again" });
     } catch (err) {
       if (!going() || err?.name === "AbortError") return;
       line.done.set(l.tag, "");
       paint({ mode: "again" });
-      if (current !== line) return;
+      if (typed.current !== line || !typed.targets.some((t) => t.tag === l.tag)) return;
       const m = mtErrorMessage(err);
-      showErrorBox(oops, isPlanLimit(err) ? err : `${m.title}. ${m.detail}`);
+      say(isPlanLimit(err) ? err : `${m.title}. ${m.detail}`);
     } finally {
       line.asked.delete(l.tag);
     }
   };
 
-  // Shows the line, and asks for what it lacks.
-  const run = (line, list = targets) => {
-    current = line;
+  // Shows a line, and asks for what it lacks.
+  const run = (line, list = typed.targets) => {
+    typed.current = line;
     const left = [];
     for (const l of list) {
       const text = line.done.get(l.tag);
-      show(l, text ? { mode: "in", text, row: line } : { mode: "wait" });
+      show(l, text ? { mode: "in", text, line } : { mode: "wait" });
       if (text || line.asked.has(l.tag)) continue;
       line.asked.add(l.tag);
       left.push(l);
@@ -147,22 +170,25 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, draf
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = field.value.trim();
-    if (submit.disabled) return;
+    if (typed.storing) return;
     if (!text) return field.focus();
-    if (!targets.length) return showErrorBox(oops, "Pick a language first.");
-    showErrorBox(oops, null);
+    if (!targets.length) return say("Pick a language first.");
+    say(null);
     setBusy(submit, true);
+    typed.on = true;
+    typed.storing = true;
     let line;
     try {
       line = await store(text);
     } catch (err) {
-      if (going()) showErrorBox(oops, err);
+      if (going()) say(err);
       return;
     } finally {
+      typed.storing = false;
       setBusy(submit, false);
     }
     if (!going()) return;
-    setHtml(root.querySelector("[data-next]"), html`<a class="btn btn--primary btn--lg" href="${stringsHref(slug)}"><span>${`See ${plural(lines.size, "string")}`}</span>${icon("arrow-right")}</a>`);
+    showNext();
     // the next line replaces this one; on a touch screen the keyboard would cover the answers
     if (matchMedia("(pointer: coarse)").matches) field.blur();
     else if (field.value.trim() === text) field.select();
@@ -170,23 +196,28 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, draf
   });
   field.addEventListener("keydown", (e) => {
     // Enter ends the line, as in any other field; a line break takes Shift
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (e.key !== "Enter" || e.shiftKey || composing(e)) return;
     e.preventDefault();
     form.requestSubmit();
   });
   field.addEventListener("input", () => {
-    draft.text = field.value;
+    typed.text = field.value;
     fit();
   });
   root.querySelector("[data-out]").addEventListener("click", (e) => {
     const l = targets.find((x) => x.tag === e.target.closest("[data-again]")?.dataset.again);
     if (!l) return;
-    showErrorBox(oops, null);
-    run(current, [l]);
+    say(null);
+    run(typed.current, [l]);
   });
 
+  typed.targets = targets;
+  // a language that was taken out took its translations with it
+  for (const line of typed.lines.values()) for (const tag of line.done.keys()) if (!targets.some((l) => l.tag === tag)) line.done.delete(tag);
   for (const l of targets) show(l, { mode: "idle" });
-  field.value = draft.text;
+  if (typed.lines.size) showNext();
+  if (typed.current) run(typed.current);
+  field.value = typed.text;
   fit();
   field.focus({ preventScroll: true });
 }
