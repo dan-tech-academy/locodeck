@@ -140,6 +140,8 @@ test("a matter of style is no mistake", async () => {
     ["Ver tipo", "Ver", "Ver el", "grammar", "needs an article", "es"],
     ["Abrir firma", "firma", "signatura", "spelling", "another word", "es"],
     ["設定は保存済です", "保存済です", "保存済みです", "spelling", "okurigana", "ja"],
+    ["移除已忽略用户时出错", "已忽略用户", "已忽略的用户", "grammar", "needs a particle", "zh-Hans"],
+    ["更新可见性失败", "更新可见性失败", "更新可见性时失败", "grammar", "needs a word for the time", "zh"],
   ]) {
     assert.deepEqual(await read(text, [[wrong, right, kind, why]], language), [], `${text}: ${right}`);
   }
@@ -147,6 +149,9 @@ test("a matter of style is no mistake", async () => {
   assert.deepEqual(pairs(await read("Die datei speichern", [["datei", "Datei"]])), [["datei", "Datei"]]);
   assert.deepEqual(pairs(await read("Đã lưu thay đỗi", [["đỗi", "đổi"]], "vi")), [["đỗi", "đổi"]]);
   assert.deepEqual(pairs(await read("C'est du", [["du", "dû"]], "fr")), [["du", "dû"]]);
+  // a word that Chinese cannot do without, and one in the place of another
+  assert.equal((await read("已获取 3 事件", [["3 事件", "3 个事件", "grammar"]], "zh")).length, 1);
+  assert.equal((await read("文件上传的太慢", [["上传的太慢", "上传得太慢", "grammar"]], "zh")).length, 1);
 });
 
 test("grammar counts when the model finds it twice", async () => {
@@ -248,6 +253,41 @@ test("it throws when no call brings an answer, and says when that took too long"
   await assert.rejects(proofread(model(() => new Promise((resolve) => setTimeout(resolve, 200))), [{ text: "Speichern" }], { language: "de" }, 0.02), TooLate);
   assert.deepEqual(await proofread(model(() => new Error("not asked")), [{ text: "" }, { text: "{a}" }], { language: "de" }), [[], []]);
   assert.deepEqual(await proofread(model(() => new Error("not asked")), [], { language: "de" }), []);
+});
+
+test("Vietnamese, Japanese and Chinese texts are read one by one", async () => {
+  const cases = [
+    ["vi-VN", "Bạn còn ngày 5.", "Bạn còn 5 ngày."],
+    ["ja", "写真が追加してください。", "写真を追加してください。"],
+    ["zh-Hant", "請選擇一條照片。", "請選擇一張照片。"],
+  ];
+  for (const [language, wrong, right] of cases) {
+    const ai = model((text) => (text === wrong ? [[wrong, right, "grammar"]] : []));
+    const texts = [{ text: "Email 1" }, { text: wrong }, { text: "Email 2" }];
+    const read = await proofread(ai, texts, { language });
+    assert.deepEqual(read.map((found) => found.length), [0, 1, 0], language);
+    // the second reading too
+    assert.deepEqual(ai.calls.map(({ entries }) => entries.map(({ text }) => text)), [["Email 1"], [wrong], ["Email 2"], [wrong]], language);
+  }
+  const ai = model(() => []);
+  await proofread(ai, [{ text: "Datei löschen" }, { text: "Datei öffnen" }], { language: "de-DE" });
+  assert.equal(ai.calls.length, 1);
+});
+
+test("a stuck call is made again, and sooner where texts are read one by one", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+  for (const [language, seconds] of [["vi", 10], ["de", 25]]) {
+    let calls = 0;
+    const ai = { run: () => (calls++ ? Promise.resolve({ response: { mistakes: [] } }) : new Promise(() => {})) };
+    const reading = proofread(ai, [{ text: "Email" }], { language });
+    t.mock.timers.tick(seconds * 1000 - 1);
+    await settled();
+    assert.equal(calls, 1, language);
+    t.mock.timers.tick(1);
+    assert.deepEqual(await reading, [[]]);
+    assert.equal(calls, 2, language);
+  }
 });
 
 test("a call that takes too long keeps its place until it ends", async () => {

@@ -1,5 +1,6 @@
 // Spelling and grammar, read by the model: what it is asked, and which of its answers count. What counts
 // is kept with the text and becomes a finding in checkText (worker/qa.ts).
+import { tongueOf } from "./qa/languages.ts";
 import { mistakesFrom, type Mistake, type Said } from "./qa/reading.ts";
 import { messageOf, rangeOf, viewsOf, type Message, type View } from "./qa/views.ts";
 import type { QaTerm } from "./qa/words.ts";
@@ -42,8 +43,19 @@ const CALL_PIECES = 12;
 const CALL_CHARS = 3000;
 // and this many when it is asked again
 const FEW_PIECES = 4;
+// In these languages each text has a call of its own: among others the model misses much of the wrong grammar.
+// Of mistakes put into texts on purpose it found, with 1 and with 12 texts in a call, 54 and 42 of 84 in
+// Vietnamese, 74 and 62 of 84 in Japanese, 27 and 20 of 36 in Chinese. With 3 it was 47 and 65 in the first two.
+// It made no such difference in German (80 and 79 of 84), Polish (70 and 68), Korean (30 and 31 of 36), French
+// (22 and 22 of 24) and Spanish (22 and 19), and 12 single calls cost three times what one call for 12 does.
+// Correct texts read one by one are reported a little more often: 5 of 270 that projects ship in Vietnamese and
+// in Chinese, 3 of 270 in Japanese.
+const ONE_BY_ONE = new Set(["vi", "ja", "zh"]);
+const isOneByOne = (language: string) => ONE_BY_ONE.has(tongueOf(language));
 const CALLS_AT_ONCE = 4;
 const CALL_SECONDS = 25;
+// One text is read in a second or two. A call that takes this long is stuck, and is better made again.
+const ONE_TEXT_SECONDS = 10;
 // Each case of a text goes out with all that stands around it. Past this many characters the others are left
 // out: their own words are few, and the rest was read.
 const TEXT_CHARS = 12_000;
@@ -236,7 +248,7 @@ async function readAll(ai: Pick<Ai, "run">, pieces: Piece[], context: ReadingCon
   let failure: unknown;
   // the second round is for the calls that failed in the first, with fewer texts in each
   for (let round = 0; round < 2 && left.length; round++) {
-    const calls = callsFor(left, round || again ? FEW_PIECES : CALL_PIECES);
+    const calls = callsFor(left, isOneByOne(context.language) ? 1 : round || again ? FEW_PIECES : CALL_PIECES);
     const end = Date.now() + seconds * 1000;
     const next: Piece[] = [];
     let failed = 0;
@@ -276,7 +288,7 @@ async function readAll(ai: Pick<Ai, "run">, pieces: Piece[], context: ReadingCon
 // model gave no answer for. Throws only when every call failed, with TooLate when one of them took too long.
 // Grammar counts when the model finds it twice: what is a matter of taste seldom comes back when it is asked
 // again. `seconds` is how long one call may take, of which four run at once.
-export async function proofread(ai: Pick<Ai, "run">, texts: Reading[], context: ReadingContext, seconds = CALL_SECONDS): Promise<(Mistake[] | null)[]> {
+export async function proofread(ai: Pick<Ai, "run">, texts: Reading[], context: ReadingContext, seconds = isOneByOne(context.language) ? ONE_TEXT_SECONDS : CALL_SECONDS): Promise<(Mistake[] | null)[]> {
   const pieces = texts.flatMap(({ text }, i) => piecesOf(text, i, context.language));
   const words = ownWords(context.terms ?? []);
   const mistakesIn = (piece: Piece, said: Said[]) =>
