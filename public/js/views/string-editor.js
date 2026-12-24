@@ -48,12 +48,12 @@ function historyItem(h, { older, newest, reviewed, tag, me }) {
 // here or that it stays as it is. A press puts it in the text.
 export function wordChips(words, tag) {
   const once = [...new Map(words.map((w) => [w.entry, w])).values()];
-  return html`${once.map(({ entry, text }) => {
-    const said = entry.keep ? "never translated" : text;
-    return html`<button type="button" class="btn btn--block btn--sm word-chip" data-put="${text}" aria-label="${entry.term}, ${said}, insert" ${entry.note ? html`data-tip="${entry.note}"` : ""}>${
-      entry.keep ? html`<b>${text}</b><span>Never translated</span>` : html`<span>${entry.term}</span>${icon("arrow-right")}<b lang="${tag}" dir="auto">${text}</b>`
-    }</button>`;
-  })}`;
+  return html`${once.map(
+    ({ entry, text }) =>
+      html`<button type="button" class="btn btn--block btn--sm word-chip" data-put="${text}" ${entry.note ? html`data-tip="${entry.note}"` : ""}>${
+        entry.keep ? html`<b>${text}</b> <span>Never translated</span>` : html`<span>${entry.term}</span> ${icon("arrow-right")} <b lang="${tag}" dir="auto">${text}</b>`
+      }</button>`,
+  )}`;
 }
 
 // ---------- the editor ----------
@@ -78,7 +78,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     </div>
     <label class="paper"><span class="sr-only">${said} for ${row.key}</span><textarea rows="1" lang="${tag}" dir="auto" maxlength="100000" spellcheck="true"></textarea></label>
     ${errorBox({ box: true })}
-    <div class="chips" data-words role="group" aria-label="Glossary" hidden></div>
+    <div class="chips" data-words role="group" aria-label="Insert from the glossary" hidden></div>
     <div class="chips" data-slips hidden></div>
     <div data-history hidden></div>
     <div class="cell__acts">

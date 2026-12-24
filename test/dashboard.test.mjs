@@ -1035,10 +1035,7 @@ test("an open string marks the words of the glossary that its source holds and o
   // a word that is there twice is offered once
   const chips = String(wordChips(words, "vi"));
   assert.equal(plain(chips), "Night Pass Never translated stop trạm");
-  assert.deepEqual([...chips.matchAll(/data-put="([^"]*)" aria-label="([^"]*)"/g)].map((m) => m.slice(1)), [
-    ["Night Pass", "Night Pass, never translated, insert"],
-    ["trạm", "stop, trạm, insert"],
-  ]);
+  assert.deepEqual([...chips.matchAll(/data-put="([^"]*)"/g)].map((m) => m[1]), ["Night Pass", "trạm"]);
   assert.ok(chips.includes('data-tip="Where a bus &lt;stops&gt;"'), chips);
 
   // German has no word for a stop here, so nothing is said of it; without any word nothing shows
