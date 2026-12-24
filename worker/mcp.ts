@@ -1076,7 +1076,7 @@ const TOOLS: Tool[] = [
     name: "add_comment",
     title: "Comment on a string",
     description:
-      "Ask or say something about a string, in a new thread (key) or as an answer (thread). @ and the name of somebody in the project, or their email address if the project is the caller's, tells them, by email too, and an answer tells whoever wrote in the thread. The comment stands under the name of the user. Names that reached nobody are in not_found.",
+      "Ask or say something about a string, in a new thread (key) or as an answer (thread). @ and the name of somebody in the project, or their email address if the project is the caller's, tells them, by email too, and an answer tells whoever wrote in the thread and opens it again if it was closed. It stands under the name of this app, or of the user where a personal token is used. Names that reached nobody are in not_found.",
     scope: "write",
     readsToo: true,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
@@ -1088,7 +1088,7 @@ const TOOLS: Tool[] = [
         language: { ...LANGUAGE, description: "The language the thread is about. Leave it out for the string as a whole." },
         thread: { ...THREAD, description: "The thread to answer in, from list_comments or list_notifications." },
         text: { type: "string", minLength: 1, maxLength: COMMENT_MAX_LENGTH, description: "Plain text. Lines stay lines." },
-        mentions: { type: "array", minItems: 1, maxItems: 100, items: { type: "string", minLength: 1, maxLength: 100 }, description: "Only for a name in the text that several people have: the user_id of who is meant, from list_members." },
+        mentions: { type: "array", minItems: 1, maxItems: 100, items: { type: "string", minLength: 1, maxLength: 100 }, description: "Only for a name in the text that several people have: the user_id of who is meant, from list_members, in the order they are named." },
       },
       ["text"],
     ),

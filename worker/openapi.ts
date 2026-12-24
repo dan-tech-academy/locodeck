@@ -2986,13 +2986,13 @@ const schemas: Record<SchemaName, JsonObject> = {
         maxLength: COMMENT_MAX_LENGTH,
         description: text(
           "Plain text. @ and the name of somebody in the project names them, and so does @ and their email address if",
-          `the caller owns the project: at most ${MAX_MENTIONS} people. A project API key names nobody.`,
+          `the caller owns the project. A comment names at most ${MAX_MENTIONS} people, and a project API key names nobody.`,
         ),
       },
       mentions: {
         ...arrayOf({ type: "string" }),
         maxItems: 100,
-        description: "Only for a name in the text that several people have: the user_id of the ones who are meant (GET /v1/projects/{slug}/members).",
+        description: "Only for a name in the text that several people have: the user_id of the ones who are meant, in the order they are named (GET /v1/projects/{slug}/members).",
       },
     },
   },
@@ -3112,7 +3112,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       email_status: {
         type: "string",
         enum: ["on", "unconfirmed", "unavailable"],
-        description: "Whether these emails reach the caller. unconfirmed: nobody has shown yet that the address is theirs, which a login code does. unavailable: this instance sends none.",
+        description: "Whether these emails reach the caller. unconfirmed: nobody has shown yet that the address is theirs, which signing in with a login code or resetting the password does. unavailable: this instance sends none.",
       },
       projects: {
         type: "object",
@@ -6913,7 +6913,7 @@ const paths: JsonObject = {
       tag: "Comments",
       summary: "Write a comment",
       description: text(
-        "Begins a thread about a key, in one language or as a whole, or answers in one (thread). People who are named in",
+        "Begins a thread about a key, in one language or as a whole, or answers in one (thread), which opens it again if it was closed. People who are named in",
         "the text, and those who wrote in the thread, find it among their notifications, and get an email if they want",
         "it. Of a new thread the project's owner hears too, and whoever wrote or approved the text last. An account writes or changes at",
         `most ${COMMENTS_A_DAY} comments a day (429 quota_exceeded, metric comments); a project API key counts for the`,
