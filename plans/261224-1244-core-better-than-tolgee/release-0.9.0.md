@@ -1,6 +1,6 @@
 # 0.9.0: translation memory, AI that reads the context, every check
 
-Status: planned; the part that asks the model is in progress. Part of [plan.md](plan.md).
+Status: the core of the three parts is written, the context for AI still in progress; the wiring waits for 0.8.0. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -90,6 +90,15 @@ checkText({ source, text, language, baseLanguage, maxLength?, terms?, read?, sev
 - `GET /qa` takes the base language too and answers `{ code, severity, detail, form, at, fix, ignored }`. `ignored=1` also lists what was ignored. `PUT /qa/ignored` with `{ namespace, key, language, code, detail, ignored }` needs `translate` in that language. `POST /qa/read` asks for spelling and grammar.
 - `locodeck qa` looks at every language unless `--lang` names some, and ends with 1 when an error stands. `--fail-on error|warning|never`, `--spelling` asks AI, `--fix` applies the fixes.
 
+### What the finished part asks of the wiring
+
+- `checkText` in `worker/qa.ts` is the engine, `proofread` in `worker/proofread.ts` the reading by AI. Issues 53 and 58 are closed for people only when the routes call `checkText`.
+- A mistake that somebody ignored stays out of `read`: a fix puts every finding of its code right at once.
+- The `detail` of a finding tells the ignored ones apart, so changing its words later brings them back.
+- `null` from `proofread` means the model gave no answer for a text, which costs no credits.
+- Measured on 302,829 translations that 13 open source projects ship: every check speaks up on less than 1 text of 100 over all languages; the highest are Czech (2.9) and French (2.4) punctuation, where the reports read were true differences.
+- `site/docs/review-and-qa.md` says what AI reading finds and what it misses, with the figures.
+
 ## Memory
 
 - What is in it: the texts of all projects of one owner that share a base language, as they are now, and entries from TMX files. Nothing is copied: a query reads the strings, so nothing goes stale. A project can stay out (`shares_memory`, on by default).
@@ -120,7 +129,7 @@ writeTmx(units, { sourceLanguage, tool }): string
 | Piece | Owns |
 |---|---|
 | AI context (now) | `worker/translate.ts`, `worker/pictures.ts`, `worker/near.ts` |
-| Checks (now) | `worker/qa.ts`, new `worker/qa/`, `worker/proofread.ts`, their tests |
+| Checks (done, on the branch `wt/checks` until 0.8.0 is out; the size of the batches for AI reading is being measured) | `worker/qa.ts`, new `worker/qa/`, `worker/proofread.ts`, their tests |
 | Memory (done, on the branch `wt/memory` until 0.8.0 is out) | new `worker/memory/`, its test |
 | Wiring, server | after 0.8.0: `0020`, routes, automatic translation |
 | CLI, MCP, OpenAPI, docs; dashboard | after the wiring |
