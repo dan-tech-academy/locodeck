@@ -544,7 +544,7 @@ test("a push that stops half-way says how much is in and that it can run again",
     if (n === 2) return { status: 429, headers: { "retry-after": "1" }, body: { error: { code: "rate_limited", message: "Too many requests" } } };
     return n > 3 ? refusal : { body: counted(Object.keys(data).length) };
   });
-  const HALF = "2 of the 3 parts of locales/en.json are in, with 4000 strings. Run the same push again for the rest: what is in stays as it is";
+  const HALF = "2 of the 3 parts of locales/en.json are in, with 4000 strings. Once that is solved, run the same push again for the rest: what is in stays as it is";
   try {
     const repo = repository({ slug: "elsewhere" }, "a-test-key", instance.base);
     repo.write("en.json", Object.fromEntries(range(5000).map((i) => [`k${i}`, "x"])));

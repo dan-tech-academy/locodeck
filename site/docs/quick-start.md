@@ -4,7 +4,7 @@ description: Create a project, drop in your base language file, press Fill and p
 heading: Your first languages, today.
 label: Quick start
 summary: From a file of strings to every language.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/agent-setup, /docs/cli, /docs/ai-translation
 ---
 
@@ -23,7 +23,7 @@ The project also gets an ID, such as `my-app`. The CLI and the API call the proj
 
 A project without strings offers three ways to get them in.
 
-- Drop a file: JSON, CSV, PO, XLIFF, or a file from an Android, iOS or Flutter app. Start with the base language. locodeck guesses the language from the file name and asks you to confirm it. A file may hold up to 2,000 strings, so split a bigger one.
+- Drop a file: JSON, CSV, PO, XLIFF, or a file from an Android, iOS or Flutter app. Start with the base language. locodeck guesses the language from the file name and asks you to confirm it. A file may hold up to 2,000 strings. Split a bigger one, or send it with [`locodeck push`](/docs/cli#large-files).
 - Ask your agent: copy one prompt into Claude Code, Cursor, Codex or another coding agent, and it pushes the files your repository already has. See [agent setup](/docs/agent-setup).
 - Type one: write a key and its text on Strings.
 
