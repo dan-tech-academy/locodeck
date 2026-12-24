@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { Hono } from "hono";
 import { BILLING, NO_SQLITE, database, inProject, model } from "./sqlite-d1.mjs";
+import { FORMAT_IDS } from "../worker/formats/index.ts";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const MCP_URL = new URL("/mcp", BASE);
@@ -235,6 +236,47 @@ test("tools cover the translation workflow end to end", async () => {
   else assert.equal(typeof mt.structuredContent.translated, "number");
   // the later tests write base-language texts: none of them should start machine translation
   await ok(client, "update_project", { project, auto_mt: false });
+  await client.close();
+});
+
+test("the file tools take every format, by its name, in parts and with several languages", async () => {
+  const { client } = await connect(state.token);
+  const project = "mcp-files";
+  await ok(client, "create_project", { name: "MCP files", slug: project, base_language: "en" });
+  await ok(client, "update_project", { project, auto_mt: false });
+  await ok(client, "add_language", { project, tag: "vi" });
+  const tools = Object.fromEntries((await client.listTools()).tools.map((tool) => [tool.name, tool]));
+  for (const name of ["import_translations", "export_translations"]) assert.deepEqual(tools[name].inputSchema.properties.format.enum, [...FORMAT_IDS], name);
+
+  const rails = "vi:\n  # on the first page\n  hello: Chào %{name}\n  year: 2026\n";
+  const read = await ok(client, "import_translations", { project, language: "vi", file_name: "config/locales/vi.yml", data: rails, namespace: "web" });
+  assert.equal(read.format, "rails-yaml");
+  assert.equal(read.inserted, 1);
+  assert.deepEqual(read.left_out.map(({ key }) => key), ["year"]);
+  await ok(client, "set_translations", { project, language: "vi", items: [{ key: "hello", text: "Xin chào {name}", namespace: "web" }] });
+  const written = await ok(client, "export_translations", { project, language: "vi", format: "rails-yaml", namespace: "web", data: rails });
+  assert.equal(written.content, rails.replace("Chào", "Xin chào"));
+  assert.equal(written.encoding, "text");
+  assert.match(await toolError(client, "import_translations", { project, language: "vi", file_name: "notes.txt", data: "x" }), /file_name does not tell the format/);
+
+  // a workbook goes both ways in base64, and says so
+  await ok(client, "set_translations", { project, language: "en", items: [{ key: "hello", text: "Hello {name}", namespace: "web" }] });
+  const book = await ok(client, "export_translations", { project, format: "xlsx", language: "en, vi", namespace: "web" });
+  assert.deepEqual([book.encoding, book.language], ["base64", ["en", "vi"]]);
+  assert.equal(Buffer.from(book.content, "base64").toString("latin1", 0, 2), "PK");
+  const seen = await ok(client, "import_translations", { project, format: "xlsx", data: book.content, dry_run: true });
+  assert.deepEqual(seen, { dry_run: true, format: "xlsx", file_languages: ["en", "vi"].map((tag) => ({ tag, language: tag })), total_entries: 1 });
+  const again = await ok(client, "import_translations", { project, language: "vi", format: "xlsx", data: book.content, namespace: "web" });
+  assert.deepEqual([again.unchanged, again.updated, again.inserted], [1, 0, 0]);
+  assert.match(await toolError(client, "import_translations", { project, format: "xlsx", data: book.content }), /language/);
+
+  const large = Array.from({ length: 2_001 }, (_, n) => `large.k${n}=Text ${n}\n`).join("");
+  const file = { project, language: "en", format: "properties", namespace: "large", data: large, dry_run: true };
+  assert.match(await toolError(client, "import_translations", file), /2,?000/);
+  const first = await ok(client, "import_translations", { ...file, offset: 0 });
+  assert.deepEqual([first.next_offset, first.created_keys, first.total_entries], [2_000, 2_000, 2_001]);
+  const last = await ok(client, "import_translations", { ...file, offset: first.next_offset });
+  assert.deepEqual([last.next_offset, last.created_keys, last.total_entries], [null, 1, 2_001]);
   await client.close();
 });
 
