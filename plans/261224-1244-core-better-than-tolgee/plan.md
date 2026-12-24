@@ -1,6 +1,6 @@
 # The core, better than Tolgee: 0.8.0 to 0.11.0
 
-Status: in progress, wave 0.8.0
+Status: in progress. 0.8.0 is live, 0.9.0 is being put together
 
 Objective: ten features that a small app team uses daily, each better than Tolgee's at a point that anybody can check against Tolgee's docs, live on https://locodeck.app in four releases. The preview the owner confirmed is [reports/261224-1225-advise-better-than-tolgee-preview.html](../reports/261224-1225-advise-better-than-tolgee-preview.html).
 
@@ -35,14 +35,14 @@ Constraints: the design rules (Material Expressive, no borders, no hairlines, fe
 
 | Release | Holds |
 |---|---|
-| 0.8.0 | Rights by language, tags, bulk actions with undo, trash |
+| 0.8.0, live | Rights by language, tags, bulk actions with undo, trash |
 | 0.9.0 | Translation memory, AI context, all QA checks (closes issues 53 and 58) |
 | 0.10.0 | Comments, notifications, formats |
 | 0.11.0 | CDN, React package, comparison page |
 
 The npm organization and its token come from the owner later; only 0.11.0 needs them.
 
-Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md). The last one is written when its turn comes.
+Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md), [release-0.11.0.md](release-0.11.0.md).
 
 Issues: https://github.com/dan-tech-academy/locodeck/issues/66, https://github.com/dan-tech-academy/locodeck/issues/67, https://github.com/dan-tech-academy/locodeck/issues/68.
 

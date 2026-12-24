@@ -1,6 +1,6 @@
 # 0.8.0: rights by language, tags, bulk actions with undo, trash
 
-Status: in progress. Part of [plan.md](plan.md).
+Status: done, live since 2026-12-24 20:40 UTC. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -195,3 +195,21 @@ New tools: `list_tags`, `bulk_update` (the actions above, `dry_run`), `undo_oper
 The migration only adds, so it goes in before the Worker: bookmark and export, `0019`, assets, version at 0%, the checks, merge, 100%.
 
 Going back to 0.7.0: its code runs on the new database, but it knows no rights by language, so everybody who was given less than everything could do everything until the new version is back, and an invite accepted meanwhile stays with all rights. Go back only while nobody has such a right (`SELECT COUNT(*) FROM project_members WHERE permission <> 'manage'`, and the same for the invites); afterwards fix forward. Pictures of strings in the trash stay in storage when 0.7.0 deletes their project.
+
+## Record
+
+Merged as https://github.com/dan-tech-academy/locodeck/pull/69, deployed as Worker version `bfdffb94` on 2026-12-24.
+
+| Done means | What was seen |
+|---|---|
+| 1 | In the suites, on every route. On the live site only that an invite is refused without a seat, and that a right that does not exist is refused: a member needs a seat that is paid for |
+| 2 | On the live site: tags by a search, a list by `release-*`, an export by tag, `tags` and `pull --tag` in the CLI |
+| 3 | On the live site with 1,203 strings: copied in 3.7 s, approved, moved, sent to the trash. 6 strings filled by AI from the dashboard in 3 to 5 s, on a computer and a phone |
+| 4 | On the live site: each of these taken back, and a text that was written meanwhile stayed |
+| 5 | On the live site: 1,200 strings in the trash and back, a taken name came back as another, `push --prune` put its strings there |
+| 6 | 29 checks of the API, MCP and a freshly installed CLI on the live site, 11 of the dashboard. 0.8.0 is the latest in the MCP Registry |
+
+891 tests passed on the state before the last fixes, and 188 in the suites that those touched. There were three rounds of isolated review. The second found that a fix of the first let "Delete 1?" empty the whole trash; the third found nothing that blocks.
+
+- Deleting 1,200 strings takes 23 s on the live site, taking it back as long: each request of 500 is done in a second, and the rate limit of 100 units in 10 s makes the next one wait.
+- A script that checks the live site has to delete its account also when it is stopped.
