@@ -489,8 +489,9 @@ export async function upsertTranslations(
 }
 
 // `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on.
-// `description` goes to the key when it has none; one that is there stays.
-export type CellWrite = { namespace: string; key: string; languageId: string; tag: string; text: string; mt: number; description?: string };
+// `description` goes to the key when it has none; one that is there stays. `maxLength` takes the place of the
+// limit that the key has, unless only what is missing is written.
+export type CellWrite = { namespace: string; key: string; languageId: string; tag: string; text: string; mt: number; description?: string; maxLength?: number };
 export type CellWriteResult = {
   // what happened to each cell, in order
   outcomes: WriteOutcome[];
@@ -498,7 +499,7 @@ export type CellWriteResult = {
   keyIds: Map<string, string>;
   // the keys this write created, by JSON.stringify([namespace, key])
   created: Set<string>;
-  // how many keys that existed got a description
+  // how many keys that existed got a description or another limit
   described: number;
 };
 
@@ -521,6 +522,10 @@ const keyName = (namespace: string, key: string) => JSON.stringify([namespace, k
 const DESCRIBE_CHUNK = 250;
 const DESCRIBE_KEYS = `UPDATE keys SET description = json_extract(j.value, '$[1]') FROM json_each(?) j
   WHERE keys.id = json_extract(j.value, '$[0]') AND keys.description = ''`;
+
+// Limits for keys, bound in the same way
+const LIMIT_KEYS = `UPDATE keys SET max_length = json_extract(j.value, '$[1]') FROM json_each(?1) j
+  WHERE keys.id = json_extract(j.value, '$[0]') AND (keys.max_length IS NULL OR NOT ?2)`;
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -573,22 +578,26 @@ async function writeCellsOnce(
 ): Promise<CellWriteResult> {
   const names = [...new Map(cells.map((c) => [keyName(c.namespace, c.key), [c.namespace, c.key]])).values()];
   const descriptions = new Map(cells.flatMap((c) => (c.description ? [[keyName(c.namespace, c.key), c.description] as const] : [])));
+  const limits = new Map(cells.flatMap((c) => (c.maxLength ? [[keyName(c.namespace, c.key), c.maxLength] as const] : [])));
   const keyIds = new Map<string, string>();
   const toDescribe: [string, string][] = [];
+  const toLimit: [string, number][] = [];
   for (let i = 0; i < names.length; i += D1_LIST_CHUNK) {
     const rows = await db
       .prepare(
         // CROSS JOIN looks each name up; without it SQLite may compare every key of the project with every name
-        `SELECT k.id, k.namespace, k.key, k.description = '' AS bare FROM json_each(?) j
+        `SELECT k.id, k.namespace, k.key, k.description = '' AS bare, k.max_length FROM json_each(?) j
          CROSS JOIN keys k ON k.project_id = ? AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]')`,
       )
       .bind(JSON.stringify(names.slice(i, i + D1_LIST_CHUNK)), projectId)
-      .all<{ id: string; namespace: string; key: string; bare: number }>();
+      .all<{ id: string; namespace: string; key: string; bare: number; max_length: number | null }>();
     for (const r of rows.results ?? []) {
       const name = keyName(r.namespace, r.key);
       keyIds.set(name, r.id);
       const description = descriptions.get(name);
       if (r.bare && description) toDescribe.push([r.id, description]);
+      const limit = limits.get(name);
+      if (limit && limit !== r.max_length && (r.max_length === null || !onlyMissing)) toLimit.push([r.id, limit]);
     }
   }
   const known = [...keyIds.values()];
@@ -602,14 +611,15 @@ async function writeCellsOnce(
     created.add(name);
     keyWrites.push(
       db
-        .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, ?)")
-        .bind(id, projectId, namespace, key, descriptions.get(name) ?? ""),
+        .prepare("INSERT INTO keys (id, project_id, namespace, key, description, max_length) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(id, projectId, namespace, key, descriptions.get(name) ?? "", limits.get(name) ?? null),
     );
   }
   if (created.size && tags.length) keyWrites.push(tagStrings([...created].map((name) => keyIds.get(name)!), tags).on(db));
   for (let i = 0; i < toDescribe.length; i += DESCRIBE_CHUNK) {
     keyWrites.push(db.prepare(DESCRIBE_KEYS).bind(JSON.stringify(toDescribe.slice(i, i + DESCRIBE_CHUNK))));
   }
+  if (toLimit.length) keyWrites.push(db.prepare(LIMIT_KEYS).bind(JSON.stringify(toLimit), onlyMissing ? 1 : 0));
   // the key of each cell; undefined for one that does not exist and is not created
   const ids = cells.map((c) => keyIds.get(keyName(c.namespace, c.key)));
   const plan = await planTranslationWrites(
@@ -625,7 +635,7 @@ async function writeCellsOnce(
   if (plan.statements.length && known.length) keyWrites.push(db.prepare(KEYS_STAY).bind(JSON.stringify(known)));
   const outcomes = dryRun ? plan.expected : plan.outcomes((await runBatch(db, [...keyWrites, ...plan.statements], plan)).slice(keyWrites.length));
   let next = 0;
-  return { outcomes: ids.map((id) => (id === undefined ? "skipped" : outcomes[next++])), keyIds, created, described: toDescribe.length };
+  return { outcomes: ids.map((id) => (id === undefined ? "skipped" : outcomes[next++])), keyIds, created, described: new Set([...toDescribe, ...toLimit].map(([id]) => id)).size };
 }
 
 export function countOutcomes(outcomes: WriteOutcome[]): Record<WriteOutcome, number> {
