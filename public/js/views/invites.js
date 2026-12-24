@@ -12,6 +12,7 @@ import { html } from "../ui/dom.js";
 import { personShape } from "../ui/look.js";
 import { bones, chip, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { toast } from "../ui/toast.js";
+import { rightSays } from "../rights.js";
 import { personLabel, projectNames, inviteTitle, inviteToken, invitePage } from "../team.js";
 
 // What can be done with an invite. It can be accepted only on the page its link opened (`wanted`,
@@ -32,10 +33,13 @@ export function shareTitle(invite) {
   return `${personLabel(invite?.owner)} shares ${projects.length === 1 ? projectNames(projects) : `${projects.length} projects`}`;
 }
 
+// What the invited person will be able to do in each project.
+const invitedTo = (projects) => html`<ul class="invited">${projects.map((p) => html`<li><b>${p.name || p.slug}</b><span>${rightSays(p)}</span></li>`)}</ul>`;
+
 // One pending invite of a list, opened without its link.
 export function inviteRow(invite, opts = {}) {
   const { note, actions } = inviteChoices(invite, { size: "sm", ...opts });
-  return html`<li>${personShape(invite.owner)}<div class="grow"><b>${inviteTitle(invite)}</b><p>${projectNames(invite.projects)}</p>${note}</div>${actions}</li>`;
+  return html`<li>${personShape(invite.owner)}<div class="grow"><b>${inviteTitle(invite)}</b>${invite.projects?.length ? invitedTo(invite.projects) : html`<p>${projectNames([])}</p>`}${note}</div>${actions}</li>`;
 }
 
 const HELLO = [
@@ -79,10 +83,10 @@ export async function render(ctx) {
     const linked = invites.find((i) => i.id === wanted) || (!wanted && invites.length === 1 ? invites[0] : null);
     if (linked) {
       const { note, actions } = inviteChoices(linked, { wanted, token });
-      const many = linked.projects?.length > 1;
+      const { projects: shared = [] } = linked;
       return paint({
         title: shareTitle(linked),
-        body: html`<div class="chips">${linked.owner?.email ? chip(linked.owner.email) : ""}${many ? linked.projects.map((p) => chip(p.name || p.slug, "lang")) : ""}</div>${note}${errorBox()}`,
+        body: html`${linked.owner?.email ? html`<div class="chips">${chip(linked.owner.email)}</div>` : ""}${shared.length > 1 ? invitedTo(shared) : shared.length ? html`<p class="t-title">${rightSays(shared[0]).replace(/^Can/, "You can")}.</p>` : ""}${note}${errorBox()}`,
         actions,
       });
     }
