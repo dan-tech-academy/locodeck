@@ -38,7 +38,7 @@ The address starts with `http://` or `https://`, has 1,000 characters at most an
 | `import.completed` | A file or a batch of texts went in | `language`, `namespace` and the counters, such as `created_keys`, `inserted`, `updated` and `unchanged` |
 | `translate.completed` | An AI run wrote at least one text | The answer of the [AI translation](/docs/ai-translation#call-the-api) call |
 
-An import sends one event and not one for each string. So does a bulk action, for each 500 strings it goes over, and a bulk deletion sends `key.deleted` for each namespace too. A batch sends one `import.completed` for each language and namespace in it.
+An import sends one event and not one for each string. A bulk action sends one for each request of up to 500 strings, and a bulk deletion sends `key.deleted` for each namespace too. A batch sends one `import.completed` for each language and namespace in it.
 
 ## What arrives
 

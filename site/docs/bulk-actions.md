@@ -27,7 +27,7 @@ locodeck tags rm old
 locodeck pull --lang vi --tag release-2.1 --state reviewed
 ```
 
-> A pull with `--tag` or `--state` writes JSON, CSV, PO and XLIFF files that hold only what fits. Name the languages with `--lang`, or the file of your base language is written that way too.
+> A pull with `--tag` or `--state` writes JSON, CSV, PO and XLIFF files that hold only what fits. With `--state`, the file of your base language is left alone unless `--lang` names it. With `--tag`, it is written like the others.
 
 Lists, exports and bulk actions take the same filter, on Strings, in the CLI, in the API and from an agent:
 
@@ -85,6 +85,7 @@ Say which strings with `--keys home.title,home.start`, with `--all`, or with any
 
 `--state`, `--missing` and `--search` look at the languages of `--lang`, or at all without it. In a linked folder, a filter stays in the namespace of the folder, and `--all` takes the whole project.
 
+- An empty value, such as `--tag ""`, is an error. It never means every string.
 - `clear`, `move` and `delete` ask before they change what a filter found. In a script, add `--yes`.
 - A string that an action cannot be done on is passed over and named, such as one whose name is taken in the other namespace.
 - An agent does the same with the `bulk_update` tool of the [MCP server](/docs/mcp#the-tools), and a program with [the REST API](/docs/rest-api#many-strings-at-once).
@@ -102,6 +103,7 @@ This takes back your last action in the project that still stands. To choose ano
 - It works for 24 hours, for whoever did the action and for people who can manage the project.
 - A text that somebody changed since stays as it is, and the answer says how many those are.
 - It covers bulk actions, AI translation started by hand and every deleted string, also those that `push --prune` deleted.
+- It goes on past the [daily limit of changes](/docs/plans-and-limits#what-happens-at-a-rate-limit), up to twice of it, and what does not fit into one day goes on the next. A deleted string stays in the trash for 30 days either way.
 - It does not cover a renamed tag, an import or a text you typed. A text has its [history](/docs/review-and-qa#history).
 
 ## The trash
@@ -120,6 +122,7 @@ locodeck trash restore home.start --as home.begin
 
 - When another string has the name by now, the old one comes back as `home.start_2`.
 - Strings in the trash are in no export and do not count toward the [words of your plan](/docs/plans-and-limits#how-words-are-counted). They count again once they are back.
-- Everyone in the project sees the trash. Restoring takes the right to edit, and emptying it before the 30 days are over the right to manage.
+- Everyone in the project sees the trash. An API key that can only read does not, because it may stand in a [public page](/docs/in-context-editing#choose-the-right-key).
+- Restoring takes the right to edit, and emptying it before the 30 days are over the right to manage.
 
 > Deleting a language or a project does not go through the trash. It cannot be undone.

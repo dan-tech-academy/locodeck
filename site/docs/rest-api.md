@@ -19,7 +19,7 @@ The full reference, with every field, is the OpenAPI 3.1 document at [/v1/openap
 | Project API key, `ldk_prj_...` | The project's settings, API keys | One project, within its scopes |
 | Personal token, `ldk_pat_...` | Connect, Tokens, or the answer to a login | Everything your account can do |
 
-A project API key has one or more scopes: `read`, `write` and `translate`. `translate` lets it run [AI translation](/docs/ai-translation). An app connected to the [MCP server](/docs/mcp) gets a token of its own kind, which does not work here.
+A project API key has one or more scopes: `read`, `write` and `translate`. `translate` lets it run [AI translation](/docs/ai-translation). A key with `read` alone may stand in a public page, so it sees neither the trash nor the list of bulk actions, and gets 403 `forbidden` there. An app connected to the [MCP server](/docs/mcp) gets a token of its own kind, which does not work here.
 
 In someone else's project, a token also does no more than [your right](/docs/teams#what-members-can-do) there allows, and so does a project API key you made in it. `GET /v1/projects/:slug` shows both under `access`.
 
@@ -103,6 +103,7 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 | Texts in one batch | 500, in up to 10 pairs of language and namespace |
 | Strings in one import | 2,000 |
 | Keys in one delete, one request of a bulk action or one restore | 500 |
+| Texts in one request of a bulk action | 5,000, which is keys times languages |
 | Keys named in one export | 2,000 |
 | Tags | 20 on a key and 500 in a project, each up to 60 characters |
 | Languages in one matrix request | 10 |
@@ -206,12 +207,13 @@ curl -X POST "$API/bulk" -H "Authorization: Bearer $KEY" \
 ```
 
 - `action` is `approve`, `unapprove`, `copy`, `clear`, `tag`, `untag`, `move` or `delete`. [Tags and bulk actions](/docs/bulk-actions#change-many-strings) says what each one does and which right it takes.
-- Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing` and `languages`. An empty `filter` is every key of the project.
-- One request goes over 500 keys. While `next_cursor` is not null, send the same request with it as `cursor` and with the `operation` of the answer. All of them are then one action, which one undo takes back.
+- Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing` and `languages`. An empty `filter` is every key of the project. A field in it that says nothing, such as `"tag": ""`, is a 400.
+- One request goes over 500 keys at most, and over fewer when it writes texts in more than 10 languages. A `filter` is cut to that for you. More in `keys` is a 400, and `details.max` says how many fit.
+- While `next_cursor` is not null, send the same request with it as `cursor` and with the `operation` of the answer. All of them are then one action, which one undo takes back.
 - `dry_run: true` counts all keys at once and changes nothing. It needs the `read` scope too, and so does a filter.
 - `skipped` names the keys the action could not be done on, each with a `reason`: `not_found`, `name_taken` or `too_many_tags`.
 
-An undo works for 24 hours. When its answer has a `next_cursor`, send it again with that as `cursor`. `kept` counts what somebody changed since, which stays. When a key came back under another name because its own was taken, `renamed` lists it.
+An undo works for 24 hours. Start it without a `cursor`. When its answer has a `next_cursor`, send it again with that as `cursor`. `kept` counts what somebody changed since, which stays. When a key came back under another name because its own was taken, `renamed` lists it.
 
 ## Tags and the trash
 
@@ -254,13 +256,13 @@ The POST export takes every format, and `keys` picks the strings by name. For `a
 | Method | Path | What it does |
 |---|---|---|
 | GET, POST | `/v1/projects/:slug/api-keys` | List keys, or make one: `{name, scopes}`. `scopes` is one string, such as `"read,write"`. |
-| DELETE | `/v1/projects/:slug/api-keys/:id` | Revoke a key. Someone else's takes the right to manage. |
+| DELETE | `/v1/projects/:slug/api-keys/:id` | Revoke a key. You can always revoke one you made. Someone else's takes the right to manage. |
 | GET, POST | `/v1/projects/:slug/webhooks` | List [webhooks](/docs/webhooks), or make one: `{url, events, secret?}` |
 | PATCH, DELETE | `/v1/projects/:slug/webhooks/:id` | Change `url`, `events` or `active`, or delete it |
 | POST | `/v1/projects/:slug/webhooks/:id/test` | Send a test |
 | GET | `/v1/projects/:slug/webhooks/:id/deliveries` | The last deliveries and how they went |
 
-API keys need a personal token and the right to edit. Without the right to manage, you see only your own. Webhooks take the right to manage. Both lists show `created_by` and `paused`: what a member made is on hold while that member has no access. An API key that lists webhooks gets no names. The address of a webhook is stored in the form `new URL(url).href` gives it.
+API keys need a personal token, and making one takes the right to edit. Without the right to manage, you see only your own. Webhooks take the right to manage. Both lists show `created_by` and `paused`: what a member made is on hold while that member has no access. An API key that lists webhooks gets no names. The address of a webhook is stored in the form `new URL(url).href` gives it.
 
 ## Teams
 

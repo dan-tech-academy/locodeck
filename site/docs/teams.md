@@ -53,7 +53,7 @@ What members write counts against your plan: your words, your AI credits and you
 
 ## Keys and webhooks of someone who left
 
-An API key or a webhook remembers who made it, and one that a member made works only while that member has access to the project. An API key also does no more than its maker can do at the time: when you change someone's right, their keys follow. A webhook goes on while its maker is in the project.
+An API key or a webhook remembers who made it, and one that a member made works only while that member has access to the project. An API key also does no more than its maker can do at the time: when you change someone's right, their keys follow. Whoever made a key can revoke it, whatever their right. A webhook goes on while its maker is in the project.
 
 - When they leave or are removed, their keys get 401 `unauthorized` and nothing is sent to their webhooks. While their seat is suspended, the keys get 403 `seat_suspended`.
 - Nothing is deleted. Once they have access again, both work again. The project's settings show who made each one and which are on hold.

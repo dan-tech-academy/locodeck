@@ -133,7 +133,9 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 
 `create_project`, `update_project` and `list_members` work for a signed-in app and a personal token, not for a project key. `set_member_access` and `invite_member` take a personal token: a signed-in app cannot give anyone rights, and gets the reason as the answer. Turning on automatic translation also needs the `translate` scope. `set_translations` takes up to 10 pairs of language and namespace in one call, and writes all of it or nothing.
 
-`bulk_update` goes over up to 1,000 keys a call, or fills about 100 texts with AI, which also takes the `translate` scope. When more are left, the answer says how to go on, and all the calls together are one action for `undo_operation`.
+`bulk_update` goes over up to 1,000 keys a call, or fills about 100 texts with AI, which also takes the `translate` scope. When more are left, the answer says how to go on, and all the calls together are one action for `undo_operation`. An agent that names the keys can change up to 5,000 texts a call, which is keys times languages.
+
+`list_trash` is not there for a project key that can only read.
 
 `machine_translate` reads the description of each key, what the project says about its app and the glossary. An agent that knows your code can write all three: ask it to describe the app, add your product's name to the glossary, and then translate.
 

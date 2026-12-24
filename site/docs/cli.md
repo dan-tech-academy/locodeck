@@ -174,7 +174,9 @@ locodeck pull --lang vi --state reviewed
 locodeck pull --lang vi --tag release-2
 ```
 
-With `--state` or `--tag`, JSON, CSV, PO and XLIFF files hold only what fits. The base language is no exception, so name the languages you want with `--lang`. In the files of phone apps, what does not fit stays as it is.
+With `--state` or `--tag`, JSON, CSV, PO and XLIFF files hold only what fits. In the files of phone apps, what does not fit stays as it is.
+
+`--state` without `--lang` leaves the file of the base language alone, because its texts are rarely approved and would drop out of it. The CLI says so, and lists the file under `skipped` with `--json`. To write it anyway, name the language with `--lang`. A String Catalog has every language in one file and is written.
 
 ## Translate and check
 
@@ -320,7 +322,7 @@ The CLI takes the first of these it finds:
 3. A key saved for this project on this instance.
 4. The saved login.
 
-`projects`, `settings`, `members` and `invite` act for your account, so they use the login even where a project key is saved. `translate` uses it when the saved key may not translate. A key or token you pass is never replaced by the login.
+`projects`, `settings`, `members` and `invite` act for your account, so they use the login even where a project key is saved. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
 
 ## Which instance it goes to
 
