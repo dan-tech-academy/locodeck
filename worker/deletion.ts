@@ -16,6 +16,7 @@
 
 import { forgetComments } from "./comments.ts";
 import { nameTaken, type HistoryActor } from "./core.ts";
+import { deleteNotedDeliveries, forgetDeliveries } from "./delivery/clean.ts";
 import { addTags } from "./key-tags.ts";
 import { forgetProjectNotifications } from "./notifications.ts";
 import { allowedWords, countTexts, moveWords, releaseWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
@@ -279,7 +280,7 @@ export function forgetLanguage(db: D1Database, language: { id: string; project_i
 /**
  * For one batch: the statements that delete the projects and everything in them, their trash included, in
  * dependency order, so nothing relies on foreign key actions. The projects' members keep their seats on
- * the owner's team; only their place in these projects goes. Call deleteNotedImages after the batch.
+ * the owner's team; only their place in these projects goes. Call deleteNotedFiles after the batch.
  */
 export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedStatement[] {
   const where = "projectId" in scope ? sql`id = ${scope.projectId}` : sql`owner_id = ${scope.ownerId}`;
@@ -304,6 +305,7 @@ export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedS
     sql`DELETE FROM operations WHERE project_id IN ${projects}`,
     sql`DELETE FROM glossary_translations WHERE term_id IN (SELECT id FROM glossary_terms WHERE project_id IN ${projects})`,
     sql`DELETE FROM glossary_terms WHERE project_id IN ${projects}`,
+    ...forgetDeliveries(sql`project_id IN ${projects}`),
     sql`DELETE FROM languages WHERE project_id IN ${projects}`,
     sql`DELETE FROM api_keys WHERE project_id IN ${projects}`,
     sql`DELETE FROM device_logins WHERE project_id IN ${projects} OR project_slug IN (SELECT slug FROM projects WHERE ${where})`,
@@ -348,4 +350,14 @@ export async function deleteNotedImages(env: Bindings): Promise<void> {
       }),
     );
   }
+}
+
+/** What is in storage of deleted projects: the images of their strings and the files of their deliveries. */
+export async function deleteNotedFiles(env: Bindings): Promise<void> {
+  await Promise.all([
+    deleteNotedImages(env),
+    deleteNotedDeliveries(env).catch((e) => {
+      console.error(JSON.stringify({ level: "error", message: "files of deleted deliveries are still in storage; the next job tries again", error: e instanceof Error ? e.message : String(e) }));
+    }),
+  ]);
 }

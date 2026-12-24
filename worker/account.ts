@@ -22,7 +22,7 @@
 
 import type { Context } from "hono";
 import { requireSessionUser, verifyPassword } from "./auth.ts";
-import { deleteNotedImages, deleteProjects } from "./deletion.ts";
+import { deleteNotedFiles, deleteProjects } from "./deletion.ts";
 import { provenPerson } from "./identities.ts";
 import { limitAuthAttempt } from "./limits.ts";
 import { forgetNotificationsOf } from "./notifications.ts";
@@ -48,7 +48,7 @@ export async function deleteAccountHandler(c: Ctx): Promise<Response> {
   await requireOwner(c, user, body);
   // Cloudflare may stop a request whose client is gone, and this one must not stop halfway.
   const deletion = endPayments(c.env, user.id).then((ended) => deleteEverything(c.env, user.id, ended));
-  inBackground(c, deletion.then(() => deleteNotedImages(c.env)).catch(() => {}));
+  inBackground(c, deletion.then(() => deleteNotedFiles(c.env)).catch(() => {}));
   await deletion;
   return json({ ok: true });
 }

@@ -2,6 +2,10 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { deleteAccountHandler, pruneDeletedAccounts } from "./account.ts";
 import { deleteNotedImages, purgeTrash } from "./deletion.ts";
+import { cleanDeliveries, deleteNotedDeliveries } from "./delivery/clean.ts";
+import { publishDue } from "./delivery/publish.ts";
+import { serveDelivery } from "./delivery/serve.ts";
+import { DeliveryWatch } from "./delivery/watch.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -15,6 +19,7 @@ import { tagRoutes } from "./routes/tags.ts";
 import { bulkRoutes } from "./routes/bulk.ts";
 import { trashRoutes } from "./routes/trash.ts";
 import { commentRoutes } from "./routes/comments.ts";
+import { deliveryRoutes } from "./routes/deliveries.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { sendDueEmails } from "./notification-emails.ts";
 import { pruneNotifications } from "./notifications.ts";
@@ -109,8 +114,11 @@ app.use("/v1/*", async (c, next) => {
     if (paused) throw paused;
     if (actor && !exportFile && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor, { times: bringsBack ? 2 : 1 });
   }
-  // the D1 rows this request and its background work write count against today's write budgets
-  const meter = new WriteMeter(db, writeMetrics(actor), waitUntil);
+  // The D1 rows this request and its background work write count against today's write budgets, and what they
+  // write of a project's strings goes to its deliveries.
+  const slug = /^\/v1\/projects\/([^/]+)\/./.exec(c.req.path)?.[1];
+  const watch = slug ? new DeliveryWatch(c.env, decodeURIComponent(slug), { waitUntil }) : null;
+  const meter = new WriteMeter(db, writeMetrics(actor), waitUntil, (statement) => watch?.wrote(statement));
   c.set("writeMeter", meter);
   c.env = { ...c.env, DB: meteredDb(db, meter) };
   try {
@@ -162,6 +170,7 @@ app.route("/v1/projects", tagRoutes);
 app.route("/v1/projects", bulkRoutes);
 app.route("/v1/projects", trashRoutes);
 app.route("/v1/projects", commentRoutes);
+app.route("/v1/projects", deliveryRoutes);
 app.route("/v1/projects", webhookRoutes);
 app.route("/v1/projects", projectMemberRoutes);
 app.route("/v1/memory", memoryRoutes);
@@ -171,6 +180,16 @@ app.route("/v1/notifications", notificationRoutes);
 app.route("/v1/billing", billingRoutes);
 
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
+
+// The files of deliveries, for an instance that has no Worker of its own for them (cdn/).
+app.all("/p/*", (c) =>
+  serveDelivery(c.req.raw, {
+    storage: c.env.SCREENSHOTS,
+    cache: typeof caches === "undefined" ? undefined : caches.default,
+    limiter: c.env.DELIVERY_RATE_LIMITER,
+    waitUntil: (work) => c.executionCtx.waitUntil(work),
+  }),
+);
 
 app.route("/", oauthProtocolRoutes);
 // A page asked for at an address this instance had before moves to the one it has now (worker/site.ts).
@@ -202,6 +221,9 @@ app.all("*", async (c) => {
   return (await missingPage(c)) ?? file ?? json({ error: { code: "not_found", message: "Not found" } }, 404);
 });
 
+// one of the two in wrangler.jsonc; the other one is the hourly
+const EACH_MINUTE = "* * * * *";
+
 export default {
   fetch: app.fetch,
   // hourly (triggers.crons in wrangler.jsonc): removes expired OAuth requests, codes and tokens,
@@ -218,9 +240,15 @@ export default {
   // 30 days. With billing off, the words tasks write nothing but forget the counting pass's place once.
   // Each task runs on its own: one that fails is logged and the others still run. The purchases, which
   // may take many calls when a lot was bought unnoticed, and the counting come last.
-  async scheduled(_controller: ScheduledController, env: Bindings) {
+  // And each minute: publishes the changes that a request which ended early left to the deliveries
+  // (worker/delivery/), and takes the addresses down that are gone.
+  async scheduled(controller: ScheduledController, env: Bindings) {
     const billing = billingEnabled(env);
-    const tasks: [name: string, run: () => Promise<unknown>][] = [
+    const each: [name: string, run: () => Promise<unknown>][] = [
+      ["publishing", () => publishDue(env, null)],
+      ["deleted delivery cleanup", () => deleteNotedDeliveries(env)],
+    ];
+    const tasks: [name: string, run: () => Promise<unknown>][] = controller.cron === EACH_MINUTE ? each : [
       ["emails about comments", () => sendDueEmails(env)],
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
@@ -232,6 +260,7 @@ export default {
       // the trash first, which notes the images of its strings
       ["trash cleanup", () => purgeTrash(env.DB)],
       ["deleted image cleanup", () => deleteNotedImages(env)],
+      ["old version cleanup", () => cleanDeliveries(env)],
       ["usage pruning", () => pruneUsage(env.DB)],
       ["seat hold settling", () => settleSeatHolds(env)],
       ["overdue subscription reading", () => followOverdueSubscriptions(env)],

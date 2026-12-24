@@ -1,0 +1,24 @@
+{
+  // The address of the deliveries of hosted locodeck (worker.ts). An instance of your own needs none: it serves
+  // the same files itself, under /p/.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "locodeck-cdn",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-04",
+  "routes": [{ "pattern": "cdn.locodeck.app", "custom_domain": true }],
+  "workers_dev": false,
+  // where the instance puts the files, all of them under delivery/, which is all that this Worker reads
+  "r2_buckets": [{ "binding": "STORAGE", "bucket_name": "locodeck-screenshots" }],
+  "ratelimits": [
+    {
+      "name": "LIMITER",
+      "namespace_id": "7415",
+      "simple": { "limit": 300, "period": 10 }
+    }
+  ],
+  "vars": {
+    // where somebody lands who opens the bare address
+    "HOME": "https://locodeck.app/docs/delivery"
+  },
+  "observability": { "enabled": true }
+}

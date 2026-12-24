@@ -55,6 +55,12 @@
       "name": "API_RATE_LIMITER",
       "namespace_id": "7413",
       "simple": { "limit": 100, "period": 10 }
+    },
+    // per client address: the files of deliveries, which anybody may get (worker/delivery/serve.ts)
+    {
+      "name": "DELIVERY_RATE_LIMITER",
+      "namespace_id": "7414",
+      "simple": { "limit": 300, "period": 10 }
     }
   ],
   "vars": {
@@ -94,9 +100,9 @@
     // GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, are stored with `wrangler secret put`; see "Turn on
     // Google and GitHub" in site/docs/self-hosting.md
   },
-  // hourly cleanup of expired OAuth data (the scheduled handler in worker/index.ts)
+  // the hourly cleanup, and publishing what was left behind each minute (the scheduled handler in worker/index.ts)
   "triggers": {
-    "crons": ["23 * * * *"]
+    "crons": ["23 * * * *", "* * * * *"]
   },
   "observability": {
     "enabled": true,
