@@ -14,6 +14,7 @@ import {
   type Language,
   type Project,
 } from "../core.ts";
+import { commentsFilter } from "../comments.ts";
 import { fireWebhooks } from "../webhooks.ts";
 import { chargeWork, mtAllowance, mtChars, mtLeft, mtQuotaExceeded, reserveMt, spendMt, workUnits } from "../limits.ts";
 import type { MtQuota } from "../limits.ts";
@@ -240,6 +241,7 @@ transferRoutes.post("/:slug/export", async (c) => {
   const filter: KeyFilter = {
     namespace: optString(body, "namespace", 200) || null,
     tag: parseTagFilter(optString(body, "tag")),
+    comments: commentsFilter(a, optString(body, "comments", 20)),
     ids: names ? (await findNames(c.env.DB, project.id, names)).ids : undefined,
   };
   const wanted = selection(project.id, filter, optString(body, "state", 100));
@@ -264,7 +266,8 @@ transferRoutes.get("/:slug/export", async (c) => {
   const format = checkFormat(url.searchParams.get("format") || "json");
   if (!langTag && hasOneLanguage(format)) throw err(400, "validation", "Missing required query param: language");
   const namespace = url.searchParams.get("namespace");
-  const wanted = selection(project.id, { namespace, tag: parseTagFilter(url.searchParams.get("tag")) }, url.searchParams.get("state"));
+  const filter = { namespace, tag: parseTagFilter(url.searchParams.get("tag")), comments: commentsFilter(a, url.searchParams.get("comments")) };
+  const wanted = selection(project.id, filter, url.searchParams.get("state"));
   const headers: Record<string, string> = {};
   if (url.searchParams.get("download") === "1") {
     const name = [project.slug, langTag, namespace].filter(Boolean).join("-");

@@ -14,6 +14,7 @@ import {
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { autoTranslate } from "../auto-translate.ts";
+import { commentCounts, commentsByLanguage, commentsColumn, commentsFilter, forgetCommentsIn } from "../comments.ts";
 import { forgetTrashedLanguage } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
@@ -151,6 +152,7 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
       .bind(lang.id),
     c.env.DB.prepare("DELETE FROM translations WHERE language_id = ?").bind(lang.id),
     ...forgetTrashedLanguage(c.env.DB, lang),
+    ...forgetCommentsIn(c.env.DB, lang),
     ...forgetGlossaryLanguage(c.env.DB, lang),
     c.env.DB.prepare("DELETE FROM languages WHERE id = ?").bind(lang.id),
   ]);
@@ -168,8 +170,9 @@ catalogRoutes.get("/:slug/keys", async (c) => {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
   });
-  const { results } = await sql`SELECT k.id, k.namespace, k.key, k.description, k.created_at, ${TAGS_COLUMN} AS tags
+  const { results } = await sql`SELECT k.id, k.namespace, k.key, k.description, k.created_at, ${TAGS_COLUMN} AS tags${commentsColumn(a)}
     FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
     .on(c.env.DB)
     .all<{ id: string; namespace: string; key: string; description: string; created_at: string; tags: string }>();
@@ -324,6 +327,7 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
     states: parseStates(url.searchParams.get("state")),
     missing: url.searchParams.get("missing") === "1",
     languages: [lang.id],
@@ -333,7 +337,7 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     .bind(project.id)
     .first<{ id: string }>();
   const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, ${TAGS_COLUMN} AS tags,
-      t.text, t.state, t.mt, t.updated_at${baseLang ? sql`, bt.text AS base_text` : sql``}
+      t.text, t.state, t.mt, t.updated_at${commentsColumn(a, lang.id)}${baseLang ? sql`, bt.text AS base_text` : sql``}
     FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ${lang.id}
     ${baseLang ? sql`LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${baseLang.id}` : sql``}
     WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
@@ -366,6 +370,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     q: url.searchParams.get("q"),
     search: checkSearch(url.searchParams.get("search")),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
     states: parseStates(url.searchParams.get("state")),
     missing: url.searchParams.get("missing") === "1",
     languages: languages.map((l) => l.id),
@@ -379,10 +384,10 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     )
     .reduce((all, column) => sql`${all}${column}`);
   const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, ${TAGS_COLUMN} AS tags,
-      (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${columns}
+      (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${commentsByLanguage(a)}${columns}
     FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
     .on(c.env.DB)
-    .all<{ key_id: string; namespace: string; key: string; description: string; tags: string; base_text: string | null; [cell: `l${number}`]: string | null }>();
+    .all<{ key_id: string; namespace: string; key: string; description: string; tags: string; base_text: string | null; comments?: string; [cell: `l${number}`]: string | null }>();
   const { page, next_cursor } = pageOf(results, limit);
   const count =
     url.searchParams.get("count") === "1"
@@ -397,6 +402,8 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
       description: r.description,
       tags: tagsOf(r),
       base_text: r.base_text,
+      // beside the cells, as one without a text is null
+      ...commentCounts(r.comments, languages),
       translations: Object.fromEntries(languages.map((l, i) => [l.tag, JSON.parse(r[`l${i}`] ?? "null")])),
     })),
     next_cursor,
@@ -420,6 +427,7 @@ catalogRoutes.get("/:slug/qa", async (c) => {
   const where = keysWhere(project.id, {
     namespace: url.searchParams.get("namespace"),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
   });
   // a gap is a finding too, and a language with many of them would leave no room for the others
   const there = url.searchParams.get("missing") === "0" ? sql`tt.text <> ''` : sql`true`;

@@ -5,7 +5,7 @@
 import { Hono } from "hono";
 import { hasScope, requireInsider, requireScope, type Actor } from "../auth.ts";
 import { actorLabel, actorView, getLanguage, getLanguages, getProjectForActor, type Language, type Project } from "../core.ts";
-import { after, checkSearch, findNames, keysWhere, namesField, parseStates, type KeyFilter } from "../filters.ts";
+import { after, checkSearch, findNames, keysWhere, namesField, parseComments, parseStates, type KeyFilter } from "../filters.ts";
 import { checkTagRoom, parseTagFilter, tagPatternsField, tagsField } from "../key-tags.ts";
 import { chargeWork, workUnits } from "../limits.ts";
 import {
@@ -108,7 +108,7 @@ async function readRequest(db: D1Database, project: Project, body: Body): Promis
   return { action, languages: null };
 }
 
-const FILTER_FIELDS = ["namespace", "q", "search", "tag", "state", "missing", "languages"];
+const FILTER_FIELDS = ["namespace", "q", "search", "tag", "state", "missing", "comments", "languages"];
 
 // The filter of the lists (GET /translations/matrix), as JSON. A field that is not known, or that says
 // nothing, is refused: passed over, it would mean more strings than the caller wanted, and often every one.
@@ -129,13 +129,14 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
     tag: parseTagFilter(optString(filter, "tag")),
     states: parseStates(optString(filter, "state", 100)),
     missing: optBoolean(filter, "missing", false),
+    comments: parseComments(optString(filter, "comments", 20)),
   };
-  const says = { namespace: read.namespace, q: read.q?.trim(), search: read.search?.trim(), tag: read.tag, state: read.states?.length };
+  const says = { namespace: read.namespace, q: read.q?.trim(), search: read.search?.trim(), tag: read.tag, state: read.states?.length, comments: read.comments };
   const empty = Object.entries(says).find(([field, value]) => Object.hasOwn(filter, field) && !value);
   if (empty) {
     throw err(400, "validation", `filter.${empty[0]} is empty. Leave it out to look at strings whatever theirs is; {} means every string`, { field: `filter.${empty[0]}` });
   }
-  if (!read.search && !read.states?.length && !read.missing) return read;
+  if (!read.search && !read.states?.length && !read.missing && !read.comments) return read;
   const named = filter.languages == null ? languages : await getLanguages(db, project.id, tagList(filter.languages, "filter.languages"));
   if (named) return { ...read, languages: named.map((l) => l.id) };
   const all = await sql`SELECT id FROM languages WHERE project_id = ${project.id}`.on(db).all<{ id: string }>();

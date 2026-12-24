@@ -205,12 +205,15 @@ export function requireScope(actor: Actor | null, scope: "read" | "write" | "tra
   return actor;
 }
 
-// For what people deleted and did, which a project's strings do not show any more. A key that only reads
-// can stand in a public page, for in-context editing (site/docs/in-context-editing.md), where every visitor
-// has it.
+// Whether a credential is one that only people of the project have. A key that only reads can stand in a
+// public page, for in-context editing (site/docs/in-context-editing.md), where every visitor has it.
+export const isInsider = (actor: Actor): boolean => actor.type === "user" || hasScope(actor, "write") || hasScope(actor, "translate");
+
+// For what people deleted and did, which a project's strings do not show any more, and for what they say
+// about them.
 export function requireInsider(actor: Actor | null): Actor {
   const a = requireScope(actor, "read");
-  if (a.type === "api_key" && !hasScope(a, "write") && !hasScope(a, "translate")) {
+  if (!isInsider(a)) {
     throw err(403, "forbidden", "An API key that only reads cannot see this, as such a key may be public. Use a key that may also write, or sign in.");
   }
   return a;
