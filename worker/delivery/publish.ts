@@ -66,6 +66,26 @@ export async function claim(db: D1Database, id: string, now = Date.now()): Promi
     .first<Claimed>();
 }
 
+const changedMeanwhile = () => err(409, "conflict", "This delivery changed while it was published");
+
+/**
+ * Right before the address is written: whoever took longer than the claim holds stops here, as the one who took
+ * the delivery over has shown something newer since.
+ */
+async function renew(db: D1Database, delivery: Delivery): Promise<void> {
+  const until = isoAt(Date.now() + CLAIM_MS);
+  const { meta } = await sql`UPDATE deliveries SET claimed_until = ${until} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until}`.on(db).run();
+  if (!meta.changes) throw changedMeanwhile();
+  delivery.claimed_until = until;
+}
+
+/** After the address was written for a delivery that is gone by now, or has another address: takes it down again. */
+async function takeBack(db: D1Database, { id, key }: Delivery): Promise<void> {
+  const still = await sql`SELECT key FROM deliveries WHERE id = ${id}`.on(db).first<{ key: string }>();
+  if (still?.key === key) return;
+  await sql`INSERT INTO deleted_deliveries (key, id) VALUES (${key}, ${still ? null : id}) ON CONFLICT (key) DO UPDATE SET id = excluded.id`.on(db).run();
+}
+
 /** For what a person asks: waits for whoever is at work on the delivery, and gives it back afterwards. */
 export async function withDelivery<T>(db: D1Database, id: string, work: (delivery: Claimed) => Promise<T>): Promise<T> {
   let delivery = await claim(db, id);
@@ -203,6 +223,7 @@ export async function publish(env: Bindings, delivery: Claimed, by: HistoryActor
   const live: Live = isSame
     ? before
     : { delivery: delivery.id, version, published_at: now, languages: built.languages, strings: built.strings, content_type: contentType, files: Object.fromEntries([...built.files].sort(([a], [b]) => (a < b ? -1 : 1))) };
+  await renew(db, delivery);
   if (!isSame) await put(storage, versionObject(delivery.id, version), live);
   if (!isSame || delivery.live !== version) await put(storage, liveObject(delivery.key), live);
 
@@ -233,11 +254,9 @@ export async function publish(env: Bindings, delivery: Claimed, by: HistoryActor
     ].map((statement) => ("on" in statement ? statement.on(db) : statement)),
   );
   const after = row.results[0];
-  // deleted meanwhile, or somebody took it after the claim ran out: its address must not come back
   if (!after) {
-    const still = await sql`SELECT key FROM deliveries WHERE id = ${delivery.id}`.on(db).first<{ key: string }>();
-    if (still?.key !== delivery.key) await storage.delete(liveObject(delivery.key));
-    throw err(409, "conflict", "This delivery changed while it was published");
+    await takeBack(db, delivery);
+    throw changedMeanwhile();
   }
   return after;
 }
@@ -249,11 +268,12 @@ export async function bringBack(env: Bindings, delivery: Delivery, version: numb
   const kept = await sql`SELECT number FROM delivery_versions WHERE delivery_id = ${delivery.id} AND number = ${version}`.on(db).first();
   const live = kept ? await versionOf(storage, delivery, version) : null;
   if (!live) throw err(404, "not_found", `There is no version ${version} any more`);
+  await renew(db, delivery);
   await put(storage, liveObject(delivery.key), live);
-  const row = await sql`UPDATE deliveries SET live = ${version}, published_at = ${nowIso()} WHERE id = ${delivery.id} RETURNING *`.on(db).first<Delivery>();
+  const row = await sql`UPDATE deliveries SET live = ${version}, published_at = ${nowIso()} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`.on(db).first<Delivery>();
   if (!row) {
-    await storage.delete(liveObject(delivery.key));
-    throw err(404, "not_found", "There is no such delivery");
+    await takeBack(db, delivery);
+    throw changedMeanwhile();
   }
   return row;
 }

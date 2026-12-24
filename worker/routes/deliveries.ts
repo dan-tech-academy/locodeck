@@ -199,7 +199,7 @@ deliveryRoutes.patch("/:slug/deliveries/:id", async (c) => {
     ];
     await db.batch(statements.map((statement) => statement.on(db)));
     // The new address shows what the old one did, also where that is an older version.
-    if (newAddress) await bringBack(c.env, { ...delivery, key }, delivery.live);
+    if (newAddress) await bringBack(c.env, Object.assign(delivery, { key }), delivery.live);
   });
   const row = await deliveryOf(db, project, id);
   if (newAddress) await deleteNotedDeliveries(c.env);
