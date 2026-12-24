@@ -177,6 +177,18 @@ const addsArticle = (wrong: string, right: string, language: string): boolean =>
   return left.length > 0 && left.every((word) => ARTICLES[tongueOf(language)]?.has(word));
 };
 
+// Chinese leaves these out where the sense is plain: "已忽略用户" is as good as "已忽略的用户".
+const LEFT_OUT = new Set("的时時中是");
+function addsLeftOut(wrong: string, right: string, language: string): boolean {
+  if (tongueOf(language) !== "zh") return false;
+  let at = 0;
+  for (const letter of right) {
+    if (letter === wrong[at]) at++;
+    else if (!LEFT_OUT.has(letter)) return false;
+  }
+  return at === wrong.length;
+}
+
 // What the model says of a text that is correct and that it would write in another way
 const TASTE = /natural|\bcontexts?\b(?! of)|\busual|awkward|\baccepted|\bbetter|\bliteral|\bprefer|readab|confus|\bflow|idiomatic|\bclear|\btranslation/i;
 const MOST_WORDS = 4;
@@ -195,7 +207,7 @@ function isMistake({ code, wrong, right, why }: Omit<Mistake, "at">, language: s
   // another word is another way to say it
   const most = Math.max(low.length, lowRight.length);
   if (code === "spelling") return distance(low, lowRight) <= Math.max(2, Math.ceil(most * 0.4));
-  if (TASTE.test(why) || addsArticle(low, lowRight, language)) return false;
+  if (TASTE.test(why) || addsArticle(low, lowRight, language) || addsLeftOut(low, lowRight, language)) return false;
   if (!isSpaced(language)) return distance(low, lowRight) <= Math.max(4, Math.ceil(most * 0.5));
   const [from, to] = [low.split(" "), lowRight.split(" ")];
   return Math.max(from.length, to.length) <= MOST_WORDS && to.every((word) => word.length < 5 || from.some((it) => distance(it, word) <= Math.ceil(word.length * 0.6)));
