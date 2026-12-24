@@ -89,6 +89,9 @@ export function sure(btn, what = "", ask = "Sure?") {
   return false;
 }
 
+// Whether a question stands on this button.
+export const isAsking = (btn) => asked.has(btn);
+
 // Takes a question back whose subject has changed, so the next press asks anew.
 export function unask(btn) {
   asked.get(btn)?.takeBack();

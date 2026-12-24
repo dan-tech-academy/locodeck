@@ -1,45 +1,87 @@
 # 0.11.0: strings delivered to the app, the React package, the comparison
 
-Status: planned; the React package is written, on the branch `wt/react` until its turn comes. Part of [plan.md](plan.md). Publishing the package waits for the npm organization `locodeck` and the repository secret `NPM_TOKEN` from the owner; everything else does not.
+Status: designed. Part of [plan.md](plan.md). The package itself is done on the branch `wt/react`; its `EDITING.md` is the contract for editing on a page.
 
 ## Done means
 
-1. A project publishes its strings to a public address, by itself after each change or by a press, in as many configurations as it wants, on every plan. An edit is at the address within 60 seconds, measured on the live site at least 20 times. An older version comes back with one press.
-2. `@locodeck/react` is on npm, smaller than Tolgee's React package when both are bundled the same way, and runs in React and in Next.js, in server components too. A text can be changed on a production build by whoever may change it in locodeck, with sign-in and nothing else.
-3. The comparison page, the docs, the README and the pricing page say what is there now, and where Tolgee is better.
-4. Suite, isolated review, merge, deploy, checks on the live site, MCP Registry.
+1. A project has up to 10 deliveries, on every plan. Each one is a public address with the strings of chosen languages, namespaces, tags and states, in any format that holds one language in a file.
+2. A changed string is at the address within 60 seconds, measured on the live site 20 times, at the edge and in a browser that had the older file.
+3. An older version comes back with one press and stays until somebody goes on. Measured the same way.
+4. The address answers when the app of locodeck does not: a Worker of its own that knows no database.
+5. `@locodeck/react` is on npm. A Next.js app built for production shows strings from a delivery, and somebody with the right to it changes one on the page with nothing but their sign-in. Its size is measured the same way as Tolgee's.
+6. Self-hosting works with what is there today: the instance serves the same address itself, out of the bucket it has.
+7. The comparison page, README, pricing and docs say what is there, and where Tolgee is still better. Every claim about Tolgee names the page of their docs and the day it was read.
+8. Suite, isolated review, merge, deploy, checks on the live site, MCP Registry.
 
 ## Delivery
 
-- A configuration: `{ id, name, address, format, languages, namespaces, state, tag, auto, version, published_at }`. `state` is `translated,reviewed` unless set otherwise, so unfinished texts never reach an app. `format` is any text format of the export.
-- Address: `https://cdn.locodeck.app/p/<24 random characters>/<language>.<extension>`, and `<namespace>/<language>.<extension>` for each namespace other than `default`, which keeps its place when a second one is added; `index.json` beside them: version, time, languages, and `files`, an object from path to hash. The address is no secret and says so; a new one can be made, which ends the old one.
-- Served by storage and not by the Worker, so apps get their strings also while locodeck is down: an R2 bucket of its own with the domain, `access-control-allow-origin: *` also on 404 and 304, an ETag and `cache-control: public, max-age=15, stale-while-revalidate=60`. An instance without that domain serves the same files at `/p/…` from the bucket it has.
-- After a change: the configurations it touches are marked; after a pause of a few seconds without further changes, and at most 20 seconds after the first, the last request that marked them publishes, after its own answer. A job each minute picks up what was missed. Only files whose content differs are written.
-- Each publication is a version with its files, kept for the last 50. Bringing one back publishes its files as a new version and stops publishing by itself until somebody presses Publish or turns it on again, since the next edit would undo it otherwise.
-- `edit` sees and publishes, `manage` makes and changes configurations. Deleting a project or a configuration ends its address at once.
-- Routes under `/v1/projects/{slug}/deliveries`: list, create, change, delete, `POST …/{id}/publish`, `GET …/{id}/versions`, `POST …/{id}/versions/{n}/restore`, `POST …/{id}/address`. CLI: `cdn`, `cdn publish [name]`, `cdn versions [name]`, `cdn restore <version>`. MCP: `list_deliveries`, `publish_delivery`, `restore_delivery`. Webhook event `delivery.published`.
+### The address
 
-## React package
+- Hosted: `https://cdn.locodeck.app/p/<key>/vi.json`, `/p/<key>/checkout/vi.json` for a namespace other than `default`, `/p/<key>/index.json` with the version and all files. Self-hosted: the same path at the instance.
+- `<key>` is random (128 bits) and says nothing about the project. A new one can be made; the old address is gone within a minute.
+- Every answer, also a 404 and a 304, has `access-control-allow-origin: *`. An `ETag` for each file, `cache-control: public, max-age=15, must-revalidate`, `x-content-type-options: nosniff`. GET, HEAD and OPTIONS only.
+- What is published is public, and the dashboard says so before the first delivery is made. Descriptions, notes, people and states are never in it.
 
-```tsx
-import { Locodeck, T, useT } from "@locodeck/react";
-<Locodeck from="https://cdn.locodeck.app/p/…" language="vi" strings={bundled}>…</Locodeck>
-const t = useT("checkout");
-t("pay_button", { amount: 12 })
-<T id="terms" values={{ name }} components={{ a: <a href="/terms" /> }} />
+### What is stored
+
+Files stand in R2 under their hash, so an unchanged file is stored once, and a version is a list of names and hashes:
+
+```
+d/<delivery id>/f/<sha-256>       a file
+d/<delivery id>/v/<number>.json   a version: { version, time, languages, files: { "vi.json": hash } }
+k/<key>                           { delivery, version }: the one that is live
 ```
 
-- `strings` that come with the app show at once and when the network fails; `from` brings newer ones. Falls back to the next language and then to the key. Types for keys from `locodeck pull`.
-- ICU: plural, selectordinal, select, number, date and time with `Intl`, nested, with `#` and quotes. No other dependency than React.
-- `@locodeck/react/server`: `getT({ from, language })` for server components and `generateMetadata`, no context, no client code.
-- Editing on the live site: hold Alt and press a text. The code for it is loaded then and not before. A small window of locodeck.app opens, where the person signs in, sees which site asks, and edits; the page tells it only which string was pressed and gets back only the new text. The page never holds a token, and the window saves nothing that was not pressed there.
-- The page finds the string of a text by what it rendered, without invisible characters in the text. Where one text belongs to several strings, the window lists them.
-- Measured with esbuild, minified and compressed with gzip, React left out: the same small app with `@locodeck/react`, and with `@tolgee/react` and `@tolgee/format-icu`. The script stays in the repository.
+- Publishing writes files, then the version, then `k/<key>`, so nobody ever sees half a version.
+- The Worker of the address keeps `k/<key>` for 10 seconds and files for good, in the cache of its location.
+- The last 50 versions of the last 90 days can be brought back, and the live one always stays. The hourly job deletes the rest, with the files that no version names any more. A delivery or project that goes takes everything along.
 
-### The window that edits
+### When it is published
 
-`/edit` in the dashboard, by `packages/react/EDITING.md` of the package. It refuses to stand in a frame, sends no Cross-Origin-Opener-Policy, shows which site asks, saves only what was typed in it, and tells the site only new texts that the delivery shows to everybody. Signing in with Google or GitHub inside of it has to be tried: it can cut the window off from the page.
+- Each change that can touch a delivery notes it (`dirty_since`), wherever it comes from: the API, an import, automatic translation, a bulk action, undo, the trash, a renamed tag, a language that goes. One function does that, and a test goes through every route that writes.
+- After the answer the same request waits 3 seconds for more changes, claims the delivery, builds what changed and publishes. Whoever finds it claimed leaves it. Something that changed meanwhile is published by the one who holds the claim.
+- A job every minute publishes what was left behind by a request that ended early.
+- Nothing is published when all hashes are the same.
+- Building reads the strings of the project. An account may read 50 million rows a day for it; past that its deliveries go out every 15 minutes, and the page says so.
+- A delivery can be set to publish by hand only.
 
-## Pages
+### Back to an older version
 
-`site/compare/tolgee.md` gets the ten features, each with a link to Tolgee's page and the day it was read, and a part on what Tolgee does better: Claude and GPT, unlimited people on paid plans and three on the free one, ISO 27001 and an SLA, branching, tasks, suggestions, SDKs for other frameworks, Figma, Slack. No claim about whose AI translates better.
+`k/<key>` points to that version, and the delivery is held there: changes are gathered, and nothing goes out until somebody presses Go on. The page shows that in large type, since a text that does not appear is the first thing people will ask about.
+
+### API
+
+| | |
+|---|---|
+| `GET, POST /projects/{slug}/deliveries` | `{ name, languages, namespaces, tag, state, format, automatic }`, answers `{ id, url, version, published_at, held, ... }` |
+| `PATCH, DELETE .../deliveries/{id}` | `new_address: true` makes another key |
+| `POST .../deliveries/{id}/publish` | now |
+| `GET .../deliveries/{id}/versions` | number, time, how many files and strings changed, who |
+| `POST .../deliveries/{id}/versions/{number}/live` | brings it back and holds it there |
+| `POST .../deliveries/{id}/resume` | goes on with the newest |
+
+Reading them takes `view`, everything else `manage`. The event `delivery.published` goes to webhooks. CLI: `locodeck delivery` with `list`, `add`, `set`, `publish`, `versions`, `back`, `resume`, `rm`. MCP: `list_deliveries`, `create_delivery`, `publish_delivery`, `bring_back_version`; no tool deletes one.
+
+### Limits
+
+- 10 deliveries in a project, 25 MB in a version.
+- The Worker of the address limits one client address to 300 requests in 10 seconds at a location.
+
+## The window for editing
+
+`/edit`, as `packages/react/EDITING.md` says. New: `project_sites` with the sites that use a project (origin, who added it, when), in the settings of the project, `GET, POST, DELETE /projects/{slug}/sites` with `manage`. The window is a small page of the dashboard with its sign-in, without the rail.
+
+## Pieces
+
+| Piece | Owns |
+|---|---|
+| Delivery, server | the migration, `worker/delivery/`, `worker/routes/deliveries.ts`, `cdn/` with the Worker of the address, the hourly job and the one each minute |
+| Editing, server and window | sites, `/edit` |
+| Dashboard | the page Delivery, sites in the settings |
+| CLI, MCP, OpenAPI, docs | as before |
+| Package | checked in a Next.js app against a real delivery, then published |
+| Comparison | `site/compare/tolgee.md`, README, pricing, home page |
+
+## Deploying
+
+New in the account, as the owner was told: the bucket `locodeck-delivery`, the Worker `locodeck-cdn`, and `cdn.locodeck.app`. The migration only adds.

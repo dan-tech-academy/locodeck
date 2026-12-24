@@ -8,7 +8,7 @@ import { debounce, el, fmtDay, fmtNumber, html, parseDate, plural, setHtml, time
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, emptyState, errorState, pageBar, setBusy, sure } from "../ui/widgets.js";
+import { announce, emptyState, errorState, isAsking, pageBar, setBusy, sure, unask } from "../ui/widgets.js";
 import { chooser, chosenBar, paintTopBox, pickBox, topBox } from "./choose.js";
 import { langName, openProject, patiently } from "./shared.js";
 import { KEPT_DAYS, byWhom, daysLeft, saysRenamed } from "./undo.js";
@@ -45,8 +45,14 @@ export async function render(ctx) {
   let q = (ctx.query.get("q") || "").trim();
   ctx.setTitle("Trash");
   setHtml(ctx.root, html`${pageBar({ title: "Trash" })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="gone bone"></li>`)}</ul></div>`);
-  const listPath = (limit, cursor = "") => projectPath(slug, `/trash?limit=${limit}${q ? `&search=${enc(q)}` : ""}${cursor ? `&cursor=${enc(cursor)}` : ""}`);
-  const loaded = await openProject(ctx, listPath(PAGE).slice(projectPath(slug).length));
+  // what reads the list with the search of now
+  const listPaths = () => {
+    const held = q ? `&search=${enc(q)}` : "";
+    return (limit, from = "") => projectPath(slug, `/trash?limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
+  };
+  // the one that the list on the page was read with: the rest of it is read the same way, whatever is typed
+  let path = listPaths();
+  const loaded = await openProject(ctx, path(PAGE).slice(projectPath(slug).length));
   if (!loaded) return;
   const [project, first] = loaded;
   const edits = may(project.access, "edit");
@@ -54,7 +60,9 @@ export async function render(ctx) {
   ctx.setTitle("Trash", project.name);
 
   let items = [];
+  // where the rest of the list begins: everything after it was deleted before what is on the page
   let cursor = null;
+  // how many there were when the page was read
   let total = 0;
   const lines = new Map();
   const choice = chooser({ idOf: (item) => item.id, shown: () => items });
@@ -116,18 +124,21 @@ export async function render(ctx) {
     const request = new AbortController();
     listing = request;
     const want = how === "again" ? Math.max(PAGE, items.length) : PAGE;
+    const reads = how === "more" ? path : listPaths();
     const got = [];
     let next = how === "more" ? cursor : "";
+    let count = how === "more" ? total : null;
     $("[data-loading]").hidden = false;
     try {
       let page;
       do {
-        page = await patiently(() => api(listPath(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        page = await patiently(() => api(reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal }), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor;
+        // what comes in while one reads on stands above the list, and is not in it
+        count ??= page.total;
       } while (next && got.length < want);
-      total = page.total;
     } catch (err) {
       if (request.signal.aborted) return;
       listing = null;
@@ -137,12 +148,17 @@ export async function render(ctx) {
         return;
       }
       [items, cursor, total] = [[], null, 0];
+      choice.clear();
       paint();
       setHtml($("[data-none]"), errorState(err));
       return;
     }
     listing = null;
     $("[data-loading]").hidden = true;
+    total = count;
+    path = reads;
+    // everything was chosen in the list before this one
+    if (how === "new" && choice.everything) choice.clear();
     take(how === "more" ? [...items, ...got] : got, next);
     if (how === "new") announce(plural(total, "string"));
   };
@@ -151,6 +167,7 @@ export async function render(ctx) {
     items = now.filter((item) => !seen.has(item.id) && seen.add(item.id));
     cursor = next;
     choice.keep();
+    choice.recount(total);
     paint();
   };
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
@@ -176,23 +193,29 @@ export async function render(ctx) {
   });
   $("[data-dock]").replaceWith(bar.el);
 
-  // The chosen ones by id; of everything those that are not on the page are read first.
-  const chosenIds = async ({ going, wait }) => {
-    if (!choice.everything) return choice.items.map((item) => item.id);
-    const ids = [];
-    for (let next = ""; next !== null; ) {
-      const page = await patiently(() => api(listPath(MOST_LISTED, next), { signal: ctx.signal }), { going, onWait: wait });
-      if (!page) return ids;
-      ids.push(...page.data.map((item) => item.id));
-      next = page.next_cursor;
-    }
-    return ids;
+  // The chosen strings by id, or all that are in the list, as it is now. Those that are not on the page yet
+  // are for `rest` to read, from where the page ends: what comes into the trash later stands before that, and
+  // is not among them. `rest` answers null when it was stopped.
+  const idsOf = (everything) => {
+    const ids = (everything ? items : choice.items).map((item) => item.id);
+    if (!everything || !cursor) return { ids, rest: null };
+    const [reads, from] = [path, cursor];
+    const rest = async ({ going, wait }) => {
+      const more = [];
+      for (let next = from; next; ) {
+        const page = await patiently(() => api(reads(MOST_LISTED, next), { signal: ctx.signal }), { going, onWait: wait });
+        if (!page) return null;
+        more.push(...page.data.map((item) => item.id));
+        next = page.next_cursor;
+      }
+      return [...ids, ...more];
+    };
+    return { ids, rest };
   };
   // The page after some of it left. The keyboard goes to what stands there now.
   const after = async (at) => {
     invalidateProject(slug);
     if (ctx.signal.aborted) return;
-    choice.clear();
     await load("again");
     if (ctx.signal.aborted || document.activeElement !== document.body) return;
     const line = list.children[Math.min(at, items.length - 1)];
@@ -204,41 +227,80 @@ export async function render(ctx) {
     toast(restored.length ? `${plural(restored.length, "string")} back` : "Nothing came back", { type: restored.length ? "success" : "info", detail, duration: renamed.length ? 9000 : undefined });
   };
 
-  const many = async ({ say, failed }, request, done) => {
-    if (bar.running) return;
+  // `about` is what idsOf() found. When all of it is done nothing is left of the choice, unless somebody
+  // chose anew meanwhile; what is left of an action that broke off stays chosen.
+  const many = async ({ say, failed }, { ids, rest }, request, done) => {
+    const { turn } = choice;
     const at = Math.max(0, items.findIndex((item) => choice.has(item)));
     let error = null;
-    await bar.run({ say, total: choice.size }, async ({ going, step, wait }) => {
+    let whole = false;
+    await bar.run({ say, total: rest ? choice.size : ids.length }, async ({ going, step, wait }) => {
       try {
-        const ids = await chosenIds({ going, wait });
-        for (let i = 0; i < ids.length && going(); i += MOST) {
-          const part = ids.slice(i, i + MOST);
+        const all = rest ? await rest({ going, wait }) : ids;
+        if (!all) return;
+        for (let i = 0; i < all.length; i += MOST) {
+          const part = all.slice(i, i + MOST);
           const res = await patiently(() => request(part), { going, onWait: wait });
-          if (!res) break;
+          if (!res) return;
           done(res);
-          step(i + part.length);
+          step(i + part.length, "", all.length);
         }
+        whole = true;
       } catch (err) {
         error = err;
       }
     });
     if (error) toastError(error, failed);
+    if (whole && choice.turn === turn) choice.clear();
     await after(at);
   };
   const restoreMany = async () => {
     const sum = { restored: [], missing: [] };
-    await many({ say: "Restoring", failed: "Didn’t restore" }, (ids) => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids } }), (res) => {
+    await many({ say: "Restoring", failed: "Didn’t restore" }, idsOf(choice.everything), (ids) => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids } }), (res) => {
       sum.restored.push(...res.restored);
       sum.missing.push(...res.missing);
     });
     if (sum.restored.length || sum.missing.length) saysRestored(sum);
   };
-  const purgeMany = async () => {
+  const purge = async (ids) => {
     let deleted = 0;
-    await many({ say: "Deleting for good", failed: "Didn’t delete" }, (ids) => api(projectPath(slug, "/trash"), { method: "DELETE", body: { ids } }), (res) => {
+    await many({ say: "Deleting for good", failed: "Didn’t delete" }, { ids, rest: null }, (part) => api(projectPath(slug, "/trash"), { method: "DELETE", body: { ids: part } }), (res) => {
       deleted += res.deleted;
     });
     if (deleted) toast(`${plural(deleted, "string")} deleted for good`);
+  };
+  const askNoMore = () => {
+    for (const btn of ctx.root.querySelectorAll('[data-empty], [data-do="purge"]')) unask(btn);
+  };
+  // What is deleted here is gone, so the question names a number, and the strings that made it are the ones
+  // that go: they are read before it is asked, however many they are, and nothing is added after that. Each
+  // button keeps its own, and only the one that was pressed last asks.
+  const counted = new WeakMap();
+  let pressed = null;
+  const purgeAfterAsking = async (btn, what, everything) => {
+    if (bar.running) return;
+    if (isAsking(btn)) {
+      if (sure(btn)) purge(counted.get(btn));
+      return;
+    }
+    const mine = {};
+    pressed = mine;
+    askNoMore();
+    let { ids, rest } = idsOf(everything);
+    if (rest) {
+      const [found, { turn }] = [q, choice];
+      setBusy(btn, true);
+      try {
+        ids = await rest({ going: () => !ctx.signal.aborted && pressed === mine && q === found && choice.turn === turn });
+      } catch (err) {
+        ids = null;
+        if (!ctx.signal.aborted) toastError(err, "Didn’t count");
+      }
+      setBusy(btn, false);
+      if (!ids || bar.running || ctx.signal.aborted || pressed !== mine || q !== found || choice.turn !== turn) return;
+    }
+    counted.set(btn, ids);
+    sure(btn, what, `Delete ${fmtNumber(ids.length)}?`);
   };
   const restoreOne = async (btn, item) => {
     const at = items.indexOf(item);
@@ -265,23 +327,14 @@ export async function render(ctx) {
     }
     if (!items.length && cursor) load("new");
   };
-  const emptyIt = async (btn) => {
-    setBusy(btn, true);
-    try {
-      const { deleted } = await api(projectPath(slug, "/trash"), { method: "DELETE", body: { all: true } });
-      toast(`${plural(deleted, "string")} deleted for good`);
-    } catch (err) {
-      if (!ctx.signal.aborted) toastError(err, "Didn’t delete");
-    }
-    setBusy(btn, false);
-    if (!ctx.signal.aborted) await after(0);
-  };
 
   // ---------- presses and keys ----------
 
   const find = (value) => {
     if (value === q) return;
     q = value;
+    // both were about another list
+    askNoMore();
     setQuery({ q });
     choice.clear();
     load("new");
@@ -330,12 +383,14 @@ export async function render(ctx) {
         find("");
         search.focus({ preventScroll: true });
       } else if ("empty" in btn.dataset) {
-        if (sure(btn, "Delete everything in the trash for good", `Delete ${fmtNumber(total)}?`)) emptyIt(btn);
+        purgeAfterAsking(btn, "Delete everything in the trash for good", true);
       } else if (btn.dataset.do === "restore") restoreMany();
-      else if (btn.dataset.do === "purge" && sure(btn, "Delete the chosen ones for good", `Delete ${fmtNumber(choice.size)}?`)) purgeMany();
+      else if (btn.dataset.do === "purge") purgeAfterAsking(btn, "Delete the chosen ones for good", choice.everything);
     },
     { signal: ctx.signal },
   );
+
+  ctx.refresh = () => load("again");
 
   total = first.total;
   take(first.data, first.next_cursor);

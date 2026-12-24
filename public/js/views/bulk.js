@@ -13,9 +13,9 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, errorBox, showErrorBox, switchButton } from "../ui/widgets.js";
 import { chosenBar } from "./choose.js";
 import { FORMATS, OUT_STATES, everyLanguage, exportName } from "./io.js";
-import { langName, mtErrorMessage, patiently } from "./shared.js";
+import { langName, patiently } from "./shared.js";
 import { tagField } from "./tags.js";
-import { KEPT_DAYS, daysLeft, doneMessage, saysDone } from "./undo.js";
+import { KEPT_DAYS, daysLeft, outcome } from "./undo.js";
 
 // what one request takes
 const MOST_NAMED = 500;
@@ -70,10 +70,12 @@ const pressOnly = (group, btn) => {
 
 /**
  * The bar of the strings page. `choice` is its chooser, and `list` what it shows: `languages()` with their
- * figures, `shown()` the tags beside the source, `rows()`, `filter()` as the API takes it,
- * `path(limit, cursor, languages)` to read it, and `more()`, whether it goes on past what is shown. `settle()`
- * stores the text that is open and is false when that has to stay. `onChoice` runs when the choice is
- * another one, `onStep` while texts are being filled, and `onDone(action, sum)` after an action.
+ * figures, `shown()` the tags beside the source, `rows()`, `filter()` as the API takes it, `paths()`, which
+ * gives a `path(limit, cursor, languages)` that reads what the filter finds now, whatever becomes of the
+ * filter, and `more()`, whether it goes on past what is shown. `settle()` stores the text that is open and
+ * is false when that has to stay. `onChoice` runs when the choice is another one, `onStep` while texts are
+ * being filled, and `onDone(action, sum)` after an action: `sum.turn` is the choice it was about, and
+ * `sum.whole` says that it did all of it.
  */
 export function bulkBar({ slug, project, signal, choice, list, tags, settle, onChoice, onStep, onDone }) {
   const { access } = project;
@@ -105,7 +107,11 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   // how many that are, once somebody has chosen all that are shown and there are more; null until then
   let found = null;
   let asked = null;
-  const howMany = async () => (await api(`${list.path(1, "")}&count=1`, { signal })).total;
+  // null when the page was left, or `away` ended, while the server asked for a pause
+  const howMany = async (away = signal) => {
+    const path = `${list.paths()(1, "")}&count=1`;
+    return (await patiently(() => api(path, { signal: away }), { going: () => !away.aborted }))?.total ?? null;
+  };
   const count = async () => {
     const mine = {};
     asked = mine;
@@ -115,7 +121,8 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       found = total;
       paint();
     } catch {
-      // the ones that are shown can still be chosen
+      // the ones that are shown can still be chosen, and the next look asks again
+      if (asked === mine) asked = null;
     }
   };
   // which choice the open panel has counted
@@ -127,6 +134,13 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     const now = `${choice.everything} ${choice.size}`;
     if (now !== measured && bar.asking) recount();
     measured = now;
+  };
+  // Others add strings and take some away: the bar says the number that the question is about.
+  const correct = (n) => {
+    if (!choice.everything || n === choice.size) return;
+    choice.recount(n);
+    measured = `${choice.everything} ${choice.size}`;
+    onChoice();
   };
 
   // ---------- asking the API ----------
@@ -140,9 +154,11 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   // What an action would change, without doing it.
   const measure = async (body, away) => {
     const sum = { changed: 0, skipped: [] };
+    const { turn } = choice;
     for (const part of parts(body)) {
       const res = await patiently(() => bulk({ ...body, ...part, dry_run: true }, { signal: away }), { going: () => !away.aborted });
       if (!res) return null;
+      if (part.filter && choice.turn === turn) correct(res.matched);
       sum.changed += res.changed;
       sum.skipped.push(...res.skipped);
     }
@@ -153,50 +169,60 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   // which texts to bring along, where the filter leaves that open.
   const strings = async ({ going, wait }, languages) => {
     if (!choice.everything) return choice.items;
+    const path = list.paths();
     const all = [];
     for (let cursor = ""; cursor !== null; ) {
-      const page = await patiently(() => api(list.path(MOST_LISTED, cursor, languages), { signal }), { going, onWait: wait });
+      const page = await patiently(() => api(path(MOST_LISTED, cursor, languages), { signal }), { going, onWait: wait });
       if (!page) return null;
       all.push(...page.data);
       cursor = page.next_cursor;
     }
     return all;
   };
+  // Which of these strings have a text in a language that they were not read with: the page and one request
+  // have ten languages at the most, and a filter that looks at texts only those it looks at. The file that
+  // the server makes of them knows it. As a set of "namespace key", or null when it was stopped.
+  const written = async (rows, language, { going, wait }) => {
+    const has = new Set();
+    for (const namespace of new Set(rows.map((row) => row.namespace))) {
+      for (const keys of chunks(rows.filter((row) => row.namespace === namespace).map(nameOf), MOST_EXPORTED)) {
+        const res = await patiently(() => api(projectPath(slug, "/export"), { method: "POST", body: { format: "flat-json", language, keys }, signal }), { going, onWait: wait });
+        if (!res) return null;
+        for (const [key, text] of Object.entries(JSON.parse(res.data))) if (text) has.add(`${namespace} ${key}`);
+      }
+    }
+    return has;
+  };
 
   // ---------- doing it ----------
 
-  const show = ({ total }, job) => (bar.running ? job({ step() {} }) : bar.run({ say: "Taking back", total, stop: false, back: true }, job).finally(paint));
+  // One action at a time: whoever asks for another one meanwhile hears what it waits for.
+  const busy = () => {
+    if (bar.running) toast(`Still ${bar.running.toLowerCase()}`, { type: "info" });
+    return Boolean(bar.running);
+  };
+  // A panel that is open asks about something else, and counts again once the texts are back.
+  const show = ({ total }, job) =>
+    bar.running
+      ? job({ step() {} })
+      : bar.run({ say: "Taking back", total, stop: false, back: true, keep: true }, job).finally(() => {
+          measured = "";
+          paint();
+        });
   // Says what came of it, with a way back, and brings the page up to date.
   const over = async (action, sum, { detail = "", failed = "" } = {}) => {
-    const left = sum.stopped ? "Stopped before the rest" : "";
-    if (sum.changed) {
-      doneMessage(saysDone(action, sum.changed), {
-        detail: sentence([left, detail]),
-        slug,
-        action,
-        operation: sum.operation,
-        changed: sum.changed,
-        show,
-        onBack: (back) => !signal.aborted && onDone("undo", back),
-      });
-    } else if (!sum.error) toast("Nothing changed", { type: "info", detail: sentence([left, detail]) });
-    if (sum.error) {
-      if (action === "translate") {
-        const m = mtErrorMessage(sum.error);
-        toast(m.title, { type: "error", detail: sum.changed ? m.detail.replace("Your strings are unchanged.", "The rest is unchanged.") : m.detail, error: sum.error });
-      } else toastError(sum.error, sum.changed ? "Stopped before the rest" : failed);
-    }
+    outcome(sum, { slug, action, detail, failed, show });
     if (!signal.aborted) await onDone(action, sum);
   };
 
   // `filter` is what it is about, with the number of strings it finds, when that is not what is chosen.
   const change = async (body, { filter = null, total = choice.size, detail = "" } = {}) => {
-    if (bar.running) return;
+    if (busy()) return;
     const { action } = body;
     // what is chosen now, whatever is pressed while it runs
-    const [queue, everything] = filter ? [[{ filter }], true] : [parts(body), choice.everything];
-    const sum = { changed: 0, skipped: [], operation: null, stopped: false, error: null };
-    await bar.run({ say: DOING[action], total }, async ({ going, step, wait }) => {
+    const [queue, everything, turn] = filter ? [[{ filter }], true, null] : [parts(body), choice.everything, choice.turn];
+    const sum = { changed: 0, skipped: [], operation: null, stopped: false, error: null, turn, whole: false };
+    await bar.run({ say: DOING[action], total, keep: Boolean(filter) }, async ({ going, step, wait }) => {
       let cursor = null;
       let matched = 0;
       try {
@@ -214,17 +240,19 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           cursor = res.next_cursor;
           step(matched);
         } while (everything ? cursor : queue.length);
+        sum.whole = true;
       } catch (err) {
         sum.error = err;
       }
     });
+    measured = "";
     paint();
     await over(action, sum, { detail: sentence([detail, leftOut(sum.skipped, body.namespace)]), failed: FAILED[action] });
   };
 
   // Fills what is empty, language by language, as many strings at a time as let one see it happen.
   const fill = async (languages) => {
-    if (bar.running) return;
+    if (busy()) return;
     const sum = { changed: 0, operation: null, stopped: false, error: null };
     let failed = 0;
     await bar.run({ say: "Filling", total: 0 }, async ({ going, step, wait }) => {
@@ -264,19 +292,19 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       };
       let credits = null;
       try {
-        const rows = await strings({ going, wait }, languages);
-        const jobs = !rows
-          ? []
-          : languages.flatMap((language) => {
-              // a text that is not on the page may be missing: the server knows, and leaves alone what is there
-              const empty = rows.filter((row) => row.base_text && !row.translations[language]?.text);
-              const size = Math.min(MOST_FILLED, Math.max(10, Math.ceil(empty.length / 5)));
-              const spaces = [...new Set(empty.map((row) => row.namespace))];
-              return spaces.flatMap((namespace) => {
-                const keys = empty.filter((row) => row.namespace === namespace).map((row) => row.key);
-                return chunks(keys, size).map((names) => ({ language, namespace, names }));
-              });
-            });
+        const rows = ((await strings({ going, wait }, languages)) || []).filter((row) => row.base_text);
+        const jobs = [];
+        for (const language of languages) {
+          const unread = rows.filter((row) => !(language in row.translations));
+          const has = unread.length ? await written(unread, language, { going, wait }) : new Set();
+          if (!has) break;
+          const empty = rows.filter((row) => !row.translations[language]?.text && !has.has(`${row.namespace} ${row.key}`));
+          const size = Math.min(MOST_FILLED, Math.max(10, Math.ceil(empty.length / 5)));
+          for (const namespace of new Set(empty.map((row) => row.namespace))) {
+            const keys = empty.filter((row) => row.namespace === namespace).map((row) => row.key);
+            jobs.push(...chunks(keys, size).map((names) => ({ language, namespace, names })));
+          }
+        }
         const total = jobs.reduce((n, job) => n + job.names.length, 0);
         let done = 0;
         step(0, "", total);
@@ -298,13 +326,15 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   };
 
   const save = async ({ format, language, state }) => {
-    if (bar.running) return;
+    if (busy()) return;
     const names = [];
+    // what is chosen now, whatever is pressed while it runs
+    const { size, everything } = choice;
     try {
-      const done = await bar.run({ say: "Exporting", total: choice.size }, async ({ going, step, wait }) => {
-        const { namespace, tag, ...others } = choice.everything ? list.filter() : {};
+      const done = await bar.run({ say: "Exporting", total: size }, async ({ going, step, wait }) => {
+        const { namespace, tag, ...others } = everything ? list.filter() : {};
         // the export knows a namespace and tags; what else the filter holds to has to be named
-        const whole = choice.everything && !Object.keys(others).length;
+        const whole = everything && !Object.keys(others).length;
         const files = whole ? [{ namespace, tag }] : chunks(((await strings({ going, wait })) || []).map(nameOf), MOST_EXPORTED).map((keys) => ({ keys }));
         let n = 0;
         for (const [i, part] of files.entries()) {
@@ -314,7 +344,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           const name = exportName({ format, tag: language, namespace, part: files.length > 1 ? i + 1 : 0 });
           downloadText(res.data, name);
           names.push(name);
-          n += part.keys ? part.keys.length : choice.size;
+          n += part.keys ? part.keys.length : size;
           step(n);
         }
         return true;
@@ -545,8 +575,39 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     delete() {
       const form = shell("Delete", html`<p class="asks__days">${daysLeft(KEPT_DAYS)}<span>in the trash</span></p>`, loud("Delete", "trash", "danger"));
       const yes = form.querySelector('[type="submit"]');
-      const count = async () => tell(yes, choice.size, "string");
-      return { form, count, go: () => change({ action: "delete" }, { detail: `In the trash for ${KEPT_DAYS} days` }) };
+      let said = 0;
+      const count = async (away) => {
+        const sum = await measure({ action: "delete" }, away);
+        if (away.aborted) return;
+        said = sum?.changed;
+        tell(yes, said, "string");
+      };
+      const go = async () => {
+        // Others may have added strings since the button was read: it says the new number before they go.
+        if (choice.everything) {
+          const [before, { turn }] = [said, choice];
+          const byKeyboard = document.activeElement === yes;
+          yes.disabled = true;
+          try {
+            await count(signal);
+          } catch (err) {
+            if (signal.aborted) return;
+            yes.disabled = false;
+            showErrorBox(form.querySelector(".oops"), err);
+            return;
+          } finally {
+            // a button that cannot be pressed loses the keyboard to the page
+            if (byKeyboard && [yes, document.body].includes(document.activeElement)) yes.focus({ preventScroll: true });
+          }
+          if (signal.aborted || !form.isConnected || choice.turn !== turn) return;
+          if (said !== before) {
+            announce(yes.textContent.trim());
+            return;
+          }
+        }
+        change({ action: "delete" }, { detail: `In the trash for ${KEPT_DAYS} days` });
+      };
+      return { form, count, go };
     },
     export() {
       const languages = list.languages();
@@ -569,7 +630,12 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
         pressOnly(btn.parentElement, btn);
         form.querySelector("[data-lang]").hidden = everyLanguage(chosen.format);
       });
-      const count = async () => tell(yes, choice.size);
+      const count = async (away) => {
+        const total = choice.everything ? await howMany(away) : choice.size;
+        if (away.aborted) return;
+        correct(total);
+        tell(yes, total);
+      };
       return { form, count, go: () => save(chosen) };
     },
   };
@@ -582,7 +648,14 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     }
     if (!(await settle()) || signal.aborted || !choice.size) return;
     panel = PANELS[id]();
-    const { form, first, go } = panel;
+    const { form, first } = panel;
+    // A text that is typed in a cell meanwhile is stored first: it is about these strings too, and what is
+    // taken back later is what was typed last.
+    // It is about what is chosen now: with another choice by then, the panel counts anew and asks again.
+    const go = async (how) => {
+      const { turn } = choice;
+      if ((await settle()) && !signal.aborted && form.isConnected && choice.turn === turn) panel.go(how);
+    };
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       go();
@@ -614,15 +687,18 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       found = null;
       asked = null;
     },
-    /** After an action on everything: how many of them the filter still finds. */
+    /** After a change to what the filter finds: how many everything is now. */
     async again() {
+      const { turn } = choice;
+      if (!choice.everything) return;
       const total = await howMany();
-      if (choice.everything) choice.takeEverything(total);
+      if (total !== null && choice.turn === turn) choice.recount(total);
     },
+    /** Shows an action being taken back, as undo() has it. */
+    show,
+    /** Whether an action runs, which it says then. */
+    busy,
     /** Takes a tag off every string that has it, which can be undone too. */
     takeOff: (tag, total) => change({ action: "untag", tags: [tag] }, { filter: { tag }, total }),
-    get running() {
-      return bar.running;
-    },
   };
 }

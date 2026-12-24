@@ -457,6 +457,10 @@ test("undo takes back what the login did where a project key is saved, and what 
   const named = await writer.json("bulk", "tag", "named", "--keys", "a,b");
   assert.equal((await writer.fails(1, "undo")).code, "forbidden");
   assert.equal((await writer.json("undo", named.operation)).undone, 2);
+  // nor look first at what an action would do to the strings that it is told by name
+  assert.equal((await writer.json("bulk", "move", "web", "--keys", "b")).changed, 1);
+  assert.equal((await writer.json("bulk", "delete", "--keys", "c")).changed, 1);
+  assert.equal((await writer.fails(1, "bulk", "delete", "--tag", "named")).code, "forbidden");
 });
 
 test("a saved key that only reads leaves undo and the trash to the login, and says why without one", async () => {

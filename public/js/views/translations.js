@@ -122,6 +122,8 @@ export async function render(ctx) {
   const lines = new Map();
   // the cell that is open: { row, tag, was, editor }
   let open = null;
+  // the strings whose form is open: row → its form
+  const forms = new Map();
   // when this page last stored a text, so an answer that was already under way does not undo it
   const stored = new WeakMap();
   const markStored = (row, what) => stored.set(row, { ...stored.get(row), [what]: Date.now() });
@@ -139,7 +141,12 @@ export async function render(ctx) {
   const tags = projectTags(slug, ctx.signal);
   // strings that show all their tags
   const unfolded = new Set();
-  const choice = chooser({ idOf: (row) => row.key_id, shown: () => rows });
+  // Strings that stand on the page though the list does not find them, since somebody is at them. Their box
+  // is hidden behind the form, so nothing may choose them along with the others.
+  let beside = new Set();
+  const listed = () => rows.filter((row) => !beside.has(row));
+  // A list with more to come may find one of them further down, and everything that it finds is chosen with it.
+  const choice = chooser({ idOf: (row) => row.key_id, shown: listed, beside: (row) => !cursor && beside.has(row) });
 
   const textOf = (row, tag) => (tag === base.tag ? row.base_text : row.translations[tag]?.text) || "";
   const stateOf = (row, tag) => {
@@ -174,7 +181,7 @@ export async function render(ctx) {
     <div class="tools">
       ${topBox}
       <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
-      <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="Tags" data-tip="Tags">${icon("tag")}</button>
+      <button type="button" class="btn btn--block btn--icon tools__tag" data-action="tags" aria-haspopup="dialog" aria-expanded="false" aria-label="Tags" data-tip="Tags">${icon("tag")}<span>Tags</span></button>
       <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}">${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
       ${edits ? html`<button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>` : ""}
       <div class="tools__held" data-held hidden></div>
@@ -230,7 +237,8 @@ export async function render(ctx) {
     slot.hidden = !ns && !tagged.length;
     setHtml(slot, html`${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="Only ${ns}, show all">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
   };
-  // The figures of what is on the page: the water in the languages, the filters and the loud button.
+  // The figures of what is on the page: the water in the languages, the filters and the loud button. The
+  // server has them for a namespace, and not for a search or tags: then the filters say no number.
   const paintCounts = () => {
     paintDeck();
     paintHeld();
@@ -239,7 +247,9 @@ export async function render(ctx) {
     const counts = { all: stats.total_keys, missing: sum((c) => c.missing), review: sum((c) => c.translated - c.reviewed), done: sum((c) => c.reviewed) };
     for (const btn of ctx.root.querySelectorAll("[data-filter]")) {
       btn.setAttribute("aria-pressed", String(btn.dataset.filter === filter));
-      btn.querySelector(".count").textContent = fmtNumber(counts[btn.dataset.filter]);
+      const count = btn.querySelector(".count");
+      count.textContent = fmtNumber(counts[btn.dataset.filter]);
+      count.hidden = Boolean(q || tagged.length);
     }
     const slot = $("[data-all]");
     const mine = fillable();
@@ -309,7 +319,7 @@ export async function render(ctx) {
   };
   const paintChoice = () => {
     for (const row of rows) paintPick(row);
-    paintTopBox($('[data-action="pick-shown"]'), choice, rows.length);
+    paintTopBox($('[data-action="pick-shown"]'), choice, listed().length);
     bulk.paint();
   };
   const paintRow = (row) => {
@@ -352,6 +362,7 @@ export async function render(ctx) {
       if (keep.has(line.dataset.id)) continue;
       line.remove();
       lines.delete(line.dataset.id);
+      forms.delete(byId.get(line.dataset.id));
     }
     let last = null;
     for (const row of rows) {
@@ -422,7 +433,7 @@ export async function render(ctx) {
   const paintHits = () => {
     const slot = $("[data-hits]");
     slot.hidden = !q;
-    slot.textContent = `${fmtNumber(rows.length)}${cursor ? "+" : ""}`;
+    slot.textContent = `${fmtNumber(listed().length)}${cursor ? "+" : ""}`;
   };
   const paint = () => {
     paintRows();
@@ -438,11 +449,15 @@ export async function render(ctx) {
   // whether the filter looks at texts, and so at the languages that are shown
   const looksAtTexts = () => filter !== "all" || Boolean(q);
   const looked = () => (shown.length ? shown : [base.tag]);
-  const listPath = (limit, from, languages = null) =>
-    projectPath(
-      slug,
-      `/translations/matrix?languages=${enc((languages && !looksAtTexts() ? languages.slice(0, MOST_SHOWN) : looked()).join(","))}&limit=${limit}${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}${from ? `&cursor=${enc(from)}` : ""}`,
-    );
+  // What reads the list as the filter is now: whoever reads page after page stays with it, also when
+  // another one is chosen meanwhile. `languages` says which texts to bring along where the filter leaves
+  // that open, ten of them at the most.
+  const listPaths = () => {
+    const [free, seen] = [!looksAtTexts(), looked()];
+    const held = `${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}`;
+    return (limit, from, languages = null) =>
+      projectPath(slug, `/translations/matrix?languages=${enc((languages && free ? languages.slice(0, MOST_SHOWN) : seen).join(","))}&limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
+  };
   // the same filter as the actions on many strings take it
   const listFilter = () => ({
     ...(ns ? { namespace: ns } : {}),
@@ -463,6 +478,7 @@ export async function render(ctx) {
     listing = request;
     const askedAt = Date.now();
     const want = how === "again" ? Math.max(rows.length, PAGE) : PAGE;
+    const path = listPaths();
     const got = [];
     let next = how === "more" ? cursor : "";
     $("[data-loading]").hidden = false;
@@ -471,7 +487,7 @@ export async function render(ctx) {
       do {
         const size = Math.min(200, Math.max(PAGE, want - got.length));
         // an action on many strings can use up what one may ask in ten seconds
-        const page = await patiently(() => api(listPath(size, next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        const page = await patiently(() => api(path(size, next), { signal: request.signal }), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor || "";
@@ -484,7 +500,7 @@ export async function render(ctx) {
         if (how === "more") toastError(err, "Didn’t load");
         return;
       }
-      rows = [];
+      rows = inUse(how);
       cursor = "";
       paintRows();
       paintMore();
@@ -516,19 +532,27 @@ export async function render(ctx) {
     if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, tags: r.tags });
     return row;
   };
+  // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
+  // would be gone without a word. For another list a form in which nothing was typed is let go.
+  const inUse = (how) => rows.filter((row) => open?.row === row || forms.get(row)?.typed() || (how !== "new" && forms.has(row)));
   const take = (got, how, askedAt) => {
     const now = got.map((r) => merge(r, askedAt));
     if (how === "more") {
       const have = new Set(rows);
       rows = [...rows, ...now.filter((r) => !have.has(r))];
+      for (const row of now) beside.delete(row);
     } else {
-      // the string that is open stays where it is, whatever the filter says of it now
-      if (open && !now.includes(open.row)) now.splice(Math.min(Math.max(rows.indexOf(open.row), 0), now.length), 0, open.row);
+      // where they were; in another list on top, where they are seen
+      const stay = inUse(how).filter((row) => !now.includes(row));
+      if (how === "new") now.unshift(...stay);
+      else for (const row of stay) now.splice(Math.min(rows.indexOf(row), now.length), 0, row);
       rows = now;
+      beside = new Set(stay);
       choice.keep();
     }
     paint();
-    if (how === "new") announce(rows.length === 1 ? "1 string" : `${fmtNumber(rows.length)}${cursor ? " and more" : ""} strings`);
+    const found = listed().length;
+    if (how === "new") announce(found === 1 ? "1 string" : `${fmtNumber(found)}${cursor ? " and more" : ""} strings`);
   };
   // One string as the server has it now.
   const loadRow = async (row, tags = shown) => {
@@ -550,6 +574,7 @@ export async function render(ctx) {
       if (now) {
         const row = merge(now, askedAt);
         rows.unshift(row);
+        beside.add(row);
         paint();
         return row;
       }
@@ -726,7 +751,9 @@ export async function render(ctx) {
     onEnd: async () => {
       await Promise.all([refreshStats(), load("again")]);
       loadSlips(shown);
+      recountChoice();
     },
+    show: (how, job) => bulk.show(how, job),
   });
 
   // ---------- the open cell ----------
@@ -901,6 +928,10 @@ export async function render(ctx) {
     // A field changes some of what it is given, line breaks above all. So an edit is what differs from
     // what the fields held at first, not from what is stored.
     const was = read();
+    form.typed = () => {
+      const now = read();
+      return !sameTags(now.tags, was.tags) || ["key", "text", "namespace", "description"].some((name) => now[name] !== was[name]);
+    };
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (submit.disabled) return;
@@ -945,7 +976,7 @@ export async function render(ctx) {
     try {
       await store(row, base.tag, text);
     } catch (err) {
-      throw Object.assign(new Error(`Its text is not saved. ${err.message}`), { code: err.code, details: { ...err.details, field: "text" } });
+      throw Object.assign(new Error(`Its text is not saved. ${err.message}`), { code: err.code, told: err.told, details: { ...err.details, field: "text" } });
     } finally {
       if (!ctx.signal.aborted) paintRow(row);
     }
@@ -1007,6 +1038,7 @@ export async function render(ctx) {
     bulk.forget();
     invalidateProject(slug);
     refreshStatsSoon();
+    recountChoice();
   };
 
   const editString = async (row) => {
@@ -1015,6 +1047,7 @@ export async function render(ctx) {
     if (!line || line.querySelector(".newrow")) return;
     const close = () => {
       cell.remove();
+      forms.delete(row);
       line.classList.remove("is-editing");
       focusOn(row, "more");
     };
@@ -1051,12 +1084,16 @@ export async function render(ctx) {
     cell.append(form);
     line.classList.add("is-editing");
     line.append(cell);
+    forms.set(row, form);
     form.elements.key.focus({ preventScroll: true });
     line.scrollIntoView({ block: "nearest" });
   };
 
   const deleteString = async (row) => {
+    // what is typed in it goes along, and comes back with it
+    if (!(await settle())) return;
     const line = lines.get(row.key_id);
+    if (!line) return;
     line.classList.add("is-going");
     let operation;
     try {
@@ -1083,8 +1120,8 @@ export async function render(ctx) {
       action: "delete",
       operation,
       changed: 1,
-      onBack: async () => {
-        await afterMany("undo");
+      onBack: () => {
+        if (ctx.signal.aborted) return;
         const again = rows.find((r) => r.namespace === row.namespace && r.key === row.key);
         if (again && document.activeElement === document.body) focusOn(again, "more");
       },
@@ -1099,7 +1136,7 @@ export async function render(ctx) {
     signal: ctx.signal,
     choice,
     tags,
-    list: { languages: () => stats.languages, shown: () => shown, rows: () => rows, filter: listFilter, path: listPath, more: () => Boolean(cursor) },
+    list: { languages: () => stats.languages, shown: () => shown, rows: () => rows, filter: listFilter, paths: listPaths, more: () => Boolean(cursor) },
     settle: () => settle(),
     onChoice: () => {
       paintChoice();
@@ -1107,21 +1144,33 @@ export async function render(ctx) {
       if (!choice.size && (document.activeElement === document.body || bulk.el.contains(document.activeElement))) tabbed?.focus({ preventScroll: true });
     },
     onStep: () => load("again"),
-    onDone: (action) => afterMany(action),
+    onDone: (action, sum) => afterMany(action, sum),
   });
   $("[data-dock]").replaceWith(bulk.el);
-  // The page as it is after an action on many strings, or after one was taken back.
-  const afterMany = async (action) => {
+  // Everything that is chosen may be another number after a change. Without an answer the last one stays,
+  // and the next question asks the server again.
+  const recountChoice = async () => {
+    if (!choice.everything) return;
+    await bulk.again().catch(() => {});
+    if (!ctx.signal.aborted) paintChoice();
+  };
+  // The page as it is after an action on many strings, or after one was taken back. Of the choice only
+  // what is gone goes with it: what is left of a delete that broke off stays chosen, and so does what
+  // somebody chose while it ran.
+  const afterMany = async (action, sum = null) => {
     if (ctx.signal.aborted) return;
-    const gone = action === "delete" && choice.size > 0;
-    if (gone && open && choice.has(open.row)) dropOpen();
-    if (gone) choice.clear();
+    if (action === "delete" && sum.whole && sum.turn === choice.turn) {
+      if (open && choice.has(open.row) && !open.editor.draft) dropOpen();
+      for (const [row, form] of forms) if (choice.has(row) && !form.typed()) forms.delete(row);
+      choice.clear();
+    }
     bulk.forget();
     tags.forget();
     invalidateProject(slug);
     await Promise.all([refreshStats(), load("again")]);
     if (ctx.signal.aborted) return;
-    if (choice.everything) await bulk.again().catch(() => choice.clear());
+    await recountChoice();
+    if (ctx.signal.aborted) return;
     paintChoice();
     loadSlips(shown);
     if (document.activeElement === document.body) (bulk.el.hidden ? tabbed : bulk.el.querySelector("[data-act]"))?.focus({ preventScroll: true });
@@ -1142,9 +1191,14 @@ export async function render(ctx) {
         if (tagged.some((f) => sameTag(f.tag, from))) show({ tagged: readTags(writeTags(tagged.map((f) => (sameTag(f.tag, from) ? { ...f, tag: to } : f)))) });
         else load("again");
       },
-      onTakeOff: async (tag, strings) => {
-        if (tagged.some((f) => sameTag(f.tag, tag))) await show({ tagged: tagged.filter((f) => !sameTag(f.tag, tag)) });
-        bulk.takeOff(tag, strings);
+      onTakeOff: (tag, strings) => {
+        if (bulk.busy()) return false;
+        const off = async () => {
+          if (tagged.some((f) => sameTag(f.tag, tag))) await show({ tagged: tagged.filter((f) => !sameTag(f.tag, tag)) });
+          bulk.takeOff(tag, strings);
+        };
+        off();
+        return true;
       },
       signal: ctx.signal,
     });
@@ -1190,6 +1244,7 @@ export async function render(ctx) {
     // another list: what was chosen in the one before is not all in sight any more
     choice.clear();
     bulk.forget();
+    paintChoice();
     if (next.ns !== undefined && next.ns !== ns) {
       ns = next.ns;
       // what the machine could not do was said of other strings
@@ -1414,7 +1469,7 @@ export async function render(ctx) {
           lines.get(row.key_id).querySelector(".tag:nth-child(4)")?.focus({ preventScroll: true });
           break;
         case "lately":
-          openLastActions(btn, { slug, project, signal: ctx.signal, onBack: () => afterMany("undo") });
+          openLastActions(btn, { slug, project, signal: ctx.signal });
           break;
         case "namespace":
           show({ ns: row.namespace });
@@ -1450,6 +1505,8 @@ export async function render(ctx) {
   const resized = new ResizeObserver(layout);
   resized.observe(ctx.root);
   ctx.signal.addEventListener("abort", () => resized.disconnect(), { once: true });
+
+  ctx.refresh = () => afterMany("undo");
 
   // ---------- the first look ----------
 

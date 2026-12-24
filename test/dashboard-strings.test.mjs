@@ -5,6 +5,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { d1 } from "./local-d1.mjs";
 import { BASE, RUN, call, newProject, signUp } from "./strings-api.mjs";
 
 globalThis.location ??= { origin: "https://locodeck.test", hash: "" };
@@ -63,6 +64,18 @@ test("strings are chosen one by one, as a range, all that are shown, and all tha
   rows = rows.slice(3);
   choice.keep();
   assert.equal(ids(), "de");
+
+  // everything can be another number by now, which nobody has chosen; of nothing there is no everything
+  choice.takeEverything(2400);
+  const { turn } = choice;
+  choice.recount(2300);
+  assert.deepEqual([choice.size, choice.everything, choice.turn], [2300, true, turn]);
+  choice.recount(0);
+  assert.deepEqual([choice.size, choice.everything, choice.has(rows[0])], [0, false, false]);
+  assert.notEqual(choice.turn, turn);
+  choice.press(rows[0]);
+  choice.recount(5);
+  assert.equal(choice.size, 1, "what is chosen one by one is not counted anew");
 });
 
 test("a filter by tags reads as the server reads it", () => {
@@ -125,6 +138,56 @@ const TRIP = {
   "c.late": { en: "The bus is late", vi: "Xe buýt trễ", ja: "バスが遅れています" },
   "d.stop": { en: "Next stop" },
 };
+// `n` strings whose keys and texts begin with `start`, in the source language only
+async function imported(world, start, n) {
+  for (let from = 0; from < n; from += 400) {
+    const data = Object.fromEntries(Array.from({ length: Math.min(400, n - from) }, (_, i) => [`${start}.${String(from + i).padStart(4, "0")}`, `${start} ${from + i}`]));
+    await world.project.ok("POST", "/import", { language: "en", format: "flat-json", data });
+  }
+}
+// to the trash with all that a search finds, 500 at the most, as a colleague or `push --prune` does it
+const trashed = (world, search) => world.project.ok("POST", "/bulk", { action: "delete", filter: { search } });
+const inTrash = async (world, search = "") => (await world.project.ok("GET", `/trash?limit=1&search=${search}`)).total;
+
+// Keeps the first request that fits waiting until `release`; `there` resolves once it has come.
+async function holdBack(page, fits) {
+  let [arrived, release] = [null, null];
+  const there = new Promise((ok) => (arrived = ok));
+  const gate = new Promise((ok) => (release = ok));
+  let first = true;
+  await page.route(
+    (url) => fits.test(url.href),
+    async (route) => {
+      if (first) {
+        first = false;
+        arrived();
+        await gate;
+      }
+      await route.fallback();
+    },
+  );
+  return { there, release };
+}
+
+// No model runs here: copying the source text stands in for it, which can be undone as well. `meanwhile`
+// hears of each request and may answer it otherwise.
+async function standIn(page, world, meanwhile = () => null) {
+  const sent = [];
+  await page.route("**/translate", async (route) => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    const other = await meanwhile(sent.length, body);
+    if (other) return route.fulfill(other);
+    const { language, namespace, limit = 100, skip_keys = [], operation } = body;
+    const missing = async (size) => world.project.ok("GET", `/translations/matrix?languages=${language}&missing=1&namespace=${namespace}&count=1&limit=${size}`);
+    const keys = body.keys || (await missing(200)).data.map((r) => r.key).filter((key) => !skip_keys.includes(key)).slice(0, limit);
+    const done = keys.length ? await world.project.ok("POST", "/bulk", { action: "copy", from: "en", languages: [language], only_missing: true, keys: keys.map((key) => ({ namespace, key })), ...(operation ? { operation } : {}) }) : { changed: 0, operation: null };
+    return route.fulfill({ json: { namespace, translated: done.changed, failed_keys: [], deferred_keys: [], remaining_missing: (await missing(1)).total, operation: done.operation } });
+  });
+  return sent;
+}
+const refusal = (code, message, details, status) => ({ status, json: { error: { code, message, details } } });
+
 const many = (n, vi = 0) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k.${String(i).padStart(4, "0")}`, { en: `Text ${i}`, ...(i < vi ? { vi: `Chữ ${i}` } : {}) }]));
 
 async function open(user, slug, path = "/translations", { width = 1280, height = 900, touch = false } = {}) {
@@ -631,6 +694,688 @@ test("the trash is emptied by whoever manages, and only to read for whoever may 
   await s.close();
 });
 
+// ---------- while it goes on, others work and one types on ----------
+
+test("what goes for good is what the question counted, whatever is typed or comes into the trash meanwhile", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "keep", 30);
+  await imported(world, "old", 230);
+  await trashed(world, "keep");
+  await trashed(world, "old");
+  const s = await open(world.owner, world.slug, "/trash?q=old");
+  const { page } = s;
+  const purge = page.locator('[data-do="purge"]');
+  const search = page.getByRole("searchbox", { name: "Search the trash" });
+  const all = async (n) => {
+    await page.locator('[data-action="pick-shown"]').click();
+    await page.getByRole("button", { name: `Choose all ${n}` }).click();
+    assert.equal(await s.count(), `All ${n} chosen`);
+  };
+  // the question stands on its button until the second press, which a double click is not
+  const press = async (btn, asks) => {
+    await btn.click();
+    await btn.filter({ hasText: asks }).waitFor();
+    await page.waitForTimeout(400);
+    await btn.click();
+  };
+  await page.locator(".gone[data-id]").nth(49).waitFor();
+
+  // everything that the search found comes back, and nothing else, though it finds something else by now
+  await all(230);
+  const held = await holdBack(page, /\/trash\?limit=200/);
+  await page.locator('[data-do="restore"]').click();
+  await held.there;
+  await search.fill("");
+  await page.waitForFunction(() => document.querySelector("[data-hits]").textContent === "260");
+  held.release();
+  await s.message("230 strings back");
+  assert.deepEqual([await inTrash(world, "old"), await inTrash(world, "keep")], [0, 30]);
+
+  // the same for those that go for good, and strings that somebody else deletes meanwhile stay
+  await trashed(world, "old");
+  await search.fill("old");
+  await page.waitForFunction(() => document.querySelector("[data-hits]").textContent === "230");
+  await all(230);
+  await imported(world, "older", 20);
+  await trashed(world, "older");
+  await press(purge, "Delete 230?");
+  await search.fill("");
+  await s.message("230 strings deleted for good");
+  assert.deepEqual([await inTrash(world, "older"), await inTrash(world, "keep"), await inTrash(world)], [20, 30, 50]);
+
+  // emptying it takes what is there when it asks
+  await page.waitForFunction(() => document.querySelector("[data-hits]").textContent === "50" && document.querySelectorAll(".gone[data-id]").length === 50);
+  await imported(world, "late", 5);
+  await trashed(world, "late");
+  await press(page.locator("[data-empty]"), "Delete 50?");
+  await s.message("50 strings deleted for good");
+  assert.deepEqual([await inTrash(world), await inTrash(world, "late")], [5, 5]);
+  await page.locator(".gone[data-id]").nth(4).waitFor();
+  await s.close();
+});
+
+test("strings that came into the trash in the same moment go only when the question counted them", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "old", 60);
+  await trashed(world, "old");
+  const s = await open(world.owner, world.slug, "/trash");
+  await s.page.locator(".gone[data-id]").nth(49).waitFor();
+  // as if two requests had deleted them in the same thousandth of a second
+  await imported(world, "twin", 40);
+  await trashed(world, "twin");
+  const { id } = d1(`SELECT id FROM projects WHERE slug = '${world.slug}'`)[0];
+  d1(`UPDATE trashed_keys SET deleted_at = (SELECT MIN(deleted_at) FROM trashed_keys WHERE project_id = '${id}') WHERE project_id = '${id}'`);
+  await s.page.locator("[data-empty]").click();
+  await s.page.locator("[data-empty]").filter({ hasText: /^Delete \d+\?$/ }).waitFor();
+  const asked = Number((await s.text("[data-empty]")).match(/\d+/)[0]);
+  assert.ok(asked >= 60 && asked <= 100, String(asked));
+  await s.page.waitForTimeout(400);
+  await s.page.locator("[data-empty]").click();
+  await s.message(`${asked} strings deleted for good`);
+  assert.equal(await inTrash(world), 100 - asked);
+  await s.close();
+});
+
+test("two buttons that delete for good keep to their own strings, and only the one pressed last asks", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "old", 300);
+  await trashed(world, "old");
+  const s = await open(world.owner, world.slug, "/trash");
+  const { page } = s;
+  const [empty, purge] = [page.locator("[data-empty]"), page.locator('[data-do="purge"]')];
+  await page.locator(".gone[data-id]").nth(49).waitFor();
+  await page.locator("[data-pick]").nth(2).click();
+  // while everything is counted, one chosen string is to go
+  const held = await holdBack(page, /\/trash\?limit=200/);
+  await empty.click();
+  await held.there;
+  await purge.click();
+  await purge.filter({ hasText: "Delete 1?" }).waitFor();
+  const read = page.waitForResponse(/\/trash\?limit=200/);
+  held.release();
+  await read;
+  await page.waitForFunction(() => !document.querySelector("[data-empty]").disabled);
+  assert.equal(await empty.evaluate((btn) => btn.classList.contains("is-armed")), false);
+  await page.waitForTimeout(400);
+  assert.equal(await s.text('[data-do="purge"]'), "Delete 1?");
+  await purge.click();
+  await s.message("1 string deleted for good");
+  assert.equal(await inTrash(world), 299);
+  // the other way round the first question is over
+  await page.locator("[data-pick]").nth(2).click();
+  await purge.click();
+  await purge.filter({ hasText: "Delete 1?" }).waitFor();
+  await empty.evaluate((btn) => btn.click());
+  await empty.filter({ hasText: "Delete 299?" }).waitFor();
+  assert.equal(await s.text('[data-do="purge"]'), "Delete for good");
+  assert.equal(await inTrash(world), 299);
+  await s.close();
+});
+
+test("filling and exporting all that a search found holds to that search, whatever is typed meanwhile", { skip: SKIP }, async () => {
+  const world = await newWorld(null, { languages: ["vi"] });
+  await imported(world, "aaa", 210);
+  await imported(world, "zzz", 210);
+  const s = await open(world.owner, world.slug, "/translations?q=aaa");
+  const { page } = s;
+  const search = page.getByRole("searchbox", { name: "Search strings" });
+  const begins = (keys) => [...new Set(keys.map((key) => key.slice(0, 3)))].join();
+  const all = async (act) => {
+    await page.locator('[data-action="pick-shown"]').click();
+    await page.getByRole("button", { name: "Choose all 210" }).click();
+    await s.act(act);
+  };
+  const other = async (press) => {
+    const held = await holdBack(page, /matrix\?.*limit=200/);
+    await press();
+    await held.there;
+    await search.fill("");
+    await page.waitForURL((url) => !url.href.includes("q="));
+    held.release();
+  };
+  const exported = [];
+  page.on("request", (r) => r.url().endsWith("/export") && exported.push(...r.postDataJSON().keys.map((k) => k.key)));
+  await all("export");
+  await other(async () => (await s.loud("Export 210")).click());
+  await s.message("Saved");
+  assert.deepEqual([begins(exported), exported.length], ["aaa", 210]);
+
+  await search.fill("aaa");
+  await page.waitForFunction(() => document.querySelector("[data-hits]:not([hidden])")?.textContent === "100+");
+  const sent = await standIn(page, world);
+  await all("fill");
+  await other(async () => (await s.loud("Fill 210")).click());
+  await s.message("210 texts filled");
+  assert.equal(begins(sent.flatMap((b) => b.keys)), "aaa");
+  assert.equal((await world.project.ok("GET", "/translations/matrix?languages=vi&missing=1&count=1&limit=1")).total, 210);
+  await s.close();
+});
+
+test("a string whose form is open stays with what was typed, whatever takes it out of the list", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?missing=1&langs=ja");
+  const { page } = s;
+  const note = page.locator(".srow .newrow [name=description]");
+  const edit = async (key) => {
+    await s.row(key).getByRole("button", { name: `More for ${key}` }).click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+  };
+  await edit("b.pay");
+  await note.fill("On the button at the end of the checkout");
+  // an action on many: both have a text now, and the list is of those that have none
+  await page.locator('[data-action="pick-shown"]').click();
+  await s.act("copy");
+  await (await s.loud("Copy 2")).click();
+  await s.message("2 texts copied");
+  await s.box("d.stop").waitFor({ state: "detached" });
+  assert.equal(await note.inputValue(), "On the button at the end of the checkout");
+  // an undo, a colleague, and another filter
+  await s.undo("2 texts back");
+  await s.box("d.stop").waitFor();
+  assert.equal(await note.inputValue(), "On the button at the end of the checkout");
+  await world.project.write({ "default/b.pay": { ja: "払う" } });
+  await s.box("d.stop").click();
+  await s.act("tag");
+  await page.locator(".asks").getByRole("combobox", { name: "Tags" }).fill("web");
+  // what left the list is not chosen any more, whether its form keeps it on the page or not
+  await (await s.loud("Tag 1")).click();
+  await s.message("1 string tagged");
+  await page.locator('[data-filter="done"]').click();
+  await s.box("d.stop").waitFor({ state: "detached" });
+  assert.equal(await note.inputValue(), "On the button at the end of the checkout");
+  // and it can still be saved
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.locator(".srow .newrow").waitFor({ state: "detached" });
+  assert.equal((await world.project.ok("GET", "/keys?limit=50")).data.find((k) => k.key === "b.pay").description, "On the button at the end of the checkout");
+  // a form in which nothing was typed holds no list back
+  await page.locator('[data-filter="all"]').click();
+  await s.box("a.buy").waitFor();
+  await edit("a.buy");
+  await page.locator('[data-filter="missing"]').click();
+  await s.box("a.buy").waitFor({ state: "detached" });
+  await s.close();
+});
+
+test("a string that only stays for its form is not chosen along with the list, nor counted as found", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  const { page } = s;
+  await s.row("a.buy").getByRole("button", { name: "More for a.buy" }).click();
+  await page.getByRole("menuitem", { name: "Edit" }).click();
+  const note = page.locator(".srow .newrow [name=description]");
+  await note.fill("Written with care");
+  await page.getByRole("searchbox").first().fill("next");
+  await s.box("b.pay").waitFor({ state: "detached" });
+  await page.waitForFunction(() => document.querySelector("[data-hits]").textContent === "1");
+  await page.getByRole("searchbox").first().fill("");
+  await s.box("c.late").waitFor();
+  await page.locator('[data-filter="missing"]').click();
+  await s.box("c.late").waitFor({ state: "detached" });
+  const top = page.locator('[data-action="pick-shown"]');
+  assert.equal(await top.getAttribute("aria-label"), "Choose all 2 shown");
+  await top.click();
+  assert.equal(await top.getAttribute("aria-checked"), "true");
+  assert.equal(await s.count(), "2 chosen");
+  await s.act("delete");
+  await (await s.loud("Delete 2 strings")).click();
+  await s.message("2 strings deleted");
+  assert.deepEqual(await world.keys(), ["a.buy", "c.late"]);
+  assert.equal(await note.inputValue(), "Written with care");
+  await s.close();
+});
+
+test("a button does what it said, or says what it would do now", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi");
+  const { page } = s;
+  // while a text that was typed is on its way, somebody chooses more
+  await s.box("a.buy").click();
+  await s.act("delete");
+  const one = await s.loud("Delete 1 string");
+  await s.row("d.stop").locator('.slot[data-tag="vi"] button.cell').click();
+  await page.keyboard.type("Trạm kế tiếp");
+  const held = await holdBack(page, /\/translations$/);
+  await one.click();
+  await held.there;
+  await s.box("b.pay").click();
+  await s.box("c.late").click();
+  held.release();
+  const three = await s.loud("Delete 3 strings");
+  assert.deepEqual(await world.keys(), ["a.buy", "b.pay", "c.late", "d.stop"]);
+  await three.click();
+  await s.message("3 strings deleted");
+  assert.deepEqual(await world.keys(), ["d.stop"]);
+  // another list lets go of the choice at once, also while it is being read
+  await s.box("d.stop").click();
+  await s.act("delete");
+  await s.loud("Delete 1 string");
+  const list = await holdBack(page, /matrix\?/);
+  await page.locator('[data-filter="missing"]').click();
+  await list.there;
+  await page.locator(".dock").waitFor({ state: "hidden" });
+  list.release();
+  // others add strings after the number was read
+  await imported(world, "old", 110);
+  await page.locator('[data-filter="all"]').click();
+  await s.row("d.stop").waitFor();
+  await page.getByRole("searchbox").first().fill("old");
+  await s.row("d.stop").waitFor({ state: "detached" });
+  await s.box("old.0099").waitFor();
+  await page.locator('[data-action="pick-shown"]').click();
+  await page.getByRole("button", { name: "Choose all 110" }).click();
+  await s.act("delete");
+  const loud = await s.loud("Delete 110 strings");
+  await imported(world, "older", 20);
+  await loud.click();
+  await s.loud("Delete 130 strings");
+  assert.equal(await s.count(), "All 130 chosen");
+  assert.equal((await world.project.ok("GET", "/translations/matrix?languages=en&count=1&limit=1")).total, 131);
+  await loud.click();
+  await s.message("130 strings deleted");
+  await s.close();
+});
+
+test("of everything that is chosen, a string shows it wherever it stands", { skip: SKIP }, async () => {
+  const world = await newWorld({ "default/title": { en: "Title" } });
+  await imported(world, "a.title", 130);
+  // a link opens a string that the search finds too, but not on its first page
+  const s = await open(world.owner, world.slug, "/translations?langs=vi&q=title&open=default");
+  const { page } = s;
+  await s.row("title").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('[data-action="pick-shown"]').click();
+  await page.getByRole("button", { name: "Choose all 131" }).click();
+  await s.box("title").waitFor();
+  assert.equal(await s.box("title").getAttribute("aria-checked"), "true");
+  await s.act("delete");
+  const loud = await s.loud("Delete 131 strings");
+  // the number is read once more on the press: when that fails, the button can be pressed again
+  let refused = 0;
+  await page.route(/\/bulk$/, (route) => (refused++ ? route.fallback() : route.fulfill({ status: 500, contentType: "application/json", body: '{"error":{"code":"internal","message":"Something broke"}}' })));
+  await loud.focus();
+  await page.keyboard.press("Enter");
+  await page.getByText("Something broke").waitFor();
+  assert.equal(await loud.isEnabled(), true);
+  assert.equal(await loud.evaluate((btn) => btn === document.activeElement), true);
+  // and when it changed, the keyboard is still on the button that says the new one
+  await imported(world, "b.title", 9);
+  await page.keyboard.press("Enter");
+  const more = await s.loud("Delete 140 strings");
+  assert.equal(await more.evaluate((btn) => btn === document.activeElement), true);
+  await page.keyboard.press("Enter");
+  await s.message("140 strings deleted");
+  assert.deepEqual(await world.keys(), []);
+  await s.close();
+});
+
+test("the surface of tags shows what was pressed at once, also while a text is being stored", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP, { tags: { ios: ["a.buy", "b.pay"], web: ["c.late"] } });
+  const s = await open(world.owner, world.slug);
+  const { page } = s;
+  const surface = page.getByRole("dialog", { name: "Tags" });
+  const pressed = () => surface.locator(".tagrow").evaluateAll((all) => all.map((r) => `${r.dataset.name} ${r.querySelector("[data-with]").getAttribute("aria-pressed")} ${r.querySelector("[data-without]").getAttribute("aria-pressed")}`));
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  await surface.getByRole("button", { name: /^ios/ }).click();
+  assert.deepEqual(await pressed(), ["ios true false", "web false false"]);
+  await s.row("c.late").waitFor({ state: "detached" });
+  await surface.getByRole("button", { name: "Without web" }).click();
+  assert.deepEqual(await pressed(), ["ios true false", "web false true"]);
+  await surface.getByRole("button", { name: /^ios/ }).click();
+  assert.deepEqual(await pressed(), ["ios false false", "web false true"]);
+  await s.row("d.stop").waitFor();
+  await page.keyboard.press("Escape");
+
+  // two presses while the open text is on its way to the server: both count
+  const held = await holdBack(page, /\/translations$/);
+  await s.row("d.stop").locator('.slot[data-tag="vi"] button.cell').click();
+  await s.row("d.stop").locator("textarea").fill("Trạm kế tiếp");
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  await held.there;
+  await surface.getByRole("button", { name: /^ios/ }).click();
+  await surface.getByRole("button", { name: "Without web" }).click();
+  assert.deepEqual(await pressed(), ["ios true false", "web false false"]);
+  held.release();
+  await s.row("d.stop").waitFor({ state: "detached" });
+  assert.deepEqual(await pressed(), ["ios true false", "web false false"]);
+  assert.match(page.url(), /\?tag=ios$/);
+  assert.equal((await world.texts("vi"))["d.stop"], "Trạm kế tiếp");
+  await s.close();
+});
+
+test("filling all gaps says what it did with a way back: at the end, when it is stopped, and when it breaks off", { skip: SKIP }, async () => {
+  const world = await newWorld(Object.fromEntries(Object.entries(many(60)).map(([key, of]) => [key, of])), { languages: ["ja", "vi"] });
+  const gaps = async () => (await world.project.ok("GET", "/stats")).languages.filter((l) => !l.is_base).map((l) => l.total_keys - l.translated);
+  const s = await open(world.owner, world.slug);
+  const { page } = s;
+  let then = () => null;
+  const sent = await standIn(page, world, (n, body) => then(n, body));
+  await page.locator('[data-action="fill-all"]').click();
+  assert.equal(await s.message("texts filled"), "120 texts filled Undo");
+  assert.deepEqual(await gaps(), [0, 0]);
+  await s.undo("120 texts back");
+  assert.deepEqual(await gaps(), [60, 60]);
+  await page.getByRole("button", { name: "Fill 120 missing" }).waitFor();
+
+  // stopped during the second request, which is still answered
+  let release = null;
+  let from = sent.length;
+  then = (n) => (n === from + 2 ? new Promise((ok) => (release = () => ok(null))) : null);
+  await page.locator('[data-action="fill-all"]').click();
+  while (!release) await page.waitForTimeout(20);
+  await page.locator('[data-action="stop"]').click();
+  release();
+  assert.equal(await s.message("texts filled"), "24 texts filled Stopped before the rest Undo");
+  await s.undo("24 texts back");
+
+  // the credits end after the first request
+  await page.getByRole("button", { name: "Fill 120 missing" }).waitFor();
+  from = sent.length;
+  then = (n) => (n > from + 1 ? refusal("plan_limit", "2 credits are needed, and 1 is left.", { limit: "credits" }, 402) : null);
+  await page.locator('[data-action="fill-all"]').click();
+  await s.message("2 credits are needed, and 1 is left.");
+  assert.equal(sent.length, from + 2, "what stopped one language stops the others");
+  await page.locator(".toast").filter({ hasText: "12 texts filled" }).locator("[data-toast-action]").click();
+  await s.message("12 texts back");
+  assert.deepEqual(await gaps(), [60, 60]);
+  await s.close();
+
+  // the project's page fills with the same words, also when it is left meanwhile
+  const p = await open(world.owner, world.slug, "");
+  from = 0;
+  then = (n) => (n === 2 ? new Promise((ok) => (release = () => ok(null))) : null);
+  release = null;
+  await standIn(p.page, world, (n, body) => then(n, body));
+  await p.page.locator('.tube[data-tag="vi"] [data-action="fill"]').click();
+  while (!release) await p.page.waitForTimeout(20);
+  await p.page.locator('.rail a[href$="/io"]').click();
+  await p.page.locator("[data-save]").waitFor();
+  release();
+  assert.equal(await p.message("texts filled"), "24 texts filled Stopped before the rest Undo");
+  await p.undo("24 texts back");
+  assert.deepEqual(await gaps(), [60, 60]);
+  await p.close();
+});
+
+test("deleting all that a search finds asks for the number of now, and a delete that fails lets go of nothing", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "old", 520);
+  const s = await open(world.owner, world.slug, "/translations?q=old");
+  const { page } = s;
+  await page.locator('[data-action="pick-shown"]').click();
+  await page.getByRole("button", { name: "Choose all 520" }).click();
+  await imported(world, "older", 80);
+  await s.act("delete");
+  const loud = await s.loud("Delete 600 strings");
+  assert.equal(await s.count(), "All 600 chosen");
+  // nothing is gone, so all of it stays chosen
+  let n = 0;
+  let broken = (i) => i === 1;
+  await page.route("**/bulk", (route) => (!route.request().postDataJSON().dry_run && broken(++n) ? route.abort() : route.fallback()));
+  await loud.click();
+  await s.message("Didn’t delete");
+  await page.waitForFunction(() => !document.querySelector("[data-loading]:not([hidden])"));
+  assert.equal(await s.count(), "All 600 chosen");
+  // it breaks off after 500: the rest is still chosen
+  n = 0;
+  broken = (i) => i === 2;
+  await s.act("delete");
+  await (await s.loud("Delete 600 strings")).click();
+  await s.message("Stopped before the rest");
+  await page.waitForFunction(() => document.querySelector(".dock [data-n]").textContent === "All 100");
+  broken = () => false;
+  await page.locator(".toast").filter({ hasText: "500 strings deleted" }).locator("[data-toast-action]").click();
+  await s.message("500 strings back");
+  assert.equal((await world.project.ok("GET", "/translations/matrix?languages=en&count=1&limit=1")).total, 600);
+
+  // one by one the same
+  await page.locator("[data-over]").click();
+  for (const key of ["old.0001", "old.0002"]) await s.box(key).click();
+  await s.act("delete");
+  const two = await s.loud("Delete 2 strings");
+  broken = () => true;
+  await two.click();
+  await s.message("Didn’t delete");
+  await page.waitForFunction(() => !document.querySelector("[data-loading]:not([hidden])"));
+  assert.deepEqual(await s.chosen(), ["old.0001", "old.0002"]);
+  broken = () => false;
+  await s.act("delete");
+  await (await s.loud("Delete 2 strings")).click();
+  await s.message("2 strings deleted");
+  await page.locator(".dock").waitFor({ state: "hidden" });
+  await s.close();
+});
+
+test("an action that is undone from another page brings that page up to date, and what is typed there stays", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  const { page } = s;
+  const go = (path) => page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+  // the trash still shows what is not in it any more
+  for (const key of ["a.buy", "b.pay"]) await s.box(key).click();
+  await s.act("delete");
+  await (await s.loud("Delete 2 strings")).click();
+  await s.message("2 strings deleted");
+  await page.getByRole("link", { name: "Trash" }).click();
+  await page.locator(".gone[data-id]").nth(1).waitFor();
+  await s.undo("2 strings back");
+  await page.getByText("Nothing in the trash").waitFor();
+
+  // the strings page, drawn anew since, with a text that is being typed
+  await go("/translations");
+  await s.box("a.buy").click();
+  await s.act("clear");
+  await (await s.loud("Clear 2")).click();
+  await s.message("2 texts cleared");
+  await go("/glossary");
+  await page.locator(".view").getByRole("heading", { name: "Glossary" }).waitFor();
+  await go("/translations");
+  await s.row("d.stop").locator('.slot[data-tag="vi"] button.cell').click();
+  const area = s.row("d.stop").locator("textarea");
+  await area.fill("Trạm kế tiếp");
+  await area.press("End");
+  assert.match(await s.row("a.buy").locator('.slot[data-tag="vi"]').innerText(), /Missing/);
+  // from the keyboard's shortcut one would leave the text, so the button is pressed without taking the focus
+  await page.locator(".toast [data-toast-action]").last().evaluate((btn) => btn.click());
+  await s.message("2 texts back");
+  await s.row("a.buy").locator('.slot[data-tag="vi"]').getByText("Mua vé").waitFor();
+  assert.equal(await area.inputValue(), "Trạm kế tiếp");
+
+  // and the figures of the project's page
+  await page.keyboard.press("Control+Enter");
+  await page.locator(".cell--open").waitFor({ state: "detached" });
+  await s.box("c.late").click();
+  await s.act("clear");
+  await (await s.loud("Clear 2")).click();
+  await s.message("2 texts cleared");
+  await go("");
+  await page.locator('.tube[data-tag="ja"]').getByText("Fill 3").waitFor();
+  await s.undo("2 texts back");
+  await page.locator('.tube[data-tag="ja"]').getByText("Fill 2").waitFor();
+  // which begins otherwise as long as there are no strings
+  await go("/translations");
+  await s.box("a.buy").waitFor();
+  await page.locator('[data-action="pick-shown"]').click();
+  await s.act("delete");
+  await (await s.loud("Delete 4 strings")).click();
+  await s.message("4 strings deleted");
+  await go("");
+  await page.locator(".first").waitFor();
+  await s.undo("4 strings back");
+  await page.locator('.tube[data-tag="ja"]').getByText("Fill 2").waitFor();
+  // and the figures of all projects
+  await go("/translations");
+  await s.box("a.buy").waitFor();
+  await page.locator('[data-action="pick-shown"]').click();
+  await s.act("delete");
+  await (await s.loud("Delete 4 strings")).click();
+  await s.message("4 strings deleted");
+  await page.evaluate(() => (location.hash = "#/projects"));
+  await page.locator(".proj").getByText("No strings yet").waitFor();
+  await s.undo("4 strings back");
+  await page.locator(".proj .proj__n").waitFor();
+  await s.close();
+});
+
+test("a text that is typed in a chosen string is stored before the string goes, and comes back with it", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  await s.box("d.stop").click();
+  await s.act("delete");
+  await s.loud("Delete 1 string");
+  await s.row("d.stop").locator('.slot[data-tag="vi"] button.cell').click();
+  await s.row("d.stop").locator("textarea").fill("Trạm kế tiếp");
+  await (await s.loud("Delete 1 string")).click();
+  await s.message("1 string deleted");
+  await s.box("d.stop").waitFor({ state: "detached" });
+  await s.undo("1 string back");
+  assert.equal((await world.texts("vi"))["d.stop"], "Trạm kế tiếp");
+  // the same where it is cleared: what goes back is what was typed last
+  await s.box("a.buy").click();
+  await s.act("clear");
+  await s.loud("Clear 2");
+  await s.row("a.buy").locator('.slot[data-tag="vi"] button.cell').click();
+  await s.row("a.buy").locator("textarea").fill("Mua vé ngay");
+  await (await s.loud("Clear 2")).click();
+  await s.message("2 texts cleared");
+  assert.equal((await world.texts("vi"))["a.buy"], "");
+  await s.undo("2 texts back");
+  assert.equal((await world.texts("vi"))["a.buy"], "Mua vé ngay");
+  await s.close();
+});
+
+test("a double click on Undo is one undo, and it leaves the open question and the keyboard's place alone", { skip: SKIP }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug);
+  const { page } = s;
+  await page.locator('[data-action="pick-shown"]').click();
+  await s.act("clear");
+  await (await s.loud("Clear 5 texts")).click();
+  await s.message("5 texts cleared");
+  // meanwhile the next question is open, with a name that was typed
+  await s.act("move");
+  await page.locator(".asks [name=namespace]").fill("checkout");
+  await s.loud("Move 4");
+  await page.locator("[data-toast-action]").last().dblclick();
+  await s.message("5 texts back");
+  await page.waitForTimeout(500);
+  assert.equal(s.asked.filter((r) => r.includes("/undo")).length, 1);
+  assert.deepEqual((await page.locator(".toast:not(.is-leaving)").allInnerTexts()).map((t) => t.trim()), ["5 texts back"]);
+  assert.equal(await page.locator(".asks [name=namespace]").inputValue(), "checkout");
+  await (await s.loud("Move 4")).click();
+  await s.message("4 strings moved");
+
+  // from the keyboard, and answered before the message is gone
+  await page.locator("[data-toast-action]").last().focus();
+  await page.keyboard.press("Enter");
+  await s.message("4 strings back");
+  await page.waitForTimeout(500);
+  assert.equal(await s.focused(), "Approve");
+  await s.close();
+});
+
+test("once everything that was chosen has left the list, nothing is chosen, a new string neither", { skip: SKIP }, async () => {
+  const world = await newWorld(Object.fromEntries(Object.entries(many(120)).map(([key, of]) => [`shop/${key}`, of])));
+  const s = await open(world.owner, world.slug, "/translations?namespace=shop");
+  const { page } = s;
+  // the first question for the number is refused for being one too many at the moment
+  let refused = 0;
+  await page.route(/count=1/, (route) => (refused++ ? route.fallback() : route.fulfill(refusal("rate_limited", "Too many requests.", { retry_after: 1 }, 429))));
+  await page.locator('[data-action="pick-shown"]').click();
+  await page.getByRole("button", { name: "Choose all 120" }).click();
+  await s.act("move");
+  await page.locator(".asks [name=namespace]").fill("other");
+  await (await s.loud("Move 120")).click();
+  await s.message("120 strings moved");
+  await page.getByText("No match").waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await s.count(), "");
+  await page.getByRole("button", { name: "New string" }).click();
+  await page.locator('.newrow [name="key"]').fill("fresh");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await s.box("fresh").waitFor();
+  assert.deepEqual([await s.box("fresh").getAttribute("aria-checked"), await page.locator('[data-action="pick-shown"]').getAttribute("aria-checked")], ["false", "false"]);
+  await s.close();
+});
+
+test("whoever loses the right in the middle of an action hears what was done until then", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "k", 700);
+  const mia = await world.join("mia", "edit");
+  const s = await open(mia, world.slug);
+  let n = 0;
+  await s.page.route("**/bulk", async (route) => {
+    if (!route.request().postDataJSON().dry_run && ++n === 2) await world.give(mia, "translate");
+    await route.fallback();
+  });
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.page.getByRole("button", { name: "Choose all 700" }).click();
+  await s.act("delete");
+  await (await s.loud("Delete 700 strings")).click();
+  assert.match(await s.message("You can’t do that now"), /You can translate here\./);
+  // taking it back needs the right that is gone, so it is not offered; whoever manages finds it in the last actions
+  assert.equal(await s.message("500 strings deleted"), "500 strings deleted Stopped before the rest. In the trash for 30 days");
+  const { id } = (await world.project.ok("GET", "/operations")).data[0];
+  assert.equal((await call(mia.token, "POST", `/v1/projects/${world.slug}/operations/${id}/undo`, {})).status, 403);
+  await s.page.locator('.srow[data-id] [data-nav="pick"]').first().waitFor();
+  assert.equal(await s.page.locator('[data-act="delete"]').count(), 0);
+  assert.equal(await s.page.locator(".toast--error").count(), 1);
+  await s.close();
+});
+
+test("filling asks only for what is empty, also in more languages than the list shows side by side", { skip: SKIP }, async () => {
+  const languages = ["ar", "cs", "da", "de", "es", "fi", "fr", "hu", "it", "ja", "ko", "pl"];
+  const world = await newWorld({ ...many(60), "shop/k.0005": { en: "Text 5" } }, { languages });
+  await world.project.ok("POST", "/bulk", { action: "copy", from: "en", languages, filter: {} });
+  await world.project.ok("POST", "/bulk", { action: "clear", languages: ["pl"], keys: [{ namespace: "default", key: "k.0005" }] });
+  const s = await open(world.owner, world.slug, "/translations?langs=ar");
+  const sent = await standIn(s.page, world);
+  await s.page.locator('[data-action="pick-shown"]').click();
+  await s.act("fill");
+  for (const tag of languages.slice(1)) await s.page.locator(`.asks [data-to] [data-tag="${tag}"]`).click();
+  await (await s.loud("Fill 1")).click();
+  await s.message("1 text filled");
+  assert.deepEqual(sent.map((b) => [b.language, b.namespace, b.keys]), [["pl", "default", ["k.0005"]]]);
+  await s.close();
+});
+
+test("the tags surface offers only what can be done, and a tag filter shows no figures of the whole project", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "k", 600);
+  await world.project.ok("POST", "/bulk", { action: "tag", tags: ["old"], keys: [{ namespace: "default", key: "k.0001" }] });
+  const s = await open(world.owner, world.slug, "/translations?tag=gone");
+  const { page } = s;
+  const surface = page.getByRole("dialog", { name: "Tags" });
+  const figures = () => page.locator(".tools .count").evaluateAll((all) => all.filter((x) => x.getClientRects().length).map((x) => x.textContent));
+  // a tag that no string has any more can be let go, and there is nothing to rename
+  assert.deepEqual(await figures(), []);
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  await surface.locator('[data-name="old"] [data-edit]').waitFor();
+  assert.equal(await surface.locator('[data-name="gone"] [data-edit]').count(), 0);
+  await surface.locator('[data-name="gone"] [data-with]').click();
+  await s.row("k.0000").waitFor();
+  assert.deepEqual(await figures(), ["600", "1,200", "0", "0"]);
+  await page.keyboard.press("Escape");
+
+  // one action at a time, and it says so
+  await page.locator('[data-action="pick-shown"]').click();
+  await page.getByRole("button", { name: "Choose all 600" }).click();
+  await s.act("tag");
+  await page.locator(".asks").getByRole("combobox", { name: "Tags" }).fill("big");
+  const loud = await s.loud("Tag 600");
+  const held = await holdBack(page, /\/bulk$/);
+  await loud.click();
+  await held.there;
+  await page.getByRole("button", { name: "Tags", exact: true }).click();
+  await surface.getByRole("button", { name: "Rename old, or take it off" }).click();
+  await surface.getByRole("button", { name: "Take off 1" }).click();
+  await s.message("Still tagging");
+  held.release();
+  await s.message("600 strings tagged");
+  await surface.getByRole("button", { name: "Take off 1" }).click();
+  await s.message("1 string untagged");
+  await s.close();
+});
+
 // ---------- rights ----------
 
 test("the strings pages have nothing that a right does not allow", { skip: SKIP }, async () => {
@@ -754,5 +1499,32 @@ test("on a phone everything is large enough to press, and the bar takes the plac
   assert.deepEqual(await small(".gone button, .tools button"), []);
   await page.locator("[data-restore]").tap();
   await s.message("1 string back");
+  await s.close();
+});
+
+test("on the smallest phone there is room for what one searches, and nothing sticks out of its place", { skip: SKIP }, async () => {
+  const world = await newWorld(null, { languages: ["vi"] });
+  await imported(world, "checkout.title", 130);
+  await world.project.ok("POST", "/bulk", { action: "tag", tags: ["ios"], keys: [{ namespace: "default", key: "checkout.title.0000" }] });
+  const s = await open(world.owner, world.slug, "/translations", { width: 320, height: 800, touch: true });
+  const { page } = s;
+  const out = (sel, of = "body") => page.locator(sel).evaluateAll((all, box) => all.filter((b) => b.getClientRects().length && b.getBoundingClientRect().right > b.closest(box).getBoundingClientRect().right).map((b) => b.textContent.trim()), of);
+  assert.deepEqual(await out(".tools button"), []);
+  await page.getByRole("searchbox", { name: "Search strings" }).fill("checkout.title");
+  await page.waitForFunction(() => document.querySelector("[data-hits]:not([hidden])")?.textContent === "100+");
+  assert.ok((await page.locator(".tools input").evaluate((input) => input.clientWidth)) >= 88);
+  await s.box("checkout.title.0000").tap();
+  await page.locator("[data-more-acts]").tap();
+  await page.getByRole("menuitem", { name: "Export" }).tap();
+  await page.locator(".asks").waitFor();
+  assert.deepEqual(await out(".asks button", ".asks"), []);
+  await page.locator("[data-over]").tap();
+  await s.row("checkout.title.0000").getByRole("button", { name: /^More for/ }).tap();
+  await page.getByRole("menuitem", { name: "Edit" }).tap();
+  // as it is laid out: while it comes in it is drawn smaller
+  assert.ok((await page.locator(".newrow .tagfield__held .chip").evaluate((chip) => chip.offsetHeight)) >= 44);
+  await page.goto(`${BASE}/#/p/${world.slug}/settings`);
+  await page.getByRole("heading", { name: "Webhooks" }).waitFor();
+  assert.deepEqual(await out(".list__top button", ".list__top"), []);
   await s.close();
 });

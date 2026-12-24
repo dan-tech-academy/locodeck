@@ -459,6 +459,7 @@ test("bulk_update deletes, and clears, moves or copies over what a filter finds,
     }
     assert.equal((await ok(client, "bulk_update", act({ ...args, dry_run: true }))).dry_run, true, "counting needs none");
   }
+  assert.equal(await toolError(client, "bulk_update", act({ action: "delete", new_namespace: "web", filter: {}, confirm: true })), "new_namespace goes with move only, and delete was asked for");
   assert.deepEqual([await operations(), await texts("vi")], [0, { a: "Một" }]);
   const nobody = await ok(client, "bulk_update", act({ action: "delete", filter: { tag: "nobody" } }));
   assert.deepEqual([nobody.changed, nobody.operation, nobody.next_cursor], [0, null, null], "there is nothing to ask about");
@@ -807,6 +808,18 @@ test("a call that a limit or an error ends half-way says what is done and how to
     }, "", args),
     { message: "Refused (rate_limited)" },
   );
+});
+
+test("the caller's own actions are in the list however many others did since", async () => {
+  const { undoOperation } = await import("../worker/mcp-bulk.ts");
+  const at = (i) => new Date(Date.UTC(2030, 0, 1, 0, i)).toISOString();
+  const others = Array.from({ length: 50 }, (_, i) => ({ id: `theirs-${i}`, yours: false, created_at: at(200 - i) }));
+  const own = [{ id: "mine-new", yours: true, created_at: at(190) }, { id: "mine-old", yours: true, created_at: at(1) }];
+  const all = [...others, own[0]].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+  const { operations } = await undoOperation(async (_method, _path, { query } = {}) => ({ data: query?.mine ? own : all }), "", {});
+  const ids = operations.map((o) => o.operation);
+  assert.deepEqual([ids.length, new Set(ids).size, ids.at(-1), ids.includes("mine-new")], [20, 20, "mine-old", true]);
+  assert.deepEqual(operations.map((o) => o.created_at), operations.map((o) => o.created_at).sort().reverse());
 });
 
 test("Streamable HTTP transport details", async () => {
