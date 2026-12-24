@@ -34,7 +34,7 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 | 20 people, 100,000 words | $180 a month on Plus | $119 a month on Translate |
 | What counts | Words in every language, base included | The same |
 | AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
-| MCP server | 29 tools, sign in or use a key | 26 tools, sign in or use a key |
+| MCP server | 33 tools, sign in or use a key | 26 tools, sign in or use a key |
 | In-context editing | Plain JavaScript SDK | JavaScript SDK and browser extension |
 | [Tags](/docs/bulk-actions#tags) | Filter lists and exports, also with `release-*` | The same |
 | [Bulk actions](/docs/bulk-actions#change-many-strings) | Approve, fill, copy, clear, tag, move, delete and export, with undo for 24 hours | The same ones, and more for its memory and tasks. Its docs name no undo. |
