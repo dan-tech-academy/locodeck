@@ -187,6 +187,20 @@
    }
   ]
  },
+ "/docs/delivery": {
+  "palette": "sky",
+  "label": "Docs, Deliver strings to your app",
+  "heading": "Change a text. Skip the release.",
+  "shapes": [
+   {
+    "shape": "burst",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "globe"
+   }
+  ]
+ },
  "/docs/rest-api": {
   "palette": "sky",
   "label": "Docs, REST API",

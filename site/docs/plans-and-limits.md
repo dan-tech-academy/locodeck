@@ -90,7 +90,7 @@ These hold on every plan and protect the instance.
 | What | How much | Counted for |
 |---|---|---|
 | REST API and MCP requests | 100 units per 10 seconds: a read costs 1, a write 2 | Your account with all its tokens and apps, or one API key |
-| Work a request did | 1 more unit per 20 rows an import or a bulk action changed, 5 keys deleted or restored at once, 2 texts translated or read by AI or 256 KB of a screenshot. A search in the memory costs 4 more. | The same |
+| Work a request did | 1 more unit per 20 rows an import or a bulk action changed, 20 texts of a delivery it published, 5 keys deleted or restored at once, 2 texts translated or read by AI or 256 KB of a screenshot. A search in the memory costs 4 more. | The same |
 | Database rows written | 200,000 a day | Your account. An API key, and collecting one with `login --project`, count for the project's owner. |
 | Database rows written | 1,000,000 a day | The whole instance |
 | AI translation | 600,000 characters of base text a day, about 100,000 words. Each language counts them again. What AI reads for spelling and grammar counts here as well. What AI reads beyond the texts counts where it is much more: a short text that it looks at again with pictures, near strings or the memory comes to about two and a half times its characters. A new picture counts as 150. | The account that owns the project |
@@ -107,11 +107,15 @@ These hold on every plan and protect the instance.
 | Emails about [comments](/docs/comments#emails) | 30 a day | The person who gets them |
 | People who get an email about your comments | 150 a day | Your account |
 | Emails about comments | 500 a day | The whole instance |
+| Files of [deliveries](/docs/delivery) read | 300 per 10 seconds | The network address of whoever reads them |
+| Database rows that deliveries read | 50,000,000 a day. After that, changes go out every 15 minutes. | The account that owns the project |
 | `locodeck login --project` started | 5 a minute | Your network address |
 | Codes of `login --project` looked up, approved or denied | 10 a minute | Your account |
 | OAuth clients registered and authorizations started | 30 a minute | Your network address |
 
 Reads with an API key count for each visitor and not for the key, so a key in a web page with the [SDK](/docs/in-context-editing) does not run out for everyone. A request without a valid token counts for its network address. The limits per second and minute are approximate. A day is a UTC day.
+
+A project has at most 10 [deliveries](/docs/delivery#limits), each up to 25 MB, with the last 50 versions for 90 days. It lists at most 20 sites.
 
 ## What happens at a rate limit
 

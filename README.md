@@ -16,6 +16,7 @@ Open source translation management for apps. Bring the string files you have, le
 - Memory: [a text you approved once fills the same text in every project](https://locodeck.app/docs/translation-memory), without AI, and TMX files go in and out
 - Glossary: [names that stay as they are, and terms with one translation](https://locodeck.app/docs/glossary)
 - Agents: an [MCP server](https://locodeck.app/docs/mcp) with sign-in for Claude, ChatGPT, Cursor and VS Code, and [one prompt](https://locodeck.app/docs/agent-setup) that sets up an existing repository
+- Delivery: [strings at a public address](https://locodeck.app/docs/delivery) that your app reads, where a changed text arrives within a minute, with versions to go back to
 - In your app: [Alt + click a text](https://locodeck.app/docs/in-context-editing) to change it where it stands
 - Automation: a [CLI](https://locodeck.app/docs/cli) without dependencies, a [GitHub Actions workflow](https://locodeck.app/docs/github-actions), a [REST API](https://locodeck.app/docs/rest-api) and signed [webhooks](https://locodeck.app/docs/webhooks)
 - Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, tags, plural forms, numbers, spelling and more, which can stop a build
@@ -83,6 +84,7 @@ npm test        # the real Worker with a local database and bucket, and stand-in
 | `public/` | The dashboard and the in-context SDK, as plain HTML, CSS and JavaScript without a build step |
 | `site/` | The docs, comparisons and guides, one Markdown file a page. [How to write one](site/README.md) |
 | `cli/` | The CLI, one file without dependencies |
+| `cdn/` | The address of deliveries as a Worker of its own, which an instance can do without |
 | `status/` | The status page, a Worker of its own. [How it works](status/README.md) |
 | `migrations/` | The database, step by step |
 | `test/` | The tests |

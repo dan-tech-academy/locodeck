@@ -34,7 +34,7 @@ You choose one of five rights for each person in each project. Each one has ever
 | Can translate | `translate` | Writing and clearing translations, also with AI |
 | Can review | `review` | Approving translations and taking that back |
 | Can edit | `edit` | Texts of the base language, and adding, renaming, tagging, moving, deleting and restoring keys. The glossary, screenshots, API keys of their own, and approving `locodeck login --project` |
-| Can manage | `manage` | Languages, the project's settings, webhooks, everyone's API keys, deleting everyone's comments, and emptying the trash |
+| Can manage | `manage` | Languages, the project's settings, [deliveries](/docs/delivery), sites, webhooks, everyone's API keys, deleting everyone's comments, and emptying the trash |
 
 Can translate, Can review and Can edit can hold for some languages only: somebody who translates Vietnamese then writes nothing in Japanese. Without a choice, they hold for every language, also one you add later. Everyone in the project reads all languages.
 

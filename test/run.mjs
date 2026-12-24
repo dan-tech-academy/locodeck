@@ -144,7 +144,7 @@ const chosen = (groups) =>
 // triggers to the database; it runs last, so no other suite's writes meet them. These need no server:
 // checks-api, context-api, dashboard, file-formats, formats, icu, memory-api, memory-core, mobile-formats, near, pages, pictures,
 // proofread, qa, react-package, status, translate, turnstile.
-const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "file-formats", "format-routes", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
+const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-delivery", "cli-strings", "comments", "context-api", "dashboard", "deliveries", "deliveries-core", "file-formats", "format-routes", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-routes", "pages", "pictures", "proofread", "qa", "react-package", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
 const runs = chosen([parallel, ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "device", "edit-on-page", "edit-window", "notifications", "oauth", "sign-in", "sign-in-page", "sites", "team"], ["limits"], ["writes"]]);
 let status = 0;
 const dev = runs.length ? startServer({ port: PORT, state: STATE, vars: VARS }) : null;

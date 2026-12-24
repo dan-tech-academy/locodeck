@@ -24,7 +24,7 @@ export const DELIVERIES_MAX = 10;
 const NAME_MAX = 100;
 const NAMESPACES_MAX = 200;
 // Those that hold one language in a file, which is what an address is for
-const FORMATS = FORMAT_IDS.filter((id) => fileFormat(id).holds === "one");
+export const DELIVERY_FORMATS = FORMAT_IDS.filter((id) => fileFormat(id).holds === "one");
 const DEFAULT_STATES: State[] = ["translated", "reviewed"];
 
 function actor(c: { get: (k: string) => unknown }): Actor {
@@ -54,7 +54,7 @@ async function chosen(db: D1Database, project: Project, body: Body): Promise<Cho
   if (body.name !== undefined) set.name = reqString(body, "name", NAME_MAX);
   if (body.format !== undefined) {
     const format = reqString(body, "format", 20);
-    if (!FORMATS.includes(format as FormatId)) throw err(400, "validation", `format must be one of: ${FORMATS.join(", ")}`, { field: "format" });
+    if (!DELIVERY_FORMATS.includes(format as FormatId)) throw err(400, "validation", `format must be one of: ${DELIVERY_FORMATS.join(", ")}`, { field: "format" });
     set.format = format as FormatId;
   }
   const languages = listField(body, "languages", 500);

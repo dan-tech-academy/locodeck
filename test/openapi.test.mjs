@@ -551,7 +551,82 @@ test("answers about comments and notifications have the fields that the document
   }
 });
 
-test("the document and the docs name every webhook event that can be chosen, and the document shows the ones about comments as they are sent", async () => {
+test("answers about deliveries and sites have the fields that the document names", async () => {
+  const doc = await fetchDocument();
+  const problems = new Set();
+  const call = caller(doc, problems);
+  const [owner, viewer] = [await newAccount(call, "deliveries"), await newAccount(call, "deliveries-viewer")];
+  const slug = "openapi-deliveries";
+  await call("createProject", owner.token, { body: { name: "Deliveries", slug } }, 201);
+  const own = (id, rest = {}, expected = 200) => call(id, owner.token, { ...rest, path: { slug, ...rest.path } }, expected);
+  await own("createLanguage", { body: { tag: "vi" } }, 201);
+  await own("upsertTranslationsBatch", { body: { items: [{ key: "start", language: "en", text: "Start" }, { key: "start", language: "vi", text: "Bắt đầu" }, { key: "end", language: "en", text: "End" }] } });
+
+  // {} is every text of the project, and what is set is as the examples show it
+  assert.deepEqual(await own("listDeliveries"), { data: [] });
+  const { id, url } = await own("createDelivery", { body: {} }, 201);
+  await own("updateDelivery", { path: { id }, body: { automatic: false } });
+  const chosen = { name: "Android", format: "android-xml", languages: ["vi"], namespaces: ["default"], tag: "app", state: "reviewed", automatic: false };
+  const second = await own("createDelivery", { body: chosen }, 201);
+  await own("createDelivery", { body: { format: "csv" } }, 400);
+  await own("createDelivery", { body: { languages: [] } }, 400);
+  assert.deepEqual((await own("listDeliveries")).data.map(({ name }) => name), ["Website", "Android"]);
+  for (const operation of ["createDelivery", "updateDelivery"]) {
+    const { op } = [...pathOperations(doc)].find((o) => o.op.operationId === operation);
+    const { schema, examples } = op.requestBody.content["application/json"];
+    for (const [name, { value }] of Object.entries(examples)) for (const problem of differences(doc, schema, value, name)) problems.add(`${operation}: ${problem}`);
+  }
+
+  // what a format cannot hold, versions by a person, a key and the delivery itself, and one that is held
+  await own("updateDelivery", { path: { id: second.id }, body: { ...chosen, languages: null, namespaces: null, tag: null, state: "translated", new_address: true } });
+  await own("upsertTranslationsBatch", { body: { items: [{ key: "sum", language: "en", text: "{n, plural, one {# file} other {# files}} of {m, plural, one {# box} other {# boxes}}" }] } });
+  const { missing_strings, missing } = await own("publishDelivery", { path: { id: second.id } });
+  assert.deepEqual([missing_strings, missing.map(({ key }) => key)], [1, ["sum"]]);
+  const { key } = await own("createApiKey", { body: { name: "writes", scopes: "read,write" } }, 201);
+  assert.equal((await call("publishDelivery", key, { path: { slug, id } })).live_version, 2);
+  await own("updateDelivery", { path: { id }, body: { automatic: true } });
+  await own("upsertTranslationsBatch", { body: { items: [{ key: "end", language: "vi", text: "Hết" }] } });
+  let versions = [];
+  for (let i = 0; i < 40 && versions.length < 3; i++) {
+    await new Promise((done) => setTimeout(done, 250));
+    versions = (await own("listDeliveryVersions", { path: { id } })).data;
+  }
+  assert.deepEqual(versions.map(({ version, by }) => [version, by]), [[3, { type: "delivery", name: null }], [2, { type: "api_key", name: null }], [1, { type: "user", name: "deliveries" }]]);
+  assert.equal((await own("bringBackDeliveryVersion", { path: { id, version: 1 } })).held, true);
+  await own("bringBackDeliveryVersion", { path: { id, version: 9 } }, 404);
+  await own("bringBackDeliveryVersion", { path: { id, version: "first" } }, 400);
+  await own("updateDelivery", { path: { id }, body: { name: "" } }, 400);
+
+  // the sites, and a string that somebody picked on one
+  const origin = "https://openapi.example.com";
+  assert.deepEqual(await own("listSites"), { data: [] });
+  await own("addSite", { body: { origin: `${origin}/vi` } }, 201);
+  await own("addSite", { body: { origin: "http://openapi.example.com" } }, 400);
+  assert.deepEqual((await own("listSites")).data.map((site) => site.origin), [origin]);
+  const picked = { origin, address: url, languages: ["vi"], strings: [{ key: "start" }, { namespace: "default", key: "none" }] };
+  const { site, strings } = await call("getStringsToEdit", owner.token, { body: picked });
+  assert.deepEqual([site.listed, strings.map((string) => string.texts.map(({ text }) => text))], [true, [["Bắt đầu", "Start"]]]);
+  await call("getStringsToEdit", owner.token, { body: { ...picked, languages: [] } }, 400);
+  await call("getStringsToEdit", viewer.token, { body: picked }, 404);
+  await call("getStringsToEdit", key, { body: picked }, 401);
+  await own("removeSite", { query: { origin } });
+  await own("removeSite", { query: { origin } }, 404);
+
+  // what is public is for whoever manages the project, and there is an end to it
+  const invite = await call("createTeamInvite", owner.token, { body: { email: viewer.email, projects: [{ slug, permission: "view" }] } }, 201);
+  await call("acceptInvite", viewer.token, { path: { id: invite.id }, body: { token: new URLSearchParams(invite.url.split("?")[1]).get("t") } });
+  assert.equal((await call("listDeliveries", viewer.token, { path: { slug } })).data.length, 2);
+  await call("createDelivery", viewer.token, { path: { slug }, body: {} }, 403);
+  await call("addSite", viewer.token, { path: { slug }, body: { origin } }, 403);
+  for (let i = 2; i < 10; i++) await own("createDelivery", { body: { automatic: false } }, 201);
+  assert.deepEqual((await own("createDelivery", { body: {} }, 409)).error.details, { limit: 10 });
+  await own("deleteDelivery", { path: { id } });
+  await own("deleteDelivery", { path: { id } }, 404);
+  await own("listDeliveryVersions", { path: { id } }, 404);
+  assertNoProblems([...problems], "The document and the answers differ");
+});
+
+test("the document and the docs name every webhook event that can be chosen, and the document shows the ones about comments and deliveries as they are sent", async () => {
   const doc = await fetchDocument();
   const { WEBHOOK_EVENTS } = await import("../worker/webhooks.ts");
   const { WebhookEvent } = doc.components.schemas;
@@ -561,6 +636,7 @@ test("the document and the docs name every webhook event that can be chosen, and
   const examples = Object.values(doc.webhooks.projectEvent.post.requestBody.content["application/json"].examples).map(({ value }) => value);
   const fields = (event) => Object.keys(examples.find((example) => example.event === event).data);
   assert.deepEqual([fields("comment.created"), fields("comment.resolved")], [["id", "thread", "namespace", "key", "language", "text"], ["thread", "namespace", "key", "language"]]);
+  assert.deepEqual(fields("delivery.published"), ["id", "name", "version"]);
 });
 
 test("the document names a right for every operation that writes in a project, and somebody who may only view gets 403", async () => {

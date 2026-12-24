@@ -19,7 +19,7 @@ One Cloudflare Worker serves the dashboard, the REST API, the MCP server, the CL
 | Part | What it holds | Binding |
 |---|---|---|
 | D1 | Accounts, projects, texts and history | `DB` |
-| R2 | Screenshots | `SCREENSHOTS` |
+| R2 | Screenshots, and the files of [deliveries](/docs/delivery) | `SCREENSHOTS` |
 | Workers AI | Nothing. It translates, looks at screenshots and reads for spelling with `@cf/google/gemma-4-26b-a4b-it`. | `AI` |
 | Email Sending | Nothing. It sends login codes, reset links and emails about comments. | `EMAIL` |
 | Static assets | The dashboard and the SDK | `ASSETS` |
@@ -59,7 +59,7 @@ Without `--remote`, wrangler applies them to a local database.
 npx wrangler deploy
 ```
 
-This also sets up an hourly task and three rate limiters: `OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER` and `API_RATE_LIMITER`. The `namespace_id` of each has to be unique in your Cloudflare account, so change the numbers in `wrangler.jsonc` if another Worker of yours has them.
+This also sets up two tasks, one each hour and one each minute, and four rate limiters: `OAUTH_RATE_LIMITER`, `AUTH_RATE_LIMITER`, `API_RATE_LIMITER` and `DELIVERY_RATE_LIMITER`. The `namespace_id` of each has to be unique in your Cloudflare account, so change the numbers in `wrangler.jsonc` if another Worker of yours has them.
 
 Someone who opens the instance now gets the log-in page and can sign up. On the Workers Free plan, [lower the write budgets](#set-the-daily-limits) first.
 
@@ -89,6 +89,8 @@ For scripts and for your bill, three things change in 0.9.0:
 
 Version 0.10.0 brings [comments and notifications](/docs/comments). `0021_comments_notifications.sql` only adds tables, so apply it before you deploy. If your instance sends email, it now also sends some about comments: look at [their limit](#turn-on-email) first.
 
+Version 0.11.0 brings [deliveries](/docs/delivery). `0022_deliveries.sql` only adds tables, so apply it before you deploy. The files go into the bucket you have. If you keep a `wrangler.jsonc` of your own, take two things over from the new one: the rate limiter `DELIVERY_RATE_LIMITER`, and `* * * * *` under `crons`, which publishes what a request left behind.
+
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
@@ -107,7 +109,7 @@ npx wrangler secret put SITE_OLD_HOSTS   # the hosts it had before, separated by
 ```
 
 - The pages people open move: the dashboard, `/demo`, `/device` and the public pages, such as `/pricing`. Links into the dashboard keep working.
-- What programs use stays where they ask: the REST API, MCP, the sign-in of connected apps, the installers, the CLI and the SDK. [The CLI](/docs/cli#after-an-instance-moved) shows how to move a folder that is linked to the old address.
+- What programs use stays where they ask: the REST API, MCP, the sign-in of connected apps, the installers, the CLI, the SDK and the addresses of deliveries. [The CLI](/docs/cli#after-an-instance-moved) shows how to move a folder that is linked to the old address.
 - People log in again, because a browser keeps a login for one address only.
 - If you use [bot protection](#turn-on-bot-protection), add the new host to the widget first, and to `TURNSTILE_HOSTNAMES` if you set it. Otherwise nobody can sign up there.
 - If you use [Google or GitHub](#turn-on-google-and-github), add the new callback address there.
@@ -210,7 +212,7 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 - Workers AI gives away 10,000 neurons a day, enough for about 10,000 words in such short texts with all of that, or 30,000 without. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
 - D1 bills every row a write touches, index entries included, and that is what locodeck counts, with the background work a request starts. The defaults keep a month of full days, 30 million rows, inside the 50 million a month of the Workers Paid plan.
 - Undoing an action and restoring keys from the trash go on until twice the budget of an account or of the instance is used, because the action itself may be what used it up.
-- On the Workers Free plan, D1 stops every database of your account for the rest of the day after 100,000 rows. Set both lower there, for example 10,000 for an account and 50,000 for the instance. That leaves room for requests that go over and for writes the budget does not count: the OAuth endpoints, the hourly task and last-used times.
+- On the Workers Free plan, D1 stops every database of your account for the rest of the day after 100,000 rows. Set both lower there, for example 10,000 for an account and 50,000 for the instance. That leaves room for requests that go over and for writes the budget does not count: the OAuth endpoints, the two tasks, last-used times and what a delivery that publishes by itself notes.
 - A request that starts with budget left runs to its end. One import of 2,000 new keys can go about 24,000 rows over, and one bulk copy of 5,000 texts 45,000.
 - Undoing a large deletion writes the most. In a trial, one request that brought back 454 strings in 11 languages, each text written once, wrote 52,212 rows. That is half of what D1 allows in a day on the Workers Free plan. A longer history adds to it.
 
@@ -224,6 +226,7 @@ They cannot do everything, so set these up in the Cloudflare dashboard:
 
 - A request that gets 429 still runs the Worker, and Cloudflare bills it. On the Workers Paid plan, set a spend limit under Billing, Spend limits, and add budget alerts.
 - D1, R2 and Workers AI have no spend limit of their own. The daily limits above cap rows written and AI. Rows read and screenshots stored have only the limits for each request, which slow one account or address down and do not stop many at once.
+- A delivery reads its strings from D1 each time it is published. When those of one account have read 50 million rows in a UTC day, its changes go out every 15 minutes. The Workers Free plan has [5 million rows a day](https://developers.cloudflare.com/d1/platform/pricing/) for all your databases, so make large deliveries with `--manual` there.
 - Many new accounts can each use a budget of their own until the instance's runs out. [Bot protection](#turn-on-bot-protection) makes them hard to create.
 - On a domain of your own, WAF rate limiting rules stop abuse before it reaches the Worker. A `workers.dev` address cannot have them.
 - On the Workers Free plan, Workers, D1 and Workers AI stop at their free allowance instead of billing more. R2 bills storage past its free tier.
@@ -239,9 +242,12 @@ It removes what is no longer needed:
 - what was kept to undo actions older than a day
 - pictures of deleted screenshots that R2 did not delete at once
 - notifications older than 90 days
+- versions of deliveries that nobody can go back to any more, with their files
 - daily totals, billing events and IDs of deleted accounts older than 30 days
 
 It sends the emails about comments that could not go out right away. With billing on, it also counts words and reads from Polar what no event reported.
+
+The task of each minute publishes the changes of deliveries that a request left behind, and removes the files of deleted ones.
 
 ## Put the database back
 
@@ -255,6 +261,21 @@ npx wrangler d1 time-travel restore locodeck --timestamp="2026-12-24T09:30:00Z"
 > `restore` overwrites the whole database for everyone, and what was written after that minute is gone. Note the bookmark that `info` shows first: with `--bookmark` it takes you back.
 
 Screenshots are in R2, which Time Travel does not cover. If you want copies of the database for longer, [`wrangler d1 export`](https://developers.cloudflare.com/d1/best-practices/import-export-data/) writes it to a file.
+
+## Give deliveries an address of their own
+
+An instance serves the files of [deliveries](/docs/delivery) itself, under `https://<instance>/p/`, and needs no setting for it. The folder `cdn/` has a small Worker that serves the same files at another address. It reads only the bucket, so apps get their strings also while the instance is down or being updated.
+
+1. In `cdn/wrangler.jsonc`, put a domain of yours into `routes`, such as `cdn.example.com`, and the page that somebody sees who opens the bare address into `HOME`. If your bucket has another name, change that too.
+2. Deploy it:
+
+```bash
+npx wrangler deploy -c cdn/wrangler.jsonc
+```
+
+3. In the `wrangler.jsonc` of the instance, add `"DELIVERY_URL": "https://cdn.example.com"` under `vars`, and deploy the instance.
+
+New and old deliveries show that address from then on. The one at the instance goes on working.
 
 ## Add a status page
 
