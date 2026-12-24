@@ -12,6 +12,7 @@ import { requireLanguage } from "../permissions.ts";
 import { billingEnabled, countWords, creditsExceeded, creditsLeft, creditsSummary, getAccountPlan, refundCredits, reserveCredits } from "../plans.ts";
 import { proofread, type Mistake } from "../proofread.ts";
 import { inList, sql, type Sql } from "../sql.ts";
+import { TooLate, inTime } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso, optString, reqString, sha256hex } from "../util.ts";
 import { glossaryTerms } from "./glossary.ts";
@@ -132,10 +133,13 @@ qaRoutes.put("/:slug/qa/ignored", async (c) => {
 
 // ---------- spelling and grammar ----------
 
-const MOST_READ = 100;
-// The model reads some thousand characters in a call, of which four run at once. This many are read in about
-// half a minute.
+// How many texts a request reads, and their characters. In some languages each text takes a call of its own, and
+// four run at once: of 60 requests for this many texts 58 ended within 25 seconds.
+const MOST_READ = 20;
 const READ_CHARS = 20_000;
+// How long a request waits for the model. One that does not answer is asked again, which can take minutes, and
+// whoever waits for the answer has left by then.
+const READ_SECONDS = 30;
 // How many strings, in chunks of 500, a request goes over to find some that were not read yet.
 const LOOKS = 4;
 
@@ -195,6 +199,18 @@ async function keepReadings(db: D1Database, language: Language, read: (Unread & 
   return new Set(results.map((it) => it.key_id));
 }
 
+/** Workers AI until the time is up: a call without an answer by then fails, and it gets no other. */
+function forSeconds(ai: Pick<Ai, "run">, seconds: number): Pick<Ai, "run"> {
+  const end = Date.now() + seconds * 1000;
+  const ask = ai.run as (model: string, input: unknown) => Promise<unknown>;
+  const run = async (model: string, input: unknown): Promise<unknown> => {
+    const left = end - Date.now();
+    if (left <= 0) throw new TooLate("the time for this request is up");
+    return inTime(ask.call(ai, model, input), left);
+  };
+  return { run } as Pick<Ai, "run">;
+}
+
 qaRoutes.post("/:slug/qa/read", async (c) => {
   // it spends what AI translation spends, and tells what is in the texts
   const a = requireScope(requireScope(actor(c), "translate"), "read");
@@ -204,7 +220,7 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
   const language = await getLanguage(db, project.id, reqString(body, "language", 20));
   requireLanguage(project, language);
   if (!c.env.AI) throw err(503, "mt_unavailable", "Workers AI binding is not configured");
-  const limit = body.limit ?? 50;
+  const limit = body.limit ?? MOST_READ;
   if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > MOST_READ) {
     throw err(400, "validation", `limit must be 1-${MOST_READ}`, { field: "limit" });
   }
@@ -251,7 +267,8 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
       const reservation = await reserveMt(c.env, project.owner_id, chars);
       if (!reservation) throw mtQuotaExceeded(await mtAllowance(c.env, project.owner_id));
       const texts = unread.map(({ row, text }) => ({ text, source: row.source_text ?? undefined }));
-      answers = await spendMt(c.env, reservation, (ai) => proofread(ai, texts, { language: language.tag, about: project.about, terms })).catch((e) => {
+      // the texts that were not read when the time is up have no answer, like those that the model fails at
+      answers = await spendMt(c.env, reservation, (ai) => proofread(forSeconds(ai, READ_SECONDS), texts, { language: language.tag, about: project.about, terms })).catch((e) => {
         throw err(502, "mt_unavailable", `AI could not read the texts: ${e instanceof Error ? e.message : String(e)}`);
       });
       await chargeWork(c, workUnits.machineTranslated(unread.length));
@@ -276,6 +293,7 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
   return json({
     language: language.tag,
     read: kept.size,
+    // the strings whose texts were not read, which cost nothing
     failed_keys: unread.flatMap(({ row: { namespace, key } }, i) => (answers[i] === null ? [{ namespace, key }] : [])),
     data,
     next_cursor: next && encodeKeyCursor(...next),

@@ -246,7 +246,6 @@ test("a text that the model gave no answer for costs nothing and is named, and o
   const long = Array.from({ length: 14 }, (_, i) => [`k${String(i).padStart(2, "0")}`, { en: `Word ${i}`, vi: `Wort ${i}` }]);
   const db = await project(Object.fromEntries(long), BILLING);
   const before = credits(db);
-  // the last call has two texts, and it fails
   const ai = reader((text) => (/1[23]/.test(text) ? null : []));
   const part = await ok(db, "POST", "/qa/read", { language: "vi" }, { ai, vars: BILLING });
   assert.deepEqual([part.read, part.failed_keys], [12, [{ namespace: "default", key: "k12" }, { namespace: "default", key: "k13" }]]);
@@ -256,6 +255,53 @@ test("a text that the model gave no answer for costs nothing and is named, and o
   assert.equal(before - credits(db), 24);
   assert.equal(rows(db, "SELECT * FROM readings").length, 12);
   assert.deepEqual(await problem(db, "POST", "/qa/read", { language: "vi" }, { vars: BILLING }), [503, "mt_unavailable"]);
+});
+
+test("a reading ends when its time is up, with the texts that were read by then", options, async (t) => {
+  const texts = Array.from({ length: 25 }, (_, i) => [`k${String(i).padStart(2, "0")}`, { en: `Word ${i}`, vi: `Wort ${i}` }]);
+  const db = await project(Object.fromEntries(texts), BILLING);
+  const before = credits(db);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  // Reads with a model that never answers for the texts that `stuck` picks. Its clock runs while nothing else does.
+  const readWith = async (stuck, body = {}) => {
+    let begun;
+    let atOnce = 0;
+    let most = 0;
+    const ai = reader(async (text) => {
+      begun ??= Date.now();
+      most = Math.max(most, ++atOnce);
+      if (stuck(text)) await new Promise(() => {});
+      atOnce--;
+      return [];
+    });
+    let answer;
+    const waiting = send(db, "POST", "/qa/read", { language: "vi", ...body }, { ai, vars: BILLING }).then((res) => (answer = res));
+    while (!answer) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (begun) t.mock.timers.tick(100);
+    }
+    await waiting;
+    return { ...answer, seconds: (Date.now() - begun) / 1000, most, asked: ai.texts.length };
+  };
+  const number = (text) => Number(text.split(" ")[1]);
+  const part = await readWith((text) => number(text) >= 9);
+  assert.equal(part.status, 200, JSON.stringify(part.body));
+  assert.deepEqual([part.body.read, part.body.failed_keys.map(({ key }) => key)], [9, texts.slice(9, 20).map(([key]) => key)]);
+  assert.ok(part.seconds <= 31, `${part.seconds} seconds`);
+  assert.deepEqual([part.most, part.asked], [4, 13], "no more than four at once, those included that do not answer");
+  assert.equal(before - credits(db), 18, "two words each, for the texts that were read");
+
+  // the next page goes on after them, and they are read when they are asked for again
+  const rest = await readWith(() => false, { cursor: part.body.next_cursor });
+  assert.deepEqual([rest.body.read, rest.body.next_cursor], [5, null]);
+  const named = await readWith(() => false, { keys: part.body.failed_keys });
+  assert.deepEqual([named.body.read, before - credits(db)], [11, 50]);
+
+  // where it answers for none there is nothing to tell but that
+  await write(db, { k00: { vi: "Wort neu" }, k01: { vi: "Wort alt" } }, BILLING);
+  const none = await readWith(() => true);
+  assert.deepEqual([none.status, none.body.error.code, before - credits(db)], [502, "mt_unavailable", 50]);
+  assert.ok(none.seconds <= 31, `${none.seconds} seconds`);
 });
 
 test("a text that changes or goes while the model reads is not paid for, nor is one that two requests read", options, async () => {
@@ -294,7 +340,7 @@ test("a request reads what fits, and the next one goes on where it stopped", opt
   assert.equal((await ok(db, "POST", "/qa/read", { language: "vi", limit: 12 }, { ai })).read, 2, "past those that were read");
   await write(db, { k05: { vi: "a" }, k06: { vi: "b" }, k07: { vi: "c" } });
   assert.equal((await ok(db, "POST", "/qa/read", { language: "vi", keys: ["k05", "k07"].map((key) => ({ key, namespace: "default" })) }, { ai })).read, 2);
-  for (const body of [{ limit: 0 }, { limit: 101 }, { limit: "5" }, { keys: "k05" }, { keys: [] }, { language: undefined }]) {
+  for (const body of [{ limit: 0 }, { limit: 21 }, { limit: "5" }, { keys: "k05" }, { keys: [] }, { language: undefined }]) {
     assert.deepEqual(await problem(db, "POST", "/qa/read", { language: "vi", ...body }, { ai }), [400, "validation"], JSON.stringify(body));
   }
 });
