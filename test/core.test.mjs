@@ -1,14 +1,13 @@
 // Translation writes (worker/core.ts), account plans (worker/plans.ts) and the credits of machine
-// translation (worker/routes/transfer.ts) run in Node against SQLite, the engine under D1, through a
-// small stand-in for the D1 binding. It lets another request act at a chosen moment: after a write
-// read the database and before its batch runs. These need no server; they are skipped where Node
-// has no node:sqlite. The last test checks the test server with billing off, which test/run.mjs
-// starts, and is skipped without it.
+// translation (worker/routes/transfer.ts) run in Node against SQLite (test/sqlite-d1.mjs). These need no
+// server; they are skipped where Node has no node:sqlite. The last test checks the test server with
+// billing off, which test/run.mjs starts, and is skipped without it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { STATE, d1 } from "./local-d1.mjs";
+import { BILLING, MIGRATIONS, NO_SQLITE, database, inProject, model, mounted } from "./sqlite-d1.mjs";
 import { MACHINE, bulkUpsertTranslations, fillCells, writeCells } from "../worker/core.ts";
 import { deleteNotedImages, deleteProjects } from "../worker/deletion.ts";
 import { mtAllowance, mtQuotaExceeded, reserveMt, spendMt } from "../worker/limits.ts";
@@ -31,61 +30,7 @@ import { MAX_SLUG_LENGTH, sha256hex, slugify, slugsFor } from "../worker/util.ts
 import { checkWebhookUrl } from "../worker/webhook-url.ts";
 import { slugify as slugifyInDashboard } from "../public/js/ui/dom.js";
 
-const sqlite = await import("node:sqlite").catch(() => null);
-const NO_SQLITE = !sqlite && "this Node has no node:sqlite";
-const MIGRATIONS = new URL("../migrations/", import.meta.url);
 const ACTOR = { actorType: "user", actorId: "user-1", actorName: null };
-
-// The D1 binding over an in-memory SQLite database: a batch is one transaction, as in D1.
-// `beforeBatch` runs before each batch, outside it, like a request that commits in between.
-// `before` stops at the migration whose file name starts with it, so a test can apply it later.
-function database(beforeBatch = () => {}, { before = null } = {}) {
-  const db = new sqlite.DatabaseSync(":memory:");
-  db.exec("PRAGMA foreign_keys = ON");
-  for (const file of readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort()) {
-    if (before !== null && file >= before) break;
-    db.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
-  }
-  db.exec(`
-    INSERT INTO users (id, email, name, password_hash) VALUES ('user-1', 'core@example.com', 'Core', 'x');
-    INSERT INTO projects (id, slug, name, owner_id) VALUES ('project-1', 'core', 'Core', 'user-1');
-    INSERT INTO languages (id, project_id, tag, name, is_base) VALUES ('lang-en', 'project-1', 'en', 'English', 1);
-    INSERT INTO languages (id, project_id, tag, name, is_base) VALUES ('lang-vi', 'project-1', 'vi', 'Vietnamese', 0);
-  `);
-  const statement = (sql, params = []) => ({
-    sql,
-    params,
-    bind: (...values) => statement(sql, values),
-    all: async () => ({ results: db.prepare(sql).all(...params), meta: {} }),
-    first: async () => db.prepare(sql).get(...params) ?? null,
-    run: async () => ({ results: [], meta: { changes: Number(db.prepare(sql).run(...params).changes) } }),
-  });
-  let batches = 0;
-  return {
-    sqlite: db,
-    batches: () => batches,
-    prepare: (sql) => statement(sql),
-    async batch(statements) {
-      batches++;
-      beforeBatch(db, batches);
-      db.exec("BEGIN");
-      try {
-        const results = statements.map((s) => {
-          const prepared = db.prepare(s.sql);
-          // statements that return rows (SELECT, RETURNING) report them, as D1 does
-          if (prepared.columns().length === 0) return { results: [], meta: { changes: Number(prepared.run(...s.params).changes) } };
-          const rows = prepared.all(...s.params);
-          return { results: rows, meta: { changes: /^\s*select\b/i.test(s.sql) ? 0 : rows.length } };
-        });
-        db.exec("COMMIT");
-        return results;
-      } catch (e) {
-        db.exec("ROLLBACK");
-        throw e;
-      }
-    },
-  };
-}
 
 // the same key, created by another request
 const theirKey = (db, key) =>
@@ -287,8 +232,6 @@ test("a name gives an ID, then the same with 2 to 9, then with random digits, no
 
 // ---------- account plans ----------
 
-// Polar configured, so plans apply
-const BILLING = { POLAR_ACCESS_TOKEN: "test-token", POLAR_WEBHOOK_SECRET: "whsec_test", POLAR_PRODUCT_PLUS: "prod_plus", POLAR_PRODUCT_PRO: "prod_pro" };
 const ORIGIN = "https://locodeck.test";
 const OWNER = { owner_id: "user-1" };
 const NOW = new Date("2026-12-19T12:00:00.000Z");
@@ -1415,38 +1358,13 @@ test("the migration gives the welcome credits to accounts that have a row, befor
 const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  const [{ Hono }, { transferRoutes }, { catalogRoutes }, { glossaryRoutes }, { billingRoutes }] = await Promise.all([
-    import("hono"),
+  const [{ transferRoutes }, { catalogRoutes }, { glossaryRoutes }, { billingRoutes }] = await Promise.all([
     import("../worker/routes/transfer.ts"),
     import("../worker/routes/catalog.ts"),
     import("../worker/routes/glossary.ts"),
     import("../worker/billing.ts"),
   ]);
-  routeModules = { Hono, transferRoutes, catalogRoutes, glossaryRoutes, billingRoutes };
-}
-
-// Workers AI as worker/translate.ts calls it: `vi: <text>` for each text, unless `answers` has another one
-// for it: "" for none, or a function that is told the language. An Error in place of `answers` is what
-// every call fails with. `calls` lists what each call was asked: its entries, and the instructions.
-function model(answers = {}) {
-  const calls = [];
-  return {
-    calls,
-    // the texts that were sent, each once: the engine asks again for those without a good answer
-    texts: () => [...new Set(calls.flatMap(({ entries }) => entries.map(({ text }) => text)))],
-    async run(_name, { messages: [system, user] }) {
-      const entries = JSON.parse(user.content);
-      const [, language] = /([\w-]+)\)?, as a native speaker/.exec(system.content);
-      calls.push({ entries, language, instructions: system.content });
-      if (answers instanceof Error) throw answers;
-      const translations = [];
-      for (const { n, text } of entries) {
-        const answer = answers[text] ?? `vi: ${text}`;
-        translations.push({ n, text: typeof answer === "function" ? await answer(language) : answer });
-      }
-      return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
-    },
-  };
+  routeModules = { transferRoutes, catalogRoutes, glossaryRoutes, billingRoutes };
 }
 
 // The database, where the statements `fails` picks fail as D1 fails on an error. `fails` gets each
@@ -1484,35 +1402,6 @@ function translatable(db, columns = {}) {
   planRow(db, { plan_credits: 4, purchased_credits: 10, words_used: 6, ...columns });
 }
 
-// The routes mounted at `path`, called as user-1. Errors answer as worker/index.ts answers them.
-function mounted(path, routes) {
-  const app = new routeModules.Hono();
-  app.use("*", async (c, next) => {
-    c.set("actor", { type: "user", userId: "user-1", tokenId: "token-1" });
-    await next();
-  });
-  app.route(path, routes);
-  app.onError((e, c) =>
-    typeof e.status === "number"
-      ? c.json({ error: { code: e.code, message: e.message, details: e.details } }, e.status)
-      : c.json({ error: { code: "internal", message: "Internal error" } }, 500),
-  );
-  return app;
-}
-
-// Calls a route of the project with Workers AI played by `ai`, and waits for what it does afterwards.
-async function inProject(routes, db, ai, method, path, body) {
-  const app = mounted("/v1/projects", routes);
-  const background = [];
-  const res = await app.request(
-    `/v1/projects/core${path}`,
-    { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) },
-    { ...BILLING, DB: db, AI: ai },
-    { waitUntil: (promise) => background.push(promise), passThroughOnException() {} },
-  );
-  while (background.length) await Promise.all(background.splice(0));
-  return { status: res.status, body: await res.json() };
-}
 const translate = (db, ai, body = { language: "vi" }) => inProject(routeModules.transferRoutes, db, ai, "POST", "/translate", body);
 
 const machineCells = (db) =>
