@@ -242,7 +242,9 @@ type ParameterName =
   | "TagFilter"
   | "StateFilter"
   | "WithIssues"
-  | "WithIgnored";
+  | "WithIgnored"
+  | "FindingsFilter"
+  | "CodesFilter";
 
 type ResponseName =
   | "Ok"
@@ -1940,7 +1942,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       issues: {
         type: "object",
-        description: "With checks=1: what the checks find, by language tag, for the requested languages. Without it the field is not there.",
+        description: "With checks=1: what the checks find, by language tag, for the languages in which they find something. Without it the field is not there.",
         additionalProperties: arrayOf(schemaRef("QAIssue")),
       },
     },
@@ -3595,6 +3597,27 @@ const parameters: Record<ParameterName, JsonObject> = {
     description: "Set to 1 to list the findings too that somebody ignored. In a list of translations it goes with checks=1. Other values are ignored.",
     schema: { type: "string", enum: ["1"] },
   },
+  FindingsFilter: {
+    name: "findings",
+    in: "query",
+    required: false,
+    description: text(
+      "Together with checks=1: only keys with a finding of this severity that nobody ignored, in one of the languages.",
+      "Such a page goes over at most 2,000 texts, so it can be short or empty while next_cursor says that more are left:",
+      "go on until it is null. Not with count=1 (400).",
+    ),
+    schema: { type: "string", enum: ["error", "warning"] },
+  },
+  CodesFilter: {
+    name: "codes",
+    in: "query",
+    required: false,
+    description: "Together with checks=1: only keys with a finding of one of these checks, with commas between. With findings, one finding has to be both. Pages are as with findings.",
+    style: "form",
+    explode: false,
+    schema: { ...arrayOf(schemaRef("QACode")), minItems: 1 },
+    example: ["missing_placeholder", "too_long"],
+  },
   StateFilter: {
     name: "state",
     in: "query",
@@ -4880,7 +4903,7 @@ const paths: JsonObject = {
       description: text(
         "Writes a TMX 1.4 file with the approved translations of the signed-in user's projects that share their texts,",
         "and the entries that came from files. With project it has the approved translations of that project alone, which",
-        "only its owner gets (403). No side effects. It costs four requests of the rate limit.",
+        "only its owner gets (403). No side effects. It counts as five reads toward the rate limit.",
       ),
       access: USER_ONLY,
       parameters: [
@@ -5633,6 +5656,8 @@ const paths: JsonObject = {
         parameterRef("StateFilter"),
         parameterRef("WithIssues"),
         parameterRef("WithIgnored"),
+        parameterRef("FindingsFilter"),
+        parameterRef("CodesFilter"),
         parameterRef("Limit"),
         parameterRef("Cursor"),
       ],
@@ -5792,6 +5817,8 @@ const paths: JsonObject = {
         parameterRef("StateFilter"),
         parameterRef("WithIssues"),
         parameterRef("WithIgnored"),
+        parameterRef("FindingsFilter"),
+        parameterRef("CodesFilter"),
         {
           name: "count",
           in: "query",
@@ -5996,7 +6023,7 @@ const paths: JsonObject = {
         "people approved or wrote, in this project, in the owner's other projects that share their texts and that the",
         "caller can open, and in TMX files of the owner. Texts of AI that nobody approved are not among them. A project",
         "API key sees its own project and the files. Send either key, whose base text is looked up, or text. The base",
-        "language returns 400. No side effects. It costs four requests of the rate limit.",
+        "language returns 400. No side effects. It counts as five reads toward the rate limit.",
       ),
       access: INSIDER,
       parameters: [
