@@ -50,7 +50,13 @@ Run these in the root of the repository, after `npm install`. The app has to be 
    npx wrangler deploy -c status/wrangler.jsonc
    ```
 
-There are no secrets. For another app, change `TARGET`, `CONTACT` and the domain in `status/wrangler.jsonc`. If both Workers are on the same domain, the app has to be on a [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/#worker-to-worker-communication), not on a route: a Worker cannot fetch a route of its own zone.
+Then store where people write to for help, or leave it out and the page has no such line:
+
+```bash
+npx wrangler secret put CONTACT -c status/wrangler.jsonc
+```
+
+It is no secret, since the page shows it. It is stored as one to keep it out of `status/wrangler.jsonc`, which everyone who hosts a copy starts from. For another app, change `TARGET` and the domain there. If both Workers are on the same domain, the app has to be on a [custom domain](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/#worker-to-worker-communication), not on a route: a Worker cannot fetch a route of its own zone.
 
 A change to `public/css/tokens.css`, `public/css/base.css`, the font, the icon or the logo reaches this page with its next deploy.
 

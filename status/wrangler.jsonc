@@ -26,9 +26,9 @@
   },
   "vars": {
     // the app that is tried, and where the links of the page lead
-    "TARGET": "https://locodeck.app",
-    // where people write to for help; "" leaves that line out
-    "CONTACT": "hello@locodeck.app"
+    "TARGET": "https://locodeck.app"
+    // CONTACT is where people write to for help. It is stored as a secret, like the app's own (README.md);
+    // without it the page has no such line.
   },
   // one run of checks a minute
   "triggers": {

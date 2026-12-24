@@ -100,7 +100,7 @@ const model = (says = "Bonjour") => {
     },
   };
 };
-const envOf = (more = {}) => ({ DB: database(), AI: model(), TARGET: app.url, CONTACT: "hello@locodeck.app", ...more });
+const envOf = (more = {}) => ({ DB: database(), AI: model(), TARGET: app.url, CONTACT: "hello@example.com", ...more });
 const FAST = { patience: 2_000, pause: 1 };
 const go = (env, seconds) => run(env, seconds * 1000, FAST);
 const service = (id) => SERVICES.find((each) => each.id === id);
@@ -343,7 +343,7 @@ test("the page brings all it needs, its one script included, and escapes its set
   for (const [tag, href] of page.matchAll(/<(?!a )\w+[^>]*\s(?:href|src)="([^"]*)"[^>]*>/g)) assert.match(href, /^\/[^/]/, tag);
   assert.deepEqual([...page.matchAll(/<a [^>]*href="(https:\/\/app[^"]*)"/g)].map(([, href]) => href), ["/", "/docs", "/pricing", "/#/login", "/#/signup"].map((path) => `https://app.example.com${path}`));
   assert.ok(!statusPage(null, { TARGET: "https://locodeck.app", CONTACT: "" }, NOON).includes("Need help?"));
-  assert.match(statusPage(null, { TARGET: "https://locodeck.app", CONTACT: "hello@locodeck.app" }, NOON), /href="mailto:hello@locodeck\.app">hello@locodeck\.app<\/a>\. You get an answer within 2 working days\./);
+  assert.match(statusPage(null, { TARGET: "https://locodeck.app", CONTACT: "hello@example.com" }, NOON), /href="mailto:hello@example\.com">hello@example\.com<\/a>\. You get an answer within 2 working days\./);
 });
 
 test("the style asks for no file but the font this Worker has, and has no line in it", () => {
@@ -378,12 +378,12 @@ test("status.json has the same facts, for any site to read", { skip: NO_SQLITE }
 
 test("without its database the page still opens and says so", async (t) => {
   const logged = t.mock.method(console, "error", () => {});
-  const env = { DB: BROKEN_DATABASE, TARGET: "https://locodeck.app", CONTACT: "hello@locodeck.app" };
+  const env = { DB: BROKEN_DATABASE, TARGET: "https://locodeck.app", CONTACT: "hello@example.com" };
   const page = await get(env, "/");
   assert.equal(page.status, 200);
   const text = await page.text();
   assert.match(text, /No figures right now/);
-  assert.match(text, /hello@locodeck\.app/);
+  assert.match(text, /hello@example\.com/);
   assert.ok(!text.includes("D1_ERROR"));
   const json = await get(env, "/status.json");
   assert.deepEqual([json.status, json.headers.get("cache-control"), (await json.json()).status], [503, "no-store", "unknown"]);

@@ -235,7 +235,7 @@ Screenshots are in R2, which Time Travel does not cover. If you want copies of t
 The folder `status/` has the status page of the hosted instance: a Worker of its own that tries the website, the API and MCP, the database and AI translation, keeps 90 days and answers programs at `/status.json`. An instance works without it.
 
 1. Make its database with `npx wrangler d1 create locodeck-status`, and copy the `database_id` into `status/wrangler.jsonc`.
-2. In that file, put your instance into `TARGET`, your address for help into `CONTACT`, and the domain of the status page into `routes`. If both are on the same domain, the instance has to be there as a [custom domain](#give-it-its-own-address), not as a route.
+2. In that file, put your instance into `TARGET` and the domain of the status page into `routes`. If both are on the same domain, the instance has to be there as a [custom domain](#give-it-its-own-address), not as a route.
 3. Apply its migrations and deploy it:
 
 ```bash
@@ -243,7 +243,7 @@ npx wrangler d1 migrations apply locodeck-status --remote -c status/wrangler.jso
 npx wrangler deploy -c status/wrangler.jsonc
 ```
 
-Then store its address with `npx wrangler secret put SITE_STATUS_URL`, and your [public pages](#show-public-pages) link to it. The checks of AI translation ask the model for one word every 10 minutes, on your account.
+Then store its address with `npx wrangler secret put SITE_STATUS_URL`, and your [public pages](#show-public-pages) link to it. `npx wrangler secret put CONTACT -c status/wrangler.jsonc` stores the address for help that the status page shows. The checks of AI translation ask the model for one word every 10 minutes, on your account.
 
 Both run on Cloudflare, so an outage of Cloudflare itself takes both. `status/README.md` says what each check asks and how to try the page on your machine.
 
