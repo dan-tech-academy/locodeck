@@ -8589,8 +8589,8 @@ function describeApi(origin: string): string {
     ),
     text(
       "A change of a string, a tag or a language is published by itself, all together 3 seconds after the last request that wrote",
-      `one, and the address shows it at most 10 seconds later. When the projects of an account have read ${ROWS_A_DAY / 1e6} million`,
-      "database rows a UTC day for it, their changes go out every 15 minutes. A delivery that would lose all of its strings keeps",
+      `one, and the address shows it at most 10 seconds later. When the deliveries of an account have read ${ROWS_A_DAY / 1e6} million`,
+      "database rows in a UTC day, their changes go out every 15 minutes. A delivery that would lose all of its strings keeps",
       "its version until somebody publishes it, and says so in `error`.",
       `A version has at most ${MAX_BYTES / 1e6} MB. \`POST /v1/projects/{slug}/deliveries/{id}/versions/{version}/live\` brings an older one back.`,
     ),
