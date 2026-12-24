@@ -17,11 +17,11 @@ Status: in progress. Part of [plan.md](plan.md).
 | Piece | Owns |
 |---|---|
 | Foundation (done first) | `migrations/0019_rights_tags_trash.sql`, `worker/permissions.ts` |
-| Rights, server | `worker/core.ts` (reaching a project), `worker/auth.ts`, `worker/team.ts`, `worker/device.ts`, `worker/webhooks.ts`, `worker/routes/{projects,glossary,screenshots}.ts`, the guards in `worker/routes/{catalog,transfer}.ts`, `test/rights.test.mjs`, `test/team.test.mjs` |
-| Strings, server | `worker/deletion.ts`, `worker/core.ts` (writing cells), new `worker/routes/{tags,bulk,trash}.ts`, `worker/operations.ts`, filters in `worker/routes/{catalog,transfer}.ts`, `worker/index.ts`, `test/{tags,bulk,trash}.test.mjs` |
+| Rights, server (done) | `worker/core.ts` (reaching a project), `worker/auth.ts`, `worker/team.ts`, `worker/device.ts`, `worker/webhooks.ts`, `worker/routes/{projects,glossary,screenshots}.ts`, the guards in `worker/routes/{catalog,transfer}.ts`, `test/rights.test.mjs`, `test/team.test.mjs` |
+| Strings, server (done) | `worker/deletion.ts`, `worker/core.ts` (writing cells), new `worker/routes/{tags,bulk,trash}.ts`, `worker/operations.ts`, filters in `worker/routes/{catalog,transfer}.ts`, `worker/index.ts`, `test/{tags,bulk,trash}.test.mjs` |
 | CLI, MCP, OpenAPI, docs | `cli/`, `worker/mcp.ts`, `worker/openapi.ts`, `site/docs/`, `site/compare/tolgee.md`, `README.md`, their tests |
 | Dashboard: strings | `public/js/views/{translations,string-editor,string-pictures,io}.js`, new `public/js/views/{bulk,trash,tags}.js`, `public/css/project.css`, `test/dashboard.test.mjs` (its own parts) |
-| Dashboard: people | `public/js/views/{team,settings,invites}.js`, `public/js/team.js`, `public/js/rights.js`, and hiding what a right does not allow in the other views |
+| Dashboard: people (done) | `public/js/views/{team,settings,invites}.js`, `public/js/team.js`, `public/js/rights.js`, and hiding what a right does not allow in the other views |
 
 ## Contract
 
@@ -125,6 +125,17 @@ One request does at most 500 strings. With `next_cursor`, send it again with `cu
 `operation` is also in the answers of `DELETE /keys`, `DELETE /keys/{key}` and `POST /translate`.
 
 Webhooks: new events `bulk.completed` (`{ action, operation, languages, matched, changed }`, once for each request that changed something) and `key.restored` (`{ keys: [{ namespace, key }] }`). A bulk delete also sends `key.deleted` for each namespace, as `DELETE /keys` does.
+
+What the server settled beyond that:
+
+- A tag cannot start with a hyphen. A filter, and `untag`, take at most 50 tags. Going over 500 tags in a project answers 409 with `{ tags, limit }`. `PATCH /tags/{tag}` answers `{ tag, keys }`, `DELETE` `{ ok, keys }`, both 404 when no string has the tag.
+- `skipped` has the reasons `not_found`, `name_taken` and `too_many_tags`; a dry run names at most 500 and has `operation`, `next_cursor` and `undo_until` `null` and `dry_run: true`. It does not look at the plan's words.
+- The filter also takes `q`. A field it does not know answers 400, as `languages` does with tag, untag, move and delete. `filter` and `dry_run` need the scope `read` too.
+- Going on with somebody else's operation answers 403; with one of another action, or one that is being taken back, 409.
+- The answer to an undo has `renamed` when strings came back under another name. It sends `bulk.completed` with the action `undo`, and `key.restored`. A key with only the scope `translate` can take its own AI filling back.
+- `GET /operations` goes back 24 hours and tells with `yours` whether the caller did it.
+- Undo and restoring go on past the day's write budget, up to twice of it.
+- Batch and import plan again when something changed meanwhile, and answer 409 after three tries. `PUT /translations` answers 404 when the string was deleted meanwhile.
 
 ### Undo
 
