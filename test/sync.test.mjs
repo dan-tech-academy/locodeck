@@ -290,6 +290,16 @@ test("push --prune keeps the key that an entry with a context had before", async
   const after = await p.all();
   assert.deepEqual(after.keys.map((k) => k.key).sort(), ["Home", "Open", "menu␄Open"].sort());
   assert.deepEqual(after.vi, { Home: "Nhà", Open: "Mở" });
+
+  // the way to the new key that site/formats/po.md describes
+  await p.load("vi", { "menu␄Open": "Mở" });
+  await repo.json("pull", "--format", "po");
+  await ok(`${p.at}/keys/Open`, { method: "DELETE" });
+  await repo.json("pull", "--format", "po");
+  assert.deepEqual((await repo.json("push", "--missing", "--prune")).pruned_keys, []);
+  const moved = await p.all();
+  assert.deepEqual(moved.keys.map((k) => k.key).sort(), ["Home", "menu␄Open"].sort());
+  assert.deepEqual(moved.vi, { Home: "Nhà", "menu␄Open": "Mở" });
 });
 
 test("a dry run counts what the push then does, whatever the switches", async () => {

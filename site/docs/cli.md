@@ -143,7 +143,7 @@ locodeck push --prune
 A plain push overwrites every text that differs from the files. These switches change that:
 
 - `--missing` writes only texts that are missing or empty in the project, in the base language too. A translation someone saves while the push runs is kept as well.
-- `--prune` deletes the keys that the base language's file does not have, with their translations, history and screenshots. It looks at one namespace, needs that file to be part of the push, and runs once all files are in. Keys that only another language's file has are not created.
+- `--prune` deletes the keys that the base language's file does not have, with their translations, history and screenshots. It looks at one namespace, needs that file to be part of the push, and runs once all files are in. Keys that only another language's file has are not created. A PO key of an [earlier version](/formats/po#the-same-msgid-twice) stays.
 - `--dry-run` prints what the same command would do, with the name of every key it would delete, and changes nothing.
 
 > What `--prune` deletes cannot be brought back. When more than half of the keys would go, it writes nothing and stops with `prune_needs_force`, unless you add `--force`. A base file without strings always stops it.
