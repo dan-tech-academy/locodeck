@@ -560,6 +560,14 @@ test("a plural with an offset is left out of every format, which would print the
   assert.deepEqual([strings.data, strings.reasons], ['"c" = "Hi";\n', { a: "is a plural or a select, which a .strings file has no place for" }]);
 });
 
+test("a plural with an offset is left out of a Flutter file, which has no offsets", () => {
+  const file = '{\n  "a": "{n, plural, other{{n} people}}",\n  "c": "Hi"\n}\n';
+  const reason = "has a plural with an offset, which Flutter has no place for";
+  const { data, reasons } = write("arb", file, { en: { a: "{n, plural, offset:1 =0 {no one} other {you and # more}}", b: "{n, plural, offset:1 other {you}}", c: "Hello" } });
+  assert.deepEqual(reasons, { a: reason, b: reason });
+  assert.deepEqual(changes(file, data), ['- "c": "Hi"', '+ "c": "Hello"']);
+});
+
 test("a quoted brace comes from a phone app's file and goes back as it is", () => {
   const file = `<resources>\n    <plurals name="a">\n        <item quantity="one">\\'{\\' %d</item>\n        <item quantity="other">%d</item>\n    </plurals>\n</resources>\n`;
   const { texts } = read("android-xml", file);
