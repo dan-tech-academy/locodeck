@@ -756,6 +756,75 @@ test("a text that cannot be stored while its page is left is in its string again
   await s.close();
 });
 
+test("a text that was kept does not take the place of one that was stored meanwhile, and nobody else comes upon it", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld({ "a.pay": { en: "Pay now", vi: "Trả ngay" }, "b.bus": { en: "Bus", vi: "Xe" } }, { languages: ["vi"] });
+  const bea = await world.join("bea", "translate", ["vi"]);
+  const s = await open(world.owner, world.slug, "/translations?langs=vi");
+  const go = async (path) => {
+    await s.page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+    if (path.startsWith("/translations")) await s.row("a.pay").locator('[data-nav="vi"]').waitFor();
+  };
+  // without ending the session of the one before, which the test goes on with
+  const signIn = (user) =>
+    s.page.evaluate(async (token) => {
+      const [{ setToken }, { clearSession }] = await Promise.all([import("/js/api.js"), import("/js/session.js")]);
+      setToken(token);
+      clearSession();
+    }, user.token);
+  await s.page.route("**/translations", (route) => (route.request().method() === "PUT" ? route.fulfill(broken) : route.fallback()));
+  await (await s.write("a.pay", "vi")).locator("textarea").fill("Trả tiền ng");
+  await go("/glossary");
+  await s.message("Didn’t save");
+  await s.page.unroute("**/translations");
+
+  // the next person who signs in here
+  await signIn(bea);
+  await go("/translations?langs=vi");
+  let box = await s.write("a.pay", "vi");
+  assert.equal(await box.locator("textarea").inputValue(), "Trả ngay");
+  assert.equal(await box.locator("[data-match]").count(), 0);
+  await box.locator("textarea").fill("Thanh toán ngay");
+  await s.page.keyboard.press("Control+Enter");
+  await until(() => world.texts("vi"), (texts) => texts["a.pay"] === "Thanh toán ngay");
+
+  // back again, the one who typed it finds it beside the text of the other, and only looking changes nothing
+  await go("/glossary");
+  await signIn(world.owner);
+  await go("/translations?langs=vi");
+  box = await s.write("a.pay", "vi");
+  assert.equal(await box.locator("textarea").inputValue(), "Thanh toán ngay");
+  const mine = box.locator("[data-match]", { hasText: "Yours, not saved" });
+  assert.match(await mine.innerText(), /^Trả tiền ng/);
+  const other = await s.write("b.bus", "vi");
+  assert.equal(await other.locator("textarea").inputValue(), "Xe");
+  assert.equal((await world.texts("vi"))["a.pay"], "Thanh toán ngay");
+
+  // a press takes it, one more brings the other back, and once a text is stored nothing is offered any more
+  box = await s.write("a.pay", "vi");
+  await mine.click();
+  assert.equal(await box.locator("textarea").inputValue(), "Trả tiền ng");
+  await mine.click();
+  assert.equal(await box.locator("textarea").inputValue(), "Thanh toán ngay");
+  await mine.click();
+  await s.page.keyboard.press("Control+Enter");
+  await until(() => world.texts("vi"), (texts) => texts["a.pay"] === "Trả tiền ng");
+  assert.equal((await world.texts("vi"))["a.pay"], "Trả tiền ng");
+  box = await s.write("a.pay", "vi");
+  assert.equal(await box.locator("[data-match]", { hasText: "Yours" }).count(), 0);
+  await s.close();
+});
+
+test("the strings of a filter are there also when the findings of their source texts are not", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(FLAWED);
+  const s = await open(world.owner, world.slug, "/glossary");
+  await s.page.route("**/qa?language=en&*", (route) => route.fulfill(broken));
+  await s.page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/translations?langs=vi&state=translated`);
+  await s.row("a.hello").locator(".cell .flawed, .cell").first().waitFor();
+  assert.match(await s.row("a.hello").locator(".cell").innerText(), /\{name\} is missing/);
+  assert.equal(await s.page.getByText("Didn’t load").count(), 0);
+  await s.close();
+});
+
 test("whoever may not change a text sees what is wrong with it and no more", { skip: SKIP, timeout: 90_000 }, async () => {
   const world = await newWorld(FLAWED);
   const [reads, writes] = [await world.join("rea", "view"), await world.join("tam", "translate", ["ja"])];

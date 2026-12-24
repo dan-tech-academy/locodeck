@@ -330,9 +330,14 @@ export async function render(ctx) {
   const look = async (anew = null) => {
     const queue = held().map((l) => l.tag).filter((tag) => (anew ? anew.includes(tag) : !looks.has(tag) || failed.has(tag)));
     if (!queue.length) return;
+    const known = new Map(looks);
     await Promise.all(
       Array.from({ length: AT_ONCE }, async () => {
-        while (queue.length && !ctx.signal.aborted) await lookThrough(queue.shift());
+        while (queue.length && !ctx.signal.aborted) {
+          const tag = queue.shift();
+          // another round can have begun with it while it waited here
+          if (looks.get(tag) === known.get(tag)) await lookThrough(tag);
+        }
       }),
     );
     if (ctx.signal.aborted || reading()) return;

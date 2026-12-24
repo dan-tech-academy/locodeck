@@ -230,21 +230,14 @@ export function begunComments(userId) {
   };
 }
 
-// Texts that were typed and could not be stored before their page was left: each is there again once its
-// string is opened in that language.
+// Texts that were typed and could not be stored before their page was left. `place` is who typed one, the
+// project, the string and the language, so nobody else who signs in here comes upon it. Each is kept as
+// { text, over }, with the stored text it was typed over: by the next visit that can be another one.
 const unsaved = new Map();
-const idOfText = (...of) => JSON.stringify(of);
 
-export function keepText(slug, keyId, tag, text) {
-  unsaved.set(idOfText(slug, keyId, tag), text);
-}
-
-export function takeText(slug, keyId, tag) {
-  const id = idOfText(slug, keyId, tag);
-  const text = unsaved.get(id) ?? null;
-  unsaved.delete(id);
-  return text;
-}
+export const keepText = (place, kept) => unsaved.set(JSON.stringify(place), kept);
+export const keptText = (place) => unsaved.get(JSON.stringify(place)) ?? null;
+export const dropText = (place) => unsaved.delete(JSON.stringify(place));
 
 // What this browser knows of someone's projects, which the next person to sign in here has no use for.
 export function forgetPlaces() {
