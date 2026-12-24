@@ -1526,3 +1526,185 @@ test("cli qa checks every key of a project, however many there are", async () =>
   assert.equal((await load("vi", () => "Chào {name}")).status, 200);
   assert.equal(cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir).stdout, "no issues for vi\n");
 });
+
+// An instance with a project whose strings are translated as the real one does it: `strings` are all
+// missing at first, in the order it takes them, and those that `fails` picks never get a text. `may`
+// says what each credential can do there.
+async function translating({ strings, fails = () => false, may, budget = Infinity }) {
+  const missing = new Set(strings);
+  const calls = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const url = new URL(req.url, "http://x");
+      const credential = req.headers.authorization?.slice("Bearer ".length);
+      const answer = (status, data) => {
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(data));
+      };
+      const refuse = (status, code, message) => answer(status, { error: { code, message } });
+      const what = url.pathname.split("/").at(-1);
+      calls.push({ what, credential, ...(body ? { body: JSON.parse(body) } : {}) });
+      const scopes = may[credential];
+      if (!scopes) return refuse(401, "unauthorized", "Missing or invalid credentials");
+      if (scopes === "no access") return refuse(404, "not_found", "Project not found");
+      if (scopes === "paused") return refuse(403, "seat_suspended", "The seat is paused");
+      const scope = what === "translate" ? "translate" : "read";
+      if (!scopes.includes(scope)) return refuse(403, "forbidden", `API key lacks the '${scope}' scope`);
+      if (what === "matrix") {
+        const [limit, after] = [Number(url.searchParams.get("limit")), url.searchParams.get("cursor") ?? ""];
+        assert.deepEqual(["languages", "namespace", "missing"].map((name) => url.searchParams.get(name)), ["vi", "default", "1"]);
+        const rows = [...missing, "no-base-text"].sort().filter((key) => key > after);
+        return answer(200, {
+          languages: ["vi"],
+          data: rows.slice(0, limit).map((key) => ({ key, base_text: key === "no-base-text" ? null : "Text" })),
+          next_cursor: rows.length > limit ? rows[limit - 1] : null,
+        });
+      }
+      const sent = JSON.parse(body);
+      const wanted = sent.keys ?? [...missing].slice(0, sent.limit);
+      const batch = wanted.slice(0, budget);
+      budget -= batch.length;
+      const failed_keys = batch.filter(fails);
+      for (const key of batch) if (!fails(key)) missing.delete(key);
+      const translated = batch.length - failed_keys.length;
+      answer(200, { language: "vi", namespace: "default", translated, failed_keys, deferred_keys: wanted.slice(batch.length), remaining_missing: missing.size, mt_quota: null, credits: null });
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const home = mkdtempSync(join(tmpdir(), "locodeck-translate-"));
+  mkdirSync(join(home, ".locodeck"));
+  const saved = (config) => writeFileSync(join(home, ".locodeck", "config.json"), JSON.stringify(config));
+  const run = (args = [], vars = {}) => {
+    const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: base, ...vars };
+    if (!("LOCODECK_API_KEY" in vars)) delete env.LOCODECK_API_KEY;
+    delete env.LOCODECK_PROJECT;
+    return runNode(CLI, ["translate", "--project", "app", "--lang", "vi", ...args], { cwd: home, env });
+  };
+  // who sent each translate call
+  const senders = () => calls.splice(0).filter((c) => c.what === "translate").map((c) => c.credential);
+  return { base, calls, missing, saved, run, senders, login: { base_url: base, token: "login" }, close: () => server.close() };
+}
+
+test("translate goes on past strings that fail every time, and names them", async () => {
+  const strings = Array.from({ length: 330 }, (_, i) => `k${String(i).padStart(3, "0")}`);
+  // more of them than one call takes, in front of the others: picking what is missing never gets past them
+  const fails = (key) => key < "k120" || key === "k329";
+  const app = await translating({ strings, fails, may: { login: ["read", "write", "translate"], "translate-only": ["translate"] } });
+  try {
+    app.saved(app.login);
+    const done = await app.run(["--json"]);
+    assert.equal(done.status, 0, done.stderr);
+    const answer = JSON.parse(done.stdout);
+    const failed = strings.filter(fails);
+    assert.deepEqual([answer.translated, answer.remaining_missing], [209, 121]);
+    assert.deepEqual(answer.failed_keys.sort(), failed);
+    const tried = app.calls.filter((c) => c.what === "translate");
+    assert.ok(tried.length <= 6, `${tried.length} calls`);
+    const named = tried.flatMap((c) => c.body.keys ?? []);
+    assert.equal(new Set(named).size, named.length, "each string is asked for by name once");
+    assert.ok(!named.includes("no-base-text"));
+
+    // nothing but those is left: another run tries them again, and ends
+    app.calls.length = 0;
+    const again = await app.run();
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(
+      again.stdout,
+      `vi: 0 translated, 121 still missing\n121 keys could not be translated. Another run tries again:\n${failed.slice(0, 20).map((key) => `  ${key}\n`).join("")}  and 101 more, which --json lists\n`,
+    );
+    assert.ok(app.senders().length <= 2);
+
+    // a key that may only translate cannot look up the others: it ends there too
+    const blind = await app.run(["--api-key", "translate-only", "--json"]);
+    assert.equal(blind.status, 0, blind.stderr);
+    assert.equal(JSON.parse(blind.stdout).failed_keys.length, 100);
+    assert.ok(app.senders().length <= 2);
+  } finally {
+    app.close();
+  }
+});
+
+test("translate without failures picks what is missing, call by call, and stops at the daily limit", async () => {
+  const strings = Array.from({ length: 250 }, (_, i) => `k${i}`);
+  const app = await translating({ strings, may: { "translate-only": ["translate"] }, budget: 230 });
+  try {
+    // a CI job that has a key and nothing else
+    const done = await app.run(["--json"], { LOCODECK_API_KEY: "translate-only" });
+    assert.equal(done.status, 0, done.stderr);
+    const { translated, remaining_missing, failed_keys, deferred_keys } = JSON.parse(done.stdout);
+    assert.deepEqual([translated, remaining_missing, failed_keys, deferred_keys.length], [230, 20, [], 20]);
+    assert.deepEqual(app.calls.map((c) => [c.what, c.body.limit]), Array(3).fill(["translate", 100]));
+  } finally {
+    app.close();
+  }
+});
+
+test("translate uses the login where the saved key may not translate, and any key that may", async () => {
+  const app = await translating({
+    strings: ["a", "b"],
+    fails: () => true,
+    may: { login: ["read", "write", "translate"], approved: ["read", "write"], full: ["read", "write", "translate"], outside: "no access", paused: "paused" },
+  });
+  const keys = (key) => ({ api_keys: { [app.base]: { app: key } } });
+  const fails = async (...args) => {
+    const res = await app.run(["--json"], ...args);
+    assert.equal(res.status, 1, res.stdout);
+    return JSON.parse(res.stdout).error;
+  };
+  const ways =
+    `sign in to your account with \`locodeck login --email <email> --base-url ${app.base}\`, or save a key that has the translate scope ` +
+    `with \`locodeck login --api-key <key> --project app --base-url ${app.base}\``;
+  const refused = `the key saved for project 'app' on ${app.base} may not translate`;
+  try {
+    // the key that `login --project` saves, next to a login
+    app.saved({ ...app.login, ...keys("approved") });
+    assert.equal((await app.run()).status, 0);
+    assert.deepEqual(app.senders(), ["approved", "login"]);
+    // a key that may translate is used, wherever it comes from
+    app.saved({ ...app.login, ...keys("full") });
+    assert.equal((await app.run()).status, 0);
+    app.saved({ ...app.login, ...keys("approved") });
+    assert.equal((await app.run([], { LOCODECK_API_KEY: "full" })).status, 0);
+    assert.equal((await app.run(["--api-key", "full"])).status, 0);
+    assert.deepEqual(new Set(app.senders()), new Set(["full"]));
+
+    // a key given for this run is not swapped for the login
+    assert.deepEqual(await fails({ LOCODECK_API_KEY: "approved" }), { code: "forbidden", message: `API key lacks the 'translate' scope. Pass a key that has it, or pass none: ${ways}` });
+    assert.deepEqual(app.senders(), ["approved"]);
+    // no login, or one that is for another instance, over, or without access to the project
+    app.saved(keys("approved"));
+    assert.deepEqual(await fails(), { code: "forbidden", message: `${refused}: ${ways}` });
+    app.saved({ base_url: "https://other.example", token: "login", ...keys("approved") });
+    assert.deepEqual(await fails(), { code: "forbidden", message: `${refused}: ${ways}` });
+    assert.deepEqual(app.senders(), ["approved", "approved"], "a login goes to its own instance only");
+    app.saved({ ...app.login, token: "over", ...keys("approved") });
+    assert.equal((await fails()).message, `${refused}, and your login was refused (Missing or invalid credentials): ${ways}`);
+    app.saved({ ...app.login, token: "outside", ...keys("approved") });
+    assert.equal((await fails()).message, `${refused}, and your login was refused (Project not found): ${ways}`);
+    // refused for another reason, the answer stays what it was
+    app.saved({ ...app.login, ...keys("paused") });
+    assert.deepEqual(await fails(), { code: "seat_suspended", message: "The seat is paused" });
+  } finally {
+    app.close();
+  }
+});
+
+test("translate falls back from a key approved in the browser on the instance itself", async () => {
+  const { body } = await api("/v1/projects/cli-demo/api-keys", { method: "POST", token: state.token, body: { name: "approved", scopes: "read,write" } });
+  const home = mkdtempSync(join(tmpdir(), "locodeck-fallback-"));
+  mkdirSync(join(home, ".locodeck"));
+  const env = { ...process.env, HOME: home, LOCODECK_BASE_URL: BASE };
+  delete env.LOCODECK_API_KEY;
+  // the base language, which nobody can translate into: the login gets that far, the key does not
+  const run = (config) => {
+    writeFileSync(join(home, ".locodeck", "config.json"), JSON.stringify(config));
+    const res = spawnSync(process.execPath, [CLI, "translate", "--project", "cli-demo", "--lang", "en", "--json"], { cwd: home, env, encoding: "utf8" });
+    return JSON.parse(res.stdout).error;
+  };
+  const api_keys = { [BASE]: { "cli-demo": body.key } };
+  assert.equal(run({ api_keys }).code, "forbidden");
+  assert.notEqual(run({ base_url: BASE, token: state.token, api_keys }).code, "forbidden");
+});

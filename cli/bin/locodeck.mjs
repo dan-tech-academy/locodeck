@@ -255,7 +255,8 @@ function savedKeyInstance(cfg, project, jsonMode) {
 //   browser: its own project on its own instance. When keys for the project are saved for several
 //   instances, --base-url, LOCODECK_BASE_URL or the linked project has to name one.
 // - the saved login: the instance that issued it.
-// Commands whose endpoints need a signed-in user (`user: true`) skip saved project keys.
+// Commands whose endpoints need a signed-in user (`user: true`) skip saved project keys. With a saved
+// key comes `login`, the login on the same instance if there is one, for what the key may not do.
 function resolveAuth(flags, { user = false } = {}) {
   const jsonMode = !!flags.json;
   const cfg = loadConfig();
@@ -283,7 +284,7 @@ function resolveAuth(flags, { user = false } = {}) {
     const project = contextProject(flags);
     baseUrl = trimSlash(given || linkBase || savedKeyInstance(cfg, project, jsonMode) || loginBase || DEFAULT_BASE_URL);
     const key = savedKey(cfg, baseUrl, project);
-    if (key) return { token: key, baseUrl, source: "saved-key", project };
+    if (key) return { token: key, baseUrl, source: "saved-key", project, login: baseUrl === loginBase ? cfg.token : null };
   }
   if (cfg.token && baseUrl === loginBase) return { token: cfg.token, baseUrl, source: "login" };
   if (cfg.token) {
@@ -1299,51 +1300,112 @@ function deferredNote(count, res, baseUrl) {
   );
 }
 
+// The most calls of one run, and the most strings one call takes.
+const TRANSLATE_CALLS = 50;
+const TRANSLATE_KEYS = 100;
+
 commands.translate = async ({ flags, jsonMode }) => {
-  const { token, baseUrl } = resolveAuth(flags);
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
   const lang = flags.lang;
   if (!lang) die("usage: locodeck translate --lang <tag> [--namespace ns]", 2, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace || "default";
+  const api = `/v1/projects/${encodeURIComponent(project)}`;
 
-  let total = 0;
-  let rounds = 0;
-  for (;;) {
-    const res = await call("POST", `/v1/projects/${encodeURIComponent(project)}/translate`, {
-      token,
-      baseUrl,
-      jsonMode,
-      body: { language: lang, namespace, limit: 100 },
-    });
-    total += res.translated;
-    rounds++;
-    // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
-    // the AI credits of the project's owner ran short: another call would fail
-    const deferred = res.deferred_keys ?? [];
-    if (res.remaining_missing === 0 || res.translated === 0 || deferred.length || rounds >= 50) {
-      out(
-        {
-          language: lang,
-          namespace,
-          translated: total,
-          remaining_missing: res.remaining_missing,
-          failed_keys: res.failed_keys,
-          deferred_keys: deferred,
-          mt_quota: res.mt_quota,
-          credits: res.credits ?? null,
-        },
-        jsonMode,
-      );
-      if (!jsonMode) {
-        process.stdout.write(
-          `${lang}: ${total} translated, ${res.remaining_missing} still missing\n`,
-        );
-        if (deferred.length) process.stderr.write(deferredNote(deferred.length, res, baseUrl));
-      }
-      return;
+  // A key from `login --project` may read and write but not translate. Where the instance refuses a
+  // saved key for that, the login on this machine takes its place. A key given for this run is not
+  // swapped for the login, which nobody asked to use: the message says what to do.
+  let token = auth.token;
+  const translate = async (body) => {
+    const asLogin = token === auth.login;
+    const res = await request(
+      `${baseUrl}${api}/translate`,
+      { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) },
+      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404] : [403] },
+    );
+    if (res.ok) return res.json();
+    const answer = await res.json().catch(() => null);
+    const message = apiErrorMessage(res, answer, jsonMode);
+    // refused for another reason than what the key may do, such as a paused seat
+    if (!asLogin && answer?.error?.code !== "forbidden") die(message, 1, jsonMode, { code: answer?.error?.code || "http", details: answer?.error?.details });
+    if (!asLogin && auth.login) {
+      token = auth.login;
+      return translate(body);
     }
+    const on = baseUrl === DEFAULT_BASE_URL ? "" : ` --base-url ${baseUrl}`;
+    const saved = `the key saved for project '${project}' on ${baseUrl} may not translate`;
+    const why = asLogin ? `${saved}, and your login was refused (${message})` : auth.source === "saved-key" ? saved : `${message}. Pass a key that has it, or pass none`;
+    die(
+      `${why}: sign in to your account with \`locodeck login --email <email>${on}\`, or save a key that has the translate scope ` +
+        `with \`locodeck login --api-key <key> --project ${project}${on}\``,
+      1,
+      jsonMode,
+      { code: "forbidden" },
+    );
+  };
+
+  const failed = new Set();
+  let total = 0;
+  let calls = 0;
+  let res;
+  // One call. Tells whether another one can do more: deferred keys mean today's machine translation
+  // limit is reached, or, on an instance with plans, the AI credits of the project's owner ran short.
+  const run = async (what) => {
+    res = await translate({ language: lang, namespace, ...what });
+    calls++;
+    total += res.translated;
+    for (const key of res.failed_keys ?? []) failed.add(key);
+    return res.remaining_missing > failed.size && !res.deferred_keys?.length && calls < TRANSLATE_CALLS;
+  };
+
+  // The instance picks what is missing, in the same order each time. Strings that failed would come
+  // first again, and keep it from the ones behind them. So once some have failed, the others are
+  // looked up and asked for by name, each of them once. Looking up needs the read scope: without it
+  // the instance goes on picking for as long as that brings something.
+  let more = await run({ limit: TRANSLATE_KEYS });
+  let mayRead = true;
+  let cursor = null;
+  while (more) {
+    if (!failed.size || !mayRead) {
+      more = res.translated > 0 && (await run({ limit: TRANSLATE_KEYS }));
+      continue;
+    }
+    const qs = new URLSearchParams({ languages: lang, namespace, missing: "1", limit: String(TRANSLATE_KEYS), ...(cursor ? { cursor } : {}) });
+    const page = await call("GET", `${api}/translations/matrix?${qs}`, { token, baseUrl, jsonMode, allow: [403] });
+    mayRead = page !== null;
+    if (!page) continue;
+    // a key without a base text is missing too, but there is nothing to translate
+    const keys = page.data.filter((row) => row.base_text && !failed.has(row.key)).map((row) => row.key);
+    if (keys.length) more = await run({ keys });
+    cursor = page.next_cursor;
+    if (!cursor) break;
   }
+
+  const deferred = res.deferred_keys ?? [];
+  const names = [...failed];
+  out(
+    {
+      language: lang,
+      namespace,
+      translated: total,
+      remaining_missing: res.remaining_missing,
+      failed_keys: names,
+      deferred_keys: deferred,
+      mt_quota: res.mt_quota,
+      credits: res.credits ?? null,
+    },
+    jsonMode,
+  );
+  if (jsonMode) return;
+  process.stdout.write(`${lang}: ${total} translated, ${res.remaining_missing} still missing\n`);
+  if (names.length) {
+    process.stdout.write(`${count(names.length, "key")} could not be translated. Another run tries again:\n`);
+    for (const key of names.slice(0, LEFT_OUT_SHOWN)) process.stdout.write(`  ${key}\n`);
+    if (names.length > LEFT_OUT_SHOWN) process.stdout.write(`  and ${names.length - LEFT_OUT_SHOWN} more, which --json lists\n`);
+  }
+  if (deferred.length) process.stderr.write(deferredNote(deferred.length, res, baseUrl));
 };
 
 commands.qa = async ({ flags, jsonMode }) => {
