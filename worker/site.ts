@@ -12,6 +12,9 @@ export type Site = {
   contact: string | null;
   // the country whose law applies; null as for contact
   country: string | null;
+  // the page that says whether the service works, somewhere else so that it opens when this instance does
+  // not; null when there is none
+  status_url: string | null;
 };
 
 const value = (raw: unknown): string | null => String(raw ?? "").trim().slice(0, 200) || null;
@@ -19,7 +22,13 @@ const value = (raw: unknown): string | null => String(raw ?? "").trim().slice(0,
 export function siteOf(env: Bindings): Site | null {
   const operator = value(env.SITE_OPERATOR);
   if (!operator) return null;
-  return { operator, contact: value(env.SITE_CONTACT), country: value(env.SITE_COUNTRY) };
+  const status = webAddress(env.SITE_STATUS_URL);
+  return {
+    operator,
+    contact: value(env.SITE_CONTACT),
+    country: value(env.SITE_COUNTRY),
+    status_url: status?.protocol === "https:" ? status.href : null,
+  };
 }
 
 // Where the person who sent a request opens the dashboard: the address they asked at, over https unless

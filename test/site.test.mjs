@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { request } from "node:http";
-import { movedTo } from "../worker/site.ts";
+import { movedTo, siteOf } from "../worker/site.ts";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const NOW = "https://locodeck.example.com";
@@ -141,4 +141,12 @@ test("the settings decide whether a page moves, and where to", () => {
   const both = `${OLD}, locodeck.example.com`;
   assert.equal(to(NOW, both), `${NOW}/demo?a=1`);
   assert.equal(to(NOW, both, `${NOW}/demo?a=1`), null);
+});
+
+test("the status page of an instance is named only at an https address", () => {
+  const status = (SITE_STATUS_URL) => siteOf({ SITE_OPERATOR: "Ana Example", SITE_STATUS_URL }).status_url;
+  assert.equal(status("https://status.locodeck.example.com"), "https://status.locodeck.example.com/");
+  for (const none of [undefined, "", "status.locodeck.example.com", "http://status.locodeck.example.com", "javascript:alert(1)"]) {
+    assert.equal(status(none), null, `SITE_STATUS_URL: ${none}`);
+  }
 });

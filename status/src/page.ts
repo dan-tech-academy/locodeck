@@ -1,4 +1,5 @@
-// The page, whole as it is sent: it needs no script and asks nothing of the app it reports on.
+// The page, whole as it is sent: it opens without its script (renew.ts) and asks nothing of the app it
+// reports on.
 import { html, raw } from "../../public/js/ui/dom.js";
 import { icon } from "../../public/js/ui/icons.js";
 import { REPO_URL, brand } from "../../public/js/site.js";
@@ -147,12 +148,12 @@ ${html`<html lang="en">
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f1f0f9" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#13151f" />
-    <meta http-equiv="refresh" content="60" />
     <title>locodeck status</title>
     <meta name="description" content="Whether locodeck works right now, how it did in the last 90 days, and what was down when." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="/fonts/google-sans-flex-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/renew.js"></script>
   </head>
   <body>
     ${header(new URL(env.TARGET).origin)}

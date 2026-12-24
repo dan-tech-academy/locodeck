@@ -1,0 +1,178 @@
+// Automatic translation: new and changed base texts fill the languages where their translation is empty,
+// after the request that saved them has its answer. It never fails that request, and what it does not
+// translate stays missing like any other string.
+import { MACHINE, fillCells, type Language, type Project } from "./core.ts";
+import { mtAllowance, mtChars, mtLeft, refundMt, reserveMt } from "./limits.ts";
+import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted } from "./plans.ts";
+import { glossaryTerms } from "./routes/glossary.ts";
+import { BACKGROUND_CALL_SECONDS, translateTexts } from "./translate.ts";
+import type { Bindings } from "./types.ts";
+import { fireWebhookEvents } from "./webhooks.ts";
+
+// A Worker holds at most six connections open at a time, and the seconds of a call of the model run also
+// while it waits for one. A language seldom needs more than one call here: a request brings at most 40 texts.
+const LANGUAGES_AT_ONCE = 6;
+// Cloudflare ends what a request does after its response when 30 seconds have passed. A language that is
+// not done by GIVE_UP_MS is given up, so that the credits and characters it holds go back in time. Most
+// calls of the model take less than 8 seconds, so a language that would begin later than LAST_START_MS
+// does not begin.
+const GIVE_UP_MS = 27_000;
+const LAST_START_MS = 19_000;
+
+type Source = { id: string; namespace: string; key: string; description: string; text: string; credits: number; chars: number };
+type Gap = { language: { id: string; tag: string }; strings: Source[] };
+
+const sum = (strings: Source[], of: "credits" | "chars") => strings.reduce((n, s) => n + s[of], 0);
+
+/**
+ * Translates the base texts of these keys into every language where they have no translation, each
+ * language with all its keys at once. The number of D1 queries grows with the languages, not with the keys: a
+ * request has a limited number of them, and this work shares it.
+ *
+ * With plans on, each text costs the project owner's AI credits, one per source word, taken before the
+ * model is asked, and the words of the translations must fit the owner's plan. Running out of credits, of
+ * words or of today's characters (worker/limits.ts) stops the work quietly.
+ */
+export async function autoTranslate(ctx: ExecutionContext, env: Bindings, project: Project, keyIds: string[], base: Language): Promise<void> {
+  try {
+    const start = Date.now();
+    const db = env.DB;
+    const account = billingEnabled(env) ? await getAccountPlan(db, env, project.owner_id) : null;
+    const gaps = await findGaps(db, project, keyIds, base, account !== null);
+    if (!gaps.length) return;
+    const terms = await glossaryTerms(db, project.id, gaps.map((gap) => gap.language.id));
+
+    // what fits the credits and the characters that are left now; each language takes its own part of them
+    // before the model is asked
+    let credits = account ? creditsLeft(account) : Infinity;
+    let chars = mtLeft(await mtAllowance(env, project.owner_id));
+    const queue: Gap[] = [];
+    for (const { language, strings } of gaps) {
+      const fit = strings.filter((s) => {
+        if (s.credits > credits || s.chars > chars) return false;
+        credits -= s.credits;
+        chars -= s.chars;
+        return true;
+      });
+      if (fit.length) queue.push({ language, strings: fit });
+    }
+
+    // the owner's words limit, null when unlimited or without plans. The words are checked against one
+    // read of the account, and the batch that stores them holds the limit exactly (fillCells).
+    const allowed = account?.limits.words ?? null;
+    let wordsUsed = account?.words_used ?? 0;
+    let stopped = false;
+
+    // The translations of a language, "" where there is none. Their characters are used, the others go back.
+    const translate = async ({ language, strings }: Gap): Promise<string[]> => {
+      const reservation = await reserveMt(env, project.owner_id, sum(strings, "chars"));
+      if (!reservation) {
+        stopped = true;
+        return [];
+      }
+      let texts: string[] = [];
+      try {
+        const jobs = strings.map((s) => ({ key: s.key, about: s.description, text: s.text }));
+        const context = { source: base.tag, target: language.tag, about: project.about, terms: terms.get(language.id)! };
+        texts = await inTime(translateTexts(env.AI!, jobs, context, BACKGROUND_CALL_SECONDS), start + GIVE_UP_MS - Date.now());
+        return texts;
+      } finally {
+        await refundMt(env, reservation, sum(strings.filter((_, i) => !texts[i]), "chars"));
+      }
+    };
+
+    // Stores the translations that fit the words limit, and returns the strings that got theirs.
+    const store = async ({ language, strings }: Gap, texts: string[]): Promise<Source[]> => {
+      const cells: { source: Source; keyId: string; languageId: string; text: string; words: number | null }[] = [];
+      for (const [i, source] of strings.entries()) {
+        const text = texts[i];
+        if (!text) continue;
+        const words = account ? countWords(text, language.tag) : null;
+        if (words && allowed !== null && wordsUsed + words > allowed) {
+          stopped = true;
+          break;
+        }
+        wordsUsed += words ?? 0;
+        cells.push({ source, keyId: source.id, languageId: language.id, text, words });
+      }
+      if (!cells.length) return [];
+      const filled = await fillCells(db, cells, MACHINE, account && { id: project.owner_id, allowed });
+      const stored = cells.filter((_, i) => filled[i]);
+      fireWebhookEvents(
+        ctx,
+        env,
+        project,
+        stored.map(({ source, text }) => ({
+          event: "translation.updated",
+          data: { key: source.key, namespace: source.namespace, language: language.tag, text, state: "translated" },
+        })),
+      );
+      return stored.map(({ source }) => source);
+    };
+
+    const fill = async (gap: Gap): Promise<void> => {
+      const wanted = sum(gap.strings, "credits");
+      const held = account ? await reserveCredits(db, account, wanted) : null;
+      if (account && !held) {
+        stopped = true;
+        return;
+      }
+      // credits pay for stored translations and for nothing else
+      let spent = 0;
+      try {
+        spent = sum(await store(gap, await translate(gap)), "credits");
+      } catch (e) {
+        // other writes used up the words meanwhile; after anything else the next language has its turn
+        if (wordsLimitAborted(e)) stopped = true;
+      } finally {
+        if (held) await refundCredits(db, held, wanted - spent);
+      }
+    };
+
+    const work = async () => {
+      while (queue.length && !stopped && Date.now() - start < LAST_START_MS) await fill(queue.shift()!);
+    };
+    await Promise.all(Array.from({ length: LANGUAGES_AT_ONCE }, work));
+  } catch {
+    // the request it belongs to has its answer
+  }
+}
+
+// The languages that lack a translation of these keys, each with the base texts it lacks, in the order of
+// the keys. A translation saved after this read is safe: only what is still empty is filled (fillCells).
+async function findGaps(db: D1Database, project: Project, keyIds: string[], base: Language, countCredits: boolean): Promise<Gap[]> {
+  const ids = JSON.stringify(keyIds);
+  const [sources, filled, languages] = await db.batch<any>([
+    db
+      .prepare(
+        `SELECT k.id, k.namespace, k.key, k.description, t.text FROM json_each(?1) j
+         JOIN keys k ON k.id = j.value JOIN translations t ON t.key_id = k.id AND t.language_id = ?2
+         WHERE t.text <> '' ORDER BY j.key`,
+      )
+      .bind(ids, base.id),
+    db.prepare("SELECT key_id, language_id FROM translations WHERE key_id IN (SELECT value FROM json_each(?)) AND text <> ''").bind(ids),
+    db.prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 0 ORDER BY tag").bind(project.id),
+  ]);
+  const strings: Source[] = sources.results.map((s) => ({
+    ...s,
+    credits: countCredits ? countWords(s.text, base.tag) : 0,
+    chars: mtChars(s.text),
+  }));
+  const has = new Set(filled.results.map((t) => `${t.key_id}\n${t.language_id}`));
+  return languages.results
+    .map((language) => ({ language, strings: strings.filter((s) => !has.has(`${s.id}\n${language.id}`)) }))
+    .filter((gap) => gap.strings.length);
+}
+
+// What `work` gives, or an error once `ms` have passed.
+async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("no time is left")), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

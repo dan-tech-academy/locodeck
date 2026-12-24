@@ -19,7 +19,9 @@ export type Bindings = {
   OAUTH_RATE_LIMITER?: RateLimiter;
   AUTH_RATE_LIMITER?: RateLimiter;
   API_RATE_LIMITER?: RateLimiter;
-  // most characters of source text machine translation may send to Workers AI per UTC day
+  // most characters of source text AI translation may send to Workers AI per UTC day, for the projects
+  // of each account and for the instance
+  ACCOUNT_MT_DAILY_CHAR_LIMIT?: string | number;
   MT_DAILY_CHAR_LIMIT?: string | number;
   // most D1 rows the REST API and MCP may write per UTC day, for each account and for the instance
   ACCOUNT_DAILY_WRITE_LIMIT?: string | number;
@@ -44,6 +46,8 @@ export type Bindings = {
   SITE_OPERATOR?: string;
   SITE_CONTACT?: string;
   SITE_COUNTRY?: string;
+  // the https address of its status page, which the public pages link to
+  SITE_STATUS_URL?: string;
   // The address people open this instance at (https://…), and the hosts it had before, separated by
   // commas: pages asked for there move to it, while programs keep their answers (worker/site.ts)
   SITE_URL?: string;

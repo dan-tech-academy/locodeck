@@ -4,6 +4,9 @@
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
 import { MOBILE_FORMATS } from "./mobile/index.ts";
+import { GLOSSARY_MAX_CHANGES, GLOSSARY_MAX_ENTRIES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH } from "./routes/glossary.ts";
+import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
+import { MODEL } from "./translate.ts";
 import { VERSION } from "./util.ts";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -16,6 +19,7 @@ type Tag =
   | "Projects"
   | "API keys"
   | "Languages"
+  | "Glossary"
   | "Keys"
   | "Translations"
   | "Import and export"
@@ -80,6 +84,10 @@ type SchemaName =
   | "LanguageCreateRequest"
   | "LanguageCreated"
   | "LanguageUpdateRequest"
+  | "Glossary"
+  | "GlossaryEntry"
+  | "GlossaryChange"
+  | "GlossaryUpdateRequest"
   | "KeyName"
   | "Namespace"
   | "Key"
@@ -202,6 +210,7 @@ type ResponseName =
   | "ProviderUnavailable"
   | "AccountExists"
   | "ConnectConflict"
+  | "DatabaseUnavailable"
   | "StorageUnavailable"
   | "MachineTranslationFailed"
   | "MachineTranslationUnavailable"
@@ -403,6 +412,27 @@ const EXAMPLE_IMPORT_RESULT: JsonObject = {
   updated: 1,
   unchanged: 1,
 };
+const EXAMPLE_GLOSSARY: JsonObject = {
+  data: [
+    {
+      id: "0b0f3a52-6d0c-4a57-9a43-2b8f4f1f7c10",
+      term: "Night Pass",
+      note: "",
+      keep: true,
+      translations: {},
+      updated_at: T2,
+    },
+    {
+      id: "5d1c8a2e-93a5-4f0b-8a0e-7d1b6c2f9e44",
+      term: "stop",
+      note: "where a bus halts",
+      keep: false,
+      translations: { vi: "trạm" },
+      updated_at: T2,
+    },
+  ],
+  limit: GLOSSARY_MAX_ENTRIES,
+};
 const ANDROID_FILE = (text: string) => `<resources>\n    <!-- on the first screen -->\n    <string name="start">${text}</string>\n</resources>\n`;
 const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   language: "vi",
@@ -411,7 +441,7 @@ const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   failed_keys: [],
   deferred_keys: [],
   remaining_missing: 0,
-  mt_quota: { limit: 300000, used: 1842, resets_at: "2026-12-20T00:00:00.000Z" },
+  mt_quota: { limit: 600000, used: 1842, resets_at: "2026-12-20T00:00:00.000Z" },
   credits: { plan: 94, purchased: 5000, period_end: "2027-01-01T00:00:00.000Z" },
 };
 
@@ -431,6 +461,7 @@ const tags: Json[] = [
   { name: "Projects", description: "Projects, their settings and translation progress." },
   { name: "API keys", description: "Project API keys: credentials bound to one project and limited by scopes." },
   { name: "Languages", description: "Languages of a project. One of them is the base (source) language." },
+  { name: "Glossary", description: "Words that are translated one way everywhere, or never. Machine translation follows them." },
   { name: "Keys", description: "Translation keys, addressed by name and namespace." },
   {
     name: "Translations",
@@ -485,7 +516,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, seat_suspended, not_found,",
               "conflict, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
-              "mt_unavailable, storage_unavailable or internal.",
+              "mt_unavailable, storage_unavailable, database_unavailable or internal.",
             ),
             examples: ["validation"],
           },
@@ -612,11 +643,16 @@ const schemas: Record<SchemaName, JsonObject> = {
       site: {
         ...nullable({
           type: "object",
-          required: ["operator", "contact", "country"],
+          required: ["operator", "contact", "country", "status_url"],
           properties: {
             operator: { type: "string", description: "The person or company the terms of this instance are with." },
             contact: { type: ["string", "null"], description: "Where people write to them; null when it is not set." },
             country: { type: ["string", "null"], description: "The country whose law applies; null when it is not set." },
+            status_url: {
+              type: ["string", "null"],
+              format: "uri",
+              description: "The page that says whether this instance works; null when it is not set.",
+            },
           },
         }),
         description: text(
@@ -994,11 +1030,15 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   Project: {
     type: "object",
-    required: ["id", "slug", "name", "auto_mt", "languages", "key_count", "access", "role", "owner"],
+    required: ["id", "slug", "name", "about", "auto_mt", "languages", "key_count", "access", "role", "owner"],
     properties: {
       id: UUID,
       slug: { type: "string" },
       name: { type: "string" },
+      about: {
+        type: "string",
+        description: "What the app is, who uses it and how it speaks to them. Machine translation reads it. Empty when not set.",
+      },
       auto_mt: {
         type: "boolean",
         description: "When true, base-language edits are machine translated into empty target languages.",
@@ -1034,6 +1074,14 @@ const schemas: Record<SchemaName, JsonObject> = {
     minProperties: 1,
     properties: {
       name: { type: "string", minLength: 1, maxLength: 200, description: "New project name. Only the owner can rename." },
+      about: {
+        type: ["string", "null"],
+        maxLength: ABOUT_MAX_LENGTH,
+        description: text(
+          "What the app is, who uses it and how it speaks to them, for machine translation, such as: A bus ticket app",
+          "for students. Friendly and short. An empty text or null clears it.",
+        ),
+      },
       auto_mt: {
         type: "boolean",
         description: text(
@@ -1189,6 +1237,68 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
 
   // ----- keys -----
+  Glossary: {
+    type: "object",
+    required: ["data", "limit"],
+    properties: {
+      data: { ...arrayOf(schemaRef("GlossaryEntry")), description: "Every entry, by term." },
+      limit: { ...COUNT, description: "The most entries a glossary holds." },
+    },
+  },
+  GlossaryEntry: {
+    type: "object",
+    required: ["id", "term", "note", "keep", "translations", "updated_at"],
+    properties: {
+      id: UUID,
+      term: { type: "string", description: "The word or phrase in the base language." },
+      note: { type: "string", description: "What it means, for translators and for machine translation. Empty when not set." },
+      keep: { type: "boolean", description: "When true, the term is never translated, such as the name of a product." },
+      translations: {
+        type: "object",
+        additionalProperties: { type: "string" },
+        description: "How the term is translated, by language tag. Empty when keep is true.",
+        examples: [{ vi: "trạm", de: "Haltestelle" }],
+      },
+      updated_at: TIMESTAMP,
+    },
+  },
+  GlossaryChange: {
+    type: "object",
+    description: "An entry to add or to change. It needs an id or a term.",
+    anyOf: [{ required: ["id"] }, { required: ["term"] }],
+    properties: {
+      id: { type: "string", description: "The entry to change. With an id, term is its new term." },
+      term: { type: "string", minLength: 1, maxLength: TERM_MAX_LENGTH },
+      note: { type: ["string", "null"], maxLength: NOTE_MAX_LENGTH, description: "An empty text or null clears it." },
+      keep: {
+        type: "boolean",
+        description: text(
+          "true: never translated. The translations of the entry go, and none can be given with it (400). An entry",
+          "that has it loses it again when it gets a translation.",
+        ),
+      },
+      translations: {
+        type: "object",
+        additionalProperties: { type: ["string", "null"], maxLength: TERM_MAX_LENGTH },
+        description: text(
+          "By tag of a language of the project, without the base language. Languages that are left out stay; an",
+          "empty text or null takes one away.",
+        ),
+      },
+    },
+  },
+  GlossaryUpdateRequest: {
+    type: "object",
+    minProperties: 1,
+    properties: {
+      set: { ...arrayOf(schemaRef("GlossaryChange")), maxItems: GLOSSARY_MAX_CHANGES },
+      remove: {
+        ...arrayOf({ type: "string", minLength: 1 }),
+        maxItems: GLOSSARY_MAX_CHANGES,
+        description: "IDs or terms of the entries to delete, whatever the case of the letters. One that is not there is no error.",
+      },
+    },
+  },
   KeyName: {
     type: "string",
     minLength: 1,
@@ -1447,7 +1557,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             skipped_keys: {
               ...COUNT,
               description: text(
-                "Changed base-language keys left out: one request queues at most 40 model calls, one per empty",
+                "Changed base-language keys left out: one request queues at most 40 texts, one per empty",
                 "translation. Fill them in with POST /v1/projects/{slug}/translate.",
               ),
             },
@@ -1768,7 +1878,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       language: { type: "string" },
       namespace: { type: "string" },
       translated: { ...COUNT, description: "Translations written by this call." },
-      failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model returned no text for, or a text that no app could read. Nothing is stored for them." },
+      failed_keys: { ...arrayOf({ type: "string" }), description: "Keys the model gave no answer for that an app could show, for example because it lost a placeholder. Nothing is stored for them." },
       deferred_keys: {
         ...arrayOf({ type: "string" }),
         description: text(
@@ -1784,12 +1894,13 @@ const schemas: Record<SchemaName, JsonObject> = {
       mt_quota: {
         type: "object",
         description: text(
-          "The instance-wide daily cap on machine translation after this call: characters of source text sent to",
-          "the model today (UTC) and the limit. Once used reaches limit, calls get 429 quota_exceeded until resets_at.",
+          "The daily limit on machine translation after this call, in characters of source text sent to the model",
+          "today (UTC). There are two, one for the account that owns the project and one for the whole instance: this",
+          "is the one with less left. Once used reaches limit, calls get 429 quota_exceeded until resets_at.",
         ),
         required: ["limit", "used", "resets_at"],
         properties: {
-          limit: { ...COUNT, description: "Characters allowed per UTC day (MT_DAILY_CHAR_LIMIT)." },
+          limit: { ...COUNT, description: "Characters allowed per UTC day (ACCOUNT_MT_DAILY_CHAR_LIMIT or MT_DAILY_CHAR_LIMIT)." },
           used: { ...COUNT, description: "Characters sent to the model today." },
           resets_at: { ...TIMESTAMP, description: "The next 00:00 UTC." },
         },
@@ -1798,7 +1909,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: text(
           "The AI credits of the project owner's account after this call, on an instance with plans (null on an",
           "instance without them). A string costs one credit per word of its base text; credits of strings that",
-          "failed, came back empty or could not be stored are given back.",
+          "failed or could not be stored are given back.",
         ),
         anyOf: [
           {
@@ -2817,8 +2928,9 @@ const responses: Record<ResponseName, JsonObject> = {
     description: text(
       "Rate limited (code rate_limited): the caller used up its allowance for a few seconds. Wait the number of",
       "seconds in Retry-After (also details.retry_after), then send the request again. quota_exceeded is a daily",
-      "limit instead: the instance's machine translation characters, or the database rows that the account or the",
-      "whole instance may write. Retry-After then counts down to 00:00 UTC. See Rate limits in the API description.",
+      "limit instead: details.metric is mt_characters for the characters of machine translation and writes for the",
+      "database rows written, and details.scope says whether the account or the whole instance used it up. Retry-After",
+      "then counts down to 00:00 UTC. See Rate limits in the API description.",
     ),
     headers: {
       "Retry-After": { description: "Seconds to wait before sending the request again.", schema: { type: "integer", minimum: 1 } },
@@ -2839,14 +2951,14 @@ const responses: Record<ResponseName, JsonObject> = {
       dailyMachineTranslation: errorExample(
         "Daily machine translation limit",
         "quota_exceeded",
-        "Machine translation is paused until 00:00 UTC: this instance's daily limit of 300,000 characters is used up.",
-        { retry_after: 20512, limit: 300000, used: 300000, resets_at: "2026-12-20T00:00:00.000Z" },
+        "Machine translation is paused until 00:00 UTC: the daily limit of 600,000 characters for the account that owns this project is used up.",
+        { retry_after: 20512, metric: "mt_characters", scope: "account", limit: 600000, used: 600000, resets_at: "2026-12-20T00:00:00.000Z" },
       ),
       dailyWrites: errorExample(
         "Daily write budget",
         "quota_exceeded",
         "Your account has used its daily budget of 200,000 database rows written. Changes are paused until 00:00 UTC; reading still works.",
-        { retry_after: 20512, scope: "account", limit: 200000, used: 200143, resets_at: "2026-12-20T00:00:00.000Z" },
+        { retry_after: 20512, metric: "writes", scope: "account", limit: 200000, used: 200143, resets_at: "2026-12-20T00:00:00.000Z" },
       ),
     }),
   },
@@ -3049,6 +3161,12 @@ const responses: Record<ResponseName, JsonObject> = {
       ),
     }),
   },
+  DatabaseUnavailable: {
+    description: "The database did not answer (code database_unavailable), so most of the API does not work now.",
+    content: errorContent({
+      noAnswer: errorExample("No answer", "database_unavailable", "The database does not answer"),
+    }),
+  },
   StorageUnavailable: {
     description: "This instance has no R2 bucket bound for screenshots (code storage_unavailable).",
     content: errorContent({
@@ -3057,8 +3175,8 @@ const responses: Record<ResponseName, JsonObject> = {
   },
   MachineTranslationFailed: {
     description: text(
-      "The first call to the translation model failed (code mt_unavailable). Retry later. details.key names the",
-      "string; when only that one fails, pass it over with skip_keys.",
+      "The translation model did not answer (code mt_unavailable), and nothing was stored. Retry later. details.key",
+      "names the first string of the call; when the calls without it work, pass it over with skip_keys.",
     ),
     content: errorContent({
       modelError: errorExample(
@@ -3069,9 +3187,10 @@ const responses: Record<ResponseName, JsonObject> = {
     }),
   },
   MachineTranslationUnavailable: {
-    description: "This instance has no Workers AI binding (code mt_unavailable).",
+    description: "This instance has no Workers AI binding, or a daily limit of 0 turns machine translation off (code mt_unavailable).",
     content: errorContent({
       noBinding: errorExample("No AI binding", "mt_unavailable", "Workers AI binding is not configured"),
+      off: errorExample("Turned off", "mt_unavailable", "Machine translation is turned off on this instance (MT_DAILY_CHAR_LIMIT is 0)"),
     }),
   },
   PlanLimit: {
@@ -3261,6 +3380,20 @@ const paths: JsonObject = {
       description: "Returns ok and the version of this locodeck instance. Use it as a liveness probe. No side effects.",
       access: PUBLIC,
       responses: { "200": jsonResponse("The service is up.", schemaRef("Health"), { ok: true, version: VERSION }) },
+    }),
+  },
+  "/v1/health/db": {
+    get: operation({
+      operationId: "getDatabaseHealth",
+      tag: "Health",
+      summary: "Check the database",
+      description: text(
+        "Reads from the database and returns ok, or 503 when it does not answer. GET /v1/health answers without the",
+        "database, so together they tell which of the two is down. No side effects.",
+      ),
+      access: PUBLIC,
+      extraResponses: { "503": responseRef("DatabaseUnavailable") },
+      responses: OK_RESPONSE,
     }),
   },
   "/v1/openapi.json": {
@@ -3874,6 +4007,7 @@ const paths: JsonObject = {
           id: PROJECT_ID,
           slug: "demo-app",
           name: "Demo App",
+          about: "A bus ticket app for students. Friendly and short.",
           auto_mt: false,
           languages: [
             { tag: "en", name: "English", is_base: true },
@@ -3891,12 +4025,12 @@ const paths: JsonObject = {
       tag: "Projects",
       summary: "Update project settings",
       description: text(
-        "Renames the project and/or turns auto_mt on or off. Send at least one of the two fields; an empty name",
-        "counts as absent. The slug cannot be changed. Members of the owner's team may turn auto_mt on or off;",
-        "renaming takes the owner (403 forbidden otherwise). Idempotent.",
+        "Renames the project, says what its app is (about) or turns auto_mt on or off. Send at least one of these",
+        "fields; an empty name counts as absent. The slug cannot be changed. Members of the owner's team may change",
+        "about and auto_mt; renaming takes the owner (403 forbidden otherwise). Idempotent.",
       ),
       access: USER_ONLY,
-      requestBody: jsonBody("ProjectUpdateRequest", { auto_mt: true }),
+      requestBody: jsonBody("ProjectUpdateRequest", { about: "A bus ticket app for students. Friendly and short.", auto_mt: true }),
       errors: [400, 403, 404],
       responses: OK_RESPONSE,
     }),
@@ -4109,13 +4243,52 @@ const paths: JsonObject = {
       tag: "Languages",
       summary: "Delete a language",
       description: text(
-        "Deletes the language with all its translations and their history. Cannot be undone.",
+        "Deletes the language with all its translations, their history and its words in the glossary. Cannot be undone.",
         "The base language cannot be deleted (409); make another language the base first. On an instance with",
         "plans, the words of its translations no longer count for the project's owner.",
       ),
       access: projectKey("write"),
       errors: [404, 409],
       responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/glossary": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "getGlossary",
+      tag: "Glossary",
+      summary: "Get the glossary",
+      description: text(
+        "Returns the whole glossary, by term: the words that are translated one way everywhere, or never.",
+        "Machine translation follows it. No side effects.",
+      ),
+      access: projectKey("read"),
+      errors: [404],
+      responses: { "200": jsonResponse("The glossary.", schemaRef("Glossary"), EXAMPLE_GLOSSARY) },
+    }),
+    patch: operation({
+      operationId: "updateGlossary",
+      tag: "Glossary",
+      summary: "Change the glossary",
+      description: text(
+        "Removes entries, then adds or changes others, all in one transaction: when the request fails, nothing is",
+        "written. In set, an entry with an id changes that one, also its term. Without an id it goes by its term,",
+        "whatever the case of the letters: it changes the entry that is there, which keeps its spelling, or adds a new",
+        "one. Fields that are left out stay, and translations are merged by language. Two entries cannot have the same",
+        "term (409), and unknown languages and ids return 404. Texts that are translated already do not change.",
+        "Glossary words count toward no plan. Idempotent. Returns the glossary as GET does; data is empty for a",
+        "credential without the read scope.",
+      ),
+      access: projectKey("write"),
+      requestBody: jsonBody("GlossaryUpdateRequest", {
+        set: [
+          { term: "stop", note: "where a bus halts", translations: { vi: "trạm" } },
+          { term: "Night Pass", keep: true },
+        ],
+        remove: ["ticket office"],
+      }),
+      errors: [400, 404, 409],
+      responses: { "200": jsonResponse("The glossary after the change.", schemaRef("Glossary"), EXAMPLE_GLOSSARY) },
     }),
   },
   "/v1/projects/{slug}/keys": {
@@ -4288,7 +4461,8 @@ const paths: JsonObject = {
         "translated. Idempotent: changed is false when nothing changed. A change is recorded in the history and",
         "fires translation.updated. When the project has auto_mt on and this is the base language, empty",
         "translations in the other languages are machine translated in the background (only for user PATs and",
-        "API keys that also have the translate scope). On an instance with plans, a text that would take the",
+        "API keys that also have the translate scope). That work ends about half a minute after the response:",
+        "languages it did not reach stay missing, for POST /v1/projects/{slug}/translate. On an instance with plans, a text that would take the",
         "project owner's words over the plan's limit gets 402 plan_limit and is not saved; texts that keep or",
         "lower the words, such as shorter or empty ones, are always saved. Background machine translation",
         "spends the owner's AI credits and stops quietly when they or the words run out.",
@@ -4325,7 +4499,7 @@ const paths: JsonObject = {
         "the request again. Idempotent: unchanged texts keep their review state and changed texts become",
         "translated. Changes are recorded in the history, and each language and namespace fires import.completed.",
         "When the project has auto_mt on and the credential may translate, changed base-language texts are",
-        "machine translated in the background, up to 40 model calls per request, one per empty translation:",
+        "machine translated in the background, up to 40 texts per request, one per empty translation:",
         "auto_mt says how many keys were queued and how many were left out. On an instance with plans, a batch",
         "that would take the project owner's words over the plan's limit gets 402 plan_limit and writes nothing;",
         "background machine translation spends the owner's AI credits and stops quietly when they run out.",
@@ -4799,24 +4973,26 @@ const paths: JsonObject = {
       tag: "Machine translation",
       summary: "Machine translate missing translations",
       description: text(
-        "Fills translations of the target language from the base language with Workers AI",
-        "(@cf/meta/m2m100-1.2b). Without keys it takes up to limit keys of the namespace whose target text is",
+        `Fills translations of the target language from the base language with Workers AI (${MODEL}).`,
+        "The model reads each key's description, what the project says about its app (about) and the glossary, and it",
+        "follows the glossary. Without keys it takes up to limit keys of the namespace whose target text is",
         "missing and whose base text is not; call it again, with the keys that failed in skip_keys, until",
         "nothing is translated and nothing fails any more. With keys it translates",
         "those keys (when they have base text) and overwrites their existing text. Results are stored with state",
         "translated and mt = 1, recorded in the history and announced with translate.completed when at least one",
         "text was written.",
-        "Keys the model returned nothing for, or a text with broken braces or plurals, are listed in failed_keys;",
+        "A text is stored only when an app could show it: with the placeholders and tags of the base text, every plural",
+        "form its language needs, and the glossary's untranslated terms. The other keys are listed in failed_keys and",
         "nothing is stored for them. Returns 400 when the target is the base",
         "language and 409 when the project has no base language.",
-        "The source text sent to the model counts against a daily limit for the whole instance (mt_quota in the",
-        "result): a call translates the keys that still fit and lists the others in deferred_keys, and once",
-        "nothing fits it returns 429 quota_exceeded until 00:00 UTC. With the limit set to 0, machine",
-        "translation is off and calls return 503.",
+        "The source text sent to the model counts against two daily limits, one for the account that owns the project",
+        "and one for the whole instance (mt_quota in the result is the one with less left): a call translates the keys",
+        "that still fit and lists the others in deferred_keys, and once nothing fits it returns 429 quota_exceeded until",
+        "00:00 UTC. With either limit set to 0, machine translation is off and calls return 503.",
         "On an instance with plans, each string costs the project owner's AI credits, one per word of its base",
         "text, taken before the model is called: a call translates the strings that fit the credits left and",
         "lists the others in deferred_keys, and when none fits it returns 402 plan_limit without calling the",
-        "model. Credits of strings that failed or came back empty or broken are given back, and all of them when the",
+        "model. Credits of strings that failed are given back, and all of them when the",
         "output would take the owner's words over the plan's limit (402 plan_limit, nothing stored). credits in",
         "the result is the balance after the call (null without plans).",
       ),
@@ -5808,7 +5984,7 @@ function describeApi(origin: string): string {
       "`seat_suspended` (403, see Teams),",
       "`not_found` (404, also for unknown",
       "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `rate_limited` and `quota_exceeded`",
-      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` (503), `read_only` (503, see Rate limits),",
+      "(429), `mt_unavailable` (502 or 503), `storage_unavailable` and `database_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
       "(410) when collecting a sign-in approved in the browser, `expired` (410) and `email_unavailable` (503)",
       "for a password reset or a login code, `wrong_code` (403) and `confirm_access` (409) for a login code,",
@@ -5823,7 +5999,7 @@ function describeApi(origin: string): string {
       "together), the project API key's, or the client address's when the request has no valid credentials.",
       "Reads with a project API key count per client address too, so each visitor of a page that loads",
       "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
-      "adds 1 unit per 20 keys and translations it created or changed, deleting several keys at once 1 per 5 keys,",
+      "adds 1 unit per 20 keys and translations it created or changed, and so does a change of the glossary, deleting several keys at once 1 per 5 keys,",
       "machine translation 1 per 2 strings and a screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a",
       "minute per client address, and so are login codes typed in, Google or GitHub, setting a new password and",
       "deleting an account; sign-up, asking for a password reset link or a login code and starting a sign-in",
@@ -5831,9 +6007,10 @@ function describeApi(origin: string): string {
     ),
     text(
       "Over the limit, a call gets 429 `rate_limited` with `Retry-After` (seconds, also in `details.retry_after`):",
-      "wait that long and send it again. The CLI does this by itself. Machine translation also has a daily limit",
-      "for the whole instance, counted in characters of source text: when it is used up, calls get 429",
-      "`quota_exceeded` until 00:00 UTC.",
+      "wait that long and send it again. The CLI does this by itself. Machine translation also has daily limits,",
+      "counted in characters of source text: one for the account that owns the project, 600,000 by default, and one",
+      "for the whole instance, 6,000,000. When one is used up, calls get 429 `quota_exceeded` until 00:00 UTC:",
+      "`details.metric` is `mt_characters` and `details.scope` is `account` or `instance`.",
     ),
     text(
       "Writes have a daily budget too, counted in the database rows they write (table rows and index entries,",
@@ -5841,8 +6018,8 @@ function describeApi(origin: string): string {
       "owner, and one for the whole instance. By default an account may write 200,000 rows a UTC day and the",
       "instance 1,000,000. A new key with its first text writes about 12 rows, a new translation 8, a changed one",
       "4 and an unchanged one none. Once a budget is used up, POST, PUT and PATCH calls get 429 `quota_exceeded`",
-      "(`details.scope` is `account` or `instance`) until 00:00 UTC; reads, exports, deletes, sign-in and sign-out still",
-      "work. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
+      "until 00:00 UTC, with `writes` as `details.metric` and `account` or `instance` as `details.scope`; reads,",
+      "exports, deletes, sign-in and sign-out still work. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
       "read-only and answers 503 `read_only` instead.",
     ),
     "## Plans",

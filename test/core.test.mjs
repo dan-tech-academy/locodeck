@@ -9,14 +9,14 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { STATE, d1 } from "./local-d1.mjs";
-import { bulkUpsertTranslations, writeCells } from "../worker/core.ts";
-import { deleteNotedImages } from "../worker/deletion.ts";
+import { MACHINE, bulkUpsertTranslations, fillCells, writeCells } from "../worker/core.ts";
+import { deleteNotedImages, deleteProjects } from "../worker/deletion.ts";
+import { mtAllowance, mtQuotaExceeded, refundMt, reserveMt } from "../worker/limits.ts";
 import {
   applySubscription,
   countUncountedWords,
   countWords,
   creditMonth,
-  fillWordsStatement,
   forgetWordsCursor,
   getAccountPlan,
   recountWords,
@@ -519,16 +519,31 @@ test("a single upsert that another request takes past the limit before its batch
   assert.equal(stored(db).words_used, base + 8);
 });
 
-test("the words guard in machine translation's fill aborts its batch, and an unlimited plan has none", { skip: NO_SQLITE }, async () => {
-  const db = database();
+test("machine translation fills only cells that are empty as its batch runs, all of them within the words limit or none", { skip: NO_SQLITE }, async () => {
+  // a person saves b while the model is at work, and empties c
+  const db = database((sql, n) => n === 2 && sql.exec("UPDATE translations SET text = 'của người', words = 2 WHERE id = 'cell-b'; UPDATE translations SET text = '', words = 0 WHERE id = 'cell-c'"));
+  for (const key of ["a", "b", "c"]) db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, 'project-1', 'default', ?)").run(`key-${key}`, key);
+  db.sqlite.exec("INSERT INTO translations (id, key_id, language_id, text, words) VALUES ('cell-b', 'key-b', 'lang-vi', '', 0), ('cell-c', 'key-c', 'lang-vi', 'cũ', 1)");
   planRow(db, { words_used: 3 });
-  db.sqlite.exec("INSERT INTO keys (id, project_id, namespace, key) VALUES ('key-1', 'project-1', 'default', 'k')");
-  const fill = (text, words) =>
-    db.prepare("INSERT INTO translations (id, key_id, language_id, text, words) VALUES (?, 'key-1', 'lang-vi', ?, ?)").bind("cell-1", text, words);
-  await assert.rejects(db.batch([fillWordsStatement(db, "user-1", "key-1", "lang-vi", 3, 5), fill("một hai ba", 3)]), /NOT NULL constraint failed: account_plans\.words_used/);
-  assert.deepEqual([stored(db).words_used, Object.keys(cellWords(db)).length], [3, 0]);
-  await db.batch([fillWordsStatement(db, "user-1", "key-1", "lang-vi", 3, null), fill("một hai ba", 3)]);
-  assert.deepEqual([stored(db).words_used, cellWords(db)["k:lang-vi"]], [6, 3]);
+  const cells = ["a", "b", "c"].map((key) => ({ keyId: `key-${key}`, languageId: "lang-vi", text: "một hai ba", words: 3 }));
+  const texts = () => Object.fromEntries(db.sqlite.prepare("SELECT key_id, text FROM translations").all().map((t) => [t.key_id, t.text]));
+
+  await assert.rejects(fillCells(db, cells, MACHINE, { id: "user-1", allowed: 5 }), /NOT NULL constraint failed: account_plans\.words_used/);
+  assert.deepEqual([stored(db).words_used, texts()], [3, { "key-b": "", "key-c": "cũ" }]);
+
+  assert.deepEqual(await fillCells(db, cells, MACHINE, { id: "user-1", allowed: 9 }), [true, false, true]);
+  assert.deepEqual(texts(), { "key-a": "một hai ba", "key-b": "của người", "key-c": "một hai ba" });
+  assert.equal(stored(db).words_used, 9);
+  assert.deepEqual(
+    db.sqlite.prepare("SELECT t.key_id, t.state, t.mt, h.old_text, h.new_text, h.actor_type FROM translation_history h JOIN translations t ON t.id = h.translation_id ORDER BY t.key_id").all().map((h) => Object.values(h)),
+    [["key-a", "translated", 1, null, "một hai ba", "machine"], ["key-c", "translated", 1, "", "một hai ba", "machine"]],
+  );
+
+  // an unlimited plan has no guard, and without plans no words are counted
+  db.sqlite.exec("DELETE FROM translations");
+  await fillCells(db, cells.slice(0, 1), MACHINE, { id: "user-1", allowed: null });
+  await fillCells(db, cells.slice(1, 2).map((cell) => ({ ...cell, words: null })), MACHINE, null);
+  assert.deepEqual([stored(db).words_used, cellWords(db)], [12, { "a:lang-vi": 3, "b:lang-vi": null }]);
 });
 
 test("a write over the plan's words is refused before anything is written; shortening still passes", { skip: NO_SQLITE }, async () => {
@@ -1228,26 +1243,36 @@ test("the hourly cron counts uncounted words in one pass, a chunk a run, and rec
 const NO_ROUTE = NO_SQLITE;
 let routeModules = null;
 if (!NO_ROUTE) {
-  const [{ Hono }, { transferRoutes }, { catalogRoutes }, { billingRoutes }] = await Promise.all([
+  const [{ Hono }, { transferRoutes }, { catalogRoutes }, { glossaryRoutes }, { billingRoutes }] = await Promise.all([
     import("hono"),
     import("../worker/routes/transfer.ts"),
     import("../worker/routes/catalog.ts"),
+    import("../worker/routes/glossary.ts"),
     import("../worker/billing.ts"),
   ]);
-  routeModules = { Hono, transferRoutes, catalogRoutes, billingRoutes };
+  routeModules = { Hono, transferRoutes, catalogRoutes, glossaryRoutes, billingRoutes };
 }
 
-// Workers AI as the route calls it: the answer for a source text, `vi: <text>` unless `answers`
-// gives another, or an Error to throw. `calls` lists the texts sent.
+// Workers AI as worker/translate.ts calls it: `vi: <text>` for each text, unless `answers` has another one
+// for it: "" for none, or a function that is told the language. An Error in place of `answers` is what
+// every call fails with. `calls` lists what each call was asked: its entries, and the instructions.
 function model(answers = {}) {
   const calls = [];
   return {
     calls,
-    async run(_name, input) {
-      calls.push(input.text);
-      const answer = input.text in answers ? answers[input.text] : `vi: ${input.text}`;
-      if (answer instanceof Error) throw answer;
-      return { translated_text: answer };
+    // the texts that were sent, each once: the engine asks again for those without a good answer
+    texts: () => [...new Set(calls.flatMap(({ entries }) => entries.map(({ text }) => text)))],
+    async run(_name, { messages: [system, user] }) {
+      const entries = JSON.parse(user.content);
+      const [, language] = /([\w-]+)\)?, as a native speaker/.exec(system.content);
+      calls.push({ entries, language, instructions: system.content });
+      if (answers instanceof Error) throw answers;
+      const translations = [];
+      for (const { n, text } of entries) {
+        const answer = answers[text] ?? `vi: ${text}`;
+        translations.push({ n, text: typeof answer === "function" ? await answer(language) : answer });
+      }
+      return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
     },
   };
 }
@@ -1313,7 +1338,7 @@ async function inProject(routes, db, ai, method, path, body) {
     { ...BILLING, DB: db, AI: ai },
     { waitUntil: (promise) => background.push(promise), passThroughOnException() {} },
   );
-  await Promise.all(background);
+  while (background.length) await Promise.all(background.splice(0));
   return { status: res.status, body: await res.json() };
 }
 const translate = (db, ai, body = { language: "vi" }) => inProject(routeModules.transferRoutes, db, ai, "POST", "/translate", body);
@@ -1325,7 +1350,12 @@ const machineCells = (db) =>
       .all()
       .map((r) => [r.key, r.text]),
   );
-const charsUsed = (db) => db.sqlite.prepare("SELECT COALESCE(SUM(used), 0) AS n FROM usage_daily WHERE metric = 'mt_chars'").get().n;
+// today's characters, which the instance and the project's owner count alike
+const charsUsed = (db) => {
+  const used = (metric) => db.sqlite.prepare("SELECT COALESCE(SUM(used), 0) AS n FROM usage_daily WHERE metric = ?").get(metric).n;
+  assert.equal(used("mt_chars"), used("mt_chars:user:user-1"));
+  return used("mt_chars");
+};
 
 test("machine translation gives back the credits it holds when the day's characters cannot be reserved", { skip: NO_ROUTE }, async () => {
   const db = database();
@@ -1344,19 +1374,19 @@ test("machine translation gives back every credit when a database error after th
   const db = database();
   translatable(db);
   const ai = model();
-  const res = await translate(failing(db, (sql, n) => sql.startsWith("SELECT used FROM usage_daily") && n === 1), ai);
+  const res = await translate(failing(db, (sql, n) => sql.startsWith("SELECT metric, used FROM usage_daily") && n === 1), ai);
   assert.equal(res.status, 500, JSON.stringify(res.body));
-  assert.deepEqual(ai.calls, Object.values(SOURCES));
+  assert.deepEqual(ai.texts(), Object.values(SOURCES));
   assert.deepEqual(balances(db), { plan_credits: 4, purchased_credits: 10 });
   assert.deepEqual(machineCells(db), {});
   assert.equal(charsUsed(db), Object.values(SOURCES).join("").length);
 });
 
 test("machine translation keeps the credits of the strings it stored, gives back the rest, and reports the balance after that", { skip: NO_ROUTE }, async () => {
-  // b fails and c comes back empty; a is stored
+  // b and c get no answer; a is stored
   const db = database();
   translatable(db);
-  const ai = model({ [SOURCES.b]: new Error("model overloaded"), [SOURCES.c]: "" });
+  const ai = model({ [SOURCES.b]: "", [SOURCES.c]: "" });
   const res = await translate(db, ai);
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual([res.body.translated, res.body.failed_keys], [1, ["b", "c"]]);
@@ -1366,10 +1396,10 @@ test("machine translation keeps the credits of the strings it stored, gives back
   assert.deepEqual(res.body.credits, { plan: 2, purchased: 10, period_end: stored(db).period_end });
   assert.equal(res.body.mt_quota.used, SOURCES.a.length, "the characters of b and c went back too");
 
-  // the first string fails: 502, and every credit and character goes back
+  // the model fails: 502, and every credit and character goes back
   const down = database();
   translatable(down);
-  let failed = await translate(down, model({ [SOURCES.a]: new Error("no backend") }));
+  let failed = await translate(down, model(new Error("no backend")));
   assert.equal(failed.status, 502, JSON.stringify(failed.body));
   assert.equal(failed.body.error.code, "mt_unavailable");
   assert.deepEqual(balances(down), { plan_credits: 4, purchased_credits: 10 });
@@ -1391,12 +1421,11 @@ const BROKEN = "{count, plural, một {# xe} khác}";
 test("a text that no app could show is not stored: its key failed, and its credits and characters go back", { skip: NO_ROUTE }, async () => {
   const db = database();
   translatable(db);
-  // the first one too: the model did answer, so it is not down
   const ai = model({ [SOURCES.a]: BROKEN, [SOURCES.b]: "{n, plural, eins {x} other {y}}" });
   const res = await translate(db, ai);
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual([res.body.translated, res.body.failed_keys, res.body.remaining_missing], [1, ["a", "b"], 2]);
-  assert.deepEqual(ai.calls, Object.values(SOURCES));
+  assert.deepEqual(ai.texts(), Object.values(SOURCES));
   assert.deepEqual(machineCells(db), { c: `vi: ${SOURCES.c}` });
   // c has one word, paid by the plan's credits
   assert.deepEqual(balances(db), { plan_credits: 3, purchased_credits: 10 });
@@ -1428,8 +1457,8 @@ test("strings that fail every time do not keep the ones after them from their tu
   const none = await page({ skip_keys: ["a", "b"] });
   assert.deepEqual([none.status, none.body.translated, none.body.failed_keys], [200, 0, []]);
 
-  // the model has an error for the first string: the call says for which one, so that the next can pass it over
-  const down = await translate(db, model({ [SOURCES.a]: new Error("no backend") }));
+  // the model fails: the call names its first string, so that the next one can pass it over
+  const down = await translate(db, model(new Error("no backend")));
   assert.deepEqual([down.status, down.body.error.details], [502, { key: "a" }]);
 
   for (const skip_keys of ["a", [1], Array.from({ length: 1001 }, (_, i) => `k${i}`)]) {
@@ -1438,23 +1467,230 @@ test("strings that fail every time do not keep the ones after them from their tu
   }
 });
 
-test("automatic translation leaves a language missing when no app could show the text, and gives everything back", { skip: NO_ROUTE }, async () => {
+test("the model gets all texts of a call at once, with their descriptions, the app and the glossary", { skip: NO_ROUTE }, async () => {
   const db = database();
+  translatable(db);
+  db.sqlite.exec(`
+    UPDATE projects SET about = 'A bus app';
+    UPDATE keys SET description = 'On the ticket' WHERE key = 'a';
+    INSERT INTO languages (id, project_id, tag, name, is_base) VALUES ('lang-de', 'project-1', 'de', 'German', 0);
+  `);
+  await setGlossary(db, { set: [{ term: "two", note: "seats", translations: { vi: "hai ghế", de: "zwei" } }, { term: "Five", keep: true }, { term: "seven" }] });
+  const ai = model({ [SOURCES.b]: "ba bốn five" });
+  const res = await translate(db, ai);
+  assert.deepEqual([res.status, res.body.translated], [200, 3], JSON.stringify(res.body));
+  assert.equal(ai.calls.length, 1);
+  const [{ entries, instructions }] = ai.calls;
+  assert.deepEqual(entries, [
+    { n: 0, key: "a", about: "On the ticket", text: SOURCES.a },
+    { n: 1, key: "b", text: SOURCES.b },
+    { n: 2, key: "c", text: SOURCES.c },
+  ]);
+  assert.match(instructions, /^About the app: A bus app$/m);
+  assert.match(instructions, /^- "two" \(seats\): "hai ghế"$/m);
+  assert.match(instructions, /^- "Five": never translate it/m);
+  assert.doesNotMatch(instructions, /zwei|seven/);
+});
+
+// ---------- the daily limits of machine translation ----------
+
+test("characters are taken from the account's limit and the instance's together or not at all, and go back to both", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  const env = { DB: db, ACCOUNT_MT_DAILY_CHAR_LIMIT: "10", MT_DAILY_CHAR_LIMIT: "16" };
+  const used = () => Object.fromEntries(db.sqlite.prepare("SELECT metric, used FROM usage_daily ORDER BY metric").all().map((r) => [r.metric, r.used]));
+  const left = async (owner) => {
+    const { scope, limit, used: taken } = await mtAllowance(env, owner);
+    return [scope, limit, taken];
+  };
+
+  const first = await reserveMt(env, "one", 6);
+  assert.equal(first.chars, 6);
+  assert.deepEqual(used(), { mt_chars: 6, "mt_chars:user:one": 6 });
+  // the instance has 10 left, the account 4
+  assert.equal(await reserveMt(env, "one", 5), null);
+  assert.deepEqual(used(), { mt_chars: 6, "mt_chars:user:one": 6 });
+  assert.deepEqual(await left("one"), ["account", 10, 6]);
+
+  await reserveMt(env, "two", 7);
+  // now the instance has 3 left, and a third account all of its own
+  assert.equal(await reserveMt(env, "three", 4), null);
+  assert.deepEqual(used(), { mt_chars: 13, "mt_chars:user:one": 6, "mt_chars:user:two": 7 });
+  assert.deepEqual(await left("three"), ["instance", 16, 13]);
+  assert.deepEqual(await left("two"), ["account", 10, 7], "as much left as in the instance");
+
+  await refundMt(env, first, 4);
+  assert.deepEqual(used(), { mt_chars: 9, "mt_chars:user:one": 2, "mt_chars:user:two": 7 });
+});
+
+test("a limit of 0 turns machine translation off, and the error names the setting", { skip: NO_SQLITE }, async () => {
+  for (const name of ["ACCOUNT_MT_DAILY_CHAR_LIMIT", "MT_DAILY_CHAR_LIMIT"]) {
+    const env = { DB: database(), [name]: 0 };
+    assert.equal(await reserveMt(env, "one", 1), null);
+    const error = mtQuotaExceeded(await mtAllowance(env, "one"));
+    assert.deepEqual([error.status, error.code, error.message], [503, "mt_unavailable", `Machine translation is turned off on this instance (${name} is 0)`]);
+  }
+});
+
+// ---------- automatic translation ----------
+
+// user-1's project with automatic translation into Vietnamese and Zulu
+function automatic(db, columns = {}) {
   db.sqlite.exec(`
     UPDATE projects SET auto_mt = 1;
     INSERT INTO languages (id, project_id, tag, name, is_base) VALUES ('lang-zu', 'project-1', 'zu', 'Zulu', 0);
-    INSERT INTO keys (id, project_id, namespace, key) VALUES ('key-1', 'project-1', 'default', 'a');
   `);
-  planRow(db, { plan_credits: 100, purchased_credits: 0, words_used: 0 });
-  // the first language gets a broken text, the second a good one
-  const calls = [];
-  const ai = { run: async (_name, input) => (calls.push(input.target_lang), { translated_text: calls.length === 1 ? BROKEN : "good" }) };
+  planRow(db, { plan_credits: 100, purchased_credits: 0, words_used: 0, ...columns });
+}
+const save = (db, ai, texts) =>
+  inProject(routeModules.catalogRoutes, db, ai, "PUT", "/translations/batch", { items: Object.entries(texts).map(([key, text]) => ({ key, language: "en", text })) });
+const machineTexts = (db) =>
+  db.sqlite
+    .prepare("SELECT l.tag, k.key, t.text FROM translations t JOIN languages l ON l.id = t.language_id JOIN keys k ON k.id = t.key_id WHERE l.is_base = 0 AND t.mt = 1 ORDER BY l.tag, k.key")
+    .all()
+    .map((r) => `${r.tag} ${r.key}: ${r.text}`);
+
+test("automatic translation leaves a language missing when no app could show the text, and gives everything back", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  automatic(db);
+  theirKey(db.sqlite, "a");
+  const ai = model({ "one two": (language) => (language === "vi" ? BROKEN : "good") });
   const res = await inProject(routeModules.catalogRoutes, db, ai, "PUT", "/translations", { key: "a", language: "en", text: "one two" });
   assert.deepEqual([res.status, res.body], [200, { ok: true, changed: true }]);
-  assert.equal(calls.length, 2);
-  const texts = db.sqlite.prepare("SELECT l.tag, t.text FROM translations t JOIN languages l ON l.id = t.language_id WHERE l.is_base = 0").all().map((r) => ({ ...r }));
-  assert.deepEqual(texts, [{ tag: calls[1], text: "good" }]);
+  assert.deepEqual([...new Set(ai.calls.map((call) => call.language))], ["vi", "zu"]);
+  assert.deepEqual(machineTexts(db), ["zu a: good"]);
   assert.deepEqual([balances(db).plan_credits, charsUsed(db)], [98, "one two".length]);
+});
+
+test("automatic translation asks for all new texts of a language at once, and keeps what a person saved meanwhile", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  automatic(db);
+  db.sqlite.exec("INSERT INTO webhooks (id, project_id, url, secret, events, active, created_by) VALUES ('hook-1', 'project-1', 'https://hook.example/', 'x', 'translation.updated', 1, 'user-1')");
+  const sent = [];
+  const { fetch } = globalThis;
+  globalThis.fetch = async (_url, { body }) => (sent.push(JSON.parse(body).data), new Response("ok"));
+  try {
+    const ai = model({
+      "three four five": (language) => {
+        // a translator saves b in Vietnamese while the model is at work
+        if (language === "vi") db.sqlite.exec("INSERT INTO translations (id, key_id, language_id, text, words) SELECT 'theirs', id, 'lang-vi', 'của người', 2 FROM keys WHERE key = 'b'");
+        return `${language}: b`;
+      },
+    });
+    const res = await save(db, ai, SOURCES);
+    assert.deepEqual(res.body.auto_mt, { queued_keys: 3, skipped_keys: 0 }, JSON.stringify(res.body));
+    assert.deepEqual(ai.calls.map(({ language, entries }) => [language, entries.map(({ key }) => key)]), [["vi", ["a", "b", "c"]], ["zu", ["a", "b", "c"]]]);
+  } finally {
+    globalThis.fetch = fetch;
+  }
+  assert.deepEqual(machineTexts(db), ["vi a: vi: one two", "vi c: vi: six", "zu a: vi: one two", "zu b: zu: b", "zu c: vi: six"]);
+  assert.equal(db.sqlite.prepare("SELECT text FROM translations WHERE id = 'theirs'").get().text, "của người");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM translation_history WHERE actor_type = 'machine'").get().n, 5);
+  // 6 source words for each language, of which the 3 of the text that was not stored go back; its
+  // characters do not, since the model translated it
+  assert.deepEqual([balances(db).plan_credits, charsUsed(db)], [100 - 12 + 3, 2 * Object.values(SOURCES).join("").length]);
+  assert.deepEqual(sent.map(({ language, key }) => `${language} ${key}`).sort(), ["vi a", "vi c", "zu a", "zu b", "zu c"]);
+  assert.deepEqual(sent.find(({ key, language }) => key === "a" && language === "vi"), { key: "a", namespace: "default", language: "vi", text: "vi: one two", state: "translated" });
+});
+
+test("automatic translation stops at the owner's credits, words and characters of the day", { skip: NO_ROUTE }, async () => {
+  // 7 credits: all of the first language, and what fits of the second
+  const credits = database();
+  automatic(credits, { plan_credits: 7 });
+  await save(credits, model(), SOURCES);
+  assert.deepEqual(machineTexts(credits), ["vi a: vi: one two", "vi b: vi: three four five", "vi c: vi: six", "zu c: vi: six"]);
+  assert.equal(balances(credits).plan_credits, 0);
+
+  // 8 words are left for translations: "vi: one two" has 3 and "vi: three four five" has 4
+  const words = database();
+  automatic(words, { words_used: FREE_WORDS - 6 - 8 });
+  await save(words, model(), SOURCES);
+  assert.equal(machineTexts(words).length, 2);
+  assert.ok(stored(words).words_used <= FREE_WORDS);
+  assert.equal(stored(words).words_used, Object.values(cellWords(words)).reduce((n, w) => n + w, FREE_WORDS - 6 - 8));
+
+  const chars = database();
+  automatic(chars);
+  chars.sqlite.prepare("INSERT INTO usage_daily (day, metric, used) VALUES (?, 'mt_chars:user:user-1', 599990)").run(new Date().toISOString().slice(0, 10));
+  await save(chars, model(), SOURCES);
+  // 10 characters: "one two", and "six" with it
+  assert.deepEqual(machineTexts(chars), ["vi a: vi: one two", "vi c: vi: six"]);
+  assert.equal(chars.sqlite.prepare("SELECT used FROM usage_daily WHERE metric = 'mt_chars:user:user-1'").get().used, 600_000);
+});
+
+test("automatic translation gives back what it holds when the model fails", { skip: NO_ROUTE }, async () => {
+  const db = database();
+  automatic(db);
+  const res = await save(db, model(new Error("no backend")), SOURCES);
+  assert.equal(res.status, 200);
+  assert.deepEqual([machineTexts(db), balances(db).plan_credits, charsUsed(db)], [[], 100, 0]);
+});
+
+test("automatic translation is over before Cloudflare ends it, also when the model never answers", { skip: NO_ROUTE }, async (t) => {
+  const db = database();
+  automatic(db);
+  db.sqlite.exec("INSERT INTO languages (id, project_id, tag, name, is_base) SELECT 'lang-' || value, 'project-1', value, value, 0 FROM json_each('[\"de\", \"fr\", \"ja\", \"ko\", \"pl\", \"sv\"]')");
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  let asked = 0;
+  let over = false;
+  const done = save(db, { run: () => (asked++, new Promise(() => {})) }, SOURCES).finally(() => (over = true));
+  let seconds = 0;
+  for (; !over && seconds < 60; seconds++) {
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1000);
+  }
+  await done;
+  assert.ok(seconds <= 28, `it took ${seconds} seconds`);
+  // six languages side by side, each asked for twice; the other two did not begin
+  assert.equal(asked, 12);
+  assert.deepEqual([machineTexts(db), balances(db).plan_credits, charsUsed(db)], [[], 100, 0]);
+});
+
+// ---------- glossary ----------
+
+const setGlossary = (db, body) => inProject(routeModules.glossaryRoutes, db, model(), "PATCH", "/glossary", body);
+const entryOf = (res, term) => res.body.data.find((entry) => entry.term === term);
+// another request adds an entry, as worker/routes/glossary.ts does
+const theirEntry = (db, term, note = "theirs") => {
+  db.prepare("UPDATE projects SET glossary_revision = glossary_revision + 1").run();
+  db.prepare("INSERT INTO glossary_terms (id, project_id, term, note) VALUES (?, 'project-1', ?, ?)").run(`their-${term}`, term, note);
+};
+
+test("a glossary change that another request overtakes is made to the glossary as it is by then", { skip: NO_ROUTE }, async () => {
+  // the first batch reads and the second writes: they add the same term in between, in other letters
+  const db = database((sqlite, batch) => batch === 2 && theirEntry(sqlite, "ĐÈN"));
+  const res = await setGlossary(db, { set: [{ term: "đèn", translations: { vi: "đèn" } }, { term: "ga" }] });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(db.batches(), 4, "read, refused, read again, written");
+  const { id, note, translations } = entryOf(res, "ĐÈN");
+  assert.deepEqual([id, note, translations], ["their-ĐÈN", "theirs", { vi: "đèn" }]);
+  assert.equal(res.body.data.length, 2);
+
+  // others that never stop: 409, and nothing of the change is there
+  const busy = database((sqlite, batch) => batch % 2 === 0 && theirEntry(sqlite, `their ${batch}`));
+  const refused = await setGlossary(busy, { set: [{ term: "mine" }] });
+  assert.deepEqual([refused.status, refused.body.error.code], [409, "conflict"]);
+  assert.equal(busy.sqlite.prepare("SELECT COUNT(*) AS n FROM glossary_terms WHERE term = 'mine'").get().n, 0);
+});
+
+test("a language that is deleted while the glossary gets texts in it leaves none behind", { skip: NO_ROUTE }, async () => {
+  const db = database((sqlite, batch) => {
+    if (batch !== 2) return;
+    sqlite.exec("UPDATE projects SET glossary_revision = glossary_revision + 1; DELETE FROM languages WHERE id = 'lang-vi'");
+  });
+  const res = await setGlossary(db, { set: [{ term: "ga", translations: { vi: "ga" } }] });
+  assert.deepEqual([res.status, res.body.error.code], [404, "not_found"]);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM glossary_terms").get().n, 0);
+});
+
+test("a deleted project leaves nothing of its glossary, also where the database does not cascade", { skip: NO_ROUTE }, async () => {
+  for (const scope of [{ projectId: "project-1" }, { ownerId: "user-1" }]) {
+    const db = database();
+    await setGlossary(db, { set: [{ term: "ga", translations: { vi: "ga" } }, { term: "locodeck", keep: true }] });
+    db.sqlite.exec("PRAGMA foreign_keys = OFF");
+    await db.batch(deleteProjects(db, scope));
+    const left = db.sqlite.prepare("SELECT (SELECT COUNT(*) FROM glossary_terms) + (SELECT COUNT(*) FROM glossary_translations) AS n").get().n;
+    assert.equal(left, 0);
+  }
 });
 
 test("the checks of a language go on past a text that cannot be read", { skip: NO_ROUTE }, async () => {

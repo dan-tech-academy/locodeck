@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { extractPluralBlocks, extractVars, formatIcu, otherCases, usableAnswer, validateIcu } from "../worker/icu.ts";
+import { extractPluralBlocks, extractVars, formatIcu, otherCases, validateIcu } from "../worker/icu.ts";
 import { qaPair } from "../worker/qa.ts";
 
 // Locodeck.t of the SDK, for a text and its values in a language. The page it runs in is empty.
@@ -151,25 +151,8 @@ test("reading a long hostile text takes no time", () => {
   for (const text of ["{a,select,b{".repeat(8000) + "}}".repeat(8000), "{a,plural,other{".repeat(6000) + "}}".repeat(6000), "'{".repeat(50_000), "''{".repeat(30_000), `{a,select,${"b ".repeat(50_000)}{x}}`, "<x ".repeat(30_000), `<x${' a="{"'.repeat(15_000)}`, '<g id="1">'.repeat(10_000), "</g>".repeat(25_000)]) {
     const start = performance.now();
     qaPair(text, text, "ar");
-    usableAnswer(text, text);
     assert.ok(performance.now() - start < 2000, `${text.slice(0, 20)} took ${Math.round(performance.now() - start)} ms`);
   }
-});
-
-// ---------- machine translation ----------
-
-test("an answer of the model that no app could show counts as none", () => {
-  for (const text of ["Xin chào {name}", "{n, plural, =0 {không} one {một} other {# xe}}", "l'{name}"]) assert.equal(usableAnswer(text, text), text);
-  for (const text of [undefined, "", "{name", "{count, plural, one {%d x} other}", "{n, plural, eins {x} other {y}}", "{n, plural, one {x} andere {y}}", "{n, selectordinal, erste {x} other {y}}", "{g, select, er {x} sie {y}}"]) {
-    assert.equal(usableAnswer(text, "Hello"), "", String(text));
-  }
-  // the tags have to be those of the source, in any order
-  const source = 'Hi <g id="1">you</g> <x id="2"/>';
-  assert.equal(usableAnswer('<x id="2"/> <g id="1">bạn</g> ơi', source), '<x id="2"/> <g id="1">bạn</g> ơi');
-  for (const text of ["Chào bạn", 'Chào <g id="1">bạn</g> <x id="2"/ >', 'Chào <g id="1">bạn <x id="2"/>', 'Chào <g id="1">bạn</g> <x id="3"/>']) {
-    assert.equal(usableAnswer(text, source), "", text);
-  }
-  assert.equal(usableAnswer('Chào <x id="1"/>', "Hi"), "");
 });
 
 // ---------- checks ----------

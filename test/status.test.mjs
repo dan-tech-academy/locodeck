@@ -330,14 +330,15 @@ test("a long list of outages is cut, and the page says where the rest is", () =>
   assert.equal(facts.state, "good", "a service that is no longer checked is not shown");
 });
 
-test("the page brings all it needs, runs no script and escapes its settings", () => {
+test("the page brings all it needs, its one script included, and escapes its settings", () => {
   const page = statusPage(null, { TARGET: "https://app.example.com/deep", CONTACT: 'a"><script>alert(1)</script>@example.com' }, NOON);
-  assert.ok(!/<script|\sstyle=|\son\w+=/i.test(page));
+  assert.deepEqual(page.match(/<script[^>]*>[^<]*/gi), ['<script type="module" src="/renew.js">']);
+  assert.ok(!/\sstyle=|\son\w+=/i.test(page));
   assert.match(page, /a&quot;&gt;&lt;script&gt;/);
   assert.match(page, /<html lang="en">/);
   assert.match(page, /<title>locodeck status<\/title>/);
   assert.match(page, /<meta name="description" content="[^"]{50,160}"/);
-  assert.match(page, /<meta http-equiv="refresh" content="60" \/>/);
+  assert.ok(!page.includes("http-equiv"), "a page that reloads itself interrupts a screen reader");
   // only links lead elsewhere; what the browser loads itself is this Worker's own
   for (const [tag, href] of page.matchAll(/<(?!a )\w+[^>]*\s(?:href|src)="([^"]*)"[^>]*>/g)) assert.match(href, /^\/[^/]/, tag);
   assert.deepEqual([...page.matchAll(/<a [^>]*href="(https:\/\/app[^"]*)"/g)].map(([, href]) => href), ["/", "/docs", "/pricing", "/#/login", "/#/signup"].map((path) => `https://app.example.com${path}`));
@@ -391,7 +392,7 @@ test("without its database the page still opens and says so", async (t) => {
 
 test("it answers its own addresses to GET and HEAD, with the headers of a page nobody may frame", { skip: NO_SQLITE }, async () => {
   const env = envOf();
-  const types = { "/": "text/html", "/status.json": "application/json", "/style.css": "text/css", "/favicon.svg": "image/svg+xml", "/fonts/google-sans-flex-latin.woff2": "font/woff2" };
+  const types = { "/": "text/html", "/status.json": "application/json", "/style.css": "text/css", "/renew.js": "text/javascript", "/favicon.svg": "image/svg+xml", "/fonts/google-sans-flex-latin.woff2": "font/woff2" };
   for (const [path, type] of Object.entries(types)) {
     const [res, head] = [await get(env, path), await get(env, path, { method: "HEAD" })];
     assert.equal(res.status, 200, path);
