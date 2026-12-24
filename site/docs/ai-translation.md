@@ -43,7 +43,10 @@ With each text, the model gets what your project knows about it. There is nothin
 | The memory | Up to 3 approved translations of the same text or of similar ones |
 | Your words | The key, its description, the glossary, the note of the language and what the project says about its app |
 
-The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. Looking at a new one takes about two seconds, so one call looks at about 18 and translates the other strings without theirs.
+The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
+
+- Looking at a new picture takes about two seconds, so a call looks at about 18 of them. It translates the other strings without theirs.
+- An approved translation of the same text is always found. Similar ones are looked up for up to 20 strings a call, and for fewer in accounts with tens of thousands of strings.
 
 ## Tell it about your app
 
