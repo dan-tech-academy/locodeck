@@ -3,7 +3,7 @@
 import { reserveMt, spendMt } from "../limits.ts";
 import { readPicture } from "../pictures.ts";
 import { inList, sql, type Sql } from "../sql.ts";
-import { TooLate } from "../translate.ts";
+import { TooLate, inTime } from "../translate.ts";
 import type { Bindings } from "../types.ts";
 import { isoAt, nowIso } from "../util.ts";
 
@@ -64,10 +64,11 @@ export async function lookAt(
     const wanted = strings.map(({ id }) => newestOf(byString.get(id) ?? []).filter((it) => it.unread));
     const turns = Array.from({ length: EACH_STRING }, (_, turn) => wanted.flatMap((list) => list[turn] ?? []));
     const queue = turns.flat().slice(0, Math.min(PICTURES_AT_MOST, Math.floor(chars / PICTURE_CHARS)));
-    try {
-      if (queue.length) await look(env as Looking, { ownerId, about, baseId }, new Map(strings.map((it) => [it.id, it])), queue, seen, end);
-    } catch {
-      // the translation needs none of it
+    if (queue.length) {
+      const work = look(env as Looking, { ownerId, about, baseId }, new Map(strings.map((it) => [it.id, it])), queue, seen, end);
+      // The model stops in time by itself, but the store or the database can take long too. The translation needs
+      // none of it.
+      await inTime(work, seconds * 1000 + 500).catch(() => {});
     }
   }
   return new Map(
@@ -109,7 +110,8 @@ async function look(
     if (!reservation) return keep(env.DB, now, { said: [], failed: [], left: mine });
     await spendMt(env, reservation, (ai, giveBack) => readAll(env, ai, about, strings, mine, seen, end, now, giveBack));
   };
-  await Promise.all([read(), waitFor(env.DB, pictures.filter(({ id }) => !taken.has(id)), seen, end)]);
+  // where the one fails, the other still has notes
+  await Promise.allSettled([read(), waitFor(env.DB, pictures.filter(({ id }) => !taken.has(id)), seen, end)]);
 }
 
 async function readAll(

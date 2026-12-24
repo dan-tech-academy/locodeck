@@ -129,7 +129,7 @@ test("project create, duplicate slug, get, list", async () => {
 
   const got = await api("/v1/projects/demo-app", { token: state.token });
   assert.equal(got.status, 200);
-  assert.deepEqual(got.body.languages, [{ tag: "en", name: "en", is_base: true, checks: {} }]);
+  assert.deepEqual(got.body.languages, [{ tag: "en", name: "en", is_base: true, checks: {}, note: "" }]);
   assert.equal(got.body.key_count, 0);
   // a signed-in owner may do everything in their project
   assert.deepEqual(got.body.access, { scopes: ["read", "write", "translate"], permission: "manage", languages: null });
@@ -1633,7 +1633,7 @@ test("without an ID a project gets the one of its name, numbered when that is ta
   assert.deepEqual([await named("Metro bus"), await named("Metro bus")], ["metro-bus", "metro-bus-2"]);
   // the project is there under its ID, with its base language
   const second = await api("/v1/projects/metro-bus-2", { token: state.token });
-  assert.deepEqual(second.body.languages, [{ tag: "en", name: "en", is_base: true, checks: {} }]);
+  assert.deepEqual(second.body.languages, [{ tag: "en", name: "en", is_base: true, checks: {}, note: "" }]);
 
   // ten at once, for two accounts: each its own number, and random digits once 2 to 9 are taken
   const other = await api("/v1/auth/signup", { method: "POST", body: { email: "numbered@example.com", password: "password123" } });

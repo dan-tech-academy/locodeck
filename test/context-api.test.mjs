@@ -188,6 +188,31 @@ test("two requests at the same time read a picture once, and both get the note",
   assert.equal(used(db), 150 + 2 * "Pay for it now".length, "and it counts once");
 });
 
+test("what another request sees arrives also when the own pictures fail", options, async () => {
+  const db = core({ pay: { en: "Pay for it now", pictures: ["shot"] }, more: { en: "Something else", ns: "other", pictures: ["bad"] } }, { languages: ["fr"] });
+  const ai = eyes({ shot: () => delay(300, "A button that pays."), bad: new Error("the model is out") });
+  const first = translate(db, ai);
+  await delay(100);
+  const strings = [["pay", "Pay for it now"], ["more", "Something else"]].map(([key, text]) => ({ id: `project-1-${key}`, key, description: "", text }));
+  const { results } = await picturesOf(strings.map(({ id }) => id), "lang-en").on(db).all();
+  const env = { DB: db, AI: ai, SCREENSHOTS: BUCKET };
+  const shown = await lookAt(env, { ownerId: "user-1", about: "", baseId: "lang-en" }, strings, results, { seconds: 6, chars: 10_000 });
+  assert.deepEqual([...shown.values()], [["A button that pays."], []]);
+  await first;
+  assert.deepEqual(ai.looked, ["shot", "bad"]);
+});
+
+test("a store that does not answer holds nothing up for long", options, async () => {
+  const db = core({ pay: { en: "Pay for it now", pictures: ["shot"] } });
+  const strings = [{ id: "project-1-pay", key: "pay", description: "", text: "Pay for it now" }];
+  const { results } = await picturesOf(["project-1-pay"], "lang-en").on(db).all();
+  const env = { DB: db, AI: eyes(), SCREENSHOTS: { get: () => delay(9000, null, { ref: false }) } };
+  const start = Date.now();
+  const shown = await lookAt(env, { ownerId: "user-1", about: "", baseId: "lang-en" }, strings, results, { seconds: 3.1, chars: 10_000 });
+  assert.ok(Date.now() - start < 4500);
+  assert.deepEqual([...shown.values()], [[]]);
+});
+
 test("a picture that cannot be read stops no translation, and is left alone after three tries", options, async () => {
   const db = core({ pay: { en: "Pay for it now", pictures: ["shot"] } });
   const ai = eyes({ shot: new Error("the model is out") });

@@ -754,7 +754,8 @@ test("filling with AI goes past a text the model cannot do, and ends where a lim
 
   const good = model();
   const run = async (name, request) => {
-    if (request.messages[1].content.includes("k121")) throw new Error("too much");
+    // to be translated, not beside the strings that it stands near
+    if (JSON.parse(request.messages[1].content).texts.some(({ key }) => key === "k121")) throw new Error("too much");
     return good.run(name, request);
   };
   const past = await fill(args, { run });
