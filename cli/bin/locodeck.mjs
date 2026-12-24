@@ -20,27 +20,43 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // switches never take the next word as their value: `languages add --base vi` adds vi
 const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes"]);
 
+// flags whose value can be several, with commas between
+const LIST_FLAGS = ["tag", "lang", "keys", "state", "events"];
+
 function parseArgs(argv) {
   const flags = {};
   const positional = [];
+  // Of a flag that comes twice, neither value can be passed over: `--tag old --tag=-keep` is not every string
+  // without the tag keep.
+  let twice = null;
+  const set = (name, value) => {
+    if (Object.hasOwn(flags, name) && flags[name] !== value) twice ??= [name, flags[name], value];
+    flags[name] = value;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       if (eq !== -1) {
-        flags[a.slice(2, eq)] = a.slice(eq + 1);
+        set(a.slice(2, eq), a.slice(eq + 1));
       } else if (BOOLEAN_FLAGS.has(a.slice(2))) {
-        flags[a.slice(2)] = true;
+        set(a.slice(2), true);
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
-        flags[a.slice(2)] = argv[++i];
+        set(a.slice(2), argv[++i]);
       } else {
-        flags[a.slice(2)] = true;
+        set(a.slice(2), true);
       }
     } else {
       positional.push(a);
     }
   }
-  return { flags, positional };
+  return { flags, positional, twice };
+}
+
+function refuseTwice([name, first, second], jsonMode) {
+  const several = LIST_FLAGS.includes(name) && first !== true && second !== true;
+  const how = several ? `. Where it takes several values, put commas between them: --${name}="${first},${second}"` : "";
+  die(`--${name} comes twice, with different values: give it once${how}`, 2, jsonMode);
 }
 
 // ---------- output ----------
@@ -2699,7 +2715,7 @@ const VALUE_FLAGS = [
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
-  const { flags, positional } = parseArgs(argv.slice(1));
+  const { flags, positional, twice } = parseArgs(argv.slice(1));
   const jsonMode = !!flags.json;
   if (!cmd || cmd === "help" || cmd === "--help" || flags.help) {
     process.stdout.write(USAGE);
@@ -2711,6 +2727,7 @@ async function main() {
   }
   const fn = commands[cmd];
   if (!fn) die(`unknown command '${cmd}' (run 'locodeck help')`, 2, jsonMode);
+  if (twice) refuseTwice(twice, jsonMode);
   for (const f of VALUE_FLAGS) if (flags[f] === true) die(`--${f} needs a value`, 2, jsonMode);
   for (const f of PUSH_SWITCHES) {
     if (flags[f] === undefined) continue;
