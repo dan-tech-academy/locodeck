@@ -1532,6 +1532,18 @@ test("Terms and Privacy name who runs the instance, how to reach them and whose 
   }
 });
 
+test("Privacy says what is kept of comments, for how long, and how to stop the emails about them", async () => {
+  const { privacy } = await import("../public/js/views/legal.js");
+  const { NOTIFICATION_DAYS } = await import("../worker/notifications.ts");
+  const site = { operator: "Ana Example", contact: "ana@example.com", country: "Portugal" };
+  const withEmail = String(privacy(site, { email_code: true, providers: [] }));
+  assert.ok(withEmail.includes(`<span>${NOTIFICATION_DAYS}</span>`), "how long notifications are kept");
+  assert.match(withEmail, /A comment stays with its string until somebody deletes it/);
+  assert.match(withEmail, /by email too\. Every such email has a link that stops them/);
+  // an instance that sends no email does not speak of any
+  assert.doesNotMatch(String(privacy(site, { email_code: false, providers: [] })), /by email too/);
+});
+
 test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());
