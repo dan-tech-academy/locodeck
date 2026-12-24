@@ -30,7 +30,7 @@ The line is now a string of your project. Its key comes from the first five word
 
 Below the field are two ways to bring all the texts you have. Later, once you come back to a project with strings, files go in on Files.
 
-- Drop a file: JSON, CSV, PO, XLIFF, or a file from an Android, iOS or Flutter app. Start with the base language. When the name of the file tells its language, as `en.json` does, it goes in at once. Otherwise you are asked which language it is. A file may hold up to 2,000 strings. Split a bigger one, or send it with [`locodeck push`](/docs/cli#large-files).
+- Drop a file: JSON, CSV, PO, XLIFF, or a file from an Android, iOS or Flutter app. Start with the base language. When the name of the file tells its language, as `en.json` does, it goes in at once. Otherwise, or when the project does not have that language, you are asked which one it is. A file may hold up to 2,000 strings. Split a bigger one, or send it with [`locodeck push`](/docs/cli#large-files).
 - Ask your agent: copy one prompt into Claude Code, Cursor, Codex or another coding agent, and it pushes the files your repository already has. See [agent setup](/docs/agent-setup).
 
 From a terminal, `locodeck push` does the same for a whole folder. See [the CLI](/docs/cli).

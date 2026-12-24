@@ -12,7 +12,7 @@ import { join } from "node:path";
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
-const { catalogLanguages, detectLanguage, importFile, languageInName, lookInto, sameLanguage } = await import("../public/js/views/io.js");
+const { catalogLanguages, detectLanguage, importFile, languageInName, lookInto } = await import("../public/js/views/io.js");
 const { translateLine } = await import("../public/js/views/first-line.js");
 const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
@@ -347,10 +347,9 @@ test("a file name tells a language that the project lacks", () => {
   const cases = {
     "vi.json": "vi", "zh-CN.json": "zh-CN", "zh_TW.json": "zh-TW", "zh.json": "zh", "zh-cn.json": "zh-CN", "app_zh_Hant.arb": "zh-Hant", "app.ka.po": "ka",
     "no.json": "no", "app_vi.arb": "vi", "home-de.json": "de", "vi_home.json": "vi", "fil.json": "fil", "pt-br.json": "pt-BR",
-    "strings.xml": null, "messages.po": null, "my-app.json": null, "to-do.json": null, "sign-up.json": null, "main.json": null, "i18n.json": null, "v2.csv": null,
+    "strings.xml": null, "messages.po": null, "my-app.json": null, "to-do.json": null, "sign-up.json": null, "sign-in.json": null, "in.json": "id", "en-GB.json": "en-GB", "main.json": null, "i18n.json": null, "v2.csv": null,
   };
   for (const [name, tag] of Object.entries(cases)) assert.equal(languageInName(name, common), tag, name);
-  assert.deepEqual([["zh-CN", "zh-Hans"], ["zh-TW", "zh-Hans"], ["zh-TW", "zh-Hant"], ["pt-BR", "pt"], ["en", "vi"]].map(([a, b]) => sameLanguage(a, b)), [true, false, true, true, false]);
 });
 
 test("a String Catalog tells its languages, as the project names them", () => {

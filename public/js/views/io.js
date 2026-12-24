@@ -138,20 +138,15 @@ export function detectLanguage(name, tags) {
 const ENDS_IN_LOCALE = /(?:^|-)([a-z]{2}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?)$/;
 const LOWER_LOCALE = /^(?:en|es|fr|pt|zh)-[a-z]{2}$/;
 // The language that a file name names whatever the project has, as a tag, or null: any language that
-// stands there as a locale, or one of `common` where detectLanguage finds it.
+// stands there as a locale, or one of `common` where detectLanguage finds it. The old code for
+// Indonesian counts only alone: sign-in.json is English.
 export function languageInName(name, common) {
   for (const parts of segmentsOf(name)) {
     const segment = parts.join("-");
     const tag = LOWER_LOCALE.test(segment) ? segment : ENDS_IN_LOCALE.exec(segment)?.[1];
-    if (tag && languageNames?.of(tag.slice(0, 2))) return Intl.getCanonicalLocales(tag)[0];
+    if (tag && (tag !== "in" || segment === "in") && languageNames?.of(tag.slice(0, 2))) return Intl.getCanonicalLocales(tag)[0];
   }
   return detectLanguage(name, common);
-}
-
-// Whether two tags are one language in one script, as zh-CN and zh-Hans are and zh-TW is not.
-export function sameLanguage(a, b) {
-  const [x, y] = [a, b].map((tag) => new Intl.Locale(tag).maximize());
-  return x.language === y.language && x.script === y.script;
 }
 
 export const fileInput = html`<input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".json,.csv,.po,.pot,.xlf,.xliff,.xml,.strings,.xcstrings,.arb,application/json,text/csv" data-chooser />`;
