@@ -58,6 +58,7 @@ defineRoute("/developers", view("developers"), { section: "connect" });
 defineRoute("/developers/:tab", view("developers"), { section: "connect" });
 defineRoute("/api", view("api-reference"), { section: "connect" });
 defineRoute("/api/:operationId", view("api-reference"), { section: "connect" });
+defineRoute("/memory", view("memory"), { section: "memory" });
 defineRoute("/billing", view("billing"), { section: "plan" });
 defineRoute("/sign-in", view("sign-in"), { section: "sign-in" });
 defineRoute("/connect/:provider", view("connect"), { layout: "bare" });
