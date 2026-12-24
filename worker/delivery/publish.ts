@@ -9,7 +9,7 @@ import { keysWhere, parseStates, type State } from "../filters.ts";
 import { fileFormat, type FormatId, type LeftOut, type ProjectString } from "../formats/index.ts";
 import { foldAscii, parseTagFilter } from "../key-tags.ts";
 import { addToday, today } from "../limits.ts";
-import { inList, sql } from "../sql.ts";
+import { inList, sql, type Sql } from "../sql.ts";
 import type { Bindings } from "../types.ts";
 import { err, isoAt, nowIso, sha256hex } from "../util.ts";
 import { fileObject, liveObject, versionObject, type Live } from "./serve.ts";
@@ -89,6 +89,12 @@ type Built = { files: Map<string, string>; languages: string[]; strings: number;
 
 const jsonList = (list: string | null): string[] | null => (list === null ? null : (JSON.parse(list) as string[]));
 
+/** The condition on `keys k` for the strings that a delivery has. */
+export function stringsOf(delivery: Delivery): Sql {
+  const namespaces = jsonList(delivery.namespaces);
+  return sql`${namespaces ? sql`k.namespace IN ${inList(namespaces)}` : sql`true`} AND ${keysWhere(delivery.project_id, { tag: parseTagFilter(delivery.tag) })}`;
+}
+
 /** The files that the delivery has now. Those that storage does not have are put there. */
 async function build(db: D1Database, storage: R2Bucket, delivery: Delivery): Promise<Built> {
   const format = fileFormat(delivery.format);
@@ -99,7 +105,7 @@ async function build(db: D1Database, storage: R2Bucket, delivery: Delivery): Pro
   const base = all.results.find((it) => it.is_base);
   const languages = all.results.filter(({ id }) => !chosen || chosen.includes(id));
   const namespaces = jsonList(delivery.namespaces);
-  const where = sql`${keysWhere(delivery.project_id, { tag: parseTagFilter(delivery.tag) })} AND ${namespaces ? sql`k.namespace IN ${inList(namespaces)}` : sql`true`}`;
+  const where = stringsOf(delivery);
   const states = parseStates(delivery.state);
 
   // Every language has the file of every namespace, also an empty one, so that an app never asks for one that is not there

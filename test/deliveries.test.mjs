@@ -84,6 +84,17 @@ test("whatever writes a string brings it to the address", { concurrency: true },
     "a text": async (p) => (await p.ok("PUT", "/translations", { key: "title", language: "vi", text: "Thanh toán" }), { title: "Thanh toán" }),
     "many texts": async (p) => (await p.write({ "default/title": { vi: "Thanh toán" }, "default/new": { vi: "Mới" } }), { title: "Thanh toán", new: "Mới" }),
     "a text that goes": async (p) => (await p.ok("PUT", "/translations", { key: "title", language: "vi", text: "" }), { title: undefined }),
+    "a tool of an agent": async (p) => {
+      const args = { project: p.slug, items: [{ key: "title", language: "vi", text: "Từ công cụ" }] };
+      const res = await fetch(`${BASE}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${owner.token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "set_translations", arguments: args } }),
+      });
+      const text = await res.text();
+      assert.ok(res.ok && !text.includes('"isError":true'), text);
+      return { title: "Từ công cụ" };
+    },
     "an import": async (p) => (await p.ok("POST", "/import", { format: "json", language: "vi", data: { title: "Từ tệp" } }), { title: "Từ tệp" }),
     "a new name": async (p) => (await p.ok("PATCH", "/keys/title", { key: "pay" }), { title: undefined, pay: "Trả tiền" }),
     "the trash": async (p) => (await p.ok("DELETE", "/keys/title"), { title: undefined }),

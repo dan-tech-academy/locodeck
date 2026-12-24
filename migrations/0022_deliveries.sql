@@ -1,4 +1,5 @@
--- Deliveries (worker/delivery/): the strings of a project as files at a public address of their own.
+-- Deliveries (worker/delivery/): the strings of a project as files at a public address of their own. And the
+-- sites that use a project, where people change its texts on the page (worker/routes/sites.ts).
 -- Everything here is new, so apply it before deploying the Worker that reads it: the one before keeps
 -- working on it. Nothing relies on foreign key actions: the batch that deletes a project names these too.
 
@@ -67,4 +68,13 @@ CREATE TABLE delivery_files (
 CREATE TABLE deleted_deliveries (
   key TEXT PRIMARY KEY,
   id TEXT
+) WITHOUT ROWID;
+
+CREATE TABLE project_sites (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  -- as a browser names it: "https://example.com"
+  origin TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  created_by TEXT,
+  PRIMARY KEY (project_id, origin)
 ) WITHOUT ROWID;

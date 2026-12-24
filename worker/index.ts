@@ -5,7 +5,7 @@ import { deleteNotedImages, purgeTrash } from "./deletion.ts";
 import { cleanDeliveries, deleteNotedDeliveries } from "./delivery/clean.ts";
 import { publishDue } from "./delivery/publish.ts";
 import { serveDelivery } from "./delivery/serve.ts";
-import { DeliveryWatch } from "./delivery/watch.ts";
+import { watchOf } from "./delivery/watch.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -20,6 +20,7 @@ import { bulkRoutes } from "./routes/bulk.ts";
 import { trashRoutes } from "./routes/trash.ts";
 import { commentRoutes } from "./routes/comments.ts";
 import { deliveryRoutes } from "./routes/deliveries.ts";
+import { editRoutes, siteRoutes } from "./routes/sites.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { sendDueEmails } from "./notification-emails.ts";
 import { pruneNotifications } from "./notifications.ts";
@@ -100,24 +101,24 @@ app.use("/v1/*", async (c, next) => {
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
-  // An export is a POST when the app's file comes with it. It writes nothing, so it counts as a read.
-  const exportFile = c.req.method === "POST" && /^\/v1\/projects\/[^/]+\/export$/.test(c.req.path);
+  // An export is a POST when the app's file comes with it, and the window for editing on a page asks with one.
+  // They write nothing, so they count as a read.
+  const onlyReads = c.req.method === "POST" && /^\/v1\/(projects\/[^/]+\/export|edit)$/.test(c.req.path);
   // Taking an action back, or strings out of the trash, goes on past the budget, since the action itself may
   // be what used it up. It ends at twice the budget: deleting is never refused, and deleting and bringing
   // back in turns would write without end.
   const bringsBack = c.req.method === "POST" && /^\/v1\/projects\/[^/]+\/(operations\/[^/]+\/undo|trash\/restore)$/.test(c.req.path);
   if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
-    await chargeRequest(c, actor, exportFile ? READ_UNITS : undefined);
+    await chargeRequest(c, actor, onlyReads ? READ_UNITS : undefined);
     // a project API key whose creator has no access to the project now is refused, once counted
     const paused = pausedKeyError(actor);
     if (paused) throw paused;
-    if (actor && !exportFile && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor, { times: bringsBack ? 2 : 1 });
+    if (actor && !onlyReads && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor, { times: bringsBack ? 2 : 1 });
   }
   // The D1 rows this request and its background work write count against today's write budgets, and what they
   // write of a project's strings goes to its deliveries.
-  const slug = /^\/v1\/projects\/([^/]+)\/./.exec(c.req.path)?.[1];
-  const watch = slug ? new DeliveryWatch(c.env, decodeURIComponent(slug), { waitUntil }) : null;
+  const watch = watchOf(c.env, c.req.path, { waitUntil });
   const meter = new WriteMeter(db, writeMetrics(actor), waitUntil, (statement) => watch?.wrote(statement));
   c.set("writeMeter", meter);
   c.env = { ...c.env, DB: meteredDb(db, meter) };
@@ -171,6 +172,8 @@ app.route("/v1/projects", bulkRoutes);
 app.route("/v1/projects", trashRoutes);
 app.route("/v1/projects", commentRoutes);
 app.route("/v1/projects", deliveryRoutes);
+app.route("/v1/projects", siteRoutes);
+app.route("/v1/edit", editRoutes);
 app.route("/v1/projects", webhookRoutes);
 app.route("/v1/projects", projectMemberRoutes);
 app.route("/v1/memory", memoryRoutes);

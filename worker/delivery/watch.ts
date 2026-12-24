@@ -12,7 +12,19 @@ const STRINGS = /\b(?:insert(?:\s+or\s+\w+)?\s+into|update(?:\s+or\s+\w+)?|delet
 // How long a change waits for others, which then go out with it
 const SETTLE_MS = 3000;
 
-export class DeliveryWatch {
+/** For a request that is about one project, by its path. */
+export function watchOf(bindings: Bindings, path: string, ctx: ExecutionCtxLike): DeliveryWatch | null {
+  const [, slug] = /^\/v1\/projects\/([^/]+)\/./.exec(path) ?? [];
+  if (!slug) return null;
+  try {
+    return new DeliveryWatch(bindings, decodeURIComponent(slug), ctx);
+  } catch {
+    // no route finds a project by a path that cannot be read
+    return null;
+  }
+}
+
+class DeliveryWatch {
   private isNew = false;
   private running = false;
   private readonly bindings: Bindings;
