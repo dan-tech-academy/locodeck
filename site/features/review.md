@@ -4,7 +4,7 @@ description: Review translations next to their source, approve them with one sho
 heading: Read it. Approve it. Next.
 label: Review
 summary: See what a person has read.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/review-and-qa, /features/qa-checks, /docs/teams
 art: rows
 ---
@@ -14,7 +14,7 @@ A translation review workflow answers one question: has a person read this text?
 ## Work through a language
 
 1. Open Strings and choose Review. Only texts that nobody approved are left.
-2. Read the translation next to the source. Lost placeholders are marked on the row.
+2. Read the translation next to the source. What [the checks](/features/qa-checks) found stands with it.
 3. Press Ctrl, Shift and Enter to approve, or ⌘, Shift and Enter on a Mac. The next one opens.
 
 Fix a text in the same field first if it needs it; the shortcut saves and approves together.
@@ -43,7 +43,7 @@ An agent can approve as well, with `review_translation` over [MCP](/features/mcp
 
 ## What it does not do
 
-- It does not lock the text. Everyone with access to the project can still edit it.
+- It does not lock the text. Everyone who can translate that language can still edit it.
 - It does not watch the source. When the English text changes, translations approved for the old one stay approved, so read them again.
 - It does not hold back a `pull`. Files get every translation, approved or not.
 
@@ -51,7 +51,7 @@ An agent can approve as well, with `review_translation` over [MCP](/features/mcp
 
 ### Who can approve a translation?
 
-The owner of the project and every member. There is no separate reviewer role.
+The owner of the project, and members with the [right to review](/docs/teams#what-members-can-do) that language.
 
 ### Can I stop a release until everything is approved?
 
@@ -59,7 +59,7 @@ Yes, in your own script. `locodeck stats --json` gives `reviewed` and `total_key
 
 ### Can translators see where a text appears?
 
-Yes, if you add it. Attach a screenshot to a string, or write a note on it such as "button on the stop screen".
+Yes, if you add it. Attach a screenshot to a string, or write a note on it such as "button on the stop screen". AI translation reads both.
 
 ### Do I have to review my English texts?
 

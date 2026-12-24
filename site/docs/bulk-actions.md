@@ -64,8 +64,9 @@ to undo it within 24 hours: locodeck undo be76f075-0fab-449d-ba0f-9fa8cccf4393
 | `approve --lang vi` | Marks translated texts as reviewed | review |
 | `unapprove --lang vi` | Marks reviewed texts as translated | review |
 | `copy en --lang de` | Copies the texts of one language into others, over the ones that are there. `--only-missing` keeps those. | translate |
-| `fill --lang vi,ja` | Writes missing texts with AI, for [credits](/docs/ai-translation#what-it-costs) | translate |
+| `fill --lang vi,ja` | Writes missing texts from [the memory](/docs/translation-memory), and with AI for [credits](/docs/ai-translation#what-it-costs) | translate |
 | `clear --lang vi` | Empties texts | translate |
+| `fix --code space_mismatch --lang vi` | Puts right what [these checks](/docs/review-and-qa#fix-what-has-one-right-answer) find, where there is one right answer | translate |
 | `tag ios,release-2` | Adds tags | edit |
 | `untag release-*` | Takes tags off | edit |
 | `move checkout` | Moves strings to a namespace | edit |

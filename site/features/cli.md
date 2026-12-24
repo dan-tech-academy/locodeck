@@ -45,10 +45,11 @@ Pushing the same files twice reports everything as `unchanged`.
 ## The rest of the job
 
 - `locodeck stats` shows how complete each language is.
-- `locodeck qa --lang ja` lists lost placeholders.
+- `locodeck qa` finds lost placeholders, tags and more in every language, and ends with 1 when there is an error.
 - `locodeck translate --lang ja` fills gaps by machine. It uses your login, or a key with the `translate` scope, which the one from `login --project` does not have. The Fill button in the dashboard does the same.
 - `locodeck review stop.next approve --lang ja` approves one string.
-- `locodeck shot stop.next --file stop.png` pins a screenshot to a string.
+- `locodeck shot stop.next --file stop.png` pins a screenshot to a string, which AI translation looks at too.
+- `locodeck memory import old.tmx` brings the [translation memory](/docs/translation-memory) of another tool.
 
 Each takes `--json`. Exit codes are 0 for done, 1 for an error and 2 for a wrong command.
 

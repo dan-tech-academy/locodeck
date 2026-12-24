@@ -1,6 +1,6 @@
 ---
 title: Glossary: keep names, translate terms your way
-description: Tell AI which words to leave alone and how to translate your own terms in each language. How to add them, what AI does with them, and what no check catches.
+description: Tell AI which words to leave alone and how to translate your own terms. How to add them, what AI does with them, and the check that finds a slip.
 heading: Your words, your way.
 label: Glossary
 summary: Names to keep, terms with one translation.
@@ -31,7 +31,7 @@ When a text holds a word of the glossary, AI gets that word, its note and its tr
 - A translation may change its ending to fit the sentence, as many languages need.
 - Only texts translated from now on follow a change. For one that is there, open it and press Fill.
 
-> No check reports a translation that ignores the glossary, whether AI or a person wrote it. Look for your words when you [review](/docs/review-and-qa).
+The check `glossary_term` reports a translation that uses other words than yours, whether AI or a person wrote it. `locodeck qa` lists them, as a warning unless you [choose otherwise](/docs/review-and-qa#choose-what-matters).
 
 ## In an open text
 

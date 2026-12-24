@@ -20,7 +20,7 @@ One Cloudflare Worker serves the dashboard, the REST API, the MCP server, the CL
 |---|---|---|
 | D1 | Accounts, projects, texts and history | `DB` |
 | R2 | Screenshots | `SCREENSHOTS` |
-| Workers AI | Nothing. It translates with `@cf/google/gemma-4-26b-a4b-it`. | `AI` |
+| Workers AI | Nothing. It translates, looks at screenshots and reads for spelling with `@cf/google/gemma-4-26b-a4b-it`. | `AI` |
 | Email Sending | Nothing. It sends login codes and reset links. | `EMAIL` |
 | Static assets | The dashboard and the SDK | `ASSETS` |
 
@@ -78,6 +78,14 @@ npx wrangler d1 execute locodeck --remote --file migrations/0018_welcome_credits
 An API client that makes projects without a `slug` finds one thing changed in 0.7.0. Where a project with that name got it a 409, it now makes another one, with a number in its ID.
 
 Version 0.8.0 brings rights for each member, tags, bulk actions with undo and the trash. `0019_rights_tags_trash.sql` only adds columns and tables, so apply it before you deploy, as usual. Everyone who is on a team, and every invite that waits, gets the right to manage, which is what members could do until then.
+
+Version 0.9.0 brings the [translation memory](/docs/translation-memory), more [checks](/docs/review-and-qa#qa-checks) and AI translation that reads pictures. `0020_memory_checks_context.sql` adds columns and tables and replaces one index, so apply it before you deploy. The version before it keeps working on it. In projects that you have, the memory fills by itself only where automatic translation was on. Members with the right to manage can change that.
+
+For scripts and for your bill, three things change in 0.9.0:
+
+- `locodeck qa` ends with exit code 1 when it finds an error. Before, it ended with 0 whatever it found. Add `--fail-on never` where a job has to go on as it did. It also stops at a flag it does not know, with exit code 2.
+- `GET /v1/projects/:slug/qa` and `run_qa` also report the new checks, most of them as warnings. Each issue has a `severity`.
+- The first translation of a string with pictures sends them to Workers AI once.
 
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
@@ -188,14 +196,14 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 
 | Setting | Default | What it caps |
 |---|---|---|
-| `ACCOUNT_MT_DAILY_CHAR_LIMIT` | 600000 | Characters of base text that AI translates in a UTC day for the projects of one account |
-| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of Workers AI in December 2026. `0` in this or the one above turns AI translation off, with 503 `mt_unavailable`. |
+| `ACCOUNT_MT_DAILY_CHAR_LIMIT` | 600000 | Characters that AI translates or reads for spelling and grammar in a UTC day for the projects of one account |
+| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of Workers AI in December 2026. `0` in this or the one above turns both off, with 503 `mt_unavailable`. |
 | `ACCOUNT_DAILY_WRITE_LIMIT` | 200000 | Rows that requests for one account write in a UTC day |
 | `DAILY_WRITE_LIMIT` | 1000000 | Rows that all requests write in a UTC day. `0` in this or the one above makes the instance read-only, with 503 `read_only`. |
 | `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |
 | `CODE_EMAIL_DAILY_LIMIT` | 200 | Login codes sent in 24 hours |
 
-- You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial, that was about $0.002 for 1,000 words, so a day at the limit of the instance, about a million words, comes to about $2.
+- You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial, that was about $0.002 for 1,000 words, and about a tenth more where pictures, near strings and the memory go along. So a day at the limit of the instance, about a million words, comes to about $2.
 - Workers AI gives away 10,000 neurons a day, enough for about 50,000 words. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
 - D1 bills every row a write touches, index entries included, and that is what locodeck counts, with the background work a request starts. The defaults keep a month of full days, 30 million rows, inside the 50 million a month of the Workers Paid plan.
 - Undoing an action and restoring keys from the trash go on until twice the budget of an account or of the instance is used, because the action itself may be what used it up.

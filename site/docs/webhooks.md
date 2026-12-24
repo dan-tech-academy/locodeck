@@ -33,8 +33,8 @@ The address starts with `http://` or `https://`, has 1,000 characters at most an
 | `key.updated` | A key was renamed, moved or described | `{key, namespace, previous_key, previous_namespace}` |
 | `key.deleted` | A key went to the trash | `{key, namespace}`, or `{namespace, keys}` when several went at once |
 | `key.restored` | Keys came back from the trash | `{keys}`, a list of `{namespace, key}` with the names they have now |
-| `translation.updated` | One text was saved, approved or rejected, or filled in by automatic translation | `{key, namespace, language, text, state}`, and `review` with `approve` or `reject` |
-| `bulk.completed` | A [bulk action](/docs/bulk-actions) changed something, or was taken back | `{action, operation, languages, matched, changed}`, where `action` is `undo` for the latter |
+| `translation.updated` | One text was saved, approved or rejected, or filled in by automatic translation or the memory | `{key, namespace, language, text, state}`, and `review` with `approve` or `reject` |
+| `bulk.completed` | A [bulk action](/docs/bulk-actions) changed something, or was taken back, or a batch filled translations from [the memory](/docs/translation-memory) | `{action, operation, languages, matched, changed}`, where `action` is `undo` when it was taken back, and `memory` for what the memory filled, with `operation` null |
 | `import.completed` | A file or a batch of texts went in | `language`, `namespace` and the counters, such as `created_keys`, `inserted`, `updated` and `unchanged` |
 | `translate.completed` | An AI run wrote at least one text | The answer of the [AI translation](/docs/ai-translation#call-the-api) call |
 

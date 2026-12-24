@@ -49,7 +49,7 @@ function readingOf(html) {
 const pages = SKIP ? new Map() : new Map(await Promise.all(PATHS.map(async (path) => [path, await get(path)])));
 
 test("every public page answers with its whole text, and says what it is", { skip: SKIP }, () => {
-  assert.equal(PATHS.length, 53);
+  assert.equal(PATHS.length, 54);
   const seen = { title: new Set(), description: new Set() };
   for (const [path, { status, headers, text }] of pages) {
     const page = readingOf(text);

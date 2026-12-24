@@ -30,7 +30,7 @@ Take the text `Open`. In German it is "Öffnen" on a button and "Geöffnet" on t
 | How you translated the same word before | no | yes, it can look it up |
 | That `few` is missing or a placeholder got lost | no | yes, if it runs a check |
 
-locodeck has something in between, and an agent can use either. Its `machine_translate` tool sends the text to a language model with the key, the description, what the project says about the app, and the words of the glossary. It does not see the code or your other translations. With `set_translations`, the agent writes the text itself, after it has read whatever it wanted.
+locodeck has something in between, and an agent can use either. Its `machine_translate` tool sends the text to a language model with the key, the description, its screenshots, the strings near it, similar translations that you approved, what the project says about the app, and the words of the glossary. It does not see the code. With `set_translations`, the agent writes the text itself, after it has read whatever it wanted.
 
 The first is the right choice for a draft of many plain sentences. It is quick and cheap, and somebody reads the result anyway.
 
