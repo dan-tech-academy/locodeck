@@ -29,16 +29,17 @@ Claude and ChatGPT on the web take the same address as a custom connector. You s
 | We say 停留所 for a stop. Remember that. | `update_glossary` |
 | Translate what is missing. | `get_glossary`, `set_translations` |
 | Did you lose a placeholder? | `run_qa` |
+| How did we translate this before? | `search_memory` |
 | Approve the ones I just read. | `review_translation` |
 
-There are 25 tools. One `set_translations` call writes up to 500 texts, all of them or none.
+There are 29 tools. One `set_translations` call writes up to 500 texts, all of them or none.
 
 ## Why let an agent translate
 
-- It can open your code and see which screen a string is on. The built-in [AI translation](/features/ai-translation) sees only the text, its key and what you wrote about it.
+- It can open your code and see which screen a string is on. The built-in [AI translation](/features/ai-translation) sees the screenshots you added and what you wrote about a text, but not your code.
 - It can read [your glossary](/docs/glossary) and the translations you have.
 - It writes plural messages with every form a language needs.
-- It spends no AI credits. Those are for the built-in translation only.
+- Its own translations spend no AI credits. Those are for the built-in translation, and for having AI read texts for spelling.
 
 You still need a reader. An agent makes mistakes too, and its texts wait for [review](/features/review) like any other.
 

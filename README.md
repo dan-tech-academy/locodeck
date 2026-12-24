@@ -12,12 +12,13 @@ Open source translation management for apps. Bring the string files you have, le
 ## What it does
 
 - Files: reads and writes [JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings and .xcstrings, and Flutter .arb](https://locodeck.app/docs/file-formats)
-- AI: [fills what is missing](https://locodeck.app/docs/ai-translation) with Gemma 4 on Workers AI, once or after every change in the dashboard. It reads the key, your notes on it and what you say about your app
+- AI: [fills what is missing](https://locodeck.app/docs/ai-translation) with Gemma 4 on Workers AI, once or after every change in the dashboard. It looks at your screenshots and reads the key, your notes and what you say about your app
+- Memory: [a text you approved once fills the same text in every project](https://locodeck.app/docs/translation-memory), without AI, and TMX files go in and out
 - Glossary: [names that stay as they are, and terms with one translation](https://locodeck.app/docs/glossary)
 - Agents: an [MCP server](https://locodeck.app/docs/mcp) with sign-in for Claude, ChatGPT, Cursor and VS Code, and [one prompt](https://locodeck.app/docs/agent-setup) that sets up an existing repository
 - In your app: [Alt + click a text](https://locodeck.app/docs/in-context-editing) to change it where it stands
 - Automation: a [CLI](https://locodeck.app/docs/cli) without dependencies, a [GitHub Actions workflow](https://locodeck.app/docs/github-actions), a [REST API](https://locodeck.app/docs/rest-api) and signed [webhooks](https://locodeck.app/docs/webhooks)
-- Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, plural forms, spaces and length
+- Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, tags, plural forms, numbers, spelling and more, which can stop a build
 - Many strings at once: [tags, bulk actions with undo, and a trash](https://locodeck.app/docs/bulk-actions) that keeps what was deleted for 30 days
 - People: [teams](https://locodeck.app/docs/teams) where you say what each person can do and in which languages, scoped API keys, and sign-in with a password, a code by email, Google or GitHub
 

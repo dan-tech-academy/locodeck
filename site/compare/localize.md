@@ -32,13 +32,13 @@ Pick Localize (localizejs.com) when you want a whole website or web app translat
 | 20 people, 100,000 words | $180 a month or $1,512 a year on Plus | From $25,000 a year, by quote |
 | What counts | Words stored and people | Content volume, page views, languages, projects and more |
 | How texts get in | String files, CLI, API or typing | A script on your pages, files, CLI or API |
-| AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | Claude, GPT and DeepL, with a quality score |
+| AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Claude, GPT and DeepL, with a quality score |
 | Human translators | No | Yes, billed separately |
-| MCP server | 25 tools | None found in its docs |
+| MCP server | 29 tools | None found in its docs |
 | In-context editing | On texts you mark with `data-lk` | On-Page Editor on your live site |
 | QA | Checks for placeholders, plural forms, braces, spaces and length | A Translation QA step before publishing |
 | Glossary | Every plan, up to 500 words | Yes |
-| Translation memory | No | Yes |
+| [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
 | Self-hosting | MIT, on your Cloudflare account | Cloud-based |
 | Support | Email on every plan, within 2 working days; no SLA | Email for everyone; chat, priority and screen sharing on Advanced Platform |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://localizestatus.com/) |
@@ -72,4 +72,4 @@ No. locodeck's script works on texts you marked with a key, while Localize finds
 
 ### Does Localize have an MCP server?
 
-Its docs named none on 23 December 2026. locodeck has one with 25 tools.
+Its docs named none on 23 December 2026. locodeck has one with 29 tools.

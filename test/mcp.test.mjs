@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { Hono } from "hono";
-import { NO_SQLITE, database, inProject, model } from "./sqlite-d1.mjs";
+import { BILLING, NO_SQLITE, database, inProject, model } from "./sqlite-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const MCP_URL = new URL("/mcp", BASE);
@@ -13,12 +13,14 @@ const MCP_URL = new URL("/mcp", BASE);
 const ALL_TOOLS = [
   "add_language",
   "bulk_update",
+  "create_keys",
   "create_project",
   "delete_key",
   "export_translations",
   "get_glossary",
   "get_project",
   "get_translation_history",
+  "ignore_finding",
   "import_translations",
   "invite_member",
   "list_members",
@@ -30,11 +32,13 @@ const ALL_TOOLS = [
   "restore_keys",
   "review_translation",
   "run_qa",
+  "search_memory",
   "set_member_access",
   "set_translations",
   "undo_operation",
   "update_glossary",
   "update_key",
+  "update_language",
   "update_project",
 ];
 
@@ -359,7 +363,7 @@ const newProject = async (slug, languages, token = state.token) => {
     assert.equal(res.status, 200, JSON.stringify(res.body));
     return res.body;
   };
-  return { write, texts };
+  return { slug, write, texts, api: (path, options) => api(`/v1/projects/${slug}${path}`, { token, ...options }) };
 };
 const numbered = (n, text) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${String(i).padStart(4, "0")}`, text(i)]));
 
@@ -505,7 +509,7 @@ test("tags, moving, deleting and the trash", async () => {
   await ok(client, "update_key", { project, key: "k0001", tags: ["release-1", "home"] });
   await ok(client, "update_key", { project, key: "k0002", tags: ["old"] });
   await ok(client, "update_key", { project, key: "k0002", tags: [] });
-  assert.match(await toolError(client, "update_key", { project, key: "k0002" }), /pass new_key, new_namespace, description or tags/);
+  assert.match(await toolError(client, "update_key", { project, key: "k0002" }), /pass new_key, new_namespace, description, max_length or tags/);
   const tagged = await ok(client, "bulk_update", { project, action: "tag", tags: ["release-1"], filter: { namespace: "web" } });
   assert.equal(tagged.changed, 25);
   assert.deepEqual((await ok(client, "list_tags", { project })).data, [
@@ -571,6 +575,14 @@ const signUp = async (name) => {
   assert.equal(res.status, 201);
   return { email: `mcp-${name}@example.com`, token: res.body.token };
 };
+
+// Puts somebody into a project of the first user's with this right.
+async function joinProject(slug, user, permission) {
+  const invite = await api("/v1/team/invites", { method: "POST", token: state.token, body: { email: user.email, projects: [{ slug, permission }] } });
+  assert.equal(invite.status, 201, JSON.stringify(invite.body));
+  const secret = new URLSearchParams(invite.body.url.split("?")[1]).get("t");
+  assert.equal((await api(`/v1/invites/${invite.body.id}/accept`, { method: "POST", token: user.token, body: { token: secret } })).status, 200);
+}
 
 // what a client such as an editor gets when its user lets it in on the consent page
 async function connectedApp(user) {
@@ -707,6 +719,11 @@ async function filling() {
     written: (language) => db.sqlite.prepare("SELECT COUNT(*) AS n FROM translations WHERE language_id = ? AND text <> ''").get(`lang-${language}`).n,
     text: (id) => db.sqlite.prepare("SELECT text FROM translations WHERE id = ?").get(id).text,
     fill: (args, ai = model(), vars) => tools.bulkUpdate(api(ai, vars), "", { action: "fill", ...args }),
+    // what the memory has for a text, from a file
+    memory: (source, text) =>
+      db.sqlite
+        .prepare("INSERT INTO memory_entries (id, owner_id, source_language, language, source, text, file_name, updated_at) VALUES (?, 'user-1', 'en', 'vi', ?, ?, 'old.tmx', '2026-01-01T00:00:00.000Z')")
+        .run(source, source, text),
     undo: (operation) => tools.undoOperation(api(model()), "", { operation }),
   };
 }
@@ -820,6 +837,281 @@ test("the caller's own actions are in the list however many others did since", a
   const ids = operations.map((o) => o.operation);
   assert.deepEqual([ids.length, new Set(ids).size, ids.at(-1), ids.includes("mine-new")], [20, 20, "mine-old", true]);
   assert.deepEqual(operations.map((o) => o.created_at), operations.map((o) => o.created_at).sort().reverse());
+});
+
+// ---------- the checks, the memory, and what goes with them ----------
+
+test("run_qa says what is an error and what can be fixed, and a finding is ignored or put right", async () => {
+  const p = await newProject("mcp-checks", ["vi", "ja"]);
+  await p.api("/translations/batch", {
+    method: "PUT",
+    body: {
+      items: [
+        { key: "title", language: "en", text: "Find your bus" },
+        { key: "title", language: "vi", text: "Tìm  xe buýt" },
+        { key: "wait", language: "en", text: "in {min} min" },
+        { key: "wait", language: "vi", text: "phút" },
+        { namespace: "web", key: "x", language: "en", text: "Hello " },
+        { namespace: "web", key: "x", language: "vi", text: "Chào" },
+      ],
+    },
+  });
+  const { client } = await connect(state.token);
+  const project = p.slug;
+  const seen = await ok(client, "run_qa", { project, language: "vi" });
+  assert.deepEqual(seen, {
+    language: "vi",
+    errors: 1,
+    warnings: 2,
+    data: [
+      { key: "title", namespace: "default", tags: [], language: "vi", issues: [{ severity: "warning", code: "space_mismatch", detail: "There are 2 spaces in a row", fixable: true }] },
+      { key: "wait", namespace: "default", tags: [], language: "vi", issues: [{ severity: "error", code: "missing_placeholder", detail: "{min} is missing" }] },
+      { key: "x", namespace: "web", tags: [], language: "vi", issues: [{ severity: "warning", code: "trailing_space_mismatch", detail: "The space at the end is missing", fixable: true }] },
+    ],
+    next_cursor: null,
+  });
+  // page by page, in one namespace, and the base language
+  const first = await ok(client, "run_qa", { project, language: "vi", limit: 1 });
+  const next = await ok(client, "run_qa", { project, language: "vi", limit: 1, cursor: first.next_cursor });
+  assert.deepEqual([first.data[0].key, next.data[0].key], ["title", "wait"]);
+  assert.deepEqual((await ok(client, "run_qa", { project, language: "vi", namespace: "web" })).data.map((row) => row.key), ["x"]);
+  assert.equal((await ok(client, "run_qa", { project, language: "en" })).data[0].issues[0].code, "untrimmed");
+
+  const finding = { project, key: "wait", language: "vi", code: "missing_placeholder", detail: "{min} is missing" };
+  assert.equal((await ok(client, "ignore_finding", finding)).ignored, true);
+  assert.deepEqual([(await ok(client, "run_qa", { project, language: "vi" })).errors, (await ok(client, "run_qa", { project, language: "vi", ignored: true })).data[1].issues], [
+    0,
+    [{ severity: "error", code: "missing_placeholder", detail: "{min} is missing", ignored: true }],
+  ]);
+  assert.equal((await ok(client, "ignore_finding", { ...finding, ignored: false })).ignored, false);
+  assert.equal((await ok(client, "run_qa", { project, language: "vi" })).errors, 1);
+  assert.match(await toolError(client, "ignore_finding", { ...finding, detail: "{max} is missing" }), /not_found/);
+  assert.match(await toolError(client, "ignore_finding", { ...finding, code: "spaces" }), /code must be one of: missing_placeholder, /);
+
+  // what has one right answer, for all of it at once
+  const fix = { project, action: "fix", languages: ["vi", "ja"], codes: ["space_mismatch", "trailing_space_mismatch"], filter: {} };
+  const look = await ok(client, "bulk_update", { ...fix, dry_run: true });
+  assert.deepEqual([look.dry_run, look.matched, look.changed, look.changed_keys, look.next_cursor], [true, 3, 2, 2, null]);
+  const text = async (key, namespace = "default") => (await p.api(`/translations?language=vi&namespace=${namespace}`)).body.data.find((row) => row.key === key).text;
+  assert.equal(await text("title"), "Tìm  xe buýt");
+  const done = await ok(client, "bulk_update", fix);
+  assert.deepEqual([done.changed, await text("title"), await text("x", "web")], [2, "Tìm xe buýt", "Chào "]);
+  assert.equal((await ok(client, "undo_operation", { project, operation: done.operation })).undone, 2);
+  assert.equal(await text("title"), "Tìm  xe buýt");
+  assert.match(await toolError(client, "bulk_update", { ...fix, codes: undefined }), /fix needs codes/);
+  assert.match(await toolError(client, "bulk_update", { ...fix, action: "approve" }), /codes goes with fix/);
+  assert.match(await toolError(client, "bulk_update", { ...fix, codes: ["spaces"] }), /codes\[0\] must be one of/);
+  assert.match(await toolError(client, "run_qa", { project, language: "vi", confirm: true }), /confirm goes with spelling/);
+});
+
+test("bulk_update counts and fixes more texts than one request checks, and says how to go on", async () => {
+  const p = await newProject("mcp-fixes", ["vi", "de"]);
+  for (const [language, text] of [["en", "Save the file"], ["vi", "Lưu  tệp"], ["de", "Datei  speichern"]]) {
+    await p.api("/import", { method: "POST", body: { language, format: "flat-json", data: numbered(1200, () => text) } });
+  }
+  const { client } = await connect(state.token);
+  const fix = { project: p.slug, action: "fix", languages: ["vi", "de"], codes: ["space_mismatch"], filter: {} };
+  // a request checks 1,000 texts, so a call goes over 1,000 strings
+  const look = await ok(client, "bulk_update", { ...fix, dry_run: true });
+  assert.equal(look.changed, 2 * look.changed_keys);
+  assert.match(look.note, /^Not all of it is done yet\. Call bulk_update again with the same arguments and cursor /);
+  const rest = await ok(client, "bulk_update", { ...fix, dry_run: true, cursor: look.next_cursor });
+  assert.deepEqual([look.changed_keys + rest.changed_keys, rest.next_cursor], [1200, null]);
+
+  let all = { changed: 0, next_cursor: null, operation: undefined };
+  do {
+    const res = await ok(client, "bulk_update", { ...fix, cursor: all.next_cursor, operation: all.operation });
+    all = { ...res, changed: all.changed + res.changed };
+  } while (all.next_cursor);
+  assert.equal(all.changed, 2400);
+  let undone = 0;
+  let cursor = null;
+  do {
+    const res = await ok(client, "undo_operation", { project: p.slug, operation: all.operation, cursor });
+    undone += res.undone;
+    cursor = res.next_cursor;
+  } while (cursor);
+  assert.equal(undone, 2400);
+});
+
+test("create_keys says what a string needs, leaves those that are there alone, and update_key changes the most characters", async () => {
+  const p = await newProject("mcp-keys", ["vi"]);
+  const { client } = await connect(state.token);
+  const project = p.slug;
+  await ok(client, "set_translations", { project, language: "en", items: [{ key: "old", text: "Old" }] });
+  const made = await ok(client, "create_keys", {
+    project,
+    tags: ["release-9"],
+    keys: [
+      { key: "buy", text: "Buy a ticket", description: "Button under the map", max_length: 20 },
+      { key: "old", text: "New", description: "Not taken" },
+      { key: "buy", namespace: "web", tags: [], description: null },
+    ],
+  });
+  assert.deepEqual([made.created_count, made.created, made.existing], [2, [{ namespace: "default", key: "buy" }, { namespace: "web", key: "buy" }], [{ namespace: "default", key: "old" }]]);
+  assert.match(made.note, /were there before and are as they were/);
+  const rows = async () => (await ok(client, "list_translations", { project })).data.map((row) => [row.namespace, row.key, row.base_text, row.description, row.max_length, row.tags]);
+  assert.deepEqual(await rows(), [
+    ["default", "buy", "Buy a ticket", "Button under the map", 20, ["release-9"]],
+    ["default", "old", "Old", "", null, []],
+    ["web", "buy", null, "", null, []],
+  ]);
+
+  await ok(client, "set_translations", { project, language: "vi", items: [{ key: "buy", text: "Mua vé cho chuyến đi này" }] });
+  assert.equal((await ok(client, "run_qa", { project, language: "vi", namespace: "default" })).data[0].issues[0].code, "too_long");
+  await ok(client, "update_key", { project, key: "buy", max_length: 40 });
+  assert.equal((await rows())[0][4], 40);
+  await ok(client, "update_key", { project, key: "buy", max_length: 0 });
+  assert.equal((await rows())[0][4], null);
+
+  assert.match(await toolError(client, "create_keys", { project, keys: [{ key: "a" }, { key: "a" }] }), /keys names 'a' in 'default' twice/);
+  assert.match(await toolError(client, "create_keys", { project, keys: [{ key: "a", max_length: 0 }] }), /max_length must be at least 1/);
+  assert.match(await toolError(client, "create_keys", { project, keys: numberedKeys(21) }), /too many items/);
+  assert.equal((await rows()).length, 3);
+});
+const numberedKeys = (n) => Array.from({ length: n }, (_, i) => ({ key: `n${i}` }));
+
+test("create_keys says what it did when it stops on the way", { skip: NO_SQLITE }, async () => {
+  const { createKeys, ToolFailure } = await import("../worker/mcp-bulk.ts");
+  let requests = 0;
+  const api = async (method, path) => {
+    if (++requests > 2) throw new ToolFailure("Too many rows today. (quota_exceeded)", { error: { code: "quota_exceeded" } });
+    return path.endsWith("/languages") ? { data: [{ tag: "en", is_base: true }] } : {};
+  };
+  const res = await createKeys(api, "", { keys: [{ key: "a", text: "A" }, { key: "b" }, { key: "c" }, { key: "d" }] });
+  assert.deepEqual([res.created.map((k) => k.key), res.left.map((k) => k.key)], [["a", "b"], ["c", "d"]]);
+  assert.match(res.note, /^It stopped before those in left: Too many rows today\. \(quota_exceeded\) The new keys have no base text yet: Too many rows today/);
+  requests = 2;
+  await assert.rejects(createKeys(api, "", { keys: [{ key: "a" }] }), /Too many rows today/);
+});
+
+test("the memory shows what was translated before, and a project says what it does with it and what its checks are", async () => {
+  const p = await newProject("mcp-memory", ["vi"]);
+  const { client } = await connect(state.token);
+  const project = p.slug;
+  await ok(client, "set_translations", { project, items: [{ key: "save", language: "en", text: "Save changes" }, { key: "save", language: "vi", text: "Lưu thay đổi" }, { key: "all", language: "en", text: "Save all changes" }] });
+  await ok(client, "review_translation", { project, key: "save", language: "vi", action: "approve" });
+  const [best] = (await ok(client, "search_memory", { project, language: "vi", key: "all" })).data;
+  assert.deepEqual([best.text, best.state, best.from.key, best.score > 0.5 && best.score < 1], ["Lưu thay đổi", "reviewed", "save", true]);
+  assert.equal((await ok(client, "search_memory", { project, language: "vi", text: "Save changes" })).data[0].score, 1);
+  assert.match(await toolError(client, "search_memory", { project, language: "vi" }), /either key or text/);
+  assert.match(await toolError(client, "search_memory", { project, language: "vi", key: "all", text: "Save" }), /either key or text/);
+
+  // the same text again gets what is approved, without AI
+  const again = await ok(client, "set_translations", { project, language: "en", items: [{ key: "save-2", text: "Save changes" }] });
+  assert.equal(again.from_memory, 1);
+
+  const before = await ok(client, "get_project", { project });
+  assert.deepEqual([before.memory_fill, before.shares_memory, before.checks], [true, true, {}]);
+  await ok(client, "update_project", { project, memory_fill: false, shares_memory: false, checks: { missing_number: "off", spelling: "error" } });
+  await ok(client, "update_language", { project, language: "vi", checks: { case_mismatch: "error" } });
+  const after = await ok(client, "get_project", { project });
+  assert.deepEqual([after.memory_fill, after.shares_memory, after.checks], [false, false, { missing_number: "off", spelling: "error" }]);
+  assert.deepEqual(after.languages.find((l) => l.tag === "vi").checks, { case_mismatch: "error" });
+  await ok(client, "update_project", { project, checks: { missing_number: "default" } });
+  await ok(client, "update_language", { project, language: "vi", checks: { case_mismatch: "default" }, note: "Say bạn, never quý khách." });
+  const last = await ok(client, "get_project", { project });
+  assert.deepEqual([last.checks, last.languages.find((l) => l.tag === "vi").checks, last.languages.find((l) => l.tag === "vi").note], [{ spelling: "error" }, {}, "Say bạn, never quý khách."]);
+
+  assert.match(await toolError(client, "update_project", { project, checks: { speling: "off" } }), /validation/);
+  assert.match(await toolError(client, "update_project", { project, checks: { spelling: "hint" } }), /checks\.spelling must be one of: error, warning, off, default/);
+  assert.match(await toolError(client, "update_language", { project, language: "vi" }), /Nothing to change/);
+  assert.match(await toolError(client, "update_language", { project, language: "fr", note: "Tutoyer" }), /not_found/);
+});
+
+test("the new tools do no more for a person than their right allows, and a key that only reads sees no memory", async () => {
+  const p = await newProject("mcp-checks-rights", ["vi"]);
+  await p.api("/translations/batch", { method: "PUT", body: { items: [{ key: "wait", language: "en", text: "in {min} min" }, { key: "wait", language: "vi", text: "phút" }] } });
+  const viewer = await signUp("mcp-checks-viewer");
+  await joinProject(p.slug, viewer, "view");
+  const { client } = await connect(viewer.token);
+  const project = p.slug;
+  assert.equal((await ok(client, "run_qa", { project, language: "vi" })).errors, 1);
+  assert.deepEqual((await ok(client, "search_memory", { project, language: "vi", key: "wait" })).data, []);
+  for (const [name, args] of [
+    ["ignore_finding", { key: "wait", language: "vi", code: "missing_placeholder", detail: "{min} is missing" }],
+    ["create_keys", { keys: [{ key: "a" }] }],
+    ["update_language", { language: "vi", checks: { spelling: "off" } }],
+    ["update_project", { checks: { spelling: "off" } }],
+    ["bulk_update", { action: "fix", codes: ["untrimmed"], languages: ["vi"], filter: {} }],
+    ["run_qa", { language: "vi", spelling: true }],
+  ]) {
+    assert.match(await toolError(client, name, { project, ...args }), /forbidden/, name);
+  }
+
+  const { body: key } = await p.api("/api-keys", { method: "POST", body: { name: "reads", scopes: "read" } });
+  const names = (await (await connect(key.key)).client.listTools()).tools.map((t) => t.name);
+  assert.ok(names.includes("run_qa") && !names.includes("search_memory") && !names.includes("ignore_finding"), names.join(", "));
+});
+
+test("run_qa has AI read a language, and says what that costs before it does", { skip: NO_SQLITE }, async () => {
+  const [{ qaRoutes }, { projectRoutes }, { catalogRoutes }, { ToolFailure }, { runQa }] = await Promise.all([
+    import("../worker/routes/qa.ts"),
+    import("../worker/routes/projects.ts"),
+    import("../worker/routes/catalog.ts"),
+    import("../worker/mcp-bulk.ts"),
+    import("../worker/mcp-checks.ts"),
+  ]);
+  const db = database();
+  db.sqlite.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+    INSERT INTO keys (id, project_id, namespace, key) SELECT 'key-' || i, 'project-1', 'default', printf('k%02d', i) FROM n;
+    INSERT INTO translations (id, key_id, language_id, text, state) SELECT 'en-' || id, id, 'lang-en', 'The street', 'translated' FROM keys;
+    INSERT INTO translations (id, key_id, language_id, text, state) SELECT 'vi-' || id, id, 'lang-vi', iif(key = 'k02', 'Die Strase', iif(key = 'k03', 'Kaputt', 'Das Haus')), 'translated' FROM keys`);
+  let broken = true;
+  const ai = {
+    async run(_name, { messages }) {
+      const mistakes = [];
+      for (const { n, text } of JSON.parse(messages[1].content)) {
+        if (broken && text === "Kaputt") throw new Error("out of order");
+        if (text === "Die Strase") mistakes.push({ n, wrong: "Strase", right: "Straße", kind: "spelling", why: "a rule" });
+      }
+      return { choices: [{ message: { content: JSON.stringify({ mistakes }) } }] };
+    },
+  };
+  const routes = new Hono().route("/", projectRoutes).route("/", catalogRoutes).route("/", qaRoutes);
+  const api = (vars) => async (method, path, { query = {}, body } = {}) => {
+    const given = Object.entries(query).filter(([, value]) => value !== undefined && value !== null);
+    const res = await inProject(routes, db, ai, method, given.length ? `${path}?${new URLSearchParams(given)}` : path, body, { vars });
+    if (res.status >= 400) throw new ToolFailure(res.body.error.message, { status: res.status, error: res.body.error });
+    return res.body;
+  };
+  const read = (args, vars = BILLING) => runQa(api(vars), "", { language: "vi", spelling: true, ...args });
+
+  await assert.rejects(read({}), /^Error: AI would read 25 texts in vi for 49 AI credits of the project's owner\. Nothing was read\. Tell the user the numbers, and call run_qa again with confirm: true/);
+  await assert.rejects(read({ ignored: true }), /Leave out ignored or spelling/);
+  const first = await read({ confirm: true });
+  assert.deepEqual([first.read, first.credits_spent, first.failed_count, first.failed], [19, 38, 1, [{ namespace: "default", key: "k03" }]]);
+  assert.deepEqual([first.warnings, first.data[0].issues], [1, [{ severity: "warning", code: "spelling", detail: '"Strase" should be "Straße": a rule', fixable: true }]]);
+  assert.match(first.note, /^More texts are left\. Call run_qa again with the same arguments and cursor "[^"]+"\. 1 could not be read and cost nothing\. At the end, call it again without a cursor/);
+  broken = false;
+  const second = await read({ confirm: true, cursor: first.next_cursor });
+  assert.deepEqual([second.read, second.credits_spent, second.next_cursor, second.note], [5, 10, null, undefined]);
+  const third = await read({ confirm: true });
+  assert.deepEqual([third.read, third.credits_spent], [1, 1]);
+  const all = await read({});
+  assert.deepEqual([all.read, all.warnings], [0, 1], "nothing is left to pay for, so nothing is asked");
+  assert.match(all.note, /^AI has read every text already/);
+
+  // where nobody pays, it reads at once
+  db.sqlite.exec("DELETE FROM readings");
+  const free = await read({}, {});
+  assert.deepEqual([free.read, free.credits_spent, free.credits], [20, null, null]);
+  db.sqlite.exec(`UPDATE projects SET checks = '{"spelling":"off","grammar":"off"}'`);
+  await assert.rejects(read({ confirm: true }), /spelling and grammar are off for vi/);
+});
+
+test("bulk_update says how much of a fill came from the memory, and why AI did not do the rest", { skip: NO_SQLITE }, async () => {
+  const from = async (ai) => {
+    const { fill, memory, written } = await filling();
+    memory("Text k003", "Chữ ba");
+    return { res: await fill({ languages: ["vi"], filter: { namespace: "default" } }, ai).catch((e) => e), written: written("vi") };
+  };
+  const { res } = await from(model());
+  assert.deepEqual([res.changed, res.from_memory], [100, 1]);
+  const down = await from(model(new Error("out of order")));
+  assert.ok(down.res instanceof Error, JSON.stringify(down.res));
+  assert.match(down.res.message, /out of order.* Before that, 1 were changed: undo_operation with operation/);
+  assert.equal(down.written, 2, "the one that was there and the one from the memory");
 });
 
 test("Streamable HTTP transport details", async () => {

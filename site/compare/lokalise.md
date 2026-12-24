@@ -23,7 +23,7 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 
 - AI translation that picks between GPT, Claude and Gemini
 - Unlimited translators, reviewers and stored words on every paid plan
-- Tasks and translation memory, and branching from Advanced
+- Tasks, and branching from Advanced
 - Support around the clock, and snapshots that bring back one project
 - Figma, GitHub, GitLab, Jira and other integrations
 - SOC 2 Type II, ISO 27001 and ISO 27017
@@ -35,12 +35,12 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 | Free plan | 20,000 words, 1 person | 14-day trial |
 | What counts | Words stored, in every language | Words processed: first imports, translations and updates |
 | People | $9 each | Translators free; 5 other seats on Explorer, 10 on Growth |
-| AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | GPT, Claude and Gemini with context; Google and DeepL |
-| MCP server | 25 tools, sign in or use a key | Yes, sign in or use a token |
+| AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | GPT, Claude and Gemini with context; Google and DeepL |
+| MCP server | 29 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Growth |
-| QA checks | Placeholders, plural forms, braces, spaces, length | Also HTML, links, numbers, spelling and grammar |
+| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Placeholders, HTML, links, numbers, spelling and grammar |
 | Glossary | Every plan, up to 500 words | From Growth |
-| Translation memory | No | From Growth |
+| [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Growth |
 | Self-hosting | MIT, on your Cloudflare account | Not supported |
 | Support | Email on every plan, within 2 working days; no SLA | 24/7 on every paid plan, priority on Enterprise |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.lokalise.com/) |
@@ -51,7 +51,7 @@ Why Growth: Explorer costs $149 a month, billed yearly, with 60,000 processed wo
 
 ## Moving from Lokalise
 
-Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings` or ARB. Downloads use no processed words. locodeck [reads all of these](/docs/file-formats). Import the base language first. The glossary is not in these files, so [add its words again](/docs/glossary). Memory and tasks stay behind.
+Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings` or ARB. Downloads use no processed words. locodeck [reads all of these](/docs/file-formats). Import the base language first. The glossary is not in these files, so [add its words again](/docs/glossary). If you can export its memory as a TMX file, [import that too](/docs/translation-memory#bring-a-tmx-file). Tasks stay behind.
 
 ## Sources
 

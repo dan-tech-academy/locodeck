@@ -74,4 +74,4 @@ Pass it once: `locodeck init --project my-app --format arb --dir assets/l10n`.
 
 ### What if a translation loses a placeholder?
 
-The checks report it as missing, for example `{min}`, in the dashboard and with `locodeck qa --lang pl`.
+The checks report it as an error, also in a single plural form, in the dashboard and with `locodeck qa`.
