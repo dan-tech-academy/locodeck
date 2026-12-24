@@ -204,14 +204,17 @@ a.slip:hover { border-radius: 64px; }
 .look { display: grid; justify-items: start; gap: 14px; min-width: 0; }
 .look > :is(.look__what, .look__langs):empty { display: none; }
 .look__langs { display: grid; justify-items: start; gap: 12px; min-width: 0; }
-.drop:has(.look) { align-content: start; gap: 28px; }
+.drop:has(.look, .tally) { align-content: start; gap: 28px; }
 .drop:has(.look) .drop__pad .shape { --size: 168px; }
 .drop:has(.look) .drop__pad b { font-size: 2.5rem; }
+.drop__pad b .icon { width: 72px; height: 72px; }
 .look__what { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 48px; }
 .look__format { --h: 48px; background: color-mix(in srgb, var(--block) 70%, transparent); color: inherit; }
 .look__format .icon { width: 20px; height: 20px; transition: rotate 0.35s var(--spring-fast); }
 .look__format[aria-expanded="true"] .icon { rotate: 180deg; }
 .look__says { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* a question stands over what answers it */
+.look__says:has(.t-sub) { flex: 1 1 100%; order: -1; }
 .look__says .chip { transition: opacity 0.2s var(--fade); }
 .look__says[aria-busy="true"] .chip { opacity: 0.5; }
 .look__says .chip:not(.chip--good, .chip--warn) { background: color-mix(in srgb, var(--block) 70%, transparent); color: inherit; }

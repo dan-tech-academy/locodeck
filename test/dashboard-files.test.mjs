@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FILE_FORMATS } from "../worker/formats/index.ts";
-import { call, newProject, signUp } from "./strings-api.mjs";
+import { newProject, signUp } from "./strings-api.mjs";
 import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 import { looksLike, standIn } from "./stand-in.mjs";
 
