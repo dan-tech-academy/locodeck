@@ -236,3 +236,188 @@ test("every $ref resolves", async () => {
   const unresolved = refs.filter(({ ref }) => resolvePointer(doc, ref) === undefined).map(({ at, ref }) => `${at}: ${ref}`);
   assertNoProblems(unresolved, "Unresolved $ref");
 });
+
+// ---------- the document against real answers ----------
+
+const typeOf = (value) => (value === null ? "null" : Array.isArray(value) ? "array" : Number.isInteger(value) ? "integer" : typeof value);
+
+// What a value has that the schema does not say, and lacks of what it says. Fields that the schema does
+// not name count as well: a client that reads the document would never learn of them.
+function differences(doc, schema, value, at) {
+  const { $ref, ...beside } = schema;
+  const said = $ref ? { ...deref(doc, schema), ...beside } : schema;
+  if (said.$ref) return differences(doc, said, value, at);
+  const out = [];
+  for (const options of [said.anyOf, said.oneOf].filter(Boolean)) {
+    const tried = options.map((option) => differences(doc, option, value, at)).sort((a, b) => a.length - b.length);
+    out.push(...tried[0]);
+  }
+  const type = typeOf(value);
+  const types = [said.type ?? []].flat();
+  if (types.length && !types.includes(type) && !(type === "integer" && types.includes("number"))) return [...out, `${at} is ${type}, not ${types.join(" or ")}`];
+  if ("const" in said && said.const !== value) out.push(`${at} is ${JSON.stringify(value)}, not ${JSON.stringify(said.const)}`);
+  if (said.enum && !said.enum.includes(value)) out.push(`${at} is ${JSON.stringify(value)}, none of ${said.enum.join(", ")}`);
+  if (said.format === "date-time" && type === "string" && Number.isNaN(Date.parse(value))) out.push(`${at} is no time`);
+  if (type === "array" && said.items) value.forEach((item) => out.push(...differences(doc, said.items, item, `${at}[]`)));
+  if (type === "object") {
+    for (const name of said.required ?? []) if (!Object.hasOwn(value, name)) out.push(`${at}.${name} is missing`);
+    for (const [name, inner] of Object.entries(value)) {
+      const property = said.properties?.[name] ?? said.additionalProperties;
+      if (typeof property === "object") out.push(...differences(doc, property, inner, `${at}.${name}`));
+      else if (said.properties) out.push(`${at}.${name} is not in the document`);
+    }
+  }
+  return out;
+}
+
+// Calls an operation by its ID, and holds the request and the answer to what the document says of them.
+function caller(doc, problems) {
+  const operations = new Map([...pathOperations(doc)].map((o) => [o.op.operationId, o]));
+  return async (id, token, { path: params = {}, query = {}, body } = {}, expected = 200) => {
+    const { where, path, item, op } = operations.get(id);
+    const [method] = where.split(" ");
+    const url = new URL(path.replace(/\{([^}]+)\}/g, (_, name) => encodeURIComponent(params[name])), BASE);
+    url.search = new URLSearchParams(query);
+    const res = await fetch(url, {
+      method,
+      headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const answer = await res.json();
+    assert.equal(res.status, expected, `${where}: ${JSON.stringify(answer)}`);
+    const said = deref(doc, op.responses[res.status]);
+    if (!said) problems.add(`${where}: ${res.status} is not documented`);
+    else for (const problem of differences(doc, said.content["application/json"].schema, answer, "answer")) problems.add(`${where} ${res.status}: ${problem}`);
+    const known = [...(item.parameters ?? []), ...(op.parameters ?? [])].map((p) => deref(doc, p).name);
+    for (const name of Object.keys(query)) if (!known.includes(name)) problems.add(`${where}: the parameter ${name} is not documented`);
+    if (body !== undefined && res.ok) {
+      const request = op.requestBody?.content["application/json"].schema;
+      if (!request) problems.add(`${where}: takes a body that is not documented`);
+      else for (const problem of differences(doc, request, body, "request")) problems.add(`${where}: ${problem}`);
+    }
+    return answer;
+  };
+}
+
+const newAccount = async (call, name) => {
+  const body = { email: `openapi-${name}@example.com`, password: "password123", name };
+  return { email: body.email, token: (await call("signup", undefined, { body }, 201)).token };
+};
+
+test("answers about keys, tags, bulk actions, the trash and people have the fields that the document names", async () => {
+  const doc = await fetchDocument();
+  const problems = new Set();
+  const call = caller(doc, problems);
+  const owner = await newAccount(call, "owner");
+  const member = await newAccount(call, "member");
+  const slug = "openapi-answers";
+  await call("createProject", owner.token, { body: { name: "Answers", slug } }, 201);
+  const own = (id, rest = {}, expected = 200) => call(id, owner.token, { ...rest, path: { slug, ...rest.path } }, expected);
+  const theirs = (id, rest = {}, expected = 200) => call(id, member.token, { ...rest, path: { slug, ...rest.path } }, expected);
+  for (const tag of ["vi", "de"]) await own("createLanguage", { body: { tag } }, 201);
+
+  await own("createKey", { body: { key: "home.title", description: "Heading", tags: ["home"] } }, 201);
+  await own("createKey", { body: { key: "home.title" } }, 409);
+  await own("importTranslations", { body: { language: "en", format: "flat-json", data: { "home.title": "Find your bus", start: "Start", old: "Old" }, tags: ["release-2"] } });
+  await own("upsertTranslationsBatch", { body: { items: [{ key: "home.title", language: "vi", text: "Tìm" }], tags: ["release-2"] } });
+  await own("updateKey", { path: { key: "old" }, body: { tags: ["old", "release-1"] } });
+  assert.equal((await own("listKeys", { query: { tag: "release-*,-old" } })).data.length, 1);
+  await own("listTranslations", { query: { language: "vi", tag: "home", state: "translated,reviewed" } });
+  assert.equal((await own("getTranslationMatrix", { query: { languages: "vi,de", tag: "home", count: "1" } })).total, 1);
+  await own("listQaIssues", { query: { language: "vi", tag: "release-*" } });
+  await own("exportIntoFile", { body: { language: "en", format: "csv", tag: "release-*", state: "translated", keys: [{ key: "old" }] } });
+  await own("exportIntoFile", { body: { language: "en", format: "csv", data: "x" } }, 400);
+
+  await own("listTags");
+  await own("renameTag", { path: { tag: "release-1" }, body: { tag: "release-2" } });
+  await own("deleteTag", { path: { tag: "release-2" } });
+  await own("deleteTag", { path: { tag: "release-2" } }, 404);
+
+  await own("bulkUpdate", { body: { action: "copy", from: "en", languages: ["de"], only_missing: true, filter: {}, dry_run: true } });
+  const filter = { namespace: "default", q: "home", search: "bus", tag: "home", state: "untranslated", missing: true, languages: ["de"] };
+  const copied = await own("bulkUpdate", { body: { action: "copy", from: "en", languages: ["de"], filter } });
+  await own("bulkUpdate", { body: { action: "delete", filter: {}, operation: copied.operation } }, 409);
+  const named = await own("bulkUpdate", { body: { action: "delete", keys: [{ key: "start" }, { namespace: "web", key: "gone" }] } });
+  assert.deepEqual(named.skipped, [{ namespace: "web", key: "gone", reason: "not_found" }]);
+  assert.equal((await own("listOperations")).data.length, 2);
+  await own("bulkUpdate", { body: { action: "delete", filter: { ...filter, tag: "" } } }, 400);
+  await own("undoOperation", { path: { id: copied.operation }, body: { cursor: "3" } }, 400);
+  await own("undoOperation", { path: { id: copied.operation }, body: {} });
+  await own("undoOperation", { path: { id: copied.operation }, body: {} }, 409);
+  await own("createKey", { body: { key: "start" } }, 201);
+  const undone = await own("undoOperation", { path: { id: named.operation } });
+  assert.equal(undone.renamed[0].renamed_from, "start");
+
+  await own("deleteKey", { path: { key: "old" } });
+  await own("deleteKeys", { body: { keys: ["start", "nothing"] } });
+  const trash = await own("listTrash", { query: { search: "old", limit: "1" } });
+  // a key that only reads may stand in a public page
+  for (const [scopes, status] of [["read", 403], ["read,translate", 200]]) {
+    const { key } = await own("createApiKey", { body: { name: scopes, scopes } }, 201);
+    for (const id of ["listTrash", "listOperations"]) await call(id, key, { path: { slug } }, status);
+  }
+  await own("restoreKeys", { body: { ids: [trash.data[0].id, "nothing"] } });
+  await own("deleteTrash", { body: { ids: [trash.data[0].id] } });
+  await own("deleteTrash", { body: { all: true } });
+
+  const rights = [{ slug, permission: "translate", languages: ["VI"] }];
+  const invite = await call("createTeamInvite", owner.token, { body: { email: member.email, projects: rights } }, 201);
+  await call("updateTeamInvite", owner.token, { path: { id: invite.id }, body: { projects: rights } });
+  await call("listInvites", member.token);
+  await call("acceptInvite", member.token, { path: { id: invite.id }, body: { token: new URLSearchParams(invite.url.split("?")[1]).get("t") } });
+  const [, { user_id: userId }] = (await own("listProjectMembers")).data;
+  await theirs("listProjectMembers");
+  await own("addProjectMember", { path: { userId }, body: { permission: "translate", languages: ["vi"] } });
+  await call("updateTeamMember", owner.token, { path: { userId }, body: { projects: rights } });
+  await call("getTeam", owner.token);
+  await call("listProjects", member.token);
+  assert.deepEqual((await theirs("getProject")).access, { scopes: ["read", "write", "translate"], permission: "translate", languages: ["vi"] });
+  await theirs("upsertTranslation", { body: { key: "home.title", language: "de", text: "Bus" } }, 403);
+
+  // who made a key revokes it, also without the right to make one any more
+  const may = (permission) => own("addProjectMember", { path: { userId }, body: { permission } });
+  await may("edit");
+  const { id } = await theirs("createApiKey", { body: { name: "theirs" } }, 201);
+  await may("view");
+  await theirs("deleteApiKey", { path: { id: (await own("listApiKeys")).data.find((key) => key.id !== id).id } }, 403);
+  await theirs("deleteApiKey", { path: { id } });
+  assertNoProblems([...problems], "The document and the answers differ");
+});
+
+test("the document names a right for every operation that writes in a project, and somebody who may only view gets 403", async () => {
+  const doc = await fetchDocument();
+  const problems = new Set();
+  const call = caller(doc, problems);
+  const [owner, viewer] = [await newAccount(call, "rights"), await newAccount(call, "viewer")];
+  const slug = "openapi-rights";
+  await call("createProject", owner.token, { body: { name: "Rights", slug } }, 201);
+  await call("createLanguage", owner.token, { path: { slug }, body: { tag: "vi" } }, 201);
+  await call("createKey", owner.token, { path: { slug }, body: { key: "home.title" } }, 201);
+  const invite = await call("createTeamInvite", owner.token, { body: { email: viewer.email, projects: [{ slug, permission: "view" }] } }, 201);
+  await call("acceptInvite", viewer.token, { path: { id: invite.id }, body: { token: new URLSearchParams(invite.url.split("?")[1]).get("t") } });
+
+  let asked = 0;
+  for (const { where, path, item, op } of pathOperations(doc)) {
+    const right = op["x-required-permission"];
+    if (op["x-required-scope"]?.some((scope) => scope !== "read") && right === undefined) problems.add(`${where}: no x-required-permission`);
+    if (right === undefined) continue;
+    asked++;
+    // as the document shows the request
+    const params = [...(item.parameters ?? []), ...(op.parameters ?? [])].map((p) => deref(doc, p)).filter((p) => p.in === "path");
+    const example = (name) => (name === "slug" ? slug : String(params.find((p) => p.name === name).example));
+    const content = op.requestBody?.content ?? {};
+    const json = content["application/json"];
+    const body = json ? JSON.stringify(json.example ?? Object.values(json.examples)[0].value) : content["image/png"] ? "x" : undefined;
+    const res = await fetch(BASE + path.replace(/\{([^}]+)\}/g, (_, name) => encodeURIComponent(example(name))), {
+      method: where.split(" ")[0],
+      headers: { authorization: `Bearer ${viewer.token}`, ...(body ? { "content-type": json ? "application/json" : "image/png" } : {}) },
+      body,
+    });
+    const { error } = await res.json();
+    // what an ID names is looked for before the right to change it, where the right depends on it
+    if (res.status === 404 && /\{(id|code)\}/.test(path)) continue;
+    if (res.status !== 403 || !error.details?.permission) problems.add(`${where}: ${res.status} ${JSON.stringify(error)}`);
+  }
+  assert.ok(asked > 25, `${asked} operations have a right`);
+  assertNoProblems([...problems], "Rights in the document");
+});

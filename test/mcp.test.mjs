@@ -1,14 +1,18 @@
+import { createHash, randomBytes } from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
+import { Hono } from "hono";
+import { NO_SQLITE, database, inProject, model } from "./sqlite-d1.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const MCP_URL = new URL("/mcp", BASE);
 
 const ALL_TOOLS = [
   "add_language",
+  "bulk_update",
   "create_project",
   "delete_key",
   "export_translations",
@@ -16,12 +20,19 @@ const ALL_TOOLS = [
   "get_project",
   "get_translation_history",
   "import_translations",
+  "invite_member",
+  "list_members",
   "list_projects",
+  "list_tags",
   "list_translations",
+  "list_trash",
   "machine_translate",
+  "restore_keys",
   "review_translation",
   "run_qa",
+  "set_member_access",
   "set_translations",
+  "undo_operation",
   "update_glossary",
   "update_key",
   "update_project",
@@ -107,7 +118,8 @@ test("initialize negotiates the latest protocol and lists every tool for a signe
     assert.ok(t.title && t.description, t.name);
     assert.equal(typeof t.annotations.readOnlyHint, "boolean", t.name);
   }
-  assert.equal(tools.find((t) => t.name === "delete_key").annotations.destructiveHint, true);
+  const changing = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort();
+  assert.deepEqual(changing, ["bulk_update", "delete_key", "set_member_access", "undo_operation", "update_glossary"]);
   await client.close();
 });
 
@@ -300,6 +312,7 @@ test("a project API key implies its project and only sees tools its scopes allow
     "get_project",
     "get_translation_history",
     "list_projects",
+    "list_tags",
     "list_translations",
     "run_qa",
   ]);
@@ -322,10 +335,416 @@ test("a project API key implies its project and only sees tools its scopes allow
   const writer = await connect(writeKey.body.key);
   const names = (await writer.client.listTools()).tools.map((t) => t.name);
   assert.ok(names.includes("set_translations") && !names.includes("create_project") && !names.includes("machine_translate"));
+  for (const name of ["bulk_update", "undo_operation", "list_trash", "restore_keys"]) assert.ok(names.includes(name), name);
+  assert.ok(!names.some((name) => /member/.test(name)), "people are not the business of a project's key");
   const res = await ok(writer.client, "set_translations", { language: "vi", items: [{ key: "home.subtitle", text: "Chào" }] });
   assert.equal(res.results[0].created_keys, 1);
   assert.equal((await ok(writer.client, "update_glossary", { set: [{ term: "home", translations: { vi: "nhà" } }] })).data[0].term, "home");
   await writer.client.close();
+});
+
+// ---------- many keys at once ----------
+
+const newProject = async (slug, languages, token = state.token) => {
+  assert.equal((await api("/v1/projects", { method: "POST", token, body: { name: slug, slug, base_language: "en" } })).status, 201);
+  for (const tag of languages) assert.equal((await api(`/v1/projects/${slug}/languages`, { method: "POST", token, body: { tag } })).status, 201);
+  // the texts of a language, by namespace and key
+  const write = async (language, data, namespace = "default") => {
+    const body = { language, namespace, format: "flat-json", data };
+    assert.equal((await api(`/v1/projects/${slug}/import`, { method: "POST", token, body })).status, 200);
+  };
+  const texts = async (language, namespace = "default") => {
+    const res = await api(`/v1/projects/${slug}/export?language=${language}&namespace=${namespace}&format=flat-json`, { token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body;
+  };
+  return { write, texts };
+};
+const numbered = (n, text) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k${String(i).padStart(4, "0")}`, text(i)]));
+
+test("bulk_update goes over every page, says how to go on, and is taken back as one action", async () => {
+  const { client } = await connect(state.token);
+  const project = "mcp-many";
+  const { write, texts } = await newProject(project, ["vi", "de"]);
+  const base = numbered(1200, (i) => `Text ${i}`);
+  await write("en", base);
+  await write("vi", { k0000: "Một", k0001: "Hai" });
+
+  const copy = { project, action: "copy", from: "en", languages: ["vi"], filter: {}, only_missing: true };
+  const seen = await ok(client, "bulk_update", { ...copy, dry_run: true });
+  assert.deepEqual(seen, { action: "copy", dry_run: true, matched: 1200, changed: 1198, changed_keys: 1198, skipped_count: 0, skipped: [] });
+  assert.deepEqual(await texts("vi"), { k0000: "Một", k0001: "Hai" });
+
+  const first = await ok(client, "bulk_update", copy);
+  assert.deepEqual([first.matched, first.changed, first.dry_run], [1000, 998, undefined]);
+  assert.equal(first.note, `Not all of it is done yet. Call bulk_update again with the same arguments, operation "${first.operation}" and cursor "${first.next_cursor}".`);
+  const second = await ok(client, "bulk_update", { ...copy, operation: first.operation, cursor: first.next_cursor });
+  assert.deepEqual([second.operation, second.matched, second.changed, second.next_cursor, second.note], [first.operation, 200, 200, null, undefined]);
+  assert.ok(Date.parse(second.undo_until) > Date.now() + 23 * 3600_000);
+  assert.deepEqual(await texts("vi"), { ...base, k0000: "Một", k0001: "Hai" });
+
+  // without an operation it lists them and changes nothing
+  const { operations, note } = await ok(client, "undo_operation", { project });
+  assert.deepEqual(operations.map((o) => [o.operation, o.action, o.languages, o.changed, o.yours, o.undone_at]), [[first.operation, "copy", ["vi"], 1198, true, null]]);
+  assert.match(note, /Nothing was undone/);
+  assert.equal(Object.keys(await texts("vi")).length, 1200);
+
+  // what somebody changed since stays
+  await write("vi", { k0002: "Ba" });
+  const back = await ok(client, "undo_operation", { project, operation: first.operation });
+  assert.deepEqual(back, { operation: first.operation, undone: 1197, kept: 1, renamed_count: 0, renamed: [], next_cursor: null });
+  assert.deepEqual(await texts("vi"), { k0000: "Một", k0001: "Hai", k0002: "Ba" });
+  assert.match(await toolError(client, "undo_operation", { project, operation: first.operation }), /conflict/);
+  assert.match(await toolError(client, "undo_operation", { project, operation: "nothing" }), /not_found/);
+
+  // the other actions on texts, on keys that are named
+  const keys = [{ key: "k0000" }, { key: "k0001" }, { key: "gone", namespace: "web" }];
+  const approved = await ok(client, "bulk_update", { project, action: "approve", languages: ["vi", "de"], keys });
+  assert.deepEqual([approved.matched, approved.changed, approved.changed_keys], [2, 2, 2]);
+  assert.deepEqual(approved.skipped, [{ namespace: "web", key: "gone", reason: "not_found" }]);
+  const states = async () => (await ok(client, "list_translations", { project, languages: ["vi"], limit: 3 })).data.map((row) => row.translations.vi?.state);
+  assert.deepEqual(await states(), ["reviewed", "reviewed", "translated"]);
+  assert.equal((await ok(client, "bulk_update", { project, action: "unapprove", languages: ["vi"], filter: { state: "reviewed", q: "k0000" } })).changed, 1);
+  assert.deepEqual(await states(), ["translated", "reviewed", "translated"]);
+  assert.equal((await ok(client, "bulk_update", { project, action: "clear", languages: ["vi"], filter: { search: "hai" } })).changed, 1);
+  assert.deepEqual(await texts("vi"), { k0000: "Một", k0002: "Ba" });
+
+  const refused = (args) => toolError(client, "bulk_update", { project, ...args });
+  assert.match(await refused({ action: "delete" }), /Pass either keys or filter; an empty filter, \{\}, means every key/);
+  assert.match(await refused({ action: "delete", filter: {}, keys }), /Pass either keys or filter/);
+  assert.match(await refused({ action: "clear", filter: {} }), /clear needs languages/);
+  assert.match(await refused({ action: "tag", filter: {} }), /tags must be a non-empty array/);
+  assert.match(await refused({ action: "delete", filter: { tags: ["old"] } }), /Unknown argument: filter\.tags \(accepted: namespace, tag, /);
+  assert.match(await refused({ action: "delete", filter: {}, languages: ["vi"] }), /takes no languages/);
+  assert.match(await refused({ action: "copy", languages: ["vi"], from: "xx", filter: {} }), /Language 'xx' not found/);
+  assert.match(await refused({ action: "fill", languages: ["vi"], filter: { state: "translated" } }), /leave state and languages out/);
+  // a field that says nothing never comes to mean every key, whichever way the action reads them
+  for (const action of [{ action: "delete" }, { action: "fill", languages: ["vi"], dry_run: true }]) {
+    for (const [field, value] of [["namespace", ""], ["search", " "], ["q", ""], ["tag", " , "], ["state", ","]]) {
+      assert.match(await refused({ ...action, filter: { [field]: value } }), new RegExp(`^filter\\.${field} is empty`), `${action.action} ${field}`);
+    }
+    assert.match(await refused({ ...action, filter: { tag: "" } }), /filter\.tag/);
+    assert.match(await refused({ ...action, filter: { tag: null } }), /^Every field of filter is null/);
+  }
+  assert.equal((await ok(client, "bulk_update", { project, action: "delete", filter: { q: "k000", tag: null }, dry_run: true })).changed, 10);
+  // what filling with AI would write, which takes no AI to say
+  const empty = await ok(client, "bulk_update", { project, action: "fill", languages: ["vi", "de"], filter: { q: "k000" }, dry_run: true });
+  assert.deepEqual([empty.action, empty.changed, empty.changed_keys], ["fill", 18, 10]);
+  assert.equal(Object.keys(await texts("en")).length, 1200);
+  await client.close();
+});
+
+test("keys that are named for more texts than one request writes are refused with the most that fit, and fill still counts them", async () => {
+  const { client } = await connect(state.token);
+  const project = "mcp-wide";
+  const languages = ["vi", "de", "fr", "es", "it", "ja", "ko", "nl", "pl", "pt", "sv", "th"];
+  const { write } = await newProject(project, languages);
+  await write("en", numbered(500, (i) => `Text ${i}`));
+  const keys = Object.keys(numbered(500, String)).map((key) => ({ key }));
+  const copy = { project, action: "copy", from: "en", languages, keys };
+  assert.match(await toolError(client, "bulk_update", copy), /at most 5000 texts.*Send at most 416 strings/);
+  const all = await ok(client, "bulk_update", { project, action: "fill", languages, keys, dry_run: true });
+  assert.deepEqual([all.matched, all.changed, all.changed_keys, all.skipped_count], [500, 6000, 500, 0]);
+  await client.close();
+});
+
+test("tags, moving, deleting and the trash", async () => {
+  const { client } = await connect(state.token);
+  const project = "mcp-tags";
+  const { write, texts } = await newProject(project, ["vi"]);
+  await write("en", numbered(30, (i) => `Text ${i}`));
+  await write("en", numbered(25, (i) => `Web ${i}`), "web");
+  const names = async (args) => (await ok(client, "list_translations", { project, languages: ["vi"], limit: 200, ...args })).data.map((row) => `${row.namespace}/${row.key}`);
+
+  await ok(client, "set_translations", { project, language: "en", items: [{ key: "k0000", text: "Text zero" }, { key: "new", text: "New" }], tags: ["release-2"] });
+  assert.deepEqual(await names({ tag: "release-2" }), ["default/new"], "only the key it creates");
+  await ok(client, "update_key", { project, key: "k0001", tags: ["release-1", "home"] });
+  await ok(client, "update_key", { project, key: "k0002", tags: ["old"] });
+  await ok(client, "update_key", { project, key: "k0002", tags: [] });
+  assert.match(await toolError(client, "update_key", { project, key: "k0002" }), /pass new_key, new_namespace, description or tags/);
+  const tagged = await ok(client, "bulk_update", { project, action: "tag", tags: ["release-1"], filter: { namespace: "web" } });
+  assert.equal(tagged.changed, 25);
+  assert.deepEqual((await ok(client, "list_tags", { project })).data, [
+    { tag: "home", keys: 1 },
+    { tag: "release-1", keys: 26 },
+    { tag: "release-2", keys: 1 },
+  ]);
+  assert.deepEqual(await names({ tag: "release-*,-home", namespace: "default" }), ["default/new"]);
+  assert.equal((await ok(client, "bulk_update", { project, action: "untag", tags: ["release-*"], keys: [{ key: "new" }] })).changed, 1);
+  assert.deepEqual(await names({ tag: "release-2" }), []);
+
+  const exported = await ok(client, "export_translations", { project, language: "en", format: "flat-json", tag: "home" });
+  assert.deepEqual(JSON.parse(exported.content), { k0001: "Text 1" });
+  const app = await ok(client, "export_translations", { project, language: "en", format: "arb", tag: "home" });
+  assert.equal(JSON.parse(app.content).k0001, "Text 1");
+  assert.equal(JSON.parse(app.content).k0002, undefined);
+  await ok(client, "set_translations", { project, language: "vi", items: [{ key: "k0001", text: "Chữ " }, { key: "k0002", text: "Chữ " }] });
+  const issues = (await ok(client, "run_qa", { project, language: "vi", tag: "home" })).data;
+  assert.deepEqual([...new Set(issues.map((issue) => issue.key))], ["k0001"]);
+
+  // 25 names are taken there: the answer counts them all and names the first
+  const moved = await ok(client, "bulk_update", { project, action: "move", new_namespace: "web", filter: { namespace: "default" } });
+  assert.deepEqual([moved.matched, moved.changed, moved.skipped_count, moved.skipped.length], [31, 6, 25, 20]);
+  assert.deepEqual(moved.skipped[0], { namespace: "default", key: "k0000", reason: "name_taken" });
+  assert.equal(Object.keys(await texts("en", "web")).length, 31);
+
+  // deleting puts the keys into the trash, and undoing it brings back every one of them
+  const deleted = await ok(client, "bulk_update", { project, action: "delete", filter: { namespace: "web" } });
+  assert.equal(deleted.changed, 31);
+  assert.deepEqual(await texts("en", "web"), {});
+  const trash = await ok(client, "list_trash", { project, limit: 10 });
+  assert.deepEqual([trash.total, trash.data.length, typeof trash.next_cursor], [31, 10, "string"]);
+  assert.deepEqual(Object.keys(trash.data[0]).sort(), ["base_text", "by", "deleted_at", "deletes_at", "id", "key", "languages", "namespace"]);
+  assert.equal((await ok(client, "undo_operation", { project, operation: deleted.operation })).undone, 31);
+  assert.equal((await ok(client, "list_trash", { project })).total, 0);
+
+  // a single one, brought back under its name, under another one, and beside the one that took it
+  const remove = () => ok(client, "delete_key", { project, key: "k0001", confirm: true });
+  assert.equal(typeof (await remove()).operation, "string");
+  const [gone] = (await ok(client, "list_trash", { project, search: "text 1" })).data;
+  assert.deepEqual([gone.key, gone.base_text, gone.languages], ["k0001", "Text 1", ["en", "vi"]]);
+  assert.deepEqual(await ok(client, "restore_keys", { project, ids: [gone.id, "nothing"] }), {
+    restored_count: 1,
+    restored: [{ namespace: "default", key: "k0001" }],
+    missing_count: 1,
+    missing: ["nothing"],
+  });
+  assert.deepEqual(await names({ tag: "home" }), ["default/k0001"]);
+  await remove();
+  await write("en", { k0001: "Another" });
+  assert.match(await toolError(client, "restore_keys", { project, ids: [gone.id], new_key: "k0001" }), /conflict/);
+  const beside = await ok(client, "restore_keys", { project, ids: [gone.id] });
+  assert.deepEqual(beside.restored, [{ namespace: "default", key: "k0001_2", renamed_from: "k0001" }]);
+  await ok(client, "delete_key", { project, key: "k0001_2", confirm: true });
+  const named = await ok(client, "restore_keys", { project, ids: [gone.id], new_key: "first", new_namespace: "app" });
+  assert.deepEqual([named.restored[0].namespace, named.restored[0].key], ["app", "first"]);
+  assert.deepEqual(await texts("en", "app"), { first: "Text 1" });
+  await client.close();
+});
+
+const signUp = async (name) => {
+  const res = await api("/v1/auth/signup", { method: "POST", body: { email: `mcp-${name}@example.com`, password: "password123", name } });
+  assert.equal(res.status, 201);
+  return { email: `mcp-${name}@example.com`, token: res.body.token };
+};
+
+// what a client such as an editor gets when its user lets it in on the consent page
+async function connectedApp(user) {
+  const redirect = "http://127.0.0.1:9/callback";
+  const client = await api("/oauth/register", { method: "POST", body: { client_name: "Agent", redirect_uris: [redirect], token_endpoint_auth_method: "none" } });
+  const verifier = randomBytes(32).toString("base64url");
+  const asked = new URL("/oauth/authorize", BASE);
+  asked.search = new URLSearchParams({
+    response_type: "code",
+    client_id: client.body.client_id,
+    redirect_uri: redirect,
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+    code_challenge_method: "S256",
+    scope: "read write translate",
+    resource: `${BASE}/mcp`,
+  }).toString();
+  const consent = (await fetch(asked, { redirect: "manual" })).headers.get("location").split("/").pop();
+  const allowed = await api(`/v1/oauth/requests/${consent}/approve`, { method: "POST", token: user.token });
+  const code = new URL(allowed.body.redirect_to).searchParams.get("code");
+  const res = await fetch(`${BASE}/oauth/token`, {
+    method: "POST",
+    body: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.body.client_id, redirect_uri: redirect }),
+  });
+  assert.equal(res.status, 200);
+  return (await res.json()).access_token;
+}
+
+test("the owner invites people and says what they can do, and a tool does no more for them than that", async () => {
+  const project = "mcp-people";
+  const owner = await signUp("owner");
+  const member = await signUp("member");
+  const { write, texts } = await newProject(project, ["vi", "de"], owner.token);
+  await write("en", { a: "Apple", b: "Pear" });
+  const { client } = await connect(owner.token);
+
+  const invite = await ok(client, "invite_member", { project, email: member.email, permission: "translate", languages: ["VI"] });
+  assert.match(invite.url, /^http.*#\/invites\/.+\?t=/);
+  assert.deepEqual(invite.projects, [{ slug: project, name: project, permission: "translate", languages: ["vi"] }]);
+  assert.match(await toolError(client, "set_member_access", { project, member: member.email, permission: "edit" }), /is not on your team/);
+  const secret = new URLSearchParams(invite.url.split("?")[1]).get("t");
+  assert.equal((await api(`/v1/invites/${invite.id}/accept`, { method: "POST", token: member.token, body: { token: secret } })).status, 200);
+
+  const rights = async (as = client) => (await ok(as, "list_members", { project })).data.map((m) => [m.name, m.role, m.permission, m.languages]);
+  assert.deepEqual(await rights(), [
+    ["owner", "owner", "manage", null],
+    ["member", "member", "translate", ["vi"]],
+  ]);
+
+  // the member's own tools write in their language, and say why they do no more
+  const theirs = (await connect(member.token)).client;
+  const copied = await ok(theirs, "bulk_update", { project, action: "copy", from: "en", languages: ["vi"], filter: {} });
+  assert.equal(copied.changed, 2);
+  const copyAll = { project, action: "copy", from: "en", languages: ["vi", "de"], filter: {} };
+  assert.match(await toolError(theirs, "bulk_update", copyAll), /You can translate in this project, but not in 'de'\. Ask the project's owner to change it\. \(forbidden\)/);
+  for (const [name, args] of [
+    ["bulk_update", { action: "delete", filter: {} }],
+    ["bulk_update", { action: "tag", tags: ["x"], filter: {} }],
+    ["delete_key", { key: "a", confirm: true }],
+    ["restore_keys", { ids: ["x"] }],
+  ]) {
+    assert.match(await toolError(theirs, name, { project, ...args }), /this takes the right to edit/, name);
+  }
+  assert.match(await toolError(theirs, "bulk_update", { project, action: "approve", languages: ["vi"], filter: {} }), /this takes the right to review/);
+  assert.match(await toolError(theirs, "set_member_access", { project, member: member.email, permission: "manage" }), /only the project's owner/i);
+  assert.match(await toolError(theirs, "invite_member", { project: "mcp-many", email: "x@example.com", permission: "view" }), /Project not found/);
+  assert.deepEqual(await texts("en"), { a: "Apple", b: "Pear" });
+  assert.deepEqual(await texts("de"), {});
+  const approved = await ok(client, "bulk_update", { project, action: "approve", languages: ["vi"], filter: {} });
+  assert.match(await toolError(theirs, "undo_operation", { project, operation: approved.operation }), /Somebody else did this action/);
+  await ok(client, "undo_operation", { project, operation: approved.operation });
+  assert.equal((await ok(theirs, "undo_operation", { project, operation: copied.operation })).undone, 2);
+
+  // by their address and by their ID, and into a project they are not in yet
+  await ok(client, "set_member_access", { project, member: member.email.toUpperCase(), permission: "review", languages: ["vi", "de"] });
+  assert.deepEqual((await rights(theirs))[1], ["member", "member", "review", ["vi", "de"]]);
+  const [, { user_id: id }] = (await ok(client, "list_members", { project })).data;
+  await ok(client, "set_member_access", { project, member: id, permission: "edit" });
+  assert.deepEqual((await rights())[1], ["member", "member", "edit", null]);
+  await newProject("mcp-second", [], owner.token);
+  await ok(client, "set_member_access", { project: "mcp-second", member: member.email, permission: "view" });
+  assert.equal((await ok(theirs, "get_project", { project: "mcp-second" })).slug, "mcp-second");
+  assert.match(await toolError(client, "set_member_access", { project, member: id, permission: "view", languages: ["vi"] }), /languages/);
+
+  // an app that is connected to the account reads who is there; people are managed by the owner alone
+  const app = (await connect(await connectedApp(owner))).client;
+  assert.equal((await rights(app)).length, 2);
+  for (const [name, args] of [
+    ["invite_member", { email: "somebody@example.com", permission: "view" }],
+    ["set_member_access", { member: id, permission: "manage" }],
+    ["set_member_access", { member: member.email, permission: "manage" }],
+  ]) {
+    assert.match(await toolError(app, name, { project, ...args }), /This action needs a signed-in session, not a connected app/, name);
+  }
+  assert.deepEqual((await rights())[1], ["member", "member", "edit", null]);
+  for (const c of [client, theirs, app]) await c.close();
+});
+
+// Filling with AI against the same routes in process, where the model is played by a function: 130 strings,
+// 10 of them in the namespace web. k002 has no base text, and k001 has a text in vi.
+async function filling() {
+  const [{ bulkRoutes }, { catalogRoutes }, { transferRoutes }, tools] = await Promise.all([
+    import("../worker/routes/bulk.ts"),
+    import("../worker/routes/catalog.ts"),
+    import("../worker/routes/transfer.ts"),
+    import("../worker/mcp-bulk.ts"),
+  ]);
+  const routes = new Hono().route("/", catalogRoutes).route("/", transferRoutes).route("/", bulkRoutes);
+  const db = database();
+  db.sqlite.exec(`INSERT INTO languages (id, project_id, tag, name) VALUES ('lang-de', 'project-1', 'de', 'German');
+    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 130)
+    INSERT INTO keys (id, project_id, namespace, key) SELECT 'key-' || i, 'project-1', iif(i > 120, 'web', 'default'), printf('k%03d', i) FROM n;
+    INSERT INTO translations (id, key_id, language_id, text, state) SELECT 'en-' || id, id, 'lang-en', 'Text ' || key, 'translated' FROM keys WHERE key <> 'k002';
+    INSERT INTO translations (id, key_id, language_id, text, state) VALUES ('vi-1', 'key-1', 'lang-vi', 'Một', 'reviewed')`);
+  const asked = [];
+  const api = (ai, vars = {}) => async (method, path, { query = {}, body } = {}) => {
+    if (path === "/translate") asked.push(body.keys);
+    const given = Object.entries(query).filter(([, value]) => value !== undefined && value !== "");
+    const res = await inProject(routes, db, ai, method, given.length ? `${path}?${new URLSearchParams(given)}` : path, body, { vars });
+    if (res.status >= 400) throw new tools.ToolFailure(res.body.error.message, { status: res.status, error: res.body.error });
+    return res.body;
+  };
+  return {
+    // the strings of each translation request
+    asked,
+    written: (language) => db.sqlite.prepare("SELECT COUNT(*) AS n FROM translations WHERE language_id = ? AND text <> ''").get(`lang-${language}`).n,
+    text: (id) => db.sqlite.prepare("SELECT text FROM translations WHERE id = ?").get(id).text,
+    fill: (args, ai = model(), vars) => tools.bulkUpdate(api(ai, vars), "", { action: "fill", ...args }),
+    undo: (operation) => tools.undoOperation(api(model()), "", { operation }),
+  };
+}
+
+test("bulk_update fills empty texts with AI, at most 100 a call, as one action", { skip: NO_SQLITE }, async () => {
+  const { fill, undo, written, text } = await filling();
+  const ai = model({ "Text k003": "" });
+  const calls = [];
+  for (let more = {}; more; ) {
+    const done = await fill({ languages: ["vi", "de"], filter: {}, ...more }, ai);
+    calls.push(done);
+    more = done.next_cursor && { operation: done.operation, cursor: done.next_cursor };
+    assert.equal(done.note === undefined, !more);
+  }
+  assert.equal(calls.reduce((n, done) => n + done.changed, 0), 127 + 128);
+  assert.ok(calls.every((done) => done.matched <= 100), JSON.stringify(calls.map((done) => done.matched)));
+  assert.equal(new Set(calls.map((done) => done.operation)).size, 1);
+  assert.deepEqual(calls.flatMap((done) => done.skipped), [
+    { namespace: "default", key: "k003", language: "vi", reason: "failed" },
+    { namespace: "default", key: "k003", language: "de", reason: "failed" },
+  ]);
+  assert.deepEqual([written("vi"), written("de"), text("vi-1")], [128, 128, "Một"]);
+  const undone = await undo(calls[0].operation);
+  assert.deepEqual([undone.undone, undone.next_cursor, written("vi"), written("de")], [255, null, 1, 0]);
+
+  // by name, over two namespaces; a text that is there stays
+  const named = await fill({ languages: ["vi"], keys: [{ key: "k125", namespace: "web" }, { key: "k001" }, { key: "k004" }] });
+  assert.deepEqual([named.matched, named.changed, named.next_cursor, written("vi"), text("vi-1")], [3, 2, null, 3, "Một"]);
+});
+
+test("filling with AI goes past a text the model cannot do, and ends where a limit or the model does", { skip: NO_SQLITE }, async () => {
+  const { fill, undo, written, asked } = await filling();
+  const args = { languages: ["de"], filter: { namespace: "web" } };
+  await assert.rejects(fill(args, model(new Error("out of order"))), /Machine translation backend failed: .*out of order/);
+  assert.deepEqual(asked.splice(0).map((keys) => keys.length), [10, 9], "once more without the text it names, and no more");
+  assert.equal(written("de"), 0);
+
+  const good = model();
+  const run = async (name, request) => {
+    if (request.messages[1].content.includes("k121")) throw new Error("too much");
+    return good.run(name, request);
+  };
+  const past = await fill(args, { run });
+  assert.deepEqual(past.skipped, [{ namespace: "web", key: "k121", language: "de", reason: "failed" }]);
+  assert.deepEqual([past.changed, written("de")], [9, 9]);
+  await undo(past.operation);
+
+  // the first call writes what fits today, says so and offers no going on; the next one is refused
+  const limit = { MT_DAILY_CHAR_LIMIT: "600" };
+  const all = { languages: ["de"], filter: {} };
+  const short = await fill(all, model(), limit);
+  assert.ok(short.changed > 0 && short.deferred_count > 0, JSON.stringify(short));
+  assert.equal(short.next_cursor, null);
+  assert.match(short.note, /does not fit today's machine translation limit/);
+  await assert.rejects(fill(all, model(), limit), (e) => e.data.error.code === "quota_exceeded");
+  assert.equal(written("de"), short.changed);
+});
+
+test("a call that a limit or an error ends half-way says what is done and how to go on", async () => {
+  const { ToolFailure, bulkUpdate, undoOperation } = await import("../worker/mcp-bulk.ts");
+  const refusal = (code, details) => new ToolFailure(`Refused (${code})`, { status: 429, error: { code, details } });
+  // the first request does its part, and the second one is refused
+  const ending = (error, first) => {
+    let calls = 0;
+    return async () => {
+      if (calls++) throw error;
+      return first;
+    };
+  };
+  const page = { operation: "op-1", matched: 500, changed: 499, changed_keys: 499, skipped: [], next_cursor: "abc", undo_until: "2030-01-01T00:00:00.000Z" };
+  const args = { action: "delete", filter: {} };
+  const waiting = await bulkUpdate(ending(refusal("rate_limited", { retry_after: 7 }), page), "", args);
+  assert.deepEqual([waiting.changed, waiting.next_cursor], [499, "abc"]);
+  assert.equal(
+    waiting.note,
+    'Not all of it is done yet. Wait 7 seconds, as the rate limit is reached, then call bulk_update again with the same arguments, operation "op-1" and cursor "abc".',
+  );
+  const used = refusal("quota_exceeded");
+  await assert.rejects(bulkUpdate(ending(used, page), "", args), {
+    message: 'Refused (quota_exceeded) Before that, 499 were changed: undo_operation with operation "op-1" takes them back.',
+  });
+  await assert.rejects(bulkUpdate(ending(used, { ...page, operation: null, changed: 0 }), "", args), /Nothing was changed before that\.$/);
+  const undone = { undone: 5000, kept: 0, next_cursor: "9" };
+  await assert.rejects(undoOperation(ending(used, undone), "", { operation: "op-1" }), /Before that, 5000 were taken back\. Call it again for the rest\.$/);
+  // refused at once: nothing was done, and there is nothing more to say
+  await assert.rejects(
+    bulkUpdate(async () => {
+      throw refusal("rate_limited");
+    }, "", args),
+    { message: "Refused (rate_limited)" },
+  );
 });
 
 test("Streamable HTTP transport details", async () => {

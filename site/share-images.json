@@ -257,6 +257,20 @@
    }
   ]
  },
+ "/docs/bulk-actions": {
+  "palette": "sky",
+  "label": "Docs, Tags and bulk actions",
+  "heading": "Many strings. One move.",
+  "shapes": [
+   {
+    "shape": "clover",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "strings"
+   }
+  ]
+ },
  "/docs/webhooks": {
   "palette": "sky",
   "label": "Docs, Webhooks",

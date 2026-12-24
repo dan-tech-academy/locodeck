@@ -40,6 +40,8 @@ Make the API key in the project's settings, under API keys.
 | Public site | `read` | Shows the translations. Saving is refused. |
 | Staging, a preview behind a password, your own machine | `read` and `write` | Shows them and saves edits |
 
+A key that can only read shows visitors neither [deleted strings](/docs/bulk-actions#the-trash) nor the list of bulk actions.
+
 Reads with a project key are counted per visitor, so a busy site does not use up one shared [rate limit](/docs/plans-and-limits#rate-limits).
 
 ## Edit on the page

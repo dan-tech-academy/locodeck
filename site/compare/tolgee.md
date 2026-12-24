@@ -16,6 +16,7 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 
 - A team of up to 13: at 100,000 words, paid by the month, it costs less than Tolgee
 - QA checks and webhooks on every plan, the free one too
+- Undo for bulk actions, and 30 days to bring a deleted string back
 - Self-hosting under MIT with no limit on people
 
 ## Pick Tolgee for
@@ -33,8 +34,12 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 | 20 people, 100,000 words | $180 a month on Plus | $119 a month on Translate |
 | What counts | Words in every language, base included | The same |
 | AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
-| MCP server | 17 tools, sign in or use a key | Yes, sign in or use a key |
+| MCP server | 25 tools, sign in or use a key | 26 tools, sign in or use a key |
 | In-context editing | Plain JavaScript SDK | JavaScript SDK and browser extension |
+| [Tags](/docs/bulk-actions#tags) | Filter lists and exports, also with `release-*` | The same |
+| [Bulk actions](/docs/bulk-actions#change-many-strings) | Approve, fill, copy, clear, tag, move, delete and export, with undo for 24 hours | The same ones, and more for its memory and tasks. Its docs name no undo. |
+| [Trash](/docs/bulk-actions#the-trash) | 30 days. A string whose name is taken comes back under another one. | 7 days. Restoring fails while the name is taken. |
+| [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages | The same five, two of them for chosen languages; single permissions from Manage |
 | QA checks | Every plan: placeholders, plural forms, braces, spaces, length | From Optimise, $220 a month at 100,000 words, with spelling and grammar |
 | Glossary | Every plan, up to 500 words | From Translate |
 | Memory and branching | No | From Optimise |
@@ -60,7 +65,7 @@ Open Export in Tolgee and pick a format that locodeck [reads too](/docs/file-for
 - [In-context translating](https://docs.tolgee.io/js-sdk/in-context)
 - [Export](https://docs.tolgee.io/platform/projects_and_organizations/export) and [formats](https://docs.tolgee.io/platform/supported_formats)
 - [Security policy](https://tolgee.io/info-security-policy)
-- Read on 24 December 2026: [support and SLA](https://tolgee.io/enterprise), [status page](https://status.tolgee.io/), backups in the security policy
+- Read on 24 December 2026: [support and SLA](https://tolgee.io/enterprise), [status page](https://status.tolgee.io/), backups in the security policy, [batch operations](https://docs.tolgee.io/platform/translation_keys/batch_operations), [trash](https://docs.tolgee.io/platform/translation_keys/trash), [members and permissions](https://docs.tolgee.io/platform/projects_and_organizations/members), tags in its export, [MCP tools](https://docs.tolgee.io/platform/integrations/mcp_server/usage)
 
 ## Questions
 

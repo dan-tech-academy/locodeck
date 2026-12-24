@@ -6,8 +6,25 @@
 import type { Context } from "hono";
 import { hasScope, internalActors, pausedKeyError, type Actor } from "./auth.ts";
 import { OAUTH_SCOPES, resolveMcpActor } from "./oauth.ts";
+import { TAGS_PER_KEY, TAG_MAX_LENGTH } from "./key-tags.ts";
 import { chargeRequest } from "./limits.ts";
+import {
+  BULK_REQUESTS,
+  BULK_STRINGS,
+  FILL_TEXTS,
+  NAMED,
+  STRING_ACTIONS,
+  TEXT_ACTIONS,
+  ToolFailure,
+  bulkUpdate,
+  shortened,
+  undoOperation,
+  type Api,
+  type Args,
+} from "./mcp-bulk.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat } from "./mobile/index.ts";
+import { TEXTS_AT_ONCE } from "./operations.ts";
+import { PERMISSIONS } from "./permissions.ts";
 import { GLOSSARY_MAX_CHANGES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH, namesEntry } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
 import type { Bindings, Variables } from "./types.ts";
@@ -46,6 +63,7 @@ const INSTRUCTIONS = [
   "Before you write or judge translations, read get_glossary: its words are translated one way everywhere, or never.",
   "Write with set_translations, which creates missing keys. Texts use ICU MessageFormat: keep placeholders such as {name} and plural blocks such as {count, plural, one {# item} other {# items}} intact.",
   "Check work with run_qa, and mark translations reviewed with review_translation.",
+  "For one action on many keys use bulk_update, first with dry_run: true. undo_operation takes it back for 24 hours, and deleted keys stay in the trash for 30 days (list_trash, restore_keys).",
   "A tool error with code quota_exceeded means a daily limit is used up until 00:00 UTC: stop the writes it names and tell the user instead of retrying.",
 ].join(" ");
 
@@ -58,14 +76,6 @@ type RpcResponse = { jsonrpc: "2.0"; id: JsonRpcId | null | undefined; result?: 
 
 class RpcFailure extends Error {
   constructor(public code: number, message: string, public data?: unknown) {
-    super(message);
-  }
-}
-
-// A tool ran but could not do what was asked: reported to the model as a tool result with
-// isError, so it can correct itself (bad arguments, unknown key, missing permission, ...).
-class ToolFailure extends Error {
-  constructor(message: string, public data?: unknown) {
     super(message);
   }
 }
@@ -193,13 +203,15 @@ const FORMAT: Schema = {
 // clientIp: the caller's address, passed on to the API calls a tool makes so they count against
 // the caller's rate limit allowance (worker/limits.ts)
 type ToolCtx = { actor: Actor; origin: string; dispatch: Dispatch; db: D1Database; clientIp: string | null };
-type Args = Record<string, any>;
+
+type Scope = "read" | "write" | "translate";
 
 type Tool = {
   name: string;
   title: string;
   description: string;
-  scope: "read" | "write" | "translate";
+  // one of them is enough, where there are several
+  scope: Scope | Scope[];
   userOnly?: boolean;
   annotations: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
   inputSchema: Schema;
@@ -255,6 +267,9 @@ async function api(ctx: ToolCtx, method: string, path: string, opts?: { query?: 
   return (await call(ctx, method, path, opts)).payload;
 }
 
+// `api` for the actions on many keys (worker/mcp-bulk.ts)
+const via = (ctx: ToolCtx): Api => (method, path, opts) => api(ctx, method, path, opts);
+
 // A project API key works on its own project only, so the slug can be implied.
 async function projectPath(ctx: ToolCtx, args: Args): Promise<string> {
   const given: string | undefined = args.project;
@@ -270,6 +285,27 @@ async function projectPath(ctx: ToolCtx, args: Args): Promise<string> {
   if (!given) throw new ToolFailure("project is required: pass a project slug (call list_projects to see them)");
   return `/v1/projects/${seg(given)}`;
 }
+
+const TAG: Schema = { type: "string", minLength: 1, maxLength: TAG_MAX_LENGTH };
+const TAG_FILTER: Schema = {
+  type: "string",
+  minLength: 1,
+  maxLength: 4000,
+  description: 'Only keys with this tag, or with any of several between commas. "release-*" is every tag that starts so, "-old" leaves out keys with the tag old.',
+};
+const PERMISSION: Schema = {
+  type: "string",
+  enum: [...PERMISSIONS],
+  description:
+    "What the person can do, each with everything before it: view reads; translate writes texts; review also approves them; edit also adds, renames, tags, moves and deletes keys and writes base texts; manage also changes languages, settings and webhooks.",
+};
+const RIGHT_LANGUAGES: Schema = {
+  type: "array",
+  minItems: 1,
+  maxItems: 200,
+  items: { type: "string", minLength: 1, maxLength: 20 },
+  description: "The languages that translate, review or edit hold for. Leave out for every language, also later ones. Not with view and manage.",
+};
 
 // ---------- tools ----------
 
@@ -433,7 +469,7 @@ const TOOLS: Tool[] = [
     name: "list_translations",
     title: "List translations",
     description:
-      "List keys with their base text and translations side by side, 50 per page by default. Filter by namespace, key text, state, or only keys still missing a translation. Pass next_cursor back as cursor for the next page.",
+      "List keys with their base text and translations side by side, 50 per page by default. Filter by namespace, key text, tag, state, or only keys still missing a translation. Pass next_cursor back as cursor for the next page.",
     scope: "read",
     annotations: read,
     inputSchema: obj({
@@ -452,6 +488,7 @@ const TOOLS: Tool[] = [
         description: "Only keys with this state in at least one of the languages.",
       },
       q: { type: "string", maxLength: 200, description: "Substring of the key name." },
+      tag: TAG_FILTER,
       namespace: NAMESPACE,
       limit: { type: "integer", minimum: 1, maximum: 200, description: "Page size (default 50)." },
       cursor: CURSOR,
@@ -471,6 +508,7 @@ const TOOLS: Tool[] = [
           missing: a.missing ? "1" : undefined,
           state: a.state,
           q: a.q,
+          tag: a.tag,
           namespace: a.namespace,
           limit: a.limit,
           cursor: a.cursor,
@@ -505,6 +543,12 @@ const TOOLS: Tool[] = [
             ["key", "text"],
           ),
         },
+        tags: {
+          type: "array",
+          maxItems: TAGS_PER_KEY,
+          items: TAG,
+          description: "Tags for the keys this call creates, such as the release they are for. Keys that exist keep theirs: use bulk_update to tag them.",
+        },
       },
       ["items"],
     ),
@@ -517,13 +561,13 @@ const TOOLS: Tool[] = [
       });
       // one request for every language and namespace, so the work fits the D1 queries a request
       // may make on the Workers Free plan
-      return api(ctx, "PUT", `${path}/translations/batch`, { body: { items } });
+      return api(ctx, "PUT", `${path}/translations/batch`, { body: { items, tags: a.tags } });
     },
   },
   {
     name: "update_key",
     title: "Update key",
-    description: "Rename a key, move it to another namespace, or set its description: context that translators see and machine translation reads.",
+    description: "Rename a key, move it to another namespace, set its tags, or set its description: context that translators see and machine translation reads.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
@@ -534,23 +578,25 @@ const TOOLS: Tool[] = [
         new_key: { ...KEY, description: "New key name." },
         new_namespace: { type: "string", minLength: 1, maxLength: 200, description: "Namespace to move the key to." },
         description: { type: "string", maxLength: 1000, description: "Context for translators: where the string appears, length limits, tone." },
+        tags: { type: "array", maxItems: TAGS_PER_KEY, items: TAG, description: "All tags of the key: they replace the ones it has, and [] takes them off." },
       },
       ["key"],
     ),
     async run(ctx, a) {
-      if (a.new_key === undefined && a.new_namespace === undefined && a.description === undefined) {
-        throw new ToolFailure("Nothing to change: pass new_key, new_namespace or description");
+      if ([a.new_key, a.new_namespace, a.description, a.tags].every((value) => value === undefined)) {
+        throw new ToolFailure("Nothing to change: pass new_key, new_namespace, description or tags");
       }
       return api(ctx, "PATCH", `${await projectPath(ctx, a)}/keys/${seg(a.key)}`, {
         query: { namespace: a.namespace },
-        body: { key: a.new_key, namespace: a.new_namespace, description: a.description },
+        body: { key: a.new_key, namespace: a.new_namespace, description: a.description, tags: a.tags },
       });
     },
   },
   {
     name: "delete_key",
     title: "Delete key",
-    description: "Delete a key with all its translations, history and screenshots. This cannot be undone.",
+    description:
+      "Delete a key with all its translations. It stays in the trash for 30 days with its history and screenshots: restore_keys brings it back, and within 24 hours undo_operation with the operation of the answer. To delete many keys, use bulk_update.",
     scope: "write",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     inputSchema: obj(
@@ -558,7 +604,7 @@ const TOOLS: Tool[] = [
         project: PROJECT,
         key: KEY,
         namespace: NAMESPACE,
-        confirm: { type: "boolean", enum: [true], description: "Must be true: deleting cannot be undone." },
+        confirm: { type: "boolean", enum: [true], description: "Must be true: apps stop getting the key." },
       },
       ["key", "confirm"],
     ),
@@ -570,7 +616,7 @@ const TOOLS: Tool[] = [
     name: "machine_translate",
     title: "Machine translate",
     description:
-      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. Results are marked as machine translations for review. The model reads each key's description (update_key), what the project says about its app (update_project) and the glossary (update_glossary): fill these in first, and the texts fit the app. failed_keys lists keys without an answer an app could show, for example because it lost a placeholder: nothing is stored for them and they are likely to fail again, so write them with set_translations. The characters sent to the model per UTC day are capped for the account that owns the project and for the instance: the result's mt_quota shows the limit with less left and what is used, deferred_keys lists keys left for after the reset, and a quota_exceeded error means nothing fits until 00:00 UTC. On an instance with plans, each string also costs the project owner's AI credits, one per word of its source text: credits shows what is left, deferred_keys also lists keys the credits did not cover, and a plan_limit error means the credits cover none.",
+      "Fill translations of one language by machine translation from the base language. Without keys it fills up to `limit` keys that are still empty; with keys it (re)translates those keys. undo_operation takes a run back for 24 hours, by the operation of the answer. Results are marked as machine translations for review. The model reads each key's description (update_key), what the project says about its app (update_project) and the glossary (update_glossary): fill these in first, and the texts fit the app. failed_keys lists keys without an answer an app could show, for example because it lost a placeholder: nothing is stored for them and they are likely to fail again, so write them with set_translations. The characters sent to the model per UTC day are capped for the account that owns the project and for the instance: the result's mt_quota shows the limit with less left and what is used, deferred_keys lists keys left for after the reset, and a quota_exceeded error means nothing fits until 00:00 UTC. On an instance with plans, each string also costs the project owner's AI credits, one per word of its source text: credits shows what is left, deferred_keys also lists keys the credits did not cover, and a plan_limit error means the credits cover none.",
     scope: "translate",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: obj(
@@ -579,13 +625,14 @@ const TOOLS: Tool[] = [
         language: LANGUAGE,
         namespace: NAMESPACE,
         keys: { type: "array", minItems: 1, maxItems: 100, items: KEY, description: "Keys to translate. Default: keys still empty." },
+        only_missing: { type: "boolean", description: "With keys: true translates only those that are still empty and keeps every text that is there. Default: false." },
         limit: { type: "integer", minimum: 1, maximum: 100, description: "Maximum keys to translate (default 50)." },
       },
       ["language"],
     ),
     async run(ctx, a) {
       return api(ctx, "POST", `${await projectPath(ctx, a)}/translate`, {
-        body: { language: a.language, namespace: a.namespace, keys: a.keys, limit: a.limit },
+        body: { language: a.language, namespace: a.namespace, keys: a.keys, only_missing: a.only_missing, limit: a.limit },
       });
     },
   },
@@ -623,13 +670,14 @@ const TOOLS: Tool[] = [
         project: PROJECT,
         language: LANGUAGE,
         namespace: NAMESPACE,
+        tag: TAG_FILTER,
         limit: { type: "integer", minimum: 1, maximum: 200, description: "Maximum issues to return (default 50)." },
       },
       ["language"],
     ),
     async run(ctx, a) {
       return api(ctx, "GET", `${await projectPath(ctx, a)}/qa`, {
-        query: { language: a.language, namespace: a.namespace, limit: a.limit },
+        query: { language: a.language, namespace: a.namespace, tag: a.tag, limit: a.limit },
       });
     },
   },
@@ -672,6 +720,7 @@ const TOOLS: Tool[] = [
       language: { ...LANGUAGE, description: `${LANGUAGE.description} Required, except for xcstrings, which holds every language.` },
       format: FORMAT,
       namespace: NAMESPACE,
+      tag: TAG_FILTER,
       data: {
         type: "string",
         maxLength: 2_000_000,
@@ -683,13 +732,13 @@ const TOOLS: Tool[] = [
       if (!a.language && hasOneLanguage(format)) throw new ToolFailure("Missing required argument: language");
       if (isMobileFormat(format)) {
         const { data, ...rest } = await api(ctx, "POST", `${await projectPath(ctx, a)}/export`, {
-          body: { language: a.language, format, namespace: a.namespace, data: a.data },
+          body: { language: a.language, format, namespace: a.namespace, tag: a.tag, data: a.data },
         });
         return { ...rest, content: data };
       }
       if (a.data) throw new ToolFailure(`A file of format ${format} is written anew: leave out data`);
       const { payload } = await call(ctx, "GET", `${await projectPath(ctx, a)}/export`, {
-        query: { language: a.language, format, namespace: a.namespace },
+        query: { language: a.language, format, namespace: a.namespace, tag: a.tag },
       });
       return {
         language: a.language,
@@ -712,12 +761,216 @@ const TOOLS: Tool[] = [
       });
     },
   },
+  {
+    name: "list_tags",
+    title: "List tags",
+    description: "List the tags of a project with the number of keys that have each. Tags group keys across namespaces, such as the ones of a release.",
+    scope: "read",
+    annotations: read,
+    inputSchema: obj({ project: PROJECT }),
+    async run(ctx, a) {
+      return api(ctx, "GET", `${await projectPath(ctx, a)}/tags`);
+    },
+  },
+  {
+    name: "bulk_update",
+    title: "Change many keys at once",
+    description: `Do one action on many keys: those you name in keys, or everything a filter finds. approve marks translated texts as reviewed and unapprove takes that back; copy puts the texts of the language from into languages; clear empties texts; fill translates empty texts with AI; these need languages. tag and untag need tags, move needs new_namespace, delete puts keys into the trash for 30 days. Call it with dry_run: true first and tell the user the number before you clear, move or delete by a filter. One call does up to ${BULK_REQUESTS * BULK_STRINGS} keys, or about ${FILL_TEXTS} texts with fill: when next_cursor is not null, call it again as note says, with operation, so that all of it stays one action. With keys, approve, unapprove, copy and clear take at most ${TEXTS_AT_ONCE} texts a call (keys times languages). undo_operation takes the whole operation back for 24 hours. The answer has counts, and the first ${NAMED} keys that were skipped with the reason. For single texts use set_translations and review_translation.`,
+    scope: "write",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: obj(
+      {
+        project: PROJECT,
+        action: { type: "string", enum: [...TEXT_ACTIONS, ...STRING_ACTIONS], description: "What to do." },
+        keys: {
+          type: "array",
+          minItems: 1,
+          maxItems: BULK_STRINGS,
+          items: obj({ key: KEY, namespace: NAMESPACE }, ["key"]),
+          description: "The keys to change, by name. Pass this or filter.",
+        },
+        filter: {
+          ...obj({
+            namespace: { type: "string", maxLength: 200, description: "Only keys of this namespace." },
+            tag: TAG_FILTER,
+            state: { type: "string", maxLength: 100, description: 'Only keys with a text in this state: "untranslated", "translated" or "reviewed", or several between commas.' },
+            missing: { type: "boolean", description: "Only keys without a text in at least one of the languages." },
+            search: { type: "string", maxLength: 500, description: "Only keys with this in their name, their base text or a text of the languages." },
+            q: { type: "string", maxLength: 200, description: "Only keys with this in their name." },
+            languages: {
+              type: "array",
+              minItems: 1,
+              maxItems: 50,
+              items: { type: "string", minLength: 1, maxLength: 20 },
+              description: "The languages that state, missing and search look at. Default: those of the action, or all.",
+            },
+          }),
+          description: "Which keys to change: those that fit all of its fields. {} is every key of the project.",
+        },
+        languages: {
+          type: "array",
+          minItems: 1,
+          maxItems: 50,
+          items: { type: "string", minLength: 1, maxLength: 20 },
+          description: "The languages whose texts approve, unapprove, copy, clear and fill change.",
+        },
+        from: { ...LANGUAGE, description: "copy: the language to copy from." },
+        only_missing: { type: "boolean", description: "copy: write only where the text is empty. Default: false, which overwrites." },
+        tags: { type: "array", minItems: 1, maxItems: 50, items: TAG, description: 'tag: the tags to add. untag: the tags to take off, where "release-*" is every tag that starts so.' },
+        new_namespace: { type: "string", minLength: 1, maxLength: 200, description: "move: the namespace to move the keys to. A key whose name is taken there stays, and is among the skipped." },
+        dry_run: { type: "boolean", description: "true counts what would change and changes nothing." },
+        operation: { type: "string", minLength: 1, maxLength: 100, description: "To go on: operation of the call before." },
+        cursor: { ...CURSOR, description: "To go on: next_cursor of the call before." },
+      },
+      ["action"],
+    ),
+    async run(ctx, a) {
+      return bulkUpdate(via(ctx), await projectPath(ctx, a), a);
+    },
+  },
+  {
+    name: "undo_operation",
+    title: "Undo an action",
+    description:
+      "Take back an action on many keys, or a deletion, within 24 hours: bulk_update, delete_key and machine_translate answer with its operation. Texts and keys that somebody changed since stay as they are and are counted in kept; a deleted key whose name is taken comes back under another one (renamed). Whoever did the action can take it back, and anyone who manages the project. Without operation it changes nothing and lists what was done in the last 24 hours.",
+    scope: ["write", "translate"],
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    inputSchema: obj({
+      project: PROJECT,
+      operation: { type: "string", minLength: 1, maxLength: 100, description: "The operation to take back. Leave it out to list them." },
+      cursor: { type: "string", maxLength: 20, description: "To go on: next_cursor of the call before." },
+    }),
+    async run(ctx, a) {
+      return undoOperation(via(ctx), await projectPath(ctx, a), a);
+    },
+  },
+  {
+    name: "list_trash",
+    title: "List deleted keys",
+    description:
+      "List the keys deleted in the last 30 days, newest first, with their base text, the languages they have a text in, who deleted them and when they go for good. restore_keys brings them back.",
+    scope: "read",
+    annotations: read,
+    inputSchema: obj({
+      project: PROJECT,
+      search: { type: "string", maxLength: 500, description: "Only keys with this in their name or their base text." },
+      limit: { type: "integer", minimum: 1, maximum: 200, description: "Page size (default 50)." },
+      cursor: CURSOR,
+    }),
+    async run(ctx, a) {
+      const { data, total, next_cursor } = await api(ctx, "GET", `${await projectPath(ctx, a)}/trash`, { query: { search: a.search, limit: a.limit, cursor: a.cursor } });
+      const short = ({ id, namespace, key, base_text, languages, deleted_at, deletes_at, by }: Args) => ({
+        id,
+        namespace,
+        key,
+        base_text: base_text && base_text.length > 200 ? `${base_text.slice(0, 199)}…` : base_text,
+        languages,
+        deleted_at,
+        deletes_at,
+        by,
+      });
+      return { data: data.map(short), total, next_cursor };
+    },
+  },
+  {
+    name: "restore_keys",
+    title: "Restore deleted keys",
+    description:
+      "Bring keys back from the trash with their translations, history, tags and screenshots. A key whose name is taken by now comes back as name_2, name_3 and so on (renamed), unless you choose a name for a single one with new_key and new_namespace. To take back a whole deletion of the last 24 hours, use undo_operation.",
+    scope: "write",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: obj(
+      {
+        project: PROJECT,
+        ids: { type: "array", minItems: 1, maxItems: BULK_STRINGS, items: { type: "string", minLength: 1, maxLength: 100 }, description: "IDs from list_trash." },
+        new_key: { ...KEY, description: "With a single ID: the name to bring it back under." },
+        new_namespace: { type: "string", minLength: 1, maxLength: 200, description: "With a single ID: the namespace to bring it back to." },
+      },
+      ["ids"],
+    ),
+    async run(ctx, a) {
+      const { restored, missing } = await api(ctx, "POST", `${await projectPath(ctx, a)}/trash/restore`, { body: { ids: a.ids, key: a.new_key, namespace: a.new_namespace } });
+      const names = (restored as Args[]).map(({ namespace, key, renamed_from }) => ({ namespace, key, renamed_from }));
+      // the ones under another name first, as those are the ones to tell
+      const told = [...names.filter((k) => k.renamed_from !== undefined), ...names.filter((k) => k.renamed_from === undefined)];
+      return { restored_count: names.length, restored: shortened(told), missing_count: missing.length, missing: shortened(missing) };
+    },
+  },
+  {
+    name: "list_members",
+    title: "List members",
+    description:
+      "List the people of a project and what each can do: permission (view, translate, review, edit or manage) and the languages it holds for, null for every language. Only the owner sees email addresses.",
+    scope: "read",
+    userOnly: true,
+    annotations: read,
+    inputSchema: obj({ project: PROJECT }),
+    async run(ctx, a) {
+      return api(ctx, "GET", `${await projectPath(ctx, a)}/members`);
+    },
+  },
+  {
+    name: "set_member_access",
+    title: "Set what a member can do",
+    description:
+      "Say what somebody on the owner's team can do in a project, and in which languages. It replaces what they could do there before, and puts somebody who is not in the project yet into it. For the project's owner, with a personal access token only: a connected app is refused, and then the owner does it on the Team page of the dashboard. Somebody who is not on the team is invited with invite_member.",
+    scope: "write",
+    userOnly: true,
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: obj(
+      {
+        project: PROJECT,
+        member: { type: "string", minLength: 1, maxLength: 254, description: "Their email address, or their user_id from list_members." },
+        permission: PERMISSION,
+        languages: RIGHT_LANGUAGES,
+      },
+      ["member", "permission"],
+    ),
+    async run(ctx, a) {
+      const path = await projectPath(ctx, a);
+      let id: string = a.member;
+      if (id.includes("@")) {
+        const is = (person: { email?: string }) => person.email?.toLowerCase() === a.member.toLowerCase();
+        const { data } = await api(ctx, "GET", `${path}/members`);
+        // somebody on the team who is not in this project yet is found on the team
+        const person = data.find(is) ?? (await api(ctx, "GET", "/v1/team")).members.find(is);
+        if (!person) throw new ToolFailure(`${a.member} is not on your team: only the project's owner can say what people do in it, and invites new ones with invite_member`);
+        id = person.user_id;
+      }
+      return api(ctx, "PUT", `${path}/members/${seg(id)}`, { body: { permission: a.permission, languages: a.languages ?? null } });
+    },
+  },
+  {
+    name: "invite_member",
+    title: "Invite somebody",
+    description:
+      "Invite somebody to a project by their email address and say what they will be able to do there. Returns a link (url): no email is sent, so give the link to the user to pass on. On an instance that sells plans, each person invited takes a seat of the owner's plan. For the project's owner, with a personal access token only: a connected app is refused, and then the owner does it on the Team page of the dashboard.",
+    scope: "write",
+    userOnly: true,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    inputSchema: obj(
+      {
+        project: PROJECT,
+        email: { type: "string", minLength: 3, maxLength: 254, description: "The address of the person. They accept with an account that has it." },
+        permission: PERMISSION,
+        languages: RIGHT_LANGUAGES,
+      },
+      ["email", "permission"],
+    ),
+    async run(ctx, a) {
+      // read first, so that a project that is not the caller's is not found, whatever else is wrong
+      const { slug } = await api(ctx, "GET", await projectPath(ctx, a));
+      return api(ctx, "POST", "/v1/team/invites", { body: { email: a.email, projects: [{ slug, permission: a.permission, languages: a.languages ?? null }] } });
+    },
+  },
 ];
 
 export const TOOL_NAMES = TOOLS.map((t) => t.name);
 
 function visibleTools(actor: Actor): Tool[] {
-  return TOOLS.filter((t) => hasScope(actor, t.scope) && !(t.userOnly && actor.type !== "user"));
+  // the API shows a project key that only reads no deleted keys (requireInsider)
+  const onlyReads = actor.type === "api_key" && !hasScope(actor, "write") && !hasScope(actor, "translate");
+  return TOOLS.filter((t) => [t.scope].flat().some((scope) => hasScope(actor, scope)) && !(t.userOnly && actor.type !== "user") && !(t.name === "list_trash" && onlyReads));
 }
 
 function describeTool(t: Tool) {

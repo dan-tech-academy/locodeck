@@ -1,6 +1,6 @@
 ---
 title: Translation CLI: push and pull locale files
-description: Install one command, link a folder, then push and pull JSON, PO, CSV, XLIFF and app files. It never prompts, prints JSON on request and runs in CI.
+description: Install one command, link a folder, then push and pull JSON, PO, CSV, XLIFF and app files. It prints JSON on request and runs the same in CI.
 heading: Push. Pull. Done.
 label: CLI
 summary: Every command, flag and exit code.
@@ -8,7 +8,7 @@ updated: 2026-12-24
 next: /docs/github-actions, /docs/mobile-files, /docs/agent-setup
 ---
 
-The `locodeck` command moves translation files between a folder and a project. It is one file without dependencies, needs Node.js 18 or newer, never asks a question while it runs, and works the same on your machine, in CI and for an AI agent.
+The `locodeck` command moves translation files between a folder and a project. It is one file without dependencies, needs Node.js 18 or newer, and works the same on your machine, in CI and for an AI agent.
 
 ## Install the CLI
 
@@ -58,7 +58,7 @@ Pick one of these. What is saved goes to `~/.locodeck/config.json`, which only y
 
 ### For one project, in the browser
 
-`locodeck login --project my-app` prints a link to `https://locodeck.app/device` and a code of 8 letters, such as `BCDF-GHJK`. Open the link, log in if needed, check that the page shows the same code and press Same, let it in. The owner of the project and its members can approve.
+`locodeck login --project my-app` prints a link to `https://locodeck.app/device` and a code of 8 letters, such as `BCDF-GHJK`. Open the link, log in if needed, check that the page shows the same code and press Same, let it in. The owner of the project can approve, and so can members with the right to edit it.
 
 `locodeck login --project my-app --wait` then saves a new API key for that project. The key can read and write, is named after the machine, and is never printed.
 
@@ -143,12 +143,14 @@ locodeck push --prune
 A plain push overwrites every text that differs from the files. These switches change that:
 
 - `--missing` writes only texts that are missing or empty in the project, in the base language too. A translation someone saves while the push runs is kept as well.
-- `--prune` deletes the keys that the base language's file does not have, with their translations, history and screenshots. It looks at one namespace, needs that file to be part of the push, and runs once all files are in. Keys that only another language's file has are not created. A PO key of an [earlier version](/formats/po#the-same-msgid-twice) stays.
+- `--prune` moves the keys that the base language's file does not have to [the trash](/docs/bulk-actions#the-trash). It looks at one namespace, needs that file to be part of the push, and runs once all files are in. Keys that only another language's file has are not created. A PO key of an [earlier version](/formats/po#the-same-msgid-twice) stays.
 - `--dry-run` prints what the same command would do, with the name of every key it would delete, and changes nothing.
 
-> What `--prune` deletes cannot be brought back. When more than half of the keys would go, it writes nothing and stops with `prune_needs_force`, unless you add `--force`. A base file without strings always stops it.
+When more than half of the keys would go, `--prune` writes nothing and stops with `prune_needs_force`, unless you add `--force`. A base file without strings always stops it. What it deleted stays in the trash for 30 days, and its last line shows the command that takes all of it back within 24 hours.
 
-All three need an instance with version 0.3.0 or newer, which the CLI checks before it sends anything.
+`--tag release-2` puts [tags](/docs/bulk-actions#tags) on the keys that the push creates. Keys that are there keep theirs.
+
+These switches need an instance with version 0.3.0 or newer, and `--tag` one with 0.8.0. The CLI checks that before it sends anything.
 
 ### Large files
 
@@ -166,7 +168,15 @@ locodeck pull --lang vi,ja
 
 # one language into a file you name
 locodeck pull --lang vi --file public/locales/vi/common.json --namespace common
+
+# approved texts only, or the keys with a tag
+locodeck pull --lang vi --state reviewed
+locodeck pull --lang vi --tag release-2
 ```
+
+With `--state` or `--tag`, JSON, CSV, PO and XLIFF files hold only what fits. In the files of phone apps, what does not fit stays as it is.
+
+`--state` without `--lang` leaves the file of the base language alone, because its texts are rarely approved and would drop out of it. The CLI says so, and lists the file under `skipped` with `--json`. To write it anyway, name the language with `--lang`. A String Catalog has every language in one file and is written.
 
 ## Translate and check
 
@@ -194,7 +204,40 @@ vi   5           5           100      0         5
 
 `translate` needs a login, a personal token or a key with the `translate` scope. A key approved in the browser does not have it, so the CLI uses your login where there is one.
 
-When strings fail, `translate` goes on with the others and names the failed ones at the end, under `failed_keys` with `--json`. Another run tries them again. It ends with exit code 0 also when strings are left.
+When strings fail, `translate` goes on with the others and names the failed ones at the end, under `failed_keys` with `--json`. Another run tries them again. It ends with exit code 0 also when strings are left. `locodeck undo` takes the whole run back within 24 hours.
+
+## Many strings at once
+
+`bulk` approves, copies, clears, fills, tags, moves or deletes all the strings that you name or that a filter finds. `undo` takes the last action back.
+
+```bash
+# how many would it be?
+locodeck bulk approve --lang vi --state translated --dry-run
+
+locodeck bulk approve --lang vi --state translated
+locodeck undo
+```
+
+`clear`, `move` and `delete` by a filter or with `--all` ask before they change anything. Where nobody can answer, such as in CI, they stop with `yes_required` until you add `--yes`. No other command asks.
+
+[Tags and bulk actions](/docs/bulk-actions) has every action, every filter and the trash.
+
+## People
+
+The owner of a project says what others can do in it. These need your login or a personal token, because a project key cannot manage people:
+
+```bash
+# who is in the project, and what they can do
+locodeck members
+
+# a link for someone new, which you send them yourself
+locodeck invite ana@example.com --can translate --lang vi
+
+# another right for someone who is there
+locodeck members set ana@example.com --can review --lang vi,ja
+```
+
+`--can` takes `view`, `translate`, `review`, `edit` or `manage`. [Teams](/docs/teams#what-members-can-do) says what each one allows.
 
 ## Glossary
 
@@ -244,6 +287,12 @@ Both need an instance with version 0.6.0 or newer.
 | `settings --auto-mt on` | Turn [automatic translation](/docs/ai-translation#translate-every-change-by-itself) on or off |
 | `set home.title --lang vi --text "Tìm xe buýt"` | Write one translation of a key that exists. `--state reviewed` approves it too. |
 | `review home.title approve --lang vi` | Approve a translation, or `reject` it |
+| `tags` | List the [tags](/docs/bulk-actions#tags). `tags rename old new` renames one, and `tags rm old` takes it off every key. |
+| `bulk approve --lang vi --tag release-2` | Do [one action on many strings](/docs/bulk-actions#change-many-strings) |
+| `undo` | Take back the last action, or the one whose ID you add |
+| `trash` | List deleted strings. `trash restore home.title` brings one back, and `--as home.name` gives it another name. |
+| `members` | List the people of the project. `members set ana@example.com --can review` changes what someone can do. |
+| `invite ana@example.com --can translate` | Make a link that invites someone to the project |
 | `shot home.title --file home.png` | Attach a screenshot to a key |
 | `shots home.title` | List the screenshots of a key |
 | `webhooks list` | List webhooks. `add`, `delete`, `test` and `deliveries` do the rest. |
@@ -273,7 +322,7 @@ The CLI takes the first of these it finds:
 3. A key saved for this project on this instance.
 4. The saved login.
 
-`projects` and `settings` act for your account, so they use the login even where a project key is saved. `translate` uses it when the saved key may not translate. A key or token you pass is never replaced by the login.
+`projects`, `settings`, `members` and `invite` act for your account, so they use the login even where a project key is saved. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
 
 ## Which instance it goes to
 
@@ -293,8 +342,8 @@ Every command but `mcp` takes `--json`. An error is then printed on stdout as `{
 | Exit code | Meaning |
 |---|---|
 | `0` | Done |
-| `1` | It failed: the instance refused, the network failed, a file could not be read |
-| `2` | Wrong usage, or the CLI refused to guess: `base_url_required`, `insecure_base_url`, `redirected`, `replace_required` |
+| `1` | It failed: the instance refused, the network failed, a file could not be read, you answered no |
+| `2` | Wrong usage, or the CLI refused to guess: `base_url_required`, `insecure_base_url`, `redirected`, `replace_required`, `yes_required` |
 
 When the instance answers 429 `rate_limited`, the CLI waits as long as it is told and tries again, up to five times. The limits are in [plans and limits](/docs/plans-and-limits#rate-limits).
 
