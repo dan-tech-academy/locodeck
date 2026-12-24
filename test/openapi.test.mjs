@@ -339,8 +339,11 @@ test("answers about keys, tags, bulk actions, the trash and people have the fiel
   await own("bulkUpdate", { body: { action: "delete", filter: {}, operation: copied.operation } }, 409);
   const named = await own("bulkUpdate", { body: { action: "delete", keys: [{ key: "start" }, { namespace: "web", key: "gone" }] } });
   assert.deepEqual(named.skipped, [{ namespace: "web", key: "gone", reason: "not_found" }]);
-  assert.equal((await own("listOperations")).data.length, 2);
-  await own("bulkUpdate", { body: { action: "delete", filter: { ...filter, tag: "" } } }, 400);
+  assert.equal((await own("listOperations", { query: { mine: "1" } })).data.length, 2);
+  const { search, state, missing, ...rest } = filter;
+  for (const refused of [{ filter: { ...filter, tag: "" } }, { filter: rest }, { filter: { missing: false } }, { filter: {}, dryRun: true }]) {
+    await own("bulkUpdate", { body: { action: "delete", ...refused } }, 400);
+  }
   await own("undoOperation", { path: { id: copied.operation }, body: { cursor: "3" } }, 400);
   await own("undoOperation", { path: { id: copied.operation }, body: {} });
   await own("undoOperation", { path: { id: copied.operation }, body: {} }, 409);

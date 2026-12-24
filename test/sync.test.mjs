@@ -403,6 +403,31 @@ test("pull --state leaves the file of the base language alone unless --lang name
   const app = await repo.json("pull", "--format", "arb", "--state", "translated,reviewed");
   assert.deepEqual([app.written.map((w) => w.language), app.skipped.map((s) => s.language)], [["vi"], ["en"]]);
   assert.equal(readFileSync(join(dir, "app_en.arb"), "utf8"), old);
+  // a text in another state leaves its file, and one that the project does not know stays
+  await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "title", language: "vi", action: "reject" } });
+  writeFileSync(join(dir, "app_vi.arb"), JSON.stringify({ "@@locale": "vi", title: "Tìm xe", own: "Riêng" }));
+  await repo.json("pull", "--format", "arb", "--state", "reviewed");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "app_vi.arb"), "utf8")), { "@@locale": "vi", own: "Riêng" });
+});
+
+test("a pull that is mistyped, or whose tag no string has, writes no file", async () => {
+  const p = await project("sync-mistyped-pull", { en: { title: "Find a bus" }, vi: { title: "Tìm xe" } });
+  await ok(`${p.at}/keys/title`, { method: "PATCH", body: { tags: ["ios"] } });
+  const repo = repository(p, await p.key("read"));
+  repo.write("en.json", { title: "Mine" });
+  for (const [args, message] of [
+    [["--tagg", "ios"], /^pull has no --tagg/],
+    [["--stat", "reviewed"], /^pull has no --stat/],
+    [["--lang", "vi", "--lang", "ja"], /^--lang comes twice, .*--lang="vi,ja"$/],
+  ]) assert.match((await repo.fails(2, "pull", ...args)).message, message);
+  for (const format of ["json", "arb"]) {
+    const none = await repo.fails(1, "pull", "--format", format, "--tag", "nobody");
+    assert.deepEqual([none.code, none.message], ["not_found", `no string in 'default' of project '${p.slug}' fits --tag nobody: no file was written`]);
+  }
+  assert.equal((await repo.fails(1, "pull", "--tag", "ios", "--namespace", "web")).code, "not_found");
+  assert.deepEqual(repo.read("en.json"), { title: "Mine" });
+  assert.deepEqual([existsSync(join(repo.cwd, "locales", "vi.json")), existsSync(join(repo.cwd, "lib"))], [false, false]);
+  assert.equal((await repo.json("pull", "--lang", "en", "--lang", "en", "--tag", "ios")).written.length, 1, "the same value twice is no other one");
 });
 
 test("a value of --tag or --state that says nothing is refused, and no file is touched", async () => {

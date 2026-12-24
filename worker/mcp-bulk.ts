@@ -40,7 +40,7 @@ type Bulk = { operation: string | null; matched: number; changed: number; change
 export const shortened = <T>(list: T[]) => list.slice(0, NAMED);
 const counted = ({ skipped, ...rest }: Bulk) => ({ ...rest, skipped_count: skipped.length, skipped: shortened(skipped) });
 
-type ApiError = { code?: string; details?: { retry_after?: number; key?: string } };
+type ApiError = { code?: string; details?: { retry_after?: number; key?: string; permission?: string } };
 const errorOf = (e: unknown): ApiError => (e instanceof ToolFailure && (e.data as { error?: ApiError } | undefined)?.error) || {};
 
 // How long to wait when a request was refused for its rate limit, or null for any other error.
@@ -92,11 +92,28 @@ function filterOf(filter: Args | undefined): Args | undefined {
   const empty = Object.keys(says).find((field) => field in given && !says[field].test(given[field]));
   if (empty) throw new ToolFailure(`filter.${empty} is empty. Leave it out to look at keys whatever theirs is; {} means every key of the project`);
   if (Object.keys(filter).length && !Object.keys(given).length) throw new ToolFailure("Every field of filter is null. Give one a value, or pass {} for every key of the project");
+  if (Object.keys(given).length && !given.missing && !Object.keys(says).some((field) => field in given)) {
+    throw new ToolFailure("The filter narrows nothing: languages only says where state, missing and search look. Add one of its other fields, or pass {} for every key of the project");
+  }
   return given;
 }
 
+// What takes away what an app shows, or writes over it: delete whichever way the keys are picked, and the others
+// where a filter picks them, as the caller may not know how many that finds.
+const WHAT_IT_DOES: Record<string, (n: number, texts: number) => string> = {
+  delete: (n) => `This would delete ${keysOf(n)}`,
+  move: (n) => `This would move ${keysOf(n)} to another namespace`,
+  clear: (n, texts) => `This would empty ${textsOf(texts)} of ${keysOf(n)}`,
+  copy: (n, texts) => `This would write ${textsOf(texts)} of ${keysOf(n)}, over those that are there`,
+};
+const keysOf = (n: number) => (n === 1 ? "1 key" : `${n} keys`);
+const textsOf = (n: number) => (n === 1 ? "1 text" : `${n} texts`);
+const takesConfirm = ({ action, filter, only_missing }: Args) => action === "delete" || (filter && action in WHAT_IT_DOES && !only_missing);
+
 export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Record<string, unknown>> {
-  const a: Args = { ...args, filter: filterOf(args.filter) };
+  // a language that is named twice would be filled again and again, as a cursor names its language
+  const languagesOnce = args.languages?.filter((tag: string, i: number, all: string[]) => all.findIndex((other) => other.toLowerCase() === tag.toLowerCase()) === i);
+  const a: Args = { ...args, languages: languagesOnce, filter: filterOf(args.filter) };
   const onTexts = TEXT_ACTIONS.includes(a.action);
   if (onTexts && !a.languages) throw new ToolFailure(`${a.action} needs languages: the ones whose texts it changes`);
   if (!a.keys === !a.filter) throw new ToolFailure("Pass either keys or filter; an empty filter, {}, means every key of the project");
@@ -126,6 +143,20 @@ export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Re
     }
     const { operation, undo_until, ...seen } = counted(all) as Args;
     return { action, dry_run: true, ...seen };
+  }
+
+  if (takesConfirm(a) && !a.confirm) {
+    // a key that may only write cannot count, and named the keys itself
+    const would = await api("POST", `${path}/bulk`, { body: { ...request, dry_run: true } }).catch((e) => {
+      const { code, details } = errorOf(e);
+      if (!keys || code !== "forbidden" || details?.permission) throw e;
+      return { changed: keys.length, changed_keys: keys.length };
+    });
+    if (!would.changed) {
+      add(would);
+      return { action, ...counted(all), next_cursor: null };
+    }
+    throw new ToolFailure(`${WHAT_IT_DOES[action](would.changed_keys, would.changed)}. Nothing was changed. Tell the user the number, and call bulk_update again with confirm: true when that is what they want`);
   }
 
   const step = async (cursor: string | null) => {

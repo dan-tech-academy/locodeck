@@ -63,7 +63,7 @@ to undo it within 24 hours: locodeck undo be76f075-0fab-449d-ba0f-9fa8cccf4393
 |---|---|---|
 | `approve --lang vi` | Marks translated texts as reviewed | review |
 | `unapprove --lang vi` | Marks reviewed texts as translated | review |
-| `copy en --lang de` | Copies the texts of one language into others. `--only-missing` leaves texts that are there. | translate |
+| `copy en --lang de` | Copies the texts of one language into others, over the ones that are there. `--only-missing` keeps those. | translate |
 | `fill --lang vi,ja` | Writes missing texts with AI, for [credits](/docs/ai-translation#what-it-costs) | translate |
 | `clear --lang vi` | Empties texts | translate |
 | `tag ios,release-2` | Adds tags | edit |
@@ -83,10 +83,12 @@ Say which strings with `--keys home.title,home.start`, with `--all`, or with any
 | `--missing` | Those without a text |
 | `--search pay` | Those with this in the key or a text |
 
-`--state`, `--missing` and `--search` look at the languages of `--lang`, or at all without it. In a linked folder, a filter stays in the namespace of the folder, and `--all` takes the whole project.
+`--state`, `--missing` and `--search` look at the languages of `--lang`, or at all without it. `tag`, `untag`, `move` and `delete` change whole strings, in every language, so they take `--lang` only together with one of these three. In a linked folder, a filter stays in the namespace of the folder, and `--all` takes the whole project.
 
 - An empty value, such as `--tag ""`, is an error. It never means every string.
-- `clear`, `move` and `delete` ask before they change what a filter found. In a script, add `--yes`.
+- `clear`, `move`, `delete` and a `copy` without `--only-missing` ask before they change what a filter found. In a script, add `--yes`.
+- When you name strings with `--keys` and one of them is not there, these four change nothing and say which one it is.
+- Write a comma inside a name as `\,`, such as `--keys "Save\, then close"`.
 - A string that an action cannot be done on is passed over and named, such as one whose name is taken in the other namespace.
 - An agent does the same with the `bulk_update` tool of the [MCP server](/docs/mcp#the-tools), and a program with [the REST API](/docs/rest-api#many-strings-at-once).
 

@@ -182,7 +182,7 @@ In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translat
 | Method | Path | What it does |
 |---|---|---|
 | POST | `/v1/projects/:slug/bulk` | Do one action on many keys: `{action, keys or filter, languages?, from?, only_missing?, tags?, namespace?, dry_run?, operation?, cursor?}` |
-| GET | `/v1/projects/:slug/operations` | What can be taken back: the bulk actions, deletions and AI runs of the last 24 hours |
+| GET | `/v1/projects/:slug/operations` | What can be taken back: the bulk actions, deletions and AI runs of the last 24 hours, the latest 50. `mine=1` lists only your own. |
 | POST | `/v1/projects/:slug/operations/:id/undo` | Take one back. The answer is `{undone, kept, next_cursor}`. |
 
 This approves every Vietnamese text of a release that waits for a review:
@@ -207,7 +207,7 @@ curl -X POST "$API/bulk" -H "Authorization: Bearer $KEY" \
 ```
 
 - `action` is `approve`, `unapprove`, `copy`, `clear`, `tag`, `untag`, `move` or `delete`. [Tags and bulk actions](/docs/bulk-actions#change-many-strings) says what each one does and which right it takes.
-- Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing` and `languages`. An empty `filter` is every key of the project. A field in it that says nothing, such as `"tag": ""`, is a 400.
+- Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing` and `languages`. An empty `filter` is every key of the project. A field in it that says nothing, such as `"tag": ""`, is a 400. So are `languages` without `state`, `missing` or `search`, because they only say where those look, and a field of the request that does not exist, such as `dryRun`.
 - One request goes over 500 keys at most, and over fewer when it writes texts in more than 10 languages. A `filter` is cut to that for you. More in `keys` is a 400, and `details.max` says how many fit.
 - While `next_cursor` is not null, send the same request with it as `cursor` and with the `operation` of the answer. All of them are then one action, which one undo takes back.
 - `dry_run: true` counts all keys at once and changes nothing. It needs the `read` scope too, and so does a filter.
