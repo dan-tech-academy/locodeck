@@ -12,7 +12,7 @@ import { join } from "node:path";
 // snippets read the instance origin from location, as in the browser
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
-const { catalogLanguages, detectLanguage, importFile, languageInName, lookInto } = await import("../public/js/views/io.js");
+const { detectLanguage, languageInName } = await import("../public/js/views/file-in.js");
 const { translateLine } = await import("../public/js/views/first-line.js");
 const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
@@ -71,6 +71,10 @@ test("an exact locale in the name wins, and a region or script is never taken fo
   assert.equal(detectLanguage("app_FR.json", ["en", "fr"]), "fr");
   assert.equal(detectLanguage("web-DE.json", ["en", "de"]), "de");
   assert.equal(detectLanguage("ios_ES_MX.json", ["en", "es"]), "es");
+  // an English word is no language beside other words, but where files are named that way or a region follows
+  const words = ["en", "id", "it", "no"];
+  for (const name of ["product-id.json", "user_id.json", "got-it.json", "yes-or-no.json", "no-results.csv", "app_id.json"]) assert.equal(detectLanguage(name, words), null, name);
+  for (const [name, tag] of Object.entries({ "id.json": "id", "messages.it.json": "it", "it/home.json": "it", "app_id.arb": "id", "messages_no.properties": "no", "django_it.po": "it", "id_ID.json": "id", "home_it_IT.json": "it" })) assert.equal(detectLanguage(name, words), tag, name);
   // a three-letter language before its region is still one
   assert.equal(detectLanguage("fil_PH.json", ["en", "fil"]), "fil");
   assert.equal(detectLanguage("fil_PH.json", ["en", "ph"]), null);
@@ -324,45 +328,14 @@ test("a line waits for the project that translates by itself, and asks the model
   assert.equal(silent.asked, 1);
 });
 
-test("a file goes into each language it is for, and says what it left out", async (t) => {
-  const sent = [];
-  globalThis.localStorage = { getItem: () => null };
-  t.after(() => delete globalThis.localStorage);
-  t.mock.method(globalThis, "fetch", async (_url, { body }) => {
-    const { language, ...rest } = JSON.parse(body);
-    sent.push([language, rest]);
-    return Response.json({ total_entries: 2, inserted: 1, updated: 1, unchanged: 0, created_keys: 1, left_out: language === "vi" ? [{ name: "days" }] : [] });
-  });
-  const going = () => true;
-  const catalog = new File([JSON.stringify({ sourceLanguage: "en", version: "1.0", strings: { Hi: { localizations: { vi: { stringUnit: { state: "translated", value: "Chào" } }, fr: { stringUnit: { state: "translated", value: "Salut" } } } } } })], "Localizable.xcstrings");
-  const says = await lookInto(catalog, ["en", "vi"]);
-  assert.deepEqual(says.catalog, { tags: ["en", "vi"], others: ["fr"] });
-  const sum = await importFile("app", catalog, { tags: says.catalog.tags, going });
-  assert.deepEqual(sent.map(([l, r]) => [l, r.format, r.namespace]), [["en", "xcstrings", "default"], ["vi", "xcstrings", "default"]]);
-  assert.deepEqual([sum.languages, sum.total_entries, sum.inserted, sum.left_out.length], [2, 2, 2, 1]);
-  sent.length = 0;
-  await assert.rejects(importFile("app", new File(["{ nope"], "en.json"), { tags: ["en"], going }), /en\.json is not valid JSON/);
-  assert.equal(sent.length, 0);
-  assert.deepEqual(await lookInto(new File(["{}"], "vi.json"), ["en"]), { catalog: null, tag: null });
-  // it stops where the page was left
-  assert.equal(await importFile("app", catalog, { tags: ["en", "vi"], going: () => false }), null);
-});
-
 test("a file name tells a language that the project lacks", () => {
   const common = ["vi", "ja", "pt-BR", "zh-Hans", "zh-Hant", "fil", "de"];
   const cases = {
     "vi.json": "vi", "zh-CN.json": "zh-CN", "zh_TW.json": "zh-TW", "zh.json": "zh", "zh-cn.json": "zh-CN", "app_zh_Hant.arb": "zh-Hant", "app.ka.po": "ka",
     "no.json": "no", "app_vi.arb": "vi", "home-de.json": "de", "vi_home.json": "vi", "fil.json": "fil", "pt-br.json": "pt-BR",
-    "strings.xml": null, "messages.po": null, "my-app.json": null, "to-do.json": null, "sign-up.json": null, "sign-in.json": null, "in.json": "id", "en-GB.json": "en-GB", "main.json": null, "i18n.json": null, "v2.csv": null,
+    "strings.xml": null, "messages.po": null, "my-app.json": null, "to-do.json": null, "sign-up.json": null, "sign-in.json": null, "in.json": "id", "product-id.json": null, "got-it.json": null, "id.json": "id", "app_id.arb": "id", "en-GB.json": "en-GB", "main.json": null, "i18n.json": null, "v2.csv": null,
   };
   for (const [name, tag] of Object.entries(cases)) assert.equal(languageInName(name, common), tag, name);
-});
-
-test("a String Catalog tells its languages, as the project names them", () => {
-  const catalog = JSON.stringify({ sourceLanguage: "en", strings: { a: { localizations: { pt_br: {}, fr: {} } }, b: {} } });
-  assert.deepEqual(catalogLanguages(catalog, ["vi", "en", "pt-BR"]), { tags: ["en", "pt-BR"], others: ["fr"] });
-  assert.equal(catalogLanguages("{", ["en"]), null);
-  assert.equal(catalogLanguages("{}", ["en"]), null);
 });
 
 // What the CLI gets when this line is typed into a shell, or null when the shell runs nothing.
@@ -1102,7 +1075,8 @@ test("a webhook says what it hears about in the words of its form", async () => 
   const { heard } = await import("../public/js/views/settings.js");
   assert.equal(heard(["translation.updated"]), "Text changes");
   assert.equal(heard(["translate.completed", "key.created", "translation.updated"]), "Text changes, key added, AI done");
-  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "key.restored", "bulk.completed", "import.completed", "translate.completed"]), "Every change");
+  assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "key.restored", "bulk.completed", "import.completed", "translate.completed", "comment.created", "comment.resolved"]), "Every change");
+  assert.equal(heard(["comment.created", "comment.resolved"]), "Comment written, comments resolved");
   assert.equal(heard(["bulk.completed", "key.restored"]), "Key restored, many at once");
 });
 
@@ -1549,7 +1523,7 @@ test("every view loads in Node and has an entry point", async () => {
   assert.ok(names.length > 15, names.join());
   // parts that views share have none of their own
   const parts = [
-    "agent-setup.js", "bring.js", "bulk.js", "check-settings.js", "choose.js", "email-code.js", "findings.js", "first-line.js", "legal.js", "matches.js", "owned.js", "right-control.js", "shared.js",
+    "agent-setup.js", "bell.js", "bring.js", "bulk.js", "check-settings.js", "choose.js", "comments.js", "email-code.js", "file-in.js", "findings.js", "first-line.js", "formats.js", "legal.js", "matches.js", "owned.js", "right-control.js", "shared.js",
     "string-editor.js", "string-pictures.js", "surface.js", "tags.js", "undo.js",
   ];
   for (const name of names) {

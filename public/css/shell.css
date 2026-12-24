@@ -35,7 +35,14 @@
 .rail__link[aria-current] { color: var(--on-surface); }
 .rail__link[aria-current] .rail__pip { border-radius: 19px; background: var(--primary-container); color: var(--on-primary-container); }
 .rail__gap { flex: 0 1 28px; }
-.rail__me { appearance: none; flex: none; margin-top: auto; padding: 4px; border: 0; border-radius: 50%; background: none; cursor: pointer; }
+.rail__bell { appearance: none; position: relative; display: grid; flex: none; place-items: center; width: 64px; margin-top: auto; padding: 0; border: 0; border-radius: 19px; background: none; color: var(--on-surface-variant); cursor: pointer; }
+.rail__bell .rail__pip { height: 48px; }
+.rail__bell:is(:hover, [aria-expanded="true"]) .rail__pip { border-radius: 19px; background: var(--fill-high); }
+.rail__bell[aria-expanded="true"] { color: var(--on-surface); }
+/* the number stands beside the bell, not over it */
+.rail__bell .rail__pip:has(+ b:not([hidden])) { justify-items: start; padding-inline-start: 7px; }
+.rail__bell b { position: absolute; inset-inline-end: 5px; min-width: 22px; padding: 0 6px; border-radius: 11px; background: var(--primary); color: var(--on-primary); font-size: 0.8125rem; font-weight: 740; line-height: 22px; text-align: center; }
+.rail__me { appearance: none; flex: none; margin-top: 4px; padding: 4px; border: 0; border-radius: 50%; background: none; cursor: pointer; }
 .rail__me .shape { --size: 52px; }
 .rail__me:hover .shape, .rail__me[aria-expanded="true"] .shape { --s: var(--shape-circle); }
 
@@ -53,11 +60,20 @@
   .rail__pip { width: 56px; height: 52px; border-radius: 26px; }
   .rail__link[aria-current] { background: var(--primary-container); color: var(--on-primary-container); }
   .rail__link[aria-current] b { display: block; margin-inline-start: -6px; padding-inline-end: 18px; font-size: 0.9375rem; }
-  .rail__me { margin: 0; padding: 0; }
+  .rail__me, .rail__bell { margin: 0; padding: 0; }
+  .rail__bell, .rail__bell .rail__pip { width: 64px; height: 52px; border-radius: 26px; }
 }
 
 @media (max-width: 599px) {
   .rail__link[aria-current] b { display: none; }
+}
+
+/* the narrowest phones share the row out */
+@media (max-width: 389px) {
+  .rail { gap: 0; padding: 8px 6px; }
+  .rail__link { flex: 1 1 56px; min-width: 44px; }
+  .rail__link .rail__pip { width: 100%; min-width: 44px; }
+  .rail__me .shape { --size: 48px; }
 }
 
 /* a phone lying down has no height to spare for the rail's gaps */

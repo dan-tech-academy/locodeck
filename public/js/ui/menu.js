@@ -214,6 +214,9 @@ export function openMenu(trigger, { items, align = "start", search = false, sear
   window.addEventListener("scroll", follow, { capture: true, passive: true, signal: ac.signal });
 
   const first = searchInput || menu.querySelector('.menu__item[aria-current]') || focusable()[0] || menu;
+  // what is chosen now shows, also in a list that is longer than the menu
+  const list = menu.querySelector(".menu__scroll");
+  if (first.matches("[aria-current]")) list.scrollTop = first.offsetTop - list.offsetTop - (list.clientHeight - first.offsetHeight) / 2;
   first.focus({ preventScroll: true });
   return state;
 }
