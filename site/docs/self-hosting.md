@@ -21,7 +21,7 @@ One Cloudflare Worker serves the dashboard, the REST API, the MCP server, the CL
 | D1 | Accounts, projects, texts and history | `DB` |
 | R2 | Screenshots | `SCREENSHOTS` |
 | Workers AI | Nothing. It translates, looks at screenshots and reads for spelling with `@cf/google/gemma-4-26b-a4b-it`. | `AI` |
-| Email Sending | Nothing. It sends login codes and reset links. | `EMAIL` |
+| Email Sending | Nothing. It sends login codes, reset links and emails about comments. | `EMAIL` |
 | Static assets | The dashboard and the SDK | `ASSETS` |
 
 ## Deploy it
@@ -87,6 +87,8 @@ For scripts and for your bill, three things change in 0.9.0:
 - `GET /v1/projects/:slug/qa` and `run_qa` also report the new checks, most of them as warnings. Each issue has a `severity`, and a script that stops when the list is not empty should look at that.
 - The first translation of a string with pictures sends them to Workers AI once.
 
+Version 0.10.0 brings [comments and notifications](/docs/comments). `0021_comments_notifications.sql` only adds tables, so apply it before you deploy. If your instance sends email, it now also sends some about comments: look at [their limit](#turn-on-email) first.
+
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
@@ -132,7 +134,7 @@ Their texts name the prices of the hosted locodeck. If you sell plans at others,
 
 ## Turn on email
 
-Login codes and password resets need an address to send from. Without one, the log-in page offers neither, and both calls answer 503 `email_unavailable`.
+An instance sends three kinds of email: login codes, password reset links, and emails to people who are named or answered in a [comment](/docs/comments#emails). They need an address to send from. Without one, the log-in page offers neither codes nor resets, both calls answer 503 `email_unavailable`, and comments show at the bell alone.
 
 1. Turn on [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/) for a domain in your account or a subdomain of it: `npx wrangler email sending enable mail.example.com`. This adds the DNS records it needs: MX, SPF, DKIM and DMARC.
 2. Run `npx wrangler secret put EMAIL_FROM` and type an address on that domain, such as `no-reply@mail.example.com`. The `EMAIL` binding is in `wrangler.jsonc` already.
@@ -140,7 +142,7 @@ Login codes and password resets need an address to send from. Without one, the l
 
 On the Workers Free plan, Cloudflare delivers only to addresses you have verified in your account. Sending to anyone needs the Workers Paid plan.
 
-All email of a Cloudflare account shares one daily quota, so an instance sends at most 100 reset links and 200 login codes in 24 hours. Change that with `RESET_EMAIL_DAILY_LIMIT` and `CODE_EMAIL_DAILY_LIMIT` under `vars` in `wrangler.jsonc`, or set one to `0` to turn that kind off. The Worker logs when a limit is reached, and Cloudflare's error code when an email cannot be sent, never the address.
+All email of a Cloudflare account shares one daily quota, so an instance sends at most 100 reset links and 200 login codes in 24 hours, and 500 emails about comments a UTC day. Change that with `RESET_EMAIL_DAILY_LIMIT`, `CODE_EMAIL_DAILY_LIMIT` and `NOTIFICATION_EMAIL_DAILY_LIMIT` under `vars` in `wrangler.jsonc`, or set one to `0` to turn that kind off. The quota can be small for a new account. If it is below the sum of the three, lower the last one, or comments can use up what login codes need. The Worker logs when a limit is reached, and Cloudflare's error code when an email cannot be sent, never the address.
 
 ## Make a reset link by hand
 
@@ -202,6 +204,7 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 | `DAILY_WRITE_LIMIT` | 1000000 | Rows that all requests write in a UTC day. `0` in this or the one above makes the instance read-only, with 503 `read_only`. |
 | `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |
 | `CODE_EMAIL_DAILY_LIMIT` | 200 | Login codes sent in 24 hours |
+| `NOTIFICATION_EMAIL_DAILY_LIMIT` | 500 | Emails about comments sent in a UTC day. What does not go out shows at the bell. |
 
 - You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial with texts of about four words, that was $0.003 for 1,000 words, and $0.01 where AI looked at them again with pictures, near strings and the memory. What costs more counts for more characters, so a day at the limit of the instance stays at about $5.
 - Workers AI gives away 10,000 neurons a day, enough for about 10,000 words in such short texts with all of that, or 30,000 without. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
@@ -235,9 +238,10 @@ It removes what is no longer needed:
 - keys that have been in the trash for 30 days, with their pictures
 - what was kept to undo actions older than a day
 - pictures of deleted screenshots that R2 did not delete at once
+- notifications older than 90 days
 - daily totals, billing events and IDs of deleted accounts older than 30 days
 
-With billing on, it also counts words and reads from Polar what no event reported.
+It sends the emails about comments that could not go out right away. With billing on, it also counts words and reads from Polar what no event reported.
 
 ## Put the database back
 

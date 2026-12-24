@@ -360,11 +360,19 @@ test("the lists of strings count the open threads, and find the strings that hav
   assert.deepEqual(await filtered("/translations?language=ja&comments=open&missing=1&q=c"), ["c"]);
   assert.deepEqual(await filtered("/translations/matrix?languages=ja&comments=open"), ["a", "c"]);
   assert.deepEqual(await filtered("/translations/matrix?languages=vi,ja&comments=open&limit=2"), ["a", "b"]);
-  assert.deepEqual(Object.keys(await q.ok("GET", "/export?language=vi&format=flat-json&comments=open")), ["a", "b", "c"]);
+  // the checks and a file have one language, and take the strings that somebody asked about in it or as a whole
+  assert.deepEqual(await filtered("/qa?language=ja"), ["a", "b", "c", "d"], "each lacks its text");
+  assert.deepEqual(await filtered("/qa?language=ja&comments=open"), ["a", "c"]);
+  assert.deepEqual(await filtered("/qa?language=en&comments=open"), []);
+  assert.deepEqual([(await q.ok("POST", "/qa/read", { language: "vi", dry_run: true })).texts, (await q.ok("POST", "/qa/read", { language: "vi", comments: "open", dry_run: true })).texts], [4, 2]);
+  assert.deepEqual(Object.keys(await q.ok("GET", "/export?language=vi&format=flat-json&comments=open")), ["a", "b"]);
   const file = await q.ok("POST", "/export", { language: "vi", format: "flat-json", comments: "open", namespace: "default" });
-  assert.deepEqual(Object.keys(JSON.parse(file.data)), ["a", "b", "c"]);
-  assert.equal((await q.api("GET", "/qa?language=vi&comments=open")).status, 200);
-  for (const path of ["/keys?comments=all", "/translations?language=vi&comments=1", "/translations/matrix?languages=vi&comments=closed", "/export?language=vi&format=flat-json&comments=x"]) {
+  assert.deepEqual(Object.keys(JSON.parse(file.data)), ["a", "b"]);
+  // a catalog holds every language, and what was asked about any of them counts
+  const catalog = async (query) => Object.keys((await q.ok("GET", `/export?format=xcstrings&comments=open${query}`)).strings);
+  assert.deepEqual([await catalog(""), await catalog("&language=vi")], [["a", "b", "c"], ["a", "b"]]);
+  assert.deepEqual(problem(await q.api("GET", "/export?language=fr&format=flat-json&comments=open")), [404, "not_found"]);
+  for (const path of ["/qa?language=vi&comments=all", "/keys?comments=all", "/translations?language=vi&comments=1", "/translations/matrix?languages=vi&comments=closed", "/export?language=vi&format=flat-json&comments=x"]) {
     assert.deepEqual(problem(await q.api("GET", path)), [400, "validation"], path);
   }
 
@@ -374,6 +382,10 @@ test("the lists of strings count the open threads, and find the strings that hav
   assert.equal(await matched({ filter: { comments: "open" } }), 2);
   assert.equal(await matched({ filter: { comments: "open", languages: ["vi", "ja"] } }), 3);
   assert.equal(await matched({ filter: { comments: "open" }, action: "tag", tags: ["x"], languages: undefined }), 3);
+  assert.equal(await matched({ filter: { comments: "open", languages: ["vi"] }, action: "tag", tags: ["x"], languages: undefined }), 2);
+  // languages say where comments are looked for, and alone they would mean every string
+  const alone = await bulk({ filter: { languages: ["vi"] } });
+  assert.deepEqual([...problem(alone), alone.body.error.details.field], [400, "validation", "filter.languages"]);
   assert.equal((await bulk({ filter: { comments: "" } })).status, 400);
   assert.equal((await bulk({ filter: { comments: "closed" } })).status, 400);
 

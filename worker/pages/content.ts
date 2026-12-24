@@ -14,6 +14,7 @@ import docsFileFormats from "../../site/docs/file-formats.md";
 import docsAiTranslation from "../../site/docs/ai-translation.md";
 import docsGlossary from "../../site/docs/glossary.md";
 import docsReviewAndQa from "../../site/docs/review-and-qa.md";
+import docsComments from "../../site/docs/comments.md";
 import docsBulkActions from "../../site/docs/bulk-actions.md";
 import docsTranslationMemory from "../../site/docs/translation-memory.md";
 import docsWebhooks from "../../site/docs/webhooks.md";
@@ -69,6 +70,7 @@ const FILES: Record<string, string> = {
   "docs/ai-translation.md": docsAiTranslation,
   "docs/glossary.md": docsGlossary,
   "docs/review-and-qa.md": docsReviewAndQa,
+  "docs/comments.md": docsComments,
   "docs/bulk-actions.md": docsBulkActions,
   "docs/translation-memory.md": docsTranslationMemory,
   "docs/webhooks.md": docsWebhooks,

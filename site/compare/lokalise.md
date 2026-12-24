@@ -36,7 +36,7 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 | What counts | Words stored, in every language | Words processed: first imports, translations and updates |
 | People | $9 each | Translators free; 5 other seats on Explorer, 10 on Growth |
 | AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | GPT, Claude and Gemini with context; Google and DeepL |
-| MCP server | 29 tools, sign in or use a key | Yes, sign in or use a token |
+| MCP server | 33 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Growth |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Placeholders, HTML, links, numbers, spelling and grammar |
 | Glossary | Every plan, up to 500 words | From Growth |
