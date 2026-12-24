@@ -1,12 +1,14 @@
-// The parts of the translation memory that need no server (worker/memory): how alike two texts are, and what
-// the queries find in a database with the migrations applied.
+// The parts of the translation memory that need no server (worker/memory): how alike two texts are, what the
+// queries find in a database with the migrations applied, and TMX files read and written.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { bestMatches, findApproved, findCandidates, findMatches } from "../worker/memory/find.ts";
 import { plainTag, tagsLike } from "../worker/memory/languages.ts";
 import { lengthsLike, likenessTo, probes, similarity } from "../worker/memory/similarity.ts";
+import { readTmx, writeTmx } from "../worker/memory/tmx.ts";
 
 // The entries of TMX files. An entry has the languages as plainTag writes them. The key is what every query
 // asks by, so an entry costs two rows written: this one, and the one that finds it by its id.
@@ -432,4 +434,250 @@ test("the index on texts: similar texts are read in it alone, and the same text 
   assert.match(similar, /SEARCH e USING PRIMARY KEY \(owner_id=\? AND source_language=\? AND language=\?\)/);
   assert.match(same, /SEARCH b USING INDEX idx_translations_language_text \(language_id=\? AND text=\?\)/);
   assert.match(same, /SEARCH e USING PRIMARY KEY \(owner_id=\? AND source_language=\? AND language=\? AND source=\?\)/);
+});
+
+// ---------- reading TMX ----------
+
+const tmx = (units, { tool = "a tool", srclang = "en-US", datatype = "plaintext", before: start = '<?xml version="1.0" encoding="UTF-8"?>\n' } = {}) =>
+  `${start}<tmx version="1.4">\n<header creationtool="${tool}" creationtoolversion="1" segtype="sentence" o-tmf="x" adminlang="en" srclang="${srclang}" datatype="${datatype}"/>\n<body>\n${[units].flat().join("\n")}\n</body>\n</tmx>\n`;
+const unit = (texts, attributes = "", inside = "") =>
+  `<tu${attributes}>${inside}${Object.entries(texts).map(([tag, seg]) => `<tuv xml:lang="${tag}"><seg>${seg}</seg></tuv>`).join("")}</tu>`;
+const reasons = ({ unread }) => Object.fromEntries(unread.map(({ reason, count }) => [reason, count]));
+// The one translation of a file with one unit: [source, translation]
+const only = (file, sourceLanguage) => {
+  const { units, unread } = readTmx(file, sourceLanguage);
+  assert.deepEqual(unread, []);
+  assert.equal(units.length, 1);
+  return [units[0].source, units[0].translations[0].text];
+};
+const refused = (file, pattern) =>
+  assert.throws(() => readTmx(file), (e) => e.status === 400 && pattern.test(e.message) && e.message.length < 200);
+
+test("TMX: units with their languages, notes and dates, whatever stands around them", () => {
+  const { units, unread, unformatted } = readTmx(`\ufeff<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE tmx SYSTEM "tmx14.dtd">
+<!-- made by hand -->
+<tmx version="1.4">
+  <header creationtool="XYZTool" creationtoolversion="1.01" segtype="sentence" o-tmf="ABC" adminlang="en-us" srclang='EN-US' datatype="PlainText" creationdate="20020101T163812Z">
+    <note>of the file</note><prop type="Preamble">{\\rtf1}</prop>
+    <ude name="MacRoman" base="Macintosh"><map unicode="#xF8FF" code="#xF0" ent="Apple" subst="[Apple]"/></ude>
+  </header>
+  <body>
+    <tu tuid="1" changedate="20240101T000000Z" creationid="ana">
+      <note>A button</note><prop type="x-Project">Pegasus</prop>
+      <tuv lang="EN_us" creationdate="20200101T000000Z"><prop type="x">y</prop><seg>Save &amp; close &#x2122; &lt;now&gt;</seg></tuv>
+      <tuv xml:lang="de-de" changedate="20260203T040506Z"><note>formal</note><note>A button</note><seg><![CDATA[Sichern & schließen]]></seg></tuv>
+      <tuv xml:lang="zh-hant" ><seg>  儲存\r\n關閉 </seg></tuv>
+    </tu>
+    <tu><tuv xml:lang="en-US"><seg>Open</seg></tuv><tuv xml:lang="fr"><seg>Ouvrir</seg></tuv></tu>
+  </body>
+</tmx>`);
+  assert.deepEqual(units, [
+    {
+      source: "Save & close ™ <now>",
+      language: "en-US",
+      translations: [{ language: "de-DE", text: "Sichern & schließen" }, { language: "zh-Hant", text: "  儲存\n關閉 " }],
+      note: "A button\nformal",
+      changed: "2026-02-03T04:05:06.000Z",
+    },
+    { source: "Open", language: "en-US", translations: [{ language: "fr", text: "Ouvrir" }] },
+  ]);
+  assert.deepEqual([unread, unformatted], [[], 0]);
+});
+
+test("TMX: which language is the source", () => {
+  const texts = { en: "Save", de: "Speichern", fr: "Enregistrer" };
+  const read = (options, sourceLanguage, attributes) => {
+    const { units, unread } = readTmx(tmx(unit(texts, attributes), options), sourceLanguage);
+    return units.length ? [units[0].language, units[0].source, ...units[0].translations.map((it) => it.language)].join(" ") : reasons({ unread });
+  };
+  assert.equal(read({ srclang: "de" }), "de Speichern en fr");
+  // the header says EN-US and the units en
+  assert.equal(read({ srclang: "EN-US" }), "en Save de fr");
+  assert.equal(read({ srclang: "de" }, undefined, ' srclang="fr"'), "fr Enregistrer en de");
+  assert.equal(read({ srclang: "*all*" }), "en Save de fr");
+  assert.equal(read({ srclang: "*all*" }, "fr"), "fr Enregistrer en de");
+  // who asks for a language gets the unit that way round, whatever the file says
+  assert.equal(read({ srclang: "en" }, "de"), "de Speichern en fr");
+  assert.equal(read({ srclang: "en" }, "de-DE"), "de-DE Speichern en fr");
+  assert.equal(read({ srclang: "en" }, "en-GB"), "en-GB Save de fr");
+  assert.deepEqual(read({ srclang: "en" }, "ja"), { "has no text in ja": 2 });
+  assert.deepEqual(read({ srclang: "ja" }), { "has no text in its source language": 2 });
+  // Chinese in another script is no source for it
+  const { unread } = readTmx(tmx(unit({ "zh-CN": "保存", de: "Speichern" }), { srclang: "zh-CN" }), "zh-TW");
+  assert.deepEqual(unread, [{ reason: "has no text in zh-TW", count: 1 }]);
+});
+
+test("TMX: code in inline elements is part of the text", () => {
+  const cases = {
+    '<bpt i="1" x="1" type="bold">&lt;b></bpt>Save<ept i="1">&lt;/b></ept> it': "<b>Save</b> it",
+    'Hi <ph x="1">{name}</ph>': "Hi {name}",
+    '<ph x="1">%1$s</ph> of <ph x="2"><![CDATA[%2$s]]></ph>': "%1$s of %2$s",
+    'See <ph type="image">&lt;img alt="<sub>Start <hi>here</hi></sub>"></ph>': 'See <img alt="Start here">',
+    '<it pos="begin" x="1">&lt;i></it>One': "<i>One",
+    'One <hi type="x">two</hi> three': "One two three",
+    'One <ut>&lt;br/></ut>two': "One <br/>two",
+    'One<ph type="lb"/>two': "One\ntwo",
+    // elements that TMX does not have
+    '<g id="1">Save</g>': "Save",
+  };
+  for (const [seg, text] of Object.entries(cases)) assert.deepEqual(only(tmx(unit({ en: seg, de: seg }))), [text, text], seg);
+});
+
+test("TMX: code that the file does not hold is passed over or makes the text useless, never dropped in silence", () => {
+  const bold = '<bpt i="1" x="1" type="bold"/>Save<ept i="1"/> it';
+  const read = (en, de, options) => {
+    const file = readTmx(tmx(unit({ en, de }), options));
+    return [file.units[0]?.source ?? null, file.units[0]?.translations[0].text ?? null, file.unformatted, reasons(file)];
+  };
+  const lost = { "has a placeholder whose code the file does not hold": 1 };
+  // Trados Studio
+  assert.deepEqual(read(bold, bold), ["Save it", "Save it", 1, {}]);
+  assert.deepEqual(read("Save it", bold), ["Save it", "Save it", 1, {}]);
+  assert.deepEqual(read('Hi <ph x="1" type="2"/>', "Hallo"), [null, null, 0, lost]);
+  assert.deepEqual(read("Hi", 'Hallo <ph x="1"></ph>'), [null, null, 0, lost]);
+  assert.deepEqual(read("Hi <ut/>", "Hallo"), [null, null, 0, lost]);
+  assert.deepEqual(read('Hi <x id="1"/>', "Hallo"), [null, null, 0, lost]);
+  assert.deepEqual(read('<bpt i="1">&lt;b></bpt>Save<ept i="1"/>', "x"), [null, null, 0, { "has formatting of which the file holds one half only": 1 }]);
+  // Trados Workbench, for Word documents
+  const rtf = { datatype: "rtf" };
+  assert.deepEqual(read("The <ut>{\\b </ut>big<ut>}</ut> cat", '<bpt i="1">{\\ul </bpt>Die<ept i="1">}</ept> Katze', rtf), ["The big cat", "Die Katze", 1, {}]);
+  assert.deepEqual(read('See <bpt i="1">&lt;a href="x"></bpt>this<ept i="1">&lt;/a></ept>', "x", rtf)[0], 'See <a href="x">this</a>');
+  assert.deepEqual(read("See <ph>{\\field 1}</ph>", "x", rtf), [null, null, 0, lost]);
+  // tools that write their own numbers
+  const omegat = { tool: "OmegaT" };
+  assert.deepEqual(read('<bpt i="0" x="0">&lt;f0></bpt>Save<ept i="0">&lt;/f0></ept>', "x", omegat).slice(0, 3), ["Save", "x", 1]);
+  assert.deepEqual(read('Save<ph x="1">&lt;x1/></ph>', "x", omegat), [null, null, 0, lost]);
+  assert.deepEqual(read('<bpt i="1">{1></bpt>Save<ept i="1">&lt;1}</ept>', "x", { tool: "Memsource Cloud" }).slice(0, 3), ["Save", "x", 1]);
+  assert.deepEqual(read("<bpt i='1' type='bold'>{}</bpt>Save<ept i='1'>{}</ept>", "x", { tool: "MemoQ" }).slice(0, 3), ["Save", "x", 1]);
+  assert.deepEqual(read('One<ph>&lt;mq:ch val="&amp;amp;" /></ph>two', "x", { tool: "MemoQ" })[0], "One&two");
+  // where another tool has the same signs they are the app's
+  assert.deepEqual(read("<ph>{1}</ph> of <ph>{}</ph>", "x")[0], "{1} of {}");
+});
+
+test("TMX: every translation is read or counted with a reason", () => {
+  const file = readTmx(
+    tmx([
+      unit({ en: "a", de: "A", fr: "" }),
+      unit({ en: "b", de: "B {", fr: "{n, plural, one {B}}", it: "B" }),
+      unit({ en: "c", de: "C", "de-DE": "C2", "en-US": "c2", klingon: "C3" }),
+      unit({ en: " ", de: "D", fr: "D" }),
+      unit({ de: "E", fr: "E" }),
+      unit({ en: "f" }),
+      unit({ en: "g", de: "&nbsp;G", fr: "G".repeat(100_001) }),
+      "<tu><tuv><seg>h</seg></tuv></tu><tu></tu>",
+      '<tu><tuv xml:lang="en"/><tuv xml:lang="de"><seg>I</seg></tuv></tu>',
+      '<tu><tuv xml:lang="en"><seg>j</seg></tuv><tuv xml:lang="de"><seg>J</seg><seg>K</seg></tuv></tu>',
+      '<tuv xml:lang="de"><seg>L</seg></tuv>',
+    ], { srclang: "en" }),
+  );
+  assert.deepEqual(file.units.map(({ source, translations }) => [source, ...translations.map((it) => it.text)]), [["a", "A"], ["b", "B"], ["c", "C"]]);
+  assert.deepEqual(reasons(file), {
+    "is empty": 1,
+    "has braces or plurals that no app can read": 2,
+    "is one more text in the same language": 2,
+    "names no language that an app can have": 1,
+    "has no source text": 3,
+    "has no text in its source language": 3,
+    "has no translation": 1,
+    "uses an XML entity that the file does not define": 1,
+    "is longer than 100000 characters": 1,
+    "has more than one <seg>": 1,
+    "stands outside of a unit": 1,
+  });
+});
+
+test("TMX: bytes in the encodings that tools write, and text read in the wrong one", () => {
+  const file = (encoding) => tmx(unit({ en: "Save “now”", de: "Größe 保存 🎉" }), { before: `<?xml version="1.0" encoding="${encoding}"?>\n` });
+  const texts = ["Save “now”", "Größe 保存 🎉"];
+  const utf16 = (text, mark) => Buffer.from(mark + text, "utf16le");
+  for (const mark of ["\ufeff", ""]) {
+    assert.deepEqual(only(Buffer.from(mark + file("UTF-8"))), texts);
+    assert.deepEqual(only(utf16(file("UTF-16"), mark)), texts);
+    assert.deepEqual(only(utf16(file("UTF-16"), mark).swap16()), texts);
+    // saved as UTF-8 by an editor that left the first line as it was
+    assert.deepEqual(only(new Uint8Array(Buffer.from(mark + file("utf-16")))), texts);
+    assert.deepEqual(only(mark + file("utf-16")), texts);
+  }
+  const latin = tmx(unit({ en: "a", de: "Größe" }), { before: "<?xml version='1.0' encoding='ISO-8859-1'?>" });
+  assert.deepEqual(only(Buffer.from(latin, "latin1")), ["a", "Größe"]);
+  refused(Buffer.from(latin.replace("ISO-8859-1", "utf-8"), "latin1"), /not valid utf-8\. Save the file as UTF-8/);
+  refused(Buffer.from(latin.replace("ISO-8859-1", "x-own"), "latin1"), /written in x-own/);
+  for (const wrong of ["latin1", "utf8"]) refused(utf16(file("UTF-16"), "\ufeff").toString(wrong), /probably UTF-16/);
+});
+
+test("TMX: what is no TMX file is refused with a reason", () => {
+  for (const file of ["", "Save,Speichern", '{"a":"b"}', "<html><body/></html>", "<!-- <tmx> -->", '<?xml version="1.0"?><xliff version="1.2"/>', Buffer.alloc(0)]) refused(file, /not a TMX file/);
+  refused(tmx("").replace('"1.4"', '"2.0"'), /TMX 2\.0, and only versions up to 1\.4/);
+  refused(tmx(unit({ en: "a", de: "b" })).split("</body>")[0], /not complete: <body> is not closed \(line 4\)/);
+  refused(tmx("<tu><tuv></tu></tuv>"), /not valid XML \(line 5\)/);
+  refused(tmx('<tu><tuv xml:lang="en" lang><seg>a</seg></tuv></tu>'), /not valid XML \(line 5\)/);
+  refused(tmx("<tu><tu></tu></tu>"), /a <tu> inside another one/);
+  const many = (n) => tmx(Array.from({ length: n }, (_, i) => unit({ en: `a${i}`, de: "b", fr: "c" })));
+  assert.equal(readTmx(many(5000)).units.length, 5000);
+  refused(many(5001), /more than 10000 translations\. Split the file/);
+});
+
+test("TMX: files made to do harm end with a clear answer in no time", () => {
+  const SIZE = 9_900_000;
+  const fill = (piece) => piece.repeat(SIZE / piece.length);
+  const one = (seg) => tmx(unit({ en: seg, de: "x" }));
+  const bomb = `<!DOCTYPE tmx [<!ENTITY a "ha">${Array.from({ length: 20 }, (_, i) => `<!ENTITY a${i} "${`&a${i ? i - 1 : ""};`.repeat(10)}">`).join("")}]>`;
+  const refusals = {
+    "an entity bomb": [tmx(unit({ en: "&a19;", de: "x" }), { before: bomb }), /defines the XML entity &a;/],
+    "elements in elements": [tmx(fill("<a>")), /more than 50 elements inside one another/],
+    "elements in a text": [one(fill("<ph><sub>")), /more than 50 elements inside one another/],
+    "units": [tmx(fill(unit({ en: "a", de: "b" }))), /more than 10000 translations/],
+    "empty units": [tmx(fill("<tu/>")), /more than 10000 translations/],
+    "a unit of languages": [tmx(`<tu>${fill('<tuv xml:lang="de"/>')}</tu>`), /more than 10000 translations/],
+    "a tag without an end": [`<tmx ${fill("a")}`, /not valid XML/],
+    "attributes": [`<tmx ${fill('a="b" ')}>`, /not valid XML/],
+    "an open comment": [tmx(`<!--${fill("-")}`), /not valid XML/],
+    "line breaks": [tmx(`${fill("\n")}<<`), /not valid XML \(line 99000\d\d\)/],
+    "a document type": [`<!DOCTYPE ${fill("[")}`, /not valid XML/],
+    "too many bytes": [Buffer.alloc(20_000_001), /too large/],
+    "too many characters": ["a".repeat(10_000_001), /too large \(max 10000000 characters\)/],
+  };
+  for (const [what, [file, pattern]] of Object.entries(refusals)) inTime(what, 900, () => refused(file, pattern));
+  const harmless = { placeholders: one(fill("<ph>a</ph>")), "empty elements": one(fill("<bpt/>")), "one text": one(fill("a")), ampersands: one(fill("&amp;")), "unknown entities": one(fill("&b;")), notes: tmx(`<tu>${Array.from({ length: 200_000 }, (_, i) => `<note>${i}</note>`).join("")}</tu>`), comments: tmx(fill("<!---->")) };
+  for (const [what, file] of Object.entries(harmless)) assert.deepEqual(inTime(what, 900, () => readTmx(file)).units, []);
+  // the five entities of XML, which the DTD of TMX defines too, are none of those
+  assert.deepEqual(only(tmx(unit({ en: "a &lt; b", de: "x" }), { before: `<!DOCTYPE tmx [<!ENTITY lt "&#38;#60;"><!ENTITY % s "b">]>` })), ["a < b", "x"]);
+});
+
+// ---------- writing TMX ----------
+
+const written = [
+  { source: `Hi {name}, <b>you</b> & "me"\n  line two\r\n\t]]> 'x'`, language: "en", translations: [{ language: "de", text: " Hallo {name}\r" }, { language: "zh-Hant", text: "你好 🎉 𠮷" }], note: "A <title> & more", changed: "2026-12-24T12:59:00.000Z" },
+  { source: "{n, plural, one {# file} other {# files}}", language: "en", translations: [{ language: "de", text: "{n, plural, one {# Datei} other {# Dateien}}" }] },
+  { source: "Speichern", language: "de", translations: [{ language: "en", text: "Save" }] },
+];
+
+test("TMX: a file written here gives the same units back", () => {
+  const file = writeTmx(written, { sourceLanguage: "en", tool: 'locodeck "&" <co>' });
+  assert.deepEqual(readTmx(file), { units: written, unread: [], unformatted: 0 });
+  assert.match(file, /<tu changedate="20261224T125900Z">/);
+  assert.equal(file.match(/ srclang=/g).length, 2);
+  assert.deepEqual(readTmx(writeTmx([], { sourceLanguage: "en", tool: "x" })).units, []);
+  // XML has no control characters, nor half of an emoji
+  const [unreadable] = readTmx(writeTmx([{ source: "a\u0001b\ud83c", language: "en", translations: [{ language: "de", text: "x\uffff" }] }], { sourceLanguage: "en", tool: "x" })).units;
+  assert.deepEqual([unreadable.source, unreadable.translations[0].text], ["a\ufffdb\ufffd", "x\ufffd"]);
+});
+
+const python = spawnSync("python3", ["-I", "-c", "import xml.etree.ElementTree"]).status === 0;
+test("TMX: another reader takes the file and finds the same texts", { skip: !python && "python3 is not here" }, () => {
+  const script = `
+import json, sys, xml.etree.ElementTree as tree
+root = tree.fromstring(sys.stdin.buffer.read())
+lang = "{http://www.w3.org/XML/1998/namespace}lang"
+print(json.dumps([root.tag, root.get("version"), sorted(root.find("header").keys()), [[[v.get(lang), v.find("seg").text] for v in u.findall("tuv")] for u in root.find("body")]]))`;
+  const { stdout, stderr } = spawnSync("python3", ["-I", "-c", script], { input: writeTmx(written, { sourceLanguage: "en", tool: "locodeck" }), encoding: "utf8" });
+  assert.equal(stderr, "");
+  assert.deepEqual(JSON.parse(stdout), [
+    "tmx",
+    "1.4",
+    // every one that the DTD asks for
+    ["adminlang", "creationtool", "creationtoolversion", "datatype", "o-tmf", "segtype", "srclang"],
+    written.map(({ source, language, translations }) => [[language, source], ...translations.map((it) => [it.language, it.text])]),
+  ]);
 });
