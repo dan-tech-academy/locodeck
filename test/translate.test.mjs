@@ -70,6 +70,9 @@ test("an answer that lost or made up something is asked again with the reason, a
     ["%1$s sent %2$d photos", "%1$s gửi ảnh", /%2\$d/, "%1$s gửi %2$d ảnh"],
     ["%d of %s", "%s trên %d", /it must have %d and %s in this order, not %s and %d|missing placeholder/, "%d của %s"],
     ["%d%% done", "Xong %d%", /it must have %%/, "Xong %d%%"],
+    ["Read <0>the docs</0> first", "Đọc tài liệu trước", /it must have <\/0>/, "Đọc <0>tài liệu</0> trước"],
+    // the order of two formats of one value is up to the language
+    ["%1$d seats (%1$02d)", "%1$03d chỗ", /it must have %1\$02d, not %1\$03d/, "(%1$02d) %1$d chỗ"],
     // where the percent sign stands is up to the language, and what is written onto it
     ["{rate}% off", "{rates}%-os kedvezmény", /it lost \{rate\}/, "{rate}%-os kedvezmény"],
     ["{rate}% off", "%{rates} indirim", /%\{rates\} is not in the text/, "%{rate} indirim"],
@@ -97,6 +100,13 @@ test("an answer that lost or made up something is asked again with the reason, a
     assert.deepEqual(await translate(never, text), [""], text);
     assert.equal(never.calls.length, 2, text);
   }
+});
+
+test("one call reads 60 words of a glossary at most", async () => {
+  const words = Array.from({ length: 100 }, (_, i) => `word${i}`);
+  const ai = model(({ text }) => text);
+  await translate(ai, words.join(" "), { terms: words.map((term) => ({ term, note: "note", keep: false, text: "từ" })) });
+  assert.equal(ai.calls[0].system.match(/\(note\)/g).length, 60);
 });
 
 test("a term that is never translated has to stand in the answer", async () => {
@@ -247,6 +257,33 @@ test("a whole number that may not be the count of a plural is never written as a
   assert.deepEqual(await translate(model(({ wrong }) => nested(wrong ? "%d file" : "a file (%d MB)")), nested("%d file (%d MB)"), { target: "de" }), [""]);
 });
 
+test("a form that is for 0 and 1 prints the number wherever the text prints it for one of them", async () => {
+  // "One file" would be wrong for 0, which French counts as one
+  const french = { "1 files": "1 fichier", "3 files": "3 fichiers" };
+  for (const one of ["One file", "1 file", "# file"]) {
+    const ai = model(({ text }) => french[text] ?? (text === "1 file" ? "1 fichier" : undefined));
+    assert.deepEqual(await translate(ai, `{n, plural, one {${one}} other {# files}}`, { target: "fr" }), ["{n, plural, one {# fichier} other {# fichiers}}"], one);
+    assert.equal(ai.calls.length, 1, one);
+  }
+  const word = model(({ text, wrong }) => (text === "1 files" ? (wrong ? "1 fichier" : "Un fichier") : french[text]));
+  assert.deepEqual(await translate(word, "{n, plural, one {One file} other {%d files}}", { target: "fr" }), ["{n, plural, one {%d fichier} other {%d fichiers}}"]);
+  assert.match(word.entries()[2].why, /it must have the number 1 in digits/);
+  // where 0 has a case of its own, the form is for 1 alone; and German has a form for 1
+  const own = model(({ text }) => ({ "No files": "Aucun fichier", "One file": "Un fichier", "3 files": "3 fichiers" })[text]);
+  assert.deepEqual(await translate(own, "{n, plural, =0 {No files} one {One file} other {# files}}", { target: "fr" }), ["{n, plural, =0 {Aucun fichier} one {Un fichier} other {# fichiers}}"]);
+  const german = model(({ text }) => ({ "One file": "Eine Datei", "3 files": "3 Dateien" })[text]);
+  assert.deepEqual(await translate(german, "{n, plural, one {One file} other {# files}}", { target: "de" }), ["{n, plural, one {Eine Datei} other {# Dateien}}"]);
+  // the same in a message that goes out whole
+  const both = (one) => `{a, plural, one {${one}} other {# fichiers}} et {b, plural, one {# dossier} other {# dossiers}}`;
+  const text = "{a, plural, one {One file} other {# files}} and {b, plural, one {# folder} other {# folders}}";
+  const whole = model(({ wrong }) => both(wrong ? "# fichier" : "Un fichier"));
+  assert.deepEqual(await translate(whole, text, { target: "fr" }), [both("# fichier")]);
+  assert.match(whole.entries()[1].why, /it lost \{a\}, where a is 0/);
+  // a form is for one number alone only when no larger one leads to it: the Slovenian "one" is for 101 and 201
+  const slovenian = "{n, plural, =1 {# day} other {# days}}";
+  assert.deepEqual(await translate(model(({ text: it }) => (it === "101 days" ? "dan" : it.replace("days", "dni").replace("day", "dan"))), slovenian, { target: "sl" }), [""]);
+});
+
 test("a language with a form for fractions or millions alone keeps the number there too", async () => {
   const cats = "{a, plural, one {# cat} other {# cats}} and {b, plural, one {# dog} other {# dogs}}";
   const spanish = (many) => `{a, plural, one {# gato} many {${many}} other {# gatos}} y {b, plural, one {# perro} other {# perros}}`;
@@ -339,6 +376,11 @@ test("a long text of any kind is checked in no time", async () => {
   texts.push(`Image %${long("0")} end`, `Image %.${long("0")} end`, `Image %${long("-")} end`);
   const start = performance.now();
   await translate(same, texts);
+  // one value in many cases, each with all of a long text around it
+  const cases = (n) => `{n, select, ${Array.from({ length: n }, (_, i) => `k${i} {Name ${i}}`).join(" ")} other {y}}`;
+  const holes = Array.from({ length: 1500 }, (_, i) => `{a${i}}% `).join("");
+  assert.deepEqual(await translate(same, `${cases(1500)} {n, select, k1 {x} other {y}} ${"word %d {x} <b>x</b> ".repeat(2000)}`), [""]);
+  await translate(model(({ text }) => text.replace(/(\{a\d+\})%/g, "%$1")), `${cases(15)} {m, select, k1 {x} other {y}} ${holes}`, { target: "tr" });
   await translate(same, [`Get ${long("Pro ")}`, `Get ${long("pRo Pro ")}`], { terms: [{ term: "Pro", note: "", keep: true, text: "" }] });
   assert.ok(performance.now() - start < 3000, `${performance.now() - start} ms`);
 });

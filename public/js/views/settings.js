@@ -389,7 +389,7 @@ export async function render(ctx) {
           onSaved(now);
           if (!signal.aborted) announce("Saved");
         } catch (err) {
-          if (!signal.aborted) toastError(err, failed);
+          if (!signal.aborted || leaves) toastError(err, failed);
         } finally {
           sent = null;
           setBusy(save, false);

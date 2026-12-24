@@ -11,18 +11,19 @@ export type QaIssue = { code: string; detail: string };
 // minutes without the limits on what repeats.
 export const PRINTF = /%%|%(?!\([^\s()]+\)|-[a-zA-Z])(?:(\d{1,3})\$)?[-+#0,(]{0,6}(?:\d{1,4}|\*)?(?:\.\d{1,4})?(?:hh|h|ll|l|q|z|t|j|L)?([@sSdDiuUxXoOfFeEgGcCaApb])/g;
 
-// The placeholders by the number of the value they print, which is their place when they name none.
+// The placeholders, each with the number of the value it prints, which is its place when it names none.
 // What an app puts there has to fit, so the kind counts too: a whole number, a decimal, a text.
-export function printfArgs(text: string): Map<string, string> {
-  const out = new Map<string, string>();
+export function printfIn(text: string): [arg: string, written: string][] {
+  const out: [string, string][] = [];
   let next = 1;
   for (const m of text.matchAll(PRINTF)) {
     if (!m[2] || (!m[1] && /\d/.test(text[m.index - 1] ?? ""))) continue; // %% and "50%off"
     const kind = /[diux]/i.test(m[2]) ? "d" : /[fega]/i.test(m[2]) ? "f" : m[2].toLowerCase();
-    out.set(`${m[1] ? Number(m[1]) : next++} ${kind}`, m[0]);
+    out.push([`${m[1] ? Number(m[1]) : next++} ${kind}`, m[0]]);
   }
   return out;
 }
+export const printfArgs = (text: string) => new Map(printfIn(text));
 
 // The same of a message, null when its plurals cannot be read.
 function messageArgs(text: string): Map<string, string> | null {
