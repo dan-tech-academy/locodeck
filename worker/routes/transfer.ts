@@ -173,6 +173,10 @@ const selection = (projectId: string, filter: KeyFilter, state: string | null): 
   states: parseStates(state),
   namespace: filter.namespace ?? null,
 });
+// Comments that a file is filtered by are those on its language and on the string as a whole. A file of every
+// language takes them all.
+const askedIn = async (db: D1Database, projectId: string, comments: KeyFilter["comments"], langTag: string | null) =>
+  comments && langTag ? [(await getLanguage(db, projectId, langTag)).id] : undefined;
 const inStates = (states: State[]): Sql => (states.length ? sql`t.state IN ${inList(states)}` : sql`true`);
 
 // A phone app's file with the project's texts in it: one language, or for a string catalog every
@@ -247,6 +251,7 @@ transferRoutes.post("/:slug/export", async (c) => {
     comments: commentsFilter(a, optString(body, "comments", 20)),
     ids: names ? (await findNames(c.env.DB, project.id, names)).ids : undefined,
   };
+  filter.languages = await askedIn(c.env.DB, project.id, filter.comments, langTag);
   const wanted = selection(project.id, filter, optString(body, "state", 100));
   if (isMobileFormat(format)) {
     const data = body.data == null ? null : fileText(body.data, format);
@@ -269,7 +274,8 @@ transferRoutes.get("/:slug/export", async (c) => {
   const format = checkFormat(url.searchParams.get("format") || "json");
   if (!langTag && hasOneLanguage(format)) throw err(400, "validation", "Missing required query param: language");
   const namespace = url.searchParams.get("namespace");
-  const filter = { namespace, tag: parseTagFilter(url.searchParams.get("tag")), comments: commentsFilter(a, url.searchParams.get("comments")) };
+  const filter: KeyFilter = { namespace, tag: parseTagFilter(url.searchParams.get("tag")), comments: commentsFilter(a, url.searchParams.get("comments")) };
+  filter.languages = await askedIn(c.env.DB, project.id, filter.comments, langTag);
   const wanted = selection(project.id, filter, url.searchParams.get("state"));
   const headers: Record<string, string> = {};
   if (url.searchParams.get("download") === "1") {

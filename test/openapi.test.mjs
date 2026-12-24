@@ -468,6 +468,93 @@ test("answers about the checks, the memory and the limits of keys have the field
   assertNoProblems([...problems], "The document and the answers differ");
 });
 
+test("answers about comments and notifications have the fields that the document names", async () => {
+  const doc = await fetchDocument();
+  const problems = new Set();
+  const call = caller(doc, problems);
+  const [owner, member] = [await newAccount(call, "talk"), await newAccount(call, "talk-member")];
+  const slug = "openapi-talk";
+  await call("createProject", owner.token, { body: { name: "Talk", slug } }, 201);
+  const own = (id, rest = {}, expected = 200) => call(id, owner.token, { ...rest, path: { slug, ...rest.path } }, expected);
+  const theirs = (id, rest = {}, expected = 200) => call(id, member.token, { ...rest, path: { slug, ...rest.path } }, expected);
+  await own("createLanguage", { body: { tag: "vi" } }, 201);
+  await own("upsertTranslationsBatch", { body: { items: [{ key: "start", language: "en", text: "Start" }, { key: "end", language: "en", text: "End" }, { key: "end", language: "vi", text: "Hết" }] } });
+  const invite = await call("createTeamInvite", owner.token, { body: { email: member.email, projects: [{ slug, permission: "view" }] } }, 201);
+  assert.deepEqual((await call("listNotifications", member.token)).data.map(({ kind }) => kind), ["invite"]);
+  await call("acceptInvite", member.token, { path: { id: invite.id }, body: { token: new URLSearchParams(invite.url.split("?")[1]).get("t") } });
+
+  const { id, not_found } = await theirs("createComment", { body: { key: "start", language: "vi", text: "@talk or @nobody, a verb?" } }, 201);
+  assert.deepEqual(not_found, ["@nobody"]);
+  const answer = await own("createComment", { body: { thread: id, text: "Yes" } }, 201);
+  await own("createComment", { body: { key: "end", namespace: "default", text: "@talk-member", mentions: [] } }, 201);
+  await own("createComment", { body: { text: "x" } }, 400);
+  await own("createComment", { body: { key: "none", text: "x" } }, 404);
+  assert.equal((await own("listComments", { query: { key: "start", namespace: "default", language: "vi", state: "open", limit: "1" } })).data[0].comments.length, 2);
+  assert.equal((await own("listComments", { query: { language: "" } })).data.length, 1);
+  await own("listComments", { query: { state: "closed" } }, 400);
+  await theirs("updateComment", { path: { id }, body: { text: "@talk, a verb?" } });
+  await theirs("updateComment", { path: { id: answer.id }, body: { text: "No" } }, 403);
+  await own("updateComment", { path: { id: answer.id }, body: { resolved: true } }, 400);
+  await own("updateComment", { path: { id: "nothing" }, body: { resolved: true } }, 404);
+
+  // where strings are listed, checked, exported and changed
+  assert.deepEqual((await own("listKeys", { query: { comments: "open" } })).data.map(({ comments }) => comments), [1, 1]);
+  await own("listTranslations", { query: { language: "vi", comments: "open" } });
+  assert.deepEqual((await own("getTranslationMatrix", { query: { languages: "vi", comments: "open" } })).data.map(({ comments }) => comments), [{ "": 1, vi: 0 }, { "": 0, vi: 1 }]);
+  await own("listQaIssues", { query: { language: "vi", comments: "open" } });
+  assert.equal((await own("readWithAi", { body: { language: "vi", comments: "open", dry_run: true } })).texts, 1);
+  await call("exportTranslations", owner.token, { path: { slug }, query: { language: "vi", format: "json", comments: "open" } });
+  assert.equal((await own("exportIntoFile", { body: { language: "vi", format: "json", comments: "open" } })).total_entries, 1);
+  await own("bulkUpdate", { body: { action: "tag", tags: ["asked"], filter: { comments: "open", languages: ["vi"] }, dry_run: true } });
+
+  // a project key names nobody, and one that only reads sees nothing of it
+  const { key } = await own("createApiKey", { body: { name: "writes", scopes: "read,write" } }, 201);
+  await call("createComment", key, { path: { slug }, body: { key: "end", text: "@talk" } }, 201);
+  await call("listComments", key, { path: { slug } });
+  await call("listNotifications", key, {}, 401);
+  const { key: reads } = await own("createApiKey", { body: { name: "reads", scopes: "read" } }, 201);
+  await call("listComments", reads, { path: { slug } }, 403);
+  await call("listKeys", reads, { path: { slug } });
+
+  assert.deepEqual((await call("listNotifications", member.token, { query: { unread: "1" } })).data.map(({ kind }) => kind), ["mention", "reply"]);
+  assert.ok((await call("listNotifications", owner.token)).data.some(({ kind }) => kind === "strings"));
+  assert.ok((await call("listNotifications", owner.token, { query: { limit: "1" } })).next_cursor);
+  await call("markNotificationsRead", member.token, { body: { ids: [answer.id] } });
+  await call("markNotificationsRead", member.token, { body: {} }, 400);
+  await call("markNotificationsRead", member.token, { body: { all: true } });
+  assert.equal((await call("listNotifications", member.token)).unread, 0);
+  await call("getNotificationSettings", member.token);
+  await call("updateNotificationSettings", member.token, { body: { email: { reply: false }, projects: { [slug]: "none" } } });
+  await call("updateNotificationSettings", member.token, { body: { projects: { "not-theirs": "none" } } }, 404);
+  await call("updateNotificationSettings", member.token, { body: { sms: true } }, 400);
+
+  assert.equal((await own("updateComment", { path: { id }, body: { resolved: true } })).thread.resolved_by.name, "talk");
+  await theirs("deleteComment", { path: { id: answer.id } }, 403);
+  assert.equal((await theirs("deleteComment", { path: { id } })).thread.comments[0].text, "");
+  assert.equal((await own("deleteComment", { path: { id: answer.id } })).thread, null);
+  assertNoProblems([...problems], "The document and the answers differ");
+
+  // the pages of the link in the emails are for a browser
+  const link = `${BASE}/v1/notifications/unsubscribe?t=nothing`;
+  for (const [method, status] of [["GET", 200], ["POST", 404]]) {
+    const res = await fetch(link, { method });
+    const { content } = doc.paths["/v1/notifications/unsubscribe"][method.toLowerCase()].responses[status];
+    assert.deepEqual([res.status, Object.keys(content)], [status, [res.headers.get("content-type").split(";")[0]]]);
+  }
+});
+
+test("the document and the docs name every webhook event that can be chosen, and the document shows the ones about comments as they are sent", async () => {
+  const doc = await fetchDocument();
+  const { WEBHOOK_EVENTS } = await import("../worker/webhooks.ts");
+  const { WebhookEvent } = doc.components.schemas;
+  assert.deepEqual([...WebhookEvent.enum].sort(), [...WEBHOOK_EVENTS].sort());
+  const page = readFileSync(`${ROOT}site/docs/webhooks.md`, "utf8");
+  assert.deepEqual([...page.matchAll(/^\| `(\w+\.\w+)` \| /gm)].map(([, event]) => event).sort(), [...WEBHOOK_EVENTS].sort());
+  const examples = Object.values(doc.webhooks.projectEvent.post.requestBody.content["application/json"].examples).map(({ value }) => value);
+  const fields = (event) => Object.keys(examples.find((example) => example.event === event).data);
+  assert.deepEqual([fields("comment.created"), fields("comment.resolved")], [["id", "thread", "namespace", "key", "language", "text"], ["thread", "namespace", "key", "language"]]);
+});
+
 test("the document names a right for every operation that writes in a project, and somebody who may only view gets 403", async () => {
   const doc = await fetchDocument();
   const problems = new Set();
@@ -484,7 +571,8 @@ test("the document names a right for every operation that writes in a project, a
   for (const { where, path, item, op } of pathOperations(doc)) {
     const right = op["x-required-permission"];
     if (op["x-required-scope"]?.some((scope) => scope !== "read") && right === undefined) problems.add(`${where}: no x-required-permission`);
-    if (right === undefined) continue;
+    // where viewing is enough to write, there is nothing to refuse
+    if (right === undefined || right === "view") continue;
     asked++;
     // as the document shows the request
     const params = [...(item.parameters ?? []), ...(op.parameters ?? [])].map((p) => deref(doc, p)).filter((p) => p.in === "path");

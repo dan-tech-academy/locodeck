@@ -5,7 +5,7 @@ heading: Bring people. Keep the keys.
 label: Teams and accounts
 summary: Invites, rights, seats, sign-in, passwords.
 updated: 2026-12-24
-next: /docs/plans-and-limits, /docs/review-and-qa, /pricing
+next: /docs/plans-and-limits, /docs/comments, /pricing
 ---
 
 On the Team page, type someone's email address, choose the projects to share, say what they can do there and send them the link you get. They join with an account that has that address.
@@ -30,11 +30,11 @@ You choose one of five rights for each person in each project. Each one has ever
 
 | In the dashboard | In the API and the CLI | What it adds |
 |---|---|---|
-| Can view | `view` | Reading everything, and exporting files |
+| Can view | `view` | Reading everything, exporting files, and [comments](/docs/comments) |
 | Can translate | `translate` | Writing and clearing translations, also with AI |
 | Can review | `review` | Approving translations and taking that back |
 | Can edit | `edit` | Texts of the base language, and adding, renaming, tagging, moving, deleting and restoring keys. The glossary, screenshots, API keys of their own, and approving `locodeck login --project` |
-| Can manage | `manage` | Languages, the project's settings, webhooks, everyone's API keys, and emptying the trash |
+| Can manage | `manage` | Languages, the project's settings, webhooks, everyone's API keys, deleting everyone's comments, and emptying the trash |
 
 Can translate, Can review and Can edit can hold for some languages only: somebody who translates Vietnamese then writes nothing in Japanese. Without a choice, they hold for every language, also one you add later. Everyone in the project reads all languages.
 
@@ -50,6 +50,8 @@ What someone cannot do is not in their dashboard. The API, the CLI and agents ge
 People who were on a team before version 0.8.0 can manage, as they could until then. Members see your projects in their own list with your name, and the CLI and the MCP server work on them with the member's own login. The names of the other members show, their email addresses do not.
 
 What members write counts against your plan: your words, your AI credits and your API keys. Their [daily changes](/docs/plans-and-limits#rate-limits) are their own.
+
+The bell shows each person the texts that wait for them, by what they can do and in which languages. [Comments](/docs/comments#what-you-hear-of) has everything else it shows.
 
 ## Keys and webhooks of someone who left
 
@@ -123,6 +125,7 @@ These are deleted:
 These stay:
 
 - Translations you wrote in other people's projects, and the API keys and webhooks you made there, on hold. They carry a random ID that leads to no name.
+- Comments you wrote there, as those of a former member. Delete them first if they should go.
 - An invite someone sent to your address, until they cancel it.
 - Polar's records of past payments, which it has to keep as the seller. They go without your email and billing address, and without your name unless you gave a tax ID.
 - Your deleted ID, for 30 days, so that a payment that arrives late ends at once too.

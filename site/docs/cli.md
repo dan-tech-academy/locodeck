@@ -287,6 +287,28 @@ locodeck members set ana@example.com --can review --lang vi,ja
 
 `--lang all` stands for every language. An invite without `--lang` means the same. For someone who works in some languages only, `members set` wants to know: without `--lang` it changes nothing and names the languages they have.
 
+## Comments and inbox
+
+Ask about a string, in one language or as a whole. `@` and a name [tells somebody in the project](/docs/comments#name-somebody).
+
+```bash
+# the open threads of the project, or of one string
+locodeck comments
+locodeck comments home.title --lang vi
+
+# ask, answer, close
+locodeck comment home.title "@Ana, is this a heading?" --lang vi
+locodeck comment --reply <id> "Yes, the only one on the page."
+locodeck comment --resolve <id>
+
+# what is new for you in all your projects
+locodeck inbox
+```
+
+`comments` shows the ID that the other commands take, for each comment. Where the folder is linked to a namespace, both look there, and `--namespace` names another one. Names that reached nobody are listed after the comment is written. If two people have one name, you get their IDs, and `--mention` with one of them says who is meant.
+
+`keys`, `qa` and `bulk` take `--comments` for the strings with an open thread. All of this needs an instance with version 0.10.0 or newer.
+
 ## Glossary
 
 Terms that have one translation everywhere, or none at all, belong in the project's glossary. AI translation follows it.
@@ -325,10 +347,10 @@ Both need an instance with version 0.6.0 or newer.
 | `languages add en --base` | Add a language if needed and make it the base. `--name` gives one language a name. |
 | `languages note vi "Say bạn"` | Say what a translator into this language has to know, up to 500 characters. Without a text it shows the note, and an empty one takes it away. |
 | `push`, `pull` | Send files, write files |
-| `keys --q home` | List keys. `--namespace` shows one namespace, and `--tag` those a [tag filter](/docs/bulk-actions#tags) finds. |
+| `keys --q home` | List keys. `--namespace` shows one namespace, `--tag` those a [tag filter](/docs/bulk-actions#tags) finds, and `--comments` those with an open thread. |
 | `stats` | Progress of every language |
 | `translate --lang vi` | Fill missing translations with AI |
-| `qa` | [Check every text](#checks). `--lang` and `--tag` look at a part, `--fail-on` says what ends it with 1, and `--ignored` lists the ignored findings too. |
+| `qa` | [Check every text](#checks). `--lang`, `--tag` and `--comments` look at a part, `--fail-on` says what ends it with 1, and `--ignored` lists the ignored findings too. |
 | `qa --fix` | Put right what has one right answer. `--code` does it for some checks only. |
 | `qa --spelling` | Have AI read the texts first, for credits |
 | `qa ignore home.title --lang vi --code missing_number` | Ignore a finding. `--undo` brings it back. |
@@ -350,6 +372,12 @@ Both need an instance with version 0.6.0 or newer.
 | `trash` | List deleted strings. `trash restore home.title` brings one back, and `--as home.name` gives it another name. |
 | `members` | List the people of the project. `members set ana@example.com --can review` changes what someone can do. |
 | `invite ana@example.com --can translate` | Make a link that invites someone to the project |
+| `comments home.title --lang vi` | List the open threads of [comments](#comments-and-inbox) on a string, or without a key in the project. `--all` adds the closed ones. |
+| `comment home.title "Is this a verb?"` | Ask about a string. `--lang` makes it about one language. |
+| `comment --reply <id> "Yes"` | Answer in a thread. `--edit <id> "No"` changes a comment of yours. |
+| `comment --resolve <id>` | Close a thread. `--reopen` opens it again, and `--delete` deletes a comment. |
+| `inbox` | List what is new for you in all your projects. `--all` adds what you have read. |
+| `inbox read <id>` | Mark something as read, or everything with `--all` |
 | `shot home.title --file home.png` | Attach a screenshot to a key |
 | `shots home.title` | List the screenshots of a key |
 | `webhooks list` | List webhooks. `add`, `delete`, `test` and `deliveries` do the rest. |
@@ -370,7 +398,7 @@ These work with every command.
 | `--base-url` | `LOCODECK_BASE_URL` | The instance |
 | `--json` | none | Print the result as JSON |
 
-Several tags, languages, keys, checks or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members` and `invite`, which stop there too.
+Several tags, languages, keys, checks or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members`, `invite` and `comment`, which stop there too.
 
 ## Which credential is used
 
@@ -381,7 +409,7 @@ The CLI takes the first of these it finds:
 3. A key saved for this project on this instance.
 4. The saved login.
 
-`projects`, `settings`, `members`, `invite` and the `memory` commands for files act for your account, so they use the login even where a project key is saved. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
+`projects`, `settings`, `members`, `invite`, `inbox` and the `memory` commands for files act for your account, so they use the login even where a project key is saved. So do `comments` and `comment` where your login opens the project, because a key has no name and names nobody. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
 
 ## Which instance it goes to
 

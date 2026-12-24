@@ -89,12 +89,12 @@ const goOn = (tool: string, { next, wait }: { next: string | null; wait: number 
 function filterOf(filter: Args | undefined): Args | undefined {
   if (!filter) return undefined;
   const given = Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== null && value !== undefined));
-  const says: Args = { namespace: /\S/, q: /\S/, search: /\S/, tag: /[^\s,]/, state: /[^\s,]/ };
+  const says: Args = { namespace: /\S/, q: /\S/, search: /\S/, tag: /[^\s,]/, state: /[^\s,]/, comments: /\S/ };
   const empty = Object.keys(says).find((field) => field in given && !says[field].test(given[field]));
   if (empty) throw new ToolFailure(`filter.${empty} is empty. Leave it out to look at keys whatever theirs is; {} means every key of the project`);
   if (Object.keys(filter).length && !Object.keys(given).length) throw new ToolFailure("Every field of filter is null. Give one a value, or pass {} for every key of the project");
   if (Object.keys(given).length && !given.missing && !Object.keys(says).some((field) => field in given)) {
-    throw new ToolFailure("The filter narrows nothing: languages only says where state, missing and search look. Add one of its other fields, or pass {} for every key of the project");
+    throw new ToolFailure("The filter narrows nothing: languages only says where state, missing, search and comments look. Add one of its other fields, or pass {} for every key of the project");
   }
   return given;
 }
@@ -121,8 +121,8 @@ export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Re
   if (!a.keys === !a.filter) throw new ToolFailure("Pass either keys or filter; an empty filter, {}, means every key of the project");
   const { action, languages, from, only_missing, tags, keys, filter, codes } = a;
   if (!codes === (action === "fix")) throw new ToolFailure(codes ? "codes goes with fix" : "fix needs codes: the checks of run_qa whose findings it puts right");
-  if (action === "fill" && (filter?.state || filter?.languages)) {
-    throw new ToolFailure("fill writes only where its languages have no text: leave state and languages out of the filter");
+  if (action === "fill" && (filter?.state || filter?.comments || filter?.languages)) {
+    throw new ToolFailure("fill writes only where its languages have no text: leave state, comments and languages out of the filter");
   }
   if (action === "fill" && !a.dry_run) return fillWithAi(api, path, a);
   let request: Args = { action, languages, from, only_missing, codes, tags, namespace: a.new_namespace, keys, filter };

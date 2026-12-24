@@ -20,6 +20,7 @@ Open source translation management for apps. Bring the string files you have, le
 - Automation: a [CLI](https://locodeck.app/docs/cli) without dependencies, a [GitHub Actions workflow](https://locodeck.app/docs/github-actions), a [REST API](https://locodeck.app/docs/rest-api) and signed [webhooks](https://locodeck.app/docs/webhooks)
 - Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, tags, plural forms, numbers, spelling and more, which can stop a build
 - Many strings at once: [tags, bulk actions with undo, and a trash](https://locodeck.app/docs/bulk-actions) that keeps what was deleted for 30 days
+- Questions: [comments on a string](https://locodeck.app/docs/comments) that name whoever knows the answer, who hears of it at the bell and by email
 - People: [teams](https://locodeck.app/docs/teams) where you say what each person can do and in which languages, scoped API keys, and sign-in with a password, a code by email, Google or GitHub
 
 How it stands next to [Tolgee, Localize, Lokalise, Crowdin, Weblate and SimpleLocalize](https://locodeck.app/compare), and where it falls short of them.

@@ -6,7 +6,7 @@ import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.9.0";
+const VERSION = "0.10.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -18,7 +18,7 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes", "ignored", "spelling", "fix", "undo"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes", "ignored", "spelling", "fix", "undo", "comments"]);
 
 // flags whose value can be several, with commas between
 const LIST_FLAGS = ["tag", "lang", "keys", "state", "events", "code", "checks"];
@@ -54,7 +54,7 @@ function parseArgs(argv) {
 // Of a flag that comes twice the last value counts, so that a script can be called with another one. Where that
 // would take strings the other value leaves out, neither can be passed over: `--tag old --tag=-keep` is not
 // every string without the tag keep.
-const CHANGES_MANY = ["bulk", "trash", "undo", "members", "invite"];
+const CHANGES_MANY = ["bulk", "trash", "undo", "members", "invite", "comment"];
 function refuseTwice(twice, cmd, jsonMode) {
   const found = twice.find(([name]) => LIST_FLAGS.includes(name) || CHANGES_MANY.includes(cmd));
   if (!found) return;
@@ -106,6 +106,10 @@ const out = (data, jsonMode) => {
 
 // a text in a cell of a table
 const shortText = (text) => ((text = (text ?? "").replace(/\s+/g, " ")).length > 40 ? `${text.slice(0, 39)}…` : text);
+
+// What somebody else wrote, for a terminal: without the characters that would steer it.
+const plain = (text) => String(text ?? "").replace(/[^\P{Cc}\n\t]/gu, "");
+const plainLine = (text) => plain(text).replace(/\s+/g, " ").trim();
 
 function printTable(rows, columns) {
   if (rows.length === 0) {
@@ -350,7 +354,7 @@ function resolveAuth(flags, { user = false } = {}) {
       code: "unauthorized",
     });
   }
-  die("not authenticated: run `locodeck login` or set LOCODECK_API_KEY", 1, jsonMode, { code: "unauthorized" });
+  die(`not authenticated: run \`locodeck login\` or ${user ? "pass --token with a personal access token" : "set LOCODECK_API_KEY"}`, 1, jsonMode, { code: "unauthorized" });
 }
 
 function credentialInstance(candidates, jsonMode) {
@@ -1404,12 +1408,13 @@ const PUSH_FLAGS = [...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespac
 // The first version whose import knows these switches, the first one that reads the files of phone
 // apps, the first one with a glossary and a text about the app, the first one with tags, actions on many
 // strings, the trash and rights, the first one with the translation memory, notes of languages and checks that
-// are errors or warnings, and the keys one request deletes at most.
+// are errors or warnings, the first one with comments and an inbox, and the keys one request deletes at most.
 const SAFE_PUSH_VERSION = "0.3.0";
 const APP_FILES_VERSION = "0.3.0";
 const GLOSSARY_VERSION = "0.6.0";
 const TAGS_VERSION = "0.8.0";
 const MEMORY_VERSION = "0.9.0";
+const COMMENTS_VERSION = "0.10.0";
 const DELETE_KEYS_MAX = 500;
 
 // Where a mistyped flag would do more than was meant, it stops the command instead of being passed over.
@@ -1639,12 +1644,14 @@ async function requireStrings({ tag, namespace }, after, options) {
   die(`no string in ${namespace ? `'${namespace}' of ` : ""}project '${options.project}' fits --tag ${tag}${after}`, 1, options.jsonMode, { code: "not_found" });
 }
 
-// An older instance would pass over --tag, and answer with everything.
-async function tagFilter(command, flags, { baseUrl, jsonMode }) {
+// An older instance would pass over --tag and --comments, and answer with everything.
+async function listFilter(command, flags, { baseUrl, jsonMode }) {
   needValues(flags, ["tag"], jsonMode);
-  if (flags.tag === undefined) return {};
-  await requireInstanceVersion(TAGS_VERSION, `${command} --tag`, { baseUrl, jsonMode });
-  return { tag: flags.tag };
+  switchesOnly(flags, ["comments"], jsonMode);
+  const { tag, comments } = flags;
+  if (comments) await requireInstanceVersion(COMMENTS_VERSION, `${command} --comments`, { baseUrl, jsonMode });
+  else if (tag !== undefined) await requireInstanceVersion(TAGS_VERSION, `${command} --tag`, { baseUrl, jsonMode });
+  return { ...(tag === undefined ? {} : { tag }), ...(comments ? { comments: "open" } : {}) };
 }
 
 commands.keys = async ({ flags, jsonMode }) => {
@@ -1652,7 +1659,7 @@ commands.keys = async ({ flags, jsonMode }) => {
   const project = resolveProject(flags, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
-  const only = await tagFilter("keys", flags, { baseUrl, jsonMode });
+  const only = await listFilter("keys", flags, { baseUrl, jsonMode });
   let cursor = null;
   const all = [];
   do {
@@ -1666,7 +1673,7 @@ commands.keys = async ({ flags, jsonMode }) => {
     cursor = res.next_cursor;
   } while (cursor);
   if (jsonMode) return out({ data: all }, jsonMode);
-  printTable(all, ["namespace", "key", "description"]);
+  printTable(all, ["namespace", "key", "description", ...(only.comments ? ["comments"] : [])]);
 };
 
 commands.stats = async ({ flags, jsonMode }) => {
@@ -2100,12 +2107,12 @@ function chunksOf(list, size) {
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 }
 
-// Every row of a list that comes in pages.
-async function allRows(path, options) {
+// Every row of a list that comes in pages, of `size` rows at most.
+async function allRows(path, options, size = 200) {
   const rows = [];
   let cursor = null;
   do {
-    const page = await call("GET", `${path}${path.includes("?") ? "&" : "?"}limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, options);
+    const page = await call("GET", `${path}${path.includes("?") ? "&" : "?"}limit=${size}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, options);
     rows.push(...page.data);
     cursor = page.next_cursor;
   } while (cursor);
@@ -2151,12 +2158,12 @@ const BULK_ACTIONS = {
   move: { done: "moved", value: "namespace", asks: true },
   delete: { done: "deleted", asks: true },
 };
-const BULK_FILTERS = ["namespace", "tag", "state", "search", "missing"];
-const BULK_SWITCHES = ["missing", "all", "only-missing", "dry-run", "yes"];
+const BULK_FILTERS = ["namespace", "tag", "state", "search", "missing", "comments"];
+const BULK_SWITCHES = ["missing", "comments", "all", "only-missing", "dry-run", "yes"];
 const BULK_FLAGS = [...BULK_SWITCHES, ...BULK_FILTERS, "keys", "lang", "code", ...GLOBAL_FLAGS];
 const BULK_USAGE =
   "usage: locodeck bulk approve|unapprove|clear|fill --lang <tags> <which strings>, bulk copy <from> [--only-missing] --lang <tags> <which strings>, bulk fix --code <checks> --lang <tags> <which strings>, " +
-  "or bulk tag <tags>|untag <tags>|move <namespace>|delete <which strings>. Which strings: --keys <names>, --namespace, --tag, --state, --missing, --search, or --all";
+  "or bulk tag <tags>|untag <tags>|move <namespace>|delete <which strings>. Which strings: --keys <names>, --namespace, --tag, --state, --missing, --search, --comments, or --all";
 const SKIPPED_BECAUSE = {
   not_found: "there is no such string",
   name_taken: "its name is taken there",
@@ -2183,10 +2190,10 @@ function chosenStrings(flags, jsonMode) {
     return { filter: {} };
   }
   if (!used.length) {
-    die("which strings? Name them with --keys, pick them with --namespace, --tag, --state, --missing or --search, or pass --all for every string of the project", 2, jsonMode);
+    die("which strings? Name them with --keys, pick them with --namespace, --tag, --state, --missing, --search or --comments, or pass --all for every string of the project", 2, jsonMode);
   }
   const { namespace = linked, tag, state, search, missing } = flags;
-  return { filter: { namespace, tag, state, search, missing } };
+  return { filter: { namespace, tag, state, search, missing, comments: flags.comments ? "open" : undefined } };
 }
 
 const undoWith = (operation) => `locodeck undo ${operation}`;
@@ -2237,8 +2244,8 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
     die(action === "fix" ? "bulk fix needs --code, the checks whose findings it puts right. `locodeck qa` lists what they find" : "--code goes with bulk fix", 2, jsonMode);
   }
   const strings = chosenStrings(flags, jsonMode);
-  if (languages && !kind.texts && !["state", "missing", "search"].some((name) => flags[name] !== undefined)) {
-    die(`bulk ${action} changes whole strings, in every language: leave out --lang. It only says where --state, --missing and --search look`, 2, jsonMode);
+  if (languages && !kind.texts && !["state", "missing", "search", "comments"].some((name) => flags[name] !== undefined)) {
+    die(`bulk ${action} changes whole strings, in every language: leave out --lang. It only says where --state, --missing, --search and --comments look`, 2, jsonMode);
   }
   const dryRun = !!flags["dry-run"];
   const asks = kind.asks && !flags["only-missing"];
@@ -2246,7 +2253,8 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
   const auth = resolveAuth(flags);
   const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
-  await requireInstanceVersion(action === "fix" ? MEMORY_VERSION : TAGS_VERSION, action === "fix" ? "bulk fix" : "bulk", { baseUrl, jsonMode });
+  if (flags.comments) await requireInstanceVersion(COMMENTS_VERSION, "bulk --comments", { baseUrl, jsonMode });
+  else await requireInstanceVersion(action === "fix" ? MEMORY_VERSION : TAGS_VERSION, action === "fix" ? "bulk fix" : "bulk", { baseUrl, jsonMode });
   const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, baseUrl, project, jsonMode };
 
   // one that names strings which are not there did not do what it was asked to
@@ -2268,7 +2276,7 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
       ...(flags["only-missing"] ? { only_missing: true } : {}),
       ...(action === "fix" ? { codes: listed(flags.code) } : {}),
     };
-    // for an action on whole strings, --lang says where --state, --missing and --search look
+    // for an action on whole strings, --lang says where --state, --missing, --search and --comments look
     if (strings.filter && languages && !kind.texts) strings.filter.languages = languages;
     let total;
     if (asks && !dryRun && (strings.keys || !flags.yes)) {
@@ -2345,8 +2353,8 @@ async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonM
 // that lack a text are looked up first. Those without a text in the base language have nothing to translate.
 async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, baseUrl, project, jsonMode }) {
   const named = keys && new Set(keys.map(({ key }) => key));
-  const { namespace, tag, state, search } = filter ?? keys[0];
-  const wanted = Object.entries({ namespace, tag, state, search }).filter(([, text]) => text !== undefined);
+  const { namespace, tag, state, search, comments } = filter ?? keys[0];
+  const wanted = Object.entries({ namespace, tag, state, search, comments }).filter(([, text]) => text !== undefined);
   const jobs = [];
   const found = new Set();
   const there = new Set();
@@ -2409,9 +2417,9 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
 // ---------- the checks ----------
 
 const QA_USAGE =
-  "usage: locodeck qa [--lang <tags>] [--namespace ns] [--tag <tags>] [--ignored] [--fail-on error|warning|never] [--spelling [--yes]] [--fix [--code <checks>]], " +
+  "usage: locodeck qa [--lang <tags>] [--namespace ns] [--tag <tags>] [--comments] [--ignored] [--fail-on error|warning|never] [--spelling [--yes]] [--fix [--code <checks>]], " +
   'or locodeck qa ignore <key> --lang <tag> --code <check> [--detail "<what it says>"] [--namespace ns] [--undo]';
-const QA_SWITCHES = ["ignored", "spelling", "fix", "yes"];
+const QA_SWITCHES = ["ignored", "spelling", "fix", "yes", "comments"];
 const QA_FLAGS = [...QA_SWITCHES, "lang", "namespace", "tag", "code", "fail-on", ...GLOBAL_FLAGS];
 // which findings end the command with 1
 const FAIL_ON = { error: ["error"], warning: ["error", "warning"], never: [] };
@@ -2438,7 +2446,7 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
   const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, token, baseUrl, project, jsonMode };
   if (fresh || !named) await requireInstanceVersion(MEMORY_VERSION, fresh ? `qa --${fresh}` : "qa without --lang", to);
   const namespace = flags.namespace || loadLink()?.namespace;
-  const where = { ...(namespace ? { namespace } : {}), ...(await tagFilter("qa", flags, to)) };
+  const where = { ...(namespace ? { namespace } : {}), ...(await listFilter("qa", flags, to)) };
   if (where.tag !== undefined) await requireStrings(where, "", to);
   const codes = flags.code === undefined ? null : listed(flags.code);
   if (codes) await requireChecks(codes, to);
@@ -2490,7 +2498,7 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
   }
   if (!issues.length) {
     process.stdout.write(`no issues for ${inWords(report.languages)}\n`);
-    if (namespace && !report.data.length && !(await hasStrings(where, to))) process.stderr.write(`note: '${namespace}' of project '${project}' has no strings\n`);
+    if (namespace && !report.data.length && !(await hasStrings({ namespace }, to))) process.stderr.write(`note: '${namespace}' of project '${project}' has no strings\n`);
   } else if (!untold) {
     const certain = issues.filter((issue) => issue.fix !== undefined).length;
     // the same part of the project that was looked at, and no more
@@ -3033,6 +3041,204 @@ commands.invite = async ({ flags, positional, jsonMode }) => {
   out(res, jsonMode);
 };
 
+// ---------- comments and the inbox ----------
+
+const COMMENTS_USAGE = "usage: locodeck comments [key] [--lang <tag>] [--all] [--namespace ns]";
+const COMMENT_USAGE =
+  'usage: locodeck comment <key> "<text>" [--lang <tag>] [--namespace ns], comment --reply <id> "<text>", comment --edit <id> "<text>", ' +
+  "or comment --resolve <id>, --reopen <id> or --delete <id>. Put quotes around the text";
+// What `comment` does with one that is there, by its ID, and whether that takes a text.
+const COMMENT_ACTIONS = { reply: true, edit: true, resolve: false, reopen: false, delete: false };
+
+// Comments are what people say, so the login on this machine speaks, also where a key is saved for the project:
+// a key names nobody and is told no names. The key does where there is no login, or one that cannot open the
+// project. One that was given for this run is not swapped.
+async function speaker(what, flags, jsonMode) {
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const api = `/v1/projects/${encodeURIComponent(resolveProject(flags, jsonMode))}`;
+  await requireInstanceVersion(COMMENTS_VERSION, what, { baseUrl, jsonMode });
+  const opens = auth.login && (await call("GET", api, { token: auth.login, baseUrl, jsonMode, allow: [401, 403, 404] }));
+  return { api, token: opens ? auth.login : auth.token, baseUrl, jsonMode };
+}
+const isProjectKey = (token) => token.startsWith("ldk_prj_");
+
+const minuteOf = (time) => `${time.slice(0, 16).replace("T", " ")} UTC`;
+// A name is null where a project key asks, which is told none.
+const whoIs = ({ type, name }) => (name ? plainLine(name) : ({ user: "someone", api_key: "an API key" }[type] ?? plainLine(type)));
+const stringOf = ({ key, namespace, language }) => `${plainLine(key)}${namespace === "default" ? "" : ` (${plainLine(namespace)})`}${language ? ` [${language}]` : ""}`;
+const indented = (text) => plain(text).split("\n").map((line) => `    ${line}`.trimEnd() + "\n").join("");
+
+commands.comments = async ({ flags, positional, jsonMode }) => {
+  onlyFlags("comments", flags, ["lang", "namespace", "all", ...GLOBAL_FLAGS], jsonMode);
+  switchesOnly(flags, ["all"], jsonMode);
+  needValues(flags, ["lang", "namespace"], jsonMode);
+  const [key, ...rest] = positional;
+  if (rest.length || key === "") die(COMMENTS_USAGE, 2, jsonMode);
+  if (listed(flags.lang ?? "").length > 1) die("comments takes one language", 2, jsonMode);
+  const to = await speaker("comments", flags, jsonMode);
+  const namespace = flags.namespace || loadLink()?.namespace || undefined;
+  const query = Object.entries({ key, namespace, language: flags.lang, state: flags.all ? undefined : "open" }).filter(([, value]) => value !== undefined);
+  const data = await allRows(`${to.api}/comments?${new URLSearchParams(query)}`, to, 100);
+  if (jsonMode) return out({ data }, jsonMode);
+  for (const thread of data) {
+    const { resolved_at: at, resolved_by: by } = thread;
+    process.stdout.write(`${stringOf(thread)}${at ? `, resolved by ${whoIs(by)}, ${minuteOf(at)}` : ""}\n`);
+    for (const { id, by, yours, text, created_at, edited_at } of thread.comments) {
+      process.stdout.write(`  ${yours ? "you" : whoIs(by)}, ${minuteOf(created_at)}${edited_at ? ", edited" : ""}: ${id}\n${indented(text || "(deleted)")}`);
+    }
+  }
+  const open = data.filter((thread) => !thread.resolved_at).length;
+  if (!data.length) process.stdout.write(flags.all ? "no comments\n" : "no open comments. --all shows resolved ones too\n");
+  else process.stdout.write(`${flags.all ? `${count(data.length, "thread")}, ${open} open` : count(open, "open thread")}\n`);
+};
+
+commands.comment = async ({ flags, positional, jsonMode }) => {
+  const actions = Object.keys(COMMENT_ACTIONS);
+  onlyFlags("comment", flags, ["lang", "namespace", "mention", ...actions, ...GLOBAL_FLAGS], jsonMode);
+  needValues(flags, ["lang", "namespace", "mention", ...actions], jsonMode);
+  const [action, another] = actions.filter((name) => flags[name] !== undefined);
+  if (another) die(`--${action} and --${another} do not go together`, 2, jsonMode);
+  const place = ["lang", "namespace"].find((name) => flags[name] !== undefined);
+  if (action && place) die(`--${place} goes with a new comment: --${action} takes the string from the thread`, 2, jsonMode);
+  const takesText = !action || COMMENT_ACTIONS[action];
+  if (!takesText && flags.mention !== undefined) die(`--mention goes with a text, and --${action} takes none`, 2, jsonMode);
+  if (positional.length !== (action ? 0 : 1) + (takesText ? 1 : 0) || (!action && !positional[0])) die(COMMENT_USAGE, 2, jsonMode);
+  if (listed(flags.lang ?? "").length > 1) die("a comment is about one language, or without --lang about the string as a whole", 2, jsonMode);
+  const text = takesText ? positional.at(-1) : undefined;
+  if (takesText && !text.trim()) die("which text? It is empty", 2, jsonMode);
+
+  const to = await speaker("comment", flags, jsonMode);
+  const said = { text, ...(flags.mention === undefined ? {} : { mentions: listed(flags.mention) }) };
+  let res;
+  if (!action) {
+    const [key] = positional;
+    const namespace = flags.namespace || loadLink()?.namespace || "default";
+    res = await call("POST", `${to.api}/comments`, { ...to, body: { namespace, key, language: flags.lang, ...said } });
+  } else if (action === "reply") {
+    res = await call("POST", `${to.api}/comments`, { ...to, body: { thread: flags.reply, ...said } });
+  } else if (action === "edit") {
+    res = await call("PATCH", `${to.api}/comments/${encodeURIComponent(flags.edit)}`, { ...to, body: said });
+  } else if (action === "delete") {
+    res = await call("DELETE", `${to.api}/comments/${encodeURIComponent(flags.delete)}`, to);
+  } else {
+    res = await setResolved(flags[action], action === "resolve", to);
+  }
+  if (jsonMode) return out(res, jsonMode);
+  // it is null when the string or the thread went meanwhile, or with the comment
+  const on = res.thread ? ` on ${stringOf(res.thread)}` : "";
+  const done = {
+    reply: `answered${on}: ${res.id}`,
+    edit: `changed your comment${on}`,
+    resolve: `resolved the thread${on}`,
+    reopen: `the thread${on} is open again`,
+    delete: res.thread ? `deleted the comment${on}. The rest of the thread stays` : "deleted the comment and its thread",
+  };
+  process.stdout.write(`${action ? done[action] : `commented${on}: ${res.id}`}\n`);
+  if (res.not_found?.length) await tellNotFound(res, to);
+};
+
+// Closes a thread or opens it again. The inbox and `comments` name every comment by its ID, and that of an answer
+// is good for its thread too: the instance refuses it with the ID of the first comment.
+async function setResolved(id, resolved, { api, token, baseUrl, jsonMode }) {
+  const send = (one, allow) =>
+    request(
+      `${baseUrl}${api}/comments/${encodeURIComponent(one)}`,
+      { method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ resolved }) },
+      { baseUrl, jsonMode, allow },
+    );
+  const first = await send(id, [400]);
+  const body = await first.json().catch(() => null);
+  if (first.ok) return body;
+  const thread = body?.error?.details?.thread;
+  if (!thread) die(apiErrorMessage(first, body, jsonMode), 1, jsonMode, { code: body?.error?.code || "http", details: body?.error?.details });
+  return (await send(thread, [])).json();
+}
+
+// Says which names in a comment reached nobody, and for one that several people have, how to say who is meant.
+async function tellNotFound({ id, not_found: names }, to) {
+  const note = (text) => process.stderr.write(`note: ${text}\n`);
+  if (isProjectKey(to.token)) return note(`a project API key names nobody, so ${words(names.map(plainLine), "and")} stayed text. Sign in with \`locodeck login\` to name people`);
+  const people = (await call("GET", `${to.api}/members`, { ...to, allow: [403, 404] }))?.data ?? [];
+  const same = (a, b) => plainLine(a).normalize("NFC").toLowerCase() === plainLine(b).normalize("NFC").toLowerCase();
+  const nobody = [];
+  for (const name of names) {
+    const called = people.filter((person) => same(person.name, name.slice(1)));
+    if (called.length < 2) {
+      nobody.push(plainLine(name));
+      continue;
+    }
+    // only the owner is told the addresses
+    const which = called.map((person) => `  ${person.user_id}  ${plainLine(person.email ?? (person.role === "owner" ? "the owner" : `can ${person.permission}${inLanguages(person)}`))}\n`).join("");
+    note(`${called.length} people are called ${plainLine(name.slice(1))}, so none of them was told. Say who, with their ID:\n${which}  locodeck comment --edit ${id} "<the text>" --mention <id>`);
+  }
+  if (!nobody.length) return;
+  const byAddress = nobody.some((name) => name.indexOf("@", 1) > 0) ? ". Only the owner of a project can name others by their email" : "";
+  note(`not found among the people of the project, so not told: ${nobody.join(", ")}${byAddress}`);
+}
+
+const INBOX_USAGE = "usage: locodeck inbox [--all], or locodeck inbox read <id>... | --all";
+
+commands.inbox = async ({ flags, positional, jsonMode }) => {
+  // it goes over every project of the person: --project would promise less
+  onlyFlags("inbox", flags, ["all", ...GLOBAL_FLAGS.filter((name) => name !== "project")], jsonMode);
+  switchesOnly(flags, ["all"], jsonMode);
+  const [sub, ...wanted] = positional;
+  if ((sub !== undefined && sub !== "read") || (sub === "read" && !wanted.length === !flags.all) || wanted.includes("")) die(INBOX_USAGE, 2, jsonMode);
+  const { token, baseUrl } = resolveAuth(flags, { user: true });
+  if (isProjectKey(token)) {
+    const without = flags["api-key"] ? "leave out --api-key" : "unset LOCODECK_API_KEY";
+    die(`the inbox is a person's, and a project API key has none: ${without}, and sign in with \`locodeck login\` or pass --token with a personal access token`, 1, jsonMode, { code: "forbidden" });
+  }
+  const to = { token, baseUrl, jsonMode };
+  await requireInstanceVersion(COMMENTS_VERSION, "inbox", to);
+  const page = (query) => call("GET", `/v1/notifications?${new URLSearchParams(query)}`, to);
+  const lines = async (query) => {
+    const all = [];
+    let res;
+    do {
+      res = await page({ limit: "100", ...query, ...(res ? { cursor: res.next_cursor } : {}) });
+      all.push(...res.data);
+    } while (res.next_cursor);
+    return { data: all, unread: res.unread };
+  };
+
+  if (sub === "read") {
+    const ids = [...new Set(wanted)];
+    const { data, unread } = flags.all ? await page({ limit: "1", unread: "1" }) : await lines({ unread: "1" });
+    const missing = ids.filter((id) => !data.some((line) => line.id === id));
+    if (missing.length && missing.length === ids.length) die(`not among what you have not read: ${ids.join(", ")}`, 1, jsonMode, { code: "not_found" });
+    const read = flags.all ? unread : ids.length - missing.length;
+    for (const body of flags.all ? [{ all: true }] : chunksOf(ids, BULK_KEYS_MAX).map((ids) => ({ ids }))) await call("POST", "/v1/notifications/read", { ...to, body });
+    if (!jsonMode) {
+      process.stdout.write(`${read} marked as read\n`);
+      if (missing.length) process.stderr.write(`note: not among what you have not read: ${missing.join(", ")}\n`);
+    }
+    return out({ read, missing }, jsonMode);
+  }
+
+  const { data, unread } = await lines(flags.all ? {} : { unread: "1" });
+  if (jsonMode) return out({ data, unread }, jsonMode);
+  for (const line of data) process.stdout.write(inboxLine(line, baseUrl));
+  if (!data.length) process.stdout.write(flags.all ? "nothing here\n" : "nothing new\n");
+  else process.stdout.write(`${unread} unread${unread ? ". `locodeck inbox read <id>` marks one as read, and `locodeck inbox read --all` every one" : ""}\n`);
+};
+
+const projectIn = ({ slug, name }) => (plainLine(name) === slug ? slug : `${plainLine(name)} (${slug})`);
+const TOLD = { mention: "named you", reply: "answered", comment: "began a thread" };
+
+function inboxLine(line, baseUrl) {
+  const seen = line.read_at ? ", read" : "";
+  if (line.kind === "strings") {
+    const { waiting, count: n, languages } = line;
+    const each = languages.length > 1 ? `, ${words(languages.map((l) => `${l.count} in ${l.language}`), "and")}` : ` in ${languages[0]?.language}`;
+    return `${projectIn(line.project)}: ${count(n, "text")} to ${waiting === "review" ? "approve" : "translate"}${each}${seen}: ${line.id}\n`;
+  }
+  const when = `, ${minuteOf(line.created_at)}${seen}: ${line.id}\n`;
+  if (line.kind === "invite") return `${whoIs(line.by)} invited you to ${words(line.projects.map(projectIn), "and")}${when}    answer in the browser: ${baseUrl}/#/invites\n`;
+  return `${whoIs(line.by)} ${TOLD[line.kind]} on ${stringOf(line)} in ${projectIn(line.project)}${when}${indented(line.text)}`;
+}
+
 // ---------- mcp: stdio bridge to the instance's remote MCP endpoint ----------
 
 // For agents that launch MCP servers as local commands (Claude Desktop, Cursor, Windsurf, ...).
@@ -3250,11 +3456,12 @@ commands:
     --prune [--force]                                delete the keys the base language's file no longer has
     --tag <tags>                                     tag the strings that the push creates
     --dry-run                                        show what a push would do and change nothing
-  keys [--q text] [--namespace ns] [--tag <tags>]    list keys
+  keys [--q text] [--namespace ns] [--tag <tags>]    list keys; --comments: only those with an open thread
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys, and name those that fail
   qa [--lang vi,de] [--tag <tags>] [--ignored]       check every string, in every language unless --lang names some
     --fail-on error|warning|never                    what ends it with exit code 1: errors, unless this says otherwise
+    --comments                                       only strings with an open thread
     --spelling [--yes]                               AI reads the texts for spelling and grammar first, for credits: it says how many
     --fix [--code <checks>]                          put right what has one right answer
   qa ignore <key> --lang vi --code <check> [--undo]  put one finding out of sight, or bring it back
@@ -3281,7 +3488,7 @@ commands:
     fill --lang vi,ja                                  translate empty texts with AI
     fix --code <checks> --lang vi,ja                   put right what these checks find, where there is one right answer
     tag <tags> | untag <tags> | move <namespace> | delete
-    which strings: --keys a,b | --all | any of --namespace n --tag release-* --state translated --missing --search text
+    which strings: --keys a,b | --all | any of --namespace n --tag release-* --state translated --missing --search text --comments
     clear, move, delete and a copy over texts ask first when they do not go by --keys; without a terminal they take --yes
   undo [operation]                                   take back the last bulk action, or the one named, for 24 hours
   trash                                              list deleted strings, which stay for 30 days
@@ -3290,6 +3497,13 @@ commands:
   members set <email> --can translate [--lang vi]    say what somebody can do: view, translate, review, edit or manage;
                                                      --lang all is every language
   invite <email> --can translate [--lang vi]         make a link that invites somebody to the project
+  comments [key] [--lang vi] [--all]                 what people ask about the strings: open threads, or resolved ones too
+  comment <key> "text" [--lang vi]                   ask about a string, in one language or as a whole; @Name tells somebody
+  comment --reply <id> "text" | --edit <id> "text"   answer, or change what you wrote
+  comment --resolve <id> | --reopen <id> | --delete <id>
+                                                     close a thread, open it again, or delete a comment
+  inbox [--all]                                      what is new for you: comments, strings that wait, invites
+  inbox read <id>... | --all                         mark it as read
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
   webhooks list|add|delete|test|deliveries           manage project webhooks
@@ -3318,6 +3532,7 @@ const VALUE_FLAGS = [
   "api-key", "token", "base-url", "project", "email", "password", "file", "lang", "format", "dir",
   "namespace", "q", "text", "state", "url", "events", "secret", "action", "name", "about", "note",
   "tag", "keys", "search", "can", "as", "code", "fail-on", "detail", "checks", "source", "out",
+  "reply", "edit", "resolve", "reopen", "delete", "mention",
 ];
 
 async function main() {

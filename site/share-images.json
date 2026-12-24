@@ -271,6 +271,20 @@
    }
   ]
  },
+ "/docs/comments": {
+  "palette": "sky",
+  "label": "Docs, Comments",
+  "heading": "Ask whoever knows.",
+  "shapes": [
+   {
+    "shape": "cookie4",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "send"
+   }
+  ]
+ },
  "/docs/bulk-actions": {
   "palette": "sky",
   "label": "Docs, Tags and bulk actions",

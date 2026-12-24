@@ -53,6 +53,8 @@ const dataOf = ({ providers }) => [
   ...(providers.length ? [[`${names(providers)} account`, "user", "loco cf"]] : []),
   ["Strings, translations and glossary", "strings", "loco team cf"],
   ["Edit history", "history", "loco team cf"],
+  ["Comments", "pencil", "loco team cf"],
+  ["Notifications", "mail", "loco cf"],
   ["Screenshots", "image", "loco team cf"],
   ["Plan and credits", "sparkle", "loco cf polar"],
   ["IP address", "globe", "loco cf polar"],
@@ -90,15 +92,16 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
         title: "Then it’s gone.",
         big: true,
         cls: " keep",
-        body: html`<dl>${ways.email_code ? kept("amber", html`<span class="shape s-gem"><span>1</span></span>`, "day", "Login codes, with your address and a hash of your network") : ""}${kept("mint", html`<span class="shape s-cookie7"><span>7</span></span>`, "days", "Server logs")}${kept("sky", html`<span class="shape s-cookie12"><span>30</span></span>`, "days", "Usage totals, payment events, the random id of a deleted account, and backups, which still hold what was deleted")}${kept("coral", html`<span class="shape s-sunny">${icon("trash")}</span>`, "your call", "Projects and everything in them")}</dl>`,
+        body: html`<dl>${ways.email_code ? kept("amber", html`<span class="shape s-gem"><span>1</span></span>`, "day", "Login codes, with your address and a hash of your network") : ""}${kept("mint", html`<span class="shape s-cookie7"><span>7</span></span>`, "days", "Server logs")}${kept("sky", html`<span class="shape s-cookie12"><span>30</span></span>`, "days", "Usage totals, payment events, the random id of a deleted account, and backups, which still hold what was deleted")}${kept("violet", html`<span class="shape s-gem"><span>90</span></span>`, "days", "What you were told of comments, and whether you read it")}${kept("coral", html`<span class="shape s-sunny">${icon("trash")}</span>`, "your call", "Projects and everything in them")}</dl>`,
       })}
       ${clause({ span: 5, palette: "lime", shape: mark("clover", "download"), title: "Take it with you.", body: html`<p>Export every language, any time. Delete your account from its menu. What you wrote in other people’s projects stays, without your name. For anything else, write to ${contactOf(site)}.</p>` })}
       ${doors ? clause({ span: 7, palette: "sky", shape: mark("cookie9", "user"), title: `${names(ways.providers)}, if you like.`, big: false, body: html`<p>When you log in that way, locodeck reads only your account id, name, user name and email addresses there. They learn that you came here.</p>` }) : ""}
       ${clause({ span: 5, big: false, palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
       ${clause({ span: doors ? 5 : 7, big: false, palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you log in or pay, what that step needs.</p>` })}
-      ${clause({ span: doors ? 7 : 4, big: false, palette: "mint", shape: mark("sunny", "sparkle"), title: "What AI reads.", body: html`<p>The text, its key and description, what you say about your app, and the glossary words in the text. The model runs at Cloudflare, which trains no AI on them. Unless the law asks for it, Cloudflare keeps nothing once the answer is out.</p>` })}
-      ${clause({ span: doors ? 6 : 4, big: false, palette: "coral", shape: mark("gem", "search"), title: "Page views are counted.", body: html`<p>Cloudflare Web Analytics notes the page, the one you came from, your country, browser and device, and how fast it all was. Not your account, nor which project you open. locodeck can look back six months.</p>` })}
-      ${clause({ span: doors ? 6 : 4, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}
+      ${clause({ span: doors ? 7 : 6, big: false, palette: "mint", shape: mark("sunny", "sparkle"), title: "What AI reads.", body: html`<p>The text, its key and description, what you say about your app, and the glossary words in the text. The model runs at Cloudflare, which trains no AI on them. Unless the law asks for it, Cloudflare keeps nothing once the answer is out.</p>` })}
+      ${clause({ span: doors ? 4 : 6, big: false, palette: "coral", shape: mark("gem", "search"), title: "Page views are counted.", body: html`<p>Cloudflare Web Analytics notes the page, the one you came from, your country, browser and device, and how fast it all was. Not your account, nor which project you open. locodeck can look back six months.</p>` })}
+      ${clause({ span: doors ? 4 : 6, big: false, palette: "violet", shape: mark("clover", "mail"), title: "Comments reach people.", body: html`<p>A comment stays with its string until somebody deletes it, and everyone in the project can read it. Whoever it names or answers hears of it${ways.email_code ? ", by email too. Every such email has a link that stops them, without signing in" : ""}.</p>` })}
+      ${clause({ span: doors ? 4 : 6, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}
     </div>`;
 }
 
