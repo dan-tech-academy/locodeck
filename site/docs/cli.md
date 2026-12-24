@@ -174,7 +174,7 @@ locodeck pull --lang vi --state reviewed
 locodeck pull --lang vi --tag release-2
 ```
 
-With `--state` or `--tag`, JSON, CSV, PO and XLIFF files hold only what fits. In the files of phone apps, what does not fit stays as it is.
+With `--state` or `--tag`, JSON, CSV, PO and XLIFF files hold only what fits. In the files of phone apps, strings without the tag stay as they are, and a translation in another state is taken out. When no string has the tag, `pull` writes nothing and ends with exit code 1.
 
 `--state` without `--lang` leaves the file of the base language alone, because its texts are rarely approved and would drop out of it. The CLI says so, and lists the file under `skipped` with `--json`. To write it anyway, name the language with `--lang`. A String Catalog has every language in one file and is written.
 
@@ -218,7 +218,7 @@ locodeck bulk approve --lang vi --state translated
 locodeck undo
 ```
 
-`clear`, `move` and `delete` by a filter or with `--all` ask before they change anything. Where nobody can answer, such as in CI, they stop with `yes_required` until you add `--yes`. No other command asks.
+`clear`, `move`, `delete` and a `copy` without `--only-missing` ask before they change anything by a filter or with `--all`. Where nobody can answer, such as in CI, they stop with `yes_required` until you add `--yes`. No other command asks.
 
 [Tags and bulk actions](/docs/bulk-actions) has every action, every filter and the trash.
 
@@ -238,6 +238,8 @@ locodeck members set ana@example.com --can review --lang vi,ja
 ```
 
 `--can` takes `view`, `translate`, `review`, `edit` or `manage`. [Teams](/docs/teams#what-members-can-do) says what each one allows.
+
+`--lang all` stands for every language. An invite without `--lang` means the same. For someone who works in some languages only, `members set` wants to know: without `--lang` it changes nothing and names the languages they have.
 
 ## Glossary
 
@@ -276,10 +278,10 @@ Both need an instance with version 0.6.0 or newer.
 | `languages add vi ja` | Add languages. One that is there stays as it is. |
 | `languages add en --base` | Add a language if needed and make it the base. `--name` gives one language a name. |
 | `push`, `pull` | Send files, write files |
-| `keys --q home` | List keys. `--namespace` shows one namespace. |
+| `keys --q home` | List keys. `--namespace` shows one namespace, and `--tag` those a [tag filter](/docs/bulk-actions#tags) finds. |
 | `stats` | Progress of every language |
 | `translate --lang vi` | Fill missing translations with AI |
-| `qa --lang vi` | Check translations |
+| `qa --lang vi` | Check translations. `--tag` checks those a tag filter finds. |
 | `glossary` | List the [glossary](#glossary) |
 | `glossary set stop --lang vi --text "trạm"` | Add or change a term. `--note` says what it means, and `--keep` that it is never translated. |
 | `glossary rm stop` | Delete a term |
@@ -313,6 +315,8 @@ These work with every command.
 | `--base-url` | `LOCODECK_BASE_URL` | The instance |
 | `--json` | none | Print the result as JSON |
 
+Give a flag once. When it comes twice with different values, the command stops. Several tags, languages, keys or states go into one value with commas between, such as `--tag old,-keep`.
+
 ## Which credential is used
 
 The CLI takes the first of these it finds:
@@ -337,7 +341,7 @@ The CLI talks HTTPS. Plain HTTP works only on the same machine (`localhost`, `12
 
 ## Output and exit codes
 
-Every command but `mcp` takes `--json`. An error is then printed on stdout as `{"error": {"code", "message", "details"}}`, where `details` is not always there. Without `--json`, errors are one line on stderr.
+Every command but `mcp` takes `--json`. An error is then printed on stdout as `{"error": {"code", "message", "details"}}`, where `details` is not always there. When a run of many requests stops halfway, `details.operation` is what `locodeck undo` takes back. Without `--json`, errors are one line on stderr.
 
 | Exit code | Meaning |
 |---|---|

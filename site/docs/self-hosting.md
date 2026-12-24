@@ -200,7 +200,8 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 - D1 bills every row a write touches, index entries included, and that is what locodeck counts, with the background work a request starts. The defaults keep a month of full days, 30 million rows, inside the 50 million a month of the Workers Paid plan.
 - Undoing an action and restoring keys from the trash go on until twice the budget of an account or of the instance is used, because the action itself may be what used it up.
 - On the Workers Free plan, D1 stops every database of your account for the rest of the day after 100,000 rows. Set both lower there, for example 10,000 for an account and 50,000 for the instance. That leaves room for requests that go over and for writes the budget does not count: the OAuth endpoints, the hourly task and last-used times.
-- A request that starts with budget left runs to its end. One import of 2,000 new keys can go about 24,000 rows over.
+- A request that starts with budget left runs to its end. One import of 2,000 new keys can go about 24,000 rows over, and one bulk copy of 5,000 texts 45,000.
+- Undoing a large deletion writes the most. In a trial, one request that brought back 454 strings in 11 languages, each text written once, wrote 52,212 rows. That is half of what D1 allows in a day on the Workers Free plan. A longer history adds to it.
 
 What people see when a limit is reached, and every other rate limit, is in [plans and limits](/docs/plans-and-limits#rate-limits).
 
