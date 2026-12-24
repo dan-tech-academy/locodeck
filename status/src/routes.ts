@@ -4,6 +4,7 @@ import { sha256hex } from "../../worker/util.ts";
 import type { Env } from "./checks.ts";
 import { factsOf, jsonOf, type Facts } from "./facts.ts";
 import { statusPage } from "./page.ts";
+import { RENEW } from "./renew.ts";
 import { read } from "./store.ts";
 import { within } from "./time.ts";
 
@@ -13,12 +14,12 @@ export type Files = { style: string; icon: string; font: ArrayBuffer };
 const PATIENCE_MS = 5_000;
 
 // The headers public/_headers gives the pages of the app, and a policy that lets the page load its own
-// style, font and icon and nothing else.
+// style, script, font and icon, ask for itself again, and nothing else.
 const HEADERS = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",
   "x-frame-options": "DENY",
-  "content-security-policy": "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 };
 const FRESH = "public, max-age=0, must-revalidate";
 
@@ -55,6 +56,8 @@ async function route(request: Request, env: Env, files: Files, now: number): Pro
     }
     case "/style.css":
       return file(request, files.style, "text/css; charset=utf-8");
+    case "/renew.js":
+      return file(request, RENEW, "text/javascript; charset=utf-8");
     case "/favicon.svg":
       return file(request, files.icon, "image/svg+xml");
     // the name tokens.css asks for it by; it never changes under it
