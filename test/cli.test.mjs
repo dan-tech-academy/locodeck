@@ -1452,6 +1452,85 @@ test("account commands use the login even where a project key is saved", async (
   }
 });
 
+test("cli glossary lists, sets and removes terms, and settings --about says what the app is", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "locodeck-glossary-"));
+  // a project key is enough for the glossary
+  const key = await api("/v1/projects/cli-demo/api-keys", { method: "POST", token: state.token, body: { name: "glossary", scopes: "read,write" } });
+  const glossary = (...args) => cli(["glossary", ...args, "--project", "cli-demo", "--api-key", key.body.key], dir);
+  const json = (...args) => {
+    const res = glossary(...args, "--json");
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    return JSON.parse(res.stdout);
+  };
+  assert.deepEqual(json(), { data: [], limit: 500 });
+  assert.equal(glossary().stdout, "(empty)\n");
+
+  const saved = glossary("set", "bus stop", "--lang", "vi", "--text", "trạm xe buýt", "--note", "where a bus halts");
+  assert.deepEqual([saved.status, saved.stdout], [0, "'bus stop' saved\n"], saved.stderr);
+  assert.deepEqual(json("set", "Locodeck", "--keep").data.map(({ term, keep }) => [term, keep]), [["bus stop", false], ["Locodeck", true]]);
+  // what is not given stays, and an empty text takes a language away
+  assert.deepEqual(json("set", "BUS STOP", "--note", "").data[0].translations, { vi: "trạm xe buýt" });
+  const table = glossary("list");
+  assert.match(table.stdout, /^term +translations +note\n/);
+  assert.match(table.stdout, /^bus stop +vi: trạm xe buýt$/m);
+  assert.match(table.stdout, /^Locodeck +\(never translated\)$/m);
+  assert.deepEqual(json("set", "bus stop", "--lang", "vi", "--text", "").data[0].translations, {});
+
+  assert.deepEqual(json("rm", "locodeck").data.map(({ term }) => term), ["bus stop"]);
+  const gone = glossary("rm", "locodeck");
+  assert.deepEqual([gone.status, gone.stdout], [0, "'locodeck' is out of the glossary\n"], "a term that is not there is no error");
+
+  for (const [args, message] of [
+    [["set"], /usage: locodeck glossary/],
+    [["rm"], /usage: locodeck glossary/],
+    [["list", "stop"], /usage: locodeck glossary/],
+    [["add", "stop"], /usage: locodeck glossary/],
+    [["set", "bus", "stop"], /takes one term/],
+    [["set", "stop", "--lang", "vi"], /--lang and --text go together/],
+    [["set", "stop", "--keep", "--lang", "vi", "--text", "trạm"], /never translated/],
+    [["set", "stop", "--keep=no"], /--keep takes no value/],
+    [["set", "stop", "--note"], /--note needs a value/],
+  ]) {
+    const res = glossary(...args);
+    assert.equal(res.status, 2, args.join(" "));
+    assert.match(res.stderr, message);
+  }
+  const unknown = glossary("set", "stop", "--lang", "xx", "--text", "x", "--json");
+  assert.equal(unknown.status, 1);
+  assert.equal(JSON.parse(unknown.stdout).error.code, "not_found");
+
+  const settings = (...args) => cli(["settings", "--project", "cli-demo", "--token", state.token, ...args], dir);
+  const about = async () => (await api("/v1/projects/cli-demo", { token: state.token })).body.about;
+  const said = settings("--about", " A bus app ");
+  assert.deepEqual([said.status, said.stdout], [0, "about saved for cli-demo\n"], said.stderr);
+  assert.equal(await about(), "A bus app");
+  assert.deepEqual(JSON.parse(settings("--about", "", "--auto-mt", "off", "--json").stdout), { project: "cli-demo", auto_mt: false, about: "" });
+  assert.equal(await about(), "");
+  assert.equal(settings().status, 2);
+  assert.equal(settings("--about", "x".repeat(501)).status, 1);
+});
+
+test("cli glossary and settings --about say when the instance is too old for them", async () => {
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(req.url);
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, version: "0.5.0" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}`;
+    const home = mkdtempSync(join(tmpdir(), "locodeck-old-"));
+    for (const args of [["glossary"], ["settings", "--about", "x"]]) {
+      const res = await runNode(CLI, [...args, "--project", "p", "--token", "ldk_pat_x", "--base-url", url, "--json"], { cwd: home, env: { HOME: home } });
+      assert.equal(res.status, 1, res.stderr);
+      assert.equal(JSON.parse(res.stdout).error.code, "instance_outdated");
+    }
+    assert.deepEqual(seen, ["/v1/health", "/v1/health"], "nothing else was sent");
+  } finally {
+    server.close();
+  }
+});
+
 test("cli languages add works with a key that may only write, and runs again safely", async () => {
   const keyRes = await api("/v1/projects/cli-demo/api-keys", {
     method: "POST",
