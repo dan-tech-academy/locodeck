@@ -1,0 +1,43 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "locodeck-status",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-04",
+  // the look of the app, which the Worker carries as text and data (src/index.ts)
+  "rules": [
+    { "type": "Text", "globs": ["**/*.css", "**/*.svg"], "fallthrough": false },
+    { "type": "Data", "globs": ["**/*.woff2"], "fallthrough": false }
+  ],
+  // its own address only
+  "routes": [{ "pattern": "status.locodeck.app", "custom_domain": true }],
+  "workers_dev": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "locodeck-status",
+      // what `npx wrangler d1 create locodeck-status` answers (README.md)
+      "database_id": "PUT-THE-DATABASE-ID-HERE",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // asks the translation model for one word every 10 minutes (src/checks.ts)
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    // the app that is tried, and where the links of the page lead
+    "TARGET": "https://locodeck.app",
+    // where people write to for help; "" leaves that line out
+    "CONTACT": "hello@locodeck.app"
+  },
+  // one run of checks a minute
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}

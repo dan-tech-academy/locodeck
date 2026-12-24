@@ -138,9 +138,9 @@ console.log("dev server ready, running tests");
 // server handles just then fails; so they run one by one. The limits suite fills the instance-wide
 // daily counters (machine translation characters, rows written), which would fail the calls of the
 // other suites, so it runs after them. The writes suite adds triggers to the database; it runs last,
-// so no other suite's writes meet them. The dashboard, formats, icu, mobile-formats, pages and
+// so no other suite's writes meet them. The dashboard, formats, icu, mobile-formats, pages, status and
 // turnstile suites need no server.
-const runs = [["api", "cli", "dashboard", "formats", "icu", "mcp", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "site", "sync", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
+const runs = [["api", "cli", "dashboard", "formats", "icu", "mcp", "mobile-files", "mobile-formats", "openapi", "page-routes", "pages", "site", "status", "sync", "turnstile"], ["account", "core", "device", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]];
 let status = 0;
 for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and
