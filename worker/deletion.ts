@@ -10,7 +10,8 @@
 // The images of screenshots are in R2, which no D1 transaction covers. So the batch that deletes the
 // rows notes where the images are (deleted_images), and they go once it is through: a deletion that
 // fails leaves every image where it was, and one that storage refuses is not forgotten. Those of a string
-// in the trash stay where they are, named by the ids that the string and its pictures keep.
+// in the trash stay where they are, named by the ids that the string and its pictures keep. So does what is
+// kept of its checks (NOTES), which goes when the string is deleted for good.
 
 import { nameTaken, type HistoryActor } from "./core.ts";
 import { addTags } from "./key-tags.ts";
@@ -25,6 +26,10 @@ export type ProjectScope = { projectId: string } | { ownerId: string };
 const noteImages = (table: "screenshots" | "trashed_screenshots", where: Sql): Sql =>
   sql`INSERT INTO deleted_images (object_key) SELECT project_id || '/' || key_id || '/' || id FROM ${table === "screenshots" ? sql`screenshots` : sql`trashed_screenshots`}
     WHERE ${where} ON CONFLICT (object_key) DO NOTHING`;
+
+// What is kept of the checks of a string by its id, whether it is in the trash or not (migrations/0020).
+const NOTES = [sql`ignored_findings`, sql`readings`];
+const deleteNotes = (where: Sql): Sql[] => NOTES.map((table) => sql`DELETE FROM ${table} WHERE ${where}`);
 
 // ---------- the trash ----------
 
@@ -50,8 +55,8 @@ export async function trashKeys(
   const keys = inList(keyIds);
   const { id, by, record } = operation;
   const [trashed] = await db.batch<KeyName>([
-    sql`INSERT INTO trashed_keys (id, project_id, namespace, key, description, tags, created_at, deleted_at, operation_id, actor_type, actor_id, actor_name)
-      SELECT k.id, k.project_id, k.namespace, k.key, k.description,
+    sql`INSERT INTO trashed_keys (id, project_id, namespace, key, description, max_length, tags, created_at, deleted_at, operation_id, actor_type, actor_id, actor_name)
+      SELECT k.id, k.project_id, k.namespace, k.key, k.description, k.max_length,
         (SELECT json_group_array(tag) FROM (SELECT tag FROM key_tags WHERE key_id = k.id ORDER BY tag)),
         k.created_at, ${nowIso()}, ${id}, ${by.actorType}, ${by.actorId}, ${by.actorName}
       FROM keys k WHERE k.id IN ${keys} RETURNING id, namespace, key`.on(db),
@@ -60,12 +65,12 @@ export async function trashKeys(
       sql`INSERT INTO trashed_translations (key_id, language_id, id, text, state, mt, updated_at, words)
         SELECT key_id, language_id, id, text, state, mt, updated_at, words FROM translations WHERE key_id IN ${keys}`,
       sql`INSERT INTO trashed_history (key_id, id, position, translation_id, old_text, new_text, actor_type, actor_id, actor_name, created_at,
-          operation_id, old_state, old_mt, old_words)
+          operation_id, old_state, old_mt, old_words, context)
         SELECT t.key_id, h.id, h.rowid, h.translation_id, h.old_text, h.new_text, h.actor_type, h.actor_id, h.actor_name, h.created_at,
-          h.operation_id, h.old_state, h.old_mt, h.old_words
+          h.operation_id, h.old_state, h.old_mt, h.old_words, h.context
         FROM translations t JOIN translation_history h ON h.translation_id = t.id WHERE t.key_id IN ${keys}`,
-      sql`INSERT INTO trashed_screenshots (key_id, id, project_id, filename, content_type, size, created_at)
-        SELECT key_id, id, project_id, filename, content_type, size, created_at FROM screenshots WHERE key_id IN ${keys}`,
+      sql`INSERT INTO trashed_screenshots (key_id, id, project_id, filename, content_type, size, created_at, seen)
+        SELECT key_id, id, project_id, filename, content_type, size, created_at, seen FROM screenshots WHERE key_id IN ${keys}`,
       sql`DELETE FROM translation_history WHERE translation_id IN (SELECT id FROM translations WHERE key_id IN ${keys})`,
       sql`DELETE FROM translations WHERE key_id IN ${keys}`,
       sql`DELETE FROM screenshots WHERE key_id IN ${keys}`,
@@ -179,19 +184,19 @@ async function bringBack(db: D1Database, account: WordsAccount | null, names: Re
     ...(account ? [moveWords(db, account.ownerId, words, alongside ? null : await allowedWords(db, account))] : []),
   ];
   const statements = [
-    sql`INSERT INTO keys (id, project_id, namespace, key, description, created_at)
-      SELECT t.id, t.project_id, json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), t.description, t.created_at
+    sql`INSERT INTO keys (id, project_id, namespace, key, description, max_length, created_at)
+      SELECT t.id, t.project_id, json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), t.description, t.max_length, t.created_at
       FROM json_each(${JSON.stringify(names.map((k) => [k.id, k.namespace, k.key]))}) j CROSS JOIN trashed_keys t ON t.id = json_extract(j.value, '$[0]')
       RETURNING id`,
     sql`INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words)
       SELECT t.id, t.key_id, t.language_id, t.text, t.state, t.mt, t.updated_at, t.words ${texts}`,
     sql`INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, created_at,
-        operation_id, old_state, old_mt, old_words)
+        operation_id, old_state, old_mt, old_words, context)
       SELECT h.id, h.translation_id, h.old_text, h.new_text, h.actor_type, h.actor_id, h.actor_name, h.created_at,
-        h.operation_id, h.old_state, h.old_mt, h.old_words
+        h.operation_id, h.old_state, h.old_mt, h.old_words, h.context
       FROM trashed_history h WHERE h.key_id IN ${keys} AND h.translation_id IN (SELECT t.id ${texts}) ORDER BY h.position`,
-    sql`INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at)
-      SELECT id, project_id, key_id, filename, content_type, size, created_at FROM trashed_screenshots WHERE key_id IN ${keys}`,
+    sql`INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at, seen)
+      SELECT id, project_id, key_id, filename, content_type, size, created_at, seen FROM trashed_screenshots WHERE key_id IN ${keys}`,
     addTags(sql`SELECT t.id AS key_id, g.value AS tag FROM trashed_keys t JOIN json_each(t.tags) g WHERE t.id IN ${keys}`),
     ...forget(keys),
   ];
@@ -221,7 +226,7 @@ const PURGES = 4;
 // deleteNotedImages afterwards.
 async function purge(db: D1Database, where: Sql): Promise<number> {
   const keys = sql`(SELECT id FROM trashed_keys WHERE ${where} ORDER BY deleted_at, id LIMIT ${PURGE_KEYS})`;
-  const statements = [noteImages("trashed_screenshots", sql`key_id IN ${keys}`), ...forget(keys)];
+  const statements = [noteImages("trashed_screenshots", sql`key_id IN ${keys}`), ...deleteNotes(sql`key_id IN ${keys}`), ...forget(keys)];
   let deleted = 0;
   for (let i = 0; i < PURGES; i++) {
     const results = await db.batch(statements.map((statement) => statement.on(db)));
@@ -252,16 +257,18 @@ export async function emptyTrash(db: D1Database, projectId: string): Promise<num
 export const purgeTrash = (db: D1Database, now = Date.now()): Promise<number> => purge(db, sql`deleted_at <= ${trashSince(now)}`);
 
 /**
- * For the batch that deletes a language: takes its texts, with their history, out of the project's trash
- * as well. Strings come back without them.
+ * For the batch that deletes a language: takes away what is kept of the checks of its texts, and takes the
+ * texts, with their history, out of the project's trash as well. Strings come back without them.
  */
-export function forgetTrashedLanguage(db: D1Database, language: { id: string; project_id: string }): D1PreparedStatement[] {
+export function forgetLanguage(db: D1Database, language: { id: string; project_id: string }): D1PreparedStatement[] {
   const keys = sql`(SELECT id FROM trashed_keys WHERE project_id = ${language.project_id})`;
   const texts = sql`key_id IN ${keys} AND language_id = ${language.id}`;
   return [
-    sql`DELETE FROM trashed_history WHERE key_id IN ${keys} AND translation_id IN (SELECT id FROM trashed_translations WHERE ${texts})`.on(db),
-    sql`DELETE FROM trashed_translations WHERE ${texts}`.on(db),
-  ];
+    ...deleteNotes(sql`language_id = ${language.id} AND key_id IN (SELECT id FROM keys WHERE project_id = ${language.project_id})`),
+    ...deleteNotes(texts),
+    sql`DELETE FROM trashed_history WHERE key_id IN ${keys} AND translation_id IN (SELECT id FROM trashed_translations WHERE ${texts})`,
+    sql`DELETE FROM trashed_translations WHERE ${texts}`,
+  ].map((statement) => statement.on(db));
 }
 
 // ---------- projects ----------
@@ -284,6 +291,8 @@ export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedS
     sql`DELETE FROM translations WHERE key_id IN ${keys}`,
     sql`DELETE FROM screenshots WHERE project_id IN ${projects}`,
     sql`DELETE FROM key_tags WHERE project_id IN ${projects}`,
+    ...deleteNotes(sql`key_id IN ${keys}`),
+    ...deleteNotes(sql`key_id IN ${trashed}`),
     sql`DELETE FROM keys WHERE project_id IN ${projects}`,
     ...forget(trashed),
     sql`DELETE FROM operation_steps WHERE operation_id IN (SELECT id FROM operations WHERE project_id IN ${projects})`,

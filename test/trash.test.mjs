@@ -3,8 +3,10 @@
 // which look at what is stored and at two requests at once, in process (test/sqlite-d1.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { Hono } from "hono";
 import { BASE, call, names, newProject, signUp } from "./strings-api.mjs";
-import { BILLING, NO_SQLITE, database, inProject } from "./sqlite-d1.mjs";
+import { BILLING, MIGRATIONS, NO_SQLITE, database, inProject, mounted } from "./sqlite-d1.mjs";
 
 const owner = await signUp("trash");
 const problem = ({ status, body }) => [status, body.error?.code];
@@ -167,6 +169,8 @@ const { bulkRoutes } = NO_SQLITE ? {} : await import("../worker/routes/bulk.ts")
 const { catalogRoutes } = NO_SQLITE ? {} : await import("../worker/routes/catalog.ts");
 const { trashRoutes } = NO_SQLITE ? {} : await import("../worker/routes/trash.ts");
 const { deleteNotedImages, deleteProjects, purgeTrash } = NO_SQLITE ? {} : await import("../worker/deletion.ts");
+const { deleteAccountHandler } = NO_SQLITE ? {} : await import("../worker/account.ts");
+const { hashPassword } = NO_SQLITE ? {} : await import("../worker/auth.ts");
 const { countWords, recountWords } = NO_SQLITE ? {} : await import("../worker/plans.ts");
 
 const send = (db, routes, method, path, body, vars = {}) => inProject(routes, db, null, method, path, body, { vars });
@@ -178,6 +182,8 @@ const ok = async (...args) => {
 const rows = (db, sql) => db.sqlite.prepare(sql).all().map((row) => ({ ...row }));
 const LIVE = ["keys", "key_tags", "translations", "translation_history", "screenshots"];
 const TRASH = ["trashed_keys", "trashed_translations", "trashed_history", "trashed_screenshots"];
+// what is kept of the checks of a string, wherever the string is
+const NOTES = ["ignored_findings", "readings"];
 const counts = (db, tables) => Object.fromEntries(tables.map((t) => [t, db.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get().n]));
 const everything = (db) => Object.fromEntries(LIVE.map((t) => [t, rows(db, `SELECT * FROM ${t} ORDER BY ${t === "translation_history" ? "rowid" : t === "key_tags" ? "key_id, tag" : "id"}`)]));
 
@@ -186,19 +192,21 @@ function full() {
   const db = database();
   ["a", "b", "c"].forEach((key, i) => {
     const run = (sql, ...params) => db.sqlite.prepare(sql).run(...params);
-    run("INSERT INTO keys (id, project_id, namespace, key, description, created_at) VALUES (?, 'project-1', ?, ?, ?, ?)", `key-${key}`, `ns-${i}`, key, `About ${key}`, `2026-01-0${i + 1}T00:00:00.000Z`);
+    run("INSERT INTO keys (id, project_id, namespace, key, description, max_length, created_at) VALUES (?, 'project-1', ?, ?, ?, ?, ?)", `key-${key}`, `ns-${i}`, key, `About ${key}`, 40 + i, `2026-01-0${i + 1}T00:00:00.000Z`);
     for (const tag of [`tag-${key}`, "Shared"]) run("INSERT INTO key_tags (key_id, tag, project_id) VALUES (?, ?, 'project-1')", `key-${key}`, tag);
     ["en", "vi"].forEach((tag, j) => {
       run("INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", `${tag}-${key}`, `key-${key}`, `lang-${tag}`, `${tag} text of ${key}`, j ? "reviewed" : "translated", j, `2026-02-0${i + 1}T00:00:0${j}.000Z`, 4);
       // written in another order than their ids and dates say
       for (const n of [3, 1, 2]) {
         run(
-          `INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, created_at, operation_id, old_state, old_mt, old_words)
-           VALUES (?, ?, ?, ?, 'oauth_app', ?, ?, ?, ?, ?, ?, ?)`,
-          `h${n}-${tag}-${key}`, `${tag}-${key}`, n === 3 ? null : `old ${n}`, `new ${n}`, `app-${n}`, `App ${n}`, `2026-02-0${i + 1}T00:00:00.000Z`, n === 1 ? null : `op-${n}`, "translated", n % 2, n);
+          `INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, created_at, operation_id, old_state, old_mt, old_words, context)
+           VALUES (?, ?, ?, ?, 'oauth_app', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `h${n}-${tag}-${key}`, `${tag}-${key}`, n === 3 ? null : `old ${n}`, `new ${n}`, `app-${n}`, `App ${n}`, `2026-02-0${i + 1}T00:00:00.000Z`, n === 1 ? null : `op-${n}`, "translated", n % 2, n, `{"near":["${key}-${n}"]}`);
       }
+      run("INSERT INTO ignored_findings (key_id, language_id, code, detail) VALUES (?, ?, 'repeated_word', ?)", `key-${key}`, `lang-${tag}`, `"${key}" stands twice`);
+      run("INSERT INTO readings (key_id, language_id, text_hash, mistakes, read_at) VALUES (?, ?, 'hash', '[]', '2026-02-05T00:00:00.000Z')", `key-${key}`, `lang-${tag}`);
     });
-    run("INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at) VALUES (?, 'project-1', ?, ?, 'image/png', ?, ?)", `shot-${key}`, `key-${key}`, `${key}.png`, 100 + i, `2026-03-0${i + 1}T00:00:00.000Z`);
+    run("INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, seen, created_at) VALUES (?, 'project-1', ?, ?, 'image/png', ?, ?, ?)", `shot-${key}`, `key-${key}`, `${key}.png`, 100 + i, `The button ${key}`, `2026-03-0${i + 1}T00:00:00.000Z`);
   });
   return db;
 }
@@ -217,7 +225,9 @@ test("every field of a string comes back as it was, also the order of its histor
   await ok(db, bulkRoutes, "POST", "/bulk", FILTERED);
   assert.deepEqual(counts(db, LIVE), { keys: 0, key_tags: 0, translations: 0, translation_history: 0, screenshots: 0 });
   assert.deepEqual(counts(db, TRASH), { trashed_keys: 3, trashed_translations: 6, trashed_history: 18, trashed_screenshots: 3 });
+  assert.deepEqual(counts(db, NOTES), { ignored_findings: 6, readings: 6 });
   await ok(db, trashRoutes, "POST", "/trash/restore", { ids: [...ALL_IDS].reverse() });
+  assert.deepEqual(counts(db, NOTES), { ignored_findings: 6, readings: 6 });
   assert.deepEqual(everything(db), before);
   assert.deepEqual(counts(db, TRASH), { trashed_keys: 0, trashed_translations: 0, trashed_history: 0, trashed_screenshots: 0 });
   assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM deleted_images").get().n, 0, "no picture was given up");
@@ -249,6 +259,55 @@ test("pictures stay in storage while their string is in the trash, and go when i
   await deleteNotedImages({ DB: db, SCREENSHOTS });
   assert.equal(images.size, 0);
   assert.deepEqual(counts(db, [...TRASH, "operations", "operation_steps", "key_tags", "projects"]), Object.fromEntries([...TRASH, "operations", "operation_steps", "key_tags", "projects"].map((t) => [t, 0])));
+});
+
+test("what is kept of the checks goes with the string, the language, the project and the account", { skip: NO_SQLITE }, async () => {
+  const db = full();
+  const left = () => NOTES.map((table) => rows(db, `SELECT key_id || ' ' || language_id AS place FROM ${table} ORDER BY 1`).map(({ place }) => place));
+  const both = (...places) => [places, places];
+  await ok(db, bulkRoutes, "POST", "/bulk", { action: "delete", filter: { namespace: "ns-0" } });
+  await ok(db, trashRoutes, "DELETE", "/trash", { ids: ["key-a"] });
+  assert.deepEqual(left(), both("key-b lang-en", "key-b lang-vi", "key-c lang-en", "key-c lang-vi"));
+
+  // of a string that is there, and of one in the trash
+  await ok(db, bulkRoutes, "POST", "/bulk", { action: "delete", filter: { namespace: "ns-1" } });
+  await ok(db, catalogRoutes, "DELETE", "/languages/vi");
+  assert.deepEqual(left(), both("key-b lang-en", "key-c lang-en"));
+  await db.batch(deleteProjects(db, { ownerId: "user-1" }));
+  assert.deepEqual(left(), both());
+
+  const account = full();
+  account.sqlite.exec(`INSERT INTO users (id, email, name, password_hash) VALUES ('user-2', 'other@example.com', 'Other', 'x');
+    INSERT INTO memory_entries (id, owner_id, source_language, language, source, text, file_name, updated_at)
+    VALUES ('mine', 'user-1', 'en', 'vi', 'Save', 'Lưu', 'old.tmx', '2026-01-01'), ('theirs', 'user-2', 'en', 'vi', 'Save', 'Lưu', 'old.tmx', '2026-01-01')`);
+  account.sqlite.prepare("UPDATE users SET password_hash = ? WHERE id = 'user-1'").run(await hashPassword("a long password"));
+  const gone = await mounted("/", new Hono().delete("/account", deleteAccountHandler)).request(
+    "/account",
+    { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify({ password: "a long password" }) },
+    { DB: account },
+    { waitUntil() {}, passThroughOnException() {} },
+  );
+  assert.equal(gone.status, 200, await gone.text());
+  assert.deepEqual(counts(account, [...NOTES, "users", "projects"]), { ignored_findings: 0, readings: 0, users: 1, projects: 0 });
+  assert.deepEqual(rows(account, "SELECT id FROM memory_entries"), [{ id: "theirs" }]);
+});
+
+test("projects that exist fill from the memory where they had automatic translation on, and share their texts", { skip: NO_SQLITE }, () => {
+  const db = database(undefined, { before: "0020" });
+  db.sqlite.exec("UPDATE projects SET auto_mt = 1; INSERT INTO projects (id, slug, name, owner_id, auto_mt) VALUES ('project-2', 'off', 'Off', 'user-1', 0)");
+  const [file] = readdirSync(MIGRATIONS).filter((name) => name.startsWith("0020"));
+  db.sqlite.exec(readFileSync(new URL(file, MIGRATIONS), "utf8"));
+  // as the version before it writes a new project
+  db.sqlite.exec("INSERT INTO projects (id, slug, name, owner_id) VALUES ('project-3', 'new', 'New', 'user-1')");
+  assert.deepEqual(rows(db, "SELECT slug, memory_fill, shares_memory, checks FROM projects ORDER BY id"), [
+    { slug: "core", memory_fill: 1, shares_memory: 1, checks: "{}" },
+    { slug: "off", memory_fill: 0, shares_memory: 1, checks: "{}" },
+    { slug: "new", memory_fill: 1, shares_memory: 1, checks: "{}" },
+  ]);
+  assert.deepEqual(rows(db, "SELECT tag, note, checks FROM languages ORDER BY tag"), [
+    { tag: "en", note: "", checks: "{}" },
+    { tag: "vi", note: "", checks: "{}" },
+  ]);
 });
 
 test("a big trash is emptied at once for whoever looks, and the hourly job does the rest", { skip: NO_SQLITE }, async () => {

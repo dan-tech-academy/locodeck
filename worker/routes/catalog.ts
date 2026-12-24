@@ -14,7 +14,7 @@ import {
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { autoTranslate } from "../auto-translate.ts";
-import { forgetTrashedLanguage } from "../deletion.ts";
+import { forgetLanguage } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
 import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tagsField } from "../key-tags.ts";
@@ -150,7 +150,7 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
       )
       .bind(lang.id),
     c.env.DB.prepare("DELETE FROM translations WHERE language_id = ?").bind(lang.id),
-    ...forgetTrashedLanguage(c.env.DB, lang),
+    ...forgetLanguage(c.env.DB, lang),
     ...forgetGlossaryLanguage(c.env.DB, lang),
     c.env.DB.prepare("DELETE FROM languages WHERE id = ?").bind(lang.id),
   ]);
