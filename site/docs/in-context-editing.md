@@ -4,7 +4,7 @@ description: Mark texts with data-lk, add one script, and your page shows its tr
 heading: Click the text. Fix the text.
 label: In-context editing
 summary: Edit translations on your running app.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /features/in-context-editing, /docs/review-and-qa, /blog/icu-plurals-by-language
 ---
 
@@ -84,7 +84,7 @@ Locodeck.t("home.hello", "Hello {name}", { name: "Mai" });
 Locodeck.t("home.buses", "", { count: 3 });
 ```
 
-Plurals follow the rules of the language, through the browser's `Intl.PluralRules`. Placeholders are filled only by `t` with values: an element with `data-lk` gets its text as it is stored. A plural inside another plural is not filled in.
+Plurals and ordinals (`selectordinal`) follow the rules of the language, through the browser's `Intl.PluralRules`. Placeholders are filled only by `t` with values: an element with `data-lk` gets its text as it is stored. A `select` and a plural inside another plural are not filled in.
 
 `await` works at the top level only in a script with `type="module"`. In a plain script, call `Locodeck.load().then(...)`.
 

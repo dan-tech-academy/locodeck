@@ -4,7 +4,7 @@ description: Fill every missing app string with a small open model, then read an
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/ai-translation, /features/mcp-server, /features/qa-checks
 art: fill
 ---
@@ -29,7 +29,7 @@ The model is `m2m100-1.2b`, which covers about 100 languages and runs on Cloudfl
 
 - It does not see the screen, the key or the string next to it. "Open" may come back as the verb or the adjective.
 - It can lose or translate a placeholder. [The checks](/features/qa-checks) find a missing `{min}`.
-- It gets a plural message as plain text and can break it. Write plurals yourself.
+- It gets a plural message as plain text and can break it. A broken one is not stored and costs nothing, but it stays missing, so write plurals yourself.
 - It knows languages, not regions. `pt-BR` and `pt-PT` get the same Portuguese, `zh-Hans` and `zh-Hant` the same Chinese.
 
 ## When you want better

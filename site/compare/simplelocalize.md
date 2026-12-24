@@ -4,7 +4,7 @@ description: SimpleLocalize counts keys and often costs less. locodeck counts wo
 heading: locodeck or SimpleLocalize?
 label: locodeck vs SimpleLocalize
 summary: Pay for words and people, or for keys.
-updated: 2026-12-23
+updated: 2026-12-24
 rival: SimpleLocalize
 checked: 2026-12-23
 next: /pricing, /docs/self-hosting, /compare/tolgee
@@ -35,7 +35,7 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 | AI translation | m2m100, a small open model that sees the text alone | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
 | MCP server | 15 tools, sign in or use a key | Every plan, sign in or use a key |
 | In-context editing | JavaScript SDK | Chrome extension |
-| QA checks | Every plan: placeholders, braces, spaces, length | From Developer: over 30 kinds, with AI fixes |
+| QA checks | Every plan: placeholders, plural forms, braces, spaces, length | From Developer: over 30 kinds, with AI fixes |
 | Glossary | No | From Developer |
 | Translation memory | No | From Team |
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |

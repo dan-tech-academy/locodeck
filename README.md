@@ -15,7 +15,7 @@ Open source translation management for apps. Bring the string files you have, le
 - Agents: an [MCP server](https://locodeck.app/docs/mcp) with sign-in for Claude, ChatGPT, Cursor and VS Code, and [one prompt](https://locodeck.app/docs/agent-setup) that sets up an existing repository
 - In your app: [Alt + click a text](https://locodeck.app/docs/in-context-editing) to change it where it stands
 - Automation: a [CLI](https://locodeck.app/docs/cli) without dependencies, a [GitHub Actions workflow](https://locodeck.app/docs/github-actions), a [REST API](https://locodeck.app/docs/rest-api) and signed [webhooks](https://locodeck.app/docs/webhooks)
-- Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, spaces and length
+- Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, plural forms, spaces and length
 - People: [teams](https://locodeck.app/docs/teams), scoped API keys, and sign-in with a password, a code by email, Google or GitHub
 
 How it stands next to [Tolgee, Localize, Lokalise, Crowdin, Weblate and SimpleLocalize](https://locodeck.app/compare), and where it falls short of them.

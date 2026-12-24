@@ -4,7 +4,7 @@ description: Push strings.xml, fill in the gaps with AI and pull every language 
 heading: strings.xml, in every language.
 label: Android strings.xml
 summary: Plurals, arrays and comments stay put.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/mobile-files, /features/ai-translation, /blog/android-plurals-strings-xml
 ---
 
@@ -45,7 +45,7 @@ Polish needs four plural forms, so `values-pl/strings.xml` gets four:
 </plurals>
 ```
 
-In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} …}`. The machine can break that syntax, so write plurals yourself or let [an agent](/features/mcp-server) do it.
+In locodeck, a plural is one ICU message: `{count, plural, one {%d minuta} few {%d minuty} …}`. The machine can break that syntax, and locodeck does not store a broken one, so write plurals yourself or let [an agent](/features/mcp-server) do it.
 
 ## What stays as it is
 

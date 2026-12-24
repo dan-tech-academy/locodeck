@@ -4,7 +4,7 @@ description: Lokalise starts at $149 a month, billed yearly, and counts words pr
 heading: locodeck or Lokalise?
 label: locodeck vs Lokalise
 summary: Small and plain, or a full localization suite.
-updated: 2026-12-23
+updated: 2026-12-24
 rival: Lokalise
 checked: 2026-12-23
 next: /pricing, /docs/mcp, /compare/crowdin
@@ -37,7 +37,7 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 | AI translation | m2m100, a small open model that sees the text alone | GPT, Claude and Gemini with context; Google and DeepL |
 | MCP server | 15 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Growth |
-| QA checks | Placeholders, braces, spaces, length | Also HTML, links, numbers, spelling and grammar |
+| QA checks | Placeholders, plural forms, braces, spaces, length | Also HTML, links, numbers, spelling and grammar |
 | Glossary and memory | No | From Growth |
 | Self-hosting | MIT, on your Cloudflare account | Not supported |
 | Compliance | No certificates, no single sign-on | SOC 2 Type II, ISO 27001; SAML on Enterprise |

@@ -4,7 +4,7 @@ description: Both are free to host yourself. Weblate works inside your Git repos
 heading: locodeck or Weblate?
 label: locodeck vs Weblate
 summary: Two open source tools, two ways of working.
-updated: 2026-12-23
+updated: 2026-12-24
 rival: Weblate
 checked: 2026-12-23
 next: /docs/self-hosting, /docs/github-actions, /compare/tolgee
@@ -37,7 +37,7 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 | AI translation | m2m100 built in, a small open model that sees the text alone | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
 | MCP server | 15 tools | None found in its docs; a community project has one |
 | In-context editing | Yes | None found in its docs; screenshots and nearby strings show context |
-| QA checks | Placeholders, braces, spaces, length | Many more, for each format, with some automatic fixes |
+| QA checks | Placeholders, plural forms, braces, spaces, length | Many more, for each format, with some automatic fixes |
 | Glossary and memory | No | Both |
 | Git | A CLI and a GitHub Actions workflow that opens pull requests | Built in |
 | Single sign-on | No | On dedicated or self-hosted instances |

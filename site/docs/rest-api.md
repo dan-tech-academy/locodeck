@@ -4,7 +4,7 @@ description: Read and write translations over HTTPS with a bearer token. How to 
 heading: Every string is one call away.
 label: REST API
 summary: Tokens, errors, paging and all endpoints.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/webhooks, /docs/plans-and-limits, /docs/mcp
 ---
 
@@ -152,7 +152,7 @@ In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translat
 | POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, only_missing?, create_keys?, dry_run?}` |
 | GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, and `download=1` to get it as a download |
 | POST | `/v1/projects/:slug/export` | Write into the file a phone app has: `{format, language?, namespace?, data?, source?}` |
-| POST | `/v1/projects/:slug/translate` | Fill missing translations with AI: `{language, namespace?, keys?, limit?}` |
+| POST | `/v1/projects/:slug/translate` | Fill missing translations with AI: `{language, namespace?, keys?, skip_keys?, limit?}` |
 
 An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters.
 
