@@ -272,6 +272,12 @@ button.cell:hover { border-radius: 30px; background: var(--l-strong); color: var
 .word-chip:hover { background: var(--block); }
 .word-chip b { font-weight: 760; }
 .word-chip .icon { width: 16px; height: 16px; }
+/* the note is the tip of the button; where nothing hovers it is read on the button itself */
+@media (hover: hover) { .word-chip__note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } }
+@media (hover: none) {
+  .word-chip:has(.word-chip__note) { flex-wrap: wrap; justify-content: start; row-gap: 0; }
+  .word-chip__note { flex-basis: 100%; opacity: 0.8; }
+}
 .cell--open .oops { font-size: 1rem; line-height: 1.4; }
 .hist { display: grid; gap: 4px; max-height: 40vh; overflow-y: auto; border-radius: 18px; }
 .hist li { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-radius: 18px; background: color-mix(in srgb, var(--block) 58%, transparent); font-size: 1rem; }

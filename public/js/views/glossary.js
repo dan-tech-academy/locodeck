@@ -2,6 +2,7 @@
 // and an open string shows which of its words it holds. A word is added above the list and changed
 // where it stands.
 import { api, projectPath } from "../api.js";
+import { termKey } from "../terms.js";
 import { debounce, el, fmtNumber, fold, html, nextId, plural, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape } from "../ui/look.js";
@@ -18,7 +19,8 @@ const MANY = 12;
 
 // What a form changes about a word, as an entry of `set` in PATCH /glossary, or null for nothing. Only
 // what is new is sent, so what someone else changed meanwhile stays. `keep` never goes along with
-// translations: the API refuses both together, and translations alone turn it off.
+// translations: the API refuses both together, and translations alone turn it off. A word without an entry
+// is `new`: the API adds it, and refuses it when someone else was faster.
 export function wordPatch(entry, now) {
   const was = entry || { term: "", note: "", keep: false, translations: {} };
   const patch = {};
@@ -28,10 +30,10 @@ export function wordPatch(entry, now) {
   if (texts.length) patch.translations = Object.fromEntries(texts.map(([tag, text]) => [tag, text || null]));
   else if (now.keep !== was.keep) patch.keep = now.keep;
   if (!Object.keys(patch).length) return null;
-  return entry ? { id: entry.id, ...patch } : patch;
+  return entry ? { id: entry.id, ...patch } : { ...patch, new: true };
 }
 
-const sameTerm = (a, b) => a.toLowerCase() === b.toLowerCase();
+const sameTerm = (a, b) => termKey(a) === termKey(b);
 
 // The words that match what was typed: by the word itself, its note or any of its translations.
 export function findWords(entries, q) {
@@ -139,16 +141,20 @@ export async function render(ctx) {
     const found = new Set(findWords(entries, q));
     const ids = new Set(entries.map((e) => e.id));
     for (const [id, row] of rows) {
-      if (ids.has(id)) continue;
+      // someone else deleted it: what is typed in its form stays until that closes
+      if (ids.has(id) || isOpen(row)) continue;
       row.remove();
       rows.delete(id);
     }
-    entries.forEach((entry, i) => {
+    let next = list.firstElementChild;
+    for (const entry of entries) {
       const row = paintRow(entry);
       row.hidden = !found.has(entry) && !isOpen(row);
+      while (next && !ids.has(next.dataset.id)) next = next.nextElementSibling;
       // a row that is where it belongs is not moved, so it keeps the keyboard
-      if (list.children[i] !== row) list.insertBefore(row, list.children[i] || null);
-    });
+      if (next === row) next = next.nextElementSibling;
+      else list.insertBefore(row, next);
+    }
     const shown = visible().length;
     $("[data-tools]").hidden = entries.length < MANY && !q;
     $("[data-hits]").hidden = !q;
@@ -172,15 +178,16 @@ export async function render(ctx) {
 
   // ---------- changes ----------
 
-  // One change at a time: every answer is the whole glossary, so an older one must not come last.
+  // One request at a time: every answer is the whole glossary, so an older one must not come last.
   let before = Promise.resolve();
-  const change = (body) => {
-    const request = before.then(() => api(projectPath(slug, "/glossary"), { method: "PATCH", body }));
+  const ask = (options) => {
+    const request = before.then(() => api(projectPath(slug, "/glossary"), options));
     before = request.catch(() => {});
     return request.then((res) => {
       entries = res.data;
     });
   };
+  const change = (body) => ask({ method: "PATCH", body });
 
   const read = (form) => ({
     term: form.elements.term.value.trim(),
@@ -191,16 +198,24 @@ export async function render(ctx) {
   const store = async (form, entry) => {
     const now = read(form);
     if (!now.term) throw fieldError("term", "Which word?");
-    // a word sent without an id would change the one that is there
-    const twin = entries.find((e) => e.id !== entry?.id && sameTerm(e.term, now.term));
-    if (twin) throw fieldError("term", `${twin.term} is there already.`);
+    const taken = () => {
+      const twin = entries.find((e) => e.id !== entry?.id && sameTerm(e.term, now.term));
+      return twin && fieldError("term", `${twin.term} is there already.`);
+    };
+    if (taken()) throw taken();
     const patch = wordPatch(entry, now);
-    if (patch) {
-      await change({ set: [patch] }).catch((err) => {
-        if (err.status === 409) err.details = { ...err.details, field: "term" };
-        throw err;
-      });
-    }
+    if (patch) await change({ set: [patch] }).catch(async (err) => {
+      // someone else changed the glossary meanwhile: the list shows what is there now
+      if (!signal.aborted && (err.status === 409 || err.status === 404)) {
+        await ask({ signal }).catch(() => {});
+        if (!signal.aborted) paint();
+        if (entry && !entries.some((e) => e.id === entry.id)) err = fieldError("term", "Someone deleted this word.");
+        else err = taken() || err;
+      }
+      // the form was closed before the answer came
+      if (!form.isConnected && err.status !== 401) toastError(err, `Not saved: ${now.term}`);
+      throw err;
+    });
     return now;
   };
   const wireKeep = (form) => {
@@ -266,6 +281,7 @@ export async function render(ctx) {
       throw err;
     }
     if (signal.aborted) return;
+    row.classList.remove("is-open");
     paint();
     announce(`${entry.term} deleted`);
     focusWord(next?.dataset.id);

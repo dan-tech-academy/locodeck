@@ -338,8 +338,8 @@ export async function render(ctx) {
   // ---------- name, and what the app is ----------
 
   // A field with a Save of its own, which is there only while something changed. Escape takes back what
-  // was typed.
-  const savedField = (form, { name, needed = false, onSaved = () => {}, failed }) => {
+  // was typed. With `leaves`, what was typed is also saved when the page is left, as an open string is.
+  const savedField = (form, { name, needed = false, leaves = false, onSaved = () => {}, failed }) => {
     const input = form.elements[name];
     const save = form.querySelector("button");
     // a text field writes every line break as \n
@@ -349,6 +349,18 @@ export async function render(ctx) {
       save.hidden = now === stored() || (needed && !now);
     };
     input.addEventListener("input", check, { signal });
+    if (leaves) {
+      const keep = () => {
+        const now = input.value.trim();
+        if (save.hidden || save.dataset.busy) return;
+        api(projectPath(slug), { method: "PATCH", body: { [name]: now } }).then(
+          () => invalidateProject(slug),
+          // whoever deleted the project or logged out has left more than this
+          (err) => [401, 403, 404].includes(err.status) || toastError(err, failed),
+        );
+      };
+      signal.addEventListener("abort", keep, { once: true });
+    }
     input.addEventListener(
       "keydown",
       (e) => {
@@ -394,7 +406,7 @@ export async function render(ctx) {
       },
     });
   }
-  savedField($("[data-about]"), { name: "about", failed: "Didn’t save" });
+  savedField($("[data-about]"), { name: "about", leaves: true, failed: "Didn’t save" });
 
   // ---------- glossary ----------
 

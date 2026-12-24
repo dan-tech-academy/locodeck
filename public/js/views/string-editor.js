@@ -52,7 +52,7 @@ export function wordChips(words, tag) {
     ({ entry, text }) =>
       html`<button type="button" class="btn btn--block btn--sm word-chip" data-put="${text}" ${entry.note ? html`data-tip="${entry.note}"` : ""}>${
         entry.keep ? html`<b>${text}</b> <span>Never translated</span>` : html`<span>${entry.term}</span> ${icon("arrow-right")} <b lang="${tag}" dir="auto">${text}</b>`
-      }</button>`,
+      }${entry.note ? html`<span class="word-chip__note">${entry.note}</span>` : ""}</button>`,
   )}`;
 }
 

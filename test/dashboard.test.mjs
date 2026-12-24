@@ -961,10 +961,10 @@ test("a glossary form sends only what it changed, and never keep together with t
   const none = { term: "", note: "", keep: false, translations: {} };
 
   // a new word: what is empty is left out
-  assert.deepEqual(wordPatch(null, form(none, { term: "fare", translations: { vi: "giá vé" } })), { term: "fare", translations: { vi: "giá vé" } });
-  assert.deepEqual(wordPatch(null, form(none, { term: "fare", note: "Money" })), { term: "fare", note: "Money" });
+  assert.deepEqual(wordPatch(null, form(none, { term: "fare", translations: { vi: "giá vé" } })), { term: "fare", translations: { vi: "giá vé" }, new: true });
+  assert.deepEqual(wordPatch(null, form(none, { term: "fare", note: "Money" })), { term: "fare", note: "Money", new: true });
   // what was typed before the switch was turned on does not go along
-  assert.deepEqual(wordPatch(null, form(none, { term: "Metro", keep: true, translations: { vi: "tàu" } })), { term: "Metro", keep: true });
+  assert.deepEqual(wordPatch(null, form(none, { term: "Metro", keep: true, translations: { vi: "tàu" } })), { term: "Metro", keep: true, new: true });
 
   // one that is there: by its id
   assert.equal(wordPatch(stop, form(stop)), null);
@@ -1034,7 +1034,8 @@ test("an open string marks the words of the glossary that its source holds and o
   );
   // a word that is there twice is offered once
   const chips = String(wordChips(words, "vi"));
-  assert.equal(plain(chips), "Night Pass Never translated stop trạm");
+  // with its note, which is there for people who cannot point at it
+  assert.equal(plain(chips), "Night Pass Never translated A ticket type stop trạm Where a bus &lt;stops&gt;");
   assert.deepEqual([...chips.matchAll(/data-put="([^"]*)"/g)].map((m) => m[1]), ["Night Pass", "trạm"]);
   assert.ok(chips.includes('data-tip="Where a bus &lt;stops&gt;"'), chips);
 
