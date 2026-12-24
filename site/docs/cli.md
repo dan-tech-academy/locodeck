@@ -196,6 +196,32 @@ vi   5           5           100      0         5
 
 When strings fail, `translate` goes on with the others and names the failed ones at the end, under `failed_keys` with `--json`. Another run tries them again. It ends with exit code 0 also when strings are left.
 
+## Glossary
+
+Terms that have one translation everywhere, or none at all, belong in the project's glossary. AI translation follows it.
+
+```bash
+# how a word is translated, one language a call
+locodeck glossary set stop --lang vi --text "trạm" --note "where a bus halts"
+
+# never translated, such as the name of your product
+locodeck glossary set "Night Pass" --keep
+
+# all terms, and delete one
+locodeck glossary
+locodeck glossary rm stop
+```
+
+`set` changes a term that is there, in capitals or not, and leaves what you do not give as it is. An empty `--text ""` takes a language away, and an empty `--note ""` the note. A key that can read and write is enough.
+
+Say what your app is too. AI translation reads this with every text:
+
+```bash
+locodeck settings --about "A bus ticket app for students. Friendly and short."
+```
+
+Both need an instance with version 0.6.0 or newer.
+
 ## Every command
 
 | Command | What it does |
@@ -211,6 +237,10 @@ When strings fail, `translate` goes on with the others and names the failed ones
 | `stats` | Progress of every language |
 | `translate --lang vi` | Fill missing translations with AI |
 | `qa --lang vi` | Check translations |
+| `glossary` | List the [glossary](#glossary) |
+| `glossary set stop --lang vi --text "trạm"` | Add or change a term. `--note` says what it means, and `--keep` that it is never translated. |
+| `glossary rm stop` | Delete a term |
+| `settings --about "A bus ticket app"` | Say what your app is, up to 500 characters. An empty text clears it. |
 | `settings --auto-mt on` | Turn [automatic translation](/docs/ai-translation#translate-every-change-by-itself) on or off |
 | `set home.title --lang vi --text "Tìm xe buýt"` | Write one translation of a key that exists. `--state reviewed` approves it too. |
 | `review home.title approve --lang vi` | Approve a translation, or `reject` it |

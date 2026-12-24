@@ -318,10 +318,18 @@ test("the end of the subscription suspends every member; the owner keeps working
   await onPlus(owner, 2);
   await join(owner, member, [slug]);
   expectStatus(await get(project, member.token), 200);
+  // members keep the glossary and say what the app is, like the owner
+  const glossary = (user, term) => patch(`${project}/glossary`, { set: [{ term }] }, user.token);
+  expectStatus(await glossary(member, "stop"), 200, "glossary");
+  expectStatus(await patch(project, { about: "A bus app" }, member.token), 200, "about");
 
   await webhook("subscription.revoked", subscription(owner, { seats: 2, status: "canceled", ended_at: new Date().toISOString() }));
   assert.equal((await billing(owner)).plan.id, "free");
   expectSuspended(await get(project, member.token), "member");
+  expectSuspended(await get(`${project}/glossary`, member.token), "glossary");
+  expectSuspended(await glossary(member, "fare"), "change of the glossary");
+  expectSuspended(await patch(project, { about: "" }, member.token), "about");
+  assert.deepEqual(expectStatus(await glossary(owner, "gate"), 200, "owner's glossary").data.map(({ term }) => term), ["gate", "stop"]);
   expectStatus(await importTexts(owner, slug, { a: "Still mine" }), 200, "owner write");
   const now = await team(owner);
   assert.deepEqual([now.seats, now.members.map((m) => m.suspended)], [{ allowed: 0, used: 1, enforced: true }, [true]]);

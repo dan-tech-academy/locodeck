@@ -1,6 +1,6 @@
 ---
 title: MCP server for translations: Claude, ChatGPT, Cursor
-description: Give an AI agent the address https://locodeck.app/mcp and it reads, writes, translates and checks your strings. Set-up for each app and all 15 tools.
+description: Give an AI agent the address https://locodeck.app/mcp and it reads, writes, translates and checks your strings. Set-up for each app and all 17 tools.
 heading: One address for every agent.
 label: MCP server
 summary: Connect Claude, ChatGPT, Cursor and VS Code.
@@ -8,7 +8,7 @@ updated: 2026-12-24
 next: /features/mcp-server, /docs/agent-setup, /blog/mcp-for-localization
 ---
 
-Add `https://locodeck.app/mcp` to your AI app as a remote MCP server and sign in when it asks. The agent can then list, write, translate, review and check the strings of your projects with 15 tools, under the same rules as the REST API.
+Add `https://locodeck.app/mcp` to your AI app as a remote MCP server and sign in when it asks. The agent can then list, write, translate, review and check the strings of your projects with 17 tools, under the same rules as the REST API.
 
 ## Connect your app
 
@@ -106,22 +106,26 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | Tool | Scope | What it does |
 |---|---|---|
 | `list_projects` | read | Lists the projects you can reach |
-| `get_project` | read | Shows a project, its languages and how far each one is |
+| `get_project` | read | Shows a project, what it says about its app, its languages and how far each one is |
+| `get_glossary` | read | Shows the words that are translated one way everywhere, or never |
 | `list_translations` | read | Lists keys with the base text and up to 10 languages side by side, filtered by missing, state, key name or namespace |
 | `run_qa` | read | Finds broken placeholders and other slips in one language |
 | `export_translations` | read | Gives a file in any of the nine formats, or your app's own file with the new translations in it |
 | `get_translation_history` | read | Shows who changed a translation, when, and the old and new text |
 | `create_project` | write | Makes a project |
-| `update_project` | write | Renames a project, or turns automatic translation on or off |
+| `update_project` | write | Renames a project, says what the app is, or turns automatic translation on or off |
+| `update_glossary` | write | Adds, changes and deletes up to 100 glossary terms at once, all of them or none |
 | `add_language` | write | Adds a language |
 | `set_translations` | write | Writes up to 500 translations at once and creates the keys that are missing |
-| `update_key` | write | Renames a key, moves it to another namespace or describes it |
+| `update_key` | write | Renames a key, moves it to another namespace or describes it for translators and for AI translation |
 | `delete_key` | write | Deletes a key with all its translations. It needs `confirm: true`. |
 | `review_translation` | write | Approves a translation or sends it back |
 | `import_translations` | write | Reads a file in any of the nine formats |
 | `machine_translate` | translate | Fills a language with AI, up to 100 keys a call |
 
 `create_project` and `update_project` work for a signed-in app and a personal token, not for a project key. Turning on automatic translation also needs the `translate` scope. `set_translations` takes up to 10 pairs of language and namespace in one call, and writes all of it or nothing.
+
+`machine_translate` reads the description of each key, what the project says about its app and the glossary. An agent that knows your code can write all three: ask it to describe the app, add your product's name to the glossary, and then translate.
 
 ## What an app may do
 
