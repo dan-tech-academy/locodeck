@@ -1734,7 +1734,7 @@ test("translate uses the login where the saved key may not translate, and any ke
     assert.deepEqual(new Set(app.senders()), new Set(["full"]));
 
     // a key given for this run is not swapped for the login
-    assert.deepEqual(await fails({ LOCODECK_API_KEY: "approved" }), { code: "forbidden", message: `API key lacks the 'translate' scope. Pass a key that has it, or pass none: ${ways}` });
+    assert.deepEqual(await fails({ LOCODECK_API_KEY: "approved" }), { code: "forbidden", message: `API key lacks the 'translate' scope. Pass a key that may translate here, or pass none: ${ways}` });
     assert.deepEqual(app.senders(), ["approved"]);
     // no login, or one that is for another instance, over, or without access to the project
     app.saved(keys("approved"));

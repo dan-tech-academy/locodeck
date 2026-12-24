@@ -154,7 +154,7 @@ All three need an instance with version 0.3.0 or newer, which the CLI checks bef
 
 One import takes up to 2,000 strings. A file with more goes up in parts, in every format, and you get one answer for the whole file. `--missing`, `--prune` and `--dry-run` work as for a small file.
 
-If a part fails, the message says how many parts are in and with how many strings. Run the same push again for the rest: what is in counts as `unchanged`.
+If a part fails, such as one with a bad entry, the parts before it stay in. The message says how many those are and what went wrong. Solve that and run the same push again: what is in counts as `unchanged`.
 
 ## Pull
 

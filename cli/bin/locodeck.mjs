@@ -1396,7 +1396,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
       const strings = answers.reduce((n, answer) => n + answer.total_entries, 0);
       const after =
         `${sent} of the ${f.parts.length} parts of ${f.file} ${sent === 1 ? "is" : "are"} in, with ${count(strings, "string")}. ` +
-        "Run the same push again for the rest: what is in stays as it is";
+        "Once that is solved, run the same push again for the rest: what is in stays as it is";
       answers.push(
         await call("POST", `${api}/import`, {
           token,
@@ -1572,7 +1572,7 @@ commands.translate = async ({ flags, jsonMode }) => {
     }
     const on = baseUrl === DEFAULT_BASE_URL ? "" : ` --base-url ${baseUrl}`;
     const saved = `the key saved for project '${project}' on ${baseUrl} may not translate`;
-    const why = asLogin ? `${saved}, and your login was refused (${message})` : auth.source === "saved-key" ? saved : `${message}. Pass a key that has it, or pass none`;
+    const why = asLogin ? `${saved}, and your login was refused (${message})` : auth.source === "saved-key" ? saved : `${message}. Pass a key that may translate here, or pass none`;
     die(
       `${why}: sign in to your account with \`locodeck login --email <email>${on}\`, or save a key that has the translate scope ` +
         `with \`locodeck login --api-key <key> --project ${project}${on}\``,
