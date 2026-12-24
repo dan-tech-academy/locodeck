@@ -120,7 +120,7 @@ const cliWay = (s) => {
   const line = (n, code, said) => html`<li class="in" style="--n:${n - 1}">${cliLine(n, code, said)}</li>`;
   return html`<section class="tile tile--ink way way--one" aria-labelledby="way-title">
     <div class="way__head"><h2 class="t-display" id="way-title">Three lines</h2><div class="group group--ink" role="group" aria-label="System">${SYSTEMS.map((o) => html`<button type="button" class="btn" aria-pressed="${String(o.id === s.os)}" data-os="${o.id}">${o.label}</button>`)}</div></div>
-    <ol class="lines">${line(1, cliInstall()[s.os], "needs Node.js 18")}${line(2, lines.login, "opens a page here, you press Allow")}${line(3, lines[s.cmd].code, lines[s.cmd].said)}</ol>
+    <ol class="lines">${line(1, cliInstall()[s.os], "needs Node.js 18")}${line(2, lines.login, "opens a page here, you press Same, let it in")}${line(3, lines[s.cmd].code, lines[s.cmd].said)}</ol>
     <div class="chips way__cmds" role="group" aria-label="Third line">${Object.keys(lines)
       .filter((id) => id !== "login")
       .map((id) => html`<button type="button" class="chip chip--tap mono" aria-pressed="${String(id === s.cmd)}" data-cmd="${id}">${id}</button>`)}</div>
