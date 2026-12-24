@@ -195,6 +195,8 @@ export function wireFirstLine(root, { slug, project, base, targets, signal, type
       setBusy(submit, false);
     }
     if (!going()) return;
+    // it is stored, and no text that would be lost any more
+    field.defaultValue = text;
     showNext();
     // the next line replaces this one; on a touch screen the keyboard would cover the answers
     if (matchMedia("(pointer: coarse)").matches) field.blur();

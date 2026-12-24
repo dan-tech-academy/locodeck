@@ -2,6 +2,7 @@
 // localStorage. Errors carry { status, code, details } from the API error envelope.
 const TOKEN_KEY = "locodeck_token";
 let unauthorizedHandler = null;
+let refusedHandler = null;
 
 export function getToken() {
   return localStorage.getItem(TOKEN_KEY) || "";
@@ -19,6 +20,12 @@ export function onUnauthorized(fn) {
   unauthorizedHandler = fn;
 }
 
+// Called with (error, project slug) when somebody's right in a project was not enough for a write. True
+// means that the page is drawn again and says it: the one that asked is over, and gets no answer.
+export function onRefused(fn) {
+  refusedHandler = fn;
+}
+
 export class ApiError extends Error {
   constructor(message, { status = 0, code = "http", details } = {}) {
     super(message);
@@ -28,6 +35,10 @@ export class ApiError extends Error {
     this.details = details;
   }
 }
+
+// Whether the API refused for want of a right. Other refusals, such as a seat that is suspended or a key
+// of another project, are not of this kind.
+export const isRefused = (err) => err?.status === 403 && Boolean(err.details?.permission);
 
 function authHeaders(extra = {}) {
   const t = getToken();
@@ -59,8 +70,14 @@ async function send(path, init) {
 async function ask(path, { headers, ...init } = {}) {
   const token = getToken();
   const res = await send(path, { ...init, headers: authHeaders(headers) });
-  if (!res.ok) throw await toError(res, token);
-  return res;
+  if (res.ok) return res;
+  const err = await toError(res, token);
+  // Only a write: a page that is drawn again reads, and a refusal of that would draw it once more.
+  const slug = /^\/v1\/projects\/([^/?]+)/.exec(path)?.[1];
+  if (isRefused(err) && slug && (init.method || "GET") !== "GET" && token === getToken() && refusedHandler?.(err, decodeURIComponent(slug))) {
+    return new Promise(() => {});
+  }
+  throw err;
 }
 
 // Raw authenticated fetch, for endpoints outside the JSON envelope (MCP, downloads).

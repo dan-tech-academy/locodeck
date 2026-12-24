@@ -2,14 +2,15 @@
 // Each navigation renders into a fresh root element with its own AbortSignal, so listeners and
 // requests of the previous view can never touch the new one.
 import { defineRoute, startRouter, parseHash, matchRoute, navigate, currentHash, safeNext } from "./router.js";
-import { getToken, setToken, onUnauthorized } from "./api.js";
+import { getToken, setToken, onRefused, onUnauthorized } from "./api.js";
 import { createShell } from "./shell.js";
-import { clearSession, getAuthConfig, logout, servedData } from "./session.js";
+import { clearSession, getAuthConfig, getProject, invalidateProject, invalidateProjects, logout, servedData } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
 import { html, setHtml } from "./ui/dom.js";
 import { withoutPolarToken } from "./plans.js";
+import { refusedDetail } from "./rights.js";
 
 const clean = withoutPolarToken(location.href);
 if (clean) history.replaceState(history.state, "", clean);
@@ -110,6 +111,8 @@ async function render() {
     return;
   }
 
+  // a page that is left with a text still tries to save it
+  const saves = Boolean(current) && holdsText();
   current?.controller.abort();
   const controller = new AbortController();
   const layout = route?.layout || "shell";
@@ -143,7 +146,7 @@ async function render() {
     // a page that was left has nothing to draw again
     rerender: () => (controller.signal.aborted ? undefined : render()),
   };
-  current = { controller, ctx };
+  current = { controller, ctx, saves };
 
   // retry buttons rendered by errorState()
   root.addEventListener(
@@ -195,6 +198,52 @@ onUnauthorized(() => {
     }, 4000);
   }
   navigate(`#/login?next=${encodeURIComponent(currentHash())}`, { replace: true });
+});
+
+// ---------- a right that is not enough ----------
+
+// What somebody may do can change while a page is open. The next write that is refused draws the page
+// again with what is true now, and says so once. A text that was typed and not saved comes first: the
+// page stays as it is, with its own words about the refusal, until that text is saved or dropped.
+const typedIn = new WeakSet();
+document.addEventListener("input", (e) => typedIn.add(e.target), { capture: true });
+const holdsText = () =>
+  [...document.querySelectorAll('textarea, input:not([type="search"], [type="file"])')].some((field) => typedIn.has(field) && field.value !== field.defaultValue);
+
+async function drawAgain() {
+  const [at, y] = [currentHash(), window.scrollY];
+  current.controller.abort();
+  await render();
+  if (currentHash() === at) window.scrollTo(0, y);
+}
+
+const waiting = new WeakSet();
+function drawWithoutText() {
+  const { signal } = current.controller;
+  if (waiting.has(signal)) return;
+  waiting.add(signal);
+  // after the page has done its own part with the press or the key
+  const look = () => setTimeout(() => signal.aborted || holdsText() || drawAgain());
+  for (const type of ["click", "keyup", "focusout"]) document.addEventListener(type, look, { signal, capture: true });
+}
+
+onRefused((err, slug) => {
+  invalidateProjects();
+  invalidateProject(slug);
+  // the page that was left says itself what became of its text
+  if (current.saves || (current.ctx.params.slug ?? slug) !== slug) {
+    current.saves = false;
+    return false;
+  }
+  if (holdsText()) {
+    drawWithoutText();
+    return false;
+  }
+  drawAgain();
+  getProject(slug)
+    .then(refusedDetail, () => err.message)
+    .then((detail) => toast("You can’t do that now", { type: "error", detail }));
+  return true;
 });
 
 installGlobalUi();
