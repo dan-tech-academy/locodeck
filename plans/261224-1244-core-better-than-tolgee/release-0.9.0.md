@@ -45,6 +45,13 @@ type TranslationContext = { source: string; target: string; about: string; terms
 
 `screenshots.seen` (text; NULL until read), `languages.note` (at most 500 characters), and in `translation_history` what was read for an AI translation, as short JSON: `{ pictures, near: [keys], earlier, memory: n, note, about, terms: n }`.
 
+### In the routes
+
+- `PATCH .../languages/{tag}` takes `note` (at most 500 characters, `""` takes it away; right: `manage`), and languages answer with it.
+- A picture is read when a string it belongs to is about to be translated by AI and nobody read it yet, also by automatic translation, a few for one request, and then stands in `seen` on the lists of screenshots (`null` until then). It costs no credits and counts toward the day's characters. A picture that cannot be read never stops a translation, and is not tried again for ever.
+- `GET .../history` answers `context` on an entry of AI: `{ pictures, near: [keys], earlier, memory, note, about, terms }`, else `null`.
+- `POST /translate`, the batch routes and automatic translation all give the model the same context. Where two approved translations of one source differ, AI gets both.
+
 ## Checks
 
 One list of codes. Each has a severity: `error`, `warning` or `off`, set for the project and, over that, for one language. Codes that exist keep their names, since clients know them.
@@ -144,6 +151,37 @@ writeTmx(units, { sourceLanguage, tool }): string
 - A search costs four requests of the rate limit. With 60,000 strings on a local database it takes 0.2 seconds; a batch of 500 base texts that finds 1,284 translations takes 0.2 seconds in place of 0.1.
 - An import takes `source_language` for files that name none, and answers `{ name, added, replaced, kept, unread, unformatted, total }`. More than 50,000 entries are a 409, and nothing of the file is stored.
 - `languages.note`, `screenshots.seen` and `translation_history.context` have their columns and go through the trash. No route reads or writes them yet.
+
+## Surfaces
+
+The API is what the two lists "What the server settled beyond that" say. Everything below is on every plan, and somebody without the right to it does not see it.
+
+### CLI
+
+```
+qa [--lang vi,de] [--tag t] [--fail-on error|warning|never] [--ignored]   every language unless --lang names some; exit 1 when an error stands
+qa --spelling                       AI reads the texts first; says what it costs in credits before it begins, asks on a terminal, needs --yes without one
+qa --fix [--code a,b]               puts right what has one right answer, says what it changed and how to take it back
+qa ignore <key> --lang vi --code c  one finding out of sight; --undo brings it back
+bulk fix --code a,b --lang vi       the action of the server
+memory <text or key> --lang vi      what the memory has for it, best first
+memory list | import <file.tmx> [--replace] | export [--lang vi] [--out file] | delete <id>... | --all
+languages note <tag> ["text"]       what a translator into this language has to know
+```
+
+`translate` says how many texts came from the memory without credits. `qa` keeps ending with 0 or 1 where it did in 0.7.0, unless a new check finds an error. `push` takes `max_length` where the format carries one.
+
+### MCP
+
+`run_qa` with severities, `ignored`, and `spelling: true` for reading by AI (it says the credits it took); `ignore_finding`; `bulk_update` with `action: "fix"`; `search_memory`; `update_language` for the note and the checks of a language. `update_project` takes `checks`, `memory_fill` and `shares_memory`; `create_keys` and `update_key` take `max_length`. No tool deletes the memory.
+
+### Dashboard
+
+- A string: under the text of each language what the checks found, in plain words, with Fix where there is one right answer and Ignore; what the memory has, best first, with how alike it is and where it comes from, one press to take it; the limit of characters with a count while typing. The history says Memory, and for a text of AI what was read for it (2 pictures, 4 strings near it, the note of the language).
+- Strings: a filter for texts with findings, errors before warnings, and in the bar for chosen strings Fix.
+- Checks: a place of their own in the project: findings by kind with their number, each one leading to its strings, Fix all for a kind, ignored ones apart, and "Read spelling and grammar" by language with its cost in credits before it begins.
+- Settings of the project: each check as an error, a warning or off, for all languages or for one; the note of each language; whether the memory fills by itself, and whether other projects get its texts.
+- Account: the memory from files: import and export of TMX, search, delete.
 
 ## Pieces
 
