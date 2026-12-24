@@ -1817,6 +1817,13 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
 // For agents that launch MCP servers as local commands (Claude Desktop, Cursor, Windsurf, ...).
 // Reads newline-delimited JSON-RPC on stdin, posts each message to <base-url>/mcp with the
 // saved login or API key, and writes the replies to stdout. Logs go to stderr only.
+// A client of protocol version 2026-07-28 or later names the version in every message, where one of an
+// earlier version settles it in `initialize`. Over HTTP the same goes into headers, along with the
+// method and the name of a tool; a name that is not plain ASCII goes there in Base64.
+const namedVersion = (msg) => msg?.params?._meta?.["io.modelcontextprotocol/protocolVersion"];
+const plainHeader = (text) => /^[!-~]([ -~]*[!-~])?$/.test(text) && !text.startsWith("=?base64?");
+const headerText = (text) => (plainHeader(text) ? text : `=?base64?${Buffer.from(text).toString("base64")}?=`);
+
 commands.mcp = async ({ flags }) => {
   const { token, baseUrl, source, project } = resolveAuth({ ...flags, json: false });
   const endpoint = `${baseUrl}/mcp`;
@@ -1834,6 +1841,8 @@ commands.mcp = async ({ flags }) => {
   const log = (msg) => process.stderr.write(`[locodeck mcp] ${msg}\n`);
   const write = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
   let protocolVersion = null;
+  // the running requests of clients that name the version, by id: each with a function that ends it
+  const running = new Map();
 
   const failAll = (requests, message) => {
     for (const r of requests) write({ jsonrpc: "2.0", id: r.id, error: { code: -32603, message } });
@@ -1880,6 +1889,14 @@ commands.mcp = async ({ flags }) => {
       (m) => m && typeof m.method === "string" && (typeof m.id === "string" || typeof m.id === "number"),
     );
     const answered = new Set();
+    const named = namedVersion(msg);
+    const control = new AbortController();
+    if (msg?.method === "notifications/cancelled" && running.has(msg.params?.requestId)) {
+      // such a client wants to hear nothing more of the request, and over HTTP closing it cancels it
+      running.get(msg.params.requestId)();
+      return;
+    }
+    if (named && requests.length) running.set(msg.id, () => control.abort());
     try {
       const headers = {
         "content-type": "application/json",
@@ -1887,26 +1904,32 @@ commands.mcp = async ({ flags }) => {
         authorization: `Bearer ${token}`,
         "user-agent": `locodeck-cli/${VERSION}`,
       };
-      if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
+      if (named) {
+        headers["mcp-protocol-version"] = named;
+        headers["mcp-method"] = msg.method;
+        if (msg.method === "tools/call" && typeof msg.params.name === "string") headers["mcp-name"] = headerText(msg.params.name);
+      } else if (protocolVersion) headers["mcp-protocol-version"] = protocolVersion;
       let res;
       let text;
       // an error the server sent outside JSON-RPC, such as a rate limit: { error: { code, message } }
       let failure = null;
       for (let attempt = 0; ; attempt++) {
+        let late = false;
+        const timer = setTimeout(() => {
+          late = true;
+          control.abort();
+        }, MCP_REQUEST_TIMEOUT_MS);
         try {
-          res = await fetch(endpoint, {
-            method: "POST",
-            headers,
-            body: line,
-            redirect: "manual",
-            signal: AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS),
-          });
+          res = await fetch(endpoint, { method: "POST", headers, body: line, redirect: "manual", signal: control.signal });
           text = await res.text();
         } catch (e) {
-          const why = e?.name === "TimeoutError" ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
+          if (control.signal.aborted && !late) return; // cancelled
+          const why = late ? `no answer within ${MCP_REQUEST_TIMEOUT_MS / 1000} seconds` : e.message;
           log(`request to ${endpoint} failed: ${why}`);
           failAll(requests, `Request to ${endpoint} failed: ${why}`);
           return;
+        } finally {
+          clearTimeout(timer);
         }
         try {
           failure = res.ok ? null : JSON.parse(text);
@@ -1920,7 +1943,10 @@ commands.mcp = async ({ flags }) => {
       }
       const contentType = res.headers.get("content-type") || "";
       const replies = parseReplies(text, contentType);
-      if (!res.ok) {
+      // for a client that names the version, a refusal has an HTTP status of its own, and says what the
+      // client needs to go on, such as the versions that are spoken here
+      const refusal = named && requests.length ? replies.find((r) => r.error && r.id === msg.id) : undefined;
+      if (!res.ok && !refusal) {
         const first = replies[0] || {};
         let message = first.error?.message || failure?.error?.message || `HTTP ${res.status}`;
         if (res.status === 401) message = `Unauthorized (${message}). ${unauthorizedHint}`;
@@ -1946,6 +1972,8 @@ commands.mcp = async ({ flags }) => {
     } catch (e) {
       log(`unexpected error: ${e.message}`);
       failAll(requests.filter((q) => !answered.has(q.id)), `Unexpected error in the bridge: ${e.message}`);
+    } finally {
+      if (named) running.delete(msg.id);
     }
   }
 

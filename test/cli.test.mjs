@@ -356,6 +356,26 @@ test("locodeck mcp bridges a local MCP client to the instance", async () => {
   await rejected.close().catch(() => {});
 });
 
+// What `locodeck mcp` writes for these messages, once it has read them all.
+const throughBridge = (messages, { base, key }) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, "mcp"], {
+      env: { HOME: mkdtempSync(join(tmpdir(), "locodeck-bridge-")), LOCODECK_BASE_URL: base, LOCODECK_API_KEY: key },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`the bridge did not finish; output so far: ${out}`));
+    }, 20_000);
+    child.on("exit", () => {
+      clearTimeout(timer);
+      resolve(out.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
+    });
+    child.stdin.end(messages.map((m) => JSON.stringify(m)).join("\n") + "\n");
+  });
+
 test("locodeck mcp answers every request, even when the server does not", async () => {
   // a stand-in for a wrong base URL or a failing network, one behavior per request
   let mode = "html";
@@ -378,25 +398,7 @@ test("locodeck mcp answers every request, even when the server does not", async 
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const home = mkdtempSync(join(tmpdir(), "locodeck-bridge-"));
-  const bridge = (messages) =>
-    new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [CLI, "mcp"], {
-        env: { HOME: home, LOCODECK_BASE_URL: `http://127.0.0.1:${server.address().port}`, LOCODECK_API_KEY: "ldk_prj_stand_in" },
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-      let out = "";
-      child.stdout.on("data", (d) => (out += d));
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(new Error(`the bridge did not finish; output so far: ${out}`));
-      }, 20_000);
-      child.on("exit", () => {
-        clearTimeout(timer);
-        resolve(out.split("\n").filter(Boolean).map((line) => JSON.parse(line)));
-      });
-      child.stdin.end(messages.map((m) => JSON.stringify(m)).join("\n") + "\n");
-    });
+  const bridge = (messages) => throughBridge(messages, { base: `http://127.0.0.1:${server.address().port}`, key: "ldk_prj_stand_in" });
   try {
     mode = "html";
     const [html] = await bridge([{ jsonrpc: "2.0", id: 1, method: "ping" }]);
@@ -1500,6 +1502,73 @@ test("cli push --file takes a .po file in a repository linked to JSON files", as
   const error = JSON.parse(plural.stdout).error;
   assert.equal(error.code, "validation");
   assert.match(error.message, /Gettext plural entries are not supported/);
+});
+
+// A request of protocol version 2026-07-28, which says in its body what it speaks.
+const modernRequest = (id, method, params = {}, version = "2026-07-28") => ({
+  jsonrpc: "2.0",
+  id,
+  method,
+  params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} } },
+});
+
+test("locodeck mcp takes clients of protocol version 2026-07-28 too, which open without a handshake", async () => {
+  const { body } = await api("/v1/projects/cli-demo/api-keys", { method: "POST", token: state.token, body: { name: "modern agent", scopes: "read" } });
+  const replies = await throughBridge(
+    [
+      modernRequest(1, "server/discover"),
+      modernRequest(2, "tools/list"),
+      modernRequest(3, "tools/call", { name: "get_project", arguments: {} }),
+      modernRequest(4, "tools/call", { name: "dịch", arguments: {} }),
+      modernRequest(5, "ping"),
+      modernRequest(6, "server/discover", {}, "2099-01-01"),
+      // a client of an earlier version is still answered in its own way
+      { jsonrpc: "2.0", id: 7, method: "ping" },
+    ],
+    { base: BASE, key: body.key },
+  );
+  const reply = new Map(replies.map((r) => [r.id, r]));
+  assert.deepEqual([...reply.keys()].sort(), [1, 2, 3, 4, 5, 6, 7]);
+  assert.ok(reply.get(1).result.supportedVersions.includes("2026-07-28"));
+  assert.ok(reply.get(2).result.tools.length > 0);
+  assert.equal(reply.get(3).result.structuredContent.slug, "cli-demo");
+  assert.match(reply.get(4).error.message, /Unknown tool: dịch/);
+  // what the server refuses reaches the client as it is: this is how it learns what is spoken here
+  assert.equal(reply.get(5).error.code, -32601);
+  assert.equal(reply.get(6).error.code, -32022);
+  assert.ok(reply.get(6).error.data.supported.includes("2025-11-25"));
+  assert.deepEqual(reply.get(7), { jsonrpc: "2.0", id: 7, result: {} });
+
+  const [refused] = await throughBridge([modernRequest(1, "server/discover")], { base: BASE, key: "ldk_prj_not_a_real_key" });
+  assert.match(refused.error.message, /^Unauthorized .*Run 'locodeck login'/);
+});
+
+test("locodeck mcp writes nothing more for a request that a client of 2026-07-28 cancelled", async () => {
+  // never answers a tool call
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const { id, method } = JSON.parse(body);
+      if (method === "tools/call") return;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id, result: {} }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const replies = await throughBridge(
+      [
+        modernRequest("slow", "tools/call", { name: "translate_missing", arguments: {} }),
+        { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "slow" } },
+        modernRequest("next", "tools/list"),
+      ],
+      { base: `http://127.0.0.1:${server.address().port}`, key: "ldk_prj_stand_in" },
+    );
+    assert.deepEqual(replies.map((r) => r.id), ["next"]);
+  } finally {
+    server.close();
+  }
 });
 
 // ---------- commands that take more than one request ----------
