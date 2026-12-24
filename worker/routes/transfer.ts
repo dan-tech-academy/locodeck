@@ -26,7 +26,7 @@ import {
   wordsAccount,
 } from "../plans.ts";
 import { FILE_EXTENSIONS, parseEntries, serializeEntries, checkFormat } from "../formats.ts";
-import { validateIcu } from "../icu.ts";
+import { usableAnswer, validateIcu } from "../icu.ts";
 import { MOBILE_FORMATS, hasOneLanguage, isMobileFormat, readMobileFile, writeMobileFile } from "../mobile/index.ts";
 import type { FileStrings, MobileFormat, Strings } from "../mobile/index.ts";
 import type { Bindings, Variables } from "../types.ts";
@@ -299,6 +299,9 @@ transferRoutes.get("/:slug/stats", async (c) => {
 
 // ---------- machine translation ----------
 
+// how many keys a call can pass over; as key names in one JSON text, they stay below D1's 2 MB
+const MAX_SKIPPED_KEYS = 1000;
+
 transferRoutes.post("/:slug/translate", async (c) => {
   const a = requireScope(actor(c), "translate");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -312,6 +315,11 @@ transferRoutes.post("/:slug/translate", async (c) => {
     throw err(400, "validation", "keys must be an array of key names (strings)", { field: "keys" });
   }
   const keysFilter = Array.isArray(rawKeys) ? (rawKeys as string[]).slice(0, 100) : null;
+  // the strings that failed before in the same run: they come first every time, and would fail again
+  const skipKeys = body["skip_keys"] ?? [];
+  if (!Array.isArray(skipKeys) || skipKeys.length > MAX_SKIPPED_KEYS || skipKeys.some((k) => typeof k !== "string")) {
+    throw err(400, "validation", `skip_keys must be an array of at most ${MAX_SKIPPED_KEYS} key names (strings)`, { field: "skip_keys" });
+  }
   let limit = 50;
   if (body["limit"] !== undefined) {
     const n = Number(body["limit"]);
@@ -331,6 +339,10 @@ transferRoutes.post("/:slug/translate", async (c) => {
     params.push(JSON.stringify(keysFilter));
   } else {
     conds.push("(tt.text IS NULL OR tt.text = '')");
+  }
+  if (skipKeys.length) {
+    conds.push("k.key NOT IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(skipKeys));
   }
   // The instance-wide daily cap on characters sent to the model (worker/limits.ts). Strings that
   // fit what is left today come first, so near the cap a long string cannot keep shorter ones out
@@ -415,7 +427,8 @@ transferRoutes.post("/:slug/translate", async (c) => {
             source_lang: srcLang,
             target_lang: tgtLang,
           })) as { translated_text?: string };
-          const text = result?.translated_text ?? "";
+          // an answer that no app could show is as good as none, and does not mean that the model is down
+          const text = usableAnswer(result?.translated_text);
           if (text) {
             items.push({ keyId: r.key_id, text, state: "translated", mt: 1 });
             translatedChars += mtChars(r.source_text);
@@ -430,12 +443,13 @@ transferRoutes.post("/:slug/translate", async (c) => {
               502,
               "mt_unavailable",
               `Machine translation backend failed: ${e instanceof Error ? e.message : String(e)}`,
+              { key: r.key },
             );
           }
         }
       }
     } finally {
-      // characters of strings that failed or came back empty go back
+      // characters of strings that failed or came back empty or broken go back
       await refundMt(c.env, reservation, batchChars - translatedChars);
     }
     await chargeWork(c, workUnits.machineTranslated(batch.length));
@@ -447,7 +461,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
   } finally {
     // Every credit held and not spent goes back: all of them when anything stopped the call before
     // the translations were stored (today's characters, the model, the words limit, a database
-    // error), and those of strings that failed or came back empty once they were stored.
+    // error), and those of strings that failed or came back empty or broken once they were stored.
     if (held) await refundCredits(c.env.DB, held, batchCredits - spentCredits);
   }
 

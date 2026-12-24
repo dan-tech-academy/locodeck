@@ -4,7 +4,7 @@ description: Both are open source and both have an MCP server. locodeck costs le
 heading: locodeck or Tolgee?
 label: locodeck vs Tolgee
 summary: Two open source tools, priced by different things.
-updated: 2026-12-23
+updated: 2026-12-24
 rival: Tolgee
 checked: 2026-12-23
 next: /pricing, /docs/self-hosting, /features/mcp-server
@@ -34,7 +34,7 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 | AI translation | m2m100, a small open model that sees the text alone | Claude and GPT models, with context |
 | MCP server | 15 tools, sign in or use a key | Yes, sign in or use a key |
 | In-context editing | Plain JavaScript SDK | JavaScript SDK and browser extension |
-| QA checks | Every plan: placeholders, braces, spaces, length | From Optimise, $220 a month at 100,000 words, with spelling and grammar |
+| QA checks | Every plan: placeholders, plural forms, braces, spaces, length | From Optimise, $220 a month at 100,000 words, with spelling and grammar |
 | Glossary | No | From Translate |
 | Memory and branching | No | From Optimise |
 | Self-hosting | MIT, on your Cloudflare account | Docker, free up to 10 seats; more seats, QA checks and branching need a license |

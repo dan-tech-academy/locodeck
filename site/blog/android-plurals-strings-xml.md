@@ -5,7 +5,7 @@ heading: One song, two songs, five piosenek.
 label: Android plurals
 summary: Which quantities each language needs, and why.
 published: 2026-12-23
-updated: 2026-12-23
+updated: 2026-12-24
 next: /formats/android-strings-xml, /docs/mobile-files, /blog/icu-plurals-by-language
 ---
 
@@ -111,7 +111,7 @@ locodeck push
 locodeck pull
 ```
 
-locodeck refuses a plural without `other`, and [its checks](/docs/review-and-qa) report a `%d` that is missing from `other`. They do not tell you that `few` is missing or that a number is written out in `one`. Lint does.
+locodeck refuses a plural without `other`, and [its checks](/docs/review-and-qa) report a `%d` that is missing from `other` and a quantity such as `few` that the language needs. They do not tell you that a number is written out in `one`. Lint does.
 
 ## Test them
 

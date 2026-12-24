@@ -4,7 +4,7 @@ description: Create a project, drop in your base language file, press Fill and p
 heading: Your first languages, today.
 label: Quick start
 summary: From a file of strings to every language.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/agent-setup, /docs/cli, /docs/ai-translation
 ---
 
@@ -55,7 +55,7 @@ From a terminal, `locodeck push` does the same for a whole folder. See [the CLI]
 | Description | A note on a key that tells translators where the text appears. |
 | State | `untranslated`, `translated` or `reviewed`, for each key in each language. |
 
-A text can hold placeholders, such as `{name}`, and plurals in ICU form, such as `{count, plural, one {# file} other {# files}}`. locodeck checks when you save that braces balance and that a plural has an `other` form.
+A text can hold placeholders, such as `{name}`, and plurals in ICU form, such as `{count, plural, one {# file} other {# files}}`. locodeck checks when you save that braces balance and that a plural or a `select` has an `other` form.
 
 ## Find your way around
 

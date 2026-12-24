@@ -164,6 +164,12 @@ export function slipText(issue) {
       return `${d} missing`;
     case "extra_placeholder":
       return `${d} extra`;
+    case "malformed_text":
+      return "Broken syntax";
+    case "missing_plural_form":
+      return `${d} form missing`;
+    case "unknown_plural_form":
+      return `Unknown form ${d}`;
     case "brace_mismatch":
       return "Braces don’t match";
     case "trailing_space_mismatch":
@@ -245,11 +251,14 @@ export async function patiently(ask, { going, onWait = () => {} }) {
   return null;
 }
 
+// what POST /translate takes in skip_keys
+const MAX_SKIPPED = 1000;
+
 // Fills what is missing in one language, some strings at a time so the page can show it happen; with
 // `only` in that namespace alone. `onStep` hears of each answer and `onWait` of a pause the server
 // asked for, when it begins and when it is over; `keepGoing` is asked before each request. Resolves
-// to how many strings the model had no answer for; the error that stops it (no credits, no model) is
-// thrown.
+// to how many strings the model had no usable answer for; the error that stops it (no credits, no
+// model) is thrown.
 export async function fillLanguage(slug, tag, { missing = 100, only = "", signal, onStep = () => {}, onWait = () => {}, keepGoing = () => true } = {}) {
   // a small job moves in small steps; a large one does not call webhooks more often than it must
   const limit = Math.min(100, Math.max(10, Math.ceil(missing / 5)));
@@ -260,13 +269,28 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
     const namespace = only || (await namespaceToFill(slug, tag, done, signal));
     if (namespace === null || done.has(namespace)) break;
     done.add(namespace);
-    for (;;) {
-      const res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit }, signal }), { going, onWait });
+    // the strings that failed: they stay missing, and would take the places of the ones after them
+    const skip = [];
+    let stopped = false;
+    while (skip.length <= MAX_SKIPPED) {
+      let res;
+      try {
+        res = await patiently(() => api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace, limit, skip_keys: skip }, signal }), { going, onWait });
+      } catch (err) {
+        // one string can be too much for the model; when it fails at the next one too, it is down
+        const key = err?.code === "mt_unavailable" && err.details?.key;
+        if (!key || stopped) throw err;
+        stopped = true;
+        skip.push(key);
+        continue;
+      }
       if (!res) break;
-      failed += res.failed_keys?.length || 0;
+      stopped = false;
+      skip.push(...res.failed_keys);
       onStep(res);
-      if (!res.remaining_missing || !res.translated) break;
+      if (!res.remaining_missing || !(res.translated || res.failed_keys.length)) break;
     }
+    failed += skip.length;
   }
   return failed;
 }

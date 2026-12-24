@@ -73,7 +73,7 @@ locodeck pull --file public/locales/ja/common.json \
 
 ### Does it work with next-intl or FormatJS?
 
-Yes. Their ICU messages are stored as one text each and come back unchanged. The rare ones with `offset:` or quoted braces such as `'{'` are refused, and the file with them.
+Yes. Their ICU messages are stored as one text each and come back unchanged. That includes `offset:1` and quoted braces such as `'{'`. A plural or `select` without `other` is refused, as those libraries do, and the file with it.
 
 ### Can locodeck read YAML or TypeScript files?
 

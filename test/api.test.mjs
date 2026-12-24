@@ -1194,6 +1194,37 @@ test("QA endpoint flags placeholder mismatches", async () => {
   assert.equal(baseTarget.status, 400);
 });
 
+// The runtime of the Worker brings the plural rules, so this asks the server and not Node.
+test("the checks know the plural forms of each language", async () => {
+  const project = "/v1/projects/plural-forms";
+  assert.equal((await api("/v1/projects", { method: "POST", token: state.token, body: { slug: "plural-forms", name: "Plural forms" } })).status, 201);
+  const tags = ["en", "pl", "ru", "ar", "cy", "fr", "pt-BR", "vi"];
+  for (const tag of tags.slice(1)) assert.equal((await api(`${project}/languages`, { method: "POST", token: state.token, body: { tag } })).status, 201);
+  const items = tags.flatMap((language) => [
+    { key: "files", language, text: "{n, plural, one {# a} other {# b}}" },
+    { key: "place", language, text: language === "en" ? "{n}" : "{n, selectordinal, other {#}}" },
+    { key: "names", language, text: "{n, plural, one {# a} few {# b} many {# c} zero {# d} two {# e} other {# f}}".replace("few", language === "en" ? "few" : "kilka") },
+  ]);
+  const written = await api(`${project}/translations/batch`, { method: "PUT", token: state.token, body: { items } });
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+
+  const issues = {};
+  for (const tag of tags.slice(1)) {
+    const res = await api(`${project}/qa?language=${tag}`, { token: state.token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    issues[tag] = Object.fromEntries(res.body.data.map((row) => [row.key, row.issues.map((issue) => `${issue.code.split("_")[0]} ${issue.detail}`).join(", ")]));
+  }
+  assert.deepEqual(issues, {
+    pl: { files: "missing few, missing many", names: "unknown kilka, missing few" },
+    ru: { files: "missing few, missing many", names: "unknown kilka, missing few" },
+    ar: { files: "missing zero, missing two, missing few, missing many", names: "unknown kilka, missing few" },
+    cy: { files: "missing zero, missing two, missing few, missing many", place: "missing zero, missing one, missing two, missing few, missing many", names: "unknown kilka, missing few" },
+    fr: { place: "missing one", names: "unknown kilka" },
+    "pt-BR": { names: "unknown kilka" },
+    vi: { place: "missing one", names: "unknown kilka" },
+  });
+});
+
 test("project auto_mt flag roundtrip", async () => {
   const on = await api("/v1/projects/demo-app", {
     method: "PATCH",

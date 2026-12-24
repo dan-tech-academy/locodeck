@@ -141,7 +141,7 @@ welcomeBack [pl]
   missing_placeholder: {name}
 ```
 
-No tool in this guide tells you that `few` is missing, so test the numbers. Put this in `test/l10n_test.dart`, with your own package name:
+It names a missing `few` too, as `missing_plural_form`. No tool tells you that a form holds the wrong ending, so test the numbers. Put this in `test/l10n_test.dart`, with your own package name:
 
 ```dart
 import 'package:flutter/widgets.dart';

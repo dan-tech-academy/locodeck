@@ -57,7 +57,7 @@ A plural is one text in ICU form, whatever file it comes from:
 {count, plural, one {# file} other {# files}}
 ```
 
-`#` stands for the number. locodeck refuses a text whose braces do not balance and a plural without `other`. Plurals of Android, String Catalogs and Flutter are turned into this form and back.
+`#` stands for the number. locodeck refuses a text whose braces do not balance and a plural, `selectordinal` or `select` without `other`. An `offset:1` and a quoted brace such as `'{'` are fine. Plurals of Android, String Catalogs and Flutter are turned into this form and back.
 
 ## Android, iOS and Flutter files
 
@@ -67,10 +67,10 @@ What does not fit is left out and listed with the reason:
 
 | Format | Passed over or left out |
 |---|---|
-| `android-xml` | `translatable="false"` and strings that only point to another resource are passed over. Texts that differ by product, a `select`, a text with more than one plural and names Android does not take are left out. |
+| `android-xml` | `translatable="false"` and strings that only point to another resource are passed over. Texts that differ by product, a `select`, a plural with an `offset`, a text with more than one plural and names Android does not take are left out. |
 | `ios-strings` | Plurals, since those live in `.stringsdict`. An old file in property list form cannot be read. |
-| `xcstrings` | Strings with `shouldTranslate` set to false are passed over. Texts that differ by device and substitutions are left out. |
-| `arb` | Names Dart cannot use for a method are left out. `@key` entries stay in your file, and their `description` goes to a key that has none. |
+| `xcstrings` | Strings with `shouldTranslate` set to false are passed over. Texts that differ by device, substitutions and plurals with an `offset` are left out. |
+| `arb` | Names Dart cannot use for a method and plurals with an `offset` are left out. `@key` entries stay in your file, and their `description` goes to a key that has none. |
 
 More on each:
 

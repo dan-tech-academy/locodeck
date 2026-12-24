@@ -26,7 +26,11 @@ function eachCase(text: string, replace: (mark: string, name: string) => string,
   });
 }
 const fromFlutter = (text: string) => eachCase(text, () => "'#'", /#/g);
-const toFlutter = (text: string) => eachCase(text, (mark, name) => (mark === "#" ? `{${name}}` : "#"), /'#'|#/g);
+const toFlutter = (text: string) => {
+  // Flutter knows no offset, and {count} would print the whole number
+  if (text.includes("offset:") && extractPluralBlocks(text).some((b) => b.offset)) throw new Unfit("has a plural with an offset, which Flutter has no place for");
+  return eachCase(text, (mark, name) => (mark === "#" ? `{${name}}` : "#"), /'#'|#/g);
+};
 
 function readFile(data: string) {
   const root = readJson(data);

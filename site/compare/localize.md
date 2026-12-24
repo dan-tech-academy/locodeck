@@ -4,7 +4,7 @@ description: Localize translates whole websites with a script, from $25,000 a ye
 heading: locodeck or Localize?
 label: locodeck vs Localize
 summary: String files or a script on your site.
-updated: 2026-12-23
+updated: 2026-12-24
 rival: Localize
 checked: 2026-12-23
 next: /pricing, /docs/quick-start, /compare/simplelocalize
@@ -36,7 +36,7 @@ Pick Localize (localizejs.com) when you want a whole website or web app translat
 | Human translators | No | Yes, billed separately |
 | MCP server | 15 tools | None found in its docs |
 | In-context editing | On texts you mark with `data-lk` | On-Page Editor on your live site |
-| QA | Checks for placeholders, braces, spaces and length | A Translation QA step before publishing |
+| QA | Checks for placeholders, plural forms, braces, spaces and length | A Translation QA step before publishing |
 | Glossary and memory | No | Both |
 | Self-hosting | MIT, on your Cloudflare account | Cloud-based |
 | Compliance | No certificates, no single sign-on | SOC 2 Type II, HIPAA, SAML single sign-on |
