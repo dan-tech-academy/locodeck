@@ -6,6 +6,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
+import { looksLike, standIn } from "./stand-in.mjs";
 
 globalThis.location ??= { origin: "https://locodeck.test", hash: "" };
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
@@ -359,6 +360,7 @@ test("a translator's file fills the strings that are there and says how many are
   const world = await newWorld();
   const linh = await world.join("Linh", "translate", ["vi"]);
   const { page, close } = await open(linh, `#/p/${world.slug}/io`);
+  await standIn(page, "import", looksLike("json", { total: 3, inserted: 1, updated: 1, skipped: 1 }));
   const file = (name, data) => ({ name, mimeType: "application/json", buffer: Buffer.from(JSON.stringify(data)) });
   // the name says a language that is not theirs: nothing is chosen for them
   await page.locator("[data-chooser]").setInputFiles(file("ja.json", { home: { save: "保存" } }));

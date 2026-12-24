@@ -12,7 +12,7 @@ globalThis.location ??= { origin: "https://locodeck.test", hash: "" };
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
 const { chooser } = await import("../public/js/views/choose.js");
 const { readTags, writeTags, tagProblem, sameTag } = await import("../public/js/views/tags.js");
-const { exportName } = await import("../public/js/views/io.js");
+const { exportName } = await import("../public/js/views/formats.js");
 const { byWhom, saysDone, saysRenamed } = await import("../public/js/views/undo.js");
 const { parseTagFilter } = await import("../worker/key-tags.ts");
 
