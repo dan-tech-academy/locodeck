@@ -78,7 +78,8 @@
     // most login codes the instance may email in 24 hours; 0 turns signing in with a code off
     "CODE_EMAIL_DAILY_LIMIT": "200",
     // most emails the instance may send per UTC day to people who are named or answered in a comment;
-    // 0 turns them off, and past it people are told at the bell alone
+    // 0 turns them off, and past it people are told at the bell alone. Cloudflare counts all email of the
+    // account against one daily quota: set this lower where the quota is small, so that login codes still go out
     "NOTIFICATION_EMAIL_DAILY_LIMIT": "500"
     // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
     // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see
