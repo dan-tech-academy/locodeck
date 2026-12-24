@@ -1,6 +1,6 @@
 # Texts survive every import, export and translation: 0.5.0
 
-Status: in progress
+Status: live since 2026-12-24, version 0.5.0
 
 Objective: fix issues 39 to 45 and 50, release them as 0.5.0 on https://locodeck.app, and draft the launch posts for Product Hunt and Unikorn for the owner to approve.
 
@@ -34,3 +34,11 @@ Out of scope: posting or drafting anything on Product Hunt or Unikorn, changing 
 - A fuzzy entry is left out and named, as `msgfmt` leaves it out.
 - In nested JSON the shorter key keeps its place and the longer one is written with its dots beside it. Reading that file gives the same two keys.
 - A plural form counts as missing only when a whole number up to 200 needs it, so French and Spanish are not asked for `many`.
+
+## Release record
+
+- Worker version `1a298d23-e082-45ca-b463-22315f75bcb7`; the one before it is `23f850de-a85f-49dd-b042-7e3b070ba43d`. No migration.
+- The whole suite passed on the merged code, 628 of 628. After it only two docs lines and one test changed, and the suites they touch passed again.
+- The isolated review took two rounds. The first found that a push with `--prune` would delete the translations of PO entries with a context, which had been stored under the `msgid` alone. The import now reports those old keys as present, and the PO page says how to move their translations.
+- Checked at the real address, first on the new version without traffic, then for everybody: each fix with a test account that deleted itself, the 50 pages, the two earlier addresses and every link.
+- Left for later, as issues of their own: checks for a lost inline tag, and a key named `__proto__` in a `flat-json` export.
