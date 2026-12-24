@@ -56,7 +56,7 @@ function detectFormat(name) {
 
 // Text files are UTF-8, but Xcode long wrote .strings files in UTF-16, which starts with a mark.
 // `strict` refuses other encodings, whose letters would come out wrong.
-async function textOf(file, strict = false) {
+export async function textOf(file, strict = false) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const mark = `${bytes[0]} ${bytes[1]}`;
   try {

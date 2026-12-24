@@ -1,5 +1,5 @@
-// What several project views share: names of languages, the languages to pick from, checks in words,
-// filling with machine translation, and loading the project a page is about.
+// What several project views share: names of languages, the languages to pick from, filling with machine
+// translation, and loading the project a page is about.
 import { api, projectPath, enc } from "../api.js";
 import { getProject, ensureListed, invalidateProject } from "../session.js";
 import { fmtNumber, fold, html, plural, setHtml, slugify } from "../ui/dom.js";
@@ -228,47 +228,6 @@ export async function addString(slug, { key = "", text = "", ...rest }) {
   }
 }
 
-// ---------- checks ----------
-
-// What a check found, in two or three words (GET /qa).
-export function slipText(issue) {
-  const d = String(issue?.detail || "");
-  switch (issue?.code) {
-    case "missing_placeholder":
-      return `${d} missing`;
-    case "extra_placeholder":
-      return `${d} extra`;
-    case "malformed_text":
-      return "Broken syntax";
-    case "missing_plural_form":
-      return `${d} form missing`;
-    case "unknown_plural_form":
-      return `Unknown form ${d}`;
-    case "brace_mismatch":
-      return "Braces don’t match";
-    case "trailing_space_mismatch":
-      return /missing/i.test(d) ? "Space missing at the end" : "Space at the end";
-    case "length_outlier": {
-      const m = d.match(/(\d+) chars vs source (\d+)/);
-      return m ? (Number(m[1]) > Number(m[2]) ? "Much longer" : "Much shorter") : "Odd length";
-    }
-    default:
-      return d || String(issue?.code || "");
-  }
-}
-
-// Everything the checks find in what a language has so far. A string without a translation is work to
-// do, not a slip, so those are left out.
-export async function findSlips(slug, tag, signal) {
-  const found = [];
-  for (let cursor = ""; cursor !== null; ) {
-    const page = await api(projectPath(slug, `/qa?language=${enc(tag)}&missing=0&limit=200${cursor ? `&cursor=${enc(cursor)}` : ""}`), { signal });
-    found.push(...page.data);
-    cursor = page.next_cursor;
-  }
-  return found;
-}
-
 // ---------- filling with machine translation ----------
 
 // A daily limit that is used up. Two of them can stop the machine, with the same code: the characters
@@ -380,6 +339,16 @@ export async function fillLanguage(slug, tag, { missing = 100, only = "", signal
   return failed;
 }
 
+// What there is to say of texts that were filled: some were approved before and came from the memory, not
+// from AI, and some had no answer.
+export const saysFilled = (filled, remembered, failed) =>
+  [
+    remembered ? `${remembered === filled ? "All" : fmtNumber(remembered)} from the memory` : "",
+    failed ? `${plural(failed, "text stays", "texts stay")} missing, as the AI had no answer` : "",
+  ]
+    .filter(Boolean)
+    .join(". ");
+
 // Fills the gaps of several languages, one after the other, in one namespace or in all of them.
 // `queue` holds the languages still to do, the first of them at work; `mode` is "run" while it goes
 // on, "stopping" while the last request is still being answered, and "" when there is nothing to do;
@@ -407,6 +376,7 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
     let failed = 0;
     const action = {};
     const sum = { changed: 0, stopped: false, error: null };
+    let remembered = 0;
     while (queue.length) {
       const tag = queue[0];
       const only = within.get(tag);
@@ -418,6 +388,7 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
           keepGoing: () => !stopping && !signal.aborted,
           onStep: (res) => {
             sum.changed += res.translated;
+            remembered += res.from_memory || 0;
             if (!signal.aborted && missing(tag) !== null) onStep(tag, res);
           },
           onWait: (on) => {
@@ -445,7 +416,7 @@ export function languageFiller({ slug, signal, missing, onStep, onChange, onStuc
     // of a page that was left only what it did is still news
     if (signal.aborted && !sum.error?.told) sum.error = null;
     if (sum.changed || !signal.aborted) {
-      outcome({ ...sum, operation: action.operation }, { slug, action: "translate", detail: failed ? `${plural(failed, "text stays", "texts stay")} missing, as the AI had no answer` : "", show });
+      outcome({ ...sum, operation: action.operation }, { slug, action: "translate", detail: saysFilled(sum.changed, remembered, failed), show });
     }
     if (!signal.aborted) await onEnd();
   };

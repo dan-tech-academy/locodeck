@@ -44,6 +44,7 @@ defineRoute("/p/:slug", view("overview"), { section: "project" });
 // the languages are on the project's page
 defineRoute("/p/:slug/languages", view("overview"), { section: "project" });
 defineRoute("/p/:slug/translations", view("translations"), { section: "strings" });
+defineRoute("/p/:slug/checks", view("checks"), { section: "strings" });
 defineRoute("/p/:slug/glossary", view("glossary"), { section: "strings" });
 defineRoute("/p/:slug/trash", view("trash"), { section: "strings" });
 defineRoute("/p/:slug/io", view("io"), { section: "files" });
@@ -57,6 +58,7 @@ defineRoute("/developers", view("developers"), { section: "connect" });
 defineRoute("/developers/:tab", view("developers"), { section: "connect" });
 defineRoute("/api", view("api-reference"), { section: "connect" });
 defineRoute("/api/:operationId", view("api-reference"), { section: "connect" });
+defineRoute("/memory", view("memory"), { section: "memory" });
 defineRoute("/billing", view("billing"), { section: "plan" });
 defineRoute("/sign-in", view("sign-in"), { section: "sign-in" });
 defineRoute("/connect/:provider", view("connect"), { layout: "bare" });

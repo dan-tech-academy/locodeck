@@ -8,13 +8,15 @@ import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
-import { announce, chip, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
-import { isPlanLimit } from "../plans.js";
+import { announce, bones, copyText, coverageParts, emptyState, errorBox, errorState, fieldError, pageBar, setBusy, showFormError } from "../ui/widgets.js";
+import { isPlanLimit, parseWholeNumber } from "../plans.js";
 import { may, mayWrite, writable } from "../rights.js";
-import { addString, composing, fillAllMarkup, fillAllState, findSlips, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, patiently, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
+import { addString, composing, fillAllMarkup, fillAllState, keyFor, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, patiently, sameAsTag, swapControl, withHoles, wordsIn } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
 import { bulkBar } from "./bulk.js";
 import { chooser, paintTopBox, pickBox, topBox } from "./choose.js";
+import { checkName, findingLine, ignoreFinding, openFindings } from "./findings.js";
+import { findMatches } from "./matches.js";
 import { stringEditor } from "./string-editor.js";
 import { firstPicture, picturesDialog } from "./string-pictures.js";
 import { filterChips, openTagFilter, projectTags, readTags, sameTag, sameTags, tagChips, tagField, writeTags } from "./tags.js";
@@ -25,6 +27,14 @@ const PAGE = 100;
 const MOST_SHOWN = 10;
 // languages to switch on and off beside the title; a project with more keeps the others in a menu
 const DECK = 8;
+// how many strings are looked through at once for those with something to fix
+const LOOKED_THROUGH = 200;
+// whoever goes from string to string does not wait for the memory, so it is not asked at once
+const MEMORY_MS = 250;
+// what a text can hold
+const MOST_CHARS = 100_000;
+// how far down the page has to go on, so that scrolling can make up for what comes in above an open text
+const ROOM_TO_SCROLL = 120;
 // how wide a cell opens when its column is narrower, and the most of the row it takes for that
 const OPEN_WIDTH = 460;
 const OPEN_SHARE = 0.62;
@@ -34,13 +44,14 @@ const FILTERS = [
   { id: "missing", name: "Missing", icon: "plus", query: "&missing=1", none: "Nothing missing" },
   { id: "review", name: "Review", icon: "eye", query: "&state=translated", none: "Nothing to review" },
   { id: "done", name: "Done", icon: "check-double", query: "&state=reviewed", none: "Nothing approved yet" },
+  { id: "fix", name: "To fix", icon: "wrench", query: "", none: "Nothing to fix" },
 ];
 // whether a cell is one the filter asks for
 const unreviewed = (state) => state === "translated" || state === "machine";
 const FITS = { all: () => true, missing: (state) => state === "missing", review: unreviewed, done: (state) => state === "reviewed" };
 const STATE_FILTER = { untranslated: "missing", translated: "review", reviewed: "done" };
 const STATES = { review: "translated", done: "reviewed" };
-const filterOf = (query) => (query.get("missing") === "1" ? "missing" : STATE_FILTER[query.get("state")] || "all");
+const filterOf = (query) => (query.get("missing") === "1" ? "missing" : query.get("fix") ? "fix" : STATE_FILTER[query.get("state")] || "all");
 
 // where the keyboard goes in a string that has no better place for it: its text
 const FIRST = '[data-nav="text"]';
@@ -112,6 +123,8 @@ export async function render(ctx) {
 
   let q = (ctx.query.get("q") || "").trim();
   let filter = filterOf(ctx.query);
+  // the one check whose findings are shown, when the filter is for what there is to fix
+  let only = filter === "fix" && ctx.query.get("fix") !== "1" ? ctx.query.get("fix") : "";
   let tagged = readTags(ctx.query.get("tag"));
 
   // ---------- strings ----------
@@ -127,9 +140,6 @@ export async function render(ctx) {
   // when this page last stored a text, so an answer that was already under way does not undo it
   const stored = new WeakMap();
   const markStored = (row, what) => stored.set(row, { ...stored.get(row), [what]: Date.now() });
-  // what the checks found: language → "namespace\nkey" → issues
-  const slips = new Map();
-  const slipsFor = (row, tag) => slips.get(tag)?.get(`${row.namespace}\n${row.key}`) || [];
   // the project's words, all of them: an open text is searched for them
   let glossary = [];
   const wordsFor = (row, tag) => (tag === base.tag ? [] : wordsIn(row.base_text, glossary, tag));
@@ -156,6 +166,14 @@ export async function render(ctx) {
     if (!tr?.text) return "missing";
     return tr.state === "reviewed" ? "reviewed" : tr.mt ? "machine" : "translated";
   };
+  // what the checks found and nobody ignored: that of the one check that is shown, then errors
+  const slipsFor = (row, tag) => {
+    const found = textOf(row, tag) ? openFindings(row.issues?.[tag]) : [];
+    return only ? [...found.filter((it) => it.code === only), ...found.filter((it) => it.code !== only)] : found;
+  };
+  // the state of a base text is in no list, so it is not known
+  const dataOf = (row, tag) =>
+    tag === base.tag ? { text: textOf(row, tag), state: "translated", mt: 0, unknown: Boolean(row.base_text) } : row.translations[tag] || { text: "", state: "untranslated", mt: 0 };
   const keyPath = (row) => projectPath(slug, `/keys/${enc(row.key)}?namespace=${enc(row.namespace)}`);
   // whether the figures on the page are about this string too
   const counted = (row) => !ns || row.namespace === ns;
@@ -171,6 +189,7 @@ export async function render(ctx) {
     html`${pageBar({
       title: "Strings",
       before: html`<div class="bar__ways">
+        <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/checks" aria-label="Checks" data-tip="Checks">${icon("shield-check")}</a>
         <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/glossary" aria-label="Glossary" data-tip="Glossary">${icon("book-open")}</a>
         <button type="button" class="btn btn--text btn--icon" data-action="lately" aria-haspopup="dialog" aria-expanded="false" aria-label="Last actions" data-tip="Last actions">${icon("history")}</button>
         <a class="btn btn--text btn--icon" href="#/p/${enc(slug)}/trash" aria-label="Trash" data-tip="Trash">${icon("trash")}</a>
@@ -228,14 +247,14 @@ export async function render(ctx) {
       btn.querySelector(".wave").style.setProperty("--level", level);
     }
   };
-  // the namespace and the tags that the list is held to
+  // the namespace, the tags and the check that the list is held to
   const paintHeld = () => {
     const slot = $("[data-held]");
-    const now = JSON.stringify([ns, tagged]);
+    const now = JSON.stringify([ns, tagged, only]);
     if (slot.dataset.now === now) return;
     slot.dataset.now = now;
-    slot.hidden = !ns && !tagged.length;
-    setHtml(slot, html`${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="Only ${ns}, show all">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
+    slot.hidden = !ns && !tagged.length && !only;
+    setHtml(slot, html`${only ? html`<button type="button" class="held" data-action="check-off" aria-label="Only ${checkName(only)}, show all there is to fix">${icon("wrench")}<span class="truncate">${checkName(only)}</span>${icon("x")}</button>` : ""}${ns ? html`<button type="button" class="held" data-action="namespace-off" aria-label="Only ${ns}, show all">${icon("folder")}<span class="truncate">${ns}</span>${icon("x")}</button>` : ""}${filterChips(tagged)}`);
   };
   // The figures of what is on the page: the water in the languages, the filters and the loud button. The
   // server has them for a namespace, and not for a search or tags: then the filters say no number.
@@ -248,8 +267,10 @@ export async function render(ctx) {
     for (const btn of ctx.root.querySelectorAll("[data-filter]")) {
       btn.setAttribute("aria-pressed", String(btn.dataset.filter === filter));
       const count = btn.querySelector(".count");
-      count.textContent = fmtNumber(counts[btn.dataset.filter]);
-      count.hidden = Boolean(q || tagged.length);
+      // what there is to fix is known only once every string was looked at
+      const known = counts[btn.dataset.filter];
+      count.textContent = known === undefined ? "" : fmtNumber(known);
+      count.hidden = known === undefined || Boolean(q || tagged.length);
     }
     const slot = $("[data-all]");
     const mine = fillable();
@@ -278,13 +299,14 @@ export async function render(ctx) {
   const sourceMarkup = (row, picture, tag, words) => html`${pickBox({ on: choice.has(row), label: row.key, attrs: html`data-nav="pick" data-action="pick" tabindex="-1"` })}<div class="src__say">
       <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="Show only ${row.namespace}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
       <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span class="${tag ? langClass(tag) : ""}" lang="${base.tag}" dir="auto">${withHoles(row.base_text, markWords(words, found))}</span>` : html`<span class="muted">No text yet</span>`}</button>
+      ${findingLine(slipsFor(row, base.tag))}
       ${row.description ? html`<span class="src__note">${row.description}</span>` : ""}
       ${tagChips(row.tags, { filter: tagged, all: unfolded.has(row.key_id) })}
     </div>
     <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${row.key}">${icon("more-horizontal")}</button>
     ${picture ? html`<button type="button" class="thumb" data-nav="picture" data-action="pictures" tabindex="-1" aria-label="Pictures of ${row.key}"><img src="${picture}" alt="" /></button>` : ""}`;
 
-  const cellMarkup = (row, tag, { state, slip, waiting, arrived }) => {
+  const cellMarkup = (row, tag, { state, slips, waiting, arrived }) => {
     if (state === "loading") return html`<div class="cell bone"></div>`;
     const text = textOf(row, tag);
     const look = state === "missing" ? " is-missing" : state === "reviewed" ? " is-done" : "";
@@ -294,8 +316,8 @@ export async function render(ctx) {
     }
     return html`<button type="button" class="cell ${langClass(tag)}${look}${long(text)}${arrived ? " is-new" : ""}" data-nav="${tag}" data-action="open" tabindex="-1">
       <span class="sr-only">${languageName(tag)}, ${SAY[state]}${text ? ": " : ""}</span>
-      ${text ? html`<span class="cell__text" lang="${tag}" dir="auto">${withHoles(text, found)}</span>` : waiting ? html`<span class="wiggle" aria-hidden="true"></span>` : html`<span aria-hidden="true">Missing</span>`}
-      <span class="cell__end">${slip ? chip(slip, "warn") : ""}<span aria-hidden="true">${tag.toUpperCase()}</span>${icon(waiting && !text ? "sparkle" : MARKS[state])}</span>
+      ${text ? html`<span class="cell__say"><span class="cell__text" lang="${tag}" dir="auto">${withHoles(text, found)}</span>${findingLine(slips)}</span>` : waiting ? html`<span class="wiggle" aria-hidden="true"></span>` : html`<span aria-hidden="true">Missing</span>`}
+      <span class="cell__end"><span aria-hidden="true">${tag.toUpperCase()}</span>${icon(waiting && !text ? "sparkle" : MARKS[state])}</span>
     </button>`;
   };
 
@@ -333,7 +355,7 @@ export async function render(ctx) {
     const picture = editing ? pictures.get(row.key_id) || "" : "";
     const words = editing ? wordsFor(row, editing) : [];
     if (editing !== base.tag) {
-      draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id)], () => sourceMarkup(row, picture, editing, words));
+      draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words, row.tags, tagged, unfolded.has(row.key_id), slipsFor(row, base.tag)], () => sourceMarkup(row, picture, editing, words));
     }
     paintPick(row, line);
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
@@ -345,8 +367,7 @@ export async function render(ctx) {
       last = slot;
       if (editing === tag) continue;
       const state = stateOf(row, tag);
-      const [issue] = slipsFor(row, tag);
-      const shows = { state, slip: issue && textOf(row, tag) ? slipText(issue) : "", waiting: waits.has(row.key_id) };
+      const shows = { state, slips: slipsFor(row, tag), waiting: waits.has(row.key_id) };
       const arrived = state === "machine" && slot.dataset.state === "missing";
       slot.dataset.state = state;
       draw(slot, [shows, textOf(row, tag), q], () => cellMarkup(row, tag, { ...shows, arrived }));
@@ -408,8 +429,11 @@ export async function render(ctx) {
         onKeys: () => ctx.rerender(),
       });
       if (!$("[data-new] form")) openNew({ focus: false });
+    } else if (cursor) {
+      // nothing so far, and there is more to look through
+      if (!slot.querySelector(".bones")) setHtml(slot, bones(4));
     } else {
-      const done = !q && !tagged.length && FILTERS.find((f) => f.id === filter)?.none;
+      const done = !q && !tagged.length && !only && FILTERS.find((f) => f.id === filter)?.none;
       setHtml(
         slot,
         emptyState({
@@ -425,6 +449,9 @@ export async function render(ctx) {
   const paintMore = () => {
     const slot = $("[data-more]");
     slot.hidden = !cursor;
+    // what there is to fix comes in while the strings are looked through
+    if (slot.dataset.of !== filter) setHtml(slot.firstElementChild, filter === "fix" ? html`<span class="spinner" aria-hidden="true"></span><span>Looking for more</span>` : "More");
+    slot.dataset.of = filter;
     // asking anew makes the observer answer again when the end is still in view
     ending.unobserve(slot);
     if (cursor) ending.observe(slot);
@@ -467,6 +494,25 @@ export async function render(ctx) {
     ...(STATES[filter] ? { state: STATES[filter] } : {}),
     ...(looksAtTexts() ? { languages: looked() } : {}),
   });
+  // What reads a page of the list with what the checks found, `from` where the one before ended. For what there
+  // is to fix the strings are looked through twice, for errors and then for warnings, a limited number at a
+  // time: a page can hold few strings or none while there are more to come. Where it goes on says in which
+  // round that is.
+  const pageReader = () => {
+    const path = listPaths();
+    if (filter !== "fix") return (size, from, signal) => api(`${path(size, from)}&checks=1`, { signal });
+    const [code, tags] = [only, looked()];
+    const has = (r, severity) => tags.some((tag) => openFindings(r.issues?.[tag], code).some((it) => it.severity === severity));
+    return async (_, from, signal) => {
+      const round = from.startsWith("warning:") ? "warning" : "error";
+      const page = await api(`${path(LOOKED_THROUGH, from.slice(round.length + 1))}&checks=1&findings=${round}${code ? `&codes=${enc(code)}` : ""}`, { signal });
+      return {
+        // one with both was there in the first round
+        data: page.data.filter((r) => has(r, round) && (round === "error" || !has(r, "error"))),
+        next_cursor: page.next_cursor ? `${round}:${page.next_cursor}` : round === "error" ? "warning:" : null,
+      };
+    };
+  };
   let listing = null;
   ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
 
@@ -477,8 +523,10 @@ export async function render(ctx) {
     const request = new AbortController();
     listing = request;
     const askedAt = Date.now();
-    const want = how === "again" ? Math.max(rows.length, PAGE) : PAGE;
-    const path = listPaths();
+    // what there is to fix is shown as it is found
+    const least = filter === "fix" ? 0 : PAGE;
+    const want = how === "again" ? Math.max(rows.length, least) : least;
+    const read = pageReader();
     const got = [];
     let next = how === "more" ? cursor : "";
     $("[data-loading]").hidden = false;
@@ -487,7 +535,7 @@ export async function render(ctx) {
       do {
         const size = Math.min(200, Math.max(PAGE, want - got.length));
         // an action on many strings can use up what one may ask in ten seconds
-        const page = await patiently(() => api(path(size, next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        const page = await patiently(() => read(size, next, request.signal), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor || "";
@@ -527,9 +575,13 @@ export async function render(ctx) {
     }
     const at = stored.get(row) || {};
     const older = (what) => at[what] >= askedAt;
-    for (const [tag, tr] of Object.entries(r.translations)) if (!older(tag)) row.translations[tag] = tr;
+    for (const [tag, tr] of Object.entries(r.translations)) {
+      if (older(tag)) continue;
+      row.translations[tag] = tr;
+      row.issues = { ...row.issues, [tag]: r.issues?.[tag] || [] };
+    }
     if (!older(base.tag)) row.base_text = r.base_text;
-    if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, tags: r.tags });
+    if (!older("key")) Object.assign(row, { key: r.key, namespace: r.namespace, description: r.description, max_length: r.max_length, tags: r.tags });
     return row;
   };
   // The strings that somebody is at: they stay whatever the filter says of them now, or what is typed
@@ -551,36 +603,41 @@ export async function render(ctx) {
       choice.keep();
     }
     paint();
+    // an undo can have brought back what the open text was before
+    open?.editor.renew(dataOf(open.row, open.tag));
+    open?.editor.check(slipsFor(open.row, open.tag));
     const found = listed().length;
-    if (how === "new") announce(found === 1 ? "1 string" : `${fmtNumber(found)}${cursor ? " and more" : ""} strings`);
+    if (how === "new" && (found || !cursor)) announce(found === 1 ? "1 string" : `${fmtNumber(found)}${cursor ? " and more" : ""} strings`);
   };
-  // One string as the server has it now.
-  const loadRow = async (row, tags = shown) => {
-    const askedAt = Date.now();
-    const { data } = await api(projectPath(slug, `/translations/matrix?languages=${enc((tags.length ? tags : [base.tag]).join(","))}&namespace=${enc(row.namespace)}&q=${enc(row.key)}&limit=200`), { signal: ctx.signal });
-    const now = data.find((r) => r.key_id === row.key_id);
-    if (now) merge(now, askedAt);
-    return now || null;
-  };
-  // The string of that name. More strings than the first page holds can show the same text, so one that
-  // is not there is looked for by itself and stands first.
-  const stringNamed = async (key, namespace) => {
-    const it = (r) => r.key === key && r.namespace === namespace;
-    if (rows.some(it)) return rows.find(it);
+  // The first string with these letters in its key that `fits`, as the server has it now, or null. More of
+  // them than a page holds can have the same letters.
+  const readString = async (tags, namespace, letters, fits) => {
     for (let from = ""; from !== null; ) {
-      const askedAt = Date.now();
-      const page = await api(projectPath(slug, `/translations/matrix?languages=${enc((shown.length ? shown : [base.tag]).join(","))}&namespace=${enc(namespace)}&q=${enc(key)}&limit=200${from ? `&cursor=${enc(from)}` : ""}`), { signal: ctx.signal });
-      const now = page.data.find(it);
-      if (now) {
-        const row = merge(now, askedAt);
-        rows.unshift(row);
-        beside.add(row);
-        paint();
-        return row;
-      }
+      const page = await api(projectPath(slug, `/translations/matrix?languages=${enc((tags.length ? tags : [base.tag]).join(","))}&checks=1&namespace=${enc(namespace)}&q=${enc(letters)}&limit=200${from ? `&cursor=${enc(from)}` : ""}`), { signal: ctx.signal });
+      const now = page.data.find(fits);
+      if (now) return now;
       from = page.next_cursor;
     }
     return null;
+  };
+  const loadRow = async (row, tags = shown) => {
+    const askedAt = Date.now();
+    const now = await readString(tags, row.namespace, row.key, (r) => r.key_id === row.key_id);
+    if (now) merge(now, askedAt);
+    return now;
+  };
+  // The string of that name. One that is not in the list is looked for by itself and stands first.
+  const stringNamed = async (key, namespace) => {
+    const it = (r) => r.key === key && r.namespace === namespace;
+    if (rows.some(it)) return rows.find(it);
+    const askedAt = Date.now();
+    const now = await readString(shown, namespace, key, it);
+    if (!now) return null;
+    const row = merge(now, askedAt);
+    rows.unshift(row);
+    beside.add(row);
+    paint();
+    return row;
   };
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
@@ -607,28 +664,52 @@ export async function render(ctx) {
   };
   const refreshStatsSoon = debounce(refreshStats, 800);
 
-  const loadSlips = async (tags) => {
+  // What the checks find in a text that was just stored, and what fills by itself, is drawn without moving the
+  // text that somebody types in meanwhile, further down: the page scrolls along, and where it cannot, this
+  // waits until that text is closed.
+  const toDraw = new Set();
+  const drawFound = (row) => {
+    const line = lines.get(row.key_id);
+    if (!line) return;
+    const typing = open && open.row !== row ? open.editor.el : null;
+    const top = typing?.getBoundingClientRect().top;
+    if (typing && line.getBoundingClientRect().top < top && document.documentElement.scrollHeight - innerHeight - scrollY < ROOM_TO_SCROLL) {
+      toDraw.add(row);
+      return;
+    }
+    paintRow(row);
+    if (typing) window.scrollBy(0, typing.getBoundingClientRect().top - top);
+    holdTab();
+  };
+  const drawWaiting = () => {
+    for (const row of toDraw) if (lines.has(row.key_id)) paintRow(row);
+    toDraw.clear();
+  };
+  // strings that were stored, each with the languages to ask the checks about
+  const toCheck = new Map();
+  const checkStored = debounce(async () => {
+    const list = [...toCheck];
+    toCheck.clear();
     await Promise.all(
-      tags.map(async (tag) => {
+      list.map(async ([row, tags]) => {
         try {
-          const list = await findSlips(slug, tag, ctx.signal);
-          slips.set(tag, new Map(list.map((item) => [`${item.namespace}\n${item.key}`, item.issues])));
+          const all = [...tags];
+          for (let i = 0; i < all.length; i += MOST_SHOWN) await patiently(() => loadRow(row, all.slice(i, i + MOST_SHOWN)), { going: () => !ctx.signal.aborted });
         } catch {
           // without the checks the strings are still there to read
+          return;
         }
+        if (ctx.signal.aborted) return;
+        drawFound(row);
+        if (open?.row === row) open.editor.check(slipsFor(row, open.tag));
       }),
     );
+  }, 300);
+  const checkSoon = (row, tags) => {
     if (ctx.signal.aborted) return;
-    for (const row of rows) paintRow(row);
-    holdTab();
-    open?.editor.check(slipsFor(open.row, open.tag));
+    toCheck.set(row, new Set([...(toCheck.get(row) || []), ...tags]));
+    checkStored();
   };
-  const toCheck = new Set();
-  const checkSoon = debounce(() => {
-    const tags = [...toCheck].filter((t) => shown.includes(t));
-    toCheck.clear();
-    if (tags.length && !ctx.signal.aborted) loadSlips(tags);
-  }, 600);
 
   const later = (ms, fn) => {
     const timer = setTimeout(fn, ms);
@@ -664,8 +745,6 @@ export async function render(ctx) {
       paintCounts();
     }
     refreshStatsSoon();
-    for (const t of tag === base.tag ? shown : [tag]) toCheck.add(t);
-    checkSoon();
   };
 
   const store = async (row, tag, text) => {
@@ -678,16 +757,20 @@ export async function render(ctx) {
       // a language the machine could not fill may have something to translate now
       for (const l of stats.languages) l.stuck = false;
     } else row.translations[tag] = now;
+    // what was found in the text before is not said of this one
+    row.issues = { ...row.issues, [tag]: [] };
     changed(row, tag, was);
-    if (tag === base.tag && text && project.auto_mt && targets().length) awaitMachine(row);
+    checkSoon(row, tag === base.tag ? [tag, ...shown] : [tag]);
+    if (tag === base.tag && text && (project.auto_mt || project.memory_fill) && targets().length) awaitFill(row);
     return now;
   };
 
-  // A project can have the machine translate every new text by itself. That happens a moment after the
-  // text is stored, so the gaps show that they are about to fill.
-  const awaitMachine = (row) => {
+  // A project can have every new text filled by itself, from the memory and by the machine, a moment after it
+  // is stored. The machine has something for each gap, so they show that they are about to fill. What the
+  // memory has nobody knows before.
+  const awaitFill = (row) => {
     if (ctx.signal.aborted) return;
-    waits.add(row.key_id);
+    if (project.auto_mt) waits.add(row.key_id);
     const look = async (last) => {
       const before = Object.fromEntries(shown.map((t) => [t, stateOf(row, t)]));
       try {
@@ -697,8 +780,9 @@ export async function render(ctx) {
       }
       if (ctx.signal.aborted) return;
       if (last || !shown.some((t) => stateOf(row, t) === "missing")) waits.delete(row.key_id);
-      if (byId.has(row.key_id)) paintRow(row);
-      holdTab();
+      drawFound(row);
+      // what came in is there to go on with, unless somebody writes already
+      if (open?.row === row) open.editor.renew(dataOf(row, open.tag));
       if (shown.some((t) => stateOf(row, t) !== before[t])) refreshStatsSoon();
     };
     later(2500, () => look(false));
@@ -720,16 +804,38 @@ export async function render(ctx) {
     const was = stateOf(row, tag);
     let res;
     try {
-      res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace: row.namespace, keys: [row.key] } });
+      // the memory may have filled it meanwhile, which costs nothing and stays
+      res = await api(projectPath(slug, "/translate"), { method: "POST", body: { language: tag, namespace: row.namespace, keys: [row.key], only_missing: true } });
     } catch (err) {
       if (isPlanLimit(err)) throw err;
       const m = mtErrorMessage(err);
       throw new Error(`${m.title}. ${m.detail}`);
     }
-    if (!res.translated) throw new Error("The AI has no answer for this one.");
     await loadRow(row, [tag]);
+    if (!res.translated && !textOf(row, tag)) throw new Error("The AI has no answer for this one.");
     changed(row, tag, was);
     return row.translations[tag];
+  };
+
+  // Puts right what one check finds in a text, where there is one right answer.
+  const fixOne = async (row, tag, code) => {
+    const was = stateOf(row, tag);
+    const res = await api(projectPath(slug, "/bulk"), { method: "POST", body: { action: "fix", codes: [code], languages: [tag], keys: [{ namespace: row.namespace, key: row.key }] } });
+    await loadRow(row, [tag]);
+    changed(row, tag, was);
+    // the translations are checked against the base text
+    if (tag === base.tag) checkSoon(row, shown);
+    if (open?.row === row && open.tag === tag) open.editor.check(slipsFor(row, tag));
+    if (res.changed) doneMessage("Put right", { detail: checkName(code), slug, action: "fix", operation: res.operation, changed: res.changed });
+    else toast("Nothing to fix any more", { type: "info" });
+    return dataOf(row, tag);
+  };
+  const ignoreOne = async (row, tag, finding) => {
+    await ignoreFinding(slug, row, tag, finding);
+    await loadRow(row, [tag]);
+    if (ctx.signal.aborted) return;
+    drawFound(row);
+    if (open?.row === row && open.tag === tag) open.editor.check(slipsFor(row, tag));
   };
 
   const filler = languageFiller({
@@ -741,7 +847,8 @@ export async function render(ctx) {
       if (!counted(res)) return;
       const l = find(tag);
       l.translated = (l.translated || 0) + res.translated;
-      l.machine = (l.machine || 0) + res.translated;
+      // what the memory had is nothing that AI wrote
+      l.machine = (l.machine || 0) + res.translated - (res.from_memory || 0);
       paintCounts();
       if (res.translated) load("again");
     },
@@ -750,7 +857,6 @@ export async function render(ctx) {
     },
     onEnd: async () => {
       await Promise.all([refreshStats(), load("again")]);
-      loadSlips(shown);
       recountChoice();
     },
     show: (how, job) => bulk.show(how, job),
@@ -780,12 +886,13 @@ export async function render(ctx) {
   };
 
   // What comes after a string is done: the next gap in the same language after filling one, the next
-  // one that waits after approving one.
-  const nextAfter = ({ row, tag, was }, how) => {
+  // one that waits after approving one, and in the list of what there is to fix the next of those.
+  const nextAfter = ({ row, tag, was, flawed }, how) => {
     const filled = was === "missing" && how !== "leave" && how !== "cancel";
     const approved = how === "approve" && was !== "reviewed" && tag !== base.tag;
-    if (!filled && !approved) return null;
-    const fits = filled ? (r) => stateOf(r, tag) === "missing" && (tag === base.tag || r.base_text) : (r) => unreviewed(stateOf(r, tag));
+    const mended = filter === "fix" && flawed && how === "save";
+    if (!filled && !approved && !mended) return null;
+    const fits = mended ? (r) => slipsFor(r, tag).length > 0 : filled ? (r) => stateOf(r, tag) === "missing" && (tag === base.tag || r.base_text) : (r) => unreviewed(stateOf(r, tag));
     return rows.slice(rows.indexOf(row) + 1).find(fits) || null;
   };
 
@@ -802,6 +909,7 @@ export async function render(ctx) {
     box.classList.remove("is-open");
     drawn.delete(box);
     paintRow(row);
+    drawWaiting();
     holdTab();
     if (leaving) return;
     const next = writes(tag) && nextAfter(done, how);
@@ -825,10 +933,11 @@ export async function render(ctx) {
       slug,
       row,
       tag,
+      base: base.tag,
       name: langName(find(tag)),
       said: languageName(tag),
       isBase,
-      data: isBase ? { text: textOf(row, tag), state: "translated", mt: 0, unknown: Boolean(row.base_text) } : row.translations[tag] || { text: "", state: "untranslated", mt: 0 },
+      data: dataOf(row, tag),
       slips: slipsFor(row, tag),
       words: wordsFor(row, tag),
       me,
@@ -838,10 +947,23 @@ export async function render(ctx) {
       save: (text) => store(row, tag, text),
       review: (approve) => decide(row, tag, approve),
       fill: isBase ? null : () => translateOne(row, tag),
-      look: async () => (await loadRow(row, [base.tag]))?.translations[base.tag] || { state: "translated", mt: 0 },
+      fix: (code) => fixOne(row, tag, code),
+      ignore: (finding) => ignoreOne(row, tag, finding),
+      recall:
+        isBase || !row.base_text
+          ? null
+          : async (signal) => {
+              await new Promise((resolve) => setTimeout(resolve, MEMORY_MS));
+              return signal.aborted ? [] : findMatches(slug, row, tag, signal);
+            },
+      look: async () => {
+        const now = await loadRow(row, [base.tag]);
+        if (open?.row === row && open.tag === tag) open.editor.check(slipsFor(row, tag));
+        return now?.translations[base.tag] || { state: "translated", mt: 0 };
+      },
       onDone: closed,
     });
-    open = { row, tag, was: stateOf(row, tag), editor };
+    open = { row, tag, was: stateOf(row, tag), flawed: slipsFor(row, tag).length > 0, editor };
     drawn.delete(box);
     box.replaceChildren(editor.el);
     box.classList.add("is-open");
@@ -892,6 +1014,7 @@ export async function render(ctx) {
     <div class="newrow__more">
       <label class="mini-field">Namespace<input name="namespace" value="${row?.namespace || ns || "default"}" maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
       <div data-tags></div>
+      <label class="mini-field">At most<input name="max_length" value="${row?.max_length ?? ""}" placeholder="any" maxlength="9" inputmode="numeric" autocomplete="off" aria-label="At most this many characters" /><span>characters</span></label>
       <label class="mini-field mini-field--text">Note<textarea name="description" rows="1" placeholder="Where it appears" maxlength="1000"></textarea></label>
       ${row ? html`<span class="grow"></span><button type="button" class="btn btn--text" data-cancel>Cancel</button>` : ""}
     </div>
@@ -911,7 +1034,7 @@ export async function render(ctx) {
   const filterTags = () => tagged.filter((f) => !f.not && !f.tag.endsWith("*")).map((f) => f.tag);
   const stringForm = ({ row = null, onSave, onClose }) => {
     const form = el(formMarkup(row));
-    const { key, namespace, description } = form.elements;
+    const { key, namespace, description, max_length } = form.elements;
     // whoever may not write the source language adds strings without a text
     const text = form.elements.text || { value: "" };
     const field = tagField({ tags: row ? row.tags : filterTags(), known: tags.get, quiet: true });
@@ -920,7 +1043,7 @@ export async function render(ctx) {
     const oops = form.querySelector(".oops");
     text.defaultValue = row?.base_text || "";
     description.defaultValue = row?.description || "";
-    const read = () => ({ key: key.value.trim(), text: text.value, namespace: namespace.value.trim() || "default", description: description.value.trim(), tags: field.tags });
+    const read = () => ({ key: key.value.trim(), text: text.value, namespace: namespace.value.trim() || "default", description: description.value.trim(), max_length: max_length.value.trim() ? parseWholeNumber(max_length.value) : null, tags: field.tags });
     // What is stored is what the fields begin with from then on, so the page can tell what was only typed.
     form.stored = (...names) => {
       for (const name of names) if (form.elements[name]) form.elements[name].defaultValue = form.elements[name].value;
@@ -930,7 +1053,7 @@ export async function render(ctx) {
     const was = read();
     form.typed = () => {
       const now = read();
-      return !sameTags(now.tags, was.tags) || ["key", "text", "namespace", "description"].some((name) => now[name] !== was[name]);
+      return !sameTags(now.tags, was.tags) || ["key", "text", "namespace", "description", "max_length"].some((name) => !Object.is(now[name], was[name]));
     };
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -942,6 +1065,10 @@ export async function render(ctx) {
       if (!values.key && (row || !values.text.trim())) {
         const named = row || !writesBase;
         showFormError(form, oops, fieldError(named ? "key" : "text", named ? "Give it a key, like home.buy." : "Type its text first."));
+        return;
+      }
+      if (values.max_length !== null && !(values.max_length >= 1 && values.max_length <= MOST_CHARS)) {
+        showFormError(form, oops, fieldError("max_length", `A whole number from 1 to ${fmtNumber(MOST_CHARS)}.`));
         return;
       }
       setBusy(submit, true);
@@ -997,12 +1124,12 @@ export async function render(ctx) {
     let half = null;
     const form = stringForm({
       onClose: close,
-      onSave: async ({ key, text, namespace, description, tags: given }) => {
+      onSave: async ({ key, text, namespace, description, max_length, tags: given }) => {
         let row = half?.asked === key && half.row.namespace === namespace ? half.row : null;
         if (!row) {
-          const made = await atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}), ...(given.length ? { tags: given } : {}) }));
+          const made = await atKey(addString(slug, { key, text, namespace, ...(description ? { description } : {}), ...(max_length ? { max_length } : {}), ...(given.length ? { tags: given } : {}) }));
           if (given.length) tags.forget();
-          row = { key_id: made.id, namespace: made.namespace, key: made.key, description: made.description || null, tags: made.tags || [], base_text: null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
+          row = { key_id: made.id, namespace: made.namespace, key: made.key, description: made.description || null, max_length: made.max_length ?? null, tags: made.tags || [], base_text: null, translations: Object.fromEntries(shown.map((t) => [t, null])) };
           half = { asked: key, row };
           insert(row);
         }
@@ -1012,6 +1139,8 @@ export async function render(ctx) {
         const sent = Object.entries({ key, text, description }).filter(([name, value]) => (form.elements[name]?.value ?? "").trim() === value.trim());
         for (const [name] of sent) if (form.elements[name]) form.elements[name].value = "";
         if (!form.elements.text?.value) form.elements.key.placeholder = "home.buy";
+        // the limit was that of this string
+        if (max_length !== null) form.elements.max_length.value = "";
         form.stored("namespace", ...sent.map(([name]) => name));
         // whoever leaves the key to the text goes on with the next text
         if (sent.length === 3) form.elements[key || !writesBase ? "key" : "text"].focus({ preventScroll: true });
@@ -1055,7 +1184,7 @@ export async function render(ctx) {
       row,
       onClose: close,
       onSave: async (now, was) => {
-        const body = Object.fromEntries(["key", "namespace", "description"].filter((name) => now[name] !== was[name]).map((name) => [name, now[name]]));
+        const body = Object.fromEntries(["key", "namespace", "description", "max_length"].filter((name) => now[name] !== was[name]).map((name) => [name, now[name]]));
         if (!sameTags(now.tags, was.tags)) body.tags = now.tags;
         if (Object.keys(body).length) {
           const made = await atKey(api(keyPath(row), { method: "PATCH", body }));
@@ -1067,13 +1196,12 @@ export async function render(ctx) {
           }
           // stored now, so trying again after a text that was refused does not send it twice
           Object.assign(was, body);
-          form.stored("key", "namespace", "description");
+          form.stored("key", "namespace", "description", "max_length");
           markStored(row, "key");
           several ||= row.namespace !== "default";
           paintRow(row);
           if (ns && body.namespace) refreshStatsSoon();
-          for (const t of shown) toCheck.add(t);
-          checkSoon();
+          checkSoon(row, shown);
         }
         if (now.text !== was.text) await storeSource(row, now.text);
         close();
@@ -1136,7 +1264,7 @@ export async function render(ctx) {
     signal: ctx.signal,
     choice,
     tags,
-    list: { languages: () => stats.languages, shown: () => shown, rows: () => rows, filter: listFilter, paths: listPaths, more: () => Boolean(cursor) },
+    list: { languages: () => stats.languages, shown: () => shown, rows: () => rows, filter: listFilter, paths: listPaths, more: () => filter !== "fix" && Boolean(cursor), check: () => only },
     settle: () => settle(),
     onChoice: () => {
       paintChoice();
@@ -1172,7 +1300,6 @@ export async function render(ctx) {
     await recountChoice();
     if (ctx.signal.aborted) return;
     paintChoice();
-    loadSlips(shown);
     if (document.activeElement === document.body) (bulk.el.hidden ? tabbed : bulk.el.querySelector("[data-act]"))?.focus({ preventScroll: true });
   };
   const choose = (row, range) => {
@@ -1231,6 +1358,7 @@ export async function render(ctx) {
       namespace: ns,
       missing: filter === "missing" ? "1" : "",
       state: STATES[filter],
+      fix: filter === "fix" ? only || "1" : "",
       tag: writeTags(tagged),
       langs: inAddress ? shown.join(",") || base.tag : "",
       open: "",
@@ -1239,7 +1367,7 @@ export async function render(ctx) {
   const show = async (next) => {
     if (!(await settle())) return;
     if (next.q !== undefined) q = next.q;
-    if (next.filter !== undefined) filter = next.filter;
+    if (next.filter !== undefined) [filter, only] = [next.filter, ""];
     if (next.tagged !== undefined) tagged = next.tagged;
     // another list: what was chosen in the one before is not all in sight any more
     choice.clear();
@@ -1276,8 +1404,8 @@ export async function render(ctx) {
     paintCounts();
     paintRows();
     paintChoice();
-    load("again");
-    if (!on && !slips.has(tag)) loadSlips([tag]);
+    // which strings there are to fix is another question in another language
+    load(filter === "fix" ? "new" : "again");
   };
   const languagesMenu = (btn) =>
     openMenu(btn, {
@@ -1474,6 +1602,10 @@ export async function render(ctx) {
         case "namespace":
           show({ ns: row.namespace });
           break;
+        case "check-off":
+          show({ filter: "fix" });
+          search.focus({ preventScroll: true });
+          break;
         case "namespace-off":
           show({ ns: "" });
           search.focus({ preventScroll: true });
@@ -1521,8 +1653,7 @@ export async function render(ctx) {
   if (namespace) {
     const row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
     if (ctx.signal.aborted) return;
-    if (row) openCell(row, shown.find((t) => FITS[filter](stateOf(row, t))) || shown[0] || base.tag);
+    if (row) openCell(row, shown.find((t) => (filter === "fix" ? slipsFor(row, t).length : FITS[filter](stateOf(row, t)))) || shown[0] || base.tag);
   }
   keepAddress();
-  if (shown.length) loadSlips(shown);
 }

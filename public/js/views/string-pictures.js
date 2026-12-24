@@ -18,10 +18,14 @@ export async function firstPicture(slug, row, signal) {
   return data.length ? apiBlobUrl(picturePath(slug, data[0].id), { signal }) : "";
 }
 
+// What AI saw in it of this text, once it looked: nothing is said of a picture that nobody read yet.
+const seenIn = (p) => (typeof p.seen === "string" ? html`<p class="shot__seen">${icon("sparkle")}<span dir="auto">${p.seen || "This text is not in it"}</span></p>` : "");
+
 const picture = (p, edits) => html`<li class="shot" data-id="${p.id}">
   <div class="shot__frame"><button type="button" class="shot__view" data-view aria-pressed="false" aria-label="${p.filename}, larger"><span class="bone"></span></button>
     ${edits ? html`<button type="button" class="btn btn--sm shot__drop" data-drop aria-label="Delete ${p.filename}">${icon("trash")}<span></span></button>` : ""}</div>
   <p class="shot__about"><b class="truncate">${p.filename}</b><span class="t-label">${fmtBytes(p.size)}, ${timeAgo(p.created_at)}</span></p>
+  ${seenIn(p)}
 </li>`;
 
 // Shows a string's pictures, and to whoever `edits` strings takes new ones and lets go of old ones there.

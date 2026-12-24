@@ -1,0 +1,512 @@
+// The memory of an account: translations from other tools, which stand beside the strings of every project of
+// its owner. They come in as TMX files, are found and deleted here, and everything that the memory has goes out
+// as one file. The texts of the projects are in the memory by themselves, and not in this list.
+import { api, apiText, enc } from "../api.js";
+import { setQuery } from "../router.js";
+import { listProjects, takenBack } from "../session.js";
+import { ownedProjects } from "../team.js";
+import { debounce, downloadText, el, esc, fmtNumber, html, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
+import { langClass, tagLabel, wave } from "../ui/look.js";
+import { openMenu } from "../ui/menu.js";
+import { toast, toastError } from "../ui/toast.js";
+import { announce, emptyState, errorBox, errorState, isAsking, pageBar, setBusy, share, showErrorBox, sure, unask } from "../ui/widgets.js";
+import { chooser, chosenBar, paintTopBox, pickBox, topBox } from "./choose.js";
+import { textOf } from "./io.js";
+import { languageName, patiently } from "./shared.js";
+import { messageBack } from "./undo.js";
+
+const PAGE = 50;
+// what one request lists, and what it deletes
+const MOST_LISTED = 200;
+const MOST_DELETED = 500;
+// what one file may hold: the server takes 10,000 translations and 10 MB
+const MOST_IN_FILE = 5000;
+const MOST_CHARS = 4_000_000;
+
+const markOf = (tag) => html`<i class="may__in ${langClass(tag)}" data-tip="${tagLabel(tag, languageName(tag))}">${tag}</i>`;
+const rowMarkup = (it) => html`<li class="memo" data-id="${it.id}">
+  ${pickBox({ on: false, label: it.source, attrs: html`data-pick` })}
+  <p class="memo__from">${markOf(it.source_language)}<span lang="${it.source_language}" dir="auto">${it.source}</span></p>
+  <p class="memo__text">${markOf(it.language)}<b lang="${it.language}" dir="auto">${it.text}</b></p>
+  <p class="memo__file t-label"><span>${it.file}</span><span>${timeAgo(it.updated_at)}</span></p>
+</li>`;
+
+// ---------- entries as a file ----------
+
+const seg = (tag, text) => `<tuv xml:lang="${esc(tag)}"><seg>${esc(text).replace(/\r/g, "&#13;")}</seg></tuv>`;
+
+/**
+ * Entries as TMX files that POST /v1/memory/import takes, each under the name of the file they came from, so
+ * that what was deleted can come back as it was.
+ */
+export function filesOf(entries) {
+  const files = [];
+  const open = new Map();
+  for (const it of entries) {
+    const unit = `<tu srclang="${esc(it.source_language)}" changedate="${it.updated_at.replace(/\.\d+|[-:]/g, "")}">${seg(it.source_language, it.source)}${seg(it.language, it.text)}</tu>`;
+    let file = open.get(it.file);
+    if (!file || file.units.length === MOST_IN_FILE || file.chars + unit.length > MOST_CHARS) {
+      file = { name: it.file, units: [], chars: 0 };
+      open.set(it.file, file);
+      files.push(file);
+    }
+    file.units.push(unit);
+    file.chars += unit.length;
+  }
+  return files.map(({ name, units }) => ({
+    name,
+    count: units.length,
+    data: `<?xml version="1.0" encoding="UTF-8"?><tmx version="1.4"><header creationtool="locodeck" creationtoolversion="1" segtype="block" o-tmf="locodeck" adminlang="en" srclang="*all*" datatype="plaintext"/><body>${units.join("")}</body></tmx>`,
+  }));
+}
+
+const bring = (body, going = () => true) => patiently(() => api("/v1/memory/import", { method: "POST", body }), { going });
+
+export async function render(ctx) {
+  let q = (ctx.query.get("q") || "").trim();
+  ctx.setTitle("Memory");
+  setHtml(ctx.root, html`${pageBar({ title: "Memory" })}<div class="texts"><ul class="bin" aria-hidden="true">${Array.from({ length: 5 }, () => html`<li class="memo bone"></li>`)}</ul></div>`);
+  const listPaths = () => {
+    const held = q ? `&search=${enc(q)}` : "";
+    return (limit, from = "") => `/v1/memory?limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`;
+  };
+  // the one that the list on the page was read with: the rest of it is read the same way, whatever is typed
+  let path = listPaths();
+  let first;
+  let whole;
+  try {
+    [first, whole] = await Promise.all([api(path(PAGE), { signal: ctx.signal }), q ? api("/v1/memory?limit=1", { signal: ctx.signal }) : null]);
+  } catch (err) {
+    if (!ctx.signal.aborted) setHtml(ctx.root, html`${pageBar({ title: "Memory" })}${errorState(err)}`);
+    return;
+  }
+
+  let items = [];
+  let cursor = null;
+  // how many the search finds, and how many there are of how many an account may have
+  let total = 0;
+  let all = (whole || first).total;
+  const { max } = first;
+  const lines = new Map();
+  const choice = chooser({ idOf: (it) => it.id, shown: () => items });
+
+  setHtml(
+    ctx.root,
+    html`${pageBar({
+      title: "Memory",
+      before: html`<span class="chip chip--big" data-full></span>`,
+      actions: html`<button type="button" class="btn btn--lg" data-out aria-haspopup="menu" aria-expanded="false" aria-label="Save as TMX">${icon("download")}<span>Save as TMX</span></button><button type="button" class="btn btn--primary btn--lg" data-choose>${icon("upload")}<span>Import TMX</span></button>`,
+    })}
+    <input type="file" class="sr-only" tabindex="-1" aria-hidden="true" accept=".tmx,application/x-tmx+xml" multiple data-files />
+    <div class="texts" data-page>
+      <div data-result></div>
+      <div class="tools">${topBox}<label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search the memory" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits></span></label></div>
+      <ul class="bin" aria-label="Translations from files"></ul>
+      <div data-dock></div>
+      <div data-none></div>
+      <div data-more hidden><button type="button" class="btn btn--lg btn--wide" data-next>More</button></div>
+    </div>`,
+  );
+  const $ = (sel) => ctx.root.querySelector(sel);
+  const list = $(".bin");
+  const search = $(".search input");
+  const chooseBtn = $(".bar [data-choose]");
+
+  // ---------- what is on the page ----------
+
+  const paintChoice = () => {
+    for (const it of items) lines.get(it.id).querySelector("[data-pick]").setAttribute("aria-checked", String(choice.has(it)));
+    paintTopBox($('[data-action="pick-shown"]'), choice, items.length);
+    bar.paint({ size: choice.size, everything: choice.everything, total: cursor && choice.state === "all" ? total : 0 });
+  };
+  const paint = () => {
+    const keep = new Set(items.map((it) => it.id));
+    for (const [id, line] of lines) {
+      if (keep.has(id)) continue;
+      line.remove();
+      lines.delete(id);
+    }
+    items.forEach((it, i) => {
+      if (!lines.has(it.id)) lines.set(it.id, el(rowMarkup(it)));
+      if (list.children[i] !== lines.get(it.id)) list.insertBefore(lines.get(it.id), list.children[i] || null);
+    });
+    list.hidden = !items.length;
+    $(".tools").hidden = !items.length && !q;
+    $("[data-hits]").textContent = fmtNumber(total);
+    const full = $("[data-full]");
+    full.hidden = !all;
+    setHtml(full, html`<span class="shape s-cookie12 ${all < max * 0.9 ? "l-mint" : "l-coral"}" aria-hidden="true">${wave(share(all, max), "s")}</span><span><b class="num">${fmtNumber(all)}</b> of ${fmtNumber(max)}</span>`);
+    const more = $("[data-more]");
+    more.hidden = !cursor;
+    ending.unobserve(more);
+    if (cursor) ending.observe(more);
+    const none = $("[data-none]");
+    if (items.length) setHtml(none, "");
+    else if (q) setHtml(none, emptyState({ icon: "search", shape: "cookie12", palette: "violet", title: "No match", actions: html`<button type="button" class="btn btn--lang btn--lg" data-all>Show all</button>` }));
+    else setHtml(none, emptyState({ icon: "library", shape: "cookie12", palette: "amber", title: "Bring what you translated before", text: "It stands beside every string that is like it.", actions: html`<button type="button" class="btn btn--lang btn--lg" data-choose>${icon("upload")}<span>Choose TMX files</span></button>` }));
+    paintChoice();
+  };
+
+  let listing = null;
+  ctx.signal.addEventListener("abort", () => listing?.abort(), { once: true });
+  const load = async (how = "new") => {
+    listing?.abort();
+    const request = new AbortController();
+    listing = request;
+    const want = how === "again" ? Math.max(PAGE, items.length) : PAGE;
+    const reads = how === "more" ? path : listPaths();
+    const got = [];
+    let next = how === "more" ? cursor : "";
+    let count = how === "more" ? total : null;
+    $("[data-loading]").hidden = false;
+    try {
+      do {
+        const page = await patiently(() => api(reads(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal }), { going: () => !request.signal.aborted });
+        if (!page) return;
+        got.push(...page.data);
+        next = page.next_cursor;
+        count ??= page.total;
+      } while (next && got.length < want);
+    } catch (err) {
+      if (request.signal.aborted) return;
+      listing = null;
+      $("[data-loading]").hidden = true;
+      if (how !== "new") {
+        toastError(err, "Didn’t load");
+        return;
+      }
+      [items, cursor, total] = [[], null, 0];
+      choice.clear();
+      paint();
+      setHtml($("[data-none]"), errorState(err));
+      return;
+    }
+    listing = null;
+    $("[data-loading]").hidden = true;
+    total = count;
+    if (!q && how !== "more") all = count;
+    path = reads;
+    // everything was chosen in the list before this one
+    if (how === "new" && choice.everything) choice.clear();
+    take(how === "more" ? [...items, ...got] : got, next);
+    if (how === "new") announce(plural(total, "translation"));
+  };
+  const take = (now, next) => {
+    const seen = new Set();
+    items = now.filter((it) => !seen.has(it.id) && seen.add(it.id));
+    cursor = next;
+    choice.keep();
+    choice.recount(total);
+    paint();
+  };
+  const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !listing && load("more"), { rootMargin: "800px" });
+  ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
+  // how many there are in all, which a list that is searched does not say
+  const reload = async () => {
+    if (q) all = (await api("/v1/memory?limit=1", { signal: ctx.signal }).catch(() => ({ total: all }))).total;
+    if (!ctx.signal.aborted) await load("again");
+  };
+
+  // ---------- deleting ----------
+
+  const bar = chosenBar({
+    label: "Chosen translations",
+    signal: ctx.signal,
+    acts: html`<button type="button" class="act" data-do="drop">${icon("trash")}<span>Delete</span></button>`,
+    onOver: () => {
+      choice.clear();
+      paintChoice();
+      if (document.activeElement === document.body) $('[data-action="pick-shown"]').focus({ preventScroll: true });
+    },
+    onEverything: () => {
+      choice.takeEverything(total);
+      announce(`All ${fmtNumber(total)} chosen`);
+      paintChoice();
+    },
+  });
+  $("[data-dock]").replaceWith(bar.el);
+
+  // What was deleted goes back in as files, also when the page is left meanwhile.
+  const bringBack = async (entries) => {
+    let back = 0;
+    try {
+      const files = filesOf(entries);
+      const send = async ({ step }) => {
+        let done = 0;
+        for (const { name, data, count } of files) {
+          const res = await bring({ name, data, conflict: "keep" });
+          back += res.added;
+          step((done += count));
+        }
+      };
+      await (ctx.signal.aborted || bar.running ? send({ step() {} }) : bar.run({ say: "Taking back", total: entries.length, stop: false, back: true }, send));
+      toast(`${plural(back, "translation")} back`);
+    } finally {
+      await takenBack("");
+    }
+  };
+
+  // The chosen ones are deleted at once and can be taken back. All that a search finds is read first, which
+  // makes them the ones whose number was shown.
+  const drop = async () => {
+    const { turn } = choice;
+    const at = Math.max(0, items.findIndex((it) => choice.has(it)));
+    const everything = choice.everything && cursor;
+    const chosen = choice.everything ? [...items] : choice.items;
+    const [reads, from, most] = [path, cursor, choice.size];
+    const gone = [];
+    let error = null;
+    let ended = false;
+    await bar.run({ say: "Deleting", total: most }, async ({ going, step, wait }) => {
+      try {
+        for (let next = everything ? from : null; next && chosen.length < most; ) {
+          const page = await patiently(() => api(reads(MOST_LISTED, next), { signal: ctx.signal }), { going, onWait: wait });
+          if (!page) return;
+          chosen.push(...page.data);
+          next = page.next_cursor;
+        }
+        const those = chosen.slice(0, most);
+        for (let i = 0; i < those.length; i += MOST_DELETED) {
+          const part = those.slice(i, i + MOST_DELETED);
+          const res = await patiently(() => api("/v1/memory", { method: "DELETE", body: { ids: part.map((it) => it.id) } }), { going, onWait: wait });
+          if (!res) return;
+          gone.push(...part);
+          step(i + part.length, "", those.length);
+        }
+        ended = true;
+      } catch (err) {
+        error = err;
+      }
+    });
+    if (error && !gone.length) toastError(error, "Didn’t delete");
+    else if (gone.length) {
+      messageBack(`${plural(gone.length, "translation")} deleted`, {
+        detail: ended ? "" : error ? `Then it stopped: ${error.message}` : "Stopped before the rest",
+        failed: "Didn’t bring all of it back",
+        back: () => bringBack(gone),
+      });
+    }
+    if (ended && choice.turn === turn) choice.clear();
+    await after(at);
+  };
+  const after = async (at) => {
+    if (ctx.signal.aborted) return;
+    await reload();
+    if (ctx.signal.aborted || document.activeElement !== document.body) return;
+    (list.children[Math.min(at, items.length - 1)]?.querySelector("[data-pick]") || $("[data-none] button") || chooseBtn).focus({ preventScroll: true });
+  };
+  // Everything at once cannot be taken back, so it asks. The number is counted for the question and once more
+  // on the press: when others came in meanwhile it asks again.
+  let asked = 0;
+  const dropAll = async (btn) => {
+    const yes = isAsking(btn);
+    if (yes && !sure(btn)) return;
+    setBusy(btn, true);
+    let now;
+    try {
+      now = (await api("/v1/memory?limit=1", { signal: ctx.signal })).total;
+    } catch (err) {
+      setBusy(btn, false);
+      if (!ctx.signal.aborted) toastError(err, "Didn’t count");
+      return;
+    }
+    if (!yes || now !== asked) {
+      setBusy(btn, false);
+      if (!choice.everything || q) return;
+      asked = now;
+      sure(btn, "Delete everything in the memory", `Delete ${fmtNumber(now)}?`);
+      return;
+    }
+    try {
+      const { deleted } = await api("/v1/memory", { method: "DELETE", body: { all: true } });
+      toast(`${plural(deleted, "translation")} deleted`);
+      choice.clear();
+    } catch (err) {
+      if (!ctx.signal.aborted) toastError(err, "Didn’t delete");
+    }
+    setBusy(btn, false);
+    await after(0);
+  };
+
+  // ---------- files in ----------
+
+  let sending = false;
+  const figure = (n, name) => html`<div><dt>${name}</dt><dd class="num">${fmtNumber(n)}</dd></div>`;
+  // the server says it of one translation
+  const MANY = { is: "are", has: "have", names: "name", stands: "stand" };
+  const says = (n, reason) => (n === 1 ? reason : reason.replace(/^\w+/, (verb) => MANY[verb] || verb));
+  const paintResult = (sum, files) => {
+    const slot = $("[data-result]");
+    const names = files.length === 1 ? files[0].name : plural(files.length, "file");
+    setHtml(
+      slot,
+      html`<section class="tile tile--lang ${sum.error ? "l-coral" : "l-mint"} brought in" aria-label="Import">
+        <div class="set__head"><h2 class="t-head" tabindex="-1">${names}</h2><button type="button" class="btn btn--text btn--icon" data-shut aria-label="Close">${icon("x")}</button></div>
+        ${sum.files ? html`<dl class="tally">${figure(sum.added, "new")}${sum.replaced ? figure(sum.replaced, "changed") : ""}${sum.kept ? figure(sum.kept, "there already") : ""}</dl>` : ""}
+        ${sum.unread.size || sum.unformatted ? html`<ul class="brought__out">${[...sum.unread].map(([reason, n]) => html`<li><b class="num">${fmtNumber(n)}</b> ${says(n, reason)}</li>`)}${sum.unformatted ? html`<li><b class="num">${fmtNumber(sum.unformatted)}</b> came without formatting</li>` : ""}</ul>` : ""}
+        ${errorBox({ box: true })}
+        ${sum.kept && !sum.replaces && !sum.error ? html`<button type="button" class="btn btn--lang btn--lg" data-replace>Take the texts of ${files.length === 1 ? "this file" : "these files"}</button>` : ""}
+      </section>`,
+    );
+    if (sum.error) showErrorBox(slot.querySelector(".oops"), sum.error);
+    slot.querySelector("[data-replace]")?.addEventListener("click", (e) => send(files, { conflict: "replace", btn: e.currentTarget }));
+    slot.querySelector("[data-shut]").addEventListener("click", () => {
+      setHtml(slot, "");
+      chooseBtn.focus({ preventScroll: true });
+    });
+    slot.querySelector("h2").focus({ preventScroll: true });
+    slot.scrollIntoView({ block: "nearest" });
+  };
+  const send = async (files, { conflict = "keep", btn = chooseBtn } = {}) => {
+    if (sending || !files.length) return;
+    if (bar.running) return void toast(`Still ${bar.running.toLowerCase()}`, { type: "info" });
+    sending = true;
+    const sum = { files: 0, added: 0, replaced: 0, kept: 0, unread: new Map(), unformatted: 0, replaces: conflict === "replace", error: null };
+    setBusy(btn, true, "Importing");
+    try {
+      for (const file of files) {
+        if (files.length > 1) setBusy(btn, true, `Importing ${files.indexOf(file) + 1} of ${files.length}`);
+        try {
+          const res = await bring({ name: file.name.slice(0, 200), data: await textOf(file, true), conflict }, () => !ctx.signal.aborted);
+          if (!res) return;
+          sum.files += 1;
+          for (const n of ["added", "replaced", "kept", "unformatted"]) sum[n] += res[n];
+          for (const { reason, count } of res.unread) sum.unread.set(reason, (sum.unread.get(reason) || 0) + count);
+        } catch (err) {
+          // the ones before it are in
+          sum.error = files.length > 1 && !err.told ? Object.assign(new Error(`${file.name}: ${err.message}`), { status: err.status, code: err.code, details: err.details }) : err;
+          break;
+        }
+      }
+    } finally {
+      sending = false;
+      setBusy(btn, false);
+    }
+    if (ctx.signal.aborted) return;
+    paintResult(sum, files);
+    if (sum.added || sum.replaced) await reload();
+  };
+  const files = $("[data-files]");
+  files.addEventListener("change", () => {
+    send([...files.files]);
+    files.value = "";
+  });
+  const page = $("[data-page]");
+  const over = (on) => (e) => {
+    if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+    e.preventDefault();
+    page.classList.toggle("is-over", on);
+  };
+  ctx.root.addEventListener("dragenter", over(true), { signal: ctx.signal });
+  ctx.root.addEventListener("dragover", over(true), { signal: ctx.signal });
+  ctx.root.addEventListener("dragleave", (e) => ctx.root.contains(e.relatedTarget) || over(false)(e), { signal: ctx.signal });
+  ctx.root.addEventListener("drop", (e) => {
+    over(false)(e);
+    send([...(e.dataTransfer?.files || [])]);
+  }, { signal: ctx.signal });
+
+  // ---------- a file out ----------
+
+  const save = async (btn, project = null) => {
+    setBusy(btn, true, "Saving");
+    try {
+      const text = await apiText(`/v1/memory/export${project ? `?project=${enc(project.slug)}` : ""}`, { signal: ctx.signal });
+      const n = text.match(/<tu[\s>]/g)?.length || 0;
+      if (!n) return void toast("Nothing is approved yet", { type: "info", detail: project ? project.name : "" });
+      const name = `${project ? project.slug : "memory"}.tmx`;
+      downloadText(text, name, "application/x-tmx+xml");
+      toast(name, { detail: `${plural(n, "approved text")}` });
+    } catch (err) {
+      if (!ctx.signal.aborted) toastError(err, "Didn’t save");
+    } finally {
+      setBusy(btn, false);
+    }
+  };
+  const openOut = async (btn) => {
+    let projects;
+    try {
+      projects = ownedProjects(await listProjects());
+    } catch (err) {
+      if (!ctx.signal.aborted) toastError(err);
+      return;
+    }
+    if (ctx.signal.aborted) return;
+    openMenu(btn, {
+      align: "end",
+      label: "What goes into the file",
+      search: projects.length > 8,
+      searchPlaceholder: "Name",
+      items: [
+        { label: "Everything approved", icon: "library", onSelect: () => save(btn) },
+        ...projects.map((p) => ({ label: p.name, icon: "deck", keywords: p.slug, onSelect: () => save(btn, p) })),
+      ],
+    });
+  };
+
+  // ---------- presses and keys ----------
+
+  const find = (value) => {
+    if (value === q) return;
+    q = value;
+    unask(bar.el.querySelector('[data-do="drop"]'));
+    setQuery({ q });
+    choice.clear();
+    load("new");
+  };
+  const searchSoon = debounce(() => ctx.signal.aborted || find(search.value.trim()), 200);
+  search.addEventListener("input", searchSoon);
+  search.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !search.value) return;
+    e.preventDefault();
+    search.value = "";
+    searchSoon();
+  });
+  const choose = (btn, range) => {
+    choice.press(items.find((it) => it.id === btn.closest("[data-id]").dataset.id), range);
+    paintChoice();
+    if (range) announce(`${fmtNumber(choice.size)} chosen`);
+  };
+  list.addEventListener("mousedown", (e) => e.shiftKey && e.target.closest("[data-pick]") && e.preventDefault());
+  list.addEventListener("keydown", (e) => {
+    const box = e.target.closest("[data-pick]");
+    if (!box) return;
+    if (e.key === " " && e.shiftKey) {
+      e.preventDefault();
+      choose(box, true);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const line = box.closest(".memo");
+      (e.key === "ArrowDown" ? line.nextElementSibling : line.previousElementSibling)?.querySelector("[data-pick]").focus();
+    }
+  });
+  ctx.root.addEventListener(
+    "click",
+    (e) => {
+      const btn = e.target.closest?.("button");
+      if (!btn || btn.disabled) return;
+      if ("pick" in btn.dataset) choose(btn, e.shiftKey);
+      else if (btn.dataset.action === "pick-shown") {
+        choice.flipShown();
+        paintChoice();
+        announce(choice.size ? `${fmtNumber(choice.size)} chosen` : "None chosen");
+      } else if ("choose" in btn.dataset) files.click();
+      else if ("out" in btn.dataset) openOut(btn);
+      else if ("next" in btn.dataset) load("more");
+      else if ("all" in btn.dataset) {
+        search.value = "";
+        find("");
+        search.focus({ preventScroll: true });
+      } else if (btn.dataset.do === "drop" && !bar.running) {
+        if (choice.everything && !q) dropAll(btn);
+        else drop();
+      }
+    },
+    { signal: ctx.signal },
+  );
+
+  ctx.refresh = () => reload();
+
+  total = first.total;
+  take(first.data, first.next_cursor);
+}

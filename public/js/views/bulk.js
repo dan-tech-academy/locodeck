@@ -12,14 +12,17 @@ import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, errorBox, showErrorBox, switchButton } from "../ui/widgets.js";
 import { chosenBar } from "./choose.js";
+import { CHECKS, checkName } from "./findings.js";
 import { FORMATS, OUT_STATES, everyLanguage, exportName } from "./io.js";
-import { langName, patiently } from "./shared.js";
+import { langName, patiently, saysFilled } from "./shared.js";
 import { tagField } from "./tags.js";
 import { KEPT_DAYS, daysLeft, outcome } from "./undo.js";
 
 // what one request takes
 const MOST_NAMED = 500;
 const MOST_TEXTS = 5000;
+// a fix checks each text first, which takes longer
+const MOST_FIXED = 1000;
 const MOST_FILLED = 100;
 const MOST_EXPORTED = 2000;
 const MOST_LISTED = 200;
@@ -28,6 +31,7 @@ const MOST_LISTED = 200;
 const ACTS = [
   { id: "approve", name: "Approve", icon: "check-double", needs: "review", texts: true },
   { id: "fill", name: "Fill", icon: "sparkle", needs: "translate", texts: true },
+  { id: "fix", name: "Fix", icon: "wrench", needs: "translate", texts: true },
   { id: "tag", name: "Tag", icon: "tag", needs: "edit" },
   { id: "move", name: "Move", icon: "folder-input", needs: "edit" },
   { id: "copy", name: "Copy from", icon: "copy", needs: "translate", texts: true },
@@ -38,8 +42,8 @@ const ACTS = [
 // buttons that a phone has room for; the others are in a menu there
 const ON_PHONE = 4;
 
-const DOING = { approve: "Approving", unapprove: "Sending back", copy: "Copying", clear: "Clearing", tag: "Tagging", untag: "Untagging", move: "Moving", delete: "Deleting" };
-const FAILED = { approve: "Didn’t approve", unapprove: "Didn’t send back", copy: "Didn’t copy", clear: "Didn’t clear", tag: "Didn’t tag", untag: "Didn’t take off", move: "Didn’t move", delete: "Didn’t delete" };
+const DOING = { approve: "Approving", unapprove: "Sending back", fix: "Fixing", copy: "Copying", clear: "Clearing", tag: "Tagging", untag: "Untagging", move: "Moving", delete: "Deleting" };
+const FAILED = { approve: "Didn’t approve", unapprove: "Didn’t send back", fix: "Didn’t fix", copy: "Didn’t copy", clear: "Didn’t clear", tag: "Didn’t tag", untag: "Didn’t take off", move: "Didn’t move", delete: "Didn’t delete" };
 
 const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 const nameOf = ({ namespace, key }) => ({ namespace, key });
@@ -72,10 +76,11 @@ const pressOnly = (group, btn) => {
  * The bar of the strings page. `choice` is its chooser, and `list` what it shows: `languages()` with their
  * figures, `shown()` the tags beside the source, `rows()`, `filter()` as the API takes it, `paths()`, which
  * gives a `path(limit, cursor, languages)` that reads what the filter finds now, whatever becomes of the
- * filter, and `more()`, whether it goes on past what is shown. `settle()` stores the text that is open and
- * is false when that has to stay. `onChoice` runs when the choice is another one, `onStep` while texts are
- * being filled, and `onDone(action, sum)` after an action: `sum.turn` is the choice it was about, and
- * `sum.whole` says that it did all of it.
+ * filter, `more()`, whether everything it finds is more than what is shown, and `check()`, the code of the one
+ * check that the list is held to, or "". `settle()` stores the text that is open and is false when that has to
+ * stay. `onChoice` runs when the choice is another one, `onStep` while texts are being filled, and
+ * `onDone(action, sum)` after an action: `sum.turn` is the choice it was about, and `sum.whole` says that it
+ * did all of it.
  */
 export function bulkBar({ slug, project, signal, choice, list, tags, settle, onChoice, onStep, onDone }) {
   const { access } = project;
@@ -147,8 +152,8 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
 
   const bulk = (body, how = {}) => api(projectPath(slug, "/bulk"), { method: "POST", body, ...how });
   // for an action on texts, as many strings at a time as their texts in these languages allow
-  const parts = ({ languages = [] }) => {
-    const size = Math.max(1, Math.min(MOST_NAMED, Math.floor(MOST_TEXTS / Math.max(1, languages.length))));
+  const parts = ({ action, languages = [] }) => {
+    const size = Math.max(1, Math.min(MOST_NAMED, Math.floor((action === "fix" ? MOST_FIXED : MOST_TEXTS) / Math.max(1, languages.length))));
     return choice.everything ? [{ filter: list.filter() }] : chunks(choice.items.map(nameOf), size).map((keys) => ({ keys }));
   };
   // What an action would change, without doing it.
@@ -156,11 +161,18 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     const sum = { changed: 0, skipped: [] };
     const { turn } = choice;
     for (const part of parts(body)) {
-      const res = await patiently(() => bulk({ ...body, ...part, dry_run: true }, { signal: away }), { going: () => !away.aborted });
-      if (!res) return null;
-      if (part.filter && choice.turn === turn) correct(res.matched);
-      sum.changed += res.changed;
-      sum.skipped.push(...res.skipped);
+      let matched = 0;
+      // what a fix would change is worked out a page at a time, all else at once
+      for (let cursor = null; ; ) {
+        const res = await patiently(() => bulk({ ...body, ...part, dry_run: true, ...(cursor ? { cursor } : {}) }, { signal: away }), { going: () => !away.aborted });
+        if (!res) return null;
+        matched += res.matched;
+        sum.changed += res.changed;
+        sum.skipped.push(...res.skipped);
+        cursor = res.next_cursor;
+        if (!cursor) break;
+      }
+      if (part.filter && choice.turn === turn) correct(matched);
     }
     return sum;
   };
@@ -255,6 +267,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     if (busy()) return;
     const sum = { changed: 0, operation: null, stopped: false, error: null };
     let failed = 0;
+    let remembered = 0;
     await bar.run({ say: "Filling", total: 0 }, async ({ going, step, wait }) => {
       const send = async (language, namespace, names) => {
         const skip = [];
@@ -282,6 +295,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           if (!res) break;
           down = false;
           sum.changed += res.translated;
+          remembered += res.from_memory || 0;
           sum.operation = res.operation || sum.operation;
           skip.push(...res.failed_keys);
           if (res.credits && !isMemberProject(project)) credits = creditsLeft(res.credits);
@@ -322,7 +336,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       }
     });
     paint();
-    await over("translate", sum, { detail: failed ? `${plural(failed, "text stays", "texts stay")} missing, as the AI had no answer` : "" });
+    await over("translate", sum, { detail: saysFilled(sum.changed, remembered, failed) });
   };
 
   const save = async ({ format, language, state }) => {
@@ -453,6 +467,22 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
           if (!away.aborted) tell(yes, sum?.changed);
         },
         go: () => fill(languages()),
+      };
+    },
+    fix() {
+      const only = list.check();
+      const form = shell("Fix", html`${to("translate")}${only ? html`<span class="chip chip--big">${checkName(only)}</span>` : ""}`, loud("Fix", "wrench"));
+      const languages = langDeck(form, recount);
+      const yes = form.querySelector('[type="submit"]');
+      // where the list is held to one check, only what that one found is put right
+      const body = () => ({ action: "fix", codes: only ? [only] : CHECKS.map((it) => it.code), languages: languages() });
+      return {
+        form,
+        async count(away) {
+          const sum = languages().length ? await measure(body(), away) : null;
+          if (!away.aborted) tell(yes, sum?.changed, "text");
+        },
+        go: () => change(body()),
       };
     },
     tag() {
