@@ -13,6 +13,8 @@ Every minute it tries four things, side by side:
 | Database | `GET /v1/health/db` answers 200 and `ok` |
 | AI translation | `@cf/google/gemma-4-26b-a4b-it` answers one word, asked every 10 minutes through this Worker's own AI binding |
 
+A 429 counts as working too: the app answers, and tells whoever shares this Worker's address to slow down. Without the AI binding the page says nothing of AI translation.
+
 A try has 10 seconds. One that fails is repeated 3 seconds later, and only when that fails too the service counts as down. The reason is in the Worker's logs (`check failed`), not on the page.
 
 An outage begins at the first failed check and ends at the first good one. Days and outages are kept for 90 days. A minute counts once, however often Cloudflare starts the run, and an ordinary minute writes three rows.

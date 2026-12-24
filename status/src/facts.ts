@@ -1,5 +1,5 @@
 // What the page and status.json say, worked out from what the database keeps.
-import { SERVICES } from "./checks.ts";
+import { SERVICES, type Service } from "./checks.ts";
 import { daysUntil, type DayRow, type IncidentRow } from "./store.ts";
 
 // Older than this, the last check says nothing about now.
@@ -28,16 +28,16 @@ export type Facts = {
 // Rounded down, so that it is 100 only when nothing failed.
 export const percent = (checks: number, failed: number): number | null => (checks ? Math.floor(((checks - failed) * 10_000) / checks) / 100 : null);
 
-// `now` is in unix seconds.
-export function factsOf({ days, incidents }: { days: DayRow[]; incidents: IncidentRow[] }, now: number): Facts {
-  const names = new Map(SERVICES.map(({ id, name }) => [id, name]));
+// `now` is in unix seconds. What is on file about any other service than `tried` is left out.
+export function factsOf({ days, incidents }: { days: DayRow[]; incidents: IncidentRow[] }, now: number, tried: Service[] = SERVICES): Facts {
+  const names = new Map(tried.map(({ id, name }) => [id, name]));
   const known = incidents
     .filter(({ service }) => names.has(service))
     .map((row) => ({ service: row.service, name: names.get(row.service)!, startedAt: row.started_at, endedAt: row.ended_at }));
   const down = new Set(known.filter(({ endedAt }) => endedAt === null).map(({ service }) => service));
 
   const rows = new Map(days.map((row) => [`${row.day} ${row.service}`, row]));
-  const services = SERVICES.map(({ id, name }): ServiceFacts => {
+  const services = tried.map(({ id, name }): ServiceFacts => {
     const each = daysUntil(now).map((day): Day => {
       const row = rows.get(`${day} ${id}`);
       return { day, checks: row?.checks ?? 0, failed: row?.failed ?? 0 };

@@ -173,7 +173,17 @@ test("without the AI binding there are no figures for AI translation, and no out
   assert.deepEqual(figures(env.DB), ["api 0/1", "database 0/1", "website 0/1"]);
   const facts = await factsAt(env, NOON + 20);
   assert.equal(facts.state, "good");
-  assert.deepEqual([facts.services[3].up, facts.services[3].uptime], [null, null]);
+  // an outage from the time when it was checked would else stay open for good
+  env.DB.sqlite.exec(`INSERT INTO incidents VALUES ('ai', ${NOON - 600}, NULL)`);
+  const { status, services, incidents: shown } = await (await get(env, "/status.json")).json();
+  assert.deepEqual([status, services.map(({ id }) => id), shown], ["good", ["website", "api", "database"], []]);
+});
+
+test("an app that says it is asked too often is there", { skip: NO_SQLITE }, async () => {
+  const env = envOf();
+  app.answers = { "GET /": { always: [429, "Slow down"] }, "GET /v1/health/db": { always: [429, "{}"] } };
+  await go(env, NOON);
+  assert.deepEqual([figures(env.DB), incidents(env.DB)], [["ai 0/1", "api 0/1", "database 0/1", "website 0/1"], []]);
 });
 
 // ---------- what is written down ----------

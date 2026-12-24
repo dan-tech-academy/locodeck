@@ -111,5 +111,6 @@ These stay:
 - Polar's records of past payments, which it has to keep as the seller. They go without your email and billing address, and without your name unless you gave a tax ID.
 - Your deleted ID, for 30 days, so that a payment that arrives late ends at once too.
 - Login codes asked for your address, for the rest of their 24 hours.
+- The [backups of the database](/docs/support#what-the-backups-can-bring-back), which hold everything as it was for up to 30 days. They are there for a failure of the service.
 
 You can sign up again with the same address. That account starts empty.

@@ -1,7 +1,7 @@
 // What this Worker answers: the page, the same for programs, and the files the page needs. All of it is
 // its own, so the page opens while the app is down.
 import { sha256hex } from "../../worker/util.ts";
-import type { Env } from "./checks.ts";
+import { servicesOf, type Env } from "./checks.ts";
 import { factsOf, jsonOf, type Facts } from "./facts.ts";
 import { statusPage } from "./page.ts";
 import { RENEW } from "./renew.ts";
@@ -36,7 +36,7 @@ async function file(request: Request, body: string, type: string): Promise<Respo
 
 async function factsNow(env: Env, now: number): Promise<Facts | null> {
   try {
-    return factsOf(await within(PATIENCE_MS, () => read(env.DB, now)), now);
+    return factsOf(await within(PATIENCE_MS, () => read(env.DB, now)), now, servicesOf(env));
   } catch (e) {
     console.error(JSON.stringify({ level: "error", message: "the figures could not be read", error: e instanceof Error ? e.message : String(e) }));
     return null;

@@ -8,9 +8,11 @@ async function renew() {
   last = Date.now();
   try {
     const page = new DOMParser().parseFromString(await (await fetch("/")).text(), "text/html");
-    document.querySelector("main").replaceWith(page.querySelector("main"));
+    const now = page.querySelector("main");
+    if (!now) throw new Error("another page");
+    document.querySelector("main").replaceWith(now);
   } catch {
-    // without an answer the figures on the page would soon be untrue: let the browser say what is wrong
+    // without an answer of this page the figures on the page would soon be untrue: let the browser say what is wrong
     location.reload();
   }
 }

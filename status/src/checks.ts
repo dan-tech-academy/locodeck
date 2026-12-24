@@ -4,7 +4,7 @@ import { within } from "./time.ts";
 
 export type Env = {
   DB: D1Database;
-  // Without it AI translation is not checked, and the page shows no figures for it.
+  // Without it AI translation is not checked, and the page says nothing of it.
   AI?: Pick<Ai, "run">;
   // the app that is tried, and where the links of the page lead
   TARGET: string;
@@ -23,8 +23,9 @@ export type Service = {
 
 const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
-// Asks the app for something and answers the body. Any other status than the expected one is a failure.
-async function ask(env: Env, signal: AbortSignal, path: string, status: number, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<string> {
+// Asks the app for something and answers the body, or null for a 429: the app is up and tells whoever shares
+// this Worker's address to slow down. Any other status than the expected one is a failure.
+async function ask(env: Env, signal: AbortSignal, path: string, status: number, init: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<string | null> {
   const res = await fetch(new URL(path, env.TARGET), {
     ...init,
     headers: { ...init.headers, "user-agent": "locodeck-status" },
@@ -33,12 +34,14 @@ async function ask(env: Env, signal: AbortSignal, path: string, status: number, 
     signal,
   });
   const body = await res.text();
+  if (res.status === 429) return null;
   if (res.status !== status) throw new Error(`${init.method ?? "GET"} ${path} answered ${res.status}`);
   return body;
 }
 
 async function askIfOk(env: Env, signal: AbortSignal, path: string): Promise<void> {
-  if (JSON.parse(await ask(env, signal, path, 200)).ok !== true) throw new Error(`GET ${path} did not say ok`);
+  const body = await ask(env, signal, path, 200);
+  if (body !== null && JSON.parse(body).ok !== true) throw new Error(`GET ${path} did not say ok`);
 }
 
 export const SERVICES: Service[] = [
@@ -49,7 +52,7 @@ export const SERVICES: Service[] = [
     async check(env, signal) {
       // the element every page of the app starts in: an error page sent with 200 does not have it
       const page = await ask(env, signal, "/", 200, { headers: { accept: "text/html" } });
-      if (!page.includes('id="app"')) throw new Error("GET / answered another page");
+      if (page !== null && !page.includes('id="app"')) throw new Error("GET / answered another page");
     },
   },
   {
@@ -93,6 +96,9 @@ export const SERVICES: Service[] = [
   },
 ];
 
+// Those this Worker can try.
+export const servicesOf = (env: Pick<Env, "AI">): Service[] => SERVICES.filter(({ id }) => id !== "ai" || env.AI);
+
 export type Timing = { patience?: number; pause?: number };
 
 async function tryOnce(service: Service, env: Env, patience: number): Promise<string | null> {
@@ -117,7 +123,7 @@ export async function whyDown(service: Service, env: Env, { patience = 10_000, p
 export async function run(env: Env, now = Date.now(), timing: Timing = {}): Promise<void> {
   const at = Math.floor(now / 1000);
   const last = await lastChecks(env.DB, at);
-  const due = SERVICES.filter(({ id, every }) => (id !== "ai" || env.AI) && minuteOf(at) - minuteOf(last[id] ?? 0) >= every);
+  const due = servicesOf(env).filter(({ id, every }) => minuteOf(at) - minuteOf(last[id] ?? 0) >= every);
   const results = await Promise.all(due.map(async (service) => ({ service: service.id, why: await whyDown(service, env, timing) })));
   for (const { service, why } of results) {
     if (why !== null) console.warn(JSON.stringify({ level: "warn", message: "check failed", service, why }));
