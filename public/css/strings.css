@@ -103,7 +103,8 @@ button.flaw__say:hover { background: color-mix(in srgb, currentColor 8%, transpa
 /* what AI read for a text */
 .hist__read { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: 2px 12px; font-size: 0.875rem; font-weight: 560; }
 .hist li:has(.hist__read) { flex-wrap: wrap; }
-.hist li > .hist__read .icon { width: 16px; height: 16px; margin-inline-end: 5px; vertical-align: -3px; }
+.hist__read > span { display: inline-flex; align-items: center; gap: 5px; }
+.hist li > .hist__read .icon { width: 16px; height: 16px; }
 
 /* ---------- tags ---------- */
 
@@ -345,8 +346,8 @@ form.note:is(:hover, :focus-within) .shape { background: var(--l-bg); }
 .memo__text > b { font-weight: 680; }
 .memo__file { display: grid; justify-items: end; gap: 2px; min-width: 0; color: var(--on-surface-variant); text-align: end; overflow-wrap: anywhere; }
 .memo:has(.tick[aria-checked="true"]) .memo__file { color: inherit; }
-.brought { display: grid; gap: 24px; margin-bottom: 12px; }
-.brought > .btn { justify-self: start; }
+.brought { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; margin-bottom: 12px; }
+.brought > .btn { justify-self: start; max-width: 100%; }
 .brought h2 { overflow-wrap: anywhere; }
 .brought__out { display: grid; gap: 4px; font-weight: 600; }
 .texts.is-over { border-radius: 44px; background: var(--primary-container); }
@@ -399,6 +400,7 @@ form.note:is(:hover, :focus-within) .shape { background: var(--l-bg); }
 }
 
 @media (max-width: 599px) {
+  .brought > .btn { justify-self: stretch; padding-inline: 12px; }
   /* what one types needs the line; the buttons say their names on the next one */
   .tools:has(> .group) > .search { flex: 1 1 calc(100% - 66px); }
   .tools > .tools__tag, .tools__tag ~ .btn { flex: 1 1 0; }

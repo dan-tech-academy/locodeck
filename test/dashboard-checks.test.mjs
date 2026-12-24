@@ -252,7 +252,7 @@ test("the list goes on by itself over pages that hold nothing to fix, and says s
 
   const clean = await newWorld({ "a.ok": { en: "Stop", vi: "Trạm" } });
   const t = await open(clean.owner, clean.slug, "/translations?langs=vi&fix=1");
-  await t.page.getByText("Nothing to fix").waitFor();
+  await t.page.locator(".state__title", { hasText: "Nothing to fix" }).waitFor();
   await t.close();
 });
 
@@ -452,7 +452,7 @@ test("the page of a project shows the worst of what there is to fix, and that th
   await s.page.reload();
   await until(() => s.text("[data-checks]"), (text) => text === "Nothing to fix.");
   await tile.click();
-  await s.page.getByText("Nothing to fix").waitFor();
+  await s.page.locator(".state__title", { hasText: "Nothing to fix" }).waitFor();
   assert.match(s.page.url(), /\/checks$/);
   await s.close();
 });

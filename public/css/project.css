@@ -453,6 +453,8 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
 @media (max-width: 1439px) {
   .tools .search { flex-basis: 160px; }
   .tools .group .icon { display: none; }
+  /* five filters with figures of thousands leave the search its room */
+  .tools .group .btn { padding-inline: 18px; }
 }
 
 /* then the filters stand below the search and the buttons */
@@ -558,6 +560,8 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .hist .t-label { flex: 1 1 100%; max-width: none; text-align: start; }
   .shots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .shot > label, .shot__view { height: 160px; border-radius: 28px; }
+  .shot__seen { display: block; }
+  .shot__seen .icon { display: inline-block; margin: 0 6px 0 0; vertical-align: -3px; }
   .bring .shape--strong { --size: 72px; }
   .crew { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .mate { width: auto; }

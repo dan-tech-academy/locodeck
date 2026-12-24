@@ -340,6 +340,11 @@ test("the memory fits a small phone, and every target takes a finger", { skip: S
   const s = await open(world.owner, world.slug, "#/memory", { width: 320, height: 640, touch: true });
   await s.page.locator(".memo").first().waitFor();
   assert.deepEqual(await tooSmall(s.page), []);
+  // what a file brought, with a text that is another one there
+  await s.page.setInputFiles("[data-files]", { name: "buses-of-the-city-and-all-around.tmx", mimeType: "text/xml", buffer: tmx([["Bus", "Xe buýt"], ["Broken {", "Hỏng {"]]) });
+  await s.page.locator("[data-replace]").waitFor();
+  assert.deepEqual(await s.page.locator(".brought").evaluate((tile) => [...tile.querySelectorAll("*")].filter((node) => node.getBoundingClientRect().right > tile.getBoundingClientRect().right - 12).map((node) => node.textContent.trim())), [], "all of it stands in its tile");
+  assert.deepEqual(await tooSmall(s.page), []);
   await s.page.locator("[data-pick]").first().click();
   assert.deepEqual(await tooSmall(s.page), []);
   await s.close();
