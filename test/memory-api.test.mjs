@@ -281,7 +281,7 @@ test("a filled text costs words and rows like any other, and stays out where the
   const reserve = watched.reserve.bind(watched);
   watched.reserve = (env, actor, count) => (taken.push(count), reserve(env, actor, count));
   assert.equal((await ok(db, "PUT", "/translations/batch", batch({ c: "Open" }), { vars, meter: watched })).from_memory, 1);
-  assert.deepEqual(taken, [10]);
+  assert.deepEqual(taken, [9]);
   const refusing = meter(0);
   refusing.reserve = async () => {
     throw Object.assign(new Error("used up"), { status: 429, code: "quota_exceeded" });

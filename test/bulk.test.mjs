@@ -187,9 +187,11 @@ test("a list and an action with the same filter mean the same strings", async ()
       const query = new URLSearchParams({ languages: languages.join(","), count: "1", ...filter, ...(filter.missing ? { missing: "1" } : {}) });
       const matrix = await p.ok("GET", `/translations/matrix?${query}`);
       const what = `${JSON.stringify(filter)} in ${languages}`;
-      const dry = await p.ok("POST", "/bulk", { action: "tag", tags: ["found"], filter: { ...filter, languages }, dry_run: true });
+      // languages say where to look for a text, so only a filter on texts takes them
+      const same = filter.state || filter.missing || filter.search ? { ...filter, languages } : filter;
+      const dry = await p.ok("POST", "/bulk", { action: "tag", tags: ["found"], filter: same, dry_run: true });
       assert.deepEqual([dry.matched, dry.changed], [matrix.total, matrix.data.length], what);
-      const tagged = await p.ok("POST", "/bulk", { action: "tag", tags: ["found"], filter: { ...filter, languages } });
+      const tagged = await p.ok("POST", "/bulk", { action: "tag", tags: ["found"], filter: same });
       assert.deepEqual(names((await p.ok("GET", "/keys?tag=found")).data), names(matrix.data), what);
       if (tagged.operation) await p.ok("POST", `/operations/${tagged.operation}/undo`, {});
       // an action on texts looks at its own languages when the filter names none
@@ -364,6 +366,8 @@ test("who may undo: whoever did it, a key as itself, and who manages the project
     [theirs.operation, { type: "api_key", name: null }, true],
     [mine.operation, { type: "user", name: null }, false],
   ], "a key does not learn who works in the project");
+  const own = async (token) => (await p.ok("GET", "/operations?mine=1", undefined, token)).data.map((o) => o.id);
+  assert.deepEqual([await own(both), await own()], [[theirs.operation], [mine.operation]]);
   assert.deepEqual((await p.ok("GET", "/operations")).data[1].by, { type: "user", name: "bulk" });
   assert.deepEqual(problem(await undo(p, theirs.operation, {}, reader)), [403, "forbidden"]);
   assert.equal((await undo(p, theirs.operation, {}, both)).status, 200);
@@ -396,6 +400,13 @@ test("requests that say too little, too much or something unknown are refused", 
         { action: "delete", filter },
       ]),
     ),
+    ...Object.fromEntries(
+      [{ languages: ["vi"] }, { tag: "x", languages: ["vi"] }, { missing: false }, { missing: null }, { languages: null }, { missing: false, tag: null }].map((filter) => [
+        `a filter that means more than it seems to: ${JSON.stringify(filter)}`,
+        { action: "delete", filter },
+      ]),
+    ),
+    "a field that is not known": { action: "delete", keys, dryRun: true },
     "no languages": { action: "approve", keys },
     "languages for strings": { action: "delete", languages: ["vi"], keys },
     "no tags": { action: "tag", keys },
@@ -571,6 +582,7 @@ test("filling with AI: only what is missing when asked for, over several request
   const history = db.sqlite.prepare("SELECT actor_type FROM translation_history").all();
   assert.deepEqual(history.map((h) => h.actor_type), ["machine", "machine"], "the machine wrote them");
   const [listed] = (await send(db, bulkRoutes, "GET", "/operations")).body.data;
+  assert.deepEqual((await send(db, bulkRoutes, "GET", "/operations?mine=1")).body.data, [listed]);
   assert.deepEqual([listed.action, listed.changed, listed.languages, listed.by, listed.yours], ["translate", 2, ["vi"], { type: "user", name: "Core" }, true]);
   assert.deepEqual((await takeBack(db, first.operation)).body, { undone: 2, kept: 0, next_cursor: null });
   assert.deepEqual(cells(db), { a: VI.a, b: " untranslated 0", [db.sqlite.prepare("SELECT id FROM translations WHERE key_id = 'key-c' AND language_id = 'lang-vi'").get().id.slice(3)]: " untranslated 0" });

@@ -1,6 +1,6 @@
 ---
 title: Review translations and run QA checks on strings
-description: Approve translations one by one, see who changed what, and catch a lost placeholder before it ships. States, history, screenshots and nine QA checks.
+description: Approve translations one by one or many at once, see who changed what, and catch a lost placeholder before it ships. States, history and nine checks.
 heading: Read it once. Approve it. Done.
 label: Review and QA
 summary: Approve texts and catch broken ones.
@@ -27,7 +27,8 @@ Strings is a grid with one row for each key and one column for each language.
 - The filters All, Missing, Review and Done choose what you see, and Search looks in keys and texts.
 - Languages shown chooses the columns.
 - Press the namespace of a string to see only that namespace.
-- The menu of a row copies the key, edits its name and note, holds its pictures and deletes it.
+- The menu of a row copies the key, edits its name and note, holds its pictures and deletes it. A deleted string goes to [the trash](/docs/bulk-actions#the-trash).
+- The boxes choose rows, to [approve or change many strings](/docs/bulk-actions#change-many-strings) at once.
 
 Open a text to edit it. The placeholders it has to keep are buttons, and so are the words of [the glossary](/docs/glossary) that its base text holds. Fill asks AI, and what you typed is saved when you leave. Approve marks it as reviewed, and pressing it again takes that back.
 
@@ -39,6 +40,8 @@ Open a text to edit it. The placeholders it has to keep are buttons, and so are 
 | Ctrl + Enter, on a Mac Cmd + Enter | Save |
 | Ctrl + Shift + Enter, on a Mac Cmd + Shift + Enter | Save and approve |
 | Escape | Close |
+
+Approving takes the [right to review](/docs/teams#what-members-can-do) the language. Whoever can only translate leaves a text under Review.
 
 From elsewhere, use `locodeck review home.title approve --lang vi` in [the CLI](/docs/cli), the `review_translation` tool of the [MCP server](/docs/mcp), or `POST /v1/projects/:slug/translations/review` with `{key, language, action}`. The action is `approve` or `reject`. Reject puts a text back to `translated`.
 

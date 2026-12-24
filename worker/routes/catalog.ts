@@ -688,7 +688,7 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
     // languages are all filled needs nothing
     let gaps = changed.length ? await findGaps(c.env.DB, project, changed, base) : [];
     try {
-      const { filled, left } = await fillFromMemory(c.env, project, a, base, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT));
+      const { filled, left } = await fillFromMemory(c.env, project, a, base, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT.made));
       gaps = left;
       fromMemory = filled.length;
       if (fromMemory) {

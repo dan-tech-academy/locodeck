@@ -10,7 +10,7 @@ import { STATE, d1 } from "./local-d1.mjs";
 import { BILLING, MIGRATIONS, NO_SQLITE, database, inProject, model, mounted } from "./sqlite-d1.mjs";
 import { MACHINE, bulkUpsertTranslations, fillCells, writeCells } from "../worker/core.ts";
 import { deleteNotedImages, deleteProjects } from "../worker/deletion.ts";
-import { mtAllowance, mtQuotaExceeded, reserveMt, spendMt } from "../worker/limits.ts";
+import { WriteMeter, mtAllowance, mtQuotaExceeded, reserveMt, spendMt } from "../worker/limits.ts";
 import {
   WELCOME_CREDITS,
   accountPlanInserts,
@@ -1620,6 +1620,23 @@ test("characters are taken from the account's limit and the instance's together 
 
   await assert.rejects(spendMt(env, first, async () => { throw new Error("no backend"); }), /no backend/);
   assert.deepEqual(used(), { mt_chars: 7, "mt_chars:user:one": 0, "mt_chars:user:two": 7 });
+});
+
+test("rows taken ahead go back to the day they came from, and the request is held until they do", { skip: NO_SQLITE }, async () => {
+  const db = database();
+  const env = { DB: db, ACCOUNT_DAILY_WRITE_LIMIT: "100", DAILY_WRITE_LIMIT: "1000" };
+  const used = () => db.sqlite.prepare("SELECT day, metric, used FROM usage_daily ORDER BY day, metric").all().map((r) => [r.day, r.metric, r.used]);
+  const held = [];
+  const meter = new WriteMeter(db, ["rows", "rows:user:one"], (promise) => held.push(promise));
+  await meter.reserve(env, { type: "user", userId: "one" }, 90, new Date("2026-03-01T23:59:59Z"));
+  assert.deepEqual(used(), [["2026-03-01", "rows", 90], ["2026-03-01", "rows:user:one", 90]]);
+  const waiting = await Promise.race([held[0].then(() => "over"), new Promise((resolve) => setTimeout(resolve, 20, "held"))]);
+  assert.deepEqual([held.length, waiting], [1, "held"], "it would end when its client leaves, and nobody gave the rows back");
+
+  meter.add(12);
+  meter.finish();
+  await Promise.all(held);
+  assert.deepEqual(used(), [["2026-03-01", "rows", 12], ["2026-03-01", "rows:user:one", 12]]);
 });
 
 test("a call that costs more than its characters stand for counts for what it costs", { skip: NO_SQLITE }, async () => {

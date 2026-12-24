@@ -360,8 +360,8 @@ export async function changeStrings(db: D1Database, op: Operation, keyIds: strin
 // texts in hundreds of languages would use up the whole instance's daily budget, which is checked once,
 // before it starts. As many as 500 strings in 10 languages have.
 export const TEXTS_AT_ONCE = 5_000;
-/** What writing one text comes to in database rows: the text, its history, and their indexes. */
-export const ROWS_PER_TEXT = 10;
+/** Database rows of one text with its history and their indexes: of a new one, one that changes, and one whose state does. */
+export const ROWS_PER_TEXT = { made: 9, changed: 6, marked: 5 };
 
 /** Strings one request goes over when it writes their texts in this many languages, `texts` in all: at most 500. */
 export const stringsAtOnce = (languages: number, texts = TEXTS_AT_ONCE): number => Math.max(1, Math.min(D1_LIST_CHUNK, Math.floor(texts / Math.max(1, languages))));

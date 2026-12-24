@@ -4,7 +4,7 @@ description: One workflow file. New strings on main go to your project, and fini
 heading: Strings out, translations in, every weekday.
 label: GitHub Actions
 summary: One workflow file, no app to install.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /features/github-actions, /blog/translations-github-actions, /docs/cli
 ---
 
@@ -87,7 +87,7 @@ Each side decides one thing, so nobody's work is lost.
 
 - English texts come from the repository. A text edited in locodeck is overwritten by the next run.
 - Translations come from locodeck. One that locodeck lacks is taken from the repository. One that it has stays, and the pull request brings it to the files.
-- Keys come from the English file on `main`. Any other key is deleted from locodeck.
+- Keys come from the English file on `main`. Any other key goes to [the trash](/docs/bulk-actions#the-trash) in locodeck, where it stays for 30 days.
 
 > The last rule also deletes a key that someone added in the dashboard, or that was pushed from a branch that is not merged yet. Leave out `--prune` if you work that way.
 

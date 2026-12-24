@@ -77,6 +77,8 @@ npx wrangler d1 execute locodeck --remote --file migrations/0018_welcome_credits
 
 An API client that makes projects without a `slug` finds one thing changed in 0.7.0. Where a project with that name got it a 409, it now makes another one, with a number in its ID.
 
+Version 0.8.0 brings rights for each member, tags, bulk actions with undo and the trash. `0019_rights_tags_trash.sql` only adds columns and tables, so apply it before you deploy, as usual. Everyone who is on a team, and every invite that waits, gets the right to manage, which is what members could do until then.
+
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
@@ -196,8 +198,10 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 - You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial, that was about $0.002 for 1,000 words, so a day at the limit of the instance, about a million words, comes to about $2.
 - Workers AI gives away 10,000 neurons a day, enough for about 50,000 words. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
 - D1 bills every row a write touches, index entries included, and that is what locodeck counts, with the background work a request starts. The defaults keep a month of full days, 30 million rows, inside the 50 million a month of the Workers Paid plan.
+- Undoing an action and restoring keys from the trash go on until twice the budget of an account or of the instance is used, because the action itself may be what used it up.
 - On the Workers Free plan, D1 stops every database of your account for the rest of the day after 100,000 rows. Set both lower there, for example 10,000 for an account and 50,000 for the instance. That leaves room for requests that go over and for writes the budget does not count: the OAuth endpoints, the hourly task and last-used times.
-- A request that starts with budget left runs to its end. One import of 2,000 new keys can go about 24,000 rows over.
+- A request that starts with budget left runs to its end. One import of 2,000 new keys can go about 24,000 rows over, and one bulk copy of 5,000 texts 45,000.
+- Undoing a large deletion writes the most. In a trial, one request that brought back 454 strings in 11 languages, each text written once, wrote 52,212 rows. That is half of what D1 allows in a day on the Workers Free plan. A longer history adds to it.
 
 What people see when a limit is reached, and every other rate limit, is in [plans and limits](/docs/plans-and-limits#rate-limits).
 
@@ -220,6 +224,8 @@ It removes what is no longer needed:
 - expired OAuth requests, codes and tokens, and connected apps nobody uses
 - expired requests of `login --project`
 - reset links and login codes older than a day
+- keys that have been in the trash for 30 days, with their pictures
+- what was kept to undo actions older than a day
 - pictures of deleted screenshots that R2 did not delete at once
 - daily totals, billing events and IDs of deleted accounts older than 30 days
 

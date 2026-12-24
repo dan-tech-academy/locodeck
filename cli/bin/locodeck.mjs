@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// locodeck CLI — zero-dependency, agent-friendly (all commands support --json, no interactive prompts)
+// locodeck CLI — zero-dependency, agent-friendly: all commands support --json, and only `bulk` asks a
+// question, on a terminal alone, before it takes away what the app shows
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
+import { createInterface } from "node:readline";
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -16,34 +18,60 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes"]);
+
+// flags whose value can be several, with commas between
+const LIST_FLAGS = ["tag", "lang", "keys", "state", "events"];
 
 function parseArgs(argv) {
   const flags = {};
   const positional = [];
+  // Of a flag that comes twice, neither value can be passed over: `--tag old --tag=-keep` is not every string
+  // without the tag keep.
+  let twice = null;
+  const set = (name, value) => {
+    if (Object.hasOwn(flags, name) && flags[name] !== value) twice ??= [name, flags[name], value];
+    flags[name] = value;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith("--")) {
       const eq = a.indexOf("=");
       if (eq !== -1) {
-        flags[a.slice(2, eq)] = a.slice(eq + 1);
+        set(a.slice(2, eq), a.slice(eq + 1));
       } else if (BOOLEAN_FLAGS.has(a.slice(2))) {
-        flags[a.slice(2)] = true;
+        set(a.slice(2), true);
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
-        flags[a.slice(2)] = argv[++i];
+        set(a.slice(2), argv[++i]);
       } else {
-        flags[a.slice(2)] = true;
+        set(a.slice(2), true);
       }
     } else {
       positional.push(a);
     }
   }
-  return { flags, positional };
+  return { flags, positional, twice };
+}
+
+function refuseTwice([name, first, second], jsonMode) {
+  const several = LIST_FLAGS.includes(name) && first !== true && second !== true;
+  const how = several ? `. Where it takes several values, put commas between them: --${name}="${first},${second}"` : "";
+  die(`--${name} comes twice, with different values: give it once${how}`, 2, jsonMode);
 }
 
 // ---------- output ----------
 
+// On a terminal, one line on stderr says how far a long command is. It is written over, and gone before
+// anything else is said.
+let progressShown = false;
+function progress(text) {
+  if (!process.stderr.isTTY || (!text && !progressShown)) return;
+  process.stderr.write(`\r\x1b[K${text}`);
+  progressShown = text !== "";
+}
+
 const die = (msg, code = 1, jsonMode = false, extra = {}) => {
+  progress("");
   if (jsonMode) {
     const error = { code: extra.code || "error", message: msg, ...(extra.details ? { details: extra.details } : {}) };
     process.stdout.write(JSON.stringify({ error }) + "\n");
@@ -171,34 +199,42 @@ function apiErrorMessage(res, body, jsonMode) {
   return upgrade && !jsonMode ? `${message} (${upgrade})` : message;
 }
 
+// What was done before an error, behind its message.
+const withDone = (message, after) => (after ? `${message.replace(/\.$/, "")}. ${after}` : message);
+
 // Sends a request and waits out rate limits. Dies on a network error, a redirect or any other
 // failure, except for the statuses in `allow`, which the caller handles. `about` names the file the
 // request is about, for the message of a refusal, and `after` says what was done before it.
-async function request(url, init, { baseUrl, jsonMode, allow = [], about, after }) {
+async function request(url, init, { baseUrl, jsonMode, allow = [], about, after, operation }) {
   requireSecureInstance(url, jsonMode);
-  const tell = (message) => (after ? `${message.replace(/\.$/, "")}. ${after}` : message);
+  const tell = (message) => withDone(message, after);
   for (let attempt = 0; ; attempt++) {
     let res;
     try {
       res = await fetch(url, { ...init, redirect: "manual" });
     } catch (e) {
-      die(tell(`cannot reach ${baseUrl}: ${e.message}`), 1, jsonMode, { code: "network" });
+      die(tell(`cannot reach ${baseUrl}: ${e.message}`), 1, jsonMode, { code: "network", details: withOperation(undefined, operation) });
     }
-    if (isRedirect(res)) die(tell(redirectMessage(url, res)), 2, jsonMode, { code: "redirected" });
+    if (isRedirect(res)) die(tell(redirectMessage(url, res)), 2, jsonMode, { code: "redirected", details: withOperation(undefined, operation) });
     if (res.ok || allow.includes(res.status)) return res;
     const j = await res.json().catch(() => null);
     const wait = rateLimitWait(res, j, attempt);
     if (wait === null) {
       const message = apiErrorMessage(res, j, jsonMode);
-      die(tell(about && res.status === 400 ? `${about}: ${message}` : message), 1, jsonMode, { code: j?.error?.code || "http", details: j?.error?.details });
+      die(tell(about && res.status === 400 ? `${about}: ${message}` : message), 1, jsonMode, { code: j?.error?.code || "http", details: withOperation(j?.error?.details, operation) });
     }
+    progress("");
     process.stderr.write(`note: rate limited by ${baseUrl}; retrying in ${wait}s\n`);
     await sleep(wait * 1000);
   }
 }
 
-// The response body, or null for a status in `allow`.
-async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after }) {
+// The operation that a run had begun when it stopped, for the details of its error.
+const withOperation = (details, operation) => (operation ? { ...details, operation } : details);
+
+// The response body, or null for a status in `allow`. A request that names an operation goes on with it, so an
+// error leaves that one half done.
+async function call(method, path, { token, body, baseUrl, raw = false, jsonMode, allow = [], about, after, operation = body?.operation }) {
   const res = await request(
     `${baseUrl}${path}`,
     {
@@ -209,7 +245,7 @@ async function call(method, path, { token, body, baseUrl, raw = false, jsonMode,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
-    { baseUrl, jsonMode, allow, about, after },
+    { baseUrl, jsonMode, allow, about, after, operation },
   );
   if (!res.ok) return null;
   return raw ? res.text() : res.json().catch(() => null);
@@ -1166,7 +1202,13 @@ commands.languages = async ({ flags, positional, jsonMode }) => {
   die(`unknown languages subcommand '${sub}' (list, add)`, 2, jsonMode);
 };
 
+const GLOBAL_FLAGS = ["project", "base-url", "api-key", "token", "json"];
+const PULL_FLAGS = ["file", "lang", "dir", "format", "namespace", "tag", "state", ...GLOBAL_FLAGS];
+
 commands.pull = async ({ flags, jsonMode }) => {
+  // a mistyped --tag must not write everything into the files
+  onlyFlags("pull", flags, PULL_FLAGS, jsonMode);
+  needValues(flags, ["tag", "state"], jsonMode);
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
@@ -1174,9 +1216,20 @@ commands.pull = async ({ flags, jsonMode }) => {
   if (!format) die(`cannot detect the format of ${flags.file} (use --format)`, 2, jsonMode);
   const dir = filesDir(format, flags, link);
   const namespace = flags.namespace || link.namespace || "default";
-  if (APP_FILES[format]) return pullApp({ flags, format, dir, namespace, project, token, baseUrl, jsonMode });
+  // an older instance would pass these over, and everything would be written
+  const only = Object.fromEntries(["tag", "state"].filter((name) => flags[name] !== undefined).map((name) => [name, flags[name]]));
+  if (Object.keys(only).length) await requireInstanceVersion(TAGS_VERSION, "pull with --tag or --state", { baseUrl, jsonMode });
+  if (only.tag !== undefined) {
+    // a tag that no string has would empty the files
+    const { data } = await call("GET", `/v1/projects/${encodeURIComponent(project)}/keys?${new URLSearchParams({ tag: only.tag, namespace, limit: "1" })}`, { token, baseUrl, jsonMode });
+    if (!data.length) die(`no string in '${namespace}' of project '${project}' fits --tag ${only.tag}: no file was written`, 1, jsonMode, { code: "not_found" });
+  }
+  if (APP_FILES[format]) return pullApp({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode });
 
+  const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
+  const fileOf = (lang) => flags.file || join(dir, `${lang}.${ext}`);
   let languages;
+  let spared = null;
   if (flags.file) {
     const lang = flags.lang || langFromFilename(flags.file);
     if (!lang) die("cannot detect language from filename; pass --lang", 2, jsonMode);
@@ -1184,31 +1237,45 @@ commands.pull = async ({ flags, jsonMode }) => {
     languages = [lang];
   } else if (flags.lang) {
     languages = String(flags.lang).split(",");
-  } else {
+  }
+  if (!languages || sparesBase(flags)) {
     const res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/languages`, { token, baseUrl, jsonMode });
-    languages = res.data.map((l) => l.tag);
+    languages ??= res.data.map((l) => l.tag);
+    if (sparesBase(flags)) {
+      const base = res.data.find((l) => l.is_base)?.tag;
+      spared = languages.find((lang) => sameLanguage(lang, base));
+      languages = languages.filter((lang) => lang !== spared);
+    }
   }
 
   if (!flags.file) mkdirSync(dir, { recursive: true });
   const written = [];
   for (const lang of languages) {
-    const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
     const text = await call(
       "GET",
-      `/v1/projects/${encodeURIComponent(project)}/export?language=${encodeURIComponent(lang)}&format=${format}&namespace=${encodeURIComponent(namespace)}`,
+      `/v1/projects/${encodeURIComponent(project)}/export?${new URLSearchParams({ language: lang, format, namespace, ...only })}`,
       { token, baseUrl, raw: true, jsonMode },
     );
-    const file = flags.file || join(dir, `${lang}.${ext}`);
+    const file = fileOf(lang);
     writeFileSync(file, text);
     written.push({ language: lang, file, bytes: text.length });
   }
   if (!jsonMode) for (const w of written) process.stdout.write(`wrote ${w.file} (${w.bytes} bytes)\n`);
-  out({ project, written }, jsonMode);
+  out({ project, written, ...leftAlone(spared, spared && fileOf(spared), jsonMode) }, jsonMode);
 };
+
+// Hardly a text of the base language is ever approved, so with --state its file would lose most of what the
+// others are translated from. It is left alone unless --lang names the language.
+const sparesBase = (flags) => flags.state !== undefined && !flags.lang;
+function leftAlone(language, file, jsonMode) {
+  if (!language) return {};
+  if (!jsonMode) process.stderr.write(`note: ${file} is left alone, as --state would take texts of the base language out of it: name it with --lang ${language} to write it\n`);
+  return { skipped: [{ language, file, reason: "base_language" }] };
+}
 
 // Writes the project's texts into the files the app has, so that comments, order and everything that
 // is no translation stay. A language without a file gets one once it has a text.
-async function pullApp({ flags, format, dir, namespace, project, token, baseUrl, jsonMode }) {
+async function pullApp({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode }) {
   await requireInstanceVersion(APP_FILES_VERSION, `pull with --format ${format}`, { baseUrl, jsonMode });
   const api = `/v1/projects/${encodeURIComponent(project)}`;
   const app = APP_FILES[format];
@@ -1231,12 +1298,17 @@ async function pullApp({ flags, format, dir, namespace, project, token, baseUrl,
   } else {
     const there = appFiles(format, app.files(dir).filter((file) => existsSync(file)), langs, jsonMode);
     const origin = there.find((f) => f.lang === base);
-    if (origin) source = readAppFile(origin.file, jsonMode).text;
+    // With --tag the project answers with some of its strings, and one it left out would pass for gone: then no
+    // string leaves a file. With --state it names all of them, and a text in another state leaves its file.
+    if (origin && !Object.keys(only).length) source = readAppFile(origin.file, jsonMode).text;
     targets = (wanted ?? langs.map((l) => l.tag)).map((lang) => ({
       lang,
       file: there.find((f) => f.lang === lang)?.file ?? app.path(dir, lang, langs.some((l) => l.is_base && l.tag === lang)),
     }));
   }
+  // a String Catalog is one file for all languages, and the instance leaves the base texts in it alone
+  const spared = sparesBase(flags) && format !== "xcstrings" ? targets.find(({ lang }) => lang === base) : null;
+  targets = targets.filter((target) => target !== spared);
 
   const written = [];
   for (const { lang, file } of targets) {
@@ -1249,6 +1321,7 @@ async function pullApp({ flags, format, dir, namespace, project, token, baseUrl,
       body: {
         format,
         namespace,
+        ...only,
         ...(lang ? { language: lang } : {}),
         ...(now ? { data: now.text } : {}),
         ...(now && source !== null && lang !== base ? { source } : {}),
@@ -1273,7 +1346,7 @@ async function pullApp({ flags, format, dir, namespace, project, token, baseUrl,
       printLeftOut(res.left_out);
     }
   }
-  out({ project, written }, jsonMode);
+  out({ project, written, ...leftAlone(spared?.lang, spared?.file, jsonMode) }, jsonMode);
 }
 
 // The project's languages, or null when this credential may not list them.
@@ -1287,23 +1360,30 @@ async function listLanguages(project, { token, baseUrl, jsonMode }) {
   return (await res.json().catch(() => null))?.data ?? null;
 }
 
-// What a push keeps, deletes or only shows. They mean something with push alone.
+// What a push keeps, deletes or only shows.
 const PUSH_SWITCHES = ["missing", "prune", "dry-run", "force"];
-const PUSH_FLAGS = new Set([
-  ...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "project", "base-url", "api-key", "token", "json",
-]);
+const PUSH_FLAGS = [...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "tag", ...GLOBAL_FLAGS];
 // The first version whose import knows these switches, the first one that reads the files of phone
-// apps, the first one with a glossary and a text about the app, and the keys one request deletes at most.
+// apps, the first one with a glossary and a text about the app, the first one with tags, actions on many
+// strings, the trash and rights, and the keys one request deletes at most.
 const SAFE_PUSH_VERSION = "0.3.0";
 const APP_FILES_VERSION = "0.3.0";
 const GLOSSARY_VERSION = "0.6.0";
+const TAGS_VERSION = "0.8.0";
 const DELETE_KEYS_MAX = 500;
+
+// Where a mistyped flag would do more than was meant, it stops the command instead of being passed over.
+function onlyFlags(command, flags, known, jsonMode) {
+  const unknown = Object.keys(flags).find((name) => !known.includes(name));
+  if (unknown !== undefined) die(`${command} has no --${unknown} (run 'locodeck help')`, 2, jsonMode);
+}
 
 // An instance ignores request fields it does not know, so an older one would overwrite what a switch
 // is there to keep: it is asked for its version before anything is sent.
+const isFrom = (running, version) => running.localeCompare(version, "en", { numeric: true }) >= 0;
 async function requireInstanceVersion(version, what, { baseUrl, jsonMode }) {
   const running = String((await call("GET", "/v1/health", { baseUrl, jsonMode }))?.version ?? "");
-  if (running.localeCompare(version, "en", { numeric: true }) >= 0) return;
+  if (isFrom(running, version)) return running;
   die(`${what} needs locodeck ${version} or newer, and ${baseUrl} runs ${running || "an older version"}: update the instance first`, 1, jsonMode, {
     code: "instance_outdated",
   });
@@ -1312,11 +1392,10 @@ async function requireInstanceVersion(version, what, { baseUrl, jsonMode }) {
 const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
 commands.push = async ({ flags, positional, jsonMode }) => {
+  needValues(flags, ["tag"], jsonMode);
   const { missing = false, prune = false, force = false, "dry-run": dryRun = false } = flags;
   const careful = missing || prune || dryRun;
-  // a mistyped --dry-run must not turn into a push
-  const unknown = Object.keys(flags).find((f) => !PUSH_FLAGS.has(f));
-  if (unknown !== undefined) die(`push has no --${unknown} (run 'locodeck help')`, 2, jsonMode);
+  onlyFlags("push", flags, PUSH_FLAGS, jsonMode);
   const stray = positional.find((word) => careful || word.startsWith("-"));
   if (stray !== undefined) die(`push does not take '${stray}': name a file with --file or a directory with --dir`, 2, jsonMode);
   if (force && !prune) die("--force goes with --prune", 2, jsonMode);
@@ -1351,7 +1430,10 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   }
 
   const api = `/v1/projects/${encodeURIComponent(project)}`;
-  if (careful) await requireInstanceVersion(SAFE_PUSH_VERSION, "push with --missing, --prune or --dry-run", { baseUrl, jsonMode });
+  const tags = flags.tag === undefined ? null : listed(flags.tag);
+  let running = "";
+  if (tags) running = await requireInstanceVersion(TAGS_VERSION, "push with --tag", { baseUrl, jsonMode });
+  else if (careful) running = await requireInstanceVersion(SAFE_PUSH_VERSION, "push with --missing, --prune or --dry-run", { baseUrl, jsonMode });
   else if (app) await requireInstanceVersion(APP_FILES_VERSION, `push with --format ${format}`, { baseUrl, jsonMode });
 
   // Every language is checked before anything is written, so a missing one stops the push with
@@ -1405,7 +1487,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
           jsonMode,
           about: f.file,
           after: sent && !options.dry_run ? after : undefined,
-          body: { language: f.lang, format: f.format, namespace, data, ...options },
+          body: { language: f.lang, format: f.format, namespace, data, ...(tags ? { tags } : {}), ...options },
         }),
       );
     }
@@ -1467,33 +1549,58 @@ commands.push = async ({ flags, positional, jsonMode }) => {
     }
   }
 
+  // from TAGS_VERSION on they go to the trash, however many there are in one operation to undo
+  let operation = null;
+  const inTrash = isFrom(running, TAGS_VERSION);
   if (prune && !dryRun) {
-    const names = pruned;
+    const names = chunksOf(pruned, DELETE_KEYS_MAX);
     pruned = [];
-    for (let i = 0; i < names.length; i += DELETE_KEYS_MAX) {
-      const body = { namespace, keys: names.slice(i, i + DELETE_KEYS_MAX) };
-      pruned.push(...(await call("DELETE", `${api}/keys`, { token, baseUrl, jsonMode, body })).deleted);
+    for (const keys of names) {
+      if (!inTrash) {
+        pruned.push(...(await call("DELETE", `${api}/keys`, { token, baseUrl, jsonMode, body: { namespace, keys } })).deleted);
+        continue;
+      }
+      const res = await call("POST", `${api}/bulk`, {
+        token,
+        baseUrl,
+        jsonMode,
+        after: operation ? `${count(pruned.length, "key")} went to the trash before that. Undo it with: ${undoWith(operation)}` : undefined,
+        body: { action: "delete", keys: keys.map((key) => ({ namespace, key })), ...(operation ? { operation } : {}) },
+      });
+      operation = res.operation ?? operation;
+      const gone = new Set(res.skipped.map(({ key }) => key));
+      pruned.push(...keys.filter((key) => !gone.has(key)));
     }
   }
   if (!jsonMode) {
     if (prune) {
       const what = pruned.length ? `${count(pruned.length, "key")} not in ${base}:` : "no keys";
       process.stdout.write(`${dryRun ? "would delete" : "deleted"} ${what}\n${pruned.map((key) => `  ${key}\n`).join("")}`);
+      if (operation) process.stdout.write(`they stay in the trash for 30 days. To undo it within 24 hours: ${undoWith(operation)}\n`);
     }
     if (dryRun) process.stdout.write("dry run: nothing was changed\n");
   }
-  out({ project, ...(dryRun ? { dry_run: true } : {}), results, ...(prune ? { pruned_keys: pruned } : {}) }, jsonMode);
+  out({ project, ...(dryRun ? { dry_run: true } : {}), results, ...(prune ? { pruned_keys: pruned } : {}), ...(operation ? { operation } : {}) }, jsonMode);
 };
+
+// An older instance would pass over --tag, and answer with everything.
+async function tagFilter(command, flags, { baseUrl, jsonMode }) {
+  needValues(flags, ["tag"], jsonMode);
+  if (flags.tag === undefined) return {};
+  await requireInstanceVersion(TAGS_VERSION, `${command} --tag`, { baseUrl, jsonMode });
+  return { tag: flags.tag };
+}
 
 commands.keys = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const project = resolveProject(flags, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
+  const only = await tagFilter("keys", flags, { baseUrl, jsonMode });
   let cursor = null;
   const all = [];
   do {
-    const qs = new URLSearchParams();
+    const qs = new URLSearchParams(only);
     if (namespace) qs.set("namespace", namespace);
     if (flags.q) qs.set("q", flags.q);
     qs.set("limit", "200");
@@ -1535,41 +1642,47 @@ const TRANSLATE_CALLS = 50;
 const TRANSLATE_KEYS = 100;
 const TRANSLATE_SKIPPED = 1000;
 
-commands.translate = async ({ flags, jsonMode }) => {
-  const auth = resolveAuth(flags);
+// Translates strings with AI, and answers `stopped_at` for one that was too much for the model.
+//
+// A key from `login --project` may read and write but not translate. Where the instance refuses a saved key
+// for that, the login on this machine takes its place. A key given for this run is not swapped for the
+// login, which nobody asked to use: the message says what to do.
+function translator({ auth, project, jsonMode }) {
   const { baseUrl } = auth;
-  const project = resolveProject(flags, jsonMode);
-  const lang = flags.lang;
-  if (!lang) die("usage: locodeck translate --lang <tag> [--namespace ns]", 2, jsonMode);
-  const link = loadLink() || {};
-  const namespace = flags.namespace || link.namespace || "default";
-  const api = `/v1/projects/${encodeURIComponent(project)}`;
-
-  // A key from `login --project` may read and write but not translate. Where the instance refuses a
-  // saved key for that, the login on this machine takes its place. A key given for this run is not
-  // swapped for the login, which nobody asked to use: the message says what to do.
   let token = auth.token;
-  let stopped = false; // whether the model failed at the last call
-  const translate = async (body) => {
+  let stopped = false; // whether the model failed at the last call, so that at the next one it is down
+  return async function translate(body, after) {
     const asLogin = token === auth.login;
     const res = await request(
-      `${baseUrl}${api}/translate`,
+      `${baseUrl}/v1/projects/${encodeURIComponent(project)}/translate`,
       { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) },
-      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404, 502] : [403, 502] },
+      { baseUrl, jsonMode, allow: asLogin ? [401, 403, 404, 502] : [403, 502], after, operation: body.operation },
     );
-    if (res.ok) return res.json();
+    if (res.ok) {
+      stopped = false;
+      return res.json();
+    }
     const answer = await res.json().catch(() => null);
     const message = apiErrorMessage(res, answer, jsonMode);
     if (res.status === 502) {
       const { code = "http", details } = answer?.error ?? {};
-      if (code === "mt_unavailable" && details?.key !== undefined && !stopped) return { stopped_at: details.key };
-      die(message, 1, jsonMode, { code, details });
+      if (code === "mt_unavailable" && details?.key !== undefined && !stopped) {
+        stopped = true;
+        return { stopped_at: details.key };
+      }
+      die(withDone(message, after), 1, jsonMode, { code, details: withOperation(details, body.operation) });
     }
     // refused for another reason than what the key may do, such as a paused seat
-    if (!asLogin && answer?.error?.code !== "forbidden") die(message, 1, jsonMode, { code: answer?.error?.code || "http", details: answer?.error?.details });
+    if (!asLogin && answer?.error?.code !== "forbidden") {
+      die(withDone(message, after), 1, jsonMode, { code: answer?.error?.code || "http", details: withOperation(answer?.error?.details, body.operation) });
+    }
     if (!asLogin && auth.login) {
       token = auth.login;
-      return translate(body);
+      return translate(body, after);
+    }
+    // the person's right in the project is not enough, which another credential of theirs does not change
+    if (answer?.error?.details?.permission !== undefined) {
+      die(withDone(message, after), 1, jsonMode, { ...answer.error, details: withOperation(answer.error.details, body.operation) });
     }
     const on = baseUrl === DEFAULT_BASE_URL ? "" : ` --base-url ${baseUrl}`;
     const saved = `the key saved for project '${project}' on ${baseUrl} may not translate`;
@@ -1582,23 +1695,39 @@ commands.translate = async ({ flags, jsonMode }) => {
       { code: "forbidden" },
     );
   };
+}
+
+commands.translate = async ({ flags, jsonMode }) => {
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  const lang = flags.lang;
+  if (!lang) die("usage: locodeck translate --lang <tag> [--namespace ns]", 2, jsonMode);
+  const link = loadLink() || {};
+  const namespace = flags.namespace || link.namespace || "default";
+  const translate = translator({ auth, project, jsonMode });
 
   // The instance picks what is missing, in the same order each time. Strings that failed stay missing
   // and would come first again, so the calls after that pass over them.
   const failed = new Set();
   let total = 0;
   let left = Infinity;
+  // every call adds to what the first one began, so that one undo takes the whole run back; null on an
+  // instance without undo
+  let operation = null;
   let res;
   for (let calls = 0; calls < TRANSLATE_CALLS && failed.size <= TRANSLATE_SKIPPED; calls++) {
     const known = failed.size;
-    const answer = await translate({ language: lang, namespace, limit: TRANSLATE_KEYS, skip_keys: [...failed] });
-    // one string can be too much for the model; when it fails at the next one too, it is down
-    stopped = answer.stopped_at !== undefined;
-    if (stopped) {
+    const answer = await translate(
+      { language: lang, namespace, limit: TRANSLATE_KEYS, skip_keys: [...failed], ...(operation ? { operation } : {}) },
+      soFar(true, { operation, changed: total }, "filled"),
+    );
+    if (answer.stopped_at !== undefined) {
       failed.add(answer.stopped_at);
       continue;
     }
     res = answer;
+    operation = res.operation ?? operation;
     total += res.translated;
     for (const key of res.failed_keys ?? []) failed.add(key);
     // deferred keys mean today's machine translation limit is reached, or, on an instance with plans,
@@ -1618,6 +1747,7 @@ commands.translate = async ({ flags, jsonMode }) => {
       remaining_missing: res.remaining_missing,
       failed_keys: names,
       deferred_keys: deferred,
+      operation,
       mt_quota: res.mt_quota,
       credits: res.credits ?? null,
     },
@@ -1625,6 +1755,7 @@ commands.translate = async ({ flags, jsonMode }) => {
   );
   if (jsonMode) return;
   process.stdout.write(`${lang}: ${total} translated, ${res.remaining_missing} still missing\n`);
+  if (operation) process.stdout.write(undoHint(operation));
   if (names.length) {
     process.stdout.write(`${count(names.length, "key")} could not be translated. Another run tries again:\n`);
     for (const key of names.slice(0, LEFT_OUT_SHOWN)) process.stdout.write(`  ${key}\n`);
@@ -1640,12 +1771,13 @@ commands.qa = async ({ flags, jsonMode }) => {
   if (!lang) die("usage: locodeck qa --lang <tag> [--namespace ns]", 2, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
+  const only = await tagFilter("qa", flags, { baseUrl, jsonMode });
   // a page of 200 findings looks at up to 1,000 keys, so a large project takes few requests
   const data = [];
   let res;
   let cursor = null;
   do {
-    const qs = new URLSearchParams({ language: lang, limit: "200", ...(namespace ? { namespace } : {}), ...(cursor ? { cursor } : {}) });
+    const qs = new URLSearchParams({ language: lang, limit: "200", ...only, ...(namespace ? { namespace } : {}), ...(cursor ? { cursor } : {}) });
     res = await call("GET", `/v1/projects/${encodeURIComponent(project)}/qa?${qs}`, { token, baseUrl, jsonMode });
     data.push(...res.data);
     cursor = res.next_cursor;
@@ -1841,6 +1973,536 @@ commands.webhooks = async ({ flags, positional, jsonMode }) => {
     return;
   }
   die(`unknown webhooks subcommand '${sub}' (list, add, delete, test, deliveries)`, 2, jsonMode);
+};
+
+// ---------- tags, actions on many strings, the trash and the people of a project ----------
+
+const listed = (text) => String(text).split(",").map((item) => item.trim()).filter(Boolean);
+
+// The names in --keys. Sentences serve as keys too, and a comma inside one is written \,
+const listedNames = (text) => (String(text).match(/(?:\\,|[^,])+/g) ?? []).map((name) => name.replaceAll("\\,", ",").trim()).filter(Boolean);
+const shownNames = (names) => names.map((name) => (name.includes(",") ? `"${name}"` : name)).join(", ");
+
+// A filter that says nothing, such as --tag "$TAG" where TAG is not set, would mean every string.
+const LISTS = ["tag", "state", "lang"];
+function needValues(flags, names, jsonMode) {
+  const empty = names.find((name) => flags[name] !== undefined && !(LISTS.includes(name) ? listed(flags[name]).length : String(flags[name]).trim()));
+  if (empty) die(`--${empty} needs a value`, 2, jsonMode);
+}
+
+// Calls as the credential in use, and answers with the one that did it. A key saved for the project may be one
+// that only reads, which sees no trash: the login on this machine takes its place then, as for translate. A key
+// given for this run is not swapped for the login, which nobody asked to use.
+async function callAs({ token, login }, method, path, options) {
+  if (login && login !== token) {
+    const res = await call(method, path, { ...options, token, allow: [403] });
+    if (res) return { res, token };
+    const second = await call(method, path, { ...options, token: login, allow: [401, 403, 404] });
+    if (second) return { res: second, token: login };
+  }
+  // the refusal of the key says more than that of the login
+  return { res: await call(method, path, { ...options, token }), token };
+}
+
+function chunksOf(list, size) {
+  return Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
+}
+
+// Every row of a list that comes in pages.
+async function allRows(path, options) {
+  const rows = [];
+  let cursor = null;
+  do {
+    const page = await call("GET", `${path}${path.includes("?") ? "&" : "?"}limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, options);
+    rows.push(...page.data);
+    cursor = page.next_cursor;
+  } while (cursor);
+  return rows;
+}
+
+const TAGS_USAGE = "usage: locodeck tags [list], locodeck tags rename <old> <new>, or locodeck tags rm <tag>";
+
+commands.tags = async ({ flags, positional, jsonMode }) => {
+  onlyFlags("tags", flags, GLOBAL_FLAGS, jsonMode);
+  const [sub = "list", tag, to] = positional;
+  const takes = { list: 1, rename: 3, rm: 2 };
+  if (!Object.hasOwn(takes, sub) || Math.max(positional.length, 1) !== takes[sub]) die(TAGS_USAGE, 2, jsonMode);
+  const { token, baseUrl } = resolveAuth(flags);
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(TAGS_VERSION, "tags", { baseUrl, jsonMode });
+  const path = `/v1/projects/${encodeURIComponent(project)}/tags`;
+  if (sub === "list") {
+    const res = await call("GET", path, { token, baseUrl, jsonMode });
+    if (jsonMode) return out(res, jsonMode);
+    printTable(res.data, ["tag", "keys"]);
+    return;
+  }
+  const one = `${path}/${encodeURIComponent(tag)}`;
+  const res = await (sub === "rm" ? call("DELETE", one, { token, baseUrl, jsonMode }) : call("PATCH", one, { token, baseUrl, jsonMode, body: { tag: to } }));
+  if (!jsonMode) process.stdout.write(sub === "rm" ? `'${tag}' is off ${count(res.keys, "string")}\n` : `'${tag}' is now '${res.tag}', on ${count(res.keys, "string")}\n`);
+  out(res, jsonMode);
+};
+
+// What `bulk` does. `texts` writes texts in the languages of --lang, the others change the strings
+// themselves. `value` stands after the name of the action. What `asks` takes away what the app shows, or
+// writes over it: it is asked about first when a filter picks the strings, and does nothing at all when one of
+// those that are named is not there. A copy that only fills empty texts is not one of them.
+const BULK_ACTIONS = {
+  approve: { done: "approved", texts: true },
+  unapprove: { done: "unapproved", texts: true },
+  copy: { done: "copied", texts: true, value: "from", asks: true },
+  clear: { done: "cleared", texts: true, asks: true },
+  fill: { done: "filled", texts: true },
+  tag: { done: "tagged", value: "tags" },
+  untag: { done: "untagged", value: "tags" },
+  move: { done: "moved", value: "namespace", asks: true },
+  delete: { done: "deleted", asks: true },
+};
+const BULK_FILTERS = ["namespace", "tag", "state", "search", "missing"];
+const BULK_SWITCHES = ["missing", "all", "only-missing", "dry-run", "yes"];
+const BULK_FLAGS = [...BULK_SWITCHES, ...BULK_FILTERS, "keys", "lang", ...GLOBAL_FLAGS];
+const BULK_USAGE =
+  "usage: locodeck bulk approve|unapprove|clear|fill --lang <tags> <which strings>, bulk copy <from> [--only-missing] --lang <tags> <which strings>, " +
+  "or bulk tag <tags>|untag <tags>|move <namespace>|delete <which strings>. Which strings: --keys <names>, --namespace, --tag, --state, --missing, --search, or --all";
+const SKIPPED_BECAUSE = {
+  not_found: "there is no such string",
+  name_taken: "its name is taken there",
+  too_many_tags: "it would have too many tags",
+  failed: "no translation that an app could show; another run tries again",
+  deferred: "left for later",
+};
+
+// The strings that `bulk` is for: named ones of one namespace, those a filter finds, or every one of the
+// project. A filter looks into the namespace this folder is linked to, as `keys` and `qa` do.
+function chosenStrings(flags, jsonMode) {
+  needValues(flags, ["namespace", "tag", "state", "search", "lang"], jsonMode);
+  const linked = loadLink()?.namespace || undefined;
+  const used = BULK_FILTERS.filter((name) => flags[name] !== undefined);
+  if (flags.keys !== undefined) {
+    const other = flags.all ? "all" : used.find((name) => name !== "namespace");
+    if (other) die(`--keys names the strings: leave out --${other}`, 2, jsonMode);
+    const names = [...new Set(listedNames(flags.keys))];
+    if (!names.length) die("--keys needs a value", 2, jsonMode);
+    return { keys: names.map((key) => ({ namespace: flags.namespace || linked || "default", key })) };
+  }
+  if (flags.all) {
+    if (used.length) die(`--all means every string of the project: leave out --${used[0]}`, 2, jsonMode);
+    return { filter: {} };
+  }
+  if (!used.length) {
+    die("which strings? Name them with --keys, pick them with --namespace, --tag, --state, --missing or --search, or pass --all for every string of the project", 2, jsonMode);
+  }
+  const { namespace = linked, tag, state, search, missing } = flags;
+  return { filter: { namespace, tag, state, search, missing } };
+}
+
+const undoWith = (operation) => `locodeck undo ${operation}`;
+const undoHint = (operation) => `to undo it within 24 hours: ${undoWith(operation)}\n`;
+// "80 texts in 40 strings", or "40 strings" for an action on the strings themselves
+const amount = (texts, { changed, changed_keys: keys }) => (texts ? `${count(changed, "text")}${keys === undefined ? "" : ` in ${count(keys, "string")}`}` : count(changed, "string"));
+// The same out of the strings that were looked at, some of which had nothing to change
+const amountOf = (texts, all) => {
+  const of = `of ${count(all.matched, "string")}`;
+  if (!texts) return `${all.changed} ${of}`;
+  return all.changed_keys === undefined ? amount(texts, all) : `${count(all.changed, "text")} in ${all.changed_keys} ${of}`;
+};
+
+function printSkipped(list) {
+  for (const { key, namespace, language, reason } of list.slice(0, LEFT_OUT_SHOWN)) {
+    process.stdout.write(`  skipped: ${key} (${[namespace, language].filter(Boolean).join(", ")}): ${SKIPPED_BECAUSE[reason] ?? reason}\n`);
+  }
+  if (list.length > LEFT_OUT_SHOWN) process.stdout.write(`  and ${list.length - LEFT_OUT_SHOWN} more, which --json lists\n`);
+}
+
+// Asks on the terminal whether to go on. Without one there is nobody to ask, and then it takes --yes.
+async function confirmed(what, jsonMode) {
+  if (jsonMode || !process.stdin.isTTY || !process.stderr.isTTY) {
+    die(`this would ${what}: pass --yes to do it, or --dry-run to only count`, 2, jsonMode, { code: "yes_required" });
+  }
+  const lines = createInterface({ input: process.stdin, output: process.stderr });
+  const answer = await new Promise((resolve) => {
+    lines.once("close", () => resolve(""));
+    lines.question(`${what}? It can be undone for 24 hours. [y/N] `, resolve);
+  });
+  lines.close();
+  return /^y(es)?$/i.test(answer.trim());
+}
+
+commands.bulk = async ({ flags, positional, jsonMode }) => {
+  // a mistyped --dry-run or --tag must not change more than was meant
+  onlyFlags("bulk", flags, BULK_FLAGS, jsonMode);
+  const valued = BULK_SWITCHES.find((name) => flags[name] !== undefined && flags[name] !== true);
+  if (valued) die(`--${valued} takes no value`, 2, jsonMode);
+  const [action = "", value, ...rest] = positional;
+  const kind = Object.hasOwn(BULK_ACTIONS, action) ? BULK_ACTIONS[action] : null;
+  if (!kind || rest.length || (value === undefined) !== (kind.value === undefined)) die(BULK_USAGE, 2, jsonMode);
+  const languages = flags.lang === undefined ? null : [...new Set(listed(flags.lang))];
+  if (kind.texts && !languages?.length) die(`bulk ${action} needs --lang, the languages whose texts it changes`, 2, jsonMode);
+  if (flags["only-missing"] && action !== "copy") die("--only-missing goes with bulk copy", 2, jsonMode);
+  const strings = chosenStrings(flags, jsonMode);
+  if (languages && !kind.texts && !["state", "missing", "search"].some((name) => flags[name] !== undefined)) {
+    die(`bulk ${action} changes whole strings, in every language: leave out --lang. It only says where --state, --missing and --search look`, 2, jsonMode);
+  }
+  const dryRun = !!flags["dry-run"];
+  const asks = kind.asks && !flags["only-missing"];
+
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(TAGS_VERSION, "bulk", { baseUrl, jsonMode });
+  const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, baseUrl, project, jsonMode };
+
+  // one that names strings which are not there did not do what it was asked to
+  const refuseAbsent = ({ skipped }, some) => {
+    const absent = skipped.filter(({ reason }) => reason === "not_found").map(({ key }) => key);
+    if (!strings.keys || !absent.length || (absent.length < strings.keys.length && !some)) return;
+    const comma = strings.keys.length > 1 && /,\s/.test(flags.keys) ? ". Write a comma inside a name as \\," : "";
+    die(`not in '${strings.keys[0].namespace}' of project '${project}': ${shownNames(absent)}. Nothing was changed${comma}`, 1, jsonMode, { code: "not_found", details: { keys: absent } });
+  };
+
+  let res;
+  if (action === "fill") {
+    res = await fillStrings(strings, languages, dryRun, to);
+  } else {
+    const body = {
+      action,
+      ...(kind.texts ? { languages } : {}),
+      ...(kind.value ? { [kind.value]: kind.value === "tags" ? listed(value) : value } : {}),
+      ...(flags["only-missing"] ? { only_missing: true } : {}),
+    };
+    // for an action on whole strings, --lang says where --state, --missing and --search look
+    if (strings.filter && languages && !kind.texts) strings.filter.languages = languages;
+    let total;
+    if (asks && !dryRun && (strings.keys || !flags.yes)) {
+      const would = await changeStrings({ ...body, dry_run: true }, strings, to);
+      refuseAbsent(would, true);
+      const where = { move: ` to '${value}'`, copy: ", over the texts that are there" }[action] ?? "";
+      const what = `${action} ${amount(kind.texts, would)} of '${project}'${where}`;
+      if (strings.filter && would.changed && !(await confirmed(what, jsonMode))) die("nothing was changed", 1, jsonMode, { code: "cancelled" });
+      total = would.matched;
+    }
+    res = await changeStrings({ ...body, ...(dryRun ? { dry_run: true } : {}) }, strings, to, total);
+  }
+
+  refuseAbsent(res, asks && dryRun);
+  if (!jsonMode) {
+    if (res.matched) process.stdout.write(`${dryRun ? `would ${action}` : kind.done} ${amountOf(kind.texts, res)}\n`);
+    else if (action === "fill") process.stdout.write(`nothing to fill: none of the strings lacks a text in ${words(languages, "or")} that the base language has\n`);
+    else process.stdout.write("no string fits\n");
+    printSkipped(res.skipped);
+    if (res.note) process.stderr.write(res.note);
+    if (dryRun) process.stdout.write("dry run: nothing was changed\n");
+    else if (res.operation) {
+      if (action === "delete") process.stdout.write("they stay in the trash for 30 days: locodeck trash\n");
+      process.stdout.write(undoHint(res.operation));
+    }
+  }
+  const { note, ...answer } = res;
+  out({ project, action, ...(dryRun ? { dry_run: true } : {}), ...answer }, jsonMode);
+};
+
+// How far an action got, for the message of an error that stops it.
+const soFar = (texts, all, what) =>
+  all.operation ? `${amount(texts, all)} ${all.changed === 1 ? "is" : "are"} ${what}. Run it again for the rest, or undo it: ${undoWith(all.operation)}` : undefined;
+
+// One action on many strings. A request goes over 500 of them and writes 5,000 texts at most: an instance finds
+// the page of a filter that fits, and named strings are cut to it here. All the requests are one operation.
+const BULK_KEYS_MAX = 500;
+const BULK_TEXTS_MAX = 5_000;
+async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonMode }, total) {
+  const { texts, done } = BULK_ACTIONS[body.action];
+  const all = { operation: null, matched: 0, changed: 0, changed_keys: 0, skipped: [], undo_until: null };
+  const atOnce = texts ? Math.max(1, Math.min(BULK_KEYS_MAX, Math.floor(BULK_TEXTS_MAX / body.languages.length))) : BULK_KEYS_MAX;
+  const parts = keys && chunksOf(keys, atOnce);
+  let cursor = null;
+  let requests = 0;
+  do {
+    const part = parts ? { keys: parts[requests] } : { filter, ...(cursor ? { cursor } : {}) };
+    const res = await call("POST", `${api}/bulk`, {
+      token: auth.token,
+      baseUrl,
+      jsonMode,
+      after: soFar(texts, all, done),
+      body: { ...body, ...part, ...(all.operation ? { operation: all.operation } : {}) },
+    });
+    for (const name of ["matched", "changed", "changed_keys"]) all[name] += res[name];
+    all.skipped.push(...res.skipped);
+    all.operation = res.operation ?? all.operation;
+    all.undo_until = res.undo_until ?? all.undo_until;
+    cursor = res.next_cursor;
+    requests++;
+    progress(`${body.action}: ${all.matched}${total === undefined ? "" : ` of ${total}`} strings done`);
+  } while (parts ? requests < parts.length : cursor);
+  progress("");
+  return all;
+}
+
+// Fills the empty texts of these strings with AI. The instance translates strings by name, so the ones
+// that lack a text are looked up first. Those without a text in the base language have nothing to translate.
+async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, baseUrl, project, jsonMode }) {
+  const named = keys && new Set(keys.map(({ key }) => key));
+  const { namespace, tag, state, search } = filter ?? keys[0];
+  const wanted = Object.entries({ namespace, tag, state, search }).filter(([, text]) => text !== undefined);
+  const jobs = [];
+  const found = new Set();
+  const there = new Set();
+  let lacking = 0;
+  for (const language of languages) {
+    const rows = await allRows(`${api}/translations/matrix?${new URLSearchParams([["languages", language], ["missing", "1"], ...wanted])}`, { token: auth.token, baseUrl, jsonMode });
+    const byNamespace = new Map();
+    for (const row of rows) {
+      if (named?.has(row.key)) there.add(row.key);
+      if (!row.base_text || (named && !named.has(row.key))) continue;
+      byNamespace.set(row.namespace, [...(byNamespace.get(row.namespace) ?? []), row.key]);
+      found.add(row.key_id);
+      lacking++;
+    }
+    for (const [space, names] of byNamespace) for (const part of chunksOf(names, TRANSLATE_KEYS)) jobs.push({ language, namespace: space, keys: part });
+  }
+  const all = { operation: null, matched: found.size, changed: 0, skipped: [] };
+  if (keys && there.size < named.size) {
+    // the others lack no text, or are not there at all
+    const known = new Set((await allRows(`${api}/keys?${new URLSearchParams({ namespace })}`, { token: auth.token, baseUrl, jsonMode })).map(({ key }) => key));
+    all.skipped.push(...keys.filter(({ key }) => !known.has(key)).map((name) => ({ ...name, reason: "not_found" })));
+  }
+  if (dryRun) return { ...all, changed: lacking, changed_keys: found.size };
+
+  const translate = translator({ auth, project, jsonMode });
+  const skip = ({ language, namespace }, names, reason) => all.skipped.push(...names.map((key) => ({ namespace, key, language, reason })));
+  while (jobs.length) {
+    const job = jobs.shift();
+    const res = await translate(
+      { ...job, only_missing: true, limit: TRANSLATE_KEYS, ...(all.operation ? { operation: all.operation } : {}) },
+      soFar(true, all, "filled"),
+    );
+    if (res.stopped_at !== undefined) {
+      skip(job, [res.stopped_at], "failed");
+      const left = job.keys.filter((key) => key !== res.stopped_at);
+      if (left.length) jobs.unshift({ ...job, keys: left });
+      continue;
+    }
+    all.operation = res.operation ?? all.operation;
+    all.changed += res.translated;
+    all.mt_quota = res.mt_quota;
+    all.credits = res.credits ?? null;
+    skip(job, res.failed_keys ?? [], "failed");
+    if (res.deferred_keys?.length) {
+      // the day's limit or the owner's credits ran out: another call would be refused
+      skip(job, res.deferred_keys, "deferred");
+      for (const later of jobs.splice(0)) skip(later, later.keys, "deferred");
+      all.note = deferredNote(all.skipped.filter(({ reason }) => reason === "deferred").length, res, baseUrl);
+    }
+    progress(`fill: ${all.changed} of ${count(lacking, "text")} done`);
+  }
+  progress("");
+  return all;
+}
+
+commands.undo = async ({ flags, positional, jsonMode }) => {
+  onlyFlags("undo", flags, GLOBAL_FLAGS, jsonMode);
+  // an ID that is there but empty, as from a variable that is not set, is not "the last one"
+  if (positional.length > 1 || positional[0] === "") die("usage: locodeck undo [operation]", 2, jsonMode);
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(TAGS_VERSION, "undo", { baseUrl, jsonMode });
+  const api = `/v1/projects/${encodeURIComponent(project)}`;
+
+  // `bulk fill` may have used the login in place of a saved key that may not translate. Whoever did an
+  // action takes it back, so both are asked for theirs.
+  const [id] = positional;
+  const mine = [];
+  const login = auth.login && auth.login !== auth.token ? auth.login : null;
+  // only one's own: of everybody's, an instance lists the newest 50
+  const list = (token, allow) => call("GET", `${api}/operations?mine=1`, { token, baseUrl, jsonMode, allow });
+  // a key that may only write cannot list them, and takes back one that is named; one that only reads does neither
+  const ofKey = await list(auth.token, login || id !== undefined ? [403] : []);
+  const ofLogin = login && (await list(login, [401, 403, 404]));
+  if (!ofKey && !ofLogin && id === undefined) await list(auth.token, []);
+  for (const [token, res] of [[auth.token, ofKey], [login, ofLogin]]) {
+    mine.push(...(res?.data ?? []).filter((operation) => operation.yours).map((operation) => ({ ...operation, token })));
+  }
+  const last = mine.filter(({ undone_at }) => !undone_at).sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+  // one of somebody else can take the login, where the saved key may not
+  const chosen = id === undefined ? last : (mine.find((operation) => operation.id === id) ?? { id, token: auth.token, other: ofLogin && login });
+  if (!chosen) die("nothing to undo: you did no action on many strings here in the last 24 hours that still stands", 1, jsonMode, { code: "not_found" });
+
+  const all = { undone: 0, kept: 0, renamed: [] };
+  let cursor = null;
+  const takeBack = (token, allow = []) =>
+    call("POST", `${api}/operations/${encodeURIComponent(chosen.id)}/undo`, {
+      token,
+      baseUrl,
+      jsonMode,
+      allow,
+      after: cursor ? `Part of it is undone. Run it again for the rest: ${undoWith(chosen.id)}` : undefined,
+      operation: cursor ? chosen.id : undefined,
+      body: cursor ? { cursor } : {},
+    });
+  let { token, other } = chosen;
+  do {
+    let res = await takeBack(token, other ? [403] : []);
+    if (!res) res = await takeBack((token = other));
+    other = null;
+    all.undone += res.undone;
+    all.kept += res.kept;
+    all.renamed.push(...(res.renamed ?? []));
+    cursor = res.next_cursor;
+    progress(`undo: ${all.undone + all.kept} done`);
+  } while (cursor);
+  progress("");
+  // the server calls it by the route that fills
+  const action = chosen.action === "translate" ? "fill" : chosen.action;
+  if (!jsonMode) {
+    const noun = !action ? "change" : BULK_ACTIONS[action]?.texts ? "text" : "string";
+    process.stdout.write(`undid ${action ? `${action}: ` : ""}${count(all.undone, noun)}\n`);
+    if (all.kept) process.stdout.write(`  ${count(all.kept, noun)} changed since, and stayed so\n`);
+    for (const { key, namespace, renamed_from: before } of all.renamed) process.stdout.write(`  ${before} (${namespace}) is now ${key}: its name was taken\n`);
+  }
+  out({ project, operation: chosen.id, ...(action ? { action } : {}), ...all }, jsonMode);
+};
+
+const TRASH_USAGE = "usage: locodeck trash [list], or locodeck trash restore <id or key>... [--as <name>] [--namespace ns]";
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+commands.trash = async ({ flags, positional, jsonMode }) => {
+  onlyFlags("trash", flags, ["as", "namespace", ...GLOBAL_FLAGS], jsonMode);
+  const [sub = "list", ...wanted] = positional;
+  if (!["list", "restore"].includes(sub) || (sub === "list") !== !wanted.length) die(TRASH_USAGE, 2, jsonMode);
+  if (flags.as !== undefined && wanted.length !== 1) die("--as names one string: trash restore <id or key> --as <name>", 2, jsonMode);
+  needValues(flags, ["namespace"], jsonMode);
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(TAGS_VERSION, "trash", { baseUrl, jsonMode });
+  const path = `/v1/projects/${encodeURIComponent(project)}/trash`;
+  // Which credential sees the trash. A key that may only write does not, and brings back what is named by its ID.
+  const looks = sub === "list" || wanted.some((name) => !UUID.test(name));
+  const { token } = looks && auth.login ? await callAs(auth, "GET", `${path}?limit=1`, { baseUrl, jsonMode }) : auth;
+  const inNamespace = (row) => flags.namespace === undefined || row.namespace === flags.namespace;
+
+  if (sub === "list") {
+    const data = (await allRows(path, { token, baseUrl, jsonMode })).filter(inNamespace);
+    if (jsonMode) return out({ data }, jsonMode);
+    const short = (text) => ((text = (text ?? "").replace(/\s+/g, " ")).length > 40 ? `${text.slice(0, 39)}…` : text);
+    printTable(
+      data.map((row) => ({ ...row, text: short(row.base_text), deleted: row.deleted_at.slice(0, 10), "kept until": row.deletes_at.slice(0, 10), by: row.by.name ?? row.by.type })),
+      ["id", "namespace", "key", "text", "deleted", "kept until", "by"],
+    );
+    return;
+  }
+
+  const ids = [];
+  for (const name of new Set(wanted)) {
+    if (UUID.test(name)) {
+      ids.push(name);
+      continue;
+    }
+    const found = (await allRows(`${path}?search=${encodeURIComponent(name)}`, { token, baseUrl, jsonMode })).filter((row) => row.key === name && inNamespace(row));
+    if (!found.length) die(`'${name}' is not in the trash${flags.namespace === undefined ? "" : ` of '${flags.namespace}'`}`, 1, jsonMode, { code: "not_found" });
+    if (found.length > 1) {
+      const which = found.map((row) => `${row.id} (${row.namespace}, deleted ${row.deleted_at.slice(0, 16).replace("T", " ")} UTC)`);
+      die(`${found.length} strings called '${name}' are in the trash. Name one by its ID: ${which.join(", ")}`, 1, jsonMode, { code: "ambiguous" });
+    }
+    ids.push(found[0].id);
+  }
+  const all = { restored: [], missing: [] };
+  for (const part of chunksOf(ids, BULK_KEYS_MAX)) {
+    const after = all.restored.length ? `${count(all.restored.length, "string")} came back before that` : undefined;
+    const { res } = await callAs({ token, login: auth.login }, "POST", `${path}/restore`, { baseUrl, jsonMode, after, body: { ids: part, ...(flags.as === undefined ? {} : { key: flags.as }) } });
+    all.restored.push(...res.restored);
+    all.missing.push(...res.missing);
+  }
+  if (!all.restored.length) die(`not in the trash: ${all.missing.join(", ")}`, 1, jsonMode, { code: "not_found" });
+  if (!jsonMode) {
+    for (const { key, namespace, renamed_from: before } of all.restored) {
+      process.stdout.write(before === undefined || flags.as !== undefined ? `restored ${key} (${namespace})\n` : `restored ${before} (${namespace}) as ${key}: its name was taken\n`);
+    }
+    if (all.missing.length) process.stderr.write(`note: not in the trash: ${all.missing.join(", ")}\n`);
+  }
+  out(all, jsonMode);
+};
+
+const MEMBERS_USAGE = "usage: locodeck members [list], or locodeck members set <email> --can view|translate|review|edit|manage [--lang <tags>|all]";
+
+// The rights that can hold for some languages only. The others are for every one.
+const HELD_TO_LANGUAGES = ["translate", "review", "edit"];
+
+// What somebody may do in the project, as --can and --lang say. One that was mistyped must not give more
+// than was meant, so flags that are not known are refused, and so is an instance that would pass them over.
+function rightOf(command, usage, flags, jsonMode) {
+  onlyFlags(command, flags, ["can", "lang", ...GLOBAL_FLAGS], jsonMode);
+  if (flags.can === undefined) die(usage, 2, jsonMode);
+  return { permission: flags.can, languages: flags.lang === undefined || flags.lang === "all" ? null : listed(flags.lang) };
+}
+const inLanguages = ({ permission, languages }) => (languages ? ` in ${words(languages, "and")}` : HELD_TO_LANGUAGES.includes(permission) ? " in every language" : "");
+
+commands.members = async ({ flags, positional, jsonMode }) => {
+  const [sub = "list", email, ...rest] = positional;
+  if (rest.length || (sub !== "list" && sub !== "set") || (sub === "list") !== (email === undefined)) die(MEMBERS_USAGE, 2, jsonMode);
+  const right = sub === "set" ? rightOf("members set", MEMBERS_USAGE, flags, jsonMode) : null;
+  // people are not for project API keys to see
+  const { token, baseUrl } = resolveAuth(flags, { user: true });
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(TAGS_VERSION, "members", { baseUrl, jsonMode });
+  const path = `/v1/projects/${encodeURIComponent(project)}/members`;
+  const { data } = await call("GET", path, { token, baseUrl, jsonMode });
+  if (!right) {
+    if (jsonMode) return out({ data }, jsonMode);
+    const shown = data.map((m) => ({ ...m, can: m.role === "owner" ? "owner" : m.permission, languages: m.languages?.join(", ") ?? "all", note: m.suspended ? "paused: no seat" : "" }));
+    printTable(shown, ["name", ...(data.some((m) => m.email) ? ["email"] : []), "can", "languages", "note"]);
+    return;
+  }
+  const wanted = email.toLowerCase();
+  const is = (person) => person.email?.toLowerCase() === wanted;
+  if (data.some((m) => m.role === "owner" && is(m))) die(`${email} owns project '${project}' and may do everything in it`, 1, jsonMode);
+  // only the owner is told the addresses; somebody on the team who is not in this project yet is put into it
+  let person = data.find(is);
+  if (!person && data.some((m) => m.role === "owner" && m.email)) {
+    const team = await call("GET", "/v1/team", { token, baseUrl, jsonMode });
+    person = team.members.find(is);
+    if (!person) {
+      const invited = team.invites.some(is);
+      die(
+        invited
+          ? `${email} has not accepted the invite yet. To change what it gives, open the Team page: ${baseUrl}/#/team`
+          : `${email} is not on your team: locodeck invite ${email} --can ${flags.can}${flags.lang === undefined ? "" : ` --lang ${flags.lang}`}`,
+        1,
+        jsonMode,
+        { code: "not_found" },
+      );
+    }
+  }
+  if (!person) die(`only the owner of project '${project}' says what people may do in it`, 1, jsonMode, { code: "forbidden" });
+  // --can alone would let somebody who works in some languages write in every one
+  if (flags.lang === undefined && person.languages && HELD_TO_LANGUAGES.includes(right.permission)) {
+    const now = person.languages.length ? words(person.languages, "and") : "no language of this project";
+    die(`${email} can ${person.permission} in ${now} only. Say which languages: ${person.languages.length ? `--lang ${person.languages.join(",")} keeps them, and ` : ""}--lang all gives every one`, 2, jsonMode, {
+      code: "languages_required",
+      details: { languages: person.languages },
+    });
+  }
+  const res = await call("PUT", `${path}/${encodeURIComponent(person.user_id)}`, { token, baseUrl, jsonMode, body: right });
+  if (!jsonMode) process.stdout.write(`${email} can ${res.permission}${inLanguages(res)} in '${project}'\n`);
+  out(res, jsonMode);
+};
+
+const INVITE_USAGE = "usage: locodeck invite <email> --can view|translate|review|edit|manage [--lang <tags>|all]";
+
+commands.invite = async ({ flags, positional, jsonMode }) => {
+  const [email, ...rest] = positional;
+  if (!email || rest.length) die(INVITE_USAGE, 2, jsonMode);
+  const right = rightOf("invite", INVITE_USAGE, flags, jsonMode);
+  const { token, baseUrl } = resolveAuth(flags, { user: true });
+  const project = resolveProject(flags, jsonMode);
+  await requireInstanceVersion(TAGS_VERSION, "invite", { baseUrl, jsonMode });
+  const res = await call("POST", "/v1/team/invites", { token, baseUrl, jsonMode, body: { email, projects: [{ slug: project, ...right }] } });
+  if (!jsonMode) {
+    const [given] = res.projects;
+    process.stdout.write(`invited ${res.email}, who can ${given.permission}${inLanguages(given)} in '${project}' after accepting\n`);
+    process.stdout.write(`no email is sent, so send them this link: ${res.url}\n`);
+  }
+  out(res, jsonMode);
 };
 
 // ---------- mcp: stdio bridge to the instance's remote MCP endpoint ----------
@@ -2053,14 +2715,16 @@ commands:
   init --project <slug> [--format f] [--dir d]       link this directory to a project
   languages [add <tag>... [--name n] [--base]]       list or add languages (add skips existing ones)
   pull [--lang vi] [--file f]                        write translations to the locale files
+    --tag release-* --state reviewed                 only strings with this tag, or texts in this state
   push [--file f --lang vi]                          import locale files (idempotent upsert)
     --missing                                        fill empty translations only, never overwrite one
     --prune [--force]                                delete the keys the base language's file no longer has
+    --tag <tags>                                     tag the strings that the push creates
     --dry-run                                        show what a push would do and change nothing
-  keys [--q text] [--namespace ns]                   list keys
+  keys [--q text] [--namespace ns] [--tag <tags>]    list keys
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys, and name those that fail
-  qa --lang vi                                       report QA issues of every key (placeholder/brace/trailing-space mismatches)
+  qa --lang vi [--tag <tags>]                        report QA issues of every key (placeholder/brace/trailing-space mismatches)
   glossary                                           list the words that are translated one way everywhere, or never
   glossary set <term> [--lang vi --text "..."]       add a term, or change it: how it is translated,
     [--keep] [--note "..."]                          that it never is (a product name), what it means
@@ -2069,6 +2733,22 @@ commands:
   settings --about "..."                             what your app is and how it speaks to people: AI translation reads it
   set <key> --lang vi --text "..."                   upsert one translation
   review <key> approve|reject --lang vi              review workflow state transition
+  tags                                               list the tags and how many strings have each
+  tags rename <old> <new> | tags rm <tag>            rename a tag, or take it off every string
+  bulk <action> <which strings> [--dry-run]          change many strings at once:
+    approve | unapprove | clear --lang vi,ja           review texts, take that back, or empty them
+    copy <from> --lang vi [--only-missing]             copy the texts of a language into others
+    fill --lang vi,ja                                  translate empty texts with AI
+    tag <tags> | untag <tags> | move <namespace> | delete
+    which strings: --keys a,b | --all | any of --namespace n --tag release-* --state translated --missing --search text
+    clear, move, delete and a copy over texts ask first when they do not go by --keys; without a terminal they take --yes
+  undo [operation]                                   take back the last bulk action, or the one named, for 24 hours
+  trash                                              list deleted strings, which stay for 30 days
+  trash restore <id or key>... [--as name]           bring them back
+  members                                            list the people of the project and what they can do
+  members set <email> --can translate [--lang vi]    say what somebody can do: view, translate, review, edit or manage;
+                                                     --lang all is every language
+  invite <email> --can translate [--lang vi]         make a link that invites somebody to the project
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
   webhooks list|add|delete|test|deliveries           manage project webhooks
@@ -2096,12 +2776,13 @@ exit codes: 0 ok, 1 error (details on stderr / error envelope with --json), 2 us
 const VALUE_FLAGS = [
   "api-key", "token", "base-url", "project", "email", "password", "file", "lang", "format", "dir",
   "namespace", "q", "text", "state", "url", "events", "secret", "action", "name", "about", "note",
+  "tag", "keys", "search", "can", "as",
 ];
 
 async function main() {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
-  const { flags, positional } = parseArgs(argv.slice(1));
+  const { flags, positional, twice } = parseArgs(argv.slice(1));
   const jsonMode = !!flags.json;
   if (!cmd || cmd === "help" || cmd === "--help" || flags.help) {
     process.stdout.write(USAGE);
@@ -2113,10 +2794,12 @@ async function main() {
   }
   const fn = commands[cmd];
   if (!fn) die(`unknown command '${cmd}' (run 'locodeck help')`, 2, jsonMode);
+  if (twice) refuseTwice(twice, jsonMode);
   for (const f of VALUE_FLAGS) if (flags[f] === true) die(`--${f} needs a value`, 2, jsonMode);
   for (const f of PUSH_SWITCHES) {
     if (flags[f] === undefined) continue;
-    if (cmd !== "push") die(`--${f} goes with push`, 2, jsonMode);
+    if (cmd === "bulk" && BULK_FLAGS.includes(f)) continue;
+    if (cmd !== "push") die(`--${f} goes with push${BULK_FLAGS.includes(f) ? " and bulk" : ""}`, 2, jsonMode);
     if (flags[f] !== true) die(`--${f} takes no value`, 2, jsonMode);
   }
   await fn({ flags, positional, jsonMode });

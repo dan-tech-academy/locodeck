@@ -415,6 +415,9 @@ export class WriteMeter {
   private rows = 0;
   private finished = false;
   private pending = false;
+  // the day that rows were taken from ahead, which gets back what is not written
+  private day: Date | undefined;
+  private release: (() => void) | undefined;
   private readonly metrics: string[];
   // plain fields, not constructor parameter properties: Node runs this file's tests by stripping
   // the types, which only removes syntax that erases cleanly
@@ -468,19 +471,23 @@ export class WriteMeter {
     // used up since the request began, which this says as it says it at the beginning
     if (!taken.meta?.changes) return checkWriteBudget(this.db, env, actor, { now });
     this.rows -= rows;
+    this.day = now;
+    // Cloudflare may end a request whose client has left, and then nobody would give the rows back
+    if (!this.release) this.waitUntil(new Promise<void>((resolve) => (this.release = resolve)));
   }
 
   finish(): void {
     if (this.finished) return;
     this.finished = true;
-    if (this.rows) this.waitUntil(this.flush());
+    if (this.rows || this.release) this.waitUntil(this.flush().then(this.release));
   }
 
   private async flush(): Promise<void> {
-    const rows = this.rows;
+    const { rows, day } = this;
     this.rows = 0;
+    this.day = undefined;
     try {
-      await recordWrites(this.db, this.metrics, rows);
+      await recordWrites(this.db, this.metrics, rows, day);
     } catch {
       // the totals stay a little low; the budget is a guard, not a bill
     }

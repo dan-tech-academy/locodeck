@@ -303,6 +303,161 @@ test("push --prune keeps the key that an entry with a context had before", async
   assert.deepEqual(moved.vi, { Home: "Nhà", "menu␄Open": "Mở" });
 });
 
+test("push --prune says that the strings are in the trash, and one undo brings all of them back", async () => {
+  const old = Object.fromEntries(Array.from({ length: 620 }, (_, i) => [`old_${String(i).padStart(3, "0")}`, `Old ${i}`]));
+  const p = await project("sync-prune-undo", { en: { title: "Find a bus", ...old }, vi: { title: "Tìm xe", old_000: "Cũ" } });
+  const repo = repository(p, await p.key("read,write"));
+  repo.write("en.json", { title: "Find a bus" });
+  const pushed = await repo.run("push", "--prune", "--force");
+  assert.equal(pushed.status, 0, pushed.stderr);
+  const said = /deleted 620 keys not in en:\n[\s\S]*\nthey stay in the trash for 30 days\. To undo it within 24 hours: locodeck undo (\S+)\n$/.exec(pushed.stdout);
+  assert.ok(said, pushed.stdout.slice(-300));
+  assert.deepEqual(await p.texts("en"), { title: "Find a bus" });
+  assert.equal((await ok(`${p.at}/trash`)).total, 620);
+  // more than one request deletes, and still one operation
+  assert.deepEqual((await ok(`${p.at}/operations`)).data.map((o) => [o.id, o.changed]), [[said[1], 620]]);
+  assert.equal((await repo.json("undo", said[1])).undone, 620);
+  assert.deepEqual([await p.texts("en"), await p.texts("vi")], [{ title: "Find a bus", ...old }, { title: "Tìm xe", old_000: "Cũ" }]);
+
+  const { pruned_keys, operation } = await repo.json("push", "--prune", "--force");
+  assert.deepEqual([pruned_keys.length, typeof operation], [620, "string"]);
+});
+
+test("push --prune deletes on an instance from before the trash as it did", async () => {
+  const asked = [];
+  const older = createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    if (req.method !== "GET") asked.push([req.method, req.url.split("/").at(-1), JSON.parse(body).keys]);
+    const counts = { language: "en", namespace: "default", total_entries: 3, created_keys: 0, inserted: 0, updated: 0, unchanged: 3 };
+    const answer = {
+      "/v1/health": { ok: true, version: "0.7.0" },
+      "GET languages": { data: [{ tag: "en", is_base: true }] },
+      "POST import": { ...counts, new_keys: [], absent_keys: ["old"] },
+      "DELETE keys": { namespace: "default", deleted: ["old"] },
+    };
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(answer[req.url] ?? answer[`${req.method} ${req.url.split("/").at(-1)}`]));
+  });
+  await new Promise((resolve) => older.listen(0, "127.0.0.1", resolve));
+  try {
+    const repo = repository({ slug: "elsewhere" }, "a-test-key", `http://127.0.0.1:${older.address().port}`);
+    repo.write("en.json", { a: "A", b: "B", c: "C" });
+    const pushed = await repo.json("push", "--prune");
+    assert.deepEqual([pushed.pruned_keys, pushed.operation], [["old"], undefined]);
+    assert.deepEqual(asked.at(-1), ["DELETE", "keys", ["old"]]);
+    asked.length = 0;
+    // what that instance would ignore is not sent
+    for (const args of [["push", "--tag", "x"], ["pull", "--tag", "x"], ["pull", "--state", "reviewed"]]) assert.equal((await repo.fails(1, ...args)).code, "instance_outdated", args.join(" "));
+    assert.deepEqual(asked, []);
+  } finally {
+    older.close();
+  }
+});
+
+test("push --tag tags the strings it creates, and pull --tag and --state write only what fits", async () => {
+  const p = await project("sync-tags", { en: { title: "Find a bus" }, vi: { title: "Tìm xe" } });
+  const repo = repository(p, await p.key("read,write"));
+  repo.write("en.json", { title: "Find a bus", save: "Save", cancel: "Cancel" });
+  repo.write("vi.json", { title: "Tìm xe", save: "Lưu", cancel: "Hủy" });
+  const pushed = await repo.json("push", "--tag", "release-2, ios");
+  assert.equal(pushed.results[0].created_keys, 2);
+  const tags = async () => Object.fromEntries((await ok(`${p.at}/keys`)).data.map((k) => [k.key, k.tags]));
+  assert.deepEqual(await tags(), { cancel: ["ios", "release-2"], save: ["ios", "release-2"], title: [] });
+  assert.match((await repo.fails(1, "push", "--tag", "release-*")).message, /asterisk/);
+
+  await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "save", language: "vi", action: "approve" } });
+  await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "title", language: "vi", action: "approve" } });
+  await repo.json("pull", "--lang", "vi", "--tag", "release-*");
+  assert.deepEqual(repo.read("vi.json"), { cancel: "Hủy", save: "Lưu" });
+  await repo.json("pull", "--lang", "vi", "--state", "reviewed");
+  assert.deepEqual(repo.read("vi.json"), { save: "Lưu", title: "Tìm xe" });
+  await repo.json("pull", "--lang", "vi", "--tag", "-ios", "--state", "reviewed");
+  assert.deepEqual(repo.read("vi.json"), { title: "Tìm xe" });
+  assert.equal((await repo.fails(1, "pull", "--state", "done")).code, "validation");
+});
+
+test("pull --state leaves the file of the base language alone unless --lang names it", async () => {
+  const p = await project("sync-state-base", { en: { title: "Find a bus" }, vi: { title: "Tìm xe" } });
+  await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "title", language: "vi", action: "approve" } });
+  const repo = repository(p, await p.key("read"));
+  repo.write("en.json", { title: "Find a bus" });
+  const res = await repo.json("pull", "--state", "reviewed");
+  assert.deepEqual(res.written.map((w) => w.language), ["vi"]);
+  assert.deepEqual(res.skipped, [{ language: "en", file: join("locales", "en.json"), reason: "base_language" }]);
+  assert.deepEqual([repo.read("en.json"), repo.read("vi.json")], [{ title: "Find a bus" }, { title: "Tìm xe" }]);
+  const said = await repo.run("pull", "--state", "reviewed");
+  assert.match(said.stderr, /^note: locales\/en\.json is left alone, .*--lang en to write it\n$/);
+  assert.doesNotMatch(said.stdout, /en\.json/);
+  // named, it is written, and without --state it always was
+  assert.equal((await repo.json("pull", "--state", "reviewed", "--lang", "en")).skipped, undefined);
+  assert.deepEqual(repo.read("en.json"), {});
+  assert.deepEqual((await repo.json("pull")).written.map((w) => w.language).sort(), ["en", "vi"]);
+  assert.deepEqual(repo.read("en.json"), { title: "Find a bus" });
+
+  // the files of an app go the same way
+  const dir = join(repo.cwd, "lib", "l10n");
+  mkdirSync(dir, { recursive: true });
+  const old = JSON.stringify({ "@@locale": "en", title: "Old title" });
+  writeFileSync(join(dir, "app_en.arb"), old);
+  const app = await repo.json("pull", "--format", "arb", "--state", "translated,reviewed");
+  assert.deepEqual([app.written.map((w) => w.language), app.skipped.map((s) => s.language)], [["vi"], ["en"]]);
+  assert.equal(readFileSync(join(dir, "app_en.arb"), "utf8"), old);
+  // a text in another state leaves its file, and one that the project does not know stays
+  await ok(`${p.at}/translations/review`, { method: "POST", body: { key: "title", language: "vi", action: "reject" } });
+  writeFileSync(join(dir, "app_vi.arb"), JSON.stringify({ "@@locale": "vi", title: "Tìm xe", own: "Riêng" }));
+  await repo.json("pull", "--format", "arb", "--state", "reviewed");
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "app_vi.arb"), "utf8")), { "@@locale": "vi", own: "Riêng" });
+});
+
+test("a pull that is mistyped, or whose tag no string has, writes no file", async () => {
+  const p = await project("sync-mistyped-pull", { en: { title: "Find a bus" }, vi: { title: "Tìm xe" } });
+  await ok(`${p.at}/keys/title`, { method: "PATCH", body: { tags: ["ios"] } });
+  const repo = repository(p, await p.key("read"));
+  repo.write("en.json", { title: "Mine" });
+  for (const [args, message] of [
+    [["--tagg", "ios"], /^pull has no --tagg/],
+    [["--stat", "reviewed"], /^pull has no --stat/],
+    [["--lang", "vi", "--lang", "ja"], /^--lang comes twice, .*--lang="vi,ja"$/],
+  ]) assert.match((await repo.fails(2, "pull", ...args)).message, message);
+  for (const format of ["json", "arb"]) {
+    const none = await repo.fails(1, "pull", "--format", format, "--tag", "nobody");
+    assert.deepEqual([none.code, none.message], ["not_found", `no string in 'default' of project '${p.slug}' fits --tag nobody: no file was written`]);
+  }
+  assert.equal((await repo.fails(1, "pull", "--tag", "ios", "--namespace", "web")).code, "not_found");
+  assert.deepEqual(repo.read("en.json"), { title: "Mine" });
+  assert.deepEqual([existsSync(join(repo.cwd, "locales", "vi.json")), existsSync(join(repo.cwd, "lib"))], [false, false]);
+  assert.equal((await repo.json("pull", "--lang", "en", "--lang", "en", "--tag", "ios")).written.length, 1, "the same value twice is no other one");
+});
+
+test("a value of --tag or --state that says nothing is refused, and no file is touched", async () => {
+  const p = await project("sync-empty-filter", { en: { title: "Find a bus" }, vi: { title: "Tìm xe" } });
+  const repo = repository(p, await p.key("read,write"));
+  repo.write("vi.json", { title: "Mine" });
+  for (const args of [["pull", "--tag", ""], ["pull", "--tag", ","], ["pull", "--state", ""], ["pull", "--format", "arb", "--tag", ""], ["push", "--tag", ""]]) {
+    assert.match((await repo.fails(2, ...args)).message, /^--(tag|state) needs a value$/, args.join(" "));
+  }
+  assert.deepEqual(repo.read("vi.json"), { title: "Mine" });
+  assert.deepEqual((await ok(`${p.at}/translations?language=vi`)).data.map((row) => row.text), ["Tìm xe"]);
+});
+
+test("pull --tag changes what fits in the files of an app, and leaves the other texts there", async () => {
+  const p = await project("sync-tags-arb", { en: { title: "Find a bus", save: "Save" }, vi: { title: "Tìm xe", save: "Lưu", later: "Để sau" } });
+  await ok(`${p.at}/keys/save`, { method: "PATCH", body: { tags: ["ios"] } });
+  const repo = repository(p, await p.key("read"));
+  const dir = join(repo.cwd, "lib", "l10n");
+  mkdirSync(dir, { recursive: true });
+  const read = (tag) => JSON.parse(readFileSync(join(dir, `app_${tag}.arb`), "utf8"));
+  writeFileSync(join(dir, "app_en.arb"), JSON.stringify({ "@@locale": "en", title: "Old title", save: "Old save" }));
+  // the string `later` is in the project and not in the app's file of the base language
+  writeFileSync(join(dir, "app_vi.arb"), JSON.stringify({ "@@locale": "vi", title: "Cũ", save: "Cũ", later: "Cũ" }));
+  await repo.json("pull", "--format", "arb", "--tag", "ios");
+  assert.deepEqual([read("en"), read("vi")], [
+    { "@@locale": "en", title: "Old title", save: "Save" },
+    { "@@locale": "vi", title: "Cũ", save: "Lưu", later: "Cũ" },
+  ]);
+});
+
 test("a dry run counts what the push then does, whatever the switches", async () => {
   for (const [i, switches] of [[], ["--missing"], ["--prune"], ["--missing", "--prune"]].entries()) {
     const p = await project(`sync-count-${i}`, { en: { a: "A", b: "B", c: "C", d: "D", old: "Old" }, vi: { a: "Một", b: "", old: "Cũ" } });
@@ -364,9 +519,9 @@ test("push refuses what it does not know, so a mistyped --dry-run does not push"
     await repo.fails(2, "push", ...args);
   }
   assert.deepEqual(await p.all(), before);
-  // the switches mean nothing to other commands, which say so instead of ignoring them
+  // the switches mean nothing to most other commands, which say so instead of ignoring them
   for (const args of [["pull", "--dry-run"], ["translate", "--lang", "en", "--dry-run"], ["set", "a", "--lang", "en", "--text", "x", "--missing"]]) {
-    assert.match((await repo.fails(2, ...args)).message, /goes with push$/);
+    assert.match((await repo.fails(2, ...args)).message, /goes with push and bulk$/);
   }
   assert.deepEqual(await p.all(), before);
 });
