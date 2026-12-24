@@ -42,7 +42,9 @@ Constraints: the design rules (Material Expressive, no borders, no hairlines, fe
 
 The npm organization and its token come from the owner later; only 0.11.0 needs them.
 
-Details of each release: [release-0.8.0.md](release-0.8.0.md). The others are written when their turn comes.
+Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md). The last one is written when its turn comes.
+
+Issues: https://github.com/dan-tech-academy/locodeck/issues/66, https://github.com/dan-tech-academy/locodeck/issues/67, https://github.com/dan-tech-academy/locodeck/issues/68.
 
 ## Decisions
 
