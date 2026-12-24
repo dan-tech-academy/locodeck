@@ -75,25 +75,29 @@ export function wireChecks(tile, { project, signal }) {
     }
   };
 
-  // One request after the other, so that of two quick presses the last one counts.
+  // One request after the other, so that of two quick presses the last one counts. When it fails, the level
+  // that the server is known to have comes back, not one that was pressed before and failed as well.
   let sending = Promise.resolve();
+  const known = new Map();
   const set = (code, level) => {
     const [mine, target] = [scope, held()];
-    const before = target[code];
-    if (level === null) delete target[code];
-    else target[code] = level;
+    const put = (is) => (is === undefined ? delete target[code] : (target[code] = is));
+    const now = level === null ? undefined : level;
+    const id = `${mine?.tag || ""} ${code}`;
+    if (!known.has(id)) known.set(id, { level: target[code], presses: 0 });
+    const last = known.get(id);
+    const press = (last.presses += 1);
+    put(now);
     paint();
     const path = mine ? `/languages/${enc(mine.tag)}` : "";
     sending = sending.then(async () => {
       try {
         await api(projectPath(slug, path), { method: "PATCH", body: { checks: { [code]: level } } });
+        last.level = now;
         invalidateProject(slug);
       } catch (err) {
         // what was pressed after this stays
-        if (target[code] === (level === null ? undefined : level)) {
-          if (before === undefined) delete target[code];
-          else target[code] = before;
-        }
+        if (press === last.presses) put(last.level);
         if (signal.aborted && !err.told) return;
         toastError(err, `${checkName(code)} didn’t change`);
         if (!signal.aborted) paint();

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { call, newProject } from "./strings-api.mjs";
-import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
+import { SKIP, contrast, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.location ??= { origin: "https://locodeck.test", hash: "" };
 globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
@@ -207,6 +207,12 @@ test("the settings hold a note for each language and what the memory gives and g
   };
   const s = await open(world.owner, world.slug, "/settings", { before: noted });
   const field = s.page.getByLabel("Tiếng Việt", { exact: true });
+  await field.waitFor();
+  for (const colorScheme of ["light", "dark"]) {
+    await s.page.emulateMedia({ colorScheme });
+    const least = await contrast(s.page, "form.note textarea", "::placeholder");
+    assert.ok(least >= 4.5, `what a note can say, ${colorScheme}: ${least.toFixed(2)}`);
+  }
   await field.fill("Say “bạn”.");
   await s.page.locator('[data-note="vi"] [type=submit]').click();
   await until(() => sent.length, Boolean);

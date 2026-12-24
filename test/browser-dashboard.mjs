@@ -127,3 +127,36 @@ export const tooSmall = (page) =>
     }
     return wrong;
   });
+
+/** The contrast of each text in these places with what is behind it, the least of them. */
+export const contrast = (page, sel, pseudo = null) =>
+  page.evaluate(
+    ([sel, pseudo]) => {
+      const pen = new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true });
+      const rgba = (color) => {
+        pen.clearRect(0, 0, 1, 1);
+        pen.fillStyle = color;
+        pen.fillRect(0, 0, 1, 1);
+        const [r, g, b, a] = pen.getImageData(0, 0, 1, 1).data;
+        return [r, g, b, a / 255];
+      };
+      const over = ([r, g, b, a], under) => [r, g, b].map((v, i) => v * a + under[i] * (1 - a));
+      const light = (color) => {
+        const [r, g, b] = color.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      return Math.min(
+        ...[...document.querySelectorAll(sel)].map((node) => {
+          const line = [];
+          for (let at = node; at; at = at.parentElement) line.unshift(getComputedStyle(at));
+          const behind = line.reduce((under, style) => over(rgba(style.backgroundColor), under), [255, 255, 255]);
+          const own = getComputedStyle(node, pseudo);
+          const shown = [...line, ...(pseudo ? [own] : [])].reduce((all, style) => all * Number(style.opacity), 1);
+          const [r, g, b, a] = rgba(own.color);
+          const [high, low] = [light(over([r, g, b, a * shown], behind)), light(behind)].sort((x, y) => y - x);
+          return (high + 0.05) / (low + 0.05);
+        }),
+      );
+    },
+    [sel, pseudo],
+  );

@@ -230,6 +230,8 @@
   background: var(--l-wave, var(--primary-container));
   color: var(--l-on, var(--on-primary-container));
   clip-path: var(--s);
+  /* the clip hides the end of a wave, which would still make the page wider */
+  overflow: clip;
   font-size: calc(var(--size) * 0.3);
   font-weight: 800;
   letter-spacing: -0.01em;
