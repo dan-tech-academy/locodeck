@@ -5,6 +5,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { d1 } from "./local-d1.mjs";
 import { BASE, RUN, call, newProject, signUp } from "./strings-api.mjs";
 
 globalThis.location ??= { origin: "https://locodeck.test", hash: "" };
@@ -63,6 +64,18 @@ test("strings are chosen one by one, as a range, all that are shown, and all tha
   rows = rows.slice(3);
   choice.keep();
   assert.equal(ids(), "de");
+
+  // everything can be another number by now, which nobody has chosen; of nothing there is no everything
+  choice.takeEverything(2400);
+  const { turn } = choice;
+  choice.recount(2300);
+  assert.deepEqual([choice.size, choice.everything, choice.turn], [2300, true, turn]);
+  choice.recount(0);
+  assert.deepEqual([choice.size, choice.everything, choice.has(rows[0])], [0, false, false]);
+  assert.notEqual(choice.turn, turn);
+  choice.press(rows[0]);
+  choice.recount(5);
+  assert.equal(choice.size, 1, "what is chosen one by one is not counted anew");
 });
 
 test("a filter by tags reads as the server reads it", () => {
@@ -125,6 +138,37 @@ const TRIP = {
   "c.late": { en: "The bus is late", vi: "Xe buýt trễ", ja: "バスが遅れています" },
   "d.stop": { en: "Next stop" },
 };
+// `n` strings whose keys and texts begin with `start`, in the source language only
+async function imported(world, start, n) {
+  for (let from = 0; from < n; from += 400) {
+    const data = Object.fromEntries(Array.from({ length: Math.min(400, n - from) }, (_, i) => [`${start}.${String(from + i).padStart(4, "0")}`, `${start} ${from + i}`]));
+    await world.project.ok("POST", "/import", { language: "en", format: "flat-json", data });
+  }
+}
+// to the trash with all that a search finds, 500 at the most, as a colleague or `push --prune` does it
+const trashed = (world, search) => world.project.ok("POST", "/bulk", { action: "delete", filter: { search } });
+const inTrash = async (world, search = "") => (await world.project.ok("GET", `/trash?limit=1&search=${search}`)).total;
+
+// Keeps the first request that fits waiting until `release`; `there` resolves once it has come.
+async function holdBack(page, fits) {
+  let [arrived, release] = [null, null];
+  const there = new Promise((ok) => (arrived = ok));
+  const gate = new Promise((ok) => (release = ok));
+  let first = true;
+  await page.route(
+    (url) => fits.test(url.href),
+    async (route) => {
+      if (first) {
+        first = false;
+        arrived();
+        await gate;
+      }
+      await route.fallback();
+    },
+  );
+  return { there, release };
+}
+
 const many = (n, vi = 0) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`k.${String(i).padStart(4, "0")}`, { en: `Text ${i}`, ...(i < vi ? { vi: `Chữ ${i}` } : {}) }]));
 
 async function open(user, slug, path = "/translations", { width = 1280, height = 900, touch = false } = {}) {
@@ -628,6 +672,88 @@ test("the trash is emptied by whoever manages, and only to read for whoever may 
   await s.page.locator("[data-empty]").click();
   await s.message("2 strings deleted for good");
   await s.page.getByText("Nothing in the trash").waitFor();
+  await s.close();
+});
+
+// ---------- while it goes on, others work and one types on ----------
+
+test("what goes for good is what the question counted, whatever is typed or comes into the trash meanwhile", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "keep", 30);
+  await imported(world, "old", 230);
+  await trashed(world, "keep");
+  await trashed(world, "old");
+  const s = await open(world.owner, world.slug, "/trash?q=old");
+  const { page } = s;
+  const purge = page.locator('[data-do="purge"]');
+  const search = page.getByRole("searchbox", { name: "Search the trash" });
+  const all = async (n) => {
+    await page.locator('[data-action="pick-shown"]').click();
+    await page.getByRole("button", { name: `Choose all ${n}` }).click();
+    assert.equal(await s.count(), `All ${n} chosen`);
+  };
+  // the question stands on its button until the second press, which a double click is not
+  const press = async (btn, asks) => {
+    await btn.click();
+    await btn.filter({ hasText: asks }).waitFor();
+    await page.waitForTimeout(400);
+    await btn.click();
+  };
+  await page.locator(".gone[data-id]").nth(49).waitFor();
+
+  // everything that the search found comes back, and nothing else, though it finds something else by now
+  await all(230);
+  const held = await holdBack(page, /\/trash\?limit=200/);
+  await page.locator('[data-do="restore"]').click();
+  await held.there;
+  await search.fill("");
+  await page.waitForFunction(() => document.querySelector("[data-hits]").textContent === "260");
+  held.release();
+  await s.message("230 strings back");
+  assert.deepEqual([await inTrash(world, "old"), await inTrash(world, "keep")], [0, 30]);
+
+  // the same for those that go for good, and strings that somebody else deletes meanwhile stay
+  await trashed(world, "old");
+  await search.fill("old");
+  await page.waitForFunction(() => document.querySelector("[data-hits]").textContent === "230");
+  await all(230);
+  await imported(world, "older", 20);
+  await trashed(world, "older");
+  await press(purge, "Delete 230?");
+  await search.fill("");
+  await s.message("230 strings deleted for good");
+  assert.deepEqual([await inTrash(world, "older"), await inTrash(world, "keep"), await inTrash(world)], [20, 30, 50]);
+
+  // emptying it takes what is there when it asks
+  await page.waitForFunction(() => document.querySelector("[data-hits]").textContent === "50" && document.querySelectorAll(".gone[data-id]").length === 50);
+  await imported(world, "late", 5);
+  await trashed(world, "late");
+  await press(page.locator("[data-empty]"), "Delete 50?");
+  await s.message("50 strings deleted for good");
+  assert.deepEqual([await inTrash(world), await inTrash(world, "late")], [5, 5]);
+  await page.locator(".gone[data-id]").nth(4).waitFor();
+  await s.close();
+});
+
+test("strings that came into the trash in the same moment go only when the question counted them", { skip: SKIP }, async () => {
+  const world = await newWorld(null);
+  await imported(world, "old", 60);
+  await trashed(world, "old");
+  const s = await open(world.owner, world.slug, "/trash");
+  await s.page.locator(".gone[data-id]").nth(49).waitFor();
+  // as if two requests had deleted them in the same thousandth of a second
+  await imported(world, "twin", 40);
+  await trashed(world, "twin");
+  const { id } = d1(`SELECT id FROM projects WHERE slug = '${world.slug}'`)[0];
+  d1(`UPDATE trashed_keys SET deleted_at = (SELECT MIN(deleted_at) FROM trashed_keys WHERE project_id = '${id}') WHERE project_id = '${id}'`);
+  await s.page.locator("[data-empty]").click();
+  await s.page.locator("[data-empty]").filter({ hasText: /^Delete \d+\?$/ }).waitFor();
+  const asked = Number((await s.text("[data-empty]")).match(/\d+/)[0]);
+  assert.ok(asked >= 60 && asked <= 100, String(asked));
+  await s.page.waitForTimeout(400);
+  await s.page.locator("[data-empty]").click();
+  await s.message(`${asked} strings deleted for good`);
+  assert.equal(await inTrash(world), 100 - asked);
   await s.close();
 });
 
