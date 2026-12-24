@@ -734,13 +734,14 @@ test("collecting a key approved in the browser counts its rows for the project's
   assert.equal(rowsUsed("rows") - before.instance, owner, "and for the instance, once");
 });
 
-test("writes stop at the account's daily budget; reading, deleting and signing out go on", { skip: NEEDS_STATE }, async () => {
+test("writes stop at the account's daily budget; reading, deleting, taking an action back and signing out go on", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("budget");
   const metric = await accountMetric(u.token);
   const slug = await newProject(u.token, "budget");
   const apiKey = (await post(`/v1/projects/${slug}/api-keys`, { name: "writer", scopes: "read,write" }, { token: u.token })).body;
   const other = await newUser("budget-other");
   const createKey = (token) => post(`/v1/projects/${slug}/keys`, { key: "budget.new" }, { token });
+  assert.equal((await post(`/v1/projects/${slug}/keys`, { key: "budget.old" }, { token: u.token })).status, 201);
 
   try {
     setRowsUsed(metric, ACCOUNT_DAILY_WRITES);
@@ -772,8 +773,12 @@ test("writes stop at the account's daily budget; reading, deleting and signing o
     assert.equal(tool.body.result.isError, true);
     assert.match(tool.body.result.content[0].text, /\(quota_exceeded\)/);
 
-    // reading, deleting and signing out are never refused, and other accounts are not affected
+    // reading, deleting, taking that back and signing out are never refused, and other accounts are not affected
     assert.equal((await get(`/v1/projects/${slug}/keys`, { token: u.token })).status, 200);
+    const deleted = await call("DELETE", `/v1/projects/${slug}/keys/budget.old`, { token: u.token });
+    assert.equal(deleted.status, 200);
+    assert.equal((await post(`/v1/projects/${slug}/operations/${deleted.body.operation}/undo`, {}, { token: u.token })).status, 200);
+    assert.equal((await post(`/v1/projects/${slug}/bulk`, { action: "delete", filter: {} }, { token: u.token })).status, 429);
     assert.equal((await post(`/v1/projects/${slug}/export`, { language: "en", format: "arb" }, { token: u.token })).status, 200);
     assert.equal((await call("DELETE", `/v1/projects/${slug}/api-keys/${apiKey.id}`, { token: u.token })).status, 200);
     const session = await post("/v1/auth/login", { email: u.email, password: u.password });

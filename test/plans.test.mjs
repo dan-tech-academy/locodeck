@@ -383,9 +383,48 @@ test("deleting several keys in one request frees the words of all their translat
   assert.equal((await importFlat(u, slug, "vi", { a: "một hai ba" })).status, 200);
   assert.equal(account(u).words_used, 9);
   const res = await del(`/v1/projects/${slug}/keys`, { token: u.token, body: { keys: ["a", "b", "none"] } });
-  assert.deepEqual([res.status, res.body], [200, { namespace: "default", deleted: ["a", "b"] }]);
+  assert.deepEqual([res.status, res.body.deleted], [200, ["a", "b"]]);
   assert.equal(account(u).words_used, 1);
   assert.equal(projectWords(slug), 1);
+});
+
+test("actions on many strings, the trash and taking them back move the words, and the hourly recount agrees", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("bulk");
+  const slug = await newProject(u, "bulk", ["vi"]);
+  const at = `/v1/projects/${slug}`;
+  const act = async (path, body, method = "POST") => {
+    const res = await call(method, `${at}${path}`, { token: u.token, body });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body;
+  };
+  const recount = async () => assert.equal((await fetch(`${BASE}/__scheduled?cron=23+*+*+*+*`)).status, 200);
+  const words = (expected, what) => assert.deepEqual([account(u).words_used, projectWords(slug)], [expected, expected], what);
+  assert.equal((await importFlat(u, slug, "en", { a: "one two", b: "three four five", c: "six" })).status, 200);
+
+  const copied = await act("/bulk", { action: "copy", from: "en", languages: ["vi"], filter: {} });
+  words(12, "copied");
+  const deleted = await act("/bulk", { action: "delete", keys: [{ key: "a" }, { key: "b" }] });
+  words(2, "two strings are in the trash");
+  await recount();
+  words(2, "recounted");
+  const { data } = await act("/trash", undefined, "GET");
+  await act("/trash/restore", { ids: [data.find((k) => k.key === "a").id] });
+  words(6, "one came back");
+
+  // at the limit nothing more comes back, except by taking the deletion back
+  setAccount(u, { words_used: FREE_WORDS });
+  const over = await post(`${at}/trash/restore`, { ids: [data.find((k) => k.key === "b").id] }, { token: u.token });
+  assertPlanLimit(over, { limit: "words", plan: "free", used: FREE_WORDS, allowed: FREE_WORDS, needed: 6 });
+  assert.equal((await act("/trash", undefined, "GET")).total, 1);
+  assert.equal((await act(`/operations/${deleted.operation}/undo`, {})).undone, 1);
+  assert.deepEqual([account(u).words_used, projectWords(slug)], [FREE_WORDS + 6, 12]);
+  await recount();
+  words(12, "recounted");
+  assert.equal((await act(`/operations/${copied.operation}/undo`, {})).undone, 3);
+  words(6, "the copies are gone");
+  await act("/bulk", { action: "delete", filter: {} });
+  assert.equal((await act("/trash", { all: true }, "DELETE")).deleted, 3);
+  words(0, "deleted for good");
 });
 
 test("a project holds as many API keys as the owner's plan allows, created or approved in the browser", { skip: NEEDS_STATE }, async () => {
