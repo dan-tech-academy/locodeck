@@ -2,6 +2,7 @@
 // stored, what somebody ignores, spelling and grammar that AI reads, and fixes for many texts at once. They run
 // in process (test/sqlite-d1.mjs), which shows what is stored and lets another request act in between.
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import assert from "node:assert/strict";
 import { BILLING, NO_SQLITE, database, inProject } from "./sqlite-d1.mjs";
 
@@ -240,6 +241,51 @@ test("AI reads the texts nobody had read yet, for one credit a word, and what it
   assert.equal(found((await ok(db, "GET", "/qa?language=vi&missing=0")).data).a, undefined);
   assert.equal((await ok(db, "POST", "/qa/read", { language: "vi" }, { ai, vars: BILLING })).read, 1);
   assert.equal(before - credits(db), 9);
+});
+
+test("what a reading would cost is said before it, for all that is unread", options, async () => {
+  const texts = Array.from({ length: 45 }, (_, i) => [`k${String(i).padStart(2, "0")}`, { en: `Word ${i}`, vi: `Wort ${i}` }]);
+  const db = await project({ ...Object.fromEntries(texts), empty: { en: "Empty" }, base: { vi: "ohne Quelle" } }, BILLING);
+  const ai = reader(() => []);
+  const cost = async (more, vars = BILLING) => {
+    const { language, dry_run, ...rest } = await ok(db, "POST", "/qa/read", { language: "vi", dry_run: true, ...more }, { ai, vars });
+    assert.deepEqual([language, dry_run], ["vi", true]);
+    return rest;
+  };
+  const before = credits(db);
+  assert.deepEqual(await cost(), { texts: 45, credits: 90 }, "more than one request reads");
+  assert.deepEqual(await cost({}, {}), { texts: 45, credits: null });
+  assert.deepEqual(await cost({ keys: ["k01", "k02"].map((key) => ({ key, namespace: "default" })) }), { texts: 2, credits: 4 });
+  assert.deepEqual(await cost({ namespace: "other" }), { texts: 0, credits: 0 });
+  assert.deepEqual([ai.texts.length, before - credits(db)], [0, 0]);
+
+  const read = await ok(db, "POST", "/qa/read", { language: "vi" }, { ai, vars: BILLING });
+  assert.deepEqual([read.read, read.credits_spent, before - credits(db)], [20, 40, 40]);
+  assert.deepEqual(await cost(), { texts: 25, credits: 50 });
+
+  // an approval writes the row and leaves the text, and one that changes and changes back is the same again
+  await delay(2);
+  await ok(db, "POST", "/bulk", { action: "approve", languages: ["vi"], filter: {} }, { vars: BILLING });
+  assert.deepEqual(await cost(), { texts: 25, credits: 50 });
+  await write(db, { k00: { vi: "ein anderes Wort" }, k01: { vi: "neu" } }, BILLING);
+  assert.deepEqual(await cost(), { texts: 27, credits: 54 });
+  await write(db, { k01: { vi: "Wort 1" } }, BILLING);
+  assert.deepEqual(await cost(), { texts: 26, credits: 53 });
+  // rows from before the words were counted
+  db.sqlite.exec("UPDATE translations SET words = NULL");
+  assert.deepEqual(await cost(), { texts: 26, credits: 53 });
+
+  // it is what the readings then take
+  let spent = 0;
+  for (let cursor; cursor !== null; ) {
+    const page = await ok(db, "POST", "/qa/read", { language: "vi", cursor }, { ai, vars: BILLING });
+    spent += page.credits_spent;
+    cursor = page.next_cursor;
+  }
+  assert.equal(spent, 53);
+  assert.deepEqual(await cost(), { texts: 0, credits: 0 });
+  assert.equal((await ok(db, "POST", "/qa/read", { language: "vi" }, { ai })).credits_spent, null, "without plans");
+  assert.deepEqual(await problem(db, "POST", "/qa/read", { language: "vi", dry_run: "yes" }, { ai }), [400, "validation"]);
 });
 
 test("a text that the model gave no answer for costs nothing and is named, and one that nobody can read is an error", options, async () => {
