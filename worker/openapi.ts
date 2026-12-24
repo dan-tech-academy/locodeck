@@ -3,7 +3,9 @@
 // (test/openapi.test.mjs checks both directions). Field limits, enums and status codes mirror the
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
+import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
 import { MOBILE_FORMATS } from "./mobile/index.ts";
+import { PERMISSIONS, type Permission } from "./permissions.ts";
 import { GLOSSARY_MAX_CHANGES, GLOSSARY_MAX_ENTRIES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
 import { MODEL } from "./translate.ts";
@@ -21,6 +23,9 @@ type Tag =
   | "Languages"
   | "Glossary"
   | "Keys"
+  | "Tags"
+  | "Bulk actions"
+  | "Trash"
   | "Translations"
   | "Import and export"
   | "Machine translation"
@@ -66,6 +71,9 @@ type SchemaName =
   | "TokenCreated"
   | "ProjectSummary"
   | "ProjectRole"
+  | "Permission"
+  | "ProjectGrant"
+  | "ProjectGrantRequest"
   | "ProjectRef"
   | "ProjectCreateRequest"
   | "ProjectCreated"
@@ -95,6 +103,29 @@ type SchemaName =
   | "KeyCreateRequest"
   | "KeyCreated"
   | "KeyUpdateRequest"
+  | "KeyDeleted"
+  | "KeysDeleteRequest"
+  | "KeysDeleted"
+  | "KeyReference"
+  | "TagName"
+  | "TagCount"
+  | "TagRenameRequest"
+  | "TagRemoved"
+  | "KeyFilter"
+  | "BulkRequest"
+  | "BulkResult"
+  | "SkippedKey"
+  | "DoneBy"
+  | "Operation"
+  | "UndoRequest"
+  | "UndoResult"
+  | "RestoredKey"
+  | "TrashedKey"
+  | "TrashPage"
+  | "RestoreRequest"
+  | "RestoreResult"
+  | "TrashDeleteRequest"
+  | "TrashDeleted"
   | "TranslationState"
   | "Translation"
   | "TranslationPage"
@@ -145,6 +176,7 @@ type SchemaName =
   | "InviteAcceptRequest"
   | "InviteAccepted"
   | "ProjectMember"
+  | "ProjectMemberRequest"
   | "PlanId"
   | "PlanLimits"
   | "Price"
@@ -165,6 +197,8 @@ type ParameterName =
   | "ProjectSlug"
   | "KeyPath"
   | "LanguageTagPath"
+  | "TagPath"
+  | "OperationId"
   | "TokenId"
   | "ApiKeyId"
   | "ScreenshotId"
@@ -183,6 +217,7 @@ type ParameterName =
   | "Limit"
   | "Cursor"
   | "MissingOnly"
+  | "TagFilter"
   | "StateFilter";
 
 type ResponseName =
@@ -282,12 +317,18 @@ function accessNote(access: Access): string {
   return `Credentials: ${user}, or a project API key of this project with the ${names} ${plural}.`;
 }
 
+// What somebody who is not the owner has to be allowed in the project, where viewing it is not enough.
+const rightNote = (right: Permission | undefined): string =>
+  right ? ` Right: \`${right}\` or more, unless it says otherwise above; without it the answer is 403.` : "";
+
 type OperationSpec = {
   operationId: string;
   tag: Tag;
   summary: string;
   description: string;
   access: Access;
+  // the least right it takes in the project (worker/permissions.ts); none where viewing is enough
+  right?: Permission;
   parameters?: JsonObject[];
   requestBody?: JsonObject;
   // success responses keyed by status code
@@ -304,12 +345,13 @@ function operation(spec: OperationSpec): JsonObject {
     operationId: spec.operationId,
     tags: [spec.tag],
     summary: spec.summary,
-    description: `${spec.description}\n\n${accessNote(spec.access)}`,
+    description: `${spec.description}\n\n${accessNote(spec.access)}${rightNote(spec.right)}`,
   };
   if (spec.access.kind === "public") out.security = [];
   out["x-credentials"] =
     spec.access.kind === "public" ? [] : spec.access.kind === "user" ? ["user_pat"] : ["user_pat", "project_api_key"];
   if (spec.access.kind === "project") out["x-required-scope"] = spec.access.scopes;
+  if (spec.right) out["x-required-permission"] = spec.right;
   if (spec.parameters) out.parameters = spec.parameters;
   if (spec.requestBody) out.requestBody = spec.requestBody;
 
@@ -366,6 +408,25 @@ const PROJECT_NAME: JsonObject = {
   required: ["slug", "name"],
   properties: { slug: { type: "string" }, name: { type: "string" } },
 };
+// what a right is held to, as the answers show it
+const RIGHT_LANGUAGES: JsonObject = {
+  type: ["array", "null"],
+  items: { type: "string" },
+  description: text(
+    "The languages that translate, review and edit hold for when texts are written, as the project spells them;",
+    "null for every language, also one that is added later. Always null with view and manage.",
+  ),
+};
+const REQUEST_LANGUAGES: JsonObject = {
+  ...nullable({ ...arrayOf(schemaRef("LanguageTag")), minItems: 1 }),
+  description: text(
+    "The languages that translate, review or edit holds for; each must be a language of the project. Left out or",
+    "null for every language. With view and manage it is refused (400).",
+  ),
+};
+const TAG_LIST: JsonObject = { ...arrayOf({ type: "string" }), description: "The tags of the key, by name." };
+const TAGS_FIELD: JsonObject = { ...arrayOf(schemaRef("TagName")), maxItems: TAGS_PER_KEY };
+const NEXT_CURSOR: JsonObject = { type: ["string", "null"], description: "Cursor for the next page; null on the last page." };
 const USER_CODE_LETTERS = "[BCDFGHJKLMNPQRSTVWXZ]";
 
 // example values (all fictional)
@@ -400,8 +461,10 @@ const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
 const INVITE_TOKEN = "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
 const RESET_TOKEN = "Hq7wE2rT9yU4iO1pA6sD3fG8hJ5kL0zXcV2bN7mQwEr";
+const OPERATION_ID = "d5e7f9a1-3b4c-4d6e-8f0a-1b2c3d4e5f68";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
 
+const DEMO_GRANT: JsonObject = { slug: "demo-app", name: "Demo App", permission: "translate", languages: ["vi"] };
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
 const EXAMPLE_IMPORT_RESULT: JsonObject = {
   language: "vi",
@@ -441,6 +504,7 @@ const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   failed_keys: [],
   deferred_keys: [],
   remaining_missing: 0,
+  operation: OPERATION_ID,
   mt_quota: { limit: 600000, used: 1842, resets_at: "2026-12-20T00:00:00.000Z" },
   credits: { plan: 94, purchased: 5000, period_end: "2027-01-01T00:00:00.000Z" },
 };
@@ -463,6 +527,15 @@ const tags: Json[] = [
   { name: "Languages", description: "Languages of a project. One of them is the base (source) language." },
   { name: "Glossary", description: "Words that are translated one way everywhere, or never. Machine translation follows them." },
   { name: "Keys", description: "Translation keys, addressed by name and namespace." },
+  { name: "Tags", description: "Tags put keys into groups across namespaces, such as those of a release. Lists and exports filter by them." },
+  {
+    name: "Bulk actions",
+    description: text(
+      "One action on many keys: those a request names, or everything a filter finds. It can be taken back for 24",
+      "hours. See Many keys at once in the API description.",
+    ),
+  },
+  { name: "Trash", description: "Deleted keys stay in the trash for 30 days with everything they had, and can be brought back." },
   {
     name: "Translations",
     description: "Read and write translations, review them, inspect their history and run QA checks.",
@@ -473,7 +546,7 @@ const tags: Json[] = [
   },
   { name: "Machine translation", description: "Fill missing translations with Workers AI." },
   { name: "Screenshots", description: "Images attached to keys as context for translators." },
-  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, import and machine translation events." },
+  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, bulk, import and machine translation events." },
   {
     name: "OAuth",
     description: text(
@@ -963,13 +1036,15 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- projects -----
   ProjectSummary: {
     type: "object",
-    required: ["id", "slug", "name", "created_at", "role", "owner", "suspended"],
+    required: ["id", "slug", "name", "created_at", "role", "permission", "languages", "owner", "suspended"],
     properties: {
       id: UUID,
       slug: { type: "string" },
       name: { type: "string" },
       created_at: TIMESTAMP,
       role: { type: "string", enum: ["owner", "member"], description: "Whether the user owns the project or works in it as a member." },
+      permission: schemaRef("Permission"),
+      languages: RIGHT_LANGUAGES,
       owner: {
         type: "object",
         required: ["id", "name"],
@@ -991,9 +1066,46 @@ const schemas: Record<SchemaName, JsonObject> = {
     enum: ["owner", "member", null],
     description: text(
       "What the caller is in the project: owner, member (a person on the owner's team working in it), or null",
-      "for a project API key. Members do everything in the project except rename or delete it and manage its",
-      "members.",
+      "for a project API key. What a member may do is their right (permission). Renaming and deleting the project",
+      "and saying who works in it stay with the owner.",
     ),
+  },
+  Permission: {
+    type: "string",
+    enum: [...PERMISSIONS],
+    description: text(
+      "What a person may do in a project. Each has everything of the one before it.",
+      "view: read everything and export.",
+      "translate: write texts of the languages they work in, also with AI.",
+      "review: approve texts, and take an approval back.",
+      "edit: add, rename, move, tag and delete keys and bring them back from the trash, write base-language texts,",
+      "change the glossary, screenshots and API keys.",
+      "manage: change languages, settings and webhooks, and empty the trash. The owner has it, and more.",
+    ),
+  },
+  ProjectGrant: {
+    type: "object",
+    required: ["slug", "name", "permission", "languages"],
+    description: "A project, and what the person may do in it.",
+    properties: { slug: { type: "string" }, name: { type: "string" }, permission: schemaRef("Permission"), languages: RIGHT_LANGUAGES },
+  },
+  ProjectGrantRequest: {
+    description: text(
+      "The slug of a project the caller owns, or the slug with what the person may do there. A slug alone gives the",
+      "right to manage it in every language; where the person has the project already, their right there stays.",
+    ),
+    anyOf: [
+      { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
+      {
+        type: "object",
+        required: ["slug", "permission"],
+        properties: {
+          slug: { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
+          permission: schemaRef("Permission"),
+          languages: REQUEST_LANGUAGES,
+        },
+      },
+    ],
   },
   ProjectRef: PROJECT_NAME,
   ProjectCreateRequest: {
@@ -1059,8 +1171,11 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   ProjectAccess: {
     type: "object",
-    required: ["scopes"],
-    description: "What the credential that made this request may do in the project.",
+    required: ["scopes", "permission", "languages"],
+    description: text(
+      "What the credential that made this request may do in the project: what both its scopes and the right allow.",
+      "The right is the caller's; for a project API key, that of the person who created it, as it is now.",
+    ),
     properties: {
       scopes: {
         ...arrayOf(schemaRef("Scope")),
@@ -1069,6 +1184,8 @@ const schemas: Record<SchemaName, JsonObject> = {
           "key, those granted for a connected app.",
         ),
       },
+      permission: schemaRef("Permission"),
+      languages: RIGHT_LANGUAGES,
     },
   },
   ProjectUpdateRequest: {
@@ -1128,9 +1245,10 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "string",
     enum: ["read", "write", "translate"],
     description: text(
-      "read: read languages, keys, translations, history, QA results, stats and screenshots, and export files.",
-      "write: create, change and delete languages, keys, translations (including review and import), screenshots",
-      "and webhooks. Listing webhooks and their deliveries, and creating one, needs both read and write.",
+      "read: read languages, keys, tags, translations, history, QA results, stats, screenshots, the trash and the",
+      "operations of the last 24 hours, and export files.",
+      "write: create, change and delete languages, keys, tags, translations (including review, import, bulk actions,",
+      "taking them back and restoring from the trash), screenshots and webhooks. Listing webhooks and their deliveries, and creating one, needs both read and write.",
       "translate: machine translation, including auto-MT after base-language writes.",
     ),
   },
@@ -1316,14 +1434,21 @@ const schemas: Record<SchemaName, JsonObject> = {
     description: "Namespace that groups keys. Omitted or empty means default.",
     examples: ["default"],
   },
+  KeyReference: {
+    type: "object",
+    required: ["key"],
+    description: "A key by its name.",
+    properties: { namespace: schemaRef("Namespace"), key: schemaRef("KeyName") },
+  },
   Key: {
     type: "object",
-    required: ["id", "namespace", "key", "description", "created_at"],
+    required: ["id", "namespace", "key", "description", "tags", "created_at"],
     properties: {
       id: UUID,
       namespace: { type: "string" },
       key: { type: "string" },
       description: { type: "string", description: "Context for translators; empty string when unset." },
+      tags: TAG_LIST,
       created_at: TIMESTAMP,
     },
   },
@@ -1342,12 +1467,19 @@ const schemas: Record<SchemaName, JsonObject> = {
       key: schemaRef("KeyName"),
       namespace: schemaRef("Namespace"),
       description: { type: "string", maxLength: 1000, description: "Context for translators." },
+      tags: { ...TAGS_FIELD, description: "Tags for the key." },
     },
   },
   KeyCreated: {
     type: "object",
-    required: ["id", "namespace", "key", "description"],
-    properties: { id: UUID, namespace: { type: "string" }, key: { type: "string" }, description: { type: "string" } },
+    required: ["id", "namespace", "key", "description", "tags"],
+    properties: {
+      id: UUID,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      description: { type: "string" },
+      tags: { ...TAG_LIST, description: "The tags of the key, as the project spells them." },
+    },
   },
   KeyUpdateRequest: {
     type: "object",
@@ -1361,7 +1493,13 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: "Namespace to move the key to.",
       },
       description: { type: "string", maxLength: 1000, description: "New description; an empty string clears it." },
+      tags: { ...TAGS_FIELD, description: "All tags of the key: they replace the ones it has. An empty array takes them off." },
     },
+  },
+  KeyDeleted: {
+    type: "object",
+    required: ["ok", "operation"],
+    properties: { ok: OK_TRUE, operation: { ...UUID, description: "The deletion, which can be taken back for 24 hours." } },
   },
   KeysDeleteRequest: {
     type: "object",
@@ -1378,11 +1516,247 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   KeysDeleted: {
     type: "object",
-    required: ["namespace", "deleted"],
+    required: ["namespace", "deleted", "operation"],
     properties: {
       namespace: { type: "string" },
       deleted: { ...arrayOf({ type: "string" }), description: "The keys that existed and were deleted, sorted by name." },
+      operation: { type: ["string", "null"], format: "uuid", description: "The deletion, which can be taken back for 24 hours; null when no key was deleted." },
     },
+  },
+
+  // ----- tags -----
+  TagName: {
+    type: "string",
+    minLength: 1,
+    maxLength: TAG_MAX_LENGTH,
+    description: text(
+      `A tag: 1 to ${TAG_MAX_LENGTH} characters, without a comma, an asterisk or a hyphen in front. The case of ASCII letters does`,
+      `not matter, and the spelling the project had first stays. A key has at most ${TAGS_PER_KEY} tags; a project has at most`,
+      `${TAGS_PER_PROJECT} (409 conflict, with the new tags and the limit in details).`,
+    ),
+    examples: ["release-2"],
+  },
+  TagCount: {
+    type: "object",
+    required: ["tag", "keys"],
+    properties: { tag: { type: "string" }, keys: { ...COUNT, description: "Keys with this tag." } },
+  },
+  TagRenameRequest: {
+    type: "object",
+    required: ["tag"],
+    properties: { tag: schemaRef("TagName") },
+  },
+  TagRemoved: {
+    type: "object",
+    required: ["ok", "keys"],
+    properties: { ok: OK_TRUE, keys: { ...COUNT, description: "Keys that had the tag." } },
+  },
+
+  // ----- many keys at once -----
+  KeyFilter: {
+    type: "object",
+    additionalProperties: false,
+    description: text(
+      "Keys that fit every field that is given; an empty object is every key of the project. The fields mean what",
+      "the parameters of GET /v1/projects/{slug}/translations/matrix mean. One that is not known is refused (400).",
+    ),
+    properties: {
+      namespace: { type: "string", maxLength: 200 },
+      q: { type: "string", description: "Part of the key's name." },
+      search: { type: "string", maxLength: 500, description: "Text in the key's name, its base text or a text of the languages." },
+      tag: { type: "string", description: "Tags with commas between, as in the tag parameter of the lists.", examples: ["release-2,-old"] },
+      state: { type: "string", description: "One state or several with commas between.", examples: ["translated"] },
+      missing: { type: "boolean", description: "Only keys without a text in at least one of the languages." },
+      languages: {
+        ...arrayOf(schemaRef("LanguageTag")),
+        minItems: 1,
+        description: "The languages that search, state and missing look at. Default: the languages of the action; for an action without them, every language.",
+      },
+    },
+  },
+  BulkRequest: {
+    type: "object",
+    required: ["action"],
+    description: "Exactly one of keys and filter says which keys.",
+    oneOf: [{ required: ["keys"] }, { required: ["filter"] }],
+    properties: {
+      action: {
+        type: "string",
+        enum: ["approve", "unapprove", "copy", "clear", "tag", "untag", "move", "delete"],
+        description: text(
+          "On the texts of languages: approve (translated becomes reviewed), unapprove (the other way), copy (the",
+          "texts of from into languages) and clear (texts become empty). On the keys themselves: tag, untag, move",
+          "(to namespace) and delete (into the trash). To fill texts with AI, use POST /v1/projects/{slug}/translate.",
+        ),
+      },
+      languages: {
+        ...arrayOf(schemaRef("LanguageTag")),
+        minItems: 1,
+        description: "The languages whose texts approve, unapprove, copy and clear change; required for these, and refused (400) for the others.",
+      },
+      keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 500, description: "The keys by name." },
+      filter: schemaRef("KeyFilter"),
+      from: { $ref: "#/components/schemas/LanguageTag", description: "copy: the language whose texts are copied. A key without a text in it is passed over." },
+      only_missing: { type: "boolean", default: false, description: "copy: write only where the text is empty." },
+      tags: {
+        ...arrayOf({ type: "string" }),
+        minItems: 1,
+        description: text(
+          `tag: the tags to add, at most ${TAGS_PER_KEY}. untag: the tags to take off, at most 50; release-* is every tag that starts`,
+          "with release-, and * is every tag.",
+        ),
+      },
+      namespace: { type: "string", minLength: 1, maxLength: 200, description: "move: the namespace the keys go to." },
+      dry_run: { type: "boolean", default: false, description: "true changes nothing and answers with what the action would do, for all keys at once." },
+      operation: { type: "string", description: "operation of an earlier answer, to add to that one, so that both are taken back together." },
+      cursor: { type: "string", description: "With filter: next_cursor of the answer before, for the keys after those." },
+    },
+  },
+  SkippedKey: {
+    type: "object",
+    required: ["namespace", "key", "reason"],
+    properties: {
+      namespace: { type: "string" },
+      key: { type: "string" },
+      reason: {
+        type: "string",
+        enum: ["not_found", "name_taken", "too_many_tags"],
+        description: text(
+          "not_found: no key has this name. name_taken: the namespace it would move to has a key of this name.",
+          `too_many_tags: it would have more than ${TAGS_PER_KEY} tags.`,
+        ),
+      },
+    },
+  },
+  BulkResult: {
+    type: "object",
+    required: ["action", "operation", "matched", "changed", "changed_keys", "skipped", "next_cursor", "undo_until"],
+    properties: {
+      action: { type: "string" },
+      operation: {
+        type: ["string", "null"],
+        format: "uuid",
+        description: "The action, for the next request and for taking it back. null when nothing has changed yet and on a dry run.",
+      },
+      dry_run: { type: "boolean", const: true, description: "Present on a dry run: nothing was changed." },
+      matched: { ...COUNT, description: "Keys that this request looked at: at most 500, and all of them on a dry run." },
+      changed: { ...COUNT, description: "Texts that changed; for tag, untag, move and delete, keys." },
+      changed_keys: { ...COUNT, description: "Keys that changed." },
+      skipped: { ...arrayOf(schemaRef("SkippedKey")), description: "Keys the action could not be done on, at most 500 besides those not found." },
+      next_cursor: { type: ["string", "null"], description: "With filter: more keys are left. Send the request again with this as cursor and with operation." },
+      undo_until: { ...NULLABLE_TIMESTAMP, description: "Until when the operation can be taken back." },
+    },
+  },
+  DoneBy: {
+    type: "object",
+    required: ["type", "name"],
+    properties: {
+      type: { type: "string", enum: ["user", "api_key", "oauth_app"], description: "A person, a project API key, or an app a person connected." },
+      name: {
+        type: ["string", "null"],
+        description: "The person's name, or the app's. null for a project API key, and for people when a project API key asks.",
+      },
+    },
+  },
+  Operation: {
+    type: "object",
+    required: ["id", "action", "languages", "changed", "created_at", "by", "yours", "undone_at"],
+    properties: {
+      id: UUID,
+      action: {
+        type: "string",
+        enum: ["approve", "unapprove", "copy", "clear", "tag", "untag", "move", "delete", "translate"],
+        description: "The action; translate is filling with AI. Deleting a key by itself is a delete too.",
+      },
+      languages: { type: ["array", "null"], items: { type: "string" }, description: "The languages whose texts it changed; null for an action on keys." },
+      changed: { ...COUNT, description: "Texts it changed; for an action on keys, keys." },
+      created_at: { ...TIMESTAMP, description: "When it began. It can be taken back for 24 hours from then." },
+      by: schemaRef("DoneBy"),
+      yours: { type: "boolean", description: "Whether the caller did it, and so may take it back without the right to manage the project." },
+      undone_at: { ...NULLABLE_TIMESTAMP, description: "When it was taken back; null while it stands." },
+    },
+  },
+  UndoRequest: {
+    type: "object",
+    properties: { cursor: { type: ["string", "null"], description: "next_cursor of the answer before. Leave it out to begin." } },
+  },
+  UndoResult: {
+    type: "object",
+    required: ["undone", "kept", "next_cursor"],
+    properties: {
+      undone: { ...COUNT, description: "Texts that are as they were before; for an action on keys, keys." },
+      kept: { ...COUNT, description: "Texts or keys that somebody changed since. They stay as they are." },
+      next_cursor: { type: ["string", "null"], description: "More is left: send the request again with this as cursor. null when all of it is taken back." },
+      renamed: { ...arrayOf(schemaRef("RestoredKey")), description: "Deleted keys that came back under another name, as theirs was taken. Only present when there are any." },
+    },
+  },
+
+  // ----- the trash -----
+  RestoredKey: {
+    type: "object",
+    required: ["id", "namespace", "key"],
+    properties: {
+      id: UUID,
+      namespace: { type: "string" },
+      key: { type: "string", description: "The name it has now." },
+      renamed_from: { type: "string", description: "The name it was deleted under, when it came back under another one." },
+    },
+  },
+  TrashedKey: {
+    type: "object",
+    required: ["id", "namespace", "key", "description", "tags", "base_text", "languages", "deleted_at", "deletes_at", "by"],
+    properties: {
+      id: UUID,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      description: { type: "string" },
+      tags: TAG_LIST,
+      base_text: { type: ["string", "null"], description: "Its text in the base language; null when it had none." },
+      languages: { ...arrayOf({ type: "string" }), description: "The languages it has a text in, base language first." },
+      deleted_at: TIMESTAMP,
+      deletes_at: { ...TIMESTAMP, description: "When it goes for good: 30 days after it was deleted." },
+      by: { ...schemaRef("DoneBy"), description: "Who deleted it." },
+    },
+  },
+  TrashPage: {
+    type: "object",
+    required: ["data", "total", "next_cursor"],
+    properties: {
+      data: { ...arrayOf(schemaRef("TrashedKey")), description: "Last deleted first." },
+      total: { ...COUNT, description: "Keys in the trash that fit search, on every page." },
+      next_cursor: NEXT_CURSOR,
+    },
+  },
+  RestoreRequest: {
+    type: "object",
+    required: ["ids"],
+    properties: {
+      ids: { ...arrayOf({ type: "string" }), minItems: 1, maxItems: 500, description: "IDs of keys in the trash." },
+      key: { $ref: "#/components/schemas/KeyName", description: "With a single id: the name it comes back under. One that is taken gets 409." },
+      namespace: { type: "string", maxLength: 200, description: "With a single id: the namespace it comes back to. Default: the one it was in." },
+    },
+  },
+  RestoreResult: {
+    type: "object",
+    required: ["restored", "missing"],
+    properties: {
+      restored: arrayOf(schemaRef("RestoredKey")),
+      missing: { ...arrayOf({ type: "string" }), description: "IDs that are not in the trash, or not any more." },
+    },
+  },
+  TrashDeleteRequest: {
+    type: "object",
+    description: "Either ids or all.",
+    oneOf: [{ required: ["ids"] }, { required: ["all"] }],
+    properties: {
+      ids: { ...arrayOf({ type: "string" }), minItems: 1, maxItems: 500, description: "IDs of keys in the trash." },
+      all: { type: "boolean", const: true, description: "Everything in the trash." },
+    },
+  },
+  TrashDeleted: {
+    type: "object",
+    required: ["deleted"],
+    properties: { deleted: { ...COUNT, description: "Keys that are gone for good." } },
   },
 
   // ----- translations -----
@@ -1401,12 +1775,13 @@ const schemas: Record<SchemaName, JsonObject> = {
       "One key in one language. text, state, mt and updated_at are null when the key has no translation",
       "in this language yet.",
     ),
-    required: ["key_id", "namespace", "key", "description", "text", "state", "mt", "updated_at"],
+    required: ["key_id", "namespace", "key", "description", "tags", "text", "state", "mt", "updated_at"],
     properties: {
       key_id: UUID,
       namespace: { type: "string" },
       key: { type: "string" },
       description: { type: "string" },
+      tags: TAG_LIST,
       text: { type: ["string", "null"] },
       state: nullable(schemaRef("TranslationState")),
       mt: { type: ["integer", "null"], enum: [0, 1, null], description: "1 when the text came from machine translation." },
@@ -1441,12 +1816,13 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   MatrixRow: {
     type: "object",
-    required: ["key_id", "namespace", "key", "description", "base_text", "translations"],
+    required: ["key_id", "namespace", "key", "description", "tags", "base_text", "translations"],
     properties: {
       key_id: UUID,
       namespace: { type: "string" },
       key: { type: "string" },
       description: { type: "string" },
+      tags: TAG_LIST,
       base_text: { type: ["string", "null"], description: "Text in the base language; null when missing." },
       translations: {
         type: "object",
@@ -1465,6 +1841,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       data: arrayOf(schemaRef("MatrixRow")),
       next_cursor: { type: ["string", "null"], description: "Cursor for the next page; null on the last page." },
+      total: { ...COUNT, description: "With count=1: the keys that fit the filters, on every page." },
     },
   },
   TranslationUpsertRequest: {
@@ -1489,7 +1866,8 @@ const schemas: Record<SchemaName, JsonObject> = {
         $ref: "#/components/schemas/TranslationState",
         description: text(
           "Explicit state to store. When omitted, unchanged text keeps its state and changed text becomes translated.",
-          "Empty text is always stored as untranslated.",
+          "Empty text is always stored as untranslated. reviewed takes the right to review the language, and so does",
+          "translated with the text of a reviewed translation as it is, which takes the approval back.",
         ),
       },
     },
@@ -1532,6 +1910,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "and language appear more than once, the last item wins.",
         ),
       },
+      tags: { ...TAGS_FIELD, description: "Tags for the keys that the request creates. Keys that exist keep theirs." },
     },
   },
   TranslationBatchResult: {
@@ -1666,10 +2045,11 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   QAKeyReport: {
     type: "object",
-    required: ["key", "namespace", "language", "issues"],
+    required: ["key", "namespace", "tags", "language", "issues"],
     properties: {
       key: { type: "string" },
       namespace: { type: "string" },
+      tags: TAG_LIST,
       language: { type: "string" },
       issues: { ...arrayOf(schemaRef("QAIssue")), minItems: 1 },
     },
@@ -1736,6 +2116,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "one that is saved while the import runs. The answer counts them in kept.",
         ),
       },
+      tags: { ...TAGS_FIELD, description: "Tags for the keys that the import creates. Keys that exist keep theirs." },
       create_keys: {
         type: "boolean",
         default: true,
@@ -1789,7 +2170,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "object",
     required: ["format"],
     properties: {
-      format: { type: "string", enum: [...MOBILE_FORMATS] },
+      format: schemaRef("FileFormat"),
       language: {
         $ref: "#/components/schemas/LanguageTag",
         description: "Required, except for xcstrings: without it the catalog gets every language of the project.",
@@ -1798,17 +2179,24 @@ const schemas: Record<SchemaName, JsonObject> = {
         $ref: "#/components/schemas/Namespace",
         description: "Without it, all namespaces are merged; of keys with the same name, the one in default counts.",
       },
+      tag: { type: "string", description: "Only keys that the tags pick, as in the tag parameter of the lists.", examples: ["release-2,-old"] },
+      state: {
+        type: "string",
+        description: "Only texts in this state, or in one of several with commas between.",
+        examples: ["reviewed"],
+      },
+      keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 2000, description: "Only these keys." },
       data: {
         type: ["object", "string"],
         description: text(
-          "The file as the app has it now: its text, or for arb and xcstrings also the JSON object. Without it a",
+          "For the formats of phone apps; refused with the others (400). The file as the app has it now: its text, or for arb and xcstrings also the JSON object. Without it a",
           "new file is written. At most 10,000,000 characters.",
         ),
       },
       source: {
         type: ["object", "string"],
         description: text(
-          "The app's file of the base language, when data is in another one. A translation whose key neither that",
+          "Goes with data. The app's file of the base language, when data is in another one. A translation whose key neither that",
           "file nor the project has is taken out of data. Not used for xcstrings, which holds every language.",
         ),
       },
@@ -1818,14 +2206,17 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "object",
     required: ["format", "language", "namespace", "data", "total_entries", "left_out"],
     properties: {
-      format: { type: "string", enum: [...MOBILE_FORMATS] },
+      format: schemaRef("FileFormat"),
       language: { type: ["string", "null"], description: "null when the file holds every language." },
       namespace: { type: ["string", "null"], description: "null when all namespaces were merged." },
       data: { type: "string", description: "The file with the project's texts in it." },
       total_entries: { ...COUNT, description: "The project's texts that the file holds." },
       left_out: {
         ...arrayOf(schemaRef("LeftOut")),
-        description: "Texts of the project that the file has no place for. What the file has for them stays as it is.",
+        description: text(
+          "Texts of the project that the file of a phone app has no place for. What the file has for them stays as it",
+          "is. Empty for the other formats.",
+        ),
       },
     },
   },
@@ -1842,10 +2233,19 @@ const schemas: Record<SchemaName, JsonObject> = {
         ...arrayOf(schemaRef("KeyName")),
         maxItems: 100,
         description: text(
-          "Translate only these keys of the namespace, even when they already have text (it is overwritten).",
+          "Translate only these keys of the namespace, even when they already have text (it is overwritten, unless",
+          "only_missing is true).",
           "Keys without base text are skipped, limit still applies and only the first 100 entries are used.",
           "Any entry that is not a string returns 400. Omit (or send null) to translate keys whose target text",
           "is missing.",
+        ),
+      },
+      only_missing: { type: "boolean", default: false, description: "With keys: true leaves out those that have a text. Without keys only missing texts are filled in any case." },
+      operation: {
+        type: "string",
+        description: text(
+          "operation of an earlier answer, to add to that one, so that all of it is taken back together. It can hold",
+          "several languages and namespaces.",
         ),
       },
       skip_keys: {
@@ -1874,6 +2274,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "failed_keys",
       "deferred_keys",
       "remaining_missing",
+      "operation",
       "mt_quota",
       "credits",
     ],
@@ -1893,6 +2294,11 @@ const schemas: Record<SchemaName, JsonObject> = {
       remaining_missing: {
         ...COUNT,
         description: "Keys of the namespace that have base text but still no target text. Call again until only keys that failed are left.",
+      },
+      operation: {
+        type: ["string", "null"],
+        format: "uuid",
+        description: "What this call wrote, which can be taken back for 24 hours. null when nothing was written and none was sent.",
       },
       mt_quota: {
         type: "object",
@@ -1963,10 +2369,22 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- webhooks -----
   WebhookEvent: {
     type: "string",
-    enum: ["key.created", "key.updated", "key.deleted", "translation.updated", "import.completed", "translate.completed"],
+    enum: [
+      "key.created",
+      "key.updated",
+      "key.deleted",
+      "key.restored",
+      "translation.updated",
+      "bulk.completed",
+      "import.completed",
+      "translate.completed",
+    ],
     description: text(
       "key.created, key.updated and key.deleted: key changes.",
+      "key.restored: keys came back from the trash.",
       "translation.updated: a translation text or state changed (also for review decisions and auto-MT).",
+      "bulk.completed: a bulk action, or taking one back, changed something. It comes once for each request, and",
+      "in place of an event for each text; deleted keys are announced with key.deleted too.",
       "import.completed: an import finished (sent even when nothing changed).",
       "translate.completed: a machine translation call wrote at least one text.",
     ),
@@ -2090,8 +2508,11 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: text(
           "Event fields. key.created: key, namespace, description. key.updated: key, namespace, previous_key,",
           "previous_namespace. key.deleted: key, namespace; for keys deleted together in one request, namespace and",
-          "keys, an array of their names. translation.updated: key, namespace, language, text, state",
-          "and, for review decisions, review (approve or reject). import.completed: the ImportResult.",
+          "keys, an array of their names. key.restored: keys, an array of { namespace, key } with the names they have",
+          "now. translation.updated: key, namespace, language, text, state",
+          "and, for review decisions, review (approve or reject). bulk.completed: action (that of the BulkRequest, or",
+          "undo), operation, languages (null for an action on keys), matched and changed. import.completed: the",
+          "ImportResult.",
           "translate.completed: the TranslateResult. test: message.",
         ),
       },
@@ -2212,7 +2633,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "moves them to the front.",
         ),
       },
-      projects: { ...arrayOf(schemaRef("ProjectRef")), description: "The owner's projects they work in, by slug." },
+      projects: { ...arrayOf(schemaRef("ProjectGrant")), description: "The owner's projects they work in, by slug, with what they may do there." },
     },
   },
   TeamInvite: {
@@ -2231,7 +2652,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "invited address, so keep the link between you and them. Only the owner's views of an invite carry it.",
         ),
       },
-      projects: { ...arrayOf(schemaRef("ProjectRef")), description: "The projects accepting adds them to, by slug." },
+      projects: { ...arrayOf(schemaRef("ProjectGrant")), description: "The projects accepting adds them to, by slug, with what they may do there." },
     },
   },
   Team: {
@@ -2252,8 +2673,8 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "array",
         minItems: 1,
         maxItems: 500,
-        items: { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
-        description: "Slugs of projects the caller owns, which accepting adds the person to.",
+        items: schemaRef("ProjectGrantRequest"),
+        description: "Projects the caller owns, which accepting adds the person to, each with what they may do there.",
       },
     },
   },
@@ -2265,7 +2686,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "array",
         minItems: 1,
         maxItems: 500,
-        items: { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
+        items: schemaRef("ProjectGrantRequest"),
         description: "The new list of the caller's projects the invite adds the person to; it replaces the old one.",
       },
     },
@@ -2277,7 +2698,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       projects: {
         type: "array",
         maxItems: 500,
-        items: { type: "string", pattern: SLUG_PATTERN, maxLength: 64 },
+        items: schemaRef("ProjectGrantRequest"),
         description: text(
           "The new list of the caller's projects the person works in; it replaces the old one. An empty list",
           "keeps them on the team, holding their seat, with no projects.",
@@ -2304,7 +2725,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: "Who invited the caller.",
         properties: { name: { type: "string" }, email: { type: "string", format: "email" } },
       },
-      projects: arrayOf(schemaRef("ProjectRef")),
+      projects: { ...arrayOf(schemaRef("ProjectGrant")), description: "The projects it adds the caller to, with what they may do there." },
       created_at: TIMESTAMP,
     },
   },
@@ -2328,18 +2749,25 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   ProjectMember: {
     type: "object",
-    required: ["user_id", "name", "role", "suspended", "added_at"],
+    required: ["user_id", "name", "role", "permission", "languages", "suspended", "added_at"],
     properties: {
       user_id: UUID,
       name: { type: "string" },
       email: { type: "string", format: "email", description: "Only when the project's owner asks." },
       role: { type: "string", enum: ["owner", "member"] },
+      permission: schemaRef("Permission"),
+      languages: RIGHT_LANGUAGES,
       suspended: {
         type: "boolean",
         description: "Whether the owner's seats leave this member's access paused; always false for the owner.",
       },
       added_at: { ...TIMESTAMP, description: "When the member was added; the project's creation for its owner." },
     },
+  },
+  ProjectMemberRequest: {
+    type: "object",
+    required: ["permission"],
+    properties: { permission: schemaRef("Permission"), languages: REQUEST_LANGUAGES },
   },
 
   // ----- plans and billing -----
@@ -2708,6 +3136,15 @@ const parameters: Record<ParameterName, JsonObject> = {
     schema: schemaRef("LanguageTag"),
     example: "vi",
   },
+  TagPath: {
+    name: "tag",
+    in: "path",
+    required: true,
+    description: "The tag, percent-encoded. The case of ASCII letters does not matter.",
+    schema: schemaRef("TagName"),
+    example: "release-2",
+  },
+  OperationId: idParameter("Operation ID, from the answer of the action or from GET /v1/projects/{slug}/operations.", OPERATION_ID),
   TokenId: idParameter("PAT id, from GET /v1/auth/tokens.", TOKEN_ID),
   ApiKeyId: idParameter("API key id, from GET /v1/projects/{slug}/api-keys.", API_KEY_ID),
   ScreenshotId: idParameter("Screenshot id, from GET /v1/projects/{slug}/keys/{key}/screenshots.", SCREENSHOT_ID),
@@ -2803,12 +3240,28 @@ const parameters: Record<ParameterName, JsonObject> = {
     description: "Set to 1 to keep only keys whose translation is empty or absent. Other values are ignored.",
     schema: { type: "string", enum: ["1"] },
   },
+  TagFilter: {
+    name: "tag",
+    in: "query",
+    required: false,
+    description: text(
+      "Only keys that these tags pick, at most 50 with commas between: a key with any of them, and with none of those",
+      "that have a hyphen in front. release-* is every tag that starts with release-. So ios,release-*,-old finds",
+      "keys with the tag ios or any release tag, without the tag old. The case of ASCII letters does not matter.",
+    ),
+    schema: { type: "string" },
+    example: "release-2,-old",
+  },
   StateFilter: {
     name: "state",
     in: "query",
     required: false,
-    description: "Keep only translations in this state. untranslated also matches keys that have no translation yet.",
-    schema: schemaRef("TranslationState"),
+    description: text(
+      "Keep only translations in this state, or in one of several with commas between, such as",
+      "untranslated,translated. untranslated also matches keys that have no translation yet.",
+    ),
+    schema: { type: "string" },
+    example: "translated",
   },
 };
 
@@ -2869,10 +3322,11 @@ const responses: Record<ResponseName, JsonObject> = {
     description: text(
       "The credentials are valid but not allowed here (code forbidden): a project API key lacks a scope listed",
       "in x-required-scope or belongs to another project, an app connected through OAuth (via MCP) called a",
-      "consent, connected-app or team operation that needs a signed-in user, or a member of the project's team",
+      "consent, connected-app or team operation that needs a signed-in user, a member's right in the project is not",
+      "enough (details.permission is the least that is, and details.language the language it is missing in), a member",
       "called an operation only its owner may (renaming or deleting the project, managing its members), or an",
       "invite was accepted without the secret of the link its owner sent. Use a",
-      "key with the listed scopes, or a user PAT. Code seat_suspended instead: the caller is a member whose",
+      "key with the listed scopes, or a user PAT, or ask the owner for the right. Code seat_suspended instead: the caller is a member whose",
       "access is paused because the owner's plan has fewer seats than people on the team, or uses a project API",
       "key such a member created; it returns when the owner adds a seat, removes someone or keeps this member.",
     ),
@@ -2883,6 +3337,18 @@ const responses: Record<ResponseName, JsonObject> = {
         "Connected app on a session-only operation",
         "forbidden",
         "This action needs a signed-in session, not a connected app",
+      ),
+      missingRight: errorExample(
+        "Right not enough",
+        "forbidden",
+        "You can translate in this project, and this takes the right to edit. Ask the project's owner to change it.",
+        { permission: "edit" },
+      ),
+      missingLanguage: errorExample(
+        "Right in another language",
+        "forbidden",
+        "You can translate in this project, but not in 'de'. Ask the project's owner to change it.",
+        { permission: "translate", language: "de" },
       ),
       ownerOnly: errorExample("Owner-only operation", "forbidden", "Only the project's owner can delete it"),
       inviteLink: errorExample(
@@ -2911,8 +3377,8 @@ const responses: Record<ResponseName, JsonObject> = {
   Conflict: {
     description: text(
       "The request conflicts with the current state (code conflict), for example a duplicate email, slug,",
-      "language or key, deleting the base language, reviewing an empty translation, or a project without a base",
-      "language.",
+      "language or key, deleting the base language, reviewing an empty translation, a project without a base",
+      "language, more tags than a project may have, or an operation that was taken back already.",
     ),
     content: errorContent({
       duplicateKey: errorExample(
@@ -2921,6 +3387,7 @@ const responses: Record<ResponseName, JsonObject> = {
         "Key 'home.title' already exists in namespace 'default'",
       ),
       baseLanguage: errorExample("Base language", "conflict", "Cannot delete the base language"),
+      undoneAlready: errorExample("Operation taken back before", "conflict", "This action has been taken back already."),
       pausedWebhook: errorExample(
         "Test delivery to a paused webhook",
         "conflict",
@@ -3153,15 +3620,15 @@ const responses: Record<ResponseName, JsonObject> = {
   DeviceLoginDenied: {
     description: text(
       "The project's owner or one of its members denied the request, or the member who approved it has no",
-      "access to the project now (removed, left, or suspended), so no key is made (code access_denied). Asking",
-      "again only makes sense when they say so, or after someone with access approves a new request.",
+      "access to the project now (removed, left, or suspended) or may not edit it any more, so no key is made (code",
+      "access_denied). Asking again only makes sense when they say so, or after someone who may approves a new request.",
     ),
     content: errorContent({
       denied: errorExample("Denied", "access_denied", "The project's owner or one of its members denied this sign-in request"),
       approverGone: errorExample(
         "Approved by someone without access now",
         "access_denied",
-        "The person who approved this sign-in request no longer has access to the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner or one of its members to approve it.",
+        "The person who approved this sign-in request can no longer make API keys for the project, so it gives no key. Start a new one with `locodeck login --project <slug>` and ask the project's owner, or a member who can edit the project, to approve it.",
       ),
     }),
   },
@@ -3772,7 +4239,8 @@ const paths: JsonObject = {
         "Asks whether the request from POST /v1/auth/device was decided. 202: still pending, ask again after",
         "interval seconds. 200: approved; the response holds the new project API key, created now and handed out",
         "this once, and the request is used up. 403 access_denied: the owner or a member denied it, or the",
-        "member who approved it has no access to the project now, in which case no key is made and none of the",
+        "member who approved it has no access to the project now or may not edit it any more, in which case no key is",
+        "made and none of the",
         "project's keys is taken. 410 expired: it expired,",
         "was already collected, or the device code is unknown. While pending, a call only reads, so asking costs",
         "the instance no writes; it still counts against the client address's allowance. 402 plan_limit: on an",
@@ -3837,7 +4305,8 @@ const paths: JsonObject = {
       summary: "Approve a sign-in request",
       description: text(
         "Lets the client collect a project API key for the project it named, with the read and write scopes.",
-        "The project's owner and the active members of its team can approve: anyone else gets 404, as for the",
+        "The project's owner and the active members of its team who may edit the project can approve: a member with a",
+        "lesser right gets 403 and the request stays open, anyone else gets 404, as for the",
         "project itself, and a member whose access is paused gets 403 seat_suspended. The key is recorded as",
         "created by whoever approved it: one a member approved works only while that member has access to the",
         "project (see createApiKey). Approve only a request you started yourself, when the client shows",
@@ -3847,6 +4316,7 @@ const paths: JsonObject = {
         "the owner's plan allows; denying works.",
       ),
       access: USER_ONLY,
+      right: "edit",
       errors: [400, 402, 403, 404, 409],
       responses: {
         "200": jsonResponse("Approved.", schemaRef("DeviceLoginDecision"), {
@@ -3941,7 +4411,8 @@ const paths: JsonObject = {
       summary: "List projects",
       description: text(
         "Lists the projects the user owns and the projects of other owners the user works in as a member of their",
-        "team, newest first. role tells which; owner names whose plan the project uses. A member project whose",
+        "team, newest first. role tells which, permission and languages what the user may do there, and owner names",
+        "whose plan the project uses. A member project whose",
         "access is paused for want of seats is listed with suspended true, so a client can explain it. Not",
         "paginated. No side effects.",
       ),
@@ -3955,6 +4426,8 @@ const paths: JsonObject = {
               name: "Demo App",
               created_at: T2,
               role: "owner",
+              permission: "manage",
+              languages: null,
               owner: { id: USER_ID, name: "Ana" },
               suspended: false,
             },
@@ -3964,6 +4437,8 @@ const paths: JsonObject = {
               name: "Shop",
               created_at: T1,
               role: "member",
+              permission: "translate",
+              languages: ["vi"],
               owner: { id: MEMBER_ID, name: "Binh" },
               suspended: false,
             },
@@ -4019,7 +4494,7 @@ const paths: JsonObject = {
             { tag: "vi", name: "Tiếng Việt", is_base: false },
           ],
           key_count: 2,
-          access: { scopes: ["read", "write"] },
+          access: { scopes: ["read", "write"], permission: "manage", languages: null },
           role: "owner",
           owner: { name: "Ana" },
         }),
@@ -4031,10 +4506,11 @@ const paths: JsonObject = {
       summary: "Update project settings",
       description: text(
         "Renames the project, says what its app is (about) or turns auto_mt on or off. Send at least one of these",
-        "fields; an empty name counts as absent. The slug cannot be changed. Members of the owner's team may change",
-        "about and auto_mt; renaming takes the owner (403 forbidden otherwise). Idempotent.",
+        "fields; an empty name counts as absent. The slug cannot be changed. Members with the right to manage may",
+        "change about and auto_mt; renaming takes the owner (403 forbidden otherwise). Idempotent.",
       ),
       access: USER_ONLY,
+      right: "manage",
       requestBody: jsonBody("ProjectUpdateRequest", { about: "A bus ticket app for students. Friendly and short.", auto_mt: true }),
       errors: [400, 403, 404],
       responses: OK_RESPONSE,
@@ -4063,8 +4539,8 @@ const paths: JsonObject = {
       summary: "List project API keys",
       description: text(
         "Lists the project's API keys, newest first, with who created each and whether it is paused. Key values",
-        "are never returned again. Not paginated. The owner and the members of the owner's team manage the same",
-        "keys.",
+        "are never returned again. Not paginated. The owner and members with the right to manage see every key; other",
+        "members see those they created.",
       ),
       access: USER_ONLY,
       errors: [403, 404],
@@ -4094,12 +4570,14 @@ const paths: JsonObject = {
         "only have read. The key value is returned only in this response. Not idempotent. On an instance with",
         "plans, a project holds at most the API keys the owner's plan allows, whoever creates it: another one gets",
         "402 plan_limit. Keys that exist keep working after a downgrade. The key is recorded as created by the",
-        "caller: one a member of the owner's team creates works only while that member has access to the project.",
+        "caller: one a member of the owner's team creates can do what that member may do at the time, within its",
+        "scopes, and works only while they have access to the project.",
         "While they do not (removed from the project or the team, left, or their seat suspended), requests with it",
         "get 401 unauthorized, or 403 seat_suspended while the seat is suspended; it is kept and works again once",
         "they have access again. Keys the owner creates always work.",
       ),
       access: USER_ONLY,
+      right: "edit",
       requestBody: jsonBody("ApiKeyCreateRequest", { name: "ci", scopes: "read,write,translate" }, false),
       errors: [400, 402, 403, 404],
       responses: {
@@ -4118,8 +4596,12 @@ const paths: JsonObject = {
       operationId: "deleteApiKey",
       tag: "API keys",
       summary: "Revoke a project API key",
-      description: "Deletes the key. Requests made with it get 401 from now on.",
+      description: text(
+        "Deletes the key. Requests made with it get 401 from now on. A member revokes the keys they created; another",
+        "one takes the right to manage.",
+      ),
       access: USER_ONLY,
+      right: "edit",
       errors: [403, 404],
       responses: OK_RESPONSE,
     }),
@@ -4132,7 +4614,7 @@ const paths: JsonObject = {
       summary: "List a project's people",
       description: text(
         "Lists the project's owner first, then the members of the owner's team who work in it, in the order they",
-        "were added, each with whether their access is paused for want of seats. Email addresses are included",
+        "were added, each with what they may do and whether their access is paused for want of seats. Email addresses are included",
         "only when the owner asks. The owner and active members can list them. Not paginated. No side effects.",
       ),
       access: USER_ONLY,
@@ -4140,8 +4622,26 @@ const paths: JsonObject = {
       responses: {
         "200": jsonResponse("The project's people.", listOf("ProjectMember"), {
           data: [
-            { user_id: USER_ID, name: "Ana", email: "ana@example.com", role: "owner", suspended: false, added_at: T1 },
-            { user_id: MEMBER_ID, name: "Binh", email: "binh@example.com", role: "member", suspended: false, added_at: T2 },
+            {
+              user_id: USER_ID,
+              name: "Ana",
+              email: "ana@example.com",
+              role: "owner",
+              permission: "manage",
+              languages: null,
+              suspended: false,
+              added_at: T1,
+            },
+            {
+              user_id: MEMBER_ID,
+              name: "Binh",
+              email: "binh@example.com",
+              role: "member",
+              permission: "translate",
+              languages: ["vi"],
+              suspended: false,
+              added_at: T2,
+            },
           ],
         }),
       },
@@ -4152,21 +4652,26 @@ const paths: JsonObject = {
     put: operation({
       operationId: "addProjectMember",
       tag: "Team",
-      summary: "Add a team member to a project",
+      summary: "Add a team member to a project, or change their right",
       description: text(
-        "Adds a person already on the owner's team to this project; it takes no new seat. Someone not on the team",
+        "Says what a person on the owner's team may do in this project, and adds them to it when they are not in it",
+        "yet; it takes no new seat. Without a body someone who is in the project keeps their right, and someone new",
+        "may manage it. Someone not on the team",
         "gets 404: invite them with POST /v1/team/invites instead. Owner only: members get 403 forbidden.",
-        "Idempotent: adding someone already in the project changes nothing. No request body. Apps connected",
+        "Idempotent. A change takes effect at once, also for the API keys they created. Apps connected",
         "through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
-      errors: [403, 404],
+      requestBody: jsonBody("ProjectMemberRequest", { permission: "translate", languages: ["vi"] }, false),
+      errors: [400, 403, 404],
       responses: {
         "200": jsonResponse("The person in the project.", schemaRef("ProjectMember"), {
           user_id: MEMBER_ID,
           name: "Binh",
           email: "binh@example.com",
           role: "member",
+          permission: "translate",
+          languages: ["vi"],
           suspended: false,
           added_at: T2,
         }),
@@ -4216,6 +4721,7 @@ const paths: JsonObject = {
         "Returns 409 when the tag already exists. Not idempotent.",
       ),
       access: projectKey("write"),
+      right: "manage",
       requestBody: jsonBody("LanguageCreateRequest", { tag: "vi", name: "Tiếng Việt" }),
       errors: [400, 404, 409],
       responses: {
@@ -4239,6 +4745,7 @@ const paths: JsonObject = {
         "becomes a target). Send at least one field. Translations are kept. Idempotent.",
       ),
       access: projectKey("write"),
+      right: "manage",
       requestBody: jsonBody("LanguageUpdateRequest", { name: "Vietnamese" }),
       errors: [400, 404],
       responses: OK_RESPONSE,
@@ -4253,6 +4760,7 @@ const paths: JsonObject = {
         "plans, the words of its translations no longer count for the project's owner.",
       ),
       access: projectKey("write"),
+      right: "manage",
       errors: [404, 409],
       responses: OK_RESPONSE,
     }),
@@ -4282,10 +4790,11 @@ const paths: JsonObject = {
         "one; with new it only adds. Fields that are left out stay, and translations are merged by language. Two entries",
         "cannot have the same term (409), and unknown languages and ids return 404. Texts that are translated already do not change.",
         "Glossary words count toward no plan. Sending the same again changes nothing more, but with new it returns 409",
-        "once the term is there. Returns the glossary as GET does; data is empty for a credential without the read",
-        "scope.",
+        "once the term is there. Members write translations into the languages of their right only. Returns the",
+        "glossary as GET does; data is empty for a credential without the read scope.",
       ),
       access: projectKey("write"),
+      right: "edit",
       requestBody: jsonBody("GlossaryUpdateRequest", {
         set: [
           { term: "stop", note: "where a bus halts", translations: { vi: "trạm" } },
@@ -4304,12 +4813,12 @@ const paths: JsonObject = {
       tag: "Keys",
       summary: "List keys",
       description: text(
-        "Lists keys with cursor pagination, optionally filtered by namespace and by part of the key name.",
+        "Lists keys with cursor pagination, optionally filtered by namespace, by tag and by part of the key name.",
         "Rows are ordered by namespace, then key name. To read texts, use",
         "GET /v1/projects/{slug}/translations. No side effects.",
       ),
       access: projectKey("read"),
-      parameters: [parameterRef("NamespaceFilter"), parameterRef("KeySearch"), parameterRef("Limit"), parameterRef("Cursor")],
+      parameters: [parameterRef("NamespaceFilter"), parameterRef("KeySearch"), parameterRef("TagFilter"), parameterRef("Limit"), parameterRef("Cursor")],
       errors: [400, 404],
       responses: {
         "200": jsonResponse("One page of keys.", schemaRef("KeyPage"), {
@@ -4319,9 +4828,10 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.title",
               description: "Main heading on the home screen",
+              tags: ["release-2"],
               created_at: T1,
             },
-            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", created_at: T1 },
+            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", tags: [], created_at: T1 },
           ],
           next_cursor: KEY_ID_2_CURSOR,
         }),
@@ -4337,7 +4847,8 @@ const paths: JsonObject = {
         "POST /v1/projects/{slug}/import.",
       ),
       access: projectKey("write"),
-      requestBody: jsonBody("KeyCreateRequest", { key: "home.title", description: "Main heading on the home screen" }),
+      right: "edit",
+      requestBody: jsonBody("KeyCreateRequest", { key: "home.title", description: "Main heading on the home screen", tags: ["release-2"] }),
       errors: [400, 404, 409],
       responses: {
         "201": jsonResponse("Key created.", schemaRef("KeyCreated"), {
@@ -4345,6 +4856,7 @@ const paths: JsonObject = {
           namespace: "default",
           key: "home.title",
           description: "Main heading on the home screen",
+          tags: ["release-2"],
         }),
       },
     }),
@@ -4353,20 +4865,24 @@ const paths: JsonObject = {
       tag: "Keys",
       summary: "Delete several keys",
       description: text(
-        "Deletes the named keys of one namespace with their translations in every language, their history and",
-        "their screenshots, in one transaction. Cannot be undone. Names that are not keys of the namespace are",
+        "Deletes the named keys of one namespace with their translations in every language, in one transaction. They",
+        "stay in the trash for 30 days, and for 24 hours operation takes all of it back (POST",
+        "/v1/projects/{slug}/operations/{id}/undo). Names that are not keys of the namespace are",
         "passed over, so the request can be sent again; the answer lists the keys that were deleted. Fires one",
         "key.deleted webhook with all of them, or none when there was nothing to delete. To find the keys a",
-        "source file no longer has, import it with dry_run and read absent_keys. On an instance with plans, the",
+        "source file no longer has, import it with dry_run and read absent_keys. To delete keys of several namespaces,",
+        "or what a filter finds, use POST /v1/projects/{slug}/bulk. On an instance with plans, the",
         "words of the translations no longer count for the project's owner.",
       ),
       access: projectKey("write"),
+      right: "edit",
       requestBody: jsonBody("KeysDeleteRequest", { keys: ["home.old_title", "home.unused"] }),
       errors: [400, 404],
       responses: {
         "200": jsonResponse("The keys that were deleted.", schemaRef("KeysDeleted"), {
           namespace: "default",
           deleted: ["home.old_title", "home.unused"],
+          operation: OPERATION_ID,
         }),
       },
     }),
@@ -4376,13 +4892,14 @@ const paths: JsonObject = {
     patch: operation({
       operationId: "updateKey",
       tag: "Keys",
-      summary: "Rename, move or describe a key",
+      summary: "Rename, move, describe or tag a key",
       description: text(
-        "Renames the key, moves it to another namespace and/or replaces its description. The namespace query",
+        "Renames the key, moves it to another namespace, replaces its description and/or its tags. The namespace query",
         "parameter selects the key to change. Translations, history and screenshots stay attached.",
         "Fires the key.updated webhook. Returns 409 when the target name already exists in the target namespace.",
       ),
       access: projectKey("write"),
+      right: "edit",
       parameters: [parameterRef("NamespaceSelector")],
       requestBody: jsonBody("KeyUpdateRequest", { key: "home.heading", description: "Main heading on the home screen" }),
       errors: [400, 404, 409],
@@ -4393,14 +4910,258 @@ const paths: JsonObject = {
       tag: "Keys",
       summary: "Delete a key",
       description: text(
-        "Deletes the key with its translations in every language, their history and its screenshots, then fires",
-        "the key.deleted webhook. Cannot be undone. On an instance with plans, the words of its translations no",
+        "Deletes the key with its translations in every language, then fires the key.deleted webhook. It stays in the",
+        "trash for 30 days with its history and screenshots (POST /v1/projects/{slug}/trash/restore brings it back), and",
+        "for 24 hours operation takes the deletion back. On an instance with plans, the words of its translations no",
         "longer count for the project's owner.",
       ),
       access: projectKey("write"),
+      right: "edit",
       parameters: [parameterRef("NamespaceSelector")],
       errors: [404],
-      responses: OK_RESPONSE,
+      responses: { "200": jsonResponse("The key is in the trash.", schemaRef("KeyDeleted"), { ok: true, operation: OPERATION_ID }) },
+    }),
+  },
+  "/v1/projects/{slug}/tags": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listTags",
+      tag: "Tags",
+      summary: "List tags",
+      description: "Lists the tags that keys of the project have, by name, with the number of keys. A tag that no key has any more is gone. No side effects.",
+      access: projectKey("read"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("The project's tags.", listOf("TagCount"), {
+          data: [
+            { tag: "ios", keys: 12 },
+            { tag: "release-2", keys: 40 },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/tags/{tag}": {
+    parameters: [slugParameter, parameterRef("TagPath")],
+    patch: operation({
+      operationId: "renameTag",
+      tag: "Tags",
+      summary: "Rename a tag",
+      description: text(
+        "Gives the tag another name on every key that has it. When keys have the new name already, both become one tag.",
+        "Returns 404 when no key has the tag. It cannot be taken back as a bulk action can.",
+      ),
+      access: projectKey("write"),
+      right: "edit",
+      requestBody: jsonBody("TagRenameRequest", { tag: "release-3" }),
+      errors: [400, 404],
+      responses: { "200": jsonResponse("The tag, and how many keys have it now.", schemaRef("TagCount"), { tag: "release-3", keys: 40 }) },
+    }),
+    delete: operation({
+      operationId: "deleteTag",
+      tag: "Tags",
+      summary: "Take a tag off every key",
+      description: text(
+        "Takes the tag off every key that has it; the keys stay. Returns 404 when no key has the tag. To be able to take",
+        "it back, send untag to POST /v1/projects/{slug}/bulk instead.",
+      ),
+      access: projectKey("write"),
+      right: "edit",
+      errors: [404],
+      responses: { "200": jsonResponse("The tag is gone.", schemaRef("TagRemoved"), { ok: true, keys: 40 }) },
+    }),
+  },
+  "/v1/projects/{slug}/bulk": {
+    parameters: [slugParameter],
+    post: operation({
+      operationId: "bulkUpdate",
+      tag: "Bulk actions",
+      summary: "Do one action on many keys",
+      description: text(
+        "Approves, copies or clears texts, or tags, moves or deletes keys: those named in keys, or everything filter",
+        "finds. One request goes over at most 500 keys, in one transaction. With filter, send it again with next_cursor",
+        "as cursor and with operation until next_cursor is null: all requests with the same operation are one action,",
+        "which POST /v1/projects/{slug}/operations/{id}/undo takes back for 24 hours. dry_run counts everything at",
+        "once and changes nothing. A key that a request cannot do its action on is passed over and listed in skipped.",
+        "The rights: translate for copy and clear, review for approve and unapprove, both in every language of",
+        "languages (and edit for the base language), and edit for tag, untag, move and delete. A project API key needs",
+        "read as well with filter or dry_run, since the answer tells which keys there are. Fires bulk.completed when",
+        "something changed, and key.deleted for deleted keys. On an instance with plans, a copy that would take the",
+        "project owner's words over the plan's limit gets 402 plan_limit, and nothing of the request is written. 409: the",
+        "operation is another action, or was taken back; or other requests kept changing the same texts.",
+      ),
+      access: projectKey("write"),
+      right: "translate",
+      requestBody: jsonBodyExamples("BulkRequest", {
+        approve: { summary: "Approve everything with a tag", value: { action: "approve", languages: ["vi"], filter: { tag: "release-2", state: "translated" } } },
+        copy: { summary: "Copy the base texts where German is empty", value: { action: "copy", from: "en", languages: ["de"], only_missing: true, filter: {} } },
+        tag: { summary: "Tag keys by name", value: { action: "tag", tags: ["release-2"], keys: [{ key: "home.title" }, { namespace: "errors", key: "e.404" }] } },
+        remove: { summary: "Count what a deletion would take", value: { action: "delete", filter: { namespace: "old" }, dry_run: true } },
+        next: { summary: "Go on", value: { action: "approve", languages: ["vi"], filter: {}, operation: OPERATION_ID, cursor: KEY_ID_2_CURSOR } },
+      }),
+      errors: [400, 402, 404, 409],
+      responses: {
+        "200": jsonResponse("What this request did.", schemaRef("BulkResult"), {
+          action: "approve",
+          operation: OPERATION_ID,
+          matched: 42,
+          changed: 40,
+          changed_keys: 40,
+          skipped: [],
+          next_cursor: null,
+          undo_until: "2026-12-20T06:20:00.000Z",
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/operations": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listOperations",
+      tag: "Bulk actions",
+      summary: "List what can be taken back",
+      description: text(
+        "Lists the bulk actions, deletions and AI fillings of the last 24 hours, newest first, at most 50, with those",
+        "that were taken back already (undone_at). No side effects.",
+      ),
+      access: projectKey("read"),
+      errors: [404],
+      responses: {
+        "200": jsonResponse("The operations.", listOf("Operation"), {
+          data: [
+            {
+              id: OPERATION_ID,
+              action: "approve",
+              languages: ["vi"],
+              changed: 40,
+              created_at: T2,
+              by: { type: "user", name: "Ana" },
+              yours: true,
+              undone_at: null,
+            },
+          ],
+        }),
+      },
+    }),
+  },
+  "/v1/projects/{slug}/operations/{id}/undo": {
+    parameters: [slugParameter, parameterRef("OperationId")],
+    post: operation({
+      operationId: "undoOperation",
+      tag: "Bulk actions",
+      summary: "Take an operation back",
+      description: text(
+        "Puts back what the operation changed, for 24 hours. A text or key that somebody changed since stays as it is",
+        "and is counted in kept. Deleted keys come back with everything they had; one whose name is taken by now gets",
+        "another one (renamed). One request does a part of a large operation: send it again with next_cursor as cursor",
+        "until that is null. One that stopped halfway can be started again without a cursor.",
+        "Whoever did the operation may take it back, as long as they have the right it took (see POST",
+        "/v1/projects/{slug}/bulk), and so may anyone with the right to manage the project. A project API key with only",
+        "the translate scope may take back what it filled with AI. 404: no such operation, or one older than 24 hours;",
+        "409: it was taken back already. Fires bulk.completed with the action undo, and key.restored for keys that came",
+        "back. It goes on past the daily write budget, up to twice of it. On an instance with plans, texts that would take",
+        "the project owner's words over the plan's limit get 402 plan_limit.",
+      ),
+      access: projectKey("write"),
+      right: "translate",
+      requestBody: jsonBody("UndoRequest", {}, false),
+      errors: [400, 402, 404, 409],
+      responses: { "200": jsonResponse("What went back.", schemaRef("UndoResult"), { undone: 39, kept: 1, next_cursor: null }) },
+    }),
+  },
+  "/v1/projects/{slug}/trash": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listTrash",
+      tag: "Trash",
+      summary: "List deleted keys",
+      description: text(
+        "Lists the keys that were deleted in the last 30 days, last deleted first, with cursor pagination. search finds",
+        "keys by their name or by a text in any language. Their words count for nobody's plan, and exports do not have",
+        "them. No side effects.",
+      ),
+      access: projectKey("read"),
+      parameters: [
+        {
+          name: "search",
+          in: "query",
+          required: false,
+          description: "Only keys with this in their name or in one of their texts, whatever the case of the letters.",
+          schema: { type: "string", maxLength: 500 },
+          example: "bus",
+        },
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("One page of the trash.", schemaRef("TrashPage"), {
+          data: [
+            {
+              id: KEY_ID,
+              namespace: "default",
+              key: "home.old_title",
+              description: "",
+              tags: [],
+              base_text: "Find a bus",
+              languages: ["en", "vi"],
+              deleted_at: T2,
+              deletes_at: "2027-01-18T06:20:00.000Z",
+              by: { type: "user", name: "Ana" },
+            },
+          ],
+          total: 1,
+          next_cursor: null,
+        }),
+      },
+    }),
+    delete: operation({
+      operationId: "deleteTrash",
+      tag: "Trash",
+      summary: "Delete keys for good",
+      description: text(
+        "Deletes keys in the trash, with their texts, history and screenshots, before their 30 days are over: those in",
+        "ids, or all of them. This cannot be undone. IDs that are not in the trash are passed over.",
+      ),
+      access: projectKey("write"),
+      right: "manage",
+      requestBody: jsonBodyExamples("TrashDeleteRequest", {
+        some: { summary: "Some keys", value: { ids: [KEY_ID] } },
+        all: { summary: "Empty the trash", value: { all: true } },
+      }),
+      errors: [400, 404],
+      responses: { "200": jsonResponse("How many are gone.", schemaRef("TrashDeleted"), { deleted: 1 }) },
+    }),
+  },
+  "/v1/projects/{slug}/trash/restore": {
+    parameters: [slugParameter],
+    post: operation({
+      operationId: "restoreKeys",
+      tag: "Trash",
+      summary: "Bring deleted keys back",
+      description: text(
+        "Puts keys back into the project with their texts, history, tags and screenshots. A key whose name is taken by",
+        "now comes back as name_2, name_3 and so on, and renamed_from has the name it had. For a single key, key and",
+        "namespace choose the name; one that is taken gets 409. IDs that are not in the trash are listed in missing.",
+        "Fires key.restored. It goes on past the daily write budget, up to twice of it. On an instance with plans, texts",
+        "that would take the project owner's words over the plan's limit get 402 plan_limit, and nothing comes back.",
+      ),
+      access: projectKey("write"),
+      right: "edit",
+      requestBody: jsonBodyExamples("RestoreRequest", {
+        several: { summary: "Several keys", value: { ids: [KEY_ID, KEY_ID_2] } },
+        named: { summary: "One key, under another name", value: { ids: [KEY_ID], key: "home.title_before" } },
+      }),
+      errors: [400, 402, 404, 409],
+      responses: {
+        "200": jsonResponse("The keys that came back.", schemaRef("RestoreResult"), {
+          restored: [
+            { id: KEY_ID, namespace: "default", key: "home.old_title" },
+            { id: KEY_ID_2, namespace: "default", key: "home.unused_2", renamed_from: "home.unused" },
+          ],
+          missing: [],
+        }),
+      },
     }),
   },
   "/v1/projects/{slug}/translations": {
@@ -4412,13 +5173,14 @@ const paths: JsonObject = {
       description: text(
         "Returns one row per key with its translation in the requested language and the base-language text as",
         "context (base_text). Keys without a translation in that language have null text, state, mt and",
-        "updated_at. Filters combine: namespace, q, missing=1 and state. Cursor paginated. No side effects.",
+        "updated_at. Filters combine: namespace, q, tag, missing=1 and state. Cursor paginated. No side effects.",
       ),
       access: projectKey("read"),
       parameters: [
         parameterRef("LanguageQuery"),
         parameterRef("NamespaceFilter"),
         parameterRef("KeySearch"),
+        parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
         parameterRef("Limit"),
@@ -4434,6 +5196,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.title",
               description: "Main heading on the home screen",
+              tags: ["release-2"],
               text: "Tìm xe buýt",
               state: "translated",
               mt: 1,
@@ -4445,6 +5208,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.start",
               description: "",
+              tags: [],
               text: null,
               state: null,
               mt: null,
@@ -4471,9 +5235,12 @@ const paths: JsonObject = {
         "languages it did not reach stay missing, for POST /v1/projects/{slug}/translate. On an instance with plans, a text that would take the",
         "project owner's words over the plan's limit gets 402 plan_limit and is not saved; texts that keep or",
         "lower the words, such as shorter or empty ones, are always saved. Background machine translation",
-        "spends the owner's AI credits and stops quietly when they or the words run out.",
+        "spends the owner's AI credits and stops quietly when they or the words run out. The right has to hold for the",
+        "language, and base-language texts take the right to edit. An approved text loses its approval when it changes",
+        "(send state reviewed to keep it, with the right to review).",
       ),
       access: projectKey("write"),
+      right: "translate",
       requestBody: jsonBody("TranslationUpsertRequest", {
         key: "home.title",
         namespace: "default",
@@ -4508,9 +5275,11 @@ const paths: JsonObject = {
         "machine translated in the background, up to 40 texts per request, one per empty translation:",
         "auto_mt says how many keys were queued and how many were left out. On an instance with plans, a batch",
         "that would take the project owner's words over the plan's limit gets 402 plan_limit and writes nothing;",
-        "background machine translation spends the owner's AI credits and stops quietly when they run out.",
+        "background machine translation spends the owner's AI credits and stops quietly when they run out. The right has",
+        "to hold for every language in items; base-language texts and keys that do not exist yet take the right to edit.",
       ),
       access: projectKey("write"),
+      right: "translate",
       requestBody: jsonBody("TranslationBatchRequest", {
         items: [
           { key: "home.title", language: "en", text: "Find your bus" },
@@ -4540,7 +5309,8 @@ const paths: JsonObject = {
       description: text(
         "Returns one row per key with an entry per requested language (null when the key has no translation in",
         "that language) and the base-language text. Filters apply across the selected languages: missing=1 keeps",
-        "keys missing in at least one of them, state keeps keys where at least one of them is in that state.",
+        "keys missing in at least one of them, state keeps keys where at least one of them is in that state. With",
+        "count=1 the answer also has total, the number of keys that fit.",
         "Cursor paginated. No side effects.",
       ),
       access: projectKey("read"),
@@ -4561,8 +5331,16 @@ const paths: JsonObject = {
         parameterRef("NamespaceFilter"),
         parameterRef("KeySearch"),
         parameterRef("TextSearch"),
+        parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
+        {
+          name: "count",
+          in: "query",
+          required: false,
+          description: "Set to 1 to get total with the page. Other values are ignored.",
+          schema: { type: "string", enum: ["1"] },
+        },
         parameterRef("Limit"),
         parameterRef("Cursor"),
       ],
@@ -4576,6 +5354,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.title",
               description: "Main heading on the home screen",
+              tags: ["release-2"],
               base_text: "Find your bus",
               translations: {
                 en: { text: "Find your bus", state: "reviewed", mt: 0, updated_at: T1 },
@@ -4587,6 +5366,7 @@ const paths: JsonObject = {
               namespace: "default",
               key: "home.start",
               description: "",
+              tags: [],
               base_text: "Start",
               translations: { en: { text: "Start", state: "translated", mt: 0, updated_at: T1 }, vi: null },
             },
@@ -4614,6 +5394,7 @@ const paths: JsonObject = {
       parameters: [
         parameterRef("LanguageQuery"),
         parameterRef("NamespaceFilter"),
+        parameterRef("TagFilter"),
         {
           name: "missing",
           in: "query",
@@ -4632,12 +5413,14 @@ const paths: JsonObject = {
             {
               key: "trip.eta",
               namespace: "default",
+              tags: [],
               language: "vi",
               issues: [{ code: "missing_placeholder", detail: "{minutes}" }],
             },
             {
               key: "home.start",
               namespace: "default",
+              tags: [],
               language: "vi",
               issues: [{ code: "empty_target", detail: "Source has text but target is empty" }],
             },
@@ -4657,9 +5440,11 @@ const paths: JsonObject = {
         "approve sets the state to reviewed, reject sets it back to translated. Only the state changes, never the",
         "text. Idempotent: repeating the same action writes nothing and fires no webhook; otherwise the change is",
         "recorded in the history and fires translation.updated with a review field.",
-        "Returns 409 when the translation is empty or absent.",
+        "Returns 409 when the translation is empty or absent. The right has to hold for the language. To approve many",
+        "at once, use POST /v1/projects/{slug}/bulk.",
       ),
       access: projectKey("write"),
+      right: "review",
       requestBody: jsonBody("ReviewRequest", { key: "home.title", language: "vi", action: "approve" }),
       errors: [400, 404, 409],
       responses: {
@@ -4727,9 +5512,12 @@ const paths: JsonObject = {
         "GET /v1/health first when that matters. The files of phone apps (android-xml, ios-strings, xcstrings,",
         "arb) have strings that belong to the app alone, so there one bad entry rejects nothing: left_out names",
         "what could not be read, and the rest is imported. In po and xliff files left_out names the entries that",
-        "are not translated yet, which change nothing in the project.",
+        "are not translated yet, which change nothing in the project. The right has to hold for the language; a file of",
+        "the base language, and one with keys that do not exist yet, take the right to edit (create_keys false passes",
+        "those over instead).",
       ),
       access: projectKey("write"),
+      right: "translate",
       requestBody: jsonBodyExamples("ImportRequest", {
         json: {
           summary: "Nested JSON",
@@ -4791,7 +5579,7 @@ const paths: JsonObject = {
       tag: "Import and export",
       summary: "Export translations as a file",
       description: text(
-        "Serializes the non-empty translations of one language, sorted by key. The content type depends on",
+        "Serializes the non-empty translations of one language, sorted by key; tag and state pick some of them. The content type depends on",
         "format: application/json for json, flat-json, arb and xcstrings, text/csv for csv, text/plain for po and",
         "ios-strings, application/xml for android-xml and",
         "application/xliff+xml for xliff (all UTF-8). Without namespace, all namespaces are merged and keys with",
@@ -4817,6 +5605,15 @@ const paths: JsonObject = {
           schema: { $ref: "#/components/schemas/FileFormat", default: "json" },
         },
         parameterRef("NamespaceFilter"),
+        parameterRef("TagFilter"),
+        {
+          name: "state",
+          in: "query",
+          required: false,
+          description: "Only texts in this state, or in one of several with commas between: reviewed exports what was approved.",
+          schema: { type: "string" },
+          example: "reviewed",
+        },
         {
           name: "download",
           in: "query",
@@ -4894,9 +5691,10 @@ const paths: JsonObject = {
     post: operation({
       operationId: "exportIntoFile",
       tag: "Import and export",
-      summary: "Export translations into a phone app's file",
+      summary: "Export translations as JSON, or into a phone app's file",
       description: text(
-        "Writes the project's texts into the file an app has: Android strings.xml, iOS .strings, an Xcode string",
+        "Exports as GET does, with the file in data of a JSON answer, and picks strings by name too (keys). With a",
+        "format of a phone app and its file in data, it writes the project's texts into the file the app has: Android strings.xml, iOS .strings, an Xcode string",
         "catalog or a Flutter .arb file. Only the texts that differ change in it. Comments, order, spacing and",
         "everything that is no translation stay as they are, and strings the file does not have yet are added. A",
         "translation is taken out of the file when the project has its key without a text in that language, or",
@@ -4911,6 +5709,10 @@ const paths: JsonObject = {
           summary: "Android strings.xml",
           value: { language: "vi", format: "android-xml", data: ANDROID_FILE("Bat dau") },
         },
+        chosen: {
+          summary: "The approved texts of some keys",
+          value: { language: "vi", format: "json", state: "reviewed", keys: [{ key: "home.title" }, { key: "home.start" }] },
+        },
         catalog: {
           summary: "A new Xcode string catalog with every language",
           value: { format: "xcstrings" },
@@ -4918,7 +5720,7 @@ const paths: JsonObject = {
       }),
       errors: [400, 404],
       responses: {
-        "200": jsonResponse("The file with the project's texts in it.", schemaRef("ExportResult"), {
+        "200": jsonResponse("The file, with the project's texts in it.", schemaRef("ExportResult"), {
           format: "android-xml",
           language: "vi",
           namespace: null,
@@ -4984,7 +5786,9 @@ const paths: JsonObject = {
         "follows the glossary. Without keys it takes up to limit keys of the namespace whose target text is",
         "missing and whose base text is not; call it again, with the keys that failed in skip_keys, until",
         "nothing is translated, nothing fails and remaining_missing stays as it was. With keys it translates those",
-        "keys (when they have base text) and overwrites their existing text. Results are stored with state",
+        "keys (when they have base text) and overwrites their existing text, unless only_missing is true. For 24 hours",
+        "POST /v1/projects/{slug}/operations/{id}/undo takes back what it wrote; calls with the same operation are taken",
+        "back together. Results are stored with state",
         "translated and mt = 1, recorded in the history and announced with translate.completed when at least one",
         "text was written.",
         "A text is stored only when an app could show it: with the placeholders and tags of the base text, every plural",
@@ -5003,6 +5807,7 @@ const paths: JsonObject = {
         "the result is the balance after the call (null without plans).",
       ),
       access: projectKey("translate"),
+      right: "translate",
       requestBody: jsonBody("TranslateRequest", { language: "vi", namespace: "default", limit: 50 }),
       errors: [400, 402, 404, 409],
       extraResponses: {
@@ -5026,6 +5831,7 @@ const paths: JsonObject = {
         "Not idempotent: every call stores another screenshot.",
       ),
       access: projectKey("write"),
+      right: "edit",
       parameters: [
         parameterRef("NamespaceSelector"),
         {
@@ -5103,6 +5909,7 @@ const paths: JsonObject = {
       summary: "Delete a screenshot",
       description: "Deletes the image and its metadata. Cannot be undone.",
       access: projectKey("write"),
+      right: "edit",
       errors: [404],
       extraResponses: { "503": responseRef("StorageUnavailable") },
       responses: OK_RESPONSE,
@@ -5121,6 +5928,7 @@ const paths: JsonObject = {
         "project API key it is left out, and paused stays. No side effects.",
       ),
       access: projectKey("read", "write"),
+      right: "manage",
       errors: [404],
       responses: {
         "200": jsonResponse("The project's webhooks.", listOf("Webhook"), {
@@ -5153,6 +5961,7 @@ const paths: JsonObject = {
         "delivered to it meanwhile. Webhooks the owner creates are never paused.",
       ),
       access: projectKey("read", "write"),
+      right: "manage",
       requestBody: jsonBody("WebhookCreateRequest", {
         url: "https://example.com/hooks/locodeck",
         events: ["translation.updated", "import.completed"],
@@ -5187,6 +5996,7 @@ const paths: JsonObject = {
         "address, also leaves the creator as it is, and stores the URL normalized. Idempotent.",
       ),
       access: projectKey("write"),
+      right: "manage",
       requestBody: jsonBody("WebhookUpdateRequest", { active: false }),
       errors: [400, 404],
       responses: OK_RESPONSE,
@@ -5197,6 +6007,7 @@ const paths: JsonObject = {
       summary: "Delete a webhook",
       description: "Deletes the webhook and its delivery log. Cannot be undone.",
       access: projectKey("write"),
+      right: "manage",
       errors: [404],
       responses: OK_RESPONSE,
     }),
@@ -5213,6 +6024,7 @@ const paths: JsonObject = {
         "the webhooks does. No side effects.",
       ),
       access: projectKey("read", "write"),
+      right: "manage",
       errors: [404],
       responses: {
         "200": jsonResponse("Recent deliveries.", listOf("WebhookDelivery"), {
@@ -5242,6 +6054,7 @@ const paths: JsonObject = {
         "paused because the member who created it has no access to the project; nothing is sent.",
       ),
       access: projectKey("write"),
+      right: "manage",
       errors: [404, 409],
       responses: {
         "200": jsonResponse("Delivery outcome.", schemaRef("WebhookTestResult"), { ok: true, status: 200, error: null }),
@@ -5396,7 +6209,7 @@ const paths: JsonObject = {
               email: "binh@example.com",
               joined_at: T2,
               suspended: false,
-              projects: [{ slug: "demo-app", name: "Demo App" }],
+              projects: [DEMO_GRANT],
             },
           ],
           invites: [
@@ -5405,7 +6218,7 @@ const paths: JsonObject = {
               email: "chi@example.com",
               created_at: T3,
               url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
-              projects: [{ slug: "demo-app", name: "Demo App" }],
+              projects: [DEMO_GRANT],
             },
           ],
         }),
@@ -5418,7 +6231,8 @@ const paths: JsonObject = {
       tag: "Team",
       summary: "Invite a person by email",
       description: text(
-        "Invites the person with this email address into some of the caller's projects. No email is sent: share",
+        "Invites the person with this email address into some of the caller's projects, and says what they may do in",
+        "each: a right, and the languages it holds for. A slug alone gives the right to manage. No email is sent: share",
         "the returned url, which accepting needs; the person also sees the invite after signing in with that",
         "address, but can only decline it from there. The invite holds a",
         "seat until it is answered or canceled, so on an instance with plans it needs a free one: Free has none",
@@ -5428,7 +6242,7 @@ const paths: JsonObject = {
         "connected through OAuth cannot call this operation.",
       ),
       access: USER_ONLY,
-      requestBody: jsonBody("TeamInviteRequest", { email: "chi@example.com", projects: ["demo-app"] }),
+      requestBody: jsonBody("TeamInviteRequest", { email: "chi@example.com", projects: [{ slug: "demo-app", permission: "translate", languages: ["vi"] }] }),
       errors: [400, 402, 403, 409],
       responses: {
         "201": jsonResponse("Invite created.", schemaRef("TeamInvite"), {
@@ -5436,7 +6250,7 @@ const paths: JsonObject = {
           email: "chi@example.com",
           created_at: T3,
           url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
-          projects: [{ slug: "demo-app", name: "Demo App" }],
+          projects: [DEMO_GRANT],
         }),
       },
     }),
@@ -5448,12 +6262,14 @@ const paths: JsonObject = {
       tag: "Team",
       summary: "Change a pending invite's projects",
       description: text(
-        "Replaces the projects a pending invite of the caller adds its person to. 404 for an invite of someone",
+        "Replaces the projects a pending invite of the caller adds its person to, and what they may do there. 404 for an invite of someone",
         "else, or one already answered or canceled. Idempotent. Apps connected through OAuth cannot call this",
         "operation.",
       ),
       access: USER_ONLY,
-      requestBody: jsonBody("TeamInviteUpdateRequest", { projects: ["demo-app", "shop"] }),
+      requestBody: jsonBody("TeamInviteUpdateRequest", {
+        projects: [{ slug: "demo-app", permission: "translate", languages: ["vi"] }, { slug: "shop", permission: "review" }],
+      }),
       errors: [400, 403, 404],
       responses: {
         "200": jsonResponse("The invite as it is now.", schemaRef("TeamInvite"), {
@@ -5462,8 +6278,8 @@ const paths: JsonObject = {
           created_at: T3,
           url: `https://locodeck.example.com/#/invites/${INVITE_ID}?t=${INVITE_TOKEN}`,
           projects: [
-            { slug: "demo-app", name: "Demo App" },
-            { slug: "shop", name: "Shop" },
+            DEMO_GRANT,
+            { slug: "shop", name: "Shop", permission: "review", languages: null },
           ],
         }),
       },
@@ -5489,7 +6305,8 @@ const paths: JsonObject = {
       tag: "Team",
       summary: "Change a person's projects, or keep them",
       description: text(
-        "Changes a person on the caller's team. projects replaces the caller's projects they work in; an empty",
+        "Changes a person on the caller's team. projects replaces the caller's projects they work in and what they may do",
+        "there; a slug alone keeps the right they have in it. An empty",
         "list keeps them on the team, holding their seat. keep (true) moves them to the front of the seat order:",
         "when the plan has fewer seats than people, the people last in that order are suspended, so this person",
         "stays active and someone else is suspended instead. Send at least one field. 404 for someone not on the",
@@ -5497,7 +6314,10 @@ const paths: JsonObject = {
       ),
       access: USER_ONLY,
       requestBody: jsonBodyExamples("TeamMemberUpdateRequest", {
-        projects: { summary: "Change projects", value: { projects: ["demo-app", "shop"] } },
+        projects: {
+          summary: "Change projects",
+          value: { projects: [{ slug: "demo-app", permission: "translate", languages: ["vi"] }, { slug: "shop", permission: "review" }] },
+        },
         keep: { summary: "Keep this person active", value: { keep: true } },
       }),
       errors: [400, 403, 404],
@@ -5509,8 +6329,8 @@ const paths: JsonObject = {
           joined_at: T2,
           suspended: false,
           projects: [
-            { slug: "demo-app", name: "Demo App" },
-            { slug: "shop", name: "Shop" },
+            DEMO_GRANT,
+            { slug: "shop", name: "Shop", permission: "review", languages: null },
           ],
         }),
       },
@@ -5537,7 +6357,7 @@ const paths: JsonObject = {
       summary: "List invites to the caller",
       description: text(
         "Lists the pending invites to the caller's email address (ignoring case), oldest first, with who sent",
-        "each and the projects it adds the caller to. The invites carry no link: accepting one needs the link its",
+        "each, the projects it adds the caller to and what they may do there. The invites carry no link: accepting one needs the link its",
         "owner sent. An app connected through OAuth needs the read scope. Not paginated. No side effects.",
       ),
       access: USER_ONLY,
@@ -5548,7 +6368,7 @@ const paths: JsonObject = {
             {
               id: INVITE_ID,
               owner: { name: "Ana", email: "ana@example.com" },
-              projects: [{ slug: "demo-app", name: "Demo App" }],
+              projects: [DEMO_GRANT],
               created_at: T3,
             },
           ],
@@ -5918,6 +6738,19 @@ const webhooks: JsonObject = {
                   at: T1,
                 },
               },
+              keyRestored: {
+                summary: "key.restored",
+                value: { event: "key.restored", project: "demo-app", data: { keys: [{ namespace: "default", key: "home.title" }] }, at: T1 },
+              },
+              bulkCompleted: {
+                summary: "bulk.completed",
+                value: {
+                  event: "bulk.completed",
+                  project: "demo-app",
+                  data: { action: "approve", operation: OPERATION_ID, languages: ["vi"], matched: 42, changed: 40 },
+                  at: T1,
+                },
+              },
               importCompleted: {
                 summary: "import.completed",
                 value: { event: "import.completed", project: "demo-app", data: EXAMPLE_IMPORT_RESULT, at: T1 },
@@ -5948,8 +6781,8 @@ const webhooks: JsonObject = {
 function describeApi(origin: string): string {
   return [
     text(
-      "locodeck is a self-hosted translation management system. This API manages projects, languages, keys and",
-      "translations, imports and exports translation files, runs machine translation and QA checks, stores",
+      "locodeck is a self-hosted translation management system. This API manages projects, languages, keys, tags and",
+      "translations, does one action on many keys and takes it back, imports and exports translation files, runs machine translation and QA checks, stores",
       "screenshots for translators and delivers webhooks. The dashboard and the CLI use it too.",
     ),
     "## Authentication",
@@ -5961,14 +6794,14 @@ function describeApi(origin: string): string {
         "on every project the user owns or works in as a member of its owner's team.",
       ),
       text(
-        "- Project API key, `ldk_prj_...`: created by the project owner or a member with",
+        "- Project API key, `ldk_prj_...`: created by the project owner or a member who may edit the project with",
         "`POST /v1/projects/{slug}/api-keys`.",
         "It is bound to one project and limited to its scopes: `read`, `write` and `translate`.",
       ),
     ].join("\n"),
     text(
       "A CLI or an AI agent can get a project API key without anyone copying it: `POST /v1/auth/device` starts a",
-      "sign-in that the project's owner or a member approves in the browser, and `POST /v1/auth/device/token` collects the",
+      "sign-in that the project's owner or a member who may edit the project approves in the browser, and `POST /v1/auth/device/token` collects the",
       "key once approved. `locodeck login --project <slug>` does both.",
     ),
     text(
@@ -5981,6 +6814,14 @@ function describeApi(origin: string): string {
       "whose access to a project is paused for want of seats gets 403 `seat_suspended` there (see Teams). A",
       "project API key a member created works only while that member has access to the project: otherwise it",
       "gets 401 `unauthorized`, or 403 `seat_suspended` while their seat is suspended.",
+    ),
+    text(
+      "What a member may do in a project is their right there: `view`, `translate`, `review`, `edit` or `manage`, each",
+      "with everything of the one before it, and for the middle three held to some languages if the owner says so.",
+      "`x-required-permission` is the least right an operation takes, and is absent where viewing is enough. Without it",
+      "the answer is 403 `forbidden` with `details.permission`, and `details.language` when the right is missing in one",
+      "language only. A project API key has the right that the person who created it has now, within its scopes; one",
+      "the owner created is held to its scopes alone. `GET /v1/projects/{slug}` shows both in `access`.",
     ),
     "## Errors",
     "Every error response uses the same JSON envelope; `details` is optional:",
@@ -6005,7 +6846,8 @@ function describeApi(origin: string): string {
       "together), the project API key's, or the client address's when the request has no valid credentials.",
       "Reads with a project API key count per client address too, so each visitor of a page that loads",
       "translations with a read key has an allowance of their own. A read costs 1 unit and a write 2. An import",
-      "adds 1 unit per 20 keys and translations it created or changed, and so does a change of the glossary, deleting several keys at once 1 per 5 keys,",
+      "adds 1 unit per 20 keys and translations it created or changed, and so do a change of the glossary, a bulk action,",
+      "taking one back and renaming a tag; deleting several keys at once and bringing keys back add 1 per 5 keys,",
       "machine translation 1 per 2 strings and a screenshot 1 per 256 KiB. Sign-in is limited to 10 attempts a",
       "minute per client address, and so are login codes typed in, Google or GitHub, setting a new password and",
       "deleting an account; sign-up, asking for a password reset link or a login code and starting a sign-in",
@@ -6025,7 +6867,8 @@ function describeApi(origin: string): string {
       "instance 1,000,000. A new key with its first text writes about 12 rows, a new translation 8, a changed one",
       "4 and an unchanged one none. Once a budget is used up, POST, PUT and PATCH calls get 429 `quota_exceeded`",
       "until 00:00 UTC, with `writes` as `details.metric` and `account` or `instance` as `details.scope`; reads,",
-      "exports, deletes, sign-in and sign-out still work. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
+      "exports, deletes, sign-in and sign-out still work. Taking an operation back and restoring keys go on up to twice",
+      "the budget. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
       "read-only and answers 503 `read_only` instead.",
     ),
     "## Plans",
@@ -6065,20 +6908,20 @@ function describeApi(origin: string): string {
       "link's secret (`POST /v1/invites/{id}/accept`), which puts them on the owner's team and into the invite's",
       "projects.",
       "`GET /v1/team` lists the owner's team and pending invites, `/v1/team/members/{userId}` changes a person's",
-      "projects or removes them, and `/v1/projects/{slug}/members` lists, adds and removes the people of one",
+      "projects and rights or removes them, and `/v1/projects/{slug}/members` lists, adds, changes and removes the people of one",
       "project; a member leaves a project by removing themselves.",
     ),
     text(
-      "Members have one role: everything in the owner's projects (keys, languages, translations, import and",
-      "export, machine translation, screenshots, webhooks, project API keys) except renaming or deleting a",
-      "project and managing its members, which get 403 `forbidden`. `GET /v1/projects` lists both owned and",
-      "member projects with the caller's `role`. Removing someone, or their leaving, takes effect at once.",
+      "The owner says what each member may do in each project, with the invite or later (`permission` and `languages`;",
+      "see Authentication). Renaming and deleting a project and managing its members stay with the owner: members get",
+      "403 `forbidden`. `GET /v1/projects` lists both owned and member projects with the caller's `role` and right. A",
+      "change of a right, removing someone, or their leaving, takes effect at once.",
       "Project API keys and webhooks record who created them (`created_by`; for a webhook, whoever last",
       "pointed it at a new URL): one a member created works only while that member has access to the project,",
       "and is `paused` otherwise (its requests get 401, or 403 `seat_suspended` while the seat is suspended;",
       "nothing is delivered to a paused webhook). Nothing is deleted, and it works again once they have",
       "access again. Those the owner created always work. A CLI sign-in a member approved gives no key once",
-      "they have lost access (403 `access_denied`). The same holds for a member who deletes their account, whose",
+      "they have lost access or the right to edit (403 `access_denied`). The same holds for a member who deletes their account, whose",
       "`created_by` then reads `Deleted account`.",
     ),
     text(
@@ -6091,15 +6934,24 @@ function describeApi(origin: string): string {
       "is deleted, and the owner can keep someone else instead (`PATCH /v1/team/members/{userId}` with",
       "`keep`). With billing off, teams are unlimited.",
     ),
+    "## Many keys at once",
+    text(
+      "`POST /v1/projects/{slug}/bulk` does one action on many keys: approve, unapprove, copy or clear the texts of",
+      "some languages, or tag, untag, move or delete the keys. It takes the names of the keys or the filter of the",
+      "lists; `dry_run` tells how many it would change. A request goes over at most 500 keys, and further ones with the",
+      "same `operation` add to the same action. For 24 hours, `POST /v1/projects/{slug}/operations/{id}/undo` takes all of",
+      "it back, except what somebody changed since. Deleting a key and machine translation answer with an `operation`",
+      "too. Deleted keys stay in the trash for 30 days (`GET /v1/projects/{slug}/trash`), then they go for good.",
+    ),
     "## Pagination",
     text(
-      "`GET /v1/projects/{slug}/keys`, `GET /v1/projects/{slug}/translations` and",
-      "`GET /v1/projects/{slug}/translations/matrix` are cursor paginated: send `limit` (1 to 200, default 50)",
+      "`GET /v1/projects/{slug}/keys`, `GET /v1/projects/{slug}/translations`,",
+      "`GET /v1/projects/{slug}/translations/matrix` and `GET /v1/projects/{slug}/trash` are cursor paginated: send `limit` (1 to 200, default 50)",
       "and, for the next page, the previous response's `next_cursor` as `cursor`. `next_cursor` is null on the",
       "last page. Rows are ordered by namespace, then key name (byte order, so uppercase sorts before",
-      "lowercase); the cursor marks the last row returned, so rows added or removed meanwhile do not shift",
+      "lowercase), and those of the trash by when they were deleted; the cursor marks the last row returned, so rows added or removed meanwhile do not shift",
       "the pages. Other lists return",
-      "all rows at once, except translation history and webhook deliveries, which return the latest 50.",
+      "all rows at once, except translation history, operations and webhook deliveries, which return the latest 50.",
     ),
     "## Natural-key addressing",
     text(
