@@ -100,7 +100,8 @@ button.tag:hover { border-radius: 13px; background: var(--primary-container); co
 .did.is-back b { color: var(--on-surface-variant); }
 .did__say .t-label { flex: 1 1 100%; color: var(--on-surface-variant); overflow-wrap: anywhere; }
 .did__in { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.did > :is(.btn, .chip) { flex: none; }
+.did > :is(.btn, .t-label) { flex: none; }
+.did > .t-label { padding-inline-end: 14px; color: var(--on-surface-variant); }
 
 /* ---------- the bar ---------- */
 

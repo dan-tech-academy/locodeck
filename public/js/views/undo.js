@@ -129,7 +129,7 @@ const languageMarks = (tags) => html`${(tags || []).map((tag) => html`<i class="
 const operationRow = (op, mine) => html`<li class="did${op.undone_at ? " is-back" : ""}" data-id="${op.id}">
   <span class="shape s-cookie9" aria-hidden="true">${icon(didOf(op.action).icon)}</span>
   <div class="did__say"><b>${saysDone(op.action, op.changed)}</b>${op.languages?.length ? html`<span class="did__in">${languageMarks(op.languages)}</span>` : ""}<span class="t-label">${byWhom(op.by, op.yours)}, ${timeAgo(op.created_at)}</span></div>
-  ${op.undone_at ? html`<span class="chip">Undone</span>` : mine ? html`<button type="button" class="btn btn--sm" data-undo>${icon("undo")}<span>Undo</span></button>` : ""}
+  ${op.undone_at ? html`<span class="t-label">Undone</span>` : mine ? html`<button type="button" class="btn btn--sm" data-undo>${icon("undo")}<span>Undo</span></button>` : ""}
 </li>`;
 
 /** Opens the actions of the last day beside a button. `onBack` runs after one was taken back. */
