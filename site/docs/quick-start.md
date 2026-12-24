@@ -52,7 +52,7 @@ From a terminal, `locodeck push` does the same for a whole folder. See [the CLI]
 | Base language | The language the texts are written in. Every other language is translated from it. |
 | Key | The name of a string, such as `home.title`. Dots group keys in nested JSON files. |
 | Namespace | A group of keys, such as `errors`. Keys without one are in `default`. The same key can exist in two namespaces. |
-| Description | A note on a key that tells translators where the text appears. |
+| Description | A note on a key that tells translators and AI where the text appears. |
 | State | `untranslated`, `translated` or `reviewed`, for each key in each language. |
 
 A text can hold placeholders, such as `{name}`, and plurals in ICU form, such as `{count, plural, one {# file} other {# files}}`. locodeck checks when you save that braces balance and that a plural or a `select` has an `other` form.
@@ -61,7 +61,7 @@ A text can hold placeholders, such as `{name}`, and plurals in ICU form, such as
 
 - Strings: every key, with the languages you choose side by side.
 - Files: put files in and take them out.
-- Settings: name, automatic translation, API keys, webhooks and people.
+- Settings: name, what your app is, the [glossary](/docs/glossary), automatic translation, API keys, webhooks and people.
 - Team: who works in which of your projects.
 - Connect: AI agents, terminal, in-context editing, API, your tokens and the apps that are signed in.
 - Plan: your plan, what you use, seats and credit packs.

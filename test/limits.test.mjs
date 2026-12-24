@@ -1,4 +1,4 @@
-// Rate limits and the daily machine translation cap (worker/limits.ts), end to end against the
+// Rate limits and the daily limits of machine translation (worker/limits.ts), end to end against the
 // local server. The server limits only requests that carry a client address (cf-connecting-ip),
 // which Cloudflare adds to every request in production. The other suites send none, so they are
 // never limited. Each allowance used here gets its own address from a documentation range
@@ -21,8 +21,9 @@ const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
 const RUN = randomBytes(4).toString("hex");
-// MT_DAILY_CHAR_LIMIT in wrangler.jsonc
-const MT_DAILY_CHARS = 300_000;
+// MT_DAILY_CHAR_LIMIT and ACCOUNT_MT_DAILY_CHAR_LIMIT in wrangler.jsonc
+const MT_DAILY_CHARS = 6_000_000;
+const ACCOUNT_MT_DAILY_CHARS = 600_000;
 
 let host = Math.floor(Math.random() * 200);
 const address = () => `203.0.113.${(host++ % 254) + 1}`;
@@ -355,9 +356,9 @@ test("a tool whose API call is limited reports it as a tool error", async () => 
   assert.match(res.body.result.content[0].text, /Too many requests for your account.*\(rate_limited\)/);
 });
 
-// ---------- the daily machine translation cap ----------
+// ---------- the daily limits of machine translation ----------
 
-test("machine translation stops at the daily limit without calling the model", { skip: NEEDS_STATE }, async (t) => {
+test("machine translation stops at the instance's daily limit without calling the model", { skip: NEEDS_STATE }, async (t) => {
   const u = await newUser("mt");
   const slug = await newProject(u.token, "mt");
   assert.equal((await post(`/v1/projects/${slug}/languages`, { tag: "vi" }, { token: u.token })).status, 201);
@@ -370,11 +371,11 @@ test("machine translation stops at the daily limit without calling the model", {
     const res = await translate();
     assert.equal(res.status, 429);
     assert.equal(res.body.error.code, "quota_exceeded");
-    assert.match(res.body.error.message, /daily limit of 300,000 characters is used up/);
+    assert.match(res.body.error.message, /this instance's daily limit of 6,000,000 characters is used up/);
     const now = new Date();
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
     const { retry_after: retryAfter, ...quota } = res.body.error.details;
-    assert.deepEqual(quota, { limit: MT_DAILY_CHARS, used: MT_DAILY_CHARS, resets_at: new Date(midnight).toISOString() });
+    assert.deepEqual(quota, { metric: "mt_characters", scope: "instance", limit: MT_DAILY_CHARS, used: MT_DAILY_CHARS, resets_at: new Date(midnight).toISOString() });
     // Retry-After counts the seconds to 00:00 UTC
     assert.equal(res.headers.get("retry-after"), String(retryAfter));
     assert.ok(Math.abs(retryAfter - (midnight - Date.now()) / 1000) < 60, `retry-after ${retryAfter}`);
@@ -412,6 +413,31 @@ test("machine translation stops at the daily limit without calling the model", {
     }
   } finally {
     d1("DELETE FROM usage_daily WHERE metric = 'mt_chars'");
+  }
+});
+
+test("an account's own daily limit stops its projects, whoever translates, and nobody else", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("mt-own");
+  const slug = await newProject(u.token, "mt-own");
+  assert.equal((await post(`/v1/projects/${slug}/languages`, { tag: "vi" }, { token: u.token })).status, 201);
+  assert.equal((await post(`/v1/projects/${slug}/import`, { language: "en", format: "flat-json", data: { hi: "Hi" } }, { token: u.token })).status, 200);
+  const key = (await post(`/v1/projects/${slug}/api-keys`, { name: "k", scopes: "read,write,translate" }, { token: u.token })).body.key;
+  assert.match(key, /^ldk_prj_/);
+  const metric = `mt_chars:user:${(await get("/v1/me", { token: u.token })).body.user.id}`;
+  const counters = () => Object.fromEntries(d1(`SELECT metric, used FROM usage_daily WHERE day = '${utcDay()}' AND metric IN ('mt_chars', '${metric}')`).map((r) => [r.metric, r.used]));
+  try {
+    setMtUsed(1000);
+    d1(`INSERT INTO usage_daily (day, metric, used) VALUES ('${utcDay()}', '${metric}', ${ACCOUNT_MT_DAILY_CHARS - 1})`);
+    for (const token of [u.token, key]) {
+      const res = await post(`/v1/projects/${slug}/translate`, { language: "vi" }, { token });
+      assert.deepEqual([res.status, res.body.error.code], [429, "quota_exceeded"]);
+      assert.match(res.body.error.message, /the daily limit of 600,000 characters for the account that owns this project is used up/);
+      const { metric: what, scope, limit, used } = res.body.error.details;
+      assert.deepEqual([what, scope, limit, used], ["mt_characters", "account", ACCOUNT_MT_DAILY_CHARS, ACCOUNT_MT_DAILY_CHARS - 1]);
+    }
+    assert.deepEqual(counters(), { mt_chars: 1000, [metric]: ACCOUNT_MT_DAILY_CHARS - 1 }, "neither count moved");
+  } finally {
+    d1(`DELETE FROM usage_daily WHERE metric IN ('mt_chars', '${metric}')`);
   }
 });
 
@@ -486,8 +512,8 @@ const quotaExceeded = () => ({
   body: {
     error: {
       code: "quota_exceeded",
-      message: "Machine translation is paused until 00:00 UTC: this instance's daily limit of 300,000 characters is used up.",
-      details: { retry_after: 3600, limit: 300000, used: 300000, resets_at: "2026-12-20T00:00:00.000Z" },
+      message: "Machine translation is paused until 00:00 UTC: the daily limit of 600,000 characters for the account that owns this project is used up.",
+      details: { retry_after: 3600, metric: "mt_characters", scope: "account", limit: 600000, used: 600000, resets_at: "2026-12-20T00:00:00.000Z" },
     },
   },
 });
@@ -542,7 +568,7 @@ test("the CLI waits out a short rate limit and stops at the daily cap", async ()
   try {
     const res = await runCli(["translate", "--lang", "vi", "--project", "demo", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: capped.url });
     assert.equal(res.status, 1);
-    assert.match(res.stderr, /daily limit of 300,000 characters is used up/);
+    assert.match(res.stderr, /daily limit of 600,000 characters for the account that owns this project is used up/);
     assert.equal(capped.seen.length, 1);
   } finally {
     capped.close();
@@ -559,7 +585,7 @@ test("the CLI waits out a short rate limit and stops at the daily cap", async ()
         failed_keys: [],
         deferred_keys: ["a", "b"],
         remaining_missing: 2,
-        mt_quota: { limit: 300000, used: 299998, resets_at: "2026-12-20T00:00:00.000Z" },
+        mt_quota: { limit: 600000, used: 599998, resets_at: "2026-12-20T00:00:00.000Z" },
       },
     }),
   ]);
@@ -567,7 +593,7 @@ test("the CLI waits out a short rate limit and stops at the daily cap", async ()
     const res = await runCli(["translate", "--lang", "vi", "--project", "demo", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: partial.url });
     assert.equal(res.status, 0, res.stderr);
     assert.match(res.stdout, /vi: 3 translated, 2 still missing/);
-    assert.match(res.stderr, /daily machine translation limit is reached; translate the rest after 2026-12-20T00:00:00\.000Z/);
+    assert.match(res.stderr, /note: the daily machine translation limit is reached; translate the rest after 2026-12-20T00:00:00\.000Z/);
     assert.equal(partial.seen.length, 1);
   } finally {
     partial.close();
@@ -598,7 +624,7 @@ test("the MCP bridge waits out a short rate limit and passes the daily cap on", 
     const res = await bridge(capped.url);
     assert.equal(res.replies.length, 1);
     assert.equal(res.replies[0].id, 7);
-    assert.match(res.replies[0].error.message, /daily limit of 300,000 characters is used up/);
+    assert.match(res.replies[0].error.message, /daily limit of 600,000 characters for the account that owns this project is used up/);
     assert.equal(capped.seen.length, 1);
   } finally {
     capped.close();
@@ -728,7 +754,7 @@ test("writes stop at the account's daily budget; reading, deleting and signing o
     const now = new Date();
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
     const { retry_after: retryAfter, used, ...details } = res.body.error.details;
-    assert.deepEqual(details, { scope: "account", limit: ACCOUNT_DAILY_WRITES, resets_at: new Date(midnight).toISOString() });
+    assert.deepEqual(details, { metric: "writes", scope: "account", limit: ACCOUNT_DAILY_WRITES, resets_at: new Date(midnight).toISOString() });
     assert.ok(used >= ACCOUNT_DAILY_WRITES);
     assert.equal(res.headers.get("retry-after"), String(retryAfter));
     assert.ok(Math.abs(retryAfter - (midnight - Date.now()) / 1000) < 60, `retry-after ${retryAfter}`);
@@ -769,7 +795,7 @@ test("writes stop at the instance's daily budget, for every account", { skip: NE
     const res = await post(`/v1/projects/${slug}/keys`, { key: "instance.new" }, { token: u.token });
     assert.equal(res.status, 429);
     assert.equal(res.body.error.code, "quota_exceeded");
-    assert.equal(res.body.error.details.scope, "instance");
+    assert.deepEqual([res.body.error.details.metric, res.body.error.details.scope], ["writes", "instance"]);
     assert.match(res.body.error.message, /^This instance has used its daily budget of 1,000,000 database rows written\./);
     // signing in and resetting a password still work, so people can read; sign-ups wait, as a new
     // account could not write
@@ -824,7 +850,7 @@ test("machine translation takes the strings that fit what is left today first", 
   }
 });
 
-test("auto-MT after a batch spends its model calls on empty translations only", { skip: NEEDS_STATE }, async () => {
+test("auto-MT after a batch spends its texts on empty translations only", { skip: NEEDS_STATE }, async () => {
   const u = await newUser("batch-mt");
   const slug = await newProject(u.token, "batch-mt");
   for (const tag of ["vi", "fr"]) assert.equal((await post(`/v1/projects/${slug}/languages`, { tag }, { token: u.token })).status, 201);
@@ -846,7 +872,7 @@ test("auto-MT after a batch spends its model calls on empty translations only", 
     setMtUsed(MT_DAILY_CHARS);
     const res = await batch([...full, ...half, ...none].map((key) => ({ key, language: "en", text: `Changed ${key}` })));
     assert.equal(res.status, 200, JSON.stringify(res.body));
-    // 40 calls, one per empty translation: none for the full keys, 15 for the half ones and 24 for
+    // 40 texts, one per empty translation: none for the full keys, 15 for the half ones and 24 for
     // twelve of the empty ones; the other eight wait
     assert.deepEqual(res.body.auto_mt, { queued_keys: 27, skipped_keys: 8 });
   } finally {

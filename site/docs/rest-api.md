@@ -86,7 +86,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 | 409 | `conflict` | It exists already, or something changed meanwhile |
 | 410 | `expired` | A code, a link or a sign-in request ran out |
 | 429 | `rate_limited`, `quota_exceeded` | Wait. See [limits](#limits). |
-| 502, 503 | `mt_unavailable`, `billing_unavailable`, `read_only` and others | A service behind the instance does not answer, or is turned off |
+| 502, 503 | `mt_unavailable`, `billing_unavailable`, `database_unavailable`, `read_only` and others | A service behind the instance does not answer, or is turned off |
 
 ## Lists
 
@@ -108,6 +108,10 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 | Key | 500 characters |
 | Namespace | 200 characters |
 | Key description | 1,000 characters |
+| What a project says about its app | 500 characters |
+| Glossary of a project | 500 terms, of which one request changes 100 and deletes 100 |
+| Glossary term, and its word in each language | 100 characters |
+| Glossary note | 200 characters |
 
 ## Use it from a browser
 
@@ -122,11 +126,32 @@ In every table, `:slug` is the ID of the project.
 | GET | `/v1/projects` | Your projects and those you are a member of, each with `role`, `owner` and `suspended` |
 | POST | `/v1/projects` | Make a project: `{name, slug?, base_language?}` |
 | GET | `/v1/projects/:slug` | One project. `access.scopes` says what your token may do in it. |
-| PATCH | `/v1/projects/:slug` | Rename it (owner only) or set `auto_mt`. Needs a personal token. |
+| PATCH | `/v1/projects/:slug` | Rename it (owner only), set `auto_mt`, or say what your app is in `about`, which AI translation reads. Needs a personal token. |
 | DELETE | `/v1/projects/:slug` | Delete it with everything in it (owner only) |
 | GET | `/v1/projects/:slug/stats` | Progress of every language. `namespace` looks at one namespace. |
 | GET, POST | `/v1/projects/:slug/languages` | List languages, or add one: `{tag, name?}` |
 | PATCH, DELETE | `/v1/projects/:slug/languages/:tag` | Rename it or make it the base with `is_base`, or delete it. The base language cannot be deleted. |
+
+## Glossary
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/projects/:slug/glossary` | The whole glossary, by term: `{data: [{id, term, note, keep, translations, updated_at}], limit}` |
+| PATCH | `/v1/projects/:slug/glossary` | Add, change and delete terms, all of them or none: `{set?, remove?}`. The answer is the glossary as GET gives it. |
+
+AI translation follows the glossary. This says how one word is translated, keeps a product name as it is, and deletes a term:
+
+```bash
+curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"set": [{"term": "stop", "note": "where a bus halts", "translations": {"vi": "trạm"}}, {"term": "Night Pass", "keep": true}], "remove": ["ticket office"]}'
+```
+
+- An entry in `set` changes the one that has its term, in capitals or not, or adds one. To change the term itself, send the entry's `id` with the new `term`. A term that another entry has gets 409.
+- With `new: true`, an entry is only added: a term that is there already gets 409, and nothing is written.
+- What you leave out stays. In `translations`, an empty text takes a language away.
+- `keep: true` means that the term is never translated, so its translations go. It ends when you give the term a translation.
+- `remove` takes terms or IDs, and one that is not there is no error.
 
 ## Keys and translations
 
@@ -157,6 +182,8 @@ In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translat
 An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. For PO, XLIFF and the files of phone apps, `left_out` lists what did not go in: `{key, language, reason}`.
 
 The POST export is for `android-xml`, `ios-strings`, `xcstrings` and `arb`. `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
+
+`translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`. Its `details.scope` says which of the two it was, `account` or `instance`, and `details.metric` is `mt_characters`, or `writes` when the daily [database rows](/docs/plans-and-limits#what-happens-at-a-rate-limit) ran out instead.
 
 ## Screenshots
 

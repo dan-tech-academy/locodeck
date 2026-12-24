@@ -29,7 +29,7 @@ Strings is a grid with one row for each key and one column for each language.
 - Press the namespace of a string to see only that namespace.
 - The menu of a row copies the key, edits its name and note, holds its pictures and deletes it.
 
-Open a text to edit it. The placeholders it has to keep are buttons, Fill asks AI, and what you typed is saved when you leave. Approve marks it as reviewed, and pressing it again takes that back.
+Open a text to edit it. The placeholders it has to keep are buttons, and so are the words of [the glossary](/docs/glossary) that its base text holds. Fill asks AI, and what you typed is saved when you leave. Approve marks it as reviewed, and pressing it again takes that back.
 
 | Keys | What they do |
 |---|---|
@@ -60,7 +60,7 @@ The checks compare each translation with the text of the base language. The proj
 
 | Check | What it finds |
 |---|---|
-| `missing_placeholder` | A placeholder of the base text is gone, such as `{name}`, `%s` or `%1$d` |
+| `missing_placeholder` | A placeholder of the base text is gone, such as `{name}`, `%s` or `%1$d`. Those inside the forms of a plural count too. |
 | `extra_placeholder` | A placeholder the base text does not have |
 | `malformed_text` | Braces, a plural or a `select` that no app can read. It says what is wrong. |
 | `missing_plural_form` | A plural form the language needs is not there, such as `few` in Polish |
@@ -73,5 +73,7 @@ The checks compare each translation with the text of the base language. The proj
 The forms are those the language uses for the whole numbers from 0 to 200, so French is not asked for `many`, which is for millions. A form is not missing when each of its numbers has a text of its own, as `=1` can be all there is to the English `one`. The checks look at `plural` and at `selectordinal`, which has forms of its own.
 
 In a terminal, `locodeck qa --lang vi` checks every key and prints those with issues. With the API, `GET /v1/projects/:slug/qa?language=vi` lists them, and `missing=0` leaves out keys without a translation. An agent uses the `run_qa` tool. The base language has nothing to be compared with, so it cannot be checked.
+
+No check looks at [the glossary](/docs/glossary): a translation that uses other words than yours is not reported.
 
 The checks warn and stop nothing. What is refused at once, however it comes in, is a text with braces that do not balance, or a plural, a `selectordinal` or a `select` without `other`.

@@ -10,7 +10,7 @@ import { openMenu } from "../ui/menu.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, chip, copyText, coverageParts, emptyState, errorBox, errorState, pageBar, setBusy, showFormError } from "../ui/widgets.js";
 import { isPlanLimit } from "../plans.js";
-import { fillAllMarkup, fillAllState, findSlips, langName, languageFiller, languageName, mtErrorMessage, openProject, sameAsTag, slipText, swapControl, withHoles } from "./shared.js";
+import { fillAllMarkup, fillAllState, findSlips, langName, languageFiller, languageName, markWords, mtErrorMessage, openProject, sameAsTag, slipText, swapControl, withHoles, wordsIn } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
 import { stringEditor } from "./string-editor.js";
 import { firstPicture, picturesDialog } from "./string-pictures.js";
@@ -115,6 +115,9 @@ export async function render(ctx) {
   // what the checks found: language → "namespace\nkey" → issues
   const slips = new Map();
   const slipsFor = (row, tag) => slips.get(tag)?.get(`${row.namespace}\n${row.key}`) || [];
+  // the project's words, all of them: an open text is searched for them
+  let glossary = [];
+  const wordsFor = (row, tag) => (tag === base.tag ? [] : wordsIn(row.base_text, glossary, tag));
   // strings whose other languages the machine is filling at the moment
   const waits = new Set();
   // string id → the address of its first picture
@@ -143,6 +146,7 @@ export async function render(ctx) {
       <label class="search">${icon("search")}<input type="search" name="q" value="${q}" placeholder="Search" aria-label="Search strings" maxlength="500" autocomplete="off" autocapitalize="off" spellcheck="false" /><span class="spinner" data-loading hidden></span><span class="search__hits num" data-hits aria-hidden="true" hidden></span><kbd class="search__key" aria-hidden="true">/</kbd></label>
       <span class="tools__ns" data-ns></span>
       <div class="group" role="group" aria-label="Show">${FILTERS.map((f) => html`<button type="button" class="btn" data-action="filter" data-filter="${f.id}" aria-pressed="${String(f.id === filter)}">${icon(f.icon)}<span>${f.name}</span><span class="count num"></span></button>`)}</div>
+      <a class="btn btn--block" href="#/p/${enc(slug)}/glossary" data-tip="Glossary">${icon("book-open")}<span>Glossary</span></a>
       <button type="button" class="btn btn--block" data-action="new" aria-expanded="false">${icon("plus")}<span>New string</span></button>
     </div>
     <div data-new></div>
@@ -223,9 +227,9 @@ export async function render(ctx) {
   // when it is pressed. Without them, or in the one that is shown, there is nothing to say.
   let several = false;
   const nsLabel = (row) => (several && row.namespace !== ns ? row.namespace : "");
-  const sourceMarkup = (row, picture) => html`<div class="src__say">
+  const sourceMarkup = (row, picture, tag, words) => html`<div class="src__say">
       <span class="src__key">${nsLabel(row) ? html`<button type="button" class="src__ns" data-nav="namespace" data-action="namespace" tabindex="-1" aria-label="Show only ${row.namespace}">${row.namespace}</button>` : ""}<span>${found(row.key)}</span></span>
-      <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span lang="${base.tag}" dir="auto">${withHoles(row.base_text, found)}</span>` : html`<span class="muted">No text yet</span>`}</button>
+      <button type="button" class="src__text${long(textOf(row, base.tag))}" data-nav="text" data-action="open" tabindex="-1">${row.base_text ? html`<span class="${tag ? langClass(tag) : ""}" lang="${base.tag}" dir="auto">${withHoles(row.base_text, markWords(words, found))}</span>` : html`<span class="muted">No text yet</span>`}</button>
       ${row.description ? html`<span class="src__note">${row.description}</span>` : ""}
     </div>
     <button type="button" class="btn btn--text btn--icon" data-nav="more" data-action="more" tabindex="-1" aria-haspopup="menu" aria-expanded="false" aria-label="More for ${row.key}">${icon("more-horizontal")}</button>
@@ -262,7 +266,8 @@ export async function render(ctx) {
     const source = line.firstElementChild;
     const editing = open?.row === row ? open.tag : "";
     const picture = editing ? pictures.get(row.key_id) || "" : "";
-    if (editing !== base.tag) draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q], () => sourceMarkup(row, picture));
+    const words = editing ? wordsFor(row, editing) : [];
+    if (editing !== base.tag) draw(source, [nsLabel(row), row.key, row.base_text, row.description, picture, q, editing, words], () => sourceMarkup(row, picture, editing, words));
     const old = new Map([...line.querySelectorAll(":scope > .slot")].map((slot) => [slot.dataset.tag, slot]));
     let last = source;
     for (const tag of shown) {
@@ -522,6 +527,18 @@ export async function render(ctx) {
     ctx.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
   };
 
+  // Without its glossary a string can still be written, so nothing waits for it and nothing is said.
+  const loadGlossary = async () => {
+    try {
+      glossary = (await api(projectPath(slug, "/glossary"), { signal: ctx.signal })).data;
+    } catch {
+      return;
+    }
+    if (ctx.signal.aborted || !open) return;
+    open.editor.learn(wordsFor(open.row, open.tag));
+    paintRow(open.row);
+  };
+
   // ---------- changes ----------
 
   // Moves the figures along at once; the server's own follow a moment later.
@@ -703,6 +720,7 @@ export async function render(ctx) {
       isBase,
       data: isBase ? { text: textOf(row, tag), state: "translated", mt: 0, unknown: Boolean(row.base_text) } : row.translations[tag] || { text: "", state: "untranslated", mt: 0 },
       slips: slipsFor(row, tag),
+      words: wordsFor(row, tag),
       me,
       signal: ctx.signal,
       save: (text) => store(row, tag, text),
@@ -716,6 +734,7 @@ export async function render(ctx) {
     box.replaceChildren(editor.el);
     box.classList.add("is-open");
     line.classList.add("is-open");
+    paintRow(row);
     layout();
     editor.start(part);
     if (top !== undefined) window.scrollBy(0, box.getBoundingClientRect().top - top);
@@ -1200,6 +1219,7 @@ export async function render(ctx) {
   // ---------- the first look ----------
 
   paintCounts();
+  loadGlossary();
   if (ctx.query.get("new") && !noStrings()) openNew();
   // a link that opens a string has its key as the search, spaces around it included, and its namespace here
   const namespace = ctx.query.get("open");

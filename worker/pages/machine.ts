@@ -42,7 +42,7 @@ locodeck is open source under the MIT license and runs on Cloudflare Workers. Th
 - REST API, described with OpenAPI: ${origin}/v1/openapi.json
 - CLI for macOS and Linux: \`curl -fsSL ${origin}/install.sh | sh\`
 - Source: https://github.com/dan-tech-academy/locodeck
-- All pages below in one file: ${origin}/llms-full.txt
+${owner.site.status_url ? `- Status page, for programs at /status.json: ${owner.site.status_url}\n` : ""}- All pages below in one file: ${origin}/llms-full.txt
 
 ${KIND_IDS.map((kind) => `## ${KINDS[kind].name}\n\n${library.of(kind).map((page) => line(page, origin)).join("\n")}`).join("\n\n")}
 

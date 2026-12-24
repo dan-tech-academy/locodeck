@@ -23,6 +23,8 @@ test("health endpoint", async () => {
   const { status, body } = await api("/v1/health");
   assert.equal(status, 200);
   assert.equal(body.ok, true);
+  // the database too, for whoever watches the instance
+  assert.deepEqual(await api("/v1/health/db"), { status: 200, body: { ok: true } });
 });
 
 // This server runs without Polar, as a self-hosted instance does: no plans are sold.
@@ -1244,6 +1246,195 @@ test("project auto_mt flag roundtrip", async () => {
     body: { auto_mt: "yes" },
   });
   assert.equal(bad.status, 400);
+});
+
+test("what a project says about its app is read and changed like its settings", async () => {
+  const path = "/v1/projects/demo-app";
+  const about = async () => (await api(path, { token: state.token })).body.about;
+  const say = (text, token = state.token) => api(path, { method: "PATCH", token, body: { about: text } });
+  assert.equal(await about(), "");
+  assert.equal((await say("  A game about trains, for children.\n")).status, 200);
+  assert.equal(await about(), "A game about trains, for children.");
+  // another setting leaves it, and an empty text takes it away
+  assert.equal((await api(path, { method: "PATCH", token: state.token, body: { auto_mt: false } })).status, 200);
+  assert.equal(await about(), "A game about trains, for children.");
+  assert.equal((await say("")).status, 200);
+  assert.equal(await about(), "");
+
+  assert.equal((await say("x".repeat(500))).status, 200);
+  for (const text of ["x".repeat(501), 5]) {
+    const refused = await say(text);
+    assert.deepEqual([refused.status, refused.body.error.details], [400, { field: "about" }]);
+  }
+  assert.equal((await say("")).status, 200);
+  // settings are for people, not for a key of the project
+  assert.equal((await say("By a key", state.projectKey)).status, 401);
+});
+
+// ---------- glossary ----------
+
+const GLOSSARY = "/v1/projects/words/glossary";
+const changeGlossary = (body, token = state.token) => api(GLOSSARY, { method: "PATCH", token, body });
+// the glossary without what differs from run to run
+const words = (body) => body.data.map(({ id, updated_at, ...entry }) => entry);
+const entry = (term, rest = {}) => ({ term, note: "", keep: false, translations: {}, ...rest });
+async function refusedGlossary(body, status, code) {
+  const before = (await api(GLOSSARY, { token: state.token })).body;
+  const res = await changeGlossary(body);
+  assert.equal(res.status, status, JSON.stringify(res.body));
+  assert.equal(res.body.error.code, code);
+  assert.deepEqual((await api(GLOSSARY, { token: state.token })).body, before, "nothing changed");
+  return res.body.error;
+}
+
+test("a glossary is changed in one request, by term or by ID", async () => {
+  assert.equal((await api("/v1/projects", { method: "POST", token: state.token, body: { name: "Words" } })).status, 201);
+  for (const tag of ["vi", "pt-BR"]) {
+    assert.equal((await api("/v1/projects/words/languages", { method: "POST", token: state.token, body: { tag } })).status, 201);
+  }
+  assert.deepEqual((await api(GLOSSARY, { token: state.token })).body, { data: [], limit: 500 });
+
+  const made = await changeGlossary({
+    set: [
+      { term: " Station ", note: "Where trains  stop", translations: { VI: "ga", "pt-BR": "estação" } },
+      { term: "locodeck", keep: true },
+      { term: "driver" },
+    ],
+  });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.deepEqual(words(made.body), [
+    entry("driver"),
+    entry("locodeck", { keep: true }),
+    entry("Station", { note: "Where trains stop", translations: { "pt-BR": "estação", vi: "ga" } }),
+  ]);
+  assert.equal(made.body.limit, 500);
+  assert.deepEqual((await api(GLOSSARY, { token: state.token })).body, made.body, "the answer is what GET answers");
+
+  // by the term, whatever its case: what is left out stays, translations are merged, and the spelling stays
+  const [driver, , station] = made.body.data;
+  const merged = await changeGlossary({ set: [{ term: "STATION", translations: { vi: "trạm", "pt-BR": null } }] });
+  assert.deepEqual(words(merged.body)[2], entry("Station", { note: "Where trains stop", translations: { vi: "trạm" } }));
+  assert.equal(merged.body.data[2].id, station.id);
+  assert.ok(merged.body.data[2].updated_at > station.updated_at);
+  assert.equal(merged.body.data[0].updated_at, driver.updated_at, "the others are as they were");
+  // the same again changes nothing
+  assert.deepEqual((await changeGlossary({ set: [{ term: "Station", translations: { vi: "trạm" } }] })).body, merged.body);
+  assert.deepEqual((await changeGlossary({ set: [] })).body, merged.body);
+
+  // by the ID, the term too; two entries may trade theirs
+  const renamed = await changeGlossary({ set: [{ id: driver.id, term: "Station" }, { id: station.id, term: "driver", note: "" }] });
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body));
+  assert.deepEqual(words(renamed.body), [entry("driver", { translations: { vi: "trạm" } }), entry("locodeck", { keep: true }), entry("Station")]);
+  assert.deepEqual([renamed.body.data[0].id, renamed.body.data[2].id], [station.id, driver.id]);
+
+  // terms and IDs are removed, one that is not there is passed over, and a term removed can be made anew
+  const removed = await changeGlossary({ remove: ["nothing", "LOCODECK", station.id, "station"], set: [{ term: "Station", note: "New" }] });
+  assert.deepEqual(words(removed.body), [entry("Station", { note: "New" })]);
+  assert.notEqual(removed.body.data[0].id, driver.id);
+});
+
+test("a glossary change that cannot be done whole is not done", async () => {
+  const { data } = (await changeGlossary({ set: [{ term: "Đường ray", translations: { vi: "ray" } }, { term: "Ὀδός" }] })).body;
+  const good = { term: "ticket" };
+
+  // letters of every script count as the same whatever their case
+  assert.equal((await changeGlossary({ set: [{ term: "đƯỜNG RAY", note: "By another spelling" }] })).body.data.length, data.length);
+  assert.equal((await changeGlossary({ set: [{ term: "ὈΔΌΣ", note: "At the end of a word" }] })).body.data.length, data.length);
+  const idOf = (term) => data.find((e) => e.term === term).id;
+  for (const [id, term, held] of [
+    [idOf("Station"), "đường RAY", "Đường ray"],
+    [idOf("Station"), "ὈΔΌΣ", "Ὀδός"],
+    [idOf("Đường ray"), "station", "Station"],
+  ]) {
+    const clash = await refusedGlossary({ set: [good, { id, term }] }, 409, "conflict");
+    assert.deepEqual([clash.message, clash.details], [`The glossary has '${held}' already`, { term }]);
+  }
+
+  // one that is only to be added, as someone else added it meanwhile
+  const twice = await refusedGlossary({ set: [good, { term: "ĐƯỜNG  ray", note: "mine", new: true }] }, 409, "conflict");
+  assert.deepEqual([twice.message, twice.details], ["The glossary has 'Đường ray' already", { term: "ĐƯỜNG ray" }]);
+  await refusedGlossary({ set: [{ id: idOf("Station"), note: "x", new: true }] }, 400, "validation");
+  await refusedGlossary({ set: [{ term: "platform", new: "yes" }] }, 400, "validation");
+  const added = (await changeGlossary({ set: [{ term: "platform", new: true }] })).body.data;
+  assert.equal(added.length, data.length + 1);
+  await changeGlossary({ remove: ["platform"] });
+
+  assert.equal((await refusedGlossary({ set: [good, { id: "no-such-entry", note: "x" }] }, 404, "not_found")).details.index, 1);
+  assert.match((await refusedGlossary({ set: [good, { term: "x", translations: { fr: "y" } }] }, 404, "not_found")).message, /set\[1\].*'fr'/);
+  for (const bad of [
+    {},
+    { set: "ticket" },
+    { remove: [5] },
+    { remove: [""] },
+    { set: [good, "ticket"] },
+    { set: [good, {}] },
+    { set: [good, { term: "  " }] },
+    { set: [good, { term: "x".repeat(101) }] },
+    { set: [good, { term: "x", note: "x".repeat(201) }] },
+    { set: [good, { term: "x", keep: "yes" }] },
+    { set: [good, { term: "x", translations: ["ga"] }] },
+    { set: [good, { term: "x", translations: { vi: "x".repeat(101) } }] },
+    { set: [good, { term: "x", translations: { vi: 5 } }] },
+    // the word of the base language is the term
+    { set: [good, { term: "x", translations: { en: "x" } }] },
+    // a term is translated or kept, not both
+    { set: [good, { term: "x", keep: true, translations: { vi: "y" } }] },
+    { set: Array.from({ length: 101 }, (_, i) => ({ term: `t${i}` })) },
+    { remove: Array.from({ length: 101 }, (_, i) => `t${i}`) },
+  ]) {
+    await refusedGlossary(bad, 400, "validation");
+  }
+});
+
+test("a term that is kept has no translations, and one that gets some is not kept any more", async () => {
+  const one = async (change) => words((await changeGlossary({ set: [{ term: "Đường ray", ...change }] })).body).find((e) => e.term === "Đường ray");
+  const { note } = await one({ note: "" });
+  assert.deepEqual(await one({ keep: true }), entry("Đường ray", { note, keep: true }));
+  // taking a translation away is no translation
+  assert.deepEqual(await one({ translations: { vi: "" } }), entry("Đường ray", { note, keep: true }));
+  assert.deepEqual(await one({ keep: true, translations: { vi: null } }), entry("Đường ray", { note, keep: true }));
+  assert.deepEqual(await one({ translations: { vi: "đường sắt" } }), entry("Đường ray", { note, translations: { vi: "đường sắt" } }));
+  assert.deepEqual(await one({ keep: false }), entry("Đường ray", { note, translations: { vi: "đường sắt" } }));
+});
+
+test("a language that leaves the project takes its glossary texts, and the base language has none", async () => {
+  const rail = async () => (await api(GLOSSARY, { token: state.token })).body.data.find((e) => e.term === "Đường ray").translations;
+  await changeGlossary({ set: [{ term: "Đường ray", translations: { vi: "đường sắt", "pt-BR": "trilho" } }] });
+  const language = (method, tag, body) => api(`/v1/projects/words/languages${tag}`, { method, token: state.token, body });
+
+  // while a language is the base one its texts wait
+  assert.equal((await language("PATCH", "/vi", { is_base: true })).status, 200);
+  assert.deepEqual(await rail(), { "pt-BR": "trilho" });
+  assert.equal((await language("PATCH", "/en", { is_base: true })).status, 200);
+  assert.deepEqual(await rail(), { "pt-BR": "trilho", vi: "đường sắt" });
+
+  assert.equal((await language("DELETE", "/pt-BR")).status, 200);
+  assert.deepEqual(await rail(), { vi: "đường sắt" });
+  assert.equal((await language("POST", "", { tag: "pt-BR" })).status, 201);
+  assert.deepEqual(await rail(), { vi: "đường sắt" });
+});
+
+test("a glossary follows the scopes of a credential, and holds 500 entries", async () => {
+  const key = async (scopes) =>
+    (await api("/v1/projects/words/api-keys", { method: "POST", token: state.token, body: { name: scopes, scopes } })).body.key;
+  const [reads, writes, both] = [await key("read"), await key("write"), await key("read,write")];
+  const get = (token) => api(GLOSSARY, { token });
+  assert.equal((await get()).status, 401);
+  assert.equal((await get(reads)).status, 200);
+  assert.equal((await changeGlossary({ set: [{ term: "by a key" }] }, reads)).status, 403);
+  assert.equal((await get(writes)).status, 403);
+  // one that may only write changes the glossary, and is not told what it holds
+  assert.deepEqual(await changeGlossary({ set: [{ term: "by a key" }] }, writes), { status: 200, body: { data: [], limit: 500 } });
+  assert.ok((await changeGlossary({ set: [{ term: "by a key", note: "x" }] }, both)).body.data.some((e) => e.term === "by a key" && e.note === "x"));
+  assert.equal((await api(GLOSSARY, { token: state.projectKey })).status, 403, "a key of another project");
+
+  const terms = Array.from({ length: 500 }, (_, i) => `term ${i}`);
+  await changeGlossary({ remove: (await get(reads)).body.data.map((e) => e.id) });
+  for (let i = 0; i < 500; i += 100) assert.equal((await changeGlossary({ set: terms.slice(i, i + 100).map((term) => ({ term })) })).status, 200);
+  assert.equal((await refusedGlossary({ set: [{ term: "one more" }] }, 400, "validation")).details.limit, 500);
+  // in place of another one there is room
+  assert.equal((await changeGlossary({ remove: ["term 0"], set: [{ term: "one more" }] })).body.data.length, 500);
+  assert.equal((await api("/v1/projects/words", { method: "DELETE", token: state.token })).status, 200);
 });
 
 test("PUT translations accepts empty text (clearing a translation)", async () => {

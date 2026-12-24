@@ -3,18 +3,18 @@
 // offset:1 too. A {var, select, ...} is checked and never formatted.
 // validateIcu runs at write time so malformed messages are rejected early;
 // formatIcu does what the SDK does in the browser (public/sdk/locodeck.js): change both together.
-import { inlineTags, withoutInlineTags } from "./tags.ts";
+import { withoutInlineTags } from "./tags.ts";
 import { err } from "./util.ts";
 
-// `bodies` are the places in the text of what the cases hold
-type Block = {
+// `bodies` are the places in the text of what the cases hold, in its order
+export type Block = {
   kind: "plural" | "selectordinal" | "select";
   name: string;
   offset: number;
   start: number;
   end: number;
   cases: Record<string, string>;
-  bodies: { start: number; end: number }[];
+  bodies: { name: string; start: number; end: number }[];
 };
 
 // ---------- apostrophes ----------
@@ -75,7 +75,7 @@ function blocksOf(read: string, text = read): Block[] {
       if (closed?.block) closed.block.end = from;
       if (closed?.within) {
         closed.within.cases[closed.caseName] = text.slice(closed.start, at);
-        closed.within.bodies.push({ start: closed.start, end: at });
+        closed.within.bodies.push({ name: closed.caseName, start: closed.start, end: at });
       }
       continue;
     }
@@ -120,6 +120,11 @@ export function extractPluralBlocks(text: string): Block[] {
   return blocksOf(readable(text), text).filter((b) => b.kind === "plural");
 }
 
+// Every plural, ordinal and select of a text, in its order; one inside another comes after it.
+export function messageBlocks(text: string): Block[] {
+  return blocksOf(readable(text), text);
+}
+
 // The blocks that choose by a number: plurals and ordinals.
 export function countedBlocks(text: string): Block[] {
   const message = withoutInlineTags(text);
@@ -135,21 +140,8 @@ export function unknownForms(text: string): string[] {
   return [...new Set(names)].filter((name) => !CATEGORIES.includes(name) && !/^=\d+$/.test(name));
 }
 
-// What machine translation gave for `source`, or "" when no app could show it: the model breaks plurals,
-// for example by translating "one" and "other", and tags such as <x id="1"/>. It then counts as no answer.
-export function usableAnswer(text: string | undefined, source: string): string {
-  if (!text) return "";
-  const tags = (of: string) => inlineTags(of).map(([tag]) => tag).sort().join();
-  try {
-    validateIcu(text);
-    return unknownForms(text).length || tags(text) !== tags(source) ? "" : text;
-  } catch {
-    return "";
-  }
-}
-
-// Placeholder names: simple {var} plus the names that plurals and selects ask for. What stands in
-// the cases of those is not looked at: in {who, select, he {He} other {They}}, {He} is a text.
+// Placeholder names: simple {var}, also in the cases of plurals and selects, plus the names that these
+// ask for. A case that is one word is a text: {He} in {who, select, he {He} other {They}}.
 export function extractVars(text: string): string[] {
   const out = new Set<string>();
   // for every open brace, whether it belongs to a plural or a select
@@ -157,7 +149,7 @@ export function extractVars(text: string): string[] {
   for (const m of readable(text).matchAll(/\{\s*([A-Za-z_]\w*)\s*(?:\}|,\s*(plural|select|selectordinal)\s*,)|[{}]/g)) {
     if (m[0] === "}") open.pop();
     else if (m[2] || !m[1]) open.push(Boolean(m[2]));
-    else if (open.includes(true)) continue;
+    else if (open.at(-1)) continue;
     if (m[1]) out.add(m[1]);
   }
   return [...out].sort();
@@ -175,12 +167,43 @@ export function otherCases(text: string): string {
   return out + text.slice(at);
 }
 
-function selectPlural(count: number, langTag: string, kind: Block["kind"]): string {
+export function selectPlural(count: number, langTag: string, kind: Block["kind"]): string {
   try {
     return new Intl.PluralRules(langTag, { type: kind === "plural" ? "cardinal" : "ordinal" }).select(count);
   } catch {
     return count === 1 ? "one" : "other";
   }
+}
+
+type Values = Record<string, string | number>;
+
+// What a message shows, by the values it gets: of every plural, ordinal and select the case they lead to,
+// also of one inside another. A # that prints a number stands there as {count}, or as {count-1} with an
+// offset, with a space before it, so that $# does not turn into the ${count} of a template.
+export function showing(text: string, langTag: string): (values: Values) => string {
+  const read = readable(text);
+  const blocks = blocksOf(read);
+  const caseOf = ({ kind, name, offset, cases }: Block, values: Values): string => {
+    const value = values[name];
+    const led = kind === "select" ? String(value) : Object.hasOwn(cases, `=${value}`) ? `=${value}` : selectPlural(Number(value) - offset, langTag, kind);
+    return Object.hasOwn(cases, led) ? led : "other";
+  };
+  const show = (values: Values, start: number, end: number, number: string): string => {
+    const plain = (from: number, to: number) =>
+      number ? read.slice(from, to).replace(/'#'|#/g, (mark) => (mark === "#" ? number : "#")) : read.slice(from, to);
+    let out = "";
+    let at = start;
+    for (const b of blocks) {
+      if (b.start < at || b.start >= end) continue;
+      const led = caseOf(b, values);
+      const body = b.bodies.findLast(({ name }) => name === led);
+      const inside = b.kind === "select" ? number : ` {${b.name}${b.offset ? `-${b.offset}` : ""}}`;
+      out += plain(at, b.start) + (body ? show(values, body.start, body.end, inside) : "");
+      at = b.end;
+    }
+    return out + plain(at, end);
+  };
+  return (values) => show(values, 0, read.length, "");
 }
 
 const fillVars = (text: string, vars: Record<string, unknown>) =>

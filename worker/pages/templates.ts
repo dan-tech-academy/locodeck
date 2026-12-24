@@ -193,7 +193,7 @@ const layoutOf = (page: Page) => (page.hub ? hubPage : page.kind === "docs" ? do
 
 // ---------- the whole document ----------
 
-const framed = (main: Markup, page = "") => html`<div class="site">${siteTop({ page })}<main class="site">${main}</main>${siteFoot()}</div>`;
+const framed = (main: Markup, { site }: Owner, page = "") => html`<div class="site">${siteTop({ page })}<main class="site">${main}</main>${siteFoot(site)}</div>`;
 
 function dataOf(page: Page, library: Library, owner: Owner): object[] {
   const { origin } = owner;
@@ -235,13 +235,13 @@ export function pageDocument(page: Page, library: Library, owner: Owner): string
     markdown: `${page.path}.md`,
     data: dataOf(page, library, owner),
   };
-  return readingDocument(head, owner, framed(layoutOf(page)(page, library, owner), page.path));
+  return readingDocument(head, owner, framed(layoutOf(page)(page, library, owner), owner, page.path));
 }
 
 export const notFoundDocument = (owner: Owner): string =>
   readingDocument(
     null,
     owner,
-    framed(html`<section class="tile lost l-violet"><span class="shape s-cookie9" aria-hidden="true">${icon("search")}</span><h1 class="t-display">Nothing here.</h1><div class="row"><a class="btn btn--primary btn--lg" href="/docs">Docs</a><a class="btn btn--lg" href="/">Home</a></div></section>`),
+    framed(html`<section class="tile lost l-violet"><span class="shape s-cookie9" aria-hidden="true">${icon("search")}</span><h1 class="t-display">Nothing here.</h1><div class="row"><a class="btn btn--primary btn--lg" href="/docs">Docs</a><a class="btn btn--lg" href="/">Home</a></div></section>`, owner),
     "Page not found",
   );

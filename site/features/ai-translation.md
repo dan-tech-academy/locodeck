@@ -1,6 +1,6 @@
 ---
 title: AI translation for app strings, ready to review
-description: Fill every missing app string with a small open model, then read and approve the drafts. Free has 100 AI credits a month, one per word and language.
+description: Fill every missing app string with AI that reads its key, your notes and your glossary, then approve the drafts. Free has 100 AI credits a month.
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
@@ -9,7 +9,7 @@ next: /docs/ai-translation, /features/mcp-server, /features/qa-checks
 art: fill
 ---
 
-AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. It runs on a small open model, so take the result as a draft and have someone read it.
+AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. It reads what you say about your app and the words of your glossary, and what it writes is a draft for someone to read.
 
 ## One button, or three lines
 
@@ -23,18 +23,35 @@ locodeck pull --lang ja
 
 `translate` needs your account login or a key with the `translate` scope; the key saved by `login --project` only reads and writes. Only empty strings are filled, and machine texts carry a mark until someone rewrites them.
 
-## What the model does not know
+## What it reads
 
-The model is `m2m100-1.2b`, which covers about 100 languages and runs on Cloudflare Workers AI. It gets one text at a time and nothing else.
+| With each text | For example |
+|---|---|
+| Its key | `ticket.open` |
+| The note on the key | Button that opens the ticket |
+| What you say about your app | Bus tickets for commuters. Friendly, short sentences. |
+| Its words in [your glossary](/docs/glossary) | Night Pass is never translated |
 
-- It does not see the screen, the key or the string next to it. "Open" may come back as the verb or the adjective.
-- It can lose or translate a placeholder. [The checks](/features/qa-checks) find a missing `{min}`.
-- It gets a plural message as plain text and can break it. A broken one is not stored and costs nothing, but it stays missing, so write plurals yourself.
-- It knows languages, not regions. `pt-BR` and `pt-PT` get the same Portuguese, `zh-Hans` and `zh-Hant` the same Chinese.
+The model is Gemma 4 26B, an open model from Google that runs on Cloudflare Workers AI.
 
-## When you want better
+## What comes back
 
-Connect an AI agent to [the MCP server](/features/mcp-server). It can look at your code, follow your wording and write whole plural messages, and it uses no AI credits. Read those texts too.
+- A sentence for every plural form the language has: four in Polish, from an English text with two.
+- Every placeholder and tag. An answer that lost one is asked for once more. If it is still wrong, it is not stored and costs nothing.
+- One way to speak to people in each language, such as "vous" in French, unless your text about the app names another.
+- The language of the region, such as `pt-BR` or `pt-PT`.
+
+In locodeck's own trial on 24 December 2026, with 40 short app texts in 8 languages, the judge, an AI model that did not know which model wrote what, preferred these translations to those of the model used before in 271 of the 280 pairs that differed.
+
+## What it does not know
+
+- Your screens and your code. It gets no screenshots.
+- Your earlier translations. There is no translation memory.
+- Whether it kept to your glossary. Only a word that is never translated is checked.
+
+## When it has to know more
+
+Connect an AI agent to [the MCP server](/features/mcp-server). It can look at your code and at the translations you have, and it uses no AI credits. Read those texts too.
 
 ## What it costs
 
@@ -46,7 +63,7 @@ One AI credit is one source word in one language. "Next bus" into five languages
 | Plus, $9 | 1,000 |
 | Pro, $29 | 10,000 |
 
-The hosted instance also has a daily limit that all accounts share. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
+The hosted instance also has a daily limit of 600,000 characters for each account, about 100,000 words. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
 
 ## Questions
 

@@ -21,8 +21,8 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 ## Pick SimpleLocalize for
 
 - Many languages: a key costs the same in 2 languages or in 20
-- AI translation that uses key descriptions, screenshots and your glossary
-- A glossary and translation memory
+- AI translation with a choice of models, which can look at screenshots
+- Translation memory, and snapshots that bring back one project
 - Figma, Shopify, Slack, VS Code and IntelliJ integrations
 - Translations served from a CDN, with SDKs that update mobile apps
 
@@ -32,20 +32,23 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 | 5 people, 100,000 words | $45 a month on Plus | $15 a month on Developer, for 2,000 keys |
 | 20 people, 100,000 words | $180 a month on Plus | $39 a month on Team, for 6,000 keys |
 | What counts | Words in every language, and people | Keys, whatever the number of languages |
-| AI translation | m2m100, a small open model that sees the text alone | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
-| MCP server | 15 tools, sign in or use a key | Every plan, sign in or use a key |
+| AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
+| MCP server | 17 tools, sign in or use a key | Every plan, sign in or use a key |
 | In-context editing | JavaScript SDK | Chrome extension |
 | QA checks | Every plan: placeholders, plural forms, braces, spaces, length | From Developer: over 30 kinds, with AI fixes |
-| Glossary | No | From Developer |
+| Glossary | Every plan, up to 500 words | From Developer |
 | Translation memory | No | From Team |
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |
+| Support | Email on every plan, within 2 working days; no SLA | Email |
+| [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://simplelocalize.statuspage.io/) |
+| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | From Developer: snapshots of a project, kept 90 days |
 | Single sign-on | No | SAML on Business |
 
 The prices take 5 words for each key and 10 languages, so 100,000 words are 2,000 keys. In 2 languages they are 10,000 keys, and 5 people pay $79 on Team with 4,000 extra keys, against $45 for locodeck. By the year, locodeck costs $378 or $1,512, SimpleLocalize $144 or $420, before VAT.
 
 ## Moving from SimpleLocalize
 
-In SimpleLocalize, open Data, pick a format and start the export. JSON, Android XML, `.strings`, `.xcstrings` and ARB are [formats locodeck reads](/docs/file-formats). Import the base language first. Glossary and memory stay behind.
+In SimpleLocalize, open Data, pick a format and start the export. JSON, Android XML, `.strings`, `.xcstrings` and ARB are [formats locodeck reads](/docs/file-formats). Import the base language first. The glossary is not in these files, so [add its words again](/docs/glossary). Translation memory stays behind.
 
 ## Sources
 
@@ -55,6 +58,7 @@ In SimpleLocalize, open Data, pick a format and start the export. JSON, Android 
 - [In-context editor](https://simplelocalize.io/docs/integrations/in-context-editor/)
 - [QA checks](https://simplelocalize.io/docs/translation-editor/qa-checks/)
 - [File formats](https://simplelocalize.io/docs/general/file-formats/) and [export](https://simplelocalize.io/docs/general/export-translations/)
+- Read on 24 December 2026: [support](https://simplelocalize.io/docs/general/support/), [status page](https://simplelocalize.statuspage.io/), [backups](https://simplelocalize.io/docs/general/backups/)
 
 ## Questions
 
@@ -68,4 +72,4 @@ Its CLI is. locodeck is open source as a whole, under MIT, and you can host it y
 
 ### Which one has the better AI translation?
 
-SimpleLocalize, whose AI uses your context and glossary and runs the QA checks on what it writes. locodeck uses a small open model that sees one text at a time.
+That was not measured. SimpleLocalize lets you choose between several models, can look at screenshots and runs its QA checks on what they write. locodeck uses one open model, Gemma 4, with the key, its description, a text about your app and the glossary.

@@ -12,10 +12,12 @@ import docsInContextEditing from "../../site/docs/in-context-editing.md";
 import docsRestApi from "../../site/docs/rest-api.md";
 import docsFileFormats from "../../site/docs/file-formats.md";
 import docsAiTranslation from "../../site/docs/ai-translation.md";
+import docsGlossary from "../../site/docs/glossary.md";
 import docsReviewAndQa from "../../site/docs/review-and-qa.md";
 import docsWebhooks from "../../site/docs/webhooks.md";
 import docsTeams from "../../site/docs/teams.md";
 import docsPlansAndLimits from "../../site/docs/plans-and-limits.md";
+import docsSupport from "../../site/docs/support.md";
 import docsSelfHosting from "../../site/docs/self-hosting.md";
 import formatsIndex from "../../site/formats/index.md";
 import formatsAndroidStringsXml from "../../site/formats/android-strings-xml.md";
@@ -47,6 +49,8 @@ import blogAndroidPluralsStringsXml from "../../site/blog/android-plurals-string
 import blogTranslationsGithubActions from "../../site/blog/translations-github-actions.md";
 import blogIcuPluralsByLanguage from "../../site/blog/icu-plurals-by-language.md";
 import blogMcpForLocalization from "../../site/blog/mcp-for-localization.md";
+import type { Owner } from "./document.ts";
+import { factsOf, withFacts } from "./facts.ts";
 import { library, type Library } from "./library.ts";
 
 const FILES: Record<string, string> = {
@@ -61,10 +65,12 @@ const FILES: Record<string, string> = {
   "docs/rest-api.md": docsRestApi,
   "docs/file-formats.md": docsFileFormats,
   "docs/ai-translation.md": docsAiTranslation,
+  "docs/glossary.md": docsGlossary,
   "docs/review-and-qa.md": docsReviewAndQa,
   "docs/webhooks.md": docsWebhooks,
   "docs/teams.md": docsTeams,
   "docs/plans-and-limits.md": docsPlansAndLimits,
+  "docs/support.md": docsSupport,
   "docs/self-hosting.md": docsSelfHosting,
   "formats/index.md": formatsIndex,
   "formats/android-strings-xml.md": formatsAndroidStringsXml,
@@ -100,9 +106,11 @@ const FILES: Record<string, string> = {
 
 // The samples in the pages name the hosted instance; on any other they name the one that serves them.
 const HOSTED = "https://locodeck.app";
-let read: { origin: string; library: Library } | undefined;
+let read: { by: string; library: Library } | undefined;
 // Read once in the life of an isolate, at the first request that needs it.
-export function siteLibrary(origin: string): Library {
-  if (read?.origin !== origin) read = { origin, library: library((file) => FILES[file].replaceAll(HOSTED, origin)) };
+export function siteLibrary({ origin, site }: Owner): Library {
+  const facts = factsOf(site);
+  const by = JSON.stringify([origin, facts]);
+  if (read?.by !== by) read = { by, library: library((file) => withFacts(FILES[file].replaceAll(HOSTED, origin), facts)) };
   return read.library;
 }

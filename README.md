@@ -4,6 +4,7 @@ Open source translation management for apps. Bring the string files you have, le
 
 - Hosted, free to start: https://locodeck.app
 - Docs: https://locodeck.app/docs
+- Help, service status and backups: https://locodeck.app/docs/support
 - Your own copy: runs on one Cloudflare Worker, under the MIT license
 
 ![The grid of a project, with the base language next to three others](docs/screenshots/translations-grid.png)
@@ -11,7 +12,8 @@ Open source translation management for apps. Bring the string files you have, le
 ## What it does
 
 - Files: reads and writes [JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings and .xcstrings, and Flutter .arb](https://locodeck.app/docs/file-formats)
-- AI: [fills what is missing](https://locodeck.app/docs/ai-translation) with Workers AI, once or after every change in the dashboard
+- AI: [fills what is missing](https://locodeck.app/docs/ai-translation) with Gemma 4 on Workers AI, once or after every change in the dashboard. It reads the key, your notes on it and what you say about your app
+- Glossary: [names that stay as they are, and terms with one translation](https://locodeck.app/docs/glossary)
 - Agents: an [MCP server](https://locodeck.app/docs/mcp) with sign-in for Claude, ChatGPT, Cursor and VS Code, and [one prompt](https://locodeck.app/docs/agent-setup) that sets up an existing repository
 - In your app: [Alt + click a text](https://locodeck.app/docs/in-context-editing) to change it where it stands
 - Automation: a [CLI](https://locodeck.app/docs/cli) without dependencies, a [GitHub Actions workflow](https://locodeck.app/docs/github-actions), a [REST API](https://locodeck.app/docs/rest-api) and signed [webhooks](https://locodeck.app/docs/webhooks)
@@ -62,7 +64,7 @@ npx wrangler d1 migrations apply locodeck --remote
 npx wrangler deploy
 ```
 
-[Self-hosting](https://locodeck.app/docs/self-hosting) covers its own address, email, Google and GitHub sign-in, bot protection, daily limits, public pages and billing with Polar.
+[Self-hosting](https://locodeck.app/docs/self-hosting) covers its own address, email, Google and GitHub sign-in, bot protection, daily limits, public pages, a status page and billing with Polar.
 
 ## Develop
 
@@ -78,6 +80,7 @@ npm test        # the real Worker with a local database and bucket, and stand-in
 | `public/` | The dashboard and the in-context SDK, as plain HTML, CSS and JavaScript without a build step |
 | `site/` | The docs, comparisons and guides, one Markdown file a page. [How to write one](site/README.md) |
 | `cli/` | The CLI, one file without dependencies |
+| `status/` | The status page, a Worker of its own. [How it works](status/README.md) |
 | `migrations/` | The database, step by step |
 | `test/` | The tests |
 

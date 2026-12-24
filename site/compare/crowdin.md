@@ -1,16 +1,16 @@
 ---
 title: Crowdin alternative for small teams: locodeck vs Crowdin
-description: Crowdin has 700+ apps, a glossary and translation memory on every plan. locodeck costs $9 a person with in-context editing included. Prices compared.
+description: Crowdin has 700+ apps, free translators and translation memory on every plan. locodeck costs $9 a person with in-context editing included. Prices compared.
 heading: locodeck or Crowdin?
 label: locodeck vs Crowdin
 summary: A small tool or a platform with 700+ apps.
-updated: 2026-12-23
+updated: 2026-12-24
 rival: Crowdin
 checked: 2026-12-23
 next: /pricing, /docs/github-actions, /compare/weblate
 ---
 
-Pick Crowdin when many translators, a community or outside agencies work on your texts, or when you need its integrations, glossary and translation memory. Pick locodeck when fewer than 10 people translate an app and want in-context editing and webhooks without a yearly contract.
+Pick Crowdin when many translators, a community or outside agencies work on your texts, or when you need its integrations and translation memory. Pick locodeck when fewer than 10 people translate an app and want in-context editing and webhooks without a yearly contract.
 
 ## Pick locodeck for
 
@@ -22,8 +22,8 @@ Pick Crowdin when many translators, a community or outside agencies work on your
 ## Pick Crowdin for
 
 - Unlimited translators on every paid plan, and a free license for open source projects
-- A glossary, translation memory and QA checks, even on Free
-- AI translation with models you choose, which can use your glossary and screenshots
+- Translation memory, even on Free
+- AI translation with models you choose, which can look at screenshots
 - More than 700 apps and integrations, and a marketplace of translation agencies
 
 | | locodeck | Crowdin |
@@ -33,12 +33,16 @@ Pick Crowdin when many translators, a community or outside agencies work on your
 | 20 people, 100,000 words | $180 a month on Plus | The same $89 or $108 a month |
 | What counts | Words in every language, base included | Source words times target languages |
 | People | $9 each, one role for all | Translators free; managers are extra on Pro, 5 included on Team |
-| AI translation | m2m100, a small open model that sees the text alone | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
-| MCP server | 15 tools, sign in or use a key | Yes, sign in or use a token |
+| AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
+| MCP server | 17 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Team, $450 a month billed yearly |
 | QA checks | Every plan | Every plan; custom checks from Team |
-| Glossary and memory | No | Every plan |
+| Glossary | Every plan, up to 500 words | Every plan |
+| Translation memory | No | Every plan |
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |
+| Support | Email on every plan, within 2 working days; no SLA | Community on Free, email on Pro, chat from Team, a custom SLA on Business |
+| [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.crowdin.com/) |
+| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | Named on its security page, without details |
 | Compliance | No certificates, no single sign-on | ISO/IEC 27001 and HIPAA; SAML on Business |
 
 The 100,000 words include the base language, as locodeck counts. Crowdin leaves it out: in up to 5 languages, the base one included, that is 80,000 words at most, which Pro holds for $89. With more languages it takes the step to 100,000.
@@ -47,7 +51,7 @@ By the year, locodeck costs $378 for 5 people and $1,512 for 20. Crowdin Pro cos
 
 ## Moving from Crowdin
 
-Crowdin gives translations back in the format of the source files, so what you download is what your app already reads. Build and download the project as a ZIP, then import the base language and the others into locodeck in one of [its formats](/docs/file-formats). Glossary and memory stay behind.
+Crowdin gives translations back in the format of the source files, so what you download is what your app already reads. Build and download the project as a ZIP, then import the base language and the others into locodeck in one of [its formats](/docs/file-formats). The glossary is not in this ZIP, so [add its words again](/docs/glossary). Translation memory stays behind.
 
 ## Sources
 
@@ -59,6 +63,7 @@ Crowdin gives translations back in the format of the source files, so what you d
 - [QA checks](https://support.crowdin.com/project-settings/qa-checks/)
 - [Formats](https://support.crowdin.com/supported-formats/) and [downloads](https://support.crowdin.com/downloading-translations/)
 - [Security](https://crowdin.com/security)
+- Read on 24 December 2026: support on the pricing page, [status page](https://status.crowdin.com/), backups on the security page
 
 ## Questions
 
@@ -72,4 +77,4 @@ Yes. Crowdin gives open source projects a free license on request, if they have 
 
 ### Does locodeck have a translation memory?
 
-No, and no glossary either. Crowdin has both on every plan.
+No. It has a glossary on every plan, with up to 500 words. Crowdin has both on every plan.

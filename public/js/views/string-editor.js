@@ -1,6 +1,6 @@
 // An open cell of the strings page: one text in one language, with what it takes to get it right. The
-// placeholders it must keep are one press away, the machine can write a first version, its history is
-// behind one button, and approving it takes one more.
+// placeholders it must keep and the words of the glossary are one press away, the machine can write a
+// first version, its history is behind one button, and approving it takes one more.
 import { api, enc, projectPath } from "../api.js";
 import { el, html, modKey, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -42,13 +42,28 @@ function historyItem(h, { older, newest, reviewed, tag, me }) {
   return html`<li>${icon(what.icon)}${before}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span></li>`;
 }
 
+// ---------- the glossary ----------
+
+// The words of the glossary in the source text (wordsIn), each once: what it is there, and what it is
+// here or that it stays as it is. A press puts it in the text.
+export function wordChips(words, tag) {
+  const once = [...new Map(words.map((w) => [w.entry, w])).values()];
+  return html`${once.map(
+    ({ entry, text }) =>
+      html`<button type="button" class="btn btn--block btn--sm word-chip" data-put="${text}" ${entry.note ? html`data-tip="${entry.note}"` : ""}>${
+        entry.keep ? html`<b>${text}</b> <span>Never translated</span>` : html`<span>${entry.term}</span> ${icon("arrow-right")} <b lang="${tag}" dir="auto">${text}</b>`
+      }${entry.note ? html`<span class="word-chip__note">${entry.note}</span>` : ""}</button>`,
+  )}`;
+}
+
 // ---------- the editor ----------
 
 // `data` is what the server holds: { text, state, mt }. A base text's state is not in the list, so it
-// comes with `unknown` and is asked for with `look()`. The callbacks answer with the new data: `save`
+// comes with `unknown` and is asked for with `look()`. `words` are those of the glossary in the source
+// text. The callbacks answer with the new data: `save`
 // (text), `review` (approve or not) and `fill` (the machine's text). `onDone(how)` is called once,
 // when the cell can close: "cancel", "leave", "save" or "approve".
-export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, me, signal, save, review, fill, look, onDone }) {
+export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, words, me, signal, save, review, fill, look, onDone }) {
   let held = data;
   let busy = null;
   let over = false;
@@ -63,6 +78,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     </div>
     <label class="paper"><span class="sr-only">${said} for ${row.key}</span><textarea rows="1" lang="${tag}" dir="auto" maxlength="100000" spellcheck="true"></textarea></label>
     ${errorBox({ box: true })}
+    <div class="chips" data-words role="group" aria-label="Insert from the glossary" hidden></div>
     <div class="chips" data-slips hidden></div>
     <div data-history hidden></div>
     <div class="cell__acts">
@@ -87,6 +103,11 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
   // a text field writes every line break as \n, so those of a file are no edit
   const changed = () => area.value !== (held.text || "").replace(/\r\n?/g, "\n");
 
+  const showWords = () => {
+    $("[data-words]").hidden = !words.length;
+    setHtml($("[data-words]"), wordChips(words, tag));
+  };
+
   // What the buttons say follows the text: the loud one is the next step.
   const sync = () => {
     const text = area.value;
@@ -101,7 +122,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
       html`${holes.map((h) =>
         text.includes(h)
           ? chip(h, "good", { icon: "check" })
-          : html`<button type="button" class="btn btn--warn btn--sm" data-hole="${h}" aria-label="Insert ${h}">${icon("plus")}<span>${h}</span></button>`,
+          : html`<button type="button" class="btn btn--warn btn--sm" data-put="${h}" aria-label="Insert ${h}">${icon("plus")}<span>${h}</span></button>`,
       )}`,
     );
     const slot = $("[data-slips]");
@@ -211,9 +232,9 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
   box.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn || busy) return;
-    if (btn.dataset.hole) {
+    if (btn.dataset.put) {
       area.focus({ preventScroll: true });
-      area.setRangeText(btn.dataset.hole, area.selectionStart, area.selectionEnd, "end");
+      area.setRangeText(btn.dataset.put, area.selectionStart, area.selectionEnd, "end");
       area.dispatchEvent(new Event("input", { bubbles: true }));
       return;
     }
@@ -296,6 +317,7 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     el: box,
     // Puts the keyboard in it, on the text or on its Approve button, once it is on the page.
     start(part = "text") {
+      showWords();
       sync();
       if (part === "approve" && !approveBtn.disabled && !approveBtn.hidden) approveBtn.focus({ preventScroll: true });
       else {
@@ -323,6 +345,11 @@ export function stringEditor({ slug, row, tag, name, said, isBase, data, slips, 
     },
     get draft() {
       return !over && changed();
+    },
+    // The glossary came after the cell was opened.
+    learn(found) {
+      words = found;
+      showWords();
     },
     // Newer findings of the checks, for the text as it is stored.
     check(found) {

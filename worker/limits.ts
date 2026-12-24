@@ -1,13 +1,14 @@
-// Rate limits and the daily machine translation cap. They bound what one client can make this
+// Rate limits and the daily limits of AI translation. They bound what one client can make this
 // instance spend (Worker requests, D1 rows written, Workers AI inference) and slow down password
 // guessing.
 //
 // The per-minute limits use Workers Rate Limiting bindings (ratelimits in wrangler.jsonc). They
 // cost nothing extra, count separately in each Cloudflare location and are approximate. A binding
-// window is at most a minute, so the daily machine translation cap is a counter in D1 instead.
+// window is at most a minute, so the daily limits are counters in D1 instead.
 
 import type { Context } from "hono";
 import type { Actor } from "./auth.ts";
+import { TooLate } from "./translate.ts";
 import type { Bindings, RateLimiter, Variables } from "./types.ts";
 import { ApiError } from "./util.ts";
 
@@ -138,21 +139,19 @@ export async function chargeWork(c: Ctx, units: number): Promise<void> {
   await take(c.env.API_RATE_LIMITER, allowance, units);
 }
 
-// ---------- daily machine translation cap: D1 table usage_daily ----------
+// ---------- daily limits of AI translation: D1 table usage_daily ----------
 
-// Characters of source text sent to Workers AI per UTC day, for the whole instance. With short UI
-// strings that is about the 10,000 neurons Workers AI gives away each day.
-export const DEFAULT_MT_DAILY_CHARS = 300_000;
+// Characters of source text sent to Workers AI per UTC day: for each account, counted for the owner of
+// the project whoever translates, and for the whole instance. The first keeps one account from using up
+// the second, which bounds what Workers AI can cost.
+export const DEFAULT_ACCOUNT_MT_DAILY_CHARS = 600_000;
+export const DEFAULT_MT_DAILY_CHARS = 6_000_000;
 
 // A daily limit from a var: a whole number of at least 0, or the default when unset or invalid.
 function dailyLimit(value: unknown, fallback: number): number {
   const raw = String(value ?? "").trim();
   const n = Number(raw);
   return raw !== "" && Number.isInteger(n) && n >= 0 ? n : fallback;
-}
-
-export function mtDailyLimit(env: Bindings): number {
-  return dailyLimit(env.MT_DAILY_CHAR_LIMIT, DEFAULT_MT_DAILY_CHARS);
 }
 
 // Password reset links the instance sends in 24 hours (worker/password-reset.ts). Cloudflare counts
@@ -183,56 +182,111 @@ export function mtChars(text: string): number {
   return n;
 }
 
+type Scope = "account" | "instance";
 export type MtQuota = { limit: number; used: number; resets_at: string };
-export type MtReservation = { day: string; chars: number };
+// `scope` is whose limit it is
+export type MtAllowance = MtQuota & { scope: Scope };
+export type MtReservation = { day: string; metrics: string[]; chars: number };
 
-export async function mtQuota(env: Bindings, now = new Date()): Promise<MtQuota> {
-  const row = await env.DB.prepare("SELECT used FROM usage_daily WHERE day = ? AND metric = 'mt_chars'")
-    .bind(utcDay(now))
-    .first<{ used: number }>();
-  return { limit: mtDailyLimit(env), used: row?.used ?? 0, resets_at: nextUtcMidnight(now).toISOString() };
+const mtLimits = (env: Bindings, ownerId: string): { scope: Scope; metric: string; limit: number }[] => [
+  { scope: "account", metric: `mt_chars:user:${ownerId}`, limit: dailyLimit(env.ACCOUNT_MT_DAILY_CHAR_LIMIT, DEFAULT_ACCOUNT_MT_DAILY_CHARS) },
+  { scope: "instance", metric: "mt_chars", limit: dailyLimit(env.MT_DAILY_CHAR_LIMIT, DEFAULT_MT_DAILY_CHARS) },
+];
+
+export const mtLeft = (quota: MtQuota): number => Math.max(0, quota.limit - quota.used);
+
+// What is left today for the projects of an account: the limit with less left, its own or the instance's.
+export async function mtAllowance(env: Bindings, ownerId: string, now = new Date()): Promise<MtAllowance> {
+  const limits = mtLimits(env, ownerId);
+  const { results } = await env.DB.prepare("SELECT metric, used FROM usage_daily WHERE day = ? AND metric IN (?, ?)")
+    .bind(utcDay(now), ...limits.map((l) => l.metric))
+    .all<{ metric: string; used: number }>();
+  const resets_at = nextUtcMidnight(now).toISOString();
+  const [account, instance] = limits.map(({ scope, metric, limit }): MtAllowance => ({
+    scope,
+    limit,
+    used: results.find((r) => r.metric === metric)?.used ?? 0,
+    resets_at,
+  }));
+  // a limit of 0 turns AI translation off, which waiting does not change
+  if (instance.limit === 0 || mtLeft(instance) < mtLeft(account)) return instance;
+  return account;
 }
 
-// Takes `chars` from today's allowance before the model is called: all of them, or none (null).
-export async function reserveMt(env: Bindings, chars: number, now = new Date()): Promise<MtReservation | null> {
+// Takes `chars` from what is left of both limits today before the model is called: all of them, or none
+// (null) where they do not fit one of the two.
+export async function reserveMt(env: Bindings, ownerId: string, chars: number, now = new Date()): Promise<MtReservation | null> {
   const day = utcDay(now);
-  const limit = mtDailyLimit(env);
-  if (chars < 1) return { day, chars: 0 };
-  if (chars > limit) return null;
+  const limits = mtLimits(env, ownerId);
+  const metrics = limits.map((l) => l.metric);
+  if (chars < 1) return { day, metrics, chars: 0 };
   const res = await env.DB.prepare(
-    `INSERT INTO usage_daily (day, metric, used) VALUES (?, 'mt_chars', ?)
-     ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used
-     WHERE usage_daily.used + excluded.used <= ?`,
+    `INSERT INTO usage_daily (day, metric, used)
+     SELECT ?1, json_extract(value, '$.metric'), ?2 FROM json_each(?3)
+     WHERE NOT EXISTS (
+       SELECT 1 FROM json_each(?3) l LEFT JOIN usage_daily u ON u.day = ?1 AND u.metric = json_extract(l.value, '$.metric')
+       WHERE COALESCE(u.used, 0) + ?2 > json_extract(l.value, '$.limit'))
+     ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
   )
-    .bind(day, chars, limit)
+    .bind(day, chars, JSON.stringify(limits))
     .run();
-  return (res.meta?.changes ?? 0) > 0 ? { day, chars } : null;
+  return (res.meta?.changes ?? 0) > 0 ? { day, metrics, chars } : null;
 }
 
-// Gives back reserved characters that were not translated (the model failed or returned nothing).
-export async function refundMt(env: Bindings, reservation: MtReservation, chars: number): Promise<void> {
-  const n = Math.min(chars, reservation.chars);
-  if (n < 1) return;
+// Changes the count of a day by `chars`: below 0 for what goes back.
+async function correctMt(env: Bindings, { day, metrics }: MtReservation, chars: number): Promise<void> {
+  if (!chars) return;
   try {
-    await env.DB.prepare("UPDATE usage_daily SET used = max(0, used - ?) WHERE day = ? AND metric = 'mt_chars'")
-      .bind(n, reservation.day)
+    await env.DB.prepare("UPDATE usage_daily SET used = max(0, used + ?) WHERE day = ? AND metric IN (?, ?)")
+      .bind(chars, day, ...metrics)
       .run();
   } catch {
-    // the count stays a little high until the day ends; nothing else depends on it
+    // the counts stay a little wrong until the day ends; nothing else depends on them
   }
 }
 
-export function mtQuotaExceeded(quota: MtQuota, now = new Date()): ApiError {
+// The model reads more than the text: how to translate, the key and its description, the words of the
+// glossary, and all of it again when an answer was wrong. For ordinary texts that comes to fewer tokens
+// than these for each character, and a token it writes costs as much as three that it reads. What costs more,
+// such as thousands of short texts with long descriptions, counts for as many characters as it costs, or the
+// limits would not bound the bill: at these numbers 1,000,000 characters are about $0.80.
+const READ_TOKENS_PER_CHAR = 8;
+const READ_TOKENS_PER_WRITTEN = 3;
+
+// Asks the model for what the characters are reserved for. They are used once it was asked, whatever it
+// answered. Only when it failed do they go back.
+export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: Pick<Ai, "run">) => Promise<T>): Promise<T> {
+  let tokens = 0;
+  const run = async (model: string, input: unknown): Promise<unknown> => {
+    const result = await (env.AI!.run as (model: string, input: unknown) => Promise<unknown>).call(env.AI, model, input);
+    const { usage } = (result ?? {}) as { usage?: { prompt_tokens?: number; completion_tokens?: number } };
+    tokens += (Number(usage?.prompt_tokens) || 0) + READ_TOKENS_PER_WRITTEN * (Number(usage?.completion_tokens) || 0);
+    return result;
+  };
+  let { chars } = reservation;
+  try {
+    return await ask({ run } as Pick<Ai, "run">);
+  } catch (e) {
+    if (!(e instanceof TooLate)) chars = 0;
+    throw e;
+  } finally {
+    await correctMt(env, reservation, Math.max(chars, Math.ceil(tokens / READ_TOKENS_PER_CHAR)) - reservation.chars);
+  }
+}
+
+export function mtQuotaExceeded({ scope, ...quota }: MtAllowance, now = new Date()): ApiError {
   if (quota.limit === 0) {
-    return new ApiError(503, "mt_unavailable", "Machine translation is turned off on this instance (MT_DAILY_CHAR_LIMIT is 0)");
+    const name = scope === "account" ? "ACCOUNT_MT_DAILY_CHAR_LIMIT" : "MT_DAILY_CHAR_LIMIT";
+    return new ApiError(503, "mt_unavailable", `Machine translation is turned off on this instance (${name} is 0)`);
   }
   const seconds = Math.max(1, Math.ceil((Date.parse(quota.resets_at) - now.getTime()) / 1000));
-  const limit = quota.limit.toLocaleString("en-US");
+  const characters = `${quota.limit.toLocaleString("en-US")} characters`;
+  const which = scope === "account" ? `the daily limit of ${characters} for the account that owns this project` : `this instance's daily limit of ${characters}`;
   return tooManyRequests(
     seconds,
-    `Machine translation is paused until 00:00 UTC: this instance's daily limit of ${limit} characters is used up.`,
+    `Machine translation is paused until 00:00 UTC: ${which} is used up.`,
     "quota_exceeded",
-    { limit: quota.limit, used: quota.used, resets_at: quota.resets_at },
+    { metric: "mt_characters", scope, ...quota },
   );
 }
 
@@ -326,7 +380,7 @@ function writeBudgetExceeded(
     seconds,
     `${whose} has used its daily budget of ${limit.toLocaleString("en-US")} database rows written. ${paused}`,
     "quota_exceeded",
-    { scope, limit, used, resets_at: resets.toISOString() },
+    { metric: "writes", scope, limit, used, resets_at: resets.toISOString() },
   );
 }
 

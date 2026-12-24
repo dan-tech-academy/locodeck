@@ -1,6 +1,7 @@
 // The front page: a small app in six languages. Its strings open for editing where they stand, and
 // the language's water rises with every one that gets a translation, as in the dashboard. The Worker
 // sends the page as it looks at first (landingPage), and the browser makes it move.
+import { getAuthConfig } from "../session.js";
 import { REPO_URL, card, faqSection, siteFoot, siteTop } from "../site.js";
 import { html, on } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -116,7 +117,7 @@ export const HOME_FAQ = [
   { question: "Does it work with Claude Code and Cursor?", answer: "Yes. locodeck is a remote MCP server. Add its address, sign in, and your agent reads, writes and checks translations." },
   { question: "What does it cost?", answer: "Free for one person up to 20,000 words, with every feature. Plus is $9 a month for 100,000 words, and Pro is $29 a month without a word limit." },
   { question: "Which files can it read?", answer: "JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings and .xcstrings, and Flutter .arb. It writes them back too." },
-  { question: "How is it different from Tolgee?", answer: "locodeck's plans differ in words, AI credits, people and API keys, not in features. Tolgee has a glossary, more context for its AI translation and more integrations." },
+  { question: "How is it different from Tolgee?", answer: "locodeck's plans differ in words, AI credits, people and API keys, not in features. Tolgee has a translation memory, AI translation that also looks at screenshots, and more integrations." },
 ];
 
 const group = (label, attr, items, chosen, size = "") =>
@@ -142,8 +143,8 @@ const min = html`<span class="hole">{min}</span>`;
 export const catchDemo = (fixed) => html`<div class="catch__demo"><p>in ${min} min</p><p><span lang="ja">あと${fixed ? min : ""}分</span>${fixed ? html`<span class="chip chip--good">${icon("check")}Good</span>` : html`<span class="chip chip--warn">${icon("alert-triangle")}{min} missing</span>`}</p></div>`;
 const catchTile = (fixed) => html`<h2 class="t-display">${fixed ? "Found it." : "Lost a {min}?"}</h2>${catchDemo(fixed)}<button type="button" class="btn btn--ink btn--lg" data-fix="${fixed ? "" : "yes"}">${fixed ? "Break it again" : "Put it back"}</button>`;
 
-// The page as it looks before anyone touches it.
-export function landingPage() {
+// The page as it looks before anyone touches it. `site` is who runs the instance.
+export function landingPage(site) {
   const texts = firstTexts();
   const lang = FIRST_LANG;
   const mine = texts[lang.tag];
@@ -210,19 +211,23 @@ export function landingPage() {
       <h2 class="t-hero">20,000 words free.</h2>
       <div class="row"><a class="btn btn--block btn--xl" href="/#/signup"><span>Start free</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="${REPO_URL}">${icon("github")}<span>Host it yourself</span></a></div>
     </section>
-    ${siteFoot()}
+    ${siteFoot(site)}
     </div>`;
 }
 
-export function render(ctx) {
+export async function render(ctx) {
   ctx.setTitle();
   const { root, signal } = ctx;
+  if (!ctx.served) {
+    const { site } = await getAuthConfig();
+    if (signal.aborted) return;
+    root.innerHTML = String(landingPage(site));
+  }
   const texts = firstTexts();
   const share = (tag) => shareOf(texts[tag]);
   let lang = FIRST_LANG;
   let editing = "";
   let filling = 0;
-  if (!ctx.served) root.innerHTML = String(landingPage());
 
   const $ = (s) => root.querySelector(s);
   const hero = $("[data-hero]");

@@ -21,7 +21,7 @@ Free holds 20,000 words, Plus 100,000 for $9 a month and Pro has no word limit f
 | API keys in a project | 1 | 5 | No limit |
 | Seat for a person you invite | None | $9 a month or $75.60 a year | $9 a month or $75.60 a year |
 
-A year costs 30% less than twelve months. Apart from these figures, the plans do not differ. [Pricing](/pricing) has the prices as they are now, and the Plan page in the dashboard shows what you use.
+A year costs 30% less than twelve months. Apart from these figures, the plans do not differ. Each has a [glossary](/docs/glossary) for every project and the same [support](/docs/support). [Pricing](/pricing) has the prices as they are now, and the Plan page in the dashboard shows what you use.
 
 A plan belongs to the account that owns a project. Whoever writes there, you, a [member of your team](/docs/teams), an API key or a connected app, uses your words and your credits. A [self-hosted](/docs/self-hosting) instance without billing has no plans and none of these limits.
 
@@ -32,6 +32,7 @@ Your words are those of every text stored in every project you own: the base lan
 - Each text is split at the word boundaries of its language, so Japanese, Chinese and Thai count the words a dictionary has. Spaces and punctuation count nothing.
 - An ICU message counts as it is written. `Hello {name}` is 2 words, and `{count, plural, one {# item} other {# items}}` is 6.
 - The tags of an XLIFF text, such as `<x id="1"/>`, count nothing.
+- Descriptions, the glossary and what a project says about its app count nothing.
 - Deleting a key, a language or a project frees its words. So does shortening or clearing a text.
 
 ## What happens at a plan limit
@@ -61,7 +62,7 @@ One credit is one word of your base text translated into one language by AI. A t
 
 - The credits of your plan come every month, also when you pay by the year, and do not add up. On Free, a month starts on the first, in UTC. On Plus and Pro, it starts on the day of the month you paid.
 - Credit packs work on every plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. They never expire, and are used after the credits of the plan.
-- Credits for a text that fails or comes back empty return to you.
+- Credits for a text that fails return to you. Its characters stay counted toward the [daily limit](#rate-limits), because AI has read them.
 - When a credit pack is refunded, its credits go, down to 0 at most.
 
 A run with too few credits translates what fits and lists the rest. When nothing fits, it stops with 402. [Automatic translation](/docs/ai-translation#translate-every-change-by-itself) stops without a message, and those texts stay missing.
@@ -88,7 +89,8 @@ These hold on every plan and protect the instance.
 | Work a request did | 1 more unit per 20 rows an import changed, 5 keys deleted at once, 2 texts translated by AI or 256 KB of a screenshot | The same |
 | Database rows written | 200,000 a day | Your account. An API key, and collecting one with `login --project`, count for the project's owner. |
 | Database rows written | 1,000,000 a day | The whole instance |
-| AI translation | 300,000 characters of base text a day | The whole instance |
+| AI translation | 600,000 characters of base text a day, about 100,000 words. Each language counts them again. Where AI has much more to read than the texts, such as long descriptions, that counts too. | The account that owns the project |
+| AI translation | 6,000,000 characters of base text a day | The whole instance |
 | Sign-in attempts of any kind, setting a new password, deleting an account | 10 a minute | Your network address |
 | Sign-ups | 5 a minute | Your network address |
 | Login codes asked for | 5 a minute and 20 in 24 hours | Your network address |
@@ -106,7 +108,7 @@ Reads with an API key count for each visitor and not for the key, so a key in a 
 ## What happens at a rate limit
 
 - 429 `rate_limited`: too many requests. `Retry-After` and `details.retry_after` say how many seconds to wait. The CLI and `locodeck mcp` wait and try up to five times, and the dashboard waits while it fills a language.
-- 429 `quota_exceeded`: the day's characters or rows are used up, or the login codes of 24 hours. The day's figures start again at 00:00 UTC. For rows, `details.scope` says `account` or `instance`.
+- 429 `quota_exceeded`: the day's characters or rows are used up, or the login codes of 24 hours. The day's figures start again at 00:00 UTC. For those two, `details.metric` says `mt_characters` or `writes`, and `details.scope` says `account` or `instance`.
 - Too many password reset links: the page says the same as always, and no email comes.
 
 When the rows of a day are used up, reading, deleting, logging in and logging out still work. A new key with its text writes about 12 rows, a new translation 8, a changed one 4, a new project 8 and one that did not change none. While the whole instance is out, sign-ups and new `login --project` requests wait too. A request that started before the limit runs to its end.

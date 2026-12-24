@@ -4,7 +4,7 @@ description: Deploy locodeck to your own Cloudflare account: database, address, 
 heading: Your own locodeck, on your Cloudflare account.
 label: Self-hosting
 summary: Deploy it, set it up, keep costs in check.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/cli, /docs/teams, /docs/plans-and-limits
 ---
 
@@ -20,7 +20,7 @@ One Cloudflare Worker serves the dashboard, the REST API, the MCP server, the CL
 |---|---|---|
 | D1 | Accounts, projects, texts and history | `DB` |
 | R2 | Screenshots | `SCREENSHOTS` |
-| Workers AI | Nothing. It translates with `@cf/meta/m2m100-1.2b`. | `AI` |
+| Workers AI | Nothing. It translates with `@cf/google/gemma-4-26b-a4b-it`. | `AI` |
 | Email Sending | Nothing. It sends login codes and reset links. | `EMAIL` |
 | Static assets | The dashboard and the SDK | `ASSETS` |
 
@@ -67,6 +67,8 @@ Someone who opens the instance now gets the log-in page and can sign up. On the 
 
 Get the new code, run `npm install`, apply the migrations as in step 3, and then deploy, so that new tables exist before the code needs them.
 
+Version 0.6.0 brings the glossary with `0017_about_and_glossary.sql`, another model for AI translation, and higher [daily limits](#set-the-daily-limits) for it in `wrangler.jsonc`. Look at those before you deploy.
+
 > One migration goes the other way. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
@@ -102,9 +104,11 @@ npx wrangler secret put SITE_CONTACT    # the email address people can write to
 npx wrangler secret put SITE_COUNTRY    # the country whose law applies, on both pages
 ```
 
-`SITE_OPERATOR` turns the pages on. Until the other two are set, the pages mark the gap. All three are shown to everyone, on the pages and in `GET /v1/auth/config`. They and the two settings above are secrets only to keep them out of `wrangler.jsonc`, which everyone who hosts a copy starts from. To hide the pages again, run `npx wrangler secret delete SITE_OPERATOR`.
+`SITE_OPERATOR` turns the pages on. Until the other two are set, the pages mark the gap. If the instance has [a status page](#add-a-status-page), `SITE_STATUS_URL` puts a link to it at the end of every page. Its address has to start with `https://`.
 
-Their texts name the prices of the hosted locodeck. If you sell plans at others, change them in `public/js/views/`, `worker/pages/app-pages.ts` and `site/`.
+All four are shown to everyone, on the pages and in `GET /v1/auth/config`. They and the two settings above are secrets only to keep them out of `wrangler.jsonc`, which everyone who hosts a copy starts from. To hide the pages again, run `npx wrangler secret delete SITE_OPERATOR`.
+
+Their texts name the prices of the hosted locodeck. If you sell plans at others, change them in `public/js/views/`, `worker/pages/app-pages.ts` and `site/`. What `site/docs/support.md` says about answers and backups is true of the hosted one, so change that too.
 
 > The terms and the privacy policy describe the hosted instance: what it stores and for how long, that Cloudflare Web Analytics counts page views, that Polar sells the plans, and that nothing is refunded. Read `public/js/views/legal.js` and change what is not true of yours before you turn the pages on. They are not legal advice.
 
@@ -174,13 +178,15 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 
 | Setting | Default | What it caps |
 |---|---|---|
-| `MT_DAILY_CHAR_LIMIT` | 300000 | Characters sent to the AI model in a UTC day. `0` turns AI translation off, with 503 `mt_unavailable`. |
+| `ACCOUNT_MT_DAILY_CHAR_LIMIT` | 600000 | Characters of base text that AI translates in a UTC day for the projects of one account |
+| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of Workers AI in December 2026. `0` in this or the one above turns AI translation off, with 503 `mt_unavailable`. |
 | `ACCOUNT_DAILY_WRITE_LIMIT` | 200000 | Rows that requests for one account write in a UTC day |
 | `DAILY_WRITE_LIMIT` | 1000000 | Rows that all requests write in a UTC day. `0` in this or the one above makes the instance read-only, with 503 `read_only`. |
 | `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |
 | `CODE_EMAIL_DAILY_LIMIT` | 200 | Login codes sent in 24 hours |
 
-- The AI default keeps short texts close to the 10,000 neurons that Workers AI gives away each day.
+- You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial, that was about $0.002 for 1,000 words, so a day at the limit of the instance, about a million words, comes to about $2.
+- Workers AI gives away 10,000 neurons a day, enough for about 50,000 words. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
 - D1 bills every row a write touches, index entries included, and that is what locodeck counts, with the background work a request starts. The defaults keep a month of full days, 30 million rows, inside the 50 million a month of the Workers Paid plan.
 - On the Workers Free plan, D1 stops every database of your account for the rest of the day after 100,000 rows. Set both lower there, for example 10,000 for an account and 50,000 for the instance. That leaves room for requests that go over and for writes the budget does not count: the OAuth endpoints, the hourly task and last-used times.
 - A request that starts with budget left runs to its end. One import of 2,000 new keys can go about 24,000 rows over.
@@ -210,6 +216,36 @@ It removes what is no longer needed:
 - daily totals, billing events and IDs of deleted accounts older than 30 days
 
 With billing on, it also counts words and reads from Polar what no event reported.
+
+## Put the database back
+
+D1 keeps the history of the database by itself: 30 days on the Workers Paid plan, 7 days on the Free plan. This is [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/), and it needs no setting.
+
+```bash
+npx wrangler d1 time-travel info locodeck
+npx wrangler d1 time-travel restore locodeck --timestamp="2026-12-24T09:30:00Z"
+```
+
+> `restore` overwrites the whole database for everyone, and what was written after that minute is gone. Note the bookmark that `info` shows first: with `--bookmark` it takes you back.
+
+Screenshots are in R2, which Time Travel does not cover. If you want copies of the database for longer, [`wrangler d1 export`](https://developers.cloudflare.com/d1/best-practices/import-export-data/) writes it to a file.
+
+## Add a status page
+
+The folder `status/` has the status page of the hosted instance: a Worker of its own that tries the website, the API and MCP, the database and AI translation, keeps 90 days and answers programs at `/status.json`. An instance works without it.
+
+1. Make its database with `npx wrangler d1 create locodeck-status`, and copy the `database_id` into `status/wrangler.jsonc`.
+2. In that file, put your instance into `TARGET` and the domain of the status page into `routes`. If both are on the same domain, the instance has to be there as a [custom domain](#give-it-its-own-address), not as a route.
+3. Apply its migrations and deploy it:
+
+```bash
+npx wrangler d1 migrations apply locodeck-status --remote -c status/wrangler.jsonc
+npx wrangler deploy -c status/wrangler.jsonc
+```
+
+Then store its address with `npx wrangler secret put SITE_STATUS_URL`, and your [public pages](#show-public-pages) link to it. `npx wrangler secret put CONTACT -c status/wrangler.jsonc` stores the address for help that the status page shows. The checks of AI translation ask the model for one word every 10 minutes, on your account.
+
+Both run on Cloudflare, so an outage of Cloudflare itself takes both. `status/README.md` says what each check asks and how to try the page on your machine.
 
 ## Turn on billing with Polar
 
@@ -372,6 +408,7 @@ npm test        # the real Worker with a local database and bucket
 | `public/` | The dashboard and the SDK, as plain HTML, CSS and JavaScript. The typeface is Google Sans Flex, under OFL-1.1. |
 | `site/` | These docs and the other public pages, as Markdown |
 | `cli/` | The CLI, one file without dependencies: `node cli/bin/locodeck.mjs` |
+| `status/` | The [status page](#add-a-status-page), a Worker of its own |
 | `migrations/` | The database, step by step. D1 keeps track of them in the table `d1_migrations`. |
 | `test/` | The tests, and the stand-ins for Polar, Google and GitHub |
 
@@ -380,4 +417,4 @@ npm test        # the real Worker with a local database and bucket
 - The first server is asked everything an instance without billing does: the API and the OpenAPI document, the CLI, MCP with the official client, the OAuth flow, webhooks, files, teams, every way to sign in, account deletion and the rate limits.
 - The second one is asked about plan limits, checkout, seats, suspension, purchases Polar never reported, and the public pages.
 - The suites `plan-page` and `sign-in-page` and a part of `public-pages` use a browser and are skipped without Playwright. To run them, first do `npm install --no-save playwright && npx playwright install chromium`.
-- The suites `dashboard`, `mobile-formats`, `pages` and `turnstile` need no server.
+- The suites `dashboard`, `formats`, `icu`, `mobile-formats`, `pages`, `status`, `translate` and `turnstile` need no server.

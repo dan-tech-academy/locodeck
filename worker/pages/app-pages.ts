@@ -15,14 +15,14 @@ const ENTRIES: Record<string, Entry> = {
     path: "/",
     title: "locodeck: open source translation management for apps",
     description: "Keep your app's texts in one place, fill the gaps with AI and fix them in the running app. REST API, CLI and MCP server. Free up to 20,000 words.",
-    updated: "2026-12-23",
+    updated: "2026-12-24",
     markdown: "/index.md",
   },
   "/pricing": {
     path: "/pricing",
     title: "Pricing: free, then $9 a month",
     description: "20,000 words are free for one person. Plus holds 100,000 words for $9 a month, Pro any number for $29. Or host locodeck yourself for nothing.",
-    updated: "2026-12-23",
+    updated: "2026-12-24",
     markdown: "/pricing.md",
   },
   "/terms": {
@@ -74,7 +74,7 @@ export function appPageDocument(path: string, owner: Owner, config: AuthConfig, 
 
   const whole = catalog && (!catalog.enabled || (catalog.plans.every((plan) => plan.price && (!plan.yearly || plan.yearly.price)) && catalog.credit_packs.every((pack) => pack.price)));
   return appDocument({ ...entry, data }, owner, {
-    main: path === "/" ? landingPage() : path === "/pricing" ? pricingPage({ catalog }) : legalPage(path, owner.site, config),
+    main: path === "/" ? landingPage(owner.site) : path === "/pricing" ? pricingPage({ catalog, site: owner.site }) : legalPage(path, owner.site, config),
     served: { config, ...(whole ? { catalog } : {}) },
     modules: ["/js/site.js", "/js/plans.js", "/js/router.js", `/js/views/${VIEWS[path]}.js`],
   });
@@ -124,7 +124,7 @@ export function pricingMarkdown(catalog: PlanCatalog, { origin }: Owner): string
 
 > ${ENTRIES["/pricing"].description}
 
-Plans differ in size, not in features, and Free is for one person. The price of a plan includes its owner.
+Plans differ in size, not in features: every one has the glossary, review, the API and the MCP server. Free is for one person. The price of a plan includes its owner.
 
 | | ${plans.map((p: PlanRow) => p.name).join(" | ")} |
 |---|${plans.map(() => "---").join("|")}|

@@ -229,6 +229,20 @@
    }
   ]
  },
+ "/docs/glossary": {
+  "palette": "sky",
+  "label": "Docs, Glossary",
+  "heading": "Your words, your way.",
+  "shapes": [
+   {
+    "shape": "clover",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "book-open"
+   }
+  ]
+ },
  "/docs/review-and-qa": {
   "palette": "sky",
   "label": "Docs, Review and QA",
@@ -282,6 +296,20 @@
     "right": -10,
     "top": 100,
     "icon": "credit-card"
+   }
+  ]
+ },
+ "/docs/support": {
+  "palette": "sky",
+  "label": "Docs, Support and backups",
+  "heading": "Something wrong? Start here.",
+  "shapes": [
+   {
+    "shape": "flower",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "mail"
    }
   ]
  },

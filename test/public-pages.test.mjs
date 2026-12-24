@@ -49,7 +49,7 @@ function readingOf(html) {
 const pages = SKIP ? new Map() : new Map(await Promise.all(PATHS.map(async (path) => [path, await get(path)])));
 
 test("every public page answers with its whole text, and says what it is", { skip: SKIP }, () => {
-  assert.equal(PATHS.length, 50);
+  assert.equal(PATHS.length, 52);
   const seen = { title: new Set(), description: new Set() };
   for (const [path, { status, headers, text }] of pages) {
     const page = readingOf(text);
@@ -162,6 +162,19 @@ test("a page is Markdown for who asks for it, and says where the page is", { ski
     assert.equal(asked.text, written.text, path);
     assert.match(asked.headers.get("vary"), /accept/i, path);
     assert.doesNotMatch(written.text, /\]\(\//, `${file}: links are written out`);
+  }
+});
+
+test("the support page names the address of the instance, and its status page if it has one", { skip: SKIP }, async () => {
+  const [html, md, full] = [pages.get("/docs/support").text, (await get("/docs/support.md", {})).text, (await get("/llms-full.txt", {})).text];
+  assert.ok(readingOf(html).links.includes("mailto:hello@locodeck.example.com"));
+  for (const text of [md, full]) assert.ok(text.includes("Write to [hello@locodeck.example.com](mailto:hello@locodeck.example.com)."));
+  // the footer of every page leads to the status page of an instance that has one
+  const status = JSON.parse((await get("/v1/auth/config", {})).text).site.status_url ?? null;
+  assert.equal(html.includes("This instance names no status page."), !status);
+  for (const [path, { text }] of pages) {
+    assert.equal(/<footer[\s\S]*Status[\s\S]*<\/footer>/.test(text), Boolean(status), path);
+    assert.ok(!text.includes("{{SITE_") && !text.includes("{{/SITE_"), path);
   }
 });
 
@@ -301,7 +314,7 @@ test("the addresses the app had before lead to the pages", { skip: NO_BROWSER },
 
 test("the pages read without JavaScript, and none is wider than a phone", { skip: NO_BROWSER }, async () => {
   const { context, page } = await open("/", { javaScriptEnabled: false, viewport: { width: 360, height: 780 } });
-  for (const path of ["/", "/pricing", "/terms", "/docs", "/docs/rest-api", "/formats/json", "/features/mcp-server", "/compare/simplelocalize", "/blog/icu-plurals-by-language"]) {
+  for (const path of ["/", "/pricing", "/terms", "/privacy", "/docs", "/docs/glossary", "/docs/support", "/docs/rest-api", "/formats/json", "/features/mcp-server", "/compare/simplelocalize", "/blog/icu-plurals-by-language"]) {
     await page.goto(`${BASE}${path}`);
     assert.equal(await page.locator("h1").filter({ visible: true }).count(), 1, path);
     // page scripts are off, but the test can still measure

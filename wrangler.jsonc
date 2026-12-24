@@ -58,9 +58,14 @@
     }
   ],
   "vars": {
-    // most characters of source text machine translation may send to Workers AI per UTC day, for
-    // the whole instance; 0 turns machine translation off
-    "MT_DAILY_CHAR_LIMIT": "300000",
+    // most characters of source text AI translation may send to Workers AI per UTC day, for the projects
+    // of each account and for the whole instance; 0 turns AI translation off. The first keeps one account
+    // from using up the second, which bounds what Workers AI can cost you: about $5 a day at 6,000,000, as a
+    // call that costs more than its characters counts for more of them. The 10,000 neurons it gives
+    // away each day do not reach that far: past them it costs money on the Workers Paid plan, and fails on
+    // the Free plan.
+    "ACCOUNT_MT_DAILY_CHAR_LIMIT": "600000",
+    "MT_DAILY_CHAR_LIMIT": "6000000",
     // most D1 rows (table rows and index entries) REST API and MCP requests may write per UTC day,
     // for each account and for the whole instance; 0 makes the instance read-only. A month at the
     // instance limit stays within the 50 million rows the Workers Paid plan includes. The Free plan
@@ -77,9 +82,9 @@
     // "Turn on bot protection" in site/docs/self-hosting.md
     //
     // Who runs the instance (SITE_OPERATOR, SITE_CONTACT and SITE_COUNTRY, worker/site.ts), its own
-    // address and the hosts it had before (SITE_URL and SITE_OLD_HOSTS) and the address its email
-    // comes from (EMAIL_FROM) are stored with `wrangler secret put` too: they are not secret, but they
-    // name you, and this file is shared
+    // address and the hosts it had before (SITE_URL and SITE_OLD_HOSTS), the address of its status page
+    // (SITE_STATUS_URL) and the one its email comes from (EMAIL_FROM) are stored with `wrangler secret
+    // put` too: they are not secret, but they name you, and this file is shared
     //
     // Google and GitHub (worker/providers.ts) turn on once GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET, or
     // GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, are stored with `wrangler secret put`; see "Turn on

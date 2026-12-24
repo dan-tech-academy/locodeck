@@ -48,7 +48,7 @@ A translator may type `#` for the count, as ICU allows. Flutter would print that
 
 ## Descriptions go along
 
-The `description` in `@nextBus` becomes the description of the key, where translators and agents see it. A key that has one already keeps it, and a new one is cut at 1,000 characters.
+The `description` in `@nextBus` becomes the description of the key, where translators, agents and [AI translation](/docs/ai-translation) see it. A key that has one already keeps it, and a new one is cut at 1,000 characters.
 
 ## What locodeck leaves alone
 

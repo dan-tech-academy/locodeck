@@ -1,6 +1,6 @@
-// A project's settings: its name, filling new strings by machine, API keys, webhooks, who works in
-// it, and the way out. Members of the owner's team see the same page: they read the name, see the
-// people, and leave the project instead of deleting it.
+// A project's settings: its name, its glossary, what AI knows about the app and whether it fills new
+// strings, API keys, webhooks, who works in it, and the way out. Members of the owner's team see the
+// same page: they read the name, see the people, and leave the project instead of deleting it.
 import { api, projectPath, enc } from "../api.js";
 import { forgetProject, getMe, invalidateProject, invalidateProjects, listProjects } from "../session.js";
 import { navigate } from "../router.js";
@@ -293,13 +293,21 @@ const nameTile = (project, id, isOwner) =>
     ? html`<form class="tile set__name" data-name novalidate><label class="t-title" for="${id}">Name</label><input class="t-display" id="${id}" name="name" value="${project.name}" maxlength="200" autocomplete="off" /><button type="submit" class="btn btn--primary" hidden><span>Save</span></button></form>`
     : html`<section class="tile set__name"><h2 class="t-title">Name</h2><p class="t-display">${project.name}</p></section>`;
 
+const glossaryTile = (slug) =>
+  html`<a class="tile tile--lang l-violet set__words" href="#/p/${enc(slug)}/glossary"><h2 class="t-head">Glossary</h2><p class="t-display num" data-words></p></a>`;
+
+export const wordCount = (n) => html`${fmtNumber(n)}<small> ${n === 1 ? "word" : "words"}</small>`;
+
+const aboutTile = (project, id) =>
+  html`<form class="tile set__about" data-about novalidate><label class="t-head" for="${id}">About this app</label><textarea id="${id}" name="about" rows="3" maxlength="500" placeholder="Bus tickets for commuters. Friendly, short sentences." aria-describedby="${id}-why">${project.about}</textarea><div class="set__save"><p class="t-label" id="${id}-why">AI reads this before it translates.</p><button type="submit" class="btn btn--primary" hidden><span>Save</span></button></div></form>`;
+
 const autoTile = (on) =>
   html`<section class="tile tile--lang set__auto ${on ? "l-mint" : "l-off"}" data-auto>${wave(on ? 100 : 0, "xl")}<h2 class="t-head">Auto-fill new strings</h2><div class="row">${switchButton({ checked: on, label: "Auto-fill new strings", size: "xl", cls: "switch--lang" })}<b class="t-title" data-word>${on ? "On" : "Off"}</b></div></section>`;
 
 export async function render(ctx) {
   const { slug } = ctx.params;
   ctx.setTitle("Settings");
-  setHtml(ctx.root, html`${pageBar({ title: "Settings" })}<div class="set" aria-busy="true"><div class="tile bone set__name"></div><div class="tile bone set__auto"></div></div>`);
+  setHtml(ctx.root, html`${pageBar({ title: "Settings" })}<div class="set" aria-busy="true"><div class="tile bone set__name"></div><div class="tile bone set__words"></div><div class="tile bone set__about"></div><div class="tile bone set__auto"></div></div>`);
 
   const loaded = await openProject(ctx);
   if (!loaded) return;
@@ -316,6 +324,8 @@ export async function render(ctx) {
     html`${pageBar({ title: "Settings", before: isOwner ? "" : chip(`${ownerName}’s project`, "big"), actions: html`<span class="chip chip--big mono">${project.slug}${copyButton(project.slug, { label: "Copy the project’s ID", size: "sm" })}</span>` })}
     <div class="set">
       ${nameTile(project, nameId, isOwner)}
+      ${glossaryTile(slug)}
+      ${aboutTile(project, nextId("about"))}
       ${autoTile(project.auto_mt)}
       ${ownedTile({ id: "keys", title: "API keys" })}
       ${ownedTile({ id: "hooks", title: "Webhooks" })}
@@ -325,44 +335,63 @@ export async function render(ctx) {
   );
   const $ = (sel) => ctx.root.querySelector(sel);
 
-  // ---------- name ----------
+  // ---------- name, and what the app is ----------
 
-  const nameForm = $("[data-name]");
-  if (nameForm) {
-    const input = nameForm.elements.name;
-    const save = nameForm.querySelector("button");
+  // A field with a Save of its own, which is there only while something changed. Escape takes back what
+  // was typed. With `leaves`, what was typed is also saved when the page is left, as an open string is.
+  const savedField = (form, { name, needed = false, leaves = false, onSaved = () => {}, failed }) => {
+    const input = form.elements[name];
+    const save = form.querySelector("button");
+    // a text field writes every line break as \n
+    const stored = () => (project[name] || "").replace(/\r\n?/g, "\n");
     const check = () => {
-      save.hidden = !input.value.trim() || input.value.trim() === project.name;
+      const now = input.value.trim();
+      save.hidden = now === stored() || (needed && !now);
     };
     input.addEventListener("input", check, { signal });
+    // while a Save is under way: its text, and the request
+    let sent = null;
+    if (leaves) {
+      const keep = async () => {
+        const now = input.value.trim();
+        if (now === (sent ? sent.text : stored())) return;
+        await sent?.answer.catch(() => {});
+        api(projectPath(slug), { method: "PATCH", body: { [name]: now } }).then(
+          () => invalidateProject(slug),
+          // whoever deleted the project or logged out has left more than this
+          (err) => [401, 403, 404].includes(err.status) || toastError(err, failed),
+        );
+      };
+      signal.addEventListener("abort", keep, { once: true });
+    }
     input.addEventListener(
       "keydown",
       (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit();
         if (e.key !== "Escape") return;
-        input.value = project.name;
+        input.value = stored();
         check();
       },
       { signal },
     );
-    nameForm.addEventListener(
+    form.addEventListener(
       "submit",
       async (e) => {
         e.preventDefault();
-        const name = input.value.trim();
+        const now = input.value.trim();
         if (save.hidden || save.dataset.busy) return;
         setBusy(save, true, "Saving");
         try {
-          await api(projectPath(slug), { method: "PATCH", body: { name } });
-          project.name = name;
+          sent = { text: now, answer: api(projectPath(slug), { method: "PATCH", body: { [name]: now } }) };
+          await sent.answer;
+          project[name] = now;
           invalidateProject(slug);
-          invalidateProjects();
-          if (!signal.aborted) {
-            ctx.setTitle("Settings", name);
-            announce("Saved");
-          }
+          onSaved(now);
+          if (!signal.aborted) announce("Saved");
         } catch (err) {
-          if (!signal.aborted) toastError(err, "Didn’t rename");
+          if (!signal.aborted || leaves) toastError(err, failed);
         } finally {
+          sent = null;
           setBusy(save, false);
           check();
           if (save.hidden && document.activeElement === document.body) input.focus({ preventScroll: true });
@@ -370,7 +399,27 @@ export async function render(ctx) {
       },
       { signal },
     );
+  };
+  if (isOwner) {
+    savedField($("[data-name]"), {
+      name: "name",
+      needed: true,
+      failed: "Didn’t rename",
+      onSaved: (name) => {
+        invalidateProjects();
+        if (!signal.aborted) ctx.setTitle("Settings", name);
+      },
+    });
   }
+  savedField($("[data-about]"), { name: "about", leaves: true, failed: "Didn’t save" });
+
+  // ---------- glossary ----------
+
+  // the tile leads there even when they could not be counted
+  const countWords = async () => {
+    const res = await api(projectPath(slug, "/glossary"), { signal }).catch(() => null);
+    if (res && !signal.aborted) setHtml($("[data-words]"), wordCount(res.data.length));
+  };
 
   // ---------- filling new strings ----------
 
@@ -532,5 +581,5 @@ export async function render(ctx) {
   }, { signal });
   shutEnd(false);
 
-  await Promise.all([keys.load(), hooks.load(), loadPeople()]);
+  await Promise.all([countWords(), keys.load(), hooks.load(), loadPeople()]);
 }

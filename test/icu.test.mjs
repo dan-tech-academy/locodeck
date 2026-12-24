@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { extractPluralBlocks, extractVars, formatIcu, otherCases, usableAnswer, validateIcu } from "../worker/icu.ts";
+import { extractPluralBlocks, extractVars, formatIcu, otherCases, validateIcu } from "../worker/icu.ts";
 import { qaPair } from "../worker/qa.ts";
 
 // Locodeck.t of the SDK, for a text and its values in a language. The page it runs in is empty.
@@ -54,19 +54,19 @@ const LONG_STANDING = [
   ["{count, plural, one {# file} other {# files}}", ["count"], "2 files"],
   ["{count,plural,one{# file}other{# files}}", ["count"], "2 files"],
   ["{ count , plural , =2 {both} other {#} } of {name}", ["count", "name"], "both of Ana"],
-  ["{count, plural, =2 {l'{name}} other {l'ami}}", ["count"], "l'Ana"],
-  ["{count, plural, one {'{name}' has # file} other {'{name}' has # files}}", ["count"], "'Ana' has 2 files"],
-  ["{n, plural, one {'#'# of l'{name}} other {#}}", ["n"], "#1 of l'Ana"],
-  ["{n, plural, one {{name}: '{' '}'} other {{file}}}", ["n"], "Ana: '{' '}'"],
+  ["{count, plural, =2 {l'{name}} other {l'ami}}", ["count", "name"], "l'Ana"],
+  ["{count, plural, one {'{name}' has # file} other {'{name}' has # files}}", ["count", "name"], "'Ana' has 2 files"],
+  ["{n, plural, one {'#'# of l'{name}} other {#}}", ["n", "name"], "#1 of l'Ana"],
+  ["{n, plural, one {{name}: '{' '}'} other {{file}}}", ["file", "n", "name"], "Ana: '{' '}'"],
   ["{n, plural, one {a} few {b} many {c} two {d} zero {e} other {f}}", ["n"], "a"],
   ["{n, plural, ein {x} other {y}}", ["n"], "y"],
   ["{gone, plural, one {# x} other {# y}} {name}", ["gone", "name"], "{gone, plural, one {# x} other {# y}} Ana"],
   ["{n, plural}", [], "{n, plural}"],
   ["{n, plural, other {'{'} few {'}'} one {x}}", ["n"], "x"],
   ["{who, select, he {He} other {They}} {name}", ["name", "who"], "{who, select, he {He} other {They}} Ana"],
-  ["{who,select,he{He likes {name}}other{They like '{name}'}}", ["who"], "{who,select,he{He likes Ana}other{They like 'Ana'}}"],
+  ["{who,select,he{He likes {name}}other{They like '{name}'}}", ["name", "who"], "{who,select,he{He likes Ana}other{They like 'Ana'}}"],
   ["{who, select, a_1 {x}, other {y}} l'{name}", ["name", "who"], "{who, select, a_1 {x}, other {y}} l'Ana"],
-  ["{who, select, il {l'{name}} other {{count, plural, other {# x}}}}", ["count", "who"], "{who, select, il {l'Ana} other {2 x}}"],
+  ["{who, select, il {l'{name}} other {{count, plural, other {# x}}}}", ["count", "name", "who"], "{who, select, il {l'Ana} other {2 x}}"],
   ["{g, select}", [], "{g, select}"],
   ["{gone, selectordinal, один {#-й} other {#-й}} l'{name}", ["gone", "name"], "{gone, selectordinal, один {#-й} other {#-й}} l'Ana"],
 ];
@@ -114,7 +114,7 @@ test("a quoted brace is a brace where the braces do not work out otherwise", () 
     ["It''s '{{' for l'{name}", ["name"], "It's {{ for l'Ana"],
     ["'{''{' for {name}", ["name"], "{'{ for Ana"],
     ["{n, plural, one {'{' # '#'} other {'}'}}", ["n"], "{ 1 #"],
-    ["{n, plural, offset:1 one {'{#' #} other {# '{' '#' {name}}}", ["n"], "0 { # Ana"],
+    ["{n, plural, offset:1 one {'{#' #} other {# '{' '#' {name}}}", ["n", "name"], "0 { # Ana"],
   ]) {
     validateIcu(text);
     assert.deepEqual(extractVars(text), vars, text);
@@ -151,25 +151,8 @@ test("reading a long hostile text takes no time", () => {
   for (const text of ["{a,select,b{".repeat(8000) + "}}".repeat(8000), "{a,plural,other{".repeat(6000) + "}}".repeat(6000), "'{".repeat(50_000), "''{".repeat(30_000), `{a,select,${"b ".repeat(50_000)}{x}}`, "<x ".repeat(30_000), `<x${' a="{"'.repeat(15_000)}`, '<g id="1">'.repeat(10_000), "</g>".repeat(25_000)]) {
     const start = performance.now();
     qaPair(text, text, "ar");
-    usableAnswer(text, text);
     assert.ok(performance.now() - start < 2000, `${text.slice(0, 20)} took ${Math.round(performance.now() - start)} ms`);
   }
-});
-
-// ---------- machine translation ----------
-
-test("an answer of the model that no app could show counts as none", () => {
-  for (const text of ["Xin chào {name}", "{n, plural, =0 {không} one {một} other {# xe}}", "l'{name}"]) assert.equal(usableAnswer(text, text), text);
-  for (const text of [undefined, "", "{name", "{count, plural, one {%d x} other}", "{n, plural, eins {x} other {y}}", "{n, plural, one {x} andere {y}}", "{n, selectordinal, erste {x} other {y}}", "{g, select, er {x} sie {y}}"]) {
-    assert.equal(usableAnswer(text, "Hello"), "", String(text));
-  }
-  // the tags have to be those of the source, in any order
-  const source = 'Hi <g id="1">you</g> <x id="2"/>';
-  assert.equal(usableAnswer('<x id="2"/> <g id="1">bạn</g> ơi', source), '<x id="2"/> <g id="1">bạn</g> ơi');
-  for (const text of ["Chào bạn", 'Chào <g id="1">bạn</g> <x id="2"/ >', 'Chào <g id="1">bạn <x id="2"/>', 'Chào <g id="1">bạn</g> <x id="3"/>']) {
-    assert.equal(usableAnswer(text, source), "", text);
-  }
-  assert.equal(usableAnswer('Chào <x id="1"/>', "Hi"), "");
 });
 
 // ---------- checks ----------
@@ -239,4 +222,13 @@ test("a check names a plural form that no language has", () => {
   assert.deepEqual(found("{n, plural, one {# file} other {# files}}", "{n, plural, eins {# Datei} other {# Dateien}}", "de"), ["unknown_plural_form eins", "missing_plural_form one"]);
   assert.deepEqual(found("{n, plural, =0 {no} one {# file} other {# files}}", "{n, plural, =0 {no} other {# files}}", "vi"), []);
   assert.deepEqual(found("{n}", "{n, selectordinal, один {#-й} other {#-й}}", "ru"), ["unknown_plural_form один"]);
+});
+
+test("placeholders count wherever they stand: in the cases of a plural or outside of it", () => {
+  const source = "{who} sent you {n, plural, one {a ticket} other {# tickets}}";
+  assert.deepEqual(found(source, "{n, plural, other {{who} gửi bạn # vé}}", "vi"), []);
+  assert.deepEqual(found(source, "{n, plural, other {Bạn có # vé}}", "vi"), ["missing_placeholder {who}"]);
+  assert.deepEqual(found("{n, plural, one {{who} left} other {# left}}", "{n, plural, other {# đã đi}}", "vi"), ["missing_placeholder {who}"]);
+  // {He} is a text and no placeholder
+  assert.deepEqual(found("{who, select, he {He} other {They}} left", "{who, select, he {Anh} other {Họ}} đã đi", "vi"), []);
 });

@@ -447,55 +447,28 @@ const CELLS_CHANGE = `SELECT COALESCE(SUM(CASE WHEN t.id IS NULL THEN c.inserts 
         FROM json_each(?1)) c
   LEFT JOIN translations t ON t.key_id = c.key_id AND t.language_id = c.language_id`;
 
-// The account's total after a write moves it by `delta` words, or NULL when the write grows its
-// texts (`growth` above 0) and the new total would pass `allowed` (NULL: unlimited). words_used is
-// NOT NULL, so the NULL aborts the statement and with it the write's whole batch, which D1 runs as
-// one transaction: nothing of the write is stored. The guard sees the total as the batch runs, so
-// requests that run at the same time cannot pass the limit together.
-const guardedTotal = (delta: string, growth: string, allowed: string) =>
-  `CASE WHEN ${allowed} IS NOT NULL AND ${growth} > 0 AND account_plans.words_used + ${delta} > ${allowed} THEN NULL
-        ELSE max(0, account_plans.words_used + ${delta}) END`;
-
 /**
  * The statement that moves the account's total by the delta a write makes (CELLS_CHANGE), for the
- * start of the write's batch, before its cells change. It aborts the batch when the write grows its
- * texts and would take the total past `allowed`, the plan's limit from checkWords (null: unlimited).
+ * start of the write's batch, before its cells change. When the write grows its texts and would take
+ * the total past `allowed`, the plan's limit (null: unlimited), it sets words_used to NULL. That column
+ * is NOT NULL, so this aborts the statement and with it the whole batch, which D1 runs as one
+ * transaction: nothing of the write is stored. The guard sees the total as the batch runs, so requests
+ * that run at the same time cannot pass the limit together.
  */
 export function wordsDeltaStatement(db: D1Database, ownerId: string, cells: WordsCell[], allowed: number | null): D1PreparedStatement {
   return db
     .prepare(
-      `UPDATE account_plans SET words_used = ${guardedTotal("d.delta", "d.growth", "?3")}
+      `UPDATE account_plans SET words_used = CASE
+         WHEN ?3 IS NOT NULL AND d.growth > 0 AND account_plans.words_used + d.delta > ?3 THEN NULL
+         ELSE max(0, account_plans.words_used + d.delta) END
        FROM (${CELLS_CHANGE}) AS d
        WHERE account_plans.user_id = ?2`,
     )
     .bind(JSON.stringify(cells), ownerId, allowed);
 }
 
-/**
- * For machine translation that fills an empty translation: adds `words` to the account's total
- * when the cell is still missing or empty as the batch runs, which is exactly when the fill that
- * follows it in the batch writes. An empty text has no words, so the fill grows the text by all of
- * them. Like wordsDeltaStatement, it aborts the batch when the total would pass `allowed` (null:
- * unlimited).
- */
-export function fillWordsStatement(
-  db: D1Database,
-  ownerId: string,
-  keyId: string,
-  languageId: string,
-  words: number,
-  allowed: number | null,
-): D1PreparedStatement {
-  return db
-    .prepare(
-      `UPDATE account_plans SET words_used = ${guardedTotal("?1", "?1", "?5")}
-       WHERE user_id = ?2 AND NOT EXISTS (SELECT 1 FROM translations WHERE key_id = ?3 AND language_id = ?4 AND text <> '')`,
-    )
-    .bind(words, ownerId, keyId, languageId, allowed);
-}
-
-// Whether a batch failed because the words guard of wordsDeltaStatement or fillWordsStatement
-// refused it, in which case nothing of it was written.
+// Whether a batch failed because the words guard of wordsDeltaStatement refused it, in which case
+// nothing of it was written.
 export function wordsLimitAborted(e: unknown): boolean {
   return /NOT NULL constraint failed: account_plans\.words_used/.test(e instanceof Error ? e.message : String(e));
 }

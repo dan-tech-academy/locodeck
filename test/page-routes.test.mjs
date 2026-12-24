@@ -12,6 +12,10 @@ registerHooks({
   load: (url, context, next) => (/\.(html|md)$/.test(url) ? { format: "module", shortCircuit: true, source: `export default ${JSON.stringify(readFileSync(new URL(url), "utf8"))}` } : next(url, context)),
 });
 const { pageRoutes, prefersMarkdown } = await import("../worker/pages/routes.ts");
+const { siteLibrary } = await import("../worker/pages/content.ts");
+const { pageDocument, notFoundDocument } = await import("../worker/pages/templates.ts");
+const { appPageDocument } = await import("../worker/pages/app-pages.ts");
+const { llmsFullTxt, llmsTxt, pageMarkdown } = await import("../worker/pages/machine.ts");
 const { productPrices } = await import("../worker/polar.ts");
 const { decimalAmount } = await import("../public/js/plans.js");
 
@@ -44,11 +48,58 @@ test("at another host the pages name the address to keep, and ask not to be list
 test("the settings show as text, never as markup", async () => {
   const bad = `</script><script>alert(1)</script>"'><img src=x onerror=alert(1)>`;
   const env = { SITE_OPERATOR: bad, SITE_CONTACT: bad, SITE_COUNTRY: bad };
-  for (const path of ["/", "/pricing", "/terms", "/privacy", "/docs/cli", "/blog/icu-plurals-by-language", "/nothing"]) {
-    const { text } = await get(path, env);
-    assert.ok(!text.includes("<script>alert") && !text.includes("<img src=x"), path);
+  for (const path of ["/", "/pricing", "/terms", "/privacy", "/docs/cli", "/docs/support", "/docs/support.md", "/blog/icu-plurals-by-language", "/nothing"]) {
+    const { status, text } = await get(path, env);
+    if (path.endsWith(".md")) assert.ok(text.includes(`\`${bad}\``), "Markdown has it as code");
+    else assert.ok(!text.includes("<script>alert") && !text.includes("<img src=x"), path);
+    assert.equal(status, path === "/nothing" ? 404 : 200, path);
   }
   assert.ok((await get("/terms", env)).text.includes("&lt;img src=x"), "the terms show who they are with");
+});
+
+test("the support page has the address and the status page of the instance, or says that there is none", () => {
+  const CONFIG = { signup: { turnstile: null }, email_code: false, providers: [] };
+  const owner = (contact, status_url) => ({ origin: NOW, site: { operator: "Ana Example", contact, country: null, status_url } });
+  const forms = (who) => {
+    const library = siteLibrary(who);
+    const page = library.at("/docs/support");
+    return { html: pageDocument(page, library, who), md: pageMarkdown(page, library, who), full: llmsFullTxt(library, who), llms: llmsTxt(library, who), all: library.pages.map(({ body }) => body).join("\n") };
+  };
+  const status = "https://status.locodeck.example.com/";
+
+  const both = forms(owner("help@locodeck.example.com", status));
+  assert.ok(both.html.includes('<a class="link" href="mailto:help@locodeck.example.com">help@locodeck.example.com</a>'));
+  assert.ok(both.html.includes(`<a class="link" href="${status}">status.locodeck.example.com</a>`));
+  for (const text of [both.md, both.full]) {
+    assert.ok(text.includes("Write to [help@locodeck.example.com](mailto:help@locodeck.example.com)."));
+    assert.ok(text.includes(`[status.locodeck.example.com](${status})`));
+    assert.doesNotMatch(text, /This instance names no/);
+  }
+  assert.ok(both.llms.includes(`: ${status}\n- All pages below`), "llms.txt names the status page");
+
+  // nothing of the instance before stays: the pages are kept from one request to the next
+  const none = forms(owner(null, null));
+  for (const text of [none.html, none.md, none.full]) {
+    assert.match(text, /This instance names no address for support\. Ask whoever runs it\./);
+    assert.match(text, /This instance names no status page\./);
+    assert.doesNotMatch(text, /mailto:|help@|status\.locodeck\.example/);
+  }
+  assert.doesNotMatch(none.llms, /[Ss]tatus page/);
+  for (const { all, llms } of [both, none]) assert.doesNotMatch(`${all}${llms}`, /\{\{[#^/]?SITE_/);
+
+  // an address with letters that Markdown reads as markup is still one
+  const odd = forms(owner("__help_@locodeck.example.com", "https://locodeck.example.com/up_(now)/"));
+  assert.ok(odd.html.includes('href="mailto:__help_@locodeck.example.com"'));
+  assert.ok(odd.html.includes('href="https://locodeck.example.com/up_%28now%29/"'));
+
+  // the link stands at the end of every page, and only where there is a status page
+  const ends = (who) => {
+    const library = siteLibrary(who);
+    const documents = [...["/", "/pricing", "/terms", "/privacy"].map((path) => appPageDocument(path, who, CONFIG, null)), pageDocument(library.at("/docs/cli"), library, who), notFoundDocument(who)];
+    return documents.map((text) => /<footer[\s\S]*<\/footer>/.exec(text)[0]);
+  };
+  for (const foot of ends(owner(null, status))) assert.equal(foot.split(`href="${status}">Status</a>`).length, 2);
+  for (const foot of [...ends(owner(null, null)), ...ends(owner(null, undefined))]) assert.ok(!foot.includes("Status"));
 });
 
 test("an instance that does not say who runs it has none of the pages", async () => {

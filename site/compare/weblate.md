@@ -23,7 +23,8 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 
 - Commits straight to your Git repository
 - Any number of translators at one price
-- A glossary, translation memory and a long list of quality checks
+- Translation memory and a long list of quality checks
+- Backups of a single project that you can put back
 - Many more file formats, such as YAML, RESX, Java properties and Qt
 - Free hosting for public open source projects, on request
 
@@ -34,12 +35,16 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 | What counts | Words in every language, and people | Strings in every language, source included |
 | License | MIT | GPLv3 or later |
 | Self-hosting | Free, on your Cloudflare account | Free, on your own server; support is optional |
-| AI translation | m2m100 built in, a small open model that sees the text alone | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
-| MCP server | 15 tools | None found in its docs; a community project has one |
+| AI translation | Built in: Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
+| MCP server | 17 tools | None found in its docs; a community project has one |
 | In-context editing | Yes | None found in its docs; screenshots and nearby strings show context |
 | QA checks | Placeholders, plural forms, braces, spaces, length | Many more, for each format, with some automatic fixes |
-| Glossary and memory | No | Both |
+| Glossary | Every plan, up to 500 words | Yes |
+| Translation memory | No | Yes |
 | Git | A CLI and a GitHub Actions workflow that opens pull requests | Built in |
+| Support | Email on every plan, within 2 working days; no SLA | Priority email on Hosted Weblate; paid plans for your own server |
+| [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.weblate.org/) |
+| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | Automatic on Hosted Weblate; one project can be saved and put back |
 | Single sign-on | No | On dedicated or self-hosted instances |
 
 The Weblate price takes 5 words for each string: 100,000 words are then 20,000 strings, more than the €47 plan holds. Its yearly price is €700, before VAT. locodeck costs $378 or $1,512 by the year.
@@ -57,6 +62,7 @@ Weblate commits translations to your repository, so the newest files are already
 - [Quality checks](https://docs.weblate.org/en/latest/user/checks.html)
 - [Glossary](https://docs.weblate.org/en/latest/user/glossary.html) and [translation memory](https://docs.weblate.org/en/latest/admin/memory.html)
 - [License](https://docs.weblate.org/en/latest/contributing/license.html)
+- Read on 24 December 2026: support on the pricing page, [status page](https://status.weblate.org/), [backups](https://docs.weblate.org/en/latest/admin/backup.html)
 
 ## Questions
 

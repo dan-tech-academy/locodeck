@@ -11,22 +11,14 @@ import {
   DELETED_ACCOUNT,
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
+import { autoTranslate } from "../auto-translate.ts";
 import { deleteKeys, deleteNotedImages } from "../deletion.ts";
-import { usableAnswer, validateIcu } from "../icu.ts";
+import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
-import { chargeWork, mtChars, refundMt, reserveMt, workUnits } from "../limits.ts";
-import {
-  billingEnabled,
-  countWords,
-  fillWordsStatement,
-  getAccountPlan,
-  refundCredits,
-  releaseWords,
-  reserveCredits,
-  wordsAccount,
-  wordsLimitAborted,
-} from "../plans.ts";
+import { chargeWork, workUnits } from "../limits.ts";
+import { releaseWords, wordsAccount } from "../plans.ts";
+import { forgetGlossaryLanguage } from "./glossary.ts";
 import type { Bindings, Variables } from "../types.ts";
 import {
   err,
@@ -185,6 +177,7 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
       )
       .bind(lang.id),
     c.env.DB.prepare("DELETE FROM translations WHERE language_id = ?").bind(lang.id),
+    ...forgetGlossaryLanguage(c.env.DB, lang),
     c.env.DB.prepare("DELETE FROM languages WHERE id = ?").bind(lang.id),
   ]);
   return json({ ok: true });
@@ -645,7 +638,7 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   if (changed && text !== "" && project.auto_mt && c.env.AI && canTranslate) {
     const base = await getBaseLanguage(c.env.DB, project.id);
     if (base.id === lang.id) {
-      c.executionCtx.waitUntil(autoTranslateKey(c.executionCtx, c.env, project, keyRow.id, key, namespace, base));
+      c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, [keyRow.id], base));
     }
   }
   return json({ ok: true, changed });
@@ -656,9 +649,8 @@ catalogRoutes.put("/:slug/translations", async (c) => {
 const BATCH_MAX_ITEMS = 500;
 // each language and namespace in a batch is reported, and announced to webhooks, on its own
 const BATCH_MAX_GROUPS = 10;
-// Base-language edits in a batch are machine translated after the response, like single edits,
-// within the time a request keeps running in the background: at most this many model calls, one
-// per empty translation.
+// Base-language edits in a batch are machine translated after the response, like single edits, within
+// the time a request keeps running in the background: at most this many texts, one per empty translation.
 export const BATCH_AUTO_MT_CALLS = 40;
 
 type BatchItem = { key: string; namespace: string; language: string; text: string };
@@ -781,8 +773,8 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
   if (project.auto_mt && c.env.AI && hasScope(a, "translate") && base && targets > 0) {
     const keyIdOf = (it: BatchItem) => keyIds.get(JSON.stringify([it.namespace, it.key]))!;
     const changed = ordered.filter((it, i) => it.language === base.tag && it.text !== "" && outcomes[i] !== "unchanged");
-    // the model calls go to empty translations, read after this batch wrote its own: a key whose
-    // other languages are all filled needs none
+    // only empty translations are filled, read after this batch wrote its own: a key whose other
+    // languages are all filled needs nothing
     const targetIds = JSON.stringify(languages.filter((l) => !l.is_base).map((l) => l.id));
     const filled = new Map<string, number>();
     for (let i = 0; i < changed.length; i += D1_LIST_CHUNK) {
@@ -797,137 +789,23 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
       for (const r of rows.results ?? []) filled.set(r.key_id, r.n);
     }
     const queued: BatchItem[] = [];
-    let calls = 0;
+    let texts = 0;
     let skipped = 0;
     for (const it of changed) {
       const empty = targets - (filled.get(keyIdOf(it)) ?? 0);
       if (empty <= 0) continue;
-      if (calls + empty > BATCH_AUTO_MT_CALLS) {
+      if (texts + empty > BATCH_AUTO_MT_CALLS) {
         skipped++;
         continue;
       }
-      calls += empty;
+      texts += empty;
       queued.push(it);
     }
     autoMt = { queued_keys: queued.length, skipped_keys: skipped };
-    if (queued.length) {
-      const env = c.env;
-      const ctx = c.executionCtx;
-      ctx.waitUntil(
-        (async () => {
-          for (const it of queued) {
-            await autoTranslateKey(ctx, env, project, keyIdOf(it), it.key, it.namespace, base);
-          }
-        })(),
-      );
-    }
+    if (queued.length) c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, queued.map(keyIdOf), base));
   }
   return json({ results, auto_mt: autoMt });
 });
-
-async function autoTranslateKey(ctx: ExecutionContext, env: Bindings, project: import("../core.ts").Project, keyId: string, key: string, namespace: string, base: import("../core.ts").Language): Promise<void> {
-  try {
-    // one read for the base text and every translation of the key, so that a key costs two
-    // queries plus a few per translation it fills, whatever the number of languages: a request
-    // has a limited number of D1 queries, and the background work shares them. A translation saved
-    // after this read is safe: the write below fills only a translation that is still empty.
-    const rows = await env.DB
-      .prepare("SELECT id, language_id, text FROM translations WHERE key_id = ?")
-      .bind(keyId)
-      .all<{ id: string; language_id: string; text: string }>();
-    const byLanguage = new Map((rows.results ?? []).map((r) => [r.language_id, r]));
-    const src = byLanguage.get(base.id);
-    if (!src || src.text === "") return;
-    const targets = await env.DB
-      .prepare("SELECT id, tag FROM languages WHERE project_id = ? AND is_base = 0")
-      .bind(project.id)
-      .all<{ id: string; tag: string }>();
-    // With plans on, each language costs the project owner's AI credits, one per source word, taken
-    // before the model call, and the words of the output must fit the owner's plan. Running out of
-    // either stops the work quietly: the remaining languages stay missing like any other
-    // untranslated string. The words are checked against one read of the account before each fill,
-    // and the fill's batch holds the limit exactly (fillWordsStatement). Without plans no words are
-    // counted: the fill stores NULL words, as every write does then.
-    const account = billingEnabled(env) ? await getAccountPlan(env.DB, env, project.owner_id) : null;
-    const credits = account ? countWords(src.text, base.tag) : 0;
-    // the owner's words limit, null when unlimited or without plans
-    const allowed = account?.limits.words ?? null;
-    let wordsUsed = account?.words_used ?? 0;
-    const srcLang = base.tag.split("-")[0].toLowerCase();
-    for (const t of targets.results ?? []) {
-      const existing = byLanguage.get(t.id);
-      if (existing && existing.text !== "") continue;
-      const held = account ? await reserveCredits(env.DB, account, credits) : null;
-      if (account && !held) return;
-      // whether the translation was stored: credits pay for nothing else
-      let kept = false;
-      try {
-        // the instance-wide daily cap (worker/limits.ts): once today's allowance is used up, the
-        // remaining languages stay missing like any other untranslated string
-        const reservation = await reserveMt(env, mtChars(src.text));
-        if (!reservation) return;
-        try {
-          let mtText = "";
-          try {
-            const result = (await env.AI!.run("@cf/meta/m2m100-1.2b", {
-              text: src.text,
-              source_lang: srcLang,
-              target_lang: t.tag.split("-")[0].toLowerCase(),
-            })) as { translated_text?: string };
-            // a text that no app could show is as good as none: the language stays missing
-            mtText = usableAnswer(result?.translated_text, src.text);
-          } finally {
-            if (!mtText) await refundMt(env, reservation, reservation.chars);
-          }
-          if (!mtText) continue;
-          const words = account ? countWords(mtText, t.tag) : null;
-          if (words !== null && allowed !== null && words > 0 && wordsUsed + words > allowed) return;
-          // atomic conditional upsert: never overwrite a translation that became
-          // non-empty after the initial missing check (a translator saving during
-          // machine generation). It returns the row it wrote, which is another
-          // request's when that one inserted the empty translation meanwhile.
-          const writeAt = nowIso();
-          const fill = env.DB
-            .prepare(
-              `INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words) VALUES (?, ?, ?, ?, 'translated', 1, ?, ?)
-               ON CONFLICT(key_id, language_id) DO UPDATE SET text = excluded.text, words = excluded.words, state = 'translated', mt = 1, updated_at = excluded.updated_at WHERE translations.text = ''
-               RETURNING id`,
-            )
-            .bind(existing?.id ?? uuid(), keyId, t.id, mtText, writeAt, words);
-          // with plans on, the owner's words grow in the same transaction, exactly when the fill
-          // writes; a fill that would pass the limit aborts there, and the work stops
-          let results: D1Result<{ id: string }>[];
-          try {
-            results = await env.DB.batch<{ id: string }>(
-              words !== null ? [fillWordsStatement(env.DB, project.owner_id, keyId, t.id, words, allowed), fill] : [fill],
-            );
-          } catch (e) {
-            if (words !== null && wordsLimitAborted(e)) return;
-            throw e;
-          }
-          const written = results[results.length - 1]?.results?.[0];
-          if (!written) continue;
-          kept = true;
-          wordsUsed += words ?? 0;
-          // stamp history with the upsert time so it cannot appear newer than a
-          // human edit that landed between the upsert and this insert
-          await env.DB
-            .prepare("INSERT INTO translation_history (id, translation_id, old_text, new_text, actor_type, actor_id, created_at) VALUES (?, ?, ?, ?, 'machine', NULL, ?)")
-            .bind(uuid(), written.id, existing?.text ?? null, mtText, writeAt)
-            .run();
-          fireWebhooks(ctx, env, project, "translation.updated", { key, namespace, language: t.tag, text: mtText, state: "translated" });
-        } catch {
-          // best effort per language
-        }
-      } finally {
-        // the credits of a language that got no stored translation go back
-        if (held && !kept) await refundCredits(env.DB, held, credits);
-      }
-    }
-  } catch {
-    // auto-MT must never fail the originating request
-  }
-}
 
 // ---------- review workflow ----------
 

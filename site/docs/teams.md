@@ -4,7 +4,7 @@ description: Invite people with a link, see what members can and cannot do, and 
 heading: Bring people. Keep the keys.
 label: Teams and accounts
 summary: Invites, roles, seats, sign-in, passwords.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/plans-and-limits, /docs/review-and-qa, /pricing
 ---
 
@@ -24,7 +24,7 @@ To leave a project, choose Leave project in its settings or Leave in its menu on
 
 ## What members can do
 
-There is one role, member. A member does everything in your project that you do: keys, languages, translations, files, AI translation, screenshots, webhooks, API keys, and approving `locodeck login --project`. Four things stay with the owner:
+There is one role, member. A member does everything in your project that you do: keys, languages, translations, the glossary, files, AI translation, screenshots, webhooks, API keys, and approving `locodeck login --project`. Four things stay with the owner:
 
 - renaming the project
 - deleting it
@@ -111,5 +111,6 @@ These stay:
 - Polar's records of past payments, which it has to keep as the seller. They go without your email and billing address, and without your name unless you gave a tax ID.
 - Your deleted ID, for 30 days, so that a payment that arrives late ends at once too.
 - Login codes asked for your address, for the rest of their 24 hours.
+- The [backups of the database](/docs/support#what-the-backups-can-bring-back), which hold everything as it was for up to 30 days. They are there for a failure of the service.
 
 You can sign up again with the same address. That account starts empty.

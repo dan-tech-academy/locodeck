@@ -13,7 +13,7 @@ import { join } from "node:path";
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
 const { catalogLanguages, detectLanguage } = await import("../public/js/views/io.js");
-const { fillLanguage, placeholdersOf, slipText, withHoles } = await import("../public/js/views/shared.js");
+const { fillLanguage, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -143,7 +143,8 @@ test("what a check found is said in a few words", () => {
 
 // Plays POST /translate for a namespace: `strings` holds what the model makes of each one that is
 // missing, "ok", "broken" or "error". `asked` lists the keys that each call sent to the model.
-function translating(t, strings) {
+// `meanwhile` hears of each call before the answer, as someone else who is at work there.
+function translating(t, strings, meanwhile = () => {}) {
   const missing = new Map(Object.entries(strings));
   const asked = [];
   globalThis.localStorage = { getItem: () => null };
@@ -153,12 +154,14 @@ function translating(t, strings) {
     const page = [...missing.keys()].filter((key) => !skip_keys.includes(key)).slice(0, limit);
     asked.push(page);
     if (asked.length > 50) throw new Error("it goes round and round");
+    meanwhile(page, missing);
     if (missing.get(page[0]) === "error") {
       return Response.json({ error: { code: "mt_unavailable", message: "Machine translation backend failed", details: { key: page[0] } } }, { status: 502 });
     }
-    const failed_keys = page.filter((key) => missing.get(key) !== "ok");
-    for (const key of page) if (missing.get(key) === "ok") missing.delete(key);
-    return Response.json({ translated: page.length - failed_keys.length, failed_keys, deferred_keys: [], remaining_missing: missing.size });
+    const own = page.filter((key) => missing.has(key));
+    const failed_keys = own.filter((key) => missing.get(key) !== "ok");
+    for (const key of own) if (missing.get(key) === "ok") missing.delete(key);
+    return Response.json({ translated: own.length - failed_keys.length, failed_keys, deferred_keys: [], remaining_missing: missing.size });
   });
   return { asked, missing };
 }
@@ -176,6 +179,17 @@ test("filling a language gets past the strings that the model cannot do, and ask
   assert.deepEqual(steps, [0, 8, 7, 0]);
 });
 
+test("filling a language goes on when someone else fills it at the same time", async (t) => {
+  // the first two pages are done by the other one while the model is at them
+  const { asked, missing } = translating(t, keysOf(45, "ok", "a"), (page, all) => asked.length < 3 && page.forEach((key) => all.delete(key)));
+  assert.equal(await fillLanguage("app", "vi", { missing: 45, only: "default" }), 0);
+  assert.deepEqual([missing.size, asked.length], [0, 5]);
+  // strings that nobody can do are asked for once more and no longer
+  const stuck = translating(t, { a: "gone" }, (page) => (page.length = 0));
+  await fillLanguage("app", "vi", { only: "default" });
+  assert.deepEqual([stuck.missing.size, stuck.asked.length], [1, 2]);
+});
+
 test("one string that stops the model does not stop the others, and a model that is down does", async (t) => {
   const one = translating(t, { bad: "error", good: "ok" });
   assert.equal(await fillLanguage("app", "vi", { only: "default" }), 1);
@@ -183,6 +197,25 @@ test("one string that stops the model does not stop the others, and a model that
   const down = translating(t, keysOf(30, "error", "a"));
   await assert.rejects(fillLanguage("app", "vi", { only: "default" }), { code: "mt_unavailable", status: 502 });
   assert.equal(down.asked.length, 2);
+});
+
+test("a daily limit says what is used up and by whom, and AI is not taken for changes", async () => {
+  const resets_at = "2026-12-25T00:00:00.000Z";
+  const time = new Date(resets_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const refused = (scope, limit) => mtErrorMessage(apiError("Paused until 00:00 UTC.", "quota_exceeded", 429, { metric: "mt_characters", scope, limit, used: limit, resets_at }));
+  assert.deepEqual(refused("account", 600_000), { title: "Enough AI for today", detail: `This project’s account has used its 600,000 characters. More at ${time}.` });
+  assert.deepEqual(refused("instance", 6_000_000), { title: "Enough AI for today", detail: `This server has used its 6,000,000 characters. More at ${time}.` });
+
+  // the budget of database rows answers with the same code and scopes: this is what the server says
+  const { checkWriteBudget } = await import("../worker/limits.ts");
+  const db = { prepare: () => ({ bind: () => ({ all: async () => ({ results: [{ metric: "rows", used: 10 }, { metric: "rows:user:u1", used: 10 }] }) }) }) };
+  for (const env of [{ ACCOUNT_DAILY_WRITE_LIMIT: "10" }, { DAILY_WRITE_LIMIT: "10" }]) {
+    const err = await checkWriteBudget(db, env, { type: "user", userId: "u1" }).then(() => null, (e) => e);
+    assert.equal(err?.code, "quota_exceeded");
+    const { title, detail } = mtErrorMessage(err);
+    assert.equal(title, "Enough changes for today");
+    assert.ok(detail.startsWith(err.message), detail);
+  }
 });
 
 test("a String Catalog tells its languages, as the project names them", () => {
@@ -923,6 +956,122 @@ test("a webhook says what it hears about in the words of its form", async () => 
   assert.equal(heard(["translation.updated"]), "Text changes");
   assert.equal(heard(["translate.completed", "key.created", "translation.updated"]), "Text changes, key added, AI done");
   assert.equal(heard(["translation.updated", "key.created", "key.updated", "key.deleted", "import.completed", "translate.completed"]), "Every change");
+});
+
+// ---------- the glossary ----------
+
+const WORDS = [
+  { id: "g1", term: "Night Pass", note: "A ticket type", keep: true, translations: {} },
+  { id: "g2", term: "seat", note: "", keep: false, translations: { de: "Sitzplatz", vi: "ghế" } },
+  { id: "g3", term: "stop", note: "Where a bus <stops>", keep: false, translations: { vi: "trạm" } },
+];
+const LANGUAGES = [{ tag: "de", name: "Deutsch" }, { tag: "vi", name: "Tiếng Việt" }];
+const plain = (markup) => String(markup).replace(/<svg.*?<\/svg>/gs, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+
+test("a glossary form sends only what it changed, and never keep together with translations", async () => {
+  const { wordPatch } = await import("../public/js/views/glossary.js");
+  const [pass, , stop] = WORDS;
+  const form = (entry, changes = {}) => ({ term: entry.term, note: entry.note, keep: entry.keep, ...changes, translations: { de: "", vi: "", ...entry.translations, ...changes.translations } });
+  const none = { term: "", note: "", keep: false, translations: {} };
+
+  // a new word: what is empty is left out
+  assert.deepEqual(wordPatch(null, form(none, { term: "fare", translations: { vi: "giá vé" } })), { term: "fare", translations: { vi: "giá vé" }, new: true });
+  assert.deepEqual(wordPatch(null, form(none, { term: "fare", note: "Money" })), { term: "fare", note: "Money", new: true });
+  // what was typed before the switch was turned on does not go along
+  assert.deepEqual(wordPatch(null, form(none, { term: "Metro", keep: true, translations: { vi: "tàu" } })), { term: "Metro", keep: true, new: true });
+
+  // one that is there: by its id
+  assert.equal(wordPatch(stop, form(stop)), null);
+  assert.equal(wordPatch(pass, form(pass)), null);
+  assert.deepEqual(wordPatch(stop, form(stop, { term: "Stop" })), { id: "g3", term: "Stop" });
+  assert.deepEqual(wordPatch(stop, form(stop, { note: "", translations: { de: "Haltestelle", vi: "" } })), { id: "g3", note: "", translations: { de: "Haltestelle", vi: null } });
+  assert.deepEqual(wordPatch(stop, form(stop, { keep: true })), { id: "g3", keep: true });
+  // translations turn keep off by themselves; without any it is said
+  assert.deepEqual(wordPatch(pass, form(pass, { keep: false, translations: { vi: "vé đêm" } })), { id: "g1", translations: { vi: "vé đêm" } });
+  assert.deepEqual(wordPatch(pass, form(pass, { keep: false })), { id: "g1", keep: false });
+});
+
+test("the search of the glossary finds a word by itself, its note or a translation, without accents", async () => {
+  const { findWords } = await import("../public/js/views/glossary.js");
+  const found = (q) => findWords(WORDS, q).map((e) => e.term);
+  assert.deepEqual(found(" "), ["Night Pass", "seat", "stop"]);
+  assert.deepEqual(found("NIGHT"), ["Night Pass"]);
+  assert.deepEqual(found("ticket"), ["Night Pass"]);
+  assert.deepEqual(found("tram"), ["stop"]);
+  assert.deepEqual(found("sitz"), ["seat"]);
+  assert.deepEqual(found("train"), []);
+});
+
+test("a word of the glossary shows what it is in each language, in that language's look, or that it stays", async () => {
+  const { wordRow } = await import("../public/js/views/glossary.js");
+  const [pass, seat, stop] = WORDS.map((e) => String(wordRow(e, LANGUAGES)));
+  assert.equal(plain(pass), "Night Pass A ticket type Never translated");
+  assert.equal(plain(seat), "seat DE German: Sitzplatz VI Vietnamese: ghế");
+  assert.match(seat, /class="chip chip--lang l-lime"><span class="shape s-clover"/);
+  assert.match(seat, /class="chip chip--lang l-coral"><span class="shape s-cookie9"/);
+  assert.match(seat, /<span lang="vi" dir="auto">ghế<\/span>/);
+  // a language without a translation has no chip, and nothing of the API's text is markup
+  assert.ok(!stop.includes("German") && stop.includes("Where a bus &lt;stops&gt;"), stop);
+  assert.ok(stop.includes('aria-label="Edit stop"') && stop.includes('aria-label="More for stop"'), stop);
+});
+
+test("the form of a word has a field for each language, which are away while it is never translated", async () => {
+  const { wordForm } = await import("../public/js/views/glossary.js");
+  const blank = String(wordForm(null, LANGUAGES));
+  assert.deepEqual([...blank.matchAll(/ name="([^"]+)"/g)].map((m) => m[1]), ["term", "note", "in:de", "in:vi"]);
+  assert.match(blank, /aria-checked="false" aria-label="Never translated"/);
+  assert.ok(!/word__langs" hidden/.test(blank) && !blank.includes("data-drop"), blank);
+  const kept = String(wordForm(WORDS[0], LANGUAGES));
+  assert.match(kept, /aria-checked="true" aria-label="Never translated"/);
+  assert.match(kept, /word__langs" hidden/);
+  assert.match(kept, /data-drop aria-label="Delete Night Pass"><span data-word>Delete</);
+  assert.match(String(wordForm(WORDS[2], LANGUAGES)), /name="in:vi" value="trạm"/);
+});
+
+test("the button for a new word says when the glossary is full", async () => {
+  const { newWordButton } = await import("../public/js/views/glossary.js");
+  const button = (count, open = false) => String(newWordButton({ count, limit: 500, open }));
+  assert.equal(plain(button(499)), "New word");
+  assert.equal(plain(button(500)), "Full at 500 words");
+  assert.match(button(500), / disabled>/);
+  assert.equal(plain(button(499, true)), "Close");
+});
+
+test("an open string marks the words of the glossary that its source holds and offers their translation", async () => {
+  const { wordChips } = await import("../public/js/views/string-editor.js");
+  const text = "Your Night Pass works on every stop, {name}: stop & go";
+  const words = wordsIn(text, WORDS, "vi");
+  assert.deepEqual(words.map((w) => [text.slice(w.start, w.end), w.text]), [["Night Pass", "Night Pass"], ["stop", "trạm"], ["stop", "trạm"]]);
+  assert.equal(
+    withHoles(text, markWords(words)).map(String).join(""),
+    'Your <mark class="term">Night Pass</mark> works on every <mark class="term">stop</mark>, <span class="hole">{name}</span>: <mark class="term">stop</mark> &amp; go',
+  );
+  // a word that is there twice is offered once
+  const chips = String(wordChips(words, "vi"));
+  // with its note, which is there for people who cannot point at it
+  assert.equal(plain(chips), "Night Pass Never translated A ticket type stop trạm Where a bus &lt;stops&gt;");
+  assert.deepEqual([...chips.matchAll(/data-put="([^"]*)"/g)].map((m) => m[1]), ["Night Pass", "trạm"]);
+  assert.ok(chips.includes('data-tip="Where a bus &lt;stops&gt;"'), chips);
+
+  // German has no word for a stop here, so nothing is said of it; without any word nothing shows
+  assert.deepEqual(wordsIn(text, WORDS, "de").map((w) => w.text), ["Night Pass"]);
+  assert.deepEqual(wordsIn("Buy a ticket", WORDS, "vi"), []);
+  assert.deepEqual(wordsIn(null, WORDS, "vi"), []);
+  assert.equal(String(wordChips([], "vi")), "");
+});
+
+test("marked words keep what else is drawn in a text, and lose nothing of it", () => {
+  const text = "every stop now";
+  const loud = (part) => part.toUpperCase();
+  assert.equal(withHoles(text, markWords([{ start: 6, end: 10 }], loud)).map(String).join(""), 'EVERY <mark class="term">STOP</mark> NOW');
+  // a word that reaches into a placeholder is marked on both sides of its edge
+  assert.equal(withHoles("a b{c}d", markWords([{ start: 2, end: 7 }])).map(String).join(""), 'a <mark class="term">b</mark><span class="hole"><mark class="term">{c}</mark></span><mark class="term">d</mark>');
+  assert.equal(withHoles(text, markWords([])).map(String).join(""), text);
+});
+
+test("the glossary tile counts its words", async () => {
+  const { wordCount } = await import("../public/js/views/settings.js");
+  assert.deepEqual([0, 1, 500].map((n) => plain(wordCount(n))), ["0 words", "1 word", "500 words"]);
 });
 
 test("an invite link carries its secret, which the invite page reads and keeps through signing in", async () => {
