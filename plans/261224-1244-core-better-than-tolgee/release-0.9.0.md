@@ -108,12 +108,19 @@ readTmx(data: string, sourceLanguage?: string): { units: { source: string; langu
 writeTmx(units, { sourceLanguage, tool }): string
 ```
 
+### What the finished parts ask of the wiring
+
+- `memory_entries` and an index `translations(language_id, text)` in the place of `idx_translations_lang`, as `test/memory-core.test.mjs` has them. Measured on a local D1 with 100,000 strings in 12 projects and 5 languages: similar texts in 26 to 250 ms, 500 exact ones in 4 to 6 ms, one more row written when a text changes.
+- Entries of files are stored under `plainTag(language)`. Projects that keep their texts to themselves are left out of `projectIds` by the caller. An account that goes takes its entries along, in the list of `worker/account.ts`.
+- One search for similar texts reads every base text of the account, so it runs when a string is opened and not while somebody types.
+- Entries of files count as approved.
+
 ## Pieces
 
 | Piece | Owns |
 |---|---|
 | AI context (now) | `worker/translate.ts`, `worker/pictures.ts`, `worker/near.ts` |
 | Checks (now) | `worker/qa.ts`, new `worker/qa/`, `worker/proofread.ts`, their tests |
-| Memory (now) | new `worker/memory/`, its test |
+| Memory (done, on the branch `wt/memory` until 0.8.0 is out) | new `worker/memory/`, its test |
 | Wiring, server | after 0.8.0: `0020`, routes, automatic translation |
 | CLI, MCP, OpenAPI, docs; dashboard | after the wiring |
