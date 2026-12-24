@@ -128,8 +128,7 @@ export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Re
     // text by its key or its base text only.
     const { data } = await api("GET", `${path}/languages`);
     const base = data.find((l: { is_base: boolean }) => l.is_base)?.tag;
-    const { missing, ...rest } = filter ?? {};
-    request = { ...request, action: "copy", from: base, only_missing: true, filter: filter && { ...rest, ...(rest.search ? { languages: [base] } : {}) } };
+    request = { ...request, action: "copy", from: base, only_missing: true, filter: filter && { ...filter, missing: undefined, languages: filter.search ? [base] : undefined } };
   }
   const all: Required<Bulk> = { operation: a.operation ?? null, matched: 0, changed: 0, changed_keys: 0, skipped: [], undo_until: null };
   const add = (res: Args) => {

@@ -825,6 +825,11 @@ test("large writes sent at the same time do not pass the daily budget together",
     await delay(1500);
     const wrote = rowsUsed(metric) - before;
     assert.ok(wrote >= 50 * 3 && wrote <= 50 * 9 + 20, `${wrote} rows for 50 texts`);
+
+    // those that find nothing to do take nothing, and are not in each other's way
+    setRowsUsed(metric, before);
+    const idle = () => post(`/v1/projects/${slug}/bulk`, { action: "unapprove", languages, filter: {} }, { token: u.token });
+    assert.deepEqual((await Promise.all([idle(), idle(), idle(), idle()])).map((r) => [r.status, r.body.changed]), Array(4).fill([200, 0]));
   } finally {
     d1(`DELETE FROM usage_daily WHERE metric = '${metric}'`);
   }
