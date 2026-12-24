@@ -4,7 +4,7 @@
 // SQLite's full text search is no way to do this, because a database with virtual tables cannot be exported, and
 // exports are the backup. So a query reads every base text the owner has. With the index on
 // translations (language_id, text) it finds the texts in the index alone, and an exact text without a scan.
-import { D1_LIST_CHUNK } from "../util.ts";
+import { listsThatFit } from "../util.ts";
 import { plainTag, tagsLike } from "./languages.ts";
 import { lengthsLike, likenessTo, probes } from "./similarity.ts";
 
@@ -159,8 +159,6 @@ export const findMatches = async (db: D1Database, query: SimilarQuery, limit = M
 // ---------- the same text ----------
 
 const MAX_VARIANTS = 5;
-// D1 takes 2 MB in one value, and a character takes at most three bytes in it, or six as JSON writes some
-const MAX_LIST = 300_000;
 
 // IN, not a join on the list: without an index on the text SQLite then reads the base texts once, not once for
 // each text that is asked for.
@@ -192,22 +190,6 @@ const APPROVED_SQL = `
   WHERE place <= ?8
   ORDER BY source, language, place`;
 
-// Lists of texts that each fit into one value
-function listsOf(texts: string[]): string[][] {
-  const lists: string[][] = [];
-  let left = 0;
-  for (const text of new Set(texts)) {
-    if (!text) continue;
-    if (!lists.length || text.length > left || lists[lists.length - 1].length === D1_LIST_CHUNK) {
-      lists.push([]);
-      left = MAX_LIST;
-    }
-    lists[lists.length - 1].push(text);
-    left -= text.length;
-  }
-  return lists;
-}
-
 /**
  * The approved translations of exactly these texts into these languages, with those of the entries of files,
  * whose translations count as approved. A text or a language that has none is not in the answer. It takes one
@@ -217,7 +199,7 @@ export async function findApproved(
   db: D1Database,
   { ownerId, projectIds, baseLanguage, languages, texts }: MemoryScope & { languages: string[]; texts: string[] },
 ): Promise<Approved[]> {
-  const lists = listsOf(texts);
+  const lists = listsThatFit(new Set(texts.filter(Boolean)), (text) => text.length);
   if (!lists.length || !languages.length) return [];
   const statement = db.prepare(APPROVED_SQL);
   const answers = await db.batch<{ source: string; language: string; text: string }>(

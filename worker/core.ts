@@ -17,7 +17,8 @@ import { tagStrings } from "./key-tags.ts";
 import { FULL_ACCESS, readAccess } from "./permissions.ts";
 import type { Access } from "./permissions.ts";
 import type { Bindings } from "./types.ts";
-import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
+import { sql, type Sql } from "./sql.ts";
+import { err, uuid, nowIso, D1_LIST_CHUNK, listsThatFit } from "./util.ts";
 
 // What the caller is in a project: its owner, a member of the owner's team working in it, or null
 // for a project API key, which belongs to the project.
@@ -276,10 +277,10 @@ const updateCell = (db: D1Database, id: string, it: Cell, state: string | null, 
 export type OperationPart = { id: string; stamp: string };
 
 /**
- * Stores translations that nobody typed with their history in one transaction, each only where the cell is
- * missing or empty when it runs: a text that a person saved meanwhile stays. `by` is AI, whose texts are
- * marked as such, or the translation memory. It reads nothing before, and returns for each cell whether it
- * was filled.
+ * Stores translations that nobody typed, each cell once, with their history in one transaction, and each only
+ * where the cell is missing or empty when it runs: a text that a person saved meanwhile stays. `by` is AI, whose
+ * texts are marked as such, or the translation memory. It reads nothing before, and returns for each cell
+ * whether it was filled. The memory can fill thousands of cells at once, so they go in lists.
  *
  * With an `owner` (billing on), each cell comes with the words of its text, and the owner's total moves by
  * the words of the cells that are filled. When that would take the total past `allowed` (null: unlimited),
@@ -291,18 +292,32 @@ export async function fillCells(
   by: HistoryActor,
   owner: { id: string; allowed: number | null } | null,
 ): Promise<boolean[]> {
-  const now = nowIso();
+  if (!cells.length) return [];
   const total = owner
     ? [wordsDeltaStatement(db, owner.id, cells.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1]), owner.allowed)]
     : [];
-  const statements = cells.flatMap(({ keyId, languageId, text, words }) => {
-    const id = uuid();
-    const it = { keyId, languageId, text, mt: by.actorType === MACHINE.actorType ? 1 : 0 };
-    return [insertCell(db, id, it, null, now, words), recordCell(db, id, it, by, null, 1), updateCell(db, id, it, null, now, words, 1)];
+  const field = (n: number) => sql`json_extract(j.value, ${`$[${n}]`})`;
+  const statements = listsThatFit(cells, ({ text }) => text.length).flatMap((list) => {
+    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [uuid(), it.keyId, it.languageId, it.text, it.words, uuid()]))}) j`;
+    // as in RECORD_CELL: the row this write inserts has nothing before it
+    const record = (before: Sql, row: Sql) => sql`INSERT INTO translation_history
+        (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, old_state, old_mt, old_words)
+      SELECT ${field(5)}, t.id, ${before}, ${field(3)}, ${by.actorType}, ${by.actorId}, ${by.actorName}, ${row}`;
+    return [
+      sql`${record(sql`t.text`, sql`t.state, t.mt, t.words`)} ${from}
+        CROSS JOIN translations t ON t.key_id = ${field(1)} AND t.language_id = ${field(2)} WHERE t.text = ''`,
+      sql`INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words)
+        SELECT ${field(0)}, k.id, ${field(2)}, ${field(3)}, 'translated', ${by.actorType === MACHINE.actorType ? 1 : 0}, ${nowIso()}, ${field(4)}
+        ${from} CROSS JOIN keys k ON k.id = ${field(1)} WHERE true
+        ON CONFLICT (key_id, language_id) DO UPDATE SET text = excluded.text, state = excluded.state, mt = excluded.mt,
+          updated_at = excluded.updated_at, words = excluded.words WHERE translations.text = ''
+        RETURNING key_id, language_id`,
+      sql`${record(sql`NULL`, sql`NULL, NULL, NULL`)} ${from} CROSS JOIN translations t ON t.id = ${field(0)}`,
+    ];
   });
-  const results = (await db.batch([...total, ...statements])).slice(total.length);
-  const wrote = (i: number) => (results[i].meta?.changes ?? 0) > 0;
-  return cells.map((_, i) => wrote(3 * i) || wrote(3 * i + 2));
+  const results = await db.batch<{ key_id: string; language_id: string }>([...total, ...statements.map((statement) => statement.on(db))]);
+  const filled = new Set(results.flatMap(({ results }) => (results ?? []).map((row) => `${row.key_id}\n${row.language_id}`)));
+  return cells.map(({ keyId, languageId }) => filled.has(`${keyId}\n${languageId}`));
 }
 
 type TranslationPlan = {

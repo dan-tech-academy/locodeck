@@ -12,7 +12,7 @@ import { memoryScope } from "../memory/scope.ts";
 import { END_OF_TMX, readTmx, startTmx, tmxUnits, type TmxUnit } from "../memory/tmx.ts";
 import { allOf, inList, sql, type Sql } from "../sql.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso, optString, reqString, uuid } from "../util.ts";
+import { D1_LIST_CHUNK, decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, listsThatFit, nowIso, optString, reqString, uuid } from "../util.ts";
 
 type Env = { Bindings: Bindings; Variables: Variables };
 /** What the memory has for a string, under the address of its project. */
@@ -59,8 +59,6 @@ projectMemoryRoutes.get("/:slug/memory", async (c) => {
 
 // how many entries an account may have
 const MOST_ENTRIES = 50_000;
-// D1 takes 2 MB in one value. A character takes at most three bytes in it, or six as JSON writes some.
-const MOST_OF_A_LIST = 300_000;
 // what an entry comes to in database rows: itself, and its index
 const ROWS_PER_ENTRY = 2;
 
@@ -126,20 +124,8 @@ memoryRoutes.post("/import", async (c) => {
   }
   if (doubled) unread.push({ reason: "is one more translation of the same text", count: doubled });
 
-  const lists: Entry[][] = [];
-  let size = 0;
-  for (const entry of entries.values()) {
-    const length = entry.source.length + entry.text.length;
-    if (!lists.length || size + length > MOST_OF_A_LIST || lists[lists.length - 1].length === D1_LIST_CHUNK) {
-      lists.push([]);
-      size = 0;
-    }
-    lists[lists.length - 1].push(entry);
-    size += length;
-  }
-
   let written: string[] = [];
-  if (lists.length) {
+  if (entries.size) {
     await c.get("writeMeter")?.reserve(c.env, a, entries.size * ROWS_PER_ENTRY);
     const onConflict =
       conflict === "keep"
@@ -148,7 +134,7 @@ memoryRoutes.post("/import", async (c) => {
             WHERE memory_entries.text <> excluded.text`;
     try {
       const results = await db.batch<{ id: string }>([
-        ...lists.map((list) =>
+        ...listsThatFit(entries.values(), ({ source, text }) => source.length + text.length).map((list) =>
           sql`INSERT INTO memory_entries (id, owner_id, source_language, language, source, text, file_name, created_by, updated_at)
             SELECT json_extract(j.value, '$[0]'), u.id, json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'),
               json_extract(j.value, '$[4]'), ${name}, u.id, json_extract(j.value, '$[5]')

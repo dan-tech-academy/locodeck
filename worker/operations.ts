@@ -17,7 +17,7 @@ import { TAGS_PER_KEY, addTags, tagMatches, type TagPatterns } from "./key-tags.
 import type { Permission } from "./permissions.ts";
 import { allowedWords, countTexts, countWords, moveWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
 import { inList, sql, type Sql } from "./sql.ts";
-import { D1_LIST_CHUNK, err, isoAt, nowIso, uuid } from "./util.ts";
+import { D1_LIST_CHUNK, err, isoAt, listsThatFit, nowIso, uuid } from "./util.ts";
 
 // The actions, and the right that each takes (worker/permissions.ts). The first ones write texts.
 export const TEXT_ACTIONS = { approve: "review", unapprove: "review", copy: "translate", clear: "translate", fix: "translate" } as const;
@@ -236,25 +236,15 @@ export async function changeTexts(db: D1Database, account: WordsAccount | null, 
 // `tag` is that of its language, for the count of its words
 export type NewText = { keyId: string; translationId: string; old: string; text: string; tag: string };
 
-// D1 takes 2 MB in one value. A character takes at most three bytes in it, or six as JSON writes some.
-const MOST_OF_A_LIST = 300_000;
-
 /**
  * Gives cells a new text in one transaction with their history, each only while it holds the text that its new
  * one was made from. What wrote the old text, a person or AI, keeps its mark: a fix is no translation. An
  * approved text needs another look, as after any change.
  */
 export async function replaceTexts(db: D1Database, account: WordsAccount | null, op: Operation, texts: NewText[]): Promise<Changed> {
-  const lists: [string, string, string, number | null][][] = [];
-  let size = 0;
-  for (const { translationId, old, text, tag } of texts) {
-    if (!lists.length || size + old.length + text.length > MOST_OF_A_LIST || lists[lists.length - 1].length === D1_LIST_CHUNK) {
-      lists.push([]);
-      size = 0;
-    }
-    lists[lists.length - 1].push([translationId, old, text, account ? countWords(text, tag) : null]);
-    size += old.length + text.length;
-  }
+  const lists = listsThatFit(texts, ({ old, text }) => old.length + text.length).map((list) =>
+    list.map(({ translationId, old, text, tag }) => [translationId, old, text, account ? countWords(text, tag) : null]),
+  );
   if (!lists.length) return { changed: 0, changed_keys: 0, skipped: [] };
   await countTexts(db, account, [...new Set(texts.map((it) => it.keyId))]);
   const now = nowIso();

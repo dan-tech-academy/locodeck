@@ -143,6 +143,12 @@ test("a connected app and a key see what stands behind them, and a public key no
   assert.deepEqual(await problem(db, "GET", "@core/memory?language=vi&key=a", undefined, { actor: appOf(OWNER, ["write"]) }), [403, "forbidden"]);
   assert.deepEqual(await problem(db, "GET", "@core/memory?language=vi&key=a", undefined, { actor: STRANGER }), [404, "not_found"]);
 
+  // the entries of the owner's files are for everyone who may use the memory here, those of others for nobody
+  await ok(db, "POST", "/memory/import", { name: "agency.tmx", data: tmx({ Ticket: "Vé tàu" }) });
+  await ok(db, "POST", "/memory/import", { name: "theirs.tmx", data: tmx({ Ticket: "Vé của họ" }) }, { actor: MEMBER });
+  const files = async (actor) => (await beside(db, "?language=vi&key=a", { actor })).filter(({ from }) => from.type === "file").map(({ text, from }) => [text, from]);
+  for (const actor of [OWNER, MEMBER, appOf(MEMBER), keyOf()]) assert.deepEqual(await files(actor), [["Vé tàu", { type: "file", name: "agency.tmx" }]]);
+
   // a row of a project without a place on the owner's team opens nothing
   db.sqlite.exec("DELETE FROM team_members; INSERT INTO project_members (project_id, user_id, permission) VALUES ('hidden', 'user-2', 'view')");
   assert.deepEqual(await problem(db, "GET", "@core/memory?language=vi&key=a", undefined, { actor: MEMBER }), [404, "not_found"]);
@@ -231,6 +237,26 @@ test("a batch says how many texts the memory had, and leaves AI those it had not
   assert.deepEqual([again.from_memory, again.auto_mt], [0, { queued_keys: 0, skipped_keys: 0 }]);
   // without AI the answer is about the memory alone
   assert.deepEqual((await ok(db, "PUT", "/translations/batch", batch({ x: "Known 1" }))).auto_mt, null);
+});
+
+test("a batch fills its texts in every language at once, each with its history", options, async () => {
+  const db = account();
+  const languages = ["vi", "de", "fr"];
+  const known = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`Known ${i}`, `There ${i}`]));
+  for (const language of languages) project(db, `old-${language}`, known, { language });
+  db.sqlite.exec("INSERT INTO languages (id, project_id, tag, name) VALUES ('lang-de', 'project-1', 'de', 'German'), ('lang-fr', 'project-1', 'fr', 'French')");
+  await ok(db, "PUT", "/translations/batch", batch({ k0: "" }), { vars: BILLING });
+  // an empty text that is there is filled too, and says that it was empty
+  await ok(db, "PUT", "/translations/batch", batch({ k0: "" }, "vi"), { vars: BILLING });
+  const texts = Object.fromEntries(Object.keys(known).map((text, i) => [`k${i}`, text]));
+  assert.equal((await ok(db, "PUT", "/translations/batch", batch(texts), { vars: BILLING })).from_memory, 900);
+  const filled = rows(db, `SELECT l.tag, COUNT(*) AS n, SUM(t.text = REPLACE(b.text, 'Known', 'There')) AS right, SUM(t.words) AS words
+    FROM translations t JOIN languages l ON l.id = t.language_id JOIN translations b ON b.key_id = t.key_id AND b.language_id = 'lang-en'
+    WHERE l.project_id = 'project-1' AND l.is_base = 0 GROUP BY l.tag ORDER BY l.tag`);
+  assert.deepEqual(filled, ["de", "fr", "vi"].map((tag) => ({ tag, n: 300, right: 300, words: 600 })));
+  const recorded = rows(db, "SELECT h.old_text, COUNT(*) AS n FROM translation_history h WHERE h.actor_type = 'memory' GROUP BY h.old_text ORDER BY h.old_text");
+  assert.deepEqual(recorded, [{ old_text: null, n: 899 }, { old_text: "", n: 1 }]);
+  assert.equal(rows(db, "SELECT words_used FROM account_plans")[0].words_used, 2400);
 });
 
 test("a filled text costs words and rows like any other, and stays out where they are used up", options, async () => {

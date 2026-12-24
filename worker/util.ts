@@ -212,6 +212,25 @@ export function checkKey(key: string): void {
 // one transaction.
 export const D1_LIST_CHUNK = 500; // 500 keys of at most 500 characters stay far below 2 MB
 
+// D1 takes 2 MB in one value. A character takes at most three bytes in it, or six as JSON writes some.
+const MOST_OF_A_LIST = 300_000;
+
+/** Splits what a statement gets as one JSON list, by the characters of each item, into lists that D1 takes. */
+export function listsThatFit<T>(items: Iterable<T>, lengthOf: (item: T) => number): T[][] {
+  const lists: T[][] = [];
+  let left = 0;
+  for (const item of items) {
+    const length = lengthOf(item);
+    if (!lists.length || length > left || lists[lists.length - 1].length === D1_LIST_CHUNK) {
+      lists.push([]);
+      left = MOST_OF_A_LIST;
+    }
+    lists[lists.length - 1].push(item);
+    left -= length;
+  }
+  return lists;
+}
+
 export function limitParam(url: URL, def = 50, max = 200): number {
   const raw = url.searchParams.get("limit");
   if (!raw) return def;

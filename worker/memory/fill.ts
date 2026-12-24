@@ -4,7 +4,6 @@
 import { MEMORY, fillCells, type Project } from "../core.ts";
 import { billingEnabled, countWords, getAccountPlan, wordsLimitAborted } from "../plans.ts";
 import type { Bindings } from "../types.ts";
-import { D1_LIST_CHUNK } from "../util.ts";
 import { findApproved, type MemoryScope } from "./find.ts";
 
 // A string with its base text, and the strings that lack a translation into a language.
@@ -41,25 +40,19 @@ export async function storeFills(env: Bindings, project: Project, fills: Fill[])
   const account = billingEnabled(env) ? await getAccountPlan(env.DB, env, project.owner_id) : null;
   const allowed = account?.limits.words ?? null;
   let used = account?.words_used ?? 0;
-  const stored: Fill[] = [];
-  for (let i = 0; i < fills.length; i += D1_LIST_CHUNK) {
-    const fitting: { fill: Fill; words: number | null }[] = [];
-    for (const fill of fills.slice(i, i + D1_LIST_CHUNK)) {
-      const words = account ? countWords(fill.text, fill.language.tag) : null;
-      if (words && allowed !== null && used + words > allowed) continue;
-      used += words ?? 0;
-      fitting.push({ fill, words });
-    }
-    if (!fitting.length) continue;
-    const cells = fitting.map(({ fill: { source, language, text }, words }) => ({ keyId: source.id, languageId: language.id, text, words }));
-    try {
-      const filled = await fillCells(env.DB, cells, MEMORY, account && { id: project.owner_id, allowed });
-      stored.push(...fitting.filter((_, n) => filled[n]).map(({ fill }) => fill));
-    } catch (e) {
-      // other requests used up the words meanwhile
-      if (!wordsLimitAborted(e)) throw e;
-      break;
-    }
+  const cells = fills.flatMap((fill) => {
+    const { source, language, text } = fill;
+    const words = account ? countWords(text, language.tag) : null;
+    if (words && allowed !== null && used + words > allowed) return [];
+    used += words ?? 0;
+    return [{ fill, keyId: source.id, languageId: language.id, text, words }];
+  });
+  try {
+    const filled = await fillCells(env.DB, cells, MEMORY, account && { id: project.owner_id, allowed });
+    return cells.filter((_, i) => filled[i]).map(({ fill }) => fill);
+  } catch (e) {
+    // other requests used up the words meanwhile
+    if (wordsLimitAborted(e)) return [];
+    throw e;
   }
-  return stored;
 }
