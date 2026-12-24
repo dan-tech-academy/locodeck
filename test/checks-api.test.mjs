@@ -152,6 +152,64 @@ test("lists say on request what the checks find in the texts of their page", opt
   assert.deepEqual((await ok(db, "GET", "/translations?language=vi&checks=1&ignored=1")).data[0].issues.map((it) => it.ignored), [true]);
 });
 
+test("lists have on request only the strings in which the checks find something", options, async () => {
+  const db = await project({
+    a: { en: "Save the the file", vi: "Lưu tệp" },
+    b: { en: "Hello {name}", vi: "Chào  bạn" },
+    c: { en: "Open it", vi: "Mở  nó" },
+    d: { en: "Close it", vi: "Đóng nó" },
+    e: { en: "Not yet" },
+  });
+  const matrix = (query) => ok(db, "GET", `/translations/matrix?languages=en,vi&checks=1&${query}`);
+  const keys = async (query) => (await matrix(query)).data.map(({ key }) => key).join("");
+  assert.equal(await keys("findings=error"), "b");
+  assert.equal(await keys("findings=warning"), "abc");
+  assert.equal(await keys("findings=warning&codes=repeated_word"), "a");
+  assert.equal(await keys("findings=error&codes=repeated_word"), "");
+  assert.equal(await keys("codes=repeated_word, missing_placeholder"), "ab");
+  assert.equal(await keys("findings=warning&search=Open"), "c");
+  assert.deepEqual((await matrix("findings=error")).data[0].issues.vi.map(({ code }) => code).sort(), ["missing_placeholder", "space_mismatch"], "with everything else that is found in them");
+  const list = async (query) => (await ok(db, "GET", `/translations?checks=1&${query}`)).data.map(({ key }) => key).join("");
+  assert.deepEqual([await list("language=vi&findings=warning"), await list("language=en&findings=warning")], ["bc", "a"]);
+
+  // what somebody ignored is no finding for it, whether the list shows it or not
+  const { code, detail } = (await matrix("findings=error")).data[0].issues.vi.find((it) => it.severity === "error");
+  await ok(db, "PUT", "/qa/ignored", { key: "b", language: "vi", code, detail, ignored: true });
+  assert.deepEqual([await keys("findings=error"), await keys("findings=error&ignored=1")], ["", ""]);
+
+  for (const query of ["findings=", "findings=off", "codes=", "codes=repeated_word,", "codes=nothing", "findings=error&count=1", "codes=repeated_word&count=1"]) {
+    assert.deepEqual(await problem(db, "GET", `/translations/matrix?languages=vi&checks=1&${query}`), [400, "validation"], query);
+    if (!query.includes("count")) assert.deepEqual(await problem(db, "GET", `/translations?language=vi&checks=1&${query}`), [400, "validation"], query);
+  }
+  assert.deepEqual(await problem(db, "GET", "/translations/matrix?languages=vi&findings=error"), [400, "validation"], "without checks=1");
+});
+
+test("such a list goes over a part of the strings at a time, and misses none", options, async () => {
+  // two strings of 2,500 have a finding, the last ones, and both languages are checked
+  const db = await project({ first: { en: "Start" } });
+  const key = db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, 'project-1', 'default', ?)");
+  const text = db.sqlite.prepare("INSERT INTO translations (id, key_id, language_id, text) VALUES (?, ?, ?, ?)");
+  for (let i = 0; i < 2500; i++) {
+    const id = `n${String(i).padStart(4, "0")}`;
+    key.run(id, id);
+    text.run(`${id}-en`, id, "lang-en", "Open it");
+    text.run(`${id}-vi`, id, "lang-vi", i < 2498 ? "Mở nó" : "Mở  nó");
+  }
+  const pages = async (path) => {
+    const found = [];
+    let cursor = null;
+    do {
+      const page = await ok(db, "GET", `${path}&checks=1&findings=warning${cursor ? `&cursor=${cursor}` : ""}`);
+      found.push(page.data.map((row) => row.key).join());
+      cursor = page.next_cursor;
+    } while (cursor);
+    return found;
+  };
+  assert.deepEqual(await pages("/translations/matrix?languages=en,vi"), ["", "", "n2498,n2499"]);
+  assert.deepEqual(await pages("/translations/matrix?languages=vi&limit=1"), ["", "n2498", "n2499"]);
+  assert.deepEqual(await pages("/translations?language=vi&limit=200"), ["", "n2498,n2499"]);
+});
+
 // ---------- what somebody ignores ----------
 
 test("an ignored finding stays away until somebody wants it back, also when the text changes", options, async () => {

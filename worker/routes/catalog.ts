@@ -21,7 +21,7 @@ import { forgetLanguage } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
 import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tagsField } from "../key-tags.ts";
-import { Checker, checksField, chosenSeverities, type Listed } from "../findings.ts";
+import { Checker, checksField, chosenSeverities, codeField, type Listed } from "../findings.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, workUnits } from "../limits.ts";
 import type { MemoryScope } from "../memory/find.ts";
@@ -61,12 +61,12 @@ function actor(c: { get: (k: string) => unknown }) {
 // The origin the dashboard is served from, for the upgrade link of a plan_limit error.
 const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
 
-// A page of a list in the order of namespace and name, from rows read with one more than fit on it.
-function pageOf<T extends { namespace: string; key: string }>(rows: T[], limit: number): { page: T[]; next_cursor: string | null } {
-  const page = rows.slice(0, limit);
-  const last = page[page.length - 1];
-  return { page, next_cursor: rows.length > limit ? encodeKeyCursor(last.namespace, last.key) : null };
-}
+type Named = { namespace: string; key: string };
+// Where a list in the order of namespace and name goes on after `read` of its rows, null when these are all.
+const cursorAfter = (rows: Named[], read: number): string | null => (rows.length > read ? encodeKeyCursor(rows[read - 1].namespace, rows[read - 1].key) : null);
+
+// A page of such a list, from rows read with one more than fit on it.
+const pageOf = <T extends Named>(rows: T[], limit: number): { page: T[]; next_cursor: string | null } => ({ page: rows.slice(0, limit), next_cursor: cursorAfter(rows, limit) });
 
 // The cursor of a request, as a condition on `keys k`.
 function afterCursor(url: URL) {
@@ -356,6 +356,24 @@ const shownIn = (url: URL) => {
   return (found: Listed[]): Listed[] => (all ? found : found.filter((it) => !it.ignored));
 };
 
+// Whether a finding is one that the list is to have strings for (?findings and ?codes), or null for a list of
+// all strings. What somebody ignored is none, also where the list shows it.
+function findingFilter(url: URL): ((finding: Listed) => boolean) | null {
+  const severity = url.searchParams.get("findings");
+  const codes = url.searchParams.get("codes")?.split(",").map((code) => codeField(code.trim(), "codes"));
+  if (severity === null && !codes) return null;
+  if (severity !== null && severity !== "error" && severity !== "warning") throw err(400, "validation", "findings must be error or warning", { field: "findings" });
+  if (url.searchParams.get("checks") !== "1") throw err(400, "validation", "findings and codes need checks=1", { field: "checks" });
+  // that would mean to check every text of the project
+  if (url.searchParams.get("count") === "1") throw err(400, "validation", "count=1 does not go with findings or codes", { field: "count" });
+  return (it) => !it.ignored && (severity === null || it.severity === severity) && (!codes || codes.includes(it.code));
+}
+
+// Findings are not stored, so such a list looks for them in as many strings as the largest page of the matrix has
+// texts. A page can then be short, or empty, and still have a cursor.
+const TEXTS_CHECKED = 2000;
+const rowsToCheck = (limit: number, languages: number) => Math.max(limit, Math.floor(TEXTS_CHECKED / languages));
+
 catalogRoutes.get("/:slug/translations", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -364,6 +382,8 @@ catalogRoutes.get("/:slug/translations", async (c) => {
   if (!langTag) throw err(400, "validation", "Missing required query param: language");
   const lang = await getLanguage(c.env.DB, project.id, langTag);
   const limit = limitParam(url);
+  const wanted = findingFilter(url);
+  const most = wanted ? rowsToCheck(limit, 1) : limit;
   const where = keysWhere(project.id, {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
@@ -380,14 +400,19 @@ catalogRoutes.get("/:slug/translations", async (c) => {
       t.text, t.state, t.mt, t.updated_at${baseLang ? sql`, bt.text AS base_text` : sql``}
     FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ${lang.id}
     ${baseLang ? sql`LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${baseLang.id}` : sql``}
-    WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
+    WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
     .on(c.env.DB)
     .all<ListRow>();
-  const { page, next_cursor } = pageOf(results, limit);
+  const page = results.slice(0, most);
   const checks = await checksOf(c, project, url, [lang], page);
   const data = [];
-  for (const r of page) data.push({ ...r, tags: tagsOf(r), ...(checks && { issues: await checks.findings(lang, r.text, r) }) });
-  return json({ language: lang.tag, data, next_cursor });
+  let read = 0;
+  while (read < page.length && data.length < limit) {
+    const r = page[read++];
+    const issues = await checks?.findings(lang, r.text, r);
+    if (!wanted || issues?.some(wanted)) data.push({ ...r, tags: tagsOf(r), ...(issues && { issues }) });
+  }
+  return json({ language: lang.tag, data, next_cursor: cursorAfter(results, read) });
 });
 
 type ListRow = Record<string, unknown> & { key_id: string; namespace: string; key: string; max_length: number | null; tags: string; text: string | null; base_text?: string | null };
@@ -395,8 +420,8 @@ type ListRow = Record<string, unknown> & { key_id: string; namespace: string; ke
 // Multi-language matrix view: one row per key, per-language entries as JSON.
 // Filters apply across the selected languages: missing = any language empty,
 // state = any language in one of these states (untranslated also covers keys with no row),
-// search = the text in the key name, the base text or any language. With count=1 the answer
-// also has how many keys fit, whatever the page.
+// search = the text in the key name, the base text or any language, findings = a finding in any language.
+// With count=1 the answer also has how many keys fit, whatever the page.
 catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -410,6 +435,8 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const languages = await getLanguages(c.env.DB, project.id, requested);
 
   const limit = limitParam(url);
+  const wanted = findingFilter(url);
+  const most = wanted ? rowsToCheck(limit, languages.length) : limit;
   const where = keysWhere(project.id, {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
@@ -429,7 +456,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     .reduce((all, column) => sql`${all}${column}`);
   const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, k.max_length, ${TAGS_COLUMN} AS tags,
       (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${columns}
-    FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
+    FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
     .on(c.env.DB)
     .all<{
       key_id: string;
@@ -441,14 +468,16 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
       base_text: string | null;
       [cell: `l${number}`]: string | null;
     }>();
-  const { page, next_cursor } = pageOf(results, limit);
+  const page = results.slice(0, most);
   const count =
     url.searchParams.get("count") === "1"
       ? await sql`SELECT COUNT(*) AS total FROM keys k WHERE ${where}`.on(c.env.DB).first<{ total: number }>()
       : null;
   const checks = await checksOf(c, project, url, languages, page);
   const data = [];
-  for (const r of page) {
+  let read = 0;
+  while (read < page.length && data.length < limit) {
+    const r = page[read++];
     const cells = languages.map((_, i): { text: string } | null => JSON.parse(r[`l${i}`] ?? "null"));
     // by language, those alone where something was found
     const issues: Record<string, Listed[]> = {};
@@ -458,6 +487,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
         if (found.length) issues[language.tag] = found;
       }
     }
+    if (wanted && !Object.values(issues).some((found) => found.some(wanted))) continue;
     data.push({
       key_id: r.key_id,
       namespace: r.namespace,
@@ -470,7 +500,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
       ...(checks && { issues }),
     });
   }
-  return json({ languages: languages.map((l) => l.tag), data, next_cursor, ...count });
+  return json({ languages: languages.map((l) => l.tag), data, next_cursor: cursorAfter(results, read), ...count });
 });
 
 catalogRoutes.put("/:slug/translations", async (c) => {
