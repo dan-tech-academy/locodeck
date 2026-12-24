@@ -340,6 +340,8 @@ test("answers about keys, tags, bulk actions, the trash and people have the fiel
   const named = await own("bulkUpdate", { body: { action: "delete", keys: [{ key: "start" }, { namespace: "web", key: "gone" }] } });
   assert.deepEqual(named.skipped, [{ namespace: "web", key: "gone", reason: "not_found" }]);
   assert.equal((await own("listOperations")).data.length, 2);
+  await own("bulkUpdate", { body: { action: "delete", filter: { ...filter, tag: "" } } }, 400);
+  await own("undoOperation", { path: { id: copied.operation }, body: { cursor: "3" } }, 400);
   await own("undoOperation", { path: { id: copied.operation }, body: {} });
   await own("undoOperation", { path: { id: copied.operation }, body: {} }, 409);
   await own("createKey", { body: { key: "start" } }, 201);
@@ -349,6 +351,11 @@ test("answers about keys, tags, bulk actions, the trash and people have the fiel
   await own("deleteKey", { path: { key: "old" } });
   await own("deleteKeys", { body: { keys: ["start", "nothing"] } });
   const trash = await own("listTrash", { query: { search: "old", limit: "1" } });
+  // a key that only reads may stand in a public page
+  for (const [scopes, status] of [["read", 403], ["read,translate", 200]]) {
+    const { key } = await own("createApiKey", { body: { name: scopes, scopes } }, 201);
+    for (const id of ["listTrash", "listOperations"]) await call(id, key, { path: { slug } }, status);
+  }
   await own("restoreKeys", { body: { ids: [trash.data[0].id, "nothing"] } });
   await own("deleteTrash", { body: { ids: [trash.data[0].id] } });
   await own("deleteTrash", { body: { all: true } });
@@ -366,6 +373,14 @@ test("answers about keys, tags, bulk actions, the trash and people have the fiel
   await call("listProjects", member.token);
   assert.deepEqual((await theirs("getProject")).access, { scopes: ["read", "write", "translate"], permission: "translate", languages: ["vi"] });
   await theirs("upsertTranslation", { body: { key: "home.title", language: "de", text: "Bus" } }, 403);
+
+  // who made a key revokes it, also without the right to make one any more
+  const may = (permission) => own("addProjectMember", { path: { userId }, body: { permission } });
+  await may("edit");
+  const { id } = await theirs("createApiKey", { body: { name: "theirs" } }, 201);
+  await may("view");
+  await theirs("deleteApiKey", { path: { id: (await own("listApiKeys")).data.find((key) => key.id !== id).id } }, 403);
+  await theirs("deleteApiKey", { path: { id } });
   assertNoProblems([...problems], "The document and the answers differ");
 });
 

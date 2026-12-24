@@ -5,6 +5,7 @@
 
 import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
 import { MOBILE_FORMATS } from "./mobile/index.ts";
+import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS, type Permission } from "./permissions.ts";
 import { GLOSSARY_MAX_CHANGES, GLOSSARY_MAX_ENTRIES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
@@ -299,11 +300,13 @@ function jsonResponse(description: string, schema: JsonObject, example: Json): J
 // Who may call an operation. "project" operations accept the user PAT of the owner or of an active
 // member of the owner's team, or a project API key of the same project holding every listed scope
 // (an empty list means any key of the project).
-type Access = { kind: "public" } | { kind: "user" } | { kind: "project"; scopes: Scope[] };
+// `insider`: a key that only reads is refused, as every visitor of a public page may have it.
+type Access = { kind: "public" } | { kind: "user" } | { kind: "project"; scopes: Scope[]; insider?: boolean };
 
 const PUBLIC: Access = { kind: "public" };
 const USER_ONLY: Access = { kind: "user" };
 const projectKey = (...scopes: Scope[]): Access => ({ kind: "project", scopes });
+const INSIDER: Access = { kind: "project", scopes: ["read"], insider: true };
 
 function accessNote(access: Access): string {
   if (access.kind === "public") return "Credentials: none, this operation is public.";
@@ -311,6 +314,9 @@ function accessNote(access: Access): string {
   const user = "user PAT of the project's owner or of an active member of its team";
   if (access.scopes.length === 0) {
     return `Credentials: ${user}, or any project API key of this project (no scope needed).`;
+  }
+  if (access.insider) {
+    return `Credentials: ${user}, or a project API key of this project with the \`read\` scope and one more: a key that only reads may stand in a public page, and gets 403.`;
   }
   const names = access.scopes.map((s) => `\`${s}\``).join(" and ");
   const plural = access.scopes.length > 1 ? "scopes" : "scope";
@@ -1079,7 +1085,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "translate: write texts of the languages they work in, also with AI.",
       "review: approve texts, and take an approval back.",
       "edit: add, rename, move, tag and delete keys and bring them back from the trash, write base-language texts,",
-      "change the glossary, screenshots and API keys.",
+      "change the glossary and screenshots, and create API keys.",
       "manage: change languages, settings and webhooks, and empty the trash. The owner has it, and more.",
     ),
   },
@@ -1245,8 +1251,8 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "string",
     enum: ["read", "write", "translate"],
     description: text(
-      "read: read languages, keys, tags, translations, history, QA results, stats, screenshots, the trash and the",
-      "operations of the last 24 hours, and export files.",
+      "read: read languages, keys, tags, translations, history, QA results, stats and screenshots, and export files.",
+      "Together with write or translate, also the trash and the operations of the last 24 hours.",
       "write: create, change and delete languages, keys, tags, translations (including review, import, bulk actions,",
       "taking them back and restoring from the trash), screenshots and webhooks. Listing webhooks and their deliveries, and creating one, needs both read and write.",
       "translate: machine translation, including auto-MT after base-language writes.",
@@ -1558,14 +1564,15 @@ const schemas: Record<SchemaName, JsonObject> = {
     additionalProperties: false,
     description: text(
       "Keys that fit every field that is given; an empty object is every key of the project. The fields mean what",
-      "the parameters of GET /v1/projects/{slug}/translations/matrix mean. One that is not known is refused (400).",
+      "the parameters of GET /v1/projects/{slug}/translations/matrix mean. One that is not known, or that is there and",
+      "says nothing (an empty text, only commas, null), is refused with 400.",
     ),
     properties: {
-      namespace: { type: "string", maxLength: 200 },
-      q: { type: "string", description: "Part of the key's name." },
-      search: { type: "string", maxLength: 500, description: "Text in the key's name, its base text or a text of the languages." },
-      tag: { type: "string", description: "Tags with commas between, as in the tag parameter of the lists.", examples: ["release-2,-old"] },
-      state: { type: "string", description: "One state or several with commas between.", examples: ["translated"] },
+      namespace: { type: "string", minLength: 1, maxLength: 200 },
+      q: { type: "string", minLength: 1, description: "Part of the key's name." },
+      search: { type: "string", minLength: 1, maxLength: 500, description: "Text in the key's name, its base text or a text of the languages." },
+      tag: { type: "string", minLength: 1, description: "Tags with commas between, as in the tag parameter of the lists.", examples: ["release-2,-old"] },
+      state: { type: "string", minLength: 1, description: "One state or several with commas between.", examples: ["translated"] },
       missing: { type: "boolean", description: "Only keys without a text in at least one of the languages." },
       languages: {
         ...arrayOf(schemaRef("LanguageTag")),
@@ -1594,7 +1601,7 @@ const schemas: Record<SchemaName, JsonObject> = {
         minItems: 1,
         description: "The languages whose texts approve, unapprove, copy and clear change; required for these, and refused (400) for the others.",
       },
-      keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 500, description: "The keys by name." },
+      keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 500, description: "The keys by name. For approve, unapprove, copy and clear fewer than 500 with more than 10 languages, see above." },
       filter: schemaRef("KeyFilter"),
       from: { $ref: "#/components/schemas/LanguageTag", description: "copy: the language whose texts are copied. A key without a text in it is passed over." },
       only_missing: { type: "boolean", default: false, description: "copy: write only where the text is empty." },
@@ -4597,11 +4604,10 @@ const paths: JsonObject = {
       tag: "API keys",
       summary: "Revoke a project API key",
       description: text(
-        "Deletes the key. Requests made with it get 401 from now on. A member revokes the keys they created; another",
-        "one takes the right to manage.",
+        "Deletes the key. Requests made with it get 401 from now on. Whoever created a key can revoke it, whatever they",
+        "may do in the project by then. For another one it takes the right to manage; without it the answer is 403.",
       ),
       access: USER_ONLY,
-      right: "edit",
       errors: [403, 404],
       responses: OK_RESPONSE,
     }),
@@ -4979,7 +4985,9 @@ const paths: JsonObject = {
       summary: "Do one action on many keys",
       description: text(
         "Approves, copies or clears texts, or tags, moves or deletes keys: those named in keys, or everything filter",
-        "finds. One request goes over at most 500 keys, in one transaction. With filter, send it again with next_cursor",
+        "finds. One request goes over at most 500 keys, in one transaction, and approve, unapprove, copy and clear go over",
+        `at most ${TEXTS_AT_ONCE} texts, which is keys times languages. With filter, the page gets smaller by itself; more in keys`,
+        "get 400, with details.field keys and the number of keys that fit in details.max. With filter, send it again with next_cursor",
         "as cursor and with operation until next_cursor is null: all requests with the same operation are one action,",
         "which POST /v1/projects/{slug}/operations/{id}/undo takes back for 24 hours. dry_run counts everything at",
         "once and changes nothing. A key that a request cannot do its action on is passed over and listed in skipped.",
@@ -5024,7 +5032,7 @@ const paths: JsonObject = {
         "Lists the bulk actions, deletions and AI fillings of the last 24 hours, newest first, at most 50, with those",
         "that were taken back already (undone_at). No side effects.",
       ),
-      access: projectKey("read"),
+      access: INSIDER,
       errors: [404],
       responses: {
         "200": jsonResponse("The operations.", listOf("Operation"), {
@@ -5054,12 +5062,13 @@ const paths: JsonObject = {
         "Puts back what the operation changed, for 24 hours. A text or key that somebody changed since stays as it is",
         "and is counted in kept. Deleted keys come back with everything they had; one whose name is taken by now gets",
         "another one (renamed). One request does a part of a large operation: send it again with next_cursor as cursor",
-        "until that is null. One that stopped halfway can be started again without a cursor.",
+        "until that is null. One that stopped halfway can be started again without a cursor. A cursor for an operation",
+        "that is not being taken back yet gets 400.",
         "Whoever did the operation may take it back, as long as they have the right it took (see POST",
         "/v1/projects/{slug}/bulk), and so may anyone with the right to manage the project. A project API key with only",
         "the translate scope may take back what it filled with AI. 404: no such operation, or one older than 24 hours;",
         "409: it was taken back already. Fires bulk.completed with the action undo, and key.restored for keys that came",
-        "back. It goes on past the daily write budget, up to twice of it. On an instance with plans, texts that would take",
+        "back. It goes on past the daily write budget, up to twice of it, and what does not fit into one day goes on the next. On an instance with plans, texts that would take",
         "the project owner's words over the plan's limit get 402 plan_limit.",
       ),
       access: projectKey("write"),
@@ -5080,7 +5089,7 @@ const paths: JsonObject = {
         "keys by their name or by a text in any language. Their words count for nobody's plan, and exports do not have",
         "them. No side effects.",
       ),
-      access: projectKey("read"),
+      access: INSIDER,
       parameters: [
         {
           name: "search",
@@ -6938,7 +6947,7 @@ function describeApi(origin: string): string {
     text(
       "`POST /v1/projects/{slug}/bulk` does one action on many keys: approve, unapprove, copy or clear the texts of",
       "some languages, or tag, untag, move or delete the keys. It takes the names of the keys or the filter of the",
-      "lists; `dry_run` tells how many it would change. A request goes over at most 500 keys, and further ones with the",
+      "lists; `dry_run` tells how many it would change. A request goes over at most 500 keys, fewer for texts in more than 10 languages, and further ones with the",
       "same `operation` add to the same action. For 24 hours, `POST /v1/projects/{slug}/operations/{id}/undo` takes all of",
       "it back, except what somebody changed since. Deleting a key and machine translation answer with an `operation`",
       "too. Deleted keys stay in the trash for 30 days (`GET /v1/projects/{slug}/trash`), then they go for good.",
