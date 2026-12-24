@@ -1099,7 +1099,7 @@ export async function render(ctx) {
     onChoice: () => {
       paintChoice();
       // the bar is gone, and the keyboard with it
-      if (!choice.size && document.activeElement === document.body) tabbed?.focus({ preventScroll: true });
+      if (!choice.size && (document.activeElement === document.body || bulk.el.contains(document.activeElement))) tabbed?.focus({ preventScroll: true });
     },
     onStep: () => load("again"),
     onDone: (action) => afterMany(action),

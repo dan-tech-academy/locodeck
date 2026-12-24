@@ -130,7 +130,11 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
       shown = size;
       const more = $("[data-everything]");
       more.hidden = !total || everything;
-      if (total) more.textContent = `All ${fmtNumber(total)}`;
+      if (total) {
+        more.textContent = `All ${fmtNumber(total)}`;
+        // the filter above the list has a button with the same words
+        more.setAttribute("aria-label", `Choose all ${fmtNumber(total)}`);
+      }
       if (!size) self.close();
     },
     /** Opens what an action asks, a form, or closes it again without one. */
@@ -203,7 +207,11 @@ export function chosenBar({ acts, label, signal, onEverything = () => {}, onOver
     const btn = e.target.closest("button");
     if (!btn) return;
     if ("over" in btn.dataset) onOver();
-    else if ("everything" in btn.dataset) onEverything();
+    else if ("everything" in btn.dataset) {
+      onEverything();
+      // it has done what it can and is gone
+      if (btn.hidden) $("[data-acts] button")?.focus({ preventScroll: true });
+    }
     else if ("stop" in btn.dataset && running) {
       // the request that is on its way is still answered
       running.stopped = true;

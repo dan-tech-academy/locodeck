@@ -5,7 +5,7 @@ import { api, projectPath } from "../api.js";
 import { creditsLeft } from "../plans.js";
 import { isMemberProject } from "../team.js";
 import { may, writable } from "../rights.js";
-import { debounce, downloadText, el, fmtNumber, html, plural, setHtml } from "../ui/dom.js";
+import { debounce, downloadText, el, fmtNumber, html, plural } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -15,7 +15,7 @@ import { chosenBar } from "./choose.js";
 import { FORMATS, OUT_STATES, everyLanguage, exportName } from "./io.js";
 import { langName, mtErrorMessage, patiently } from "./shared.js";
 import { tagField } from "./tags.js";
-import { KEPT_DAYS, daysLeft, doneMessage, saysDone, undo } from "./undo.js";
+import { KEPT_DAYS, daysLeft, doneMessage, saysDone } from "./undo.js";
 
 // what one request takes
 const MOST_NAMED = 500;
@@ -39,9 +39,6 @@ const ON_PHONE = 4;
 
 const DOING = { approve: "Approving", unapprove: "Sending back", copy: "Copying", clear: "Clearing", tag: "Tagging", untag: "Untagging", move: "Moving", delete: "Deleting" };
 const FAILED = { approve: "Didn’t approve", unapprove: "Didn’t send back", copy: "Didn’t copy", clear: "Didn’t clear", tag: "Didn’t tag", untag: "Didn’t take off", move: "Didn’t move", delete: "Didn’t delete" };
-
-// how long after a panel opened a press on its button is still the one that opened it
-const ARM_MS = 350;
 
 const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 const nameOf = ({ namespace, key }) => ({ namespace, key });
@@ -188,7 +185,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
   };
 
   // `filter` is what it is about, with the number of strings it finds, when that is not what is chosen.
-  const change = async (body, { filter = null, total = choice.size } = {}) => {
+  const change = async (body, { filter = null, total = choice.size, detail = "" } = {}) => {
     if (bar.running) return;
     const { action } = body;
     // what is chosen now, whatever is pressed while it runs
@@ -217,7 +214,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       }
     });
     paint();
-    await over(action, sum, { detail: leftOut(sum.skipped, body.namespace), failed: FAILED[action] });
+    await over(action, sum, { detail: sentence([detail, leftOut(sum.skipped, body.namespace)]), failed: FAILED[action] });
   };
 
   // Fills what is empty, language by language, as many strings at a time as let one see it happen.
@@ -544,7 +541,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       const form = shell("Delete", html`<p class="asks__days">${daysLeft(KEPT_DAYS)}<span>in the trash</span></p>`, loud("Delete", "trash", "danger"));
       const yes = form.querySelector('[type="submit"]');
       const count = async () => tell(yes, choice.size, "string");
-      return { form, count, go: () => change({ action: "delete" }) };
+      return { form, count, go: () => change({ action: "delete" }, { detail: `In the trash for ${KEPT_DAYS} days` }) };
     },
     export() {
       const languages = list.languages();
@@ -581,11 +578,13 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     if (!(await settle()) || signal.aborted || !choice.size) return;
     panel = PANELS[id]();
     const { form, first, go } = panel;
-    const openedAt = Date.now();
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      // a key that is held down opened it, and does not answer it
-      if (Date.now() - openedAt > ARM_MS) go();
+      go();
+    });
+    // a key that is held down opened it, and does not answer it
+    form.addEventListener("keydown", (e) => {
+      if (e.repeat && (e.key === "Enter" || (e.key === " " && e.target.closest("button")))) e.preventDefault();
     });
     form.addEventListener("click", (e) => {
       const other = e.target.closest("[data-how]");
@@ -617,8 +616,6 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     },
     /** Takes a tag off every string that has it, which can be undone too. */
     takeOff: (tag, total) => change({ action: "untag", tags: [tag] }, { filter: { tag }, total }),
-    undo: ({ operation, action, changed }) => undo({ slug, operation, action, changed, show, onBack: (back) => !signal.aborted && onDone("undo", back) }),
-    show,
     get running() {
       return bar.running;
     },

@@ -9,7 +9,7 @@ import { openSurface } from "./surface.js";
 
 // as the server has them (worker/key-tags.ts)
 const MOST_LETTERS = 60;
-export const TAGS_PER_STRING = 20;
+const TAGS_PER_STRING = 20;
 const MOST_FILTERED = 50;
 
 // ---------- names ----------
