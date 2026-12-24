@@ -17,6 +17,7 @@ import {
 import { fireWebhooks } from "../webhooks.ts";
 import { chargeWork, mtAllowance, mtChars, mtLeft, mtQuotaExceeded, reserveMt, spendMt, workUnits } from "../limits.ts";
 import type { MtQuota } from "../limits.ts";
+import { may, mayWrite, requireLanguage, requirePermission, requireStringsExist } from "../permissions.ts";
 import {
   billingEnabled,
   countWords,
@@ -65,6 +66,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   if (body["data"] === undefined) throw err(400, "validation", "Missing field: data");
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
+  requireLanguage(project, lang);
   // A phone app's file has strings that belong to the app alone, and PO and XLIFF files have entries
   // that are not translated yet: those are named, and the rest goes in. Apart from that, a file that is
   // not one of a phone app goes in as a whole or not at all.
@@ -89,6 +91,10 @@ transferRoutes.post("/:slug/import", async (c) => {
     throw err(400, "validation", "Too many entries in one request (max 2000); split the file and import in chunks");
   }
 
+  // Whoever may not edit the project writes to the strings that are there, and leaves what describes them.
+  const edits = may(project.access, "edit");
+  if (createKeys) await requireStringsExist(c.env.DB, project, entries.map(({ key }) => ({ namespace, key })));
+
   // the keys that do not exist yet, the translations and their history, in one transaction. State
   // left unspecified: review approvals survive when the text is unchanged, and a changed text
   // becomes translated. The words count for the project's owner; over the plan's limit nothing is
@@ -96,10 +102,10 @@ transferRoutes.post("/:slug/import", async (c) => {
   const written = await writeCells(
     c.env.DB,
     project.id,
-    entries.map(({ key, text, description }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0, description })),
+    entries.map(({ key, text, description }) => ({ namespace, key, languageId: lang.id, tag: lang.tag, text, mt: 0, description: edits ? description : undefined })),
     actorLabel(a),
     wordsAccount(c.env, project, originOf(c)),
-    { onlyMissing, createKeys, dryRun },
+    { onlyMissing, createKeys: createKeys && edits, dryRun },
   );
   const createdKeys = written.created.size;
   const counts = countOutcomes(written.outcomes);
@@ -338,6 +344,7 @@ async function translated(
 transferRoutes.post("/:slug/translate", async (c) => {
   const a = requireScope(actor(c), "translate");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "translate");
   if (!c.env.AI) throw err(503, "mt_unavailable", "Workers AI binding is not configured");
 
   const body = await c.req.json().catch(() => ({}));
@@ -361,6 +368,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
   }
 
   const target = await getLanguage(c.env.DB, project.id, langTag);
+  requireLanguage(project, target);
   const base = await getBaseLanguage(c.env.DB, project.id);
   if (target.id === base.id) throw err(400, "validation", "Target language is the base language");
 
@@ -454,10 +462,12 @@ transferRoutes.post("/:slug/translate", async (c) => {
     const current = await currentTexts(c.env.DB, base.id, batch.map((r) => r.key_id));
     const done = batch.flatMap((row, i) => (texts[i] && current.get(row.key_id) === row.source_text ? [{ row, text: texts[i] }] : []));
     // The output's words count for the project's owner: over the plan's limit nothing is written. A text
-    // that someone saved meanwhile stays, unless the caller named the keys to translate again.
+    // that someone saved meanwhile stays, unless the caller named the keys to translate again. A text the
+    // model writes just as it was loses its approval only to somebody who may take it.
+    const state = mayWrite(project.access, target, "review") ? "translated" : undefined;
     const outcomes = await upsertTranslations(
       c.env.DB,
-      done.map(({ row, text }) => ({ keyId: row.key_id, languageId: target.id, tag: target.tag, text, state: "translated", mt: 1 })),
+      done.map(({ row, text }) => ({ keyId: row.key_id, languageId: target.id, tag: target.tag, text, state, mt: 1 })),
       MACHINE,
       wordsAccount(c.env, project, origin),
       !keysFilter,

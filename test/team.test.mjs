@@ -57,6 +57,9 @@ async function newProject(user, name) {
   return { slug, name: `Team ${name}` };
 }
 const ref = (project) => ({ slug: project.slug, name: project.name });
+// a project with what someone named without a right may do in it, as teams and invites list it
+const MANAGES = { permission: "manage", languages: null };
+const managed = (project) => ({ ...ref(project), ...MANAGES });
 
 const invite = (owner, email, projects) => post("/v1/team/invites", { email, projects: projects.map((p) => p.slug) }, owner.token);
 const team = async (owner) => expectStatus(await get("/v1/team", owner.token), 200, "team");
@@ -114,7 +117,7 @@ test("an invite names an address and projects the owner owns, once per address",
     email: member.email,
     created_at: created.created_at,
     url: `${ORIGIN}/#/invites/${created.id}?t=${tokenOf(created)}`,
-    projects: [ref(app), ref(site)],
+    projects: [managed(app), managed(site)],
   });
   expectError(await invite(owner, member.email, [app]), 409, "conflict", "pending invite");
   assert.deepEqual(await team(owner), { seats: { allowed: null, used: 1, enforced: false }, members: [], invites: [created] });
@@ -125,7 +128,7 @@ test("only the invited address sees an invite and can answer it", async () => {
   const { owner, member, stranger, app, site, invite: sent } = state;
   const mine = expectStatus(await get("/v1/invites", member.token), 200);
   assert.deepEqual(mine, {
-    data: [{ id: sent.id, owner: { name: owner.name, email: owner.email }, projects: [ref(app), ref(site)], created_at: sent.created_at }],
+    data: [{ id: sent.id, owner: { name: owner.name, email: owner.email }, projects: [managed(app), managed(site)], created_at: sent.created_at }],
   });
   assert.deepEqual(expectStatus(await get("/v1/invites", stranger.token), 200), { data: [] });
   assert.deepEqual(expectStatus(await get("/v1/invites", owner.token), 200), { data: [] });
@@ -139,7 +142,7 @@ test("only the invited address sees an invite and can answer it", async () => {
 
   // the owner narrows it to one project; the link stays the same
   const narrowed = expectStatus(await patch(`/v1/team/invites/${sent.id}`, { projects: [app.slug] }, owner.token), 200);
-  assert.deepEqual(narrowed, { ...sent, projects: [ref(app)] });
+  assert.deepEqual(narrowed, { ...sent, projects: [managed(app)] });
   expectError(await patch(`/v1/team/invites/${sent.id}`, { projects: [] }, owner.token), 400, "validation");
 });
 
@@ -153,7 +156,7 @@ test("accepting joins the owner's team and the invite's projects, once", async (
   const now = await team(owner);
   assert.deepEqual(now, {
     seats: { allowed: null, used: 1, enforced: false },
-    members: [{ user_id: member.id, name: member.name, email: member.email, joined_at: now.members[0].joined_at, suspended: false, projects: [ref(app)] }],
+    members: [{ user_id: member.id, name: member.name, email: member.email, joined_at: now.members[0].joined_at, suspended: false, projects: [managed(app)] }],
     invites: [],
   });
   expectError(await invite(owner, member.email.toUpperCase(), [site]), 409, "conflict", "already on the team");
@@ -167,6 +170,7 @@ test("accepting joins the owner's team and the invite's projects, once", async (
     name: app.name,
     created_at: theirs.created_at,
     role: "member",
+    ...MANAGES,
     owner: { id: owner.id, name: owner.name },
     suspended: false,
   });
@@ -180,7 +184,7 @@ test("accepting joins the owner's team and the invite's projects, once", async (
     ],
   );
   const detail = expectStatus(await get(`/v1/projects/${app.slug}`, member.token), 200);
-  assert.deepEqual([detail.role, detail.owner, detail.access], ["member", { name: owner.name }, { scopes: ["read", "write", "translate"] }]);
+  assert.deepEqual([detail.role, detail.owner, detail.access], ["member", { name: owner.name }, { scopes: ["read", "write", "translate"], ...MANAGES }]);
   assert.deepEqual(expectStatus(await get(`/v1/projects/${app.slug}`, owner.token), 200).role, "owner");
   // a project of the owner the member was not added to stays hidden
   expectError(await get(`/v1/projects/${site.slug}`, member.token), 404, "not_found");
@@ -246,7 +250,7 @@ test("declining or canceling an invite ends it", async () => {
   assert.deepEqual([now.seats.used, now.invites], [1, []]);
 });
 
-test("a member works in the owner's project like the owner: keys, languages, translations, files, screenshots, webhooks, API keys", async () => {
+test("a member who may manage works in the owner's project like the owner: keys, languages, translations, files, screenshots, webhooks, API keys", async () => {
   const { owner, member, app } = state;
   const at = (path) => `/v1/projects/${app.slug}${path}`;
   expectStatus(await post(at("/languages"), { tag: "vi" }, member.token), 201, "language");
@@ -346,8 +350,8 @@ test("a member cannot rename or delete the project or manage its members; the ow
 
   const seenByOwner = expectStatus(await get(at("/members"), owner.token), 200).data;
   assert.deepEqual(seenByOwner, [
-    { user_id: owner.id, name: owner.name, email: owner.email, role: "owner", suspended: false, added_at: seenByOwner[0].added_at },
-    { user_id: member.id, name: member.name, email: member.email, role: "member", suspended: false, added_at: seenByOwner[1].added_at },
+    { user_id: owner.id, name: owner.name, email: owner.email, role: "owner", ...MANAGES, suspended: false, added_at: seenByOwner[0].added_at },
+    { user_id: member.id, name: member.name, email: member.email, role: "member", ...MANAGES, suspended: false, added_at: seenByOwner[1].added_at },
   ]);
   const seenByMember = expectStatus(await get(at("/members"), member.token), 200).data;
   assert.deepEqual(
@@ -375,7 +379,7 @@ test("people outside the team get 404 on the owner's projects and their members"
   assert.ok(!expectStatus(await get("/v1/projects", stranger.token), 200).data.some((p) => p.slug === app.slug));
 });
 
-test("a member can approve a CLI's sign-in to the project; the key is recorded as theirs", async () => {
+test("a member who may manage can approve a CLI's sign-in to the project; the key is recorded as theirs", async () => {
   const { owner, member, stranger, app } = state;
   // an address of its own, so starting a sign-in does not use the allowance of the other suites
   const started = expectStatus(await post("/v1/auth/device", { project: app.slug }, undefined, { "cf-connecting-ip": "192.0.2.91" }), 201);
@@ -395,17 +399,17 @@ test("a member can approve a CLI's sign-in to the project; the key is recorded a
 test("adding a team member to another project takes no seat; the owner changes their projects", async () => {
   const { owner, member, stranger, app, site } = state;
   const added = expectStatus(await put(`/v1/projects/${site.slug}/members/${member.id}`, undefined, owner.token), 200);
-  assert.deepEqual(added, { user_id: member.id, name: member.name, email: member.email, role: "member", suspended: false, added_at: added.added_at });
+  assert.deepEqual(added, { user_id: member.id, name: member.name, email: member.email, role: "member", ...MANAGES, suspended: false, added_at: added.added_at });
   // again changes nothing
   assert.deepEqual(expectStatus(await put(`/v1/projects/${site.slug}/members/${member.id}`, undefined, owner.token), 200), added);
   expectError(await put(`/v1/projects/${site.slug}/members/${stranger.id}`, undefined, owner.token), 404, "not_found", "not on the team");
   let now = await team(owner);
-  assert.deepEqual([now.seats.used, now.members[0].projects], [1, [ref(app), ref(site)]]);
+  assert.deepEqual([now.seats.used, now.members[0].projects], [1, [managed(app), managed(site)]]);
   expectStatus(await get(`/v1/projects/${site.slug}`, member.token), 200);
 
   // the projects list is replaced; an empty one keeps the person on the team
   const path = `/v1/team/members/${member.id}`;
-  assert.deepEqual(expectStatus(await patch(path, { projects: [site.slug] }, owner.token), 200).projects, [ref(site)]);
+  assert.deepEqual(expectStatus(await patch(path, { projects: [site.slug] }, owner.token), 200).projects, [managed(site)]);
   expectError(await get(`/v1/projects/${app.slug}`, member.token), 404, "not_found");
   assert.deepEqual(expectStatus(await patch(path, { projects: [] }, owner.token), 200).projects, []);
   expectError(await get(`/v1/projects/${site.slug}`, member.token), 404, "not_found");
@@ -418,7 +422,7 @@ test("adding a team member to another project takes no seat; the owner changes t
   }
   expectError(await patch(`/v1/team/members/${stranger.id}`, { keep: true }, owner.token), 404, "not_found");
   const both = expectStatus(await patch(path, { projects: [app.slug, site.slug], keep: true }, owner.token), 200);
-  assert.deepEqual([both.projects, both.suspended], [[ref(app), ref(site)], false]);
+  assert.deepEqual([both.projects, both.suspended], [[managed(app), managed(site)], false]);
   expectStatus(await get(`/v1/projects/${app.slug}`, member.token), 200);
 });
 
@@ -449,7 +453,7 @@ test("removing someone from the team, or their leaving, takes their access at on
   assert.deepEqual(expectStatus(await del(`/v1/projects/${app.slug}/members/${member.id}`, member.token), 200), { ok: true });
   expectError(await get(`/v1/projects/${app.slug}`, member.token), 404, "not_found");
   expectError(await get(`/v1/projects/${app.slug}`, state.memberKey.key), 401, "unauthorized", "the key of a project they left");
-  assert.deepEqual((await team(owner)).members.map((m) => m.projects), [[ref(site)]]);
+  assert.deepEqual((await team(owner)).members.map((m) => m.projects), [[managed(site)]]);
   expectError(await del(`/v1/projects/${app.slug}/members/${member.id}`, member.token), 404, "not_found", "left already");
   expectStatus(await del(`/v1/projects/${site.slug}/members/${member.id}`, member.token), 200);
   assert.deepEqual(await team(owner), { seats: { allowed: null, used: 0, enforced: false }, members: [], invites: [] });
@@ -475,8 +479,8 @@ test("deleting a project removes its members and invites to it; the people stay 
   const rows = (table) => d1(`SELECT COUNT(*) AS n FROM ${table} WHERE project_id = ${literal(id)}`)[0].n;
   assert.deepEqual([rows("project_members"), rows("team_invite_projects")], [0, 0]);
   const now = await team(owner);
-  assert.deepEqual(now.members.map((m) => [m.user_id, m.projects]), [[member.id, [ref(site)]]]);
-  assert.deepEqual(now.invites.map((i) => [i.id, i.projects]), [[pending.id, [ref(site)]]]);
+  assert.deepEqual(now.members.map((m) => [m.user_id, m.projects]), [[member.id, [managed(site)]]]);
+  assert.deepEqual(now.invites.map((i) => [i.id, i.projects]), [[pending.id, [managed(site)]]]);
   expectStatus(await del(`/v1/team/invites/${pending.id}`, owner.token), 200);
 });
 

@@ -36,6 +36,9 @@ export const SEAT_SUSPENDED_MESSAGE =
  * `allowSuspended` (leaving the project). The membership query runs only for a caller who is not the
  * owner, so an owner's requests cost what they did before teams. Whatever a member writes counts
  * against the owner's plan, as every write path charges project.owner_id.
+ *
+ * `access` is what the caller may do in it now (worker/permissions.ts): reading is for everyone who gets
+ * the project, and a route that writes asks for the right it takes.
  */
 export async function getProjectForActor(
   env: Bindings,
@@ -51,7 +54,7 @@ export async function getProjectForActor(
   if (!found) throw err(404, "not_found", "Project not found");
   if (actor.type !== "user") {
     if (actor.projectId !== found.id) throw err(403, "forbidden", "API key does not belong to this project");
-    return { ...found, role: null, access: FULL_ACCESS };
+    return { ...found, role: null, access: actor.access };
   }
   if (found.owner_id === actor.userId) return { ...found, role: "owner", access: FULL_ACCESS };
   const member = await db
@@ -75,23 +78,34 @@ export async function getProjectForActor(
 
 // A project API key or a webhook records who created it (created_by). One the owner created, or one
 // from before creators were recorded (NULL), always works. One a member of the owner's team created
-// works only while that member could make the same request themselves (getProjectForActor): while
-// they work in the project and their seat is not suspended. Removing them from the project or the
-// team, their leaving and a suspension pause it; nothing is deleted, so it works again once they
-// have access again, and the owner or a member can delete it meanwhile.
+// works only while that member could reach the project themselves (getProjectForActor): while they work
+// in it and their seat is not suspended. Removing them from the project or the team, their leaving and a
+// suspension pause it; nothing is deleted, so it works again once they have access again, and the
+// owner or a member who may manage the project can delete it meanwhile.
+//
+// A key does at most what its creator may do in the project now (creatorRights), so a right that is
+// taken from them is taken from their keys with the next request. A webhook only tells its URL what
+// everyone in the project may read, so it is delivered to whatever its creator's right is.
 export type CreatorAccess = "active" | "removed" | "suspended";
 
 // SQL: the joins that find the creator's place in the project, for a query naming the row whose
 // column `column` holds the creator `row` and its project `project` (with id and owner_id). With
 // CREATOR_COLUMNS_SQL, and that column selected as created_by, they read a CreatorRow; nothing joins
-// for a row the owner created.
+// for a row the owner created, whose creator_ columns are NULL.
 export const creatorJoinsSql = (row: string, project: string, column = "created_by"): string =>
   `LEFT JOIN project_members cpm ON cpm.project_id = ${project}.id AND cpm.user_id = ${row}.${column}
      AND ${row}.${column} <> ${project}.owner_id
    LEFT JOIN team_members ctm ON ctm.owner_id = ${project}.owner_id AND ctm.user_id = cpm.user_id
    LEFT JOIN account_plans cap ON cap.user_id = ctm.owner_id`;
-export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, ${memberSeatSql("ctm", "cap")}`;
-export type CreatorRow = MemberSeat & { created_by: string | null; owner_id: string; creator_member: string | null };
+export const CREATOR_COLUMNS_SQL = `ctm.user_id AS creator_member, cpm.permission AS creator_permission,
+  cpm.languages AS creator_languages, ${memberSeatSql("ctm", "cap")}`;
+export type CreatorRow = MemberSeat & {
+  created_by: string | null;
+  owner_id: string;
+  creator_member: string | null;
+  creator_permission: string | null;
+  creator_languages: string | null;
+};
 
 // What someone is called where their id is still on record but their account is gone.
 export const DELETED_ACCOUNT = "Deleted account";
@@ -112,6 +126,14 @@ export function creatorAccess(row: CreatorRow, enforced: boolean): CreatorAccess
   if (row.created_by === null || row.created_by === row.owner_id) return "active";
   if (row.creator_member === null) return "removed";
   return memberSuspended(row, enforced) ? "suspended" : "active";
+}
+
+// What the creator of a key may do in the project now, from a CreatorRow: everything for the owner and for
+// a key from before creators were recorded. Someone who is out of the project has nothing but reading
+// here, and creatorAccess says that their key does not work at all.
+export function creatorRights(row: CreatorRow): Access {
+  if (row.created_by === null || row.created_by === row.owner_id) return FULL_ACCESS;
+  return readAccess({ permission: row.creator_permission ?? "view", languages: row.creator_languages });
 }
 
 // Renaming or deleting a project and managing its members are the owner's: a member gets 403.

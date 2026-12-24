@@ -17,6 +17,7 @@ import { validateIcu } from "../icu.ts";
 import { qaPair } from "../qa.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, workUnits } from "../limits.ts";
+import { may, mayWrite, requireLanguage, requirePermission, requireStringsExist } from "../permissions.ts";
 import { releaseWords, wordsAccount } from "../plans.ts";
 import { forgetGlossaryLanguage } from "./glossary.ts";
 import type { Bindings, Variables } from "../types.ts";
@@ -117,6 +118,7 @@ catalogRoutes.get("/:slug/languages", async (c) => {
 catalogRoutes.post("/:slug/languages", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const body = await c.req.json().catch(() => ({}));
   const tag = reqString(body, "tag", 20);
   checkLangTag(tag);
@@ -145,6 +147,7 @@ catalogRoutes.post("/:slug/languages", async (c) => {
 catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const lang = await getLanguage(c.env.DB, project.id, c.req.param("tag"));
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100);
@@ -166,6 +169,7 @@ catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
 catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const lang = await getLanguage(c.env.DB, project.id, c.req.param("tag"));
   if (lang.is_base) throw err(409, "conflict", "Cannot delete the base language");
   await c.env.DB.batch([
@@ -226,6 +230,7 @@ catalogRoutes.get("/:slug/keys", async (c) => {
 catalogRoutes.post("/:slug/keys", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "edit");
   const body = await c.req.json().catch(() => ({}));
   const key = reqString(body, "key", 500);
   checkKey(key);
@@ -247,6 +252,7 @@ catalogRoutes.post("/:slug/keys", async (c) => {
 catalogRoutes.patch("/:slug/keys/:key", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "edit");
   const url = new URL(c.req.url);
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
@@ -283,6 +289,7 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
 catalogRoutes.delete("/:slug/keys/:key", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "edit");
   const url = new URL(c.req.url);
   const namespace = url.searchParams.get("namespace") || "default";
   const row = await getKey(c.env.DB, project.id, namespace, c.req.param("key"));
@@ -299,6 +306,7 @@ catalogRoutes.delete("/:slug/keys/:key", async (c) => {
 catalogRoutes.delete("/:slug/keys", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "edit");
   const body = await jsonObject(c);
   const namespace = optString(body, "namespace", 200) || "default";
   const names = body.keys;
@@ -593,9 +601,14 @@ catalogRoutes.put("/:slug/translations", async (c) => {
   const text = body.text;
   validateIcu(text);
   const stateRaw = optString(body, "state", 20);
-  const state = stateRaw ? validState(stateRaw) : undefined;
+  const asked = stateRaw ? validState(stateRaw) : undefined;
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
+  requireLanguage(project, lang, asked === "reviewed" ? "review" : "translate");
+  // Whoever may not review leaves the state to the write: a changed text is translated, and one that is
+  // the same keeps its state, also when somebody approves it before the write runs.
+  const reviews = mayWrite(project.access, lang, "review");
+  const state = reviews ? asked : undefined;
   const keyRow = await getKey(c.env.DB, project.id, namespace, key);
   if (!keyRow) throw err(404, "not_found", `Key '${key}' not found in namespace '${namespace}'`);
 
@@ -603,6 +616,8 @@ catalogRoutes.put("/:slug/translations", async (c) => {
     .prepare("SELECT text, state FROM translations WHERE key_id = ? AND language_id = ?")
     .bind(keyRow.id, lang.id)
     .first<{ text: string; state: string }>();
+  // a state that takes an approval away from a text that stays as it is sends the text back
+  if (asked && !reviews && existing?.state === "reviewed" && existing.text === text) requireLanguage(project, lang, "review");
   // mirror bulkUpsertTranslations' state resolution so the webhook payload
   // carries the state actually saved, not just the one explicitly requested
   const effState =
@@ -713,8 +728,11 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
     });
   }
   for (const g of groups.values()) {
-    if (!langByTag.has(g.language.toLowerCase())) throw err(404, "not_found", `Language '${g.language}' not found`);
+    const language = langByTag.get(g.language.toLowerCase());
+    if (!language) throw err(404, "not_found", `Language '${g.language}' not found`);
+    requireLanguage(project, language);
   }
+  await requireStringsExist(c.env.DB, project, [...items.values()]);
 
   // keys, translations and history in one transaction: the whole batch is written, or none of it.
   // State left unspecified: unchanged texts keep their review state, changed ones become translated.
@@ -729,6 +747,7 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
     actorLabel(a),
     // the words count for the project's owner; over the plan's limit nothing is written
     wordsAccount(c.env, project, originOf(c)),
+    { createKeys: may(project.access, "edit") },
   );
   const total = countOutcomes(outcomes);
   // rows written count against the caller's rate limit allowance, as for an import
@@ -823,6 +842,7 @@ catalogRoutes.post("/:slug/translations/review", async (c) => {
   }
 
   const lang = await getLanguage(c.env.DB, project.id, langTag);
+  requireLanguage(project, lang, "review");
   const keyRow = await getKey(c.env.DB, project.id, namespace, key);
   if (!keyRow) throw err(404, "not_found", `Key '${key}' not found in namespace '${namespace}'`);
 

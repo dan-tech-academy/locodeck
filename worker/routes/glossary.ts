@@ -1,12 +1,13 @@
 // The glossary of a project: words that are translated one way everywhere, or never. AI translation follows
-// it (worker/translate.ts), and an open text shows those it holds. Everyone who works in the project may
-// change it. Its words count toward no plan.
+// it (worker/translate.ts), and an open text shows those it holds. Whoever may edit the project may change
+// it, and the translations of its terms in the languages they have. Its words count toward no plan.
 
 import { Hono } from "hono";
 import { hasScope, requireScope } from "../auth.ts";
 import { getProjectForActor } from "../core.ts";
 import { termKey } from "../../public/js/terms.js";
 import { chargeWork, workUnits } from "../limits.ts";
+import { requireLanguage, requirePermission } from "../permissions.ts";
 import type { Term } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
 import { ApiError, err, json, jsonObject, nowIso, optBoolean, optString, reqString, uuid } from "../util.ts";
@@ -182,6 +183,14 @@ function changed(before: Glossary, set: Change[], remove: string[], now: string)
 const sameEntry = (a: Entry, b: Entry) =>
   a.term === b.term && a.note === b.note && a.keep === b.keep && a.texts.size === b.texts.size && [...a.texts].every(([id, text]) => b.texts.get(id) === text);
 
+// The languages in which an entry of `after` has another text than it had, or a new one a text. An entry
+// that goes takes its texts with it, as a string does.
+function languagesWritten(before: Glossary, after: Glossary): Language[] {
+  const old = new Map(before.entries.map((entry) => [entry.id, entry]));
+  const written = after.entries.filter((entry) => old.get(entry.id) !== entry);
+  return before.languages.filter((l) => !l.is_base && written.some((entry) => old.get(entry.id)?.texts.get(l.id) !== entry.texts.get(l.id)));
+}
+
 // translations in one statement, bound as one JSON array: with 100 characters each they stay far below the
 // 2 MB of a D1 value
 const TEXTS_CHUNK = 1000;
@@ -267,6 +276,7 @@ const overtaken = (e: unknown) => /NOT NULL constraint failed: projects\.glossar
 glossaryRoutes.patch("/:slug/glossary", async (c) => {
   const a = requireScope(c.get("actor"), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "edit");
   const body = await jsonObject(c);
   if (body.set === undefined && body.remove === undefined) throw err(400, "validation", "Nothing to change (supported: set, remove)");
   const set = listOf(body, "set");
@@ -289,6 +299,7 @@ glossaryRoutes.patch("/:slug/glossary", async (c) => {
       }
     });
     const after = changed(before, changes, remove, nowIso());
+    for (const language of languagesWritten(before, after)) requireLanguage(project, language);
     const { statements, rows } = planChange(db, project.id, before, after);
     try {
       if (statements.length) await db.batch(statements);

@@ -3,10 +3,10 @@
 // (worker/core.ts, requireOwner). getProjectForActor reads what the caller has; every route that writes
 // asks here before it does.
 //
-// A project API key has what the person who made it has now, on top of its own scopes.
+// A project API key has what the person who made it has now, within its own scopes (worker/auth.ts).
 
 import type { Project } from "./core.ts";
-import { ApiError, err } from "./util.ts";
+import { ApiError, D1_LIST_CHUNK, err } from "./util.ts";
 
 export const PERMISSIONS = ["view", "translate", "review", "edit", "manage"] as const;
 export type Permission = (typeof PERMISSIONS)[number];
@@ -45,11 +45,15 @@ const CAN: Record<Permission, string> = {
   edit: "can edit this project",
   manage: "can manage this project",
 };
-const who = (project: Project) => (project.role === null ? "The person who made this API key" : "You");
 
-function refusal(project: Project, message: string, details: { permission: Permission; language?: string }): ApiError {
-  return err(403, "forbidden", `${message} Ask the project's owner to change it.`, details);
-}
+type Refused = { permission: Permission; language?: string; namespace?: string; key?: string };
+
+// what the caller can do, to begin the sentence that says what they cannot
+const whoCan = (project: Project) =>
+  `${project.role === null ? "The person who made this API key" : "You"} ${CAN[project.access.permission]}`;
+
+const refusal = (message: string, details: Refused, ask = "Ask the project's owner to change it."): ApiError =>
+  err(403, "forbidden", `${message} ${ask}`, details);
 
 export const may = (access: Access, needed: Permission): boolean => rank(access.permission) >= rank(needed);
 
@@ -64,7 +68,7 @@ export function mayWrite(access: Access, language: { tag: string; is_base: numbe
 /** Refuses with 403 unless the caller has this right or a higher one. */
 export function requirePermission(project: Project, needed: Permission): void {
   if (may(project.access, needed)) return;
-  throw refusal(project, `${who(project)} ${CAN[project.access.permission]}, and this takes the right to ${needed}.`, { permission: needed });
+  throw refusal(`${whoCan(project)}, and this takes the right to ${needed}.`, { permission: needed });
 }
 
 /**
@@ -73,10 +77,48 @@ export function requirePermission(project: Project, needed: Permission): void {
  * sending back take `review`.
  */
 export function requireLanguage(project: Project, language: { tag: string; is_base: number | boolean }, needed: "translate" | "review" = "translate"): void {
-  requirePermission(project, language.is_base ? "edit" : needed);
+  if (language.is_base && !may(project.access, "edit")) {
+    throw refusal(`${whoCan(project)}, and texts of '${language.tag}', its base language, take the right to edit.`, {
+      permission: "edit",
+      language: language.tag,
+    });
+  }
+  requirePermission(project, needed);
   if (inLanguages(project.access, language.tag)) return;
-  throw refusal(project, `${who(project)} ${CAN[project.access.permission]}, but not in '${language.tag}'.`, {
+  throw refusal(`${whoCan(project)}, but not in '${language.tag}'.`, {
     permission: language.is_base ? "edit" : needed,
     language: language.tag,
   });
+}
+
+/**
+ * For a write that creates the strings it names when they do not exist: refuses with 403 when one of these
+ * would have to be created and the caller may not add strings, and names the first. Whoever may add them
+ * is not asked about, so it costs them no query. A string can be deleted between this look and the write,
+ * so the write itself has to create none either.
+ */
+export async function requireStringsExist(db: D1Database, project: Project, strings: { namespace: string; key: string }[]): Promise<void> {
+  if (may(project.access, "edit")) return;
+  const looks: D1PreparedStatement[] = [];
+  for (let i = 0; i < strings.length; i += D1_LIST_CHUNK) {
+    looks.push(
+      db
+        .prepare(
+          `SELECT json_extract(j.value, '$[0]') AS namespace, json_extract(j.value, '$[1]') AS name FROM json_each(?1) j
+           WHERE NOT EXISTS (SELECT 1 FROM keys k WHERE k.project_id = ?2
+             AND k.namespace = json_extract(j.value, '$[0]') AND k.key = json_extract(j.value, '$[1]'))
+           ORDER BY j.key LIMIT 1`,
+        )
+        .bind(JSON.stringify(strings.slice(i, i + D1_LIST_CHUNK).map((s) => [s.namespace, s.key])), project.id),
+    );
+  }
+  if (!looks.length) return;
+  const absent = (await db.batch<{ namespace: string; name: string }>(looks)).flatMap((look) => look.results)[0];
+  if (!absent) return;
+  const { namespace, name: key } = absent;
+  throw refusal(
+    `${whoCan(project)}, but not add strings to it. Nothing was written: '${key}' does not exist in namespace '${namespace}'.`,
+    { permission: "edit", namespace, key },
+    "Ask somebody who can edit the project to add it.",
+  );
 }

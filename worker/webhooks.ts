@@ -3,6 +3,7 @@ import { requireScope } from "./auth.ts";
 import type { Actor } from "./auth.ts";
 import { CREATOR_COLUMNS_SQL, creatorAccess, creatorJoinsSql, creatorView, getProjectForActor } from "./core.ts";
 import type { CreatorAccess, CreatorRow } from "./core.ts";
+import { requirePermission } from "./permissions.ts";
 import { billingEnabled } from "./plans.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { err, json, reqString, uuid, nowIso } from "./util.ts";
@@ -167,6 +168,8 @@ export const webhookRoutes = new Hono<{ Bindings: Bindings; Variables: Variables
 // itself, as those of Slack and Discord are, and a key that only reads may sit in a public web page
 // for the SDK, so listing them takes a key that may manage them. Their payloads carry translation
 // text, so one that only writes must not get at them either.
+// Of the people in the project only those who manage it get to them, for the same reason: the list is the
+// one thing in a project that takes more than the right to view.
 const requireReadAndWrite = (a: Actor): Actor => requireScope(requireScope(a, "write"), "read");
 
 function actor(c: { get: (k: string) => unknown }): Actor {
@@ -182,6 +185,7 @@ function actor(c: { get: (k: string) => unknown }): Actor {
 webhookRoutes.get("/:slug/webhooks", async (c) => {
   const a = requireReadAndWrite(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const rows = await c.env.DB
     .prepare(`${WEBHOOK_WITH_CREATOR} WHERE w.project_id = ? ORDER BY w.created_at ASC`)
     .bind(project.id)
@@ -205,6 +209,7 @@ webhookRoutes.get("/:slug/webhooks", async (c) => {
 webhookRoutes.post("/:slug/webhooks", async (c) => {
   const a = requireReadAndWrite(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const body = await c.req.json().catch(() => ({}));
   const url = checkWebhookUrl(reqString(body, "url", 1000), allowPrivateWebhookTargets(c.req.url));
   const events = parseEvents(body["events"]);
@@ -224,6 +229,7 @@ webhookRoutes.post("/:slug/webhooks", async (c) => {
 webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const row = await c.env.DB
     .prepare("SELECT id, url FROM webhooks WHERE id = ? AND project_id = ?")
     .bind(c.req.param("id"), project.id)
@@ -267,6 +273,7 @@ webhookRoutes.patch("/:slug/webhooks/:id", async (c) => {
 webhookRoutes.delete("/:slug/webhooks/:id", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   // verify ownership before touching anything: delivery rows are keyed by
   // webhook id alone, so deleting without the project check would erase
   // another project's delivery history
@@ -285,6 +292,7 @@ webhookRoutes.delete("/:slug/webhooks/:id", async (c) => {
 webhookRoutes.get("/:slug/webhooks/:id/deliveries", async (c) => {
   const a = requireReadAndWrite(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const rows = await c.env.DB
     .prepare(
       `SELECT d.id, d.event, d.status, d.error, d.created_at FROM webhook_deliveries d
@@ -300,6 +308,7 @@ webhookRoutes.get("/:slug/webhooks/:id/deliveries", async (c) => {
 webhookRoutes.post("/:slug/webhooks/:id/test", async (c) => {
   const a = requireScope(actor(c), "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
+  requirePermission(project, "manage");
   const row = await c.env.DB
     .prepare(`${WEBHOOK_WITH_CREATOR} WHERE w.id = ? AND w.project_id = ?`)
     .bind(c.req.param("id"), project.id)
