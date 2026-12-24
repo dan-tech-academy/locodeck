@@ -349,7 +349,7 @@ async function askModel(ai: Pick<Ai, "run">, asks: Ask[], answers: Map<Piece, st
     seconds,
   );
   const out = asks.map(() => "");
-  for (const it of translationsOf(result)) if (typeof it?.text === "string" && it.n in out) out[it.n] = it.text.trim();
+  for (const it of translationsOf(result)) if (typeof it?.text === "string" && Number.isInteger(it.n) && it.n in out) out[it.n] = it.text.trim();
   return out;
 }
 
