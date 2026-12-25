@@ -419,6 +419,26 @@ test("a link leads to its thread, whether it is open, resolved, in a language th
   await t.close();
 });
 
+test("a link in an email leads to its thread also after the string was renamed or moved", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const { id: vi } = await say(world, world.owner, { key: "home.buy", language: "vi", text: "In Vietnamese" });
+  const { id: whole } = await say(world, world.owner, { key: "home.seat", text: "On all of it" });
+  await world.project.ok("PATCH", "/keys/home.buy", { key: "shop.pay" });
+  await world.project.ok("PATCH", "/keys/home.seat", { namespace: "shop" });
+  // another string has the name now
+  await world.write({ "home.seat": { en: "Bench" } });
+  const look = async (path) => {
+    const s = await open(world.owner, world.slug, path);
+    await s.page.locator(".thread:focus").waitFor();
+    const seen = [await s.page.locator(".cell--open").getAttribute("aria-label"), await s.page.locator(".thread:focus .said__text").innerText(), await s.page.locator(".search input").inputValue(), await s.page.locator(".srow[data-id]").count()];
+    await s.close();
+    return seen;
+  };
+  assert.deepEqual(await look(linkOf("home.buy", vi, "vi")), ["Vietnamese, shop.pay", "In Vietnamese", "shop.pay", 1]);
+  await world.project.ok("DELETE", "/keys/home.seat?namespace=default");
+  assert.deepEqual(await look(linkOf("home.seat", whole)), ["English, home.seat", "On all of it", "home.seat", 1]);
+});
+
 test("comments have room on every screen, and a finger finds what to press", { skip: SKIP, timeout: 90_000 }, async () => {
   const world = await newWorld({ ...TEXTS, "home.long": { en: "x", vi: "y" } });
   const long = await signUp("Wolfeschlegelsteinhausenbergerdorff");

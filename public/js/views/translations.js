@@ -711,6 +711,16 @@ export async function render(ctx) {
     paint();
     return row;
   };
+  // The string that a thread is about: the link to one is older than the name that its string has now.
+  const stringOf = async (thread) => {
+    const [found] = (await api(projectPath(slug, `/comments?thread=${enc(thread)}`), { signal: ctx.signal })).data;
+    if (!found) return null;
+    if (found.key.trim() !== q) {
+      search.value = q = found.key.trim();
+      await load("new");
+    }
+    return stringNamed(found.key, found.namespace);
+  };
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !broke && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
 
@@ -1761,7 +1771,8 @@ export async function render(ctx) {
   if (ctx.signal.aborted) return;
   if (ctx.query.get("new")) $("[data-new] form")?.elements.key.focus({ preventScroll: true });
   if (namespace) {
-    const row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
+    let row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
+    if (!row && thread) row = await stringOf(thread).catch(() => null);
     if (ctx.signal.aborted) return;
     if (row && thread) openCell(row, shown.find((t) => named.includes(t)) || base.tag, { part: "talk", thread });
     else if (!row && thread) toast("This string is gone", { type: "info" });
