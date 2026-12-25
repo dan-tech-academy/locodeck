@@ -5,11 +5,12 @@
 import { api, enc, projectPath } from "../api.js";
 import { may, mayWrite } from "../rights.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
-import { el, fold, html, modKey, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { debounce, el, fold, html, modKey, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape, personShape } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
+import { readComments, renewBell } from "./bell.js";
 import { composing, langName } from "./shared.js";
 import { byWhom } from "./undo.js";
 
@@ -19,7 +20,8 @@ const MOST_LETTERS = 5000;
 const OFFERED = 8;
 // how many times the list is asked for more to find the one thread that a link names, or that an answer was begun in
 const LOOKED_FOR = 20;
-// how much of the screen's edges lies under the bars
+// how long a comment is on the screen until it counts as read, and how much of its edges lies under the bars
+const READ_AFTER = 600;
 const EDGE = 80;
 
 // ---------- the text of a comment ----------
@@ -359,6 +361,49 @@ export function projectTalk({ slug, project, signal, onCount }) {
   // whoever opens threads hears of it, and nobody else has to
   ready.catch(() => {});
 
+  // What somebody else wrote is read once it was on the screen for a moment, and the bell and the emails need not
+  // tell of it any more. A comment that was changed since is another one, as it can name somebody new.
+  const versionOf = (comment) => `${comment.id} ${comment.edited_at || ""}`;
+  const wasRead = new Set();
+  const unread = new Map();
+  const inSight = new Set();
+  const markRead = (comments) => {
+    const fresh = comments.filter((comment) => !comment.yours && !wasRead.has(versionOf(comment)));
+    if (!fresh.length) return;
+    for (const comment of fresh) wasRead.add(versionOf(comment));
+    // one that fails is marked the next time that its cell is opened
+    readComments(fresh.map((comment) => comment.id)).catch(() => fresh.forEach((comment) => wasRead.delete(versionOf(comment))));
+  };
+  const readInSight = debounce(() => {
+    const lines = [...inSight].filter((line) => unread.has(line));
+    markRead(lines.map((line) => unread.get(line)));
+    for (const line of lines) {
+      unread.delete(line);
+      sight.unobserve(line);
+    }
+    inSight.clear();
+  }, READ_AFTER);
+  const sight = new IntersectionObserver(
+    (seen) => {
+      for (const { target, isIntersecting } of seen) inSight[isIntersecting ? "add" : "delete"](target);
+      readInSight();
+    },
+    { rootMargin: `-${EDGE}px 0px` },
+  );
+  const watch = (line, comment) => {
+    if (comment.yours || wasRead.has(versionOf(comment))) return;
+    unread.set(line, comment);
+    sight.observe(line);
+  };
+  signal.addEventListener(
+    "abort",
+    () => {
+      readInSight.cancel();
+      sight.disconnect();
+    },
+    { once: true },
+  );
+
   let asked = null;
   const people = () =>
     (asked ??= api(projectPath(slug, "/members"), { signal })
@@ -455,7 +500,11 @@ export function projectTalk({ slug, project, signal, onCount }) {
         sends: "Send",
         kept: keptAt(data.id, place),
         people,
-        onSend: async ({ text, mentions }) => took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }).catch(comesBack), "Answer sent"),
+        onSend: async ({ text, mentions }) => {
+          took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }).catch(comesBack), "Answer sent");
+          // whoever answers has read the thread, which the server knows by itself
+          renewBell();
+        },
       });
       node.querySelector("[data-answer]").replaceWith(answer.el);
 
@@ -523,6 +572,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
           }
           item.comment = comment;
           paintComment(item);
+          watch(item.line, comment);
           if (!item.field && comment.yours && comment.text && begun.get(`${comment.id}/edit`)) edit(item);
           return item.line;
         });
@@ -768,6 +818,8 @@ export function projectTalk({ slug, project, signal, onCount }) {
           if (!isOpen(thread.data)) unfold(true);
           thread.el.focus({ preventScroll: true });
           thread.el.scrollIntoView({ block: "center" });
+          // also what does not fit on the screen
+          markRead(thread.data.comments);
         } else if (field) {
           if (wanted) toast("This comment is gone", { type: "info" });
           else if (!threads.size) field.focus();

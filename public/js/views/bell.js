@@ -58,6 +58,12 @@ let renew = () => {};
 /** What the bell tells has changed, by a setting for example. */
 export const renewBell = () => renew();
 
+/** Somebody saw these comments elsewhere than at the bell, which has nothing new to tell of them then. */
+export async function readComments(ids) {
+  await api("/v1/notifications/read", { method: "POST", body: { ids } });
+  renew();
+}
+
 export function createBell() {
   const btn = el(html`<button type="button" class="rail__bell" aria-haspopup="dialog" aria-expanded="false" data-tip="Notifications"><span class="rail__pip">${icon("bell")}</span><b class="num" hidden></b></button>`);
   let unread = 0;

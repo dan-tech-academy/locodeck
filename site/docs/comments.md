@@ -81,6 +81,8 @@ The bell in the dashboard and `locodeck inbox` show what is new in all your proj
 
 You hear nothing of what you did yourself. What is about comments goes after 90 days.
 
+A line is read when you open it, when its comment is on your screen in the dashboard, or when you answer in the thread.
+
 ```bash
 locodeck inbox
 locodeck inbox read --all
