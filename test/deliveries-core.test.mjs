@@ -188,6 +188,14 @@ test("versions go when they are too many or too old, with the files that only th
   assert.equal(d.text(), "text 7");
 });
 
+test("an older version that comes back takes the note of what went wrong with it", options, async () => {
+  const d = await delivered();
+  d.db.sqlite.exec("UPDATE deliveries SET error = 'The strings are too large for a delivery'");
+  assert.equal((await d.ask("GET", "")).data[0].error, "The strings are too large for a delivery");
+  const back = await d.ask("POST", `/${d.id}/versions/1/live`);
+  assert.deepEqual([back.error, d.row().error, d.text()], [null, null, "một"]);
+});
+
 test("an account that reads too much publishes every quarter of an hour", options, async () => {
   const d = await delivered();
   d.db.sqlite.exec(`INSERT INTO usage_daily (day, metric, used) VALUES ('${new Date().toISOString().slice(0, 10)}', 'delivery:user-1', 50000000) ON CONFLICT DO UPDATE SET used = excluded.used`);

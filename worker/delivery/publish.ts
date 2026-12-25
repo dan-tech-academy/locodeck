@@ -270,7 +270,7 @@ export async function bringBack(env: Bindings, delivery: Delivery, version: numb
   if (!live) throw err(404, "not_found", `There is no version ${version} any more`);
   await renew(db, delivery);
   await put(storage, liveObject(delivery.key), live);
-  const row = await sql`UPDATE deliveries SET live = ${version}, published_at = ${nowIso()} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`.on(db).first<Delivery>();
+  const row = await sql`UPDATE deliveries SET live = ${version}, error = NULL, published_at = ${nowIso()} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`.on(db).first<Delivery>();
   if (!row) {
     await takeBack(db, delivery);
     throw changedMeanwhile();
