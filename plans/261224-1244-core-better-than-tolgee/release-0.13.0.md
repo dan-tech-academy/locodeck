@@ -56,6 +56,28 @@ The comparison pages were rewritten on 2026-12-25 to win readers for locodeck, a
 
 The three makers went to main as `8af6cc3` and have been live on locodeck.app since 2026-12-25 as Worker version `6cb4d7df-d436-4f0f-9f9e-e98272dbfdbd`, still without `AI_GATEWAY`. The way back is `3251890b-55b3-4e1b-b391-c83d31ddc767` (`61f4cf3`). A fourth isolated review compared 1,200 runs of the translation code and 160 of its routes without the setting: the same requests, texts and daily counts. With it, 1,500 runs with models that fail lost no text and named no model wrongly. A test account on locodeck.app got its translations from Gemma, and the history says so.
 
+## Measured with the real models, 2026-12-25
+
+The owner loaded 10 USD. Gemma's drafts were the same for all. The two open sets have 80 strings in 4 languages each, so 320 texts. The share is that of the pairs that differ from 0.7.0, and "net" the texts that got better less those that got worse.
+
+| Model, effort | Set 2, GLM 5.3 | Set 2, gpt-oss-120b | Set 3, GLM 5.3 | Set 3, gpt-oss-120b | USD for 1,000 words | Median call | Slowest call |
+|---|---|---|---|---|---|---|---|
+| Gemma alone, live | 60.7%, +45 | 65.0%, +47 | 59.9%, +31 | 62.1%, +28 | | | |
+| Claude Sonnet 5.6, low | 71.6%, +116 | 70.3%, +98 | 75.6%, +97 | 71.7%, +79 | 0.32 to 0.39 | 4.2 to 5.6 s | 8.1 s |
+| GPT-6.2 Sol, medium | 73.3%, +119 | 69.9%, +95 | 72.9%, +96 | 68.7%, +72 | 0.21 | 5.1 s | 7.7 s |
+| GPT-6.2 Sol, low | 71.0%, +104 | 67.4%, +81 | 71.5%, +89 | not judged | 0.16 | 3.0 s | 4.0 s |
+| Gemini 4 Hydrogen, low | 73.8%, +90 | 70.7%, +76 | not run | not run | 0.43 | 7.5 s | 16.0 s |
+
+- Sonnet against GPT at medium, pair by pair: even for GLM (net 7 and 12 for GPT, the second with 29 of 150 pairs left out) and gpt-oss (net 1 for GPT on set 2), while Gemini, the one judge of their class that made neither, picked Sonnet (net 19 and 26). Gemini's own translations lose against Sonnet's for both open judges.
+- So the order stays Anthropic, OpenAI, Google. OpenAI's model gets the effort medium. Google's thinks the most, and is the slowest and the dearest.
+- No text went without its translation. Of 2,240 texts that a model looked at, 6 kept Gemma's draft because its answer could not be used, all with GPT on set 3. So an answer without its placeholder and a plural split over two calls are rare, and both stay as they are.
+- The credits went down by 1.65 USD where the token counts say 1.66.
+- OpenAI and Anthropic reported no cached tokens for the same question of 6,500 words asked three times. Google cached 4,650 of 6,707 tokens, as its documentation says.
+- A call that names an unknown provider ends with "7003: Invalid cf-aig-allowed-providers header", so the header reaches the gateway.
+- At a spend limit the binding throws "2045: Spend limit exceeded: rule ...", which ends the calls for that request, and Gemma did the looks. Limits of the gateway can be set over the API, policies cannot. A gateway that is not there gives 2001.
+
+The closed set decides, by a rule written down before it was opened: 80 strings, 4 languages, translated once with the default models by the code of this release; three judges, none of them made by the maker of the translations (GLM 5.3, gpt-oss-120b, Gemini 4 Hydrogen), each pair asked twice with the places changed. The new version passes if the mean of the three shares is 70% or more.
+
 ## Before the release
 
 1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.
