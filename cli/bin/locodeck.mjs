@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // locodeck CLI — zero-dependency, agent-friendly: all commands support --json, and a question comes on a
 // terminal alone, before something takes away what the app shows, spends credits or cannot be undone
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
@@ -3470,6 +3471,29 @@ async function tellNotFound({ id, not_found: names }, to) {
 
 const INBOX_USAGE = "usage: locodeck inbox [--all], or locodeck inbox read <id>... | --all";
 
+// The time of the newest line that `inbox` showed last, for each instance and login on this machine. What came
+// after it nobody has seen, so `inbox read --all` leaves it unread. A line about texts that wait has no time.
+const INBOX_FILE = join(CONFIG_DIR, "inbox.json");
+const INBOXES_KEPT = 10;
+const newestOf = (lines) => lines.map((line) => line.created_at ?? "").reduce((a, b) => (a > b ? a : b), new Date(0).toISOString());
+const inboxOf = ({ baseUrl, token }) => createHash("sha256").update(`${baseUrl} ${token}`).digest("hex").slice(0, 16);
+function inboxesShown() {
+  try {
+    return Object.entries(JSON.parse(readFileSync(INBOX_FILE, "utf8")));
+  } catch {
+    return [];
+  }
+}
+function keepShown(to, lines) {
+  const others = inboxesShown().filter(([of]) => of !== inboxOf(to));
+  try {
+    mkdirSync(CONFIG_DIR, { recursive: true });
+    writeFileSync(INBOX_FILE, JSON.stringify(Object.fromEntries([...others.slice(1 - INBOXES_KEPT), [inboxOf(to), newestOf(lines)]]), null, 2) + "\n");
+  } catch {
+    // where nothing can be written, `inbox read --all` takes what there is when it runs
+  }
+}
+
 commands.inbox = async ({ flags, positional, jsonMode }) => {
   // it goes over every project of the person: --project would promise less
   onlyFlags("inbox", flags, ["all", ...GLOBAL_FLAGS.filter((name) => name !== "project")], jsonMode);
@@ -3483,12 +3507,11 @@ commands.inbox = async ({ flags, positional, jsonMode }) => {
   }
   const to = { token, baseUrl, jsonMode };
   await requireInstanceVersion(COMMENTS_VERSION, "inbox", to);
-  const page = (query) => call("GET", `/v1/notifications?${new URLSearchParams(query)}`, to);
   const lines = async (query) => {
     const all = [];
     let res;
     do {
-      res = await page({ limit: "100", ...query, ...(res ? { cursor: res.next_cursor } : {}) });
+      res = await call("GET", `/v1/notifications?${new URLSearchParams({ limit: "100", ...query, ...(res ? { cursor: res.next_cursor } : {}) })}`, to);
       all.push(...res.data);
     } while (res.next_cursor);
     return { data: all, unread: res.unread };
@@ -3496,19 +3519,23 @@ commands.inbox = async ({ flags, positional, jsonMode }) => {
 
   if (sub === "read") {
     const ids = [...new Set(wanted)];
-    const { data, unread } = flags.all ? await page({ limit: "1", unread: "1" }) : await lines({ unread: "1" });
+    const { data } = await lines({ unread: "1" });
     const missing = ids.filter((id) => !data.some((line) => line.id === id));
     if (missing.length && missing.length === ids.length) die(`not among what you have not read: ${ids.join(", ")}`, 1, jsonMode, { code: "not_found" });
-    const read = flags.all ? unread : ids.length - missing.length;
-    for (const body of flags.all ? [{ all: true }] : chunksOf(ids, BULK_KEYS_MAX).map((ids) => ({ ids }))) await call("POST", "/v1/notifications/read", { ...to, body });
+    const until = Object.fromEntries(inboxesShown())[inboxOf(to)] ?? newestOf(data);
+    const newer = flags.all ? data.filter((line) => line.created_at > until).length : 0;
+    const read = flags.all ? data.length - newer : ids.length - missing.length;
+    for (const body of flags.all ? [{ all: true, until }] : chunksOf(ids, BULK_KEYS_MAX).map((ids) => ({ ids }))) await call("POST", "/v1/notifications/read", { ...to, body });
     if (!jsonMode) {
       process.stdout.write(`${read} marked as read\n`);
       if (missing.length) process.stderr.write(`note: not among what you have not read: ${missing.join(", ")}\n`);
+      if (newer) process.stderr.write(`note: ${newer} came after you last looked, and stayed unread. \`locodeck inbox\` shows what is new\n`);
     }
-    return out({ read, missing }, jsonMode);
+    return out({ read, missing, ...(newer ? { newer } : {}) }, jsonMode);
   }
 
   const { data, unread } = await lines(flags.all ? {} : { unread: "1" });
+  keepShown(to, data);
   if (jsonMode) return out({ data, unread }, jsonMode);
   for (const line of data) process.stdout.write(inboxLine(line, baseUrl));
   if (!data.length) process.stdout.write(flags.all ? "nothing here\n" : "nothing new\n");
@@ -3794,7 +3821,7 @@ commands:
   comment --resolve <id> | --reopen <id> | --delete <id>
                                                      close a thread, open it again, or delete a comment
   inbox [--all]                                      what is new for you: comments, strings that wait, invites
-  inbox read <id>... | --all                         mark it as read
+  inbox read <id>... | --all                         mark it as read, --all: what \`inbox\` showed last
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
   webhooks list|add|delete|test|deliveries           manage project webhooks

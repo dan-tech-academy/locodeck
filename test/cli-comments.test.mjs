@@ -2,6 +2,7 @@
 // runs against the test server, which is then asked what changed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { BASE, join, names, newProject, signUp } from "./strings-api.mjs";
 import { serve, shell } from "./cli-shell.mjs";
 
@@ -160,9 +161,9 @@ test("the inbox has what is new, all of it, and what is read leaves it", async (
   const p = await shop("cli-talk-inbox");
   const ana = await join(owner, p, "Ana", "review", ["vi", "ja"]);
   const [me, hers] = [shell(p, owner), shell(p, ana)];
-  await p.ok("POST", "/comments", { key: "title", language: "vi", text: "@Ana, is\nthis right?" });
   const { id: thread } = await p.ok("POST", "/comments", { key: "title", language: "vi", text: "Is it a heading?" });
   await p.ok("POST", "/comments", { thread, text: "Yes" }, ana.token);
+  await p.ok("POST", "/comments", { key: "title", language: "vi", text: "@Ana, is\nthis right?" });
   await p.ok("POST", "/comments", { key: "pay", text: "What is it?" }, ana.token);
 
   const waits = `${p.slug}: 4 texts to translate, 3 in ja and 1 in vi: strings:<id>:translate\n${p.slug}: 2 texts to approve in vi: strings:<id>:review\n`;
@@ -175,9 +176,9 @@ test("the inbox has what is new, all of it, and what is read leaves it", async (
   assert.deepEqual([data.map((line) => line.kind), unread], [["strings", "strings", "mention"], 3]);
   const read = await hers.run("inbox", "read", data[2].id, data[0].id, "gone");
   assert.deepEqual(read, { status: 0, stdout: "2 marked as read\n", stderr: "note: not among what you have not read: gone\n" });
-  assert.deepEqual((await hers.json("inbox")).data.map((line) => line.waiting), ["review"]);
   // the ID of a line is that of the comment, so it is the one to answer
   assert.equal(told(await hers.text("comment", "--reply", data[2].id, "It is")), "answered on title [vi]: <id>\n");
+  assert.deepEqual((await hers.json("inbox")).data.map((line) => line.waiting), ["review"]);
   const all = told(await hers.text("inbox", "--all"));
   for (const part of ["3 in ja and 1 in vi, read: strings:<id>:translate\n", `named you on title [vi] in ${p.slug}, <time>, read: <id>\n`]) assert.ok(all.includes(part), all);
   assert.equal((await hers.fails(1, "inbox", "read", data[2].id)).code, "not_found");
@@ -189,6 +190,35 @@ test("the inbox has what is new, all of it, and what is read leaves it", async (
   for (let i = 0; i < 101; i++) await p.ok("POST", "/comments", { key: "pay", language: "ja", text: `@Ana ${i}` });
   assert.equal((await hers.json("inbox")).data.length, 101);
   assert.equal(await hers.text("inbox", "read", "--all"), "101 marked as read\n");
+});
+
+test("all as read is what the inbox showed last, and what came after that stays unread", async () => {
+  const p = await shop("cli-talk-since");
+  const ana = await join(owner, p, "Ana", "view");
+  const me = shell(p, ana);
+  const say = (text) => p.ok("POST", "/comments", { key: "pay", text });
+  await say("@Ana one");
+  // nobody looked yet on this machine, so it is what there is
+  assert.deepEqual(await me.run("inbox", "read", "--all"), { status: 0, stdout: "1 marked as read\n", stderr: "" });
+
+  await say("@Ana two");
+  assert.ok((await me.text("inbox")).endsWith("1 unread. `locodeck inbox read <id>` marks one as read, and `locodeck inbox read --all` every one\n"));
+  await say("@Ana three");
+  assert.deepEqual(await me.run("inbox", "read", "--all"), {
+    status: 0,
+    stdout: "1 marked as read\n",
+    stderr: "note: 1 came after you last looked, and stayed unread. `locodeck inbox` shows what is new\n",
+  });
+  assert.deepEqual(await me.json("inbox", "read", "--all"), { read: 0, missing: [], newer: 1 });
+  assert.deepEqual((await me.json("inbox")).data.map((line) => line.text), ["@Ana three"]);
+  assert.deepEqual(await me.json("inbox", "read", "--all"), { read: 1, missing: [] });
+  // an inbox with nothing in it was looked at too
+  assert.equal(await me.text("inbox"), "nothing new\n");
+  await say("@Ana four");
+  assert.deepEqual(await me.json("inbox", "read", "--all"), { read: 0, missing: [], newer: 1 });
+  // what is kept says neither who looked nor with what
+  const kept = readFileSync(`${me.cwd}/.locodeck/inbox.json`, "utf8");
+  assert.match(kept, /^\{\s+"[0-9a-f]{16}": "\d{4}-[^"]+Z"\s+\}\s$/);
 });
 
 test("an invite is in the inbox, with where to answer it", async () => {
