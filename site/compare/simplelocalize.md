@@ -4,7 +4,7 @@ description: SimpleLocalize counts keys and often costs less. locodeck counts wo
 heading: locodeck or SimpleLocalize?
 label: locodeck vs SimpleLocalize
 summary: Pay for words and people, or for keys.
-updated: 2026-12-24
+updated: 2026-12-25
 rival: SimpleLocalize
 checked: 2026-12-23
 next: /pricing, /docs/self-hosting, /compare/tolgee
@@ -34,7 +34,7 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 | What counts | Words in every language, and people | Keys, whatever the number of languages |
 | AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
 | MCP server | 37 tools, sign in or use a key | Every plan, sign in or use a key |
-| In-context editing | JavaScript SDK | Chrome extension |
+| In-context editing | [React package](/docs/react) or JavaScript SDK | Chrome extension |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | From Developer: over 30 kinds, with AI fixes |
 | Glossary | Every plan, up to 500 words | From Developer |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Team |
