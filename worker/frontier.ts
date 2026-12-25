@@ -160,5 +160,7 @@ export function mostWritten(input: unknown): number {
 }
 
 // Whether somebody may have to pay for a call that failed. The gateway charges for the tokens of an answer, and an error
-// that it gives has none. Only when the connection to it breaks can the work have been done.
-export const mayBePaid = (error: unknown): boolean => !/^(?:\w+: )?\d{4}: /.test(messageOf(error)) && /connection|network|internal error/i.test(messageOf(error));
+// that it gives has none. Only when the connection to it breaks, or the answer comes in pieces that are no JSON, can the
+// work have been done.
+export const mayBePaid = (error: unknown): boolean =>
+  (error instanceof Error && error.name === "SyntaxError") || (!/^(?:\w+: )?\d{4}: /.test(messageOf(error)) && /connection|network|internal error/i.test(messageOf(error)));

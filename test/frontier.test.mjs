@@ -94,6 +94,7 @@ test("only a call that the connection lost may be paid, and an error about the c
   const policy = [new Error("Spending limit exceeded"), new Error("Access denied by policy")];
   assert.deepEqual([gateway, new Error("AiGatewayError: 2005: Failed to get response from provider"), new Error("2002: The connection failed"), ...policy].map(mayBePaid), [false, false, false, false, false]);
   assert.deepEqual([new Error("Network connection lost."), new Error("internal error; reference = abc"), "connection reset"].map(mayBePaid), [true, true, true]);
+  assert.throws(() => JSON.parse('{"content": ['), mayBePaid, "an answer that was cut off on its way");
   const fail = (error) => askFrontier(async () => { throw error; }, "main", ALL[0], { system: "", user: "", schema: () => ({}), maxTokens: 1 });
   const shut = ["2021: Insufficient balance", "2052: Insufficient balance", "AiGatewayError: 2049: Insufficient balance", "2018: Too many requests", "2045: Spend limit exceeded", "Spending limit exceeded"];
   for (const message of shut) await assert.rejects(fail(new Error(message)), GatewayShut, message);
@@ -161,6 +162,33 @@ test("the forms of a plural are of one model", async (t) => {
   assert.deepEqual([other, first], ["A Reservierung", of("anthropic").id], "what else it said stands");
   const [, asked] = ai.asked;
   assert.deepEqual([asked[0], asked[1].length, asked[1].includes("A booking")], ["openai", 2, false], JSON.stringify(ai.asked));
+});
+
+test("a plural that no model settled as a whole stays the draft, and is not said to be of one", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const plural = job("{count, plural, one {{count} booking} other {{count} bookings}}", 9);
+  const isDraft = ([text, model], why) => assert.deepEqual([text.includes("vi "), /Claude|GPT/.test(text), model], [true, false, MODEL], `${why}: ${text}`);
+  const by = (name) => (text) => text.replace(/\p{L}+/gu, name);
+  const isMany = (text) => /bookings/.test(text);
+
+  // Claude has a word for one form only, and GPT lets that one stand and changes the other
+  const half = models({ anthropic: (text) => (isMany(text) ? undefined : by("Claude")(text)), openai: (text) => (isMany(text) ? by("GPT")(text) : "") });
+  isDraft((await wordOf(half, [plural], "de"))[0], "one form each");
+
+  // eight texts and the six forms of Arabic are two calls: Claude answers the first, and GPT the other
+  const rides = Array.from({ length: 8 }, (_, i) => job(`Ride ${"abcdefgh"[i]}`, i));
+  for (const [why, claude, gpt] of [["both change it", by("Claude"), by("GPT")], ["both let it stand", () => "", () => ""]]) {
+    const ai = models({ openai: gpt });
+    const run = ai.run;
+    ai.run = (id, input) => {
+      if (!id.startsWith("anthropic/")) return run(id, input);
+      const { texts } = JSON.parse(ASKED.anthropic(input));
+      if (texts.length < 12) return ANSWERS.anthropic("", "refusal");
+      return ANSWERS.anthropic(JSON.stringify({ translations: texts.map(({ n, text }) => ({ n, means: "x", text: claude(text) })) }));
+    };
+    isDraft((await wordOf(ai, [...rides, plural], "ar")).at(-1), why);
+    assert.ok(ai.asked.some(([maker, texts]) => maker === "openai" && texts.length === 2), JSON.stringify(ai.asked));
+  }
 });
 
 test("a model that fails is not asked again, and without credits none is", async (t) => {
