@@ -44,7 +44,7 @@ const useShown = (store: Store): Shown => useSyncExternalStore(store.subscribe, 
 // React warns about layout effects on a server, where none of them runs
 const useBeforePaint = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
-/** Holds the strings for everything in it. `from` is read once. */
+/** Holds the strings for everything in it. `from` is read once, and all else may change. */
 export function Locodeck({ children, editing = true, ...options }: LocodeckProps): ReactNode {
   const [store] = useState(() => createStore(options));
   useBeforePaint(() => store.update(options));
@@ -84,6 +84,11 @@ export function useLanguage(): { language: string; loading: boolean; setLanguage
   return { language, loading, setLanguage: store.setLanguage };
 }
 
+// Where a key with Alt types a letter, as Ę does on a Mac
+function isField({ localName, isContentEditable }: HTMLElement): boolean {
+  return isContentEditable || /^(input|textarea|select)$/.test(localName);
+}
+
 // Loads the code for editing when somebody presses Alt, or holds two fingers on a touch screen, and not
 // before.
 function listen(store: Store, at: string): () => void {
@@ -98,13 +103,13 @@ function listen(store: Store, at: string): () => void {
         store.report(`Editing did not start: ${error.message}`);
         return (started = undefined);
       }));
-  const choose = (touch: boolean) => void start().then((editing) => editing?.choose(touch));
+  const choose = (event: Event) => void start().then((editing) => editing?.choose(event));
 
   addEventListener(
     "keydown",
     (event) => {
       if (event.key === "Alt") void start();
-      if (event.altKey && event.shiftKey && event.code === "KeyE") choose(false);
+      if (event.altKey && event.shiftKey && event.code === "KeyE" && !isField(event.composedPath()[0] as HTMLElement)) choose(event);
     },
     options,
   );
@@ -113,12 +118,13 @@ function listen(store: Store, at: string): () => void {
   for (const name of ["touchstart", "touchmove", "touchend", "touchcancel"] as const) {
     addEventListener(
       name,
-      ({ touches }) => {
+      (event) => {
+        const { touches } = event;
         // fingers that rest still move a little
         if (name === "touchmove" && first && touches[0] && Math.hypot(touches[0].clientX - first.clientX, touches[0].clientY - first.clientY) < 12) return;
         clearTimeout(held);
         first = touches[0];
-        if (name === "touchstart" && touches.length === 2) held = setTimeout(choose, 600, true);
+        if (name === "touchstart" && touches.length === 2) held = setTimeout(choose, 600, event);
       },
       options,
     );

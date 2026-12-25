@@ -9,57 +9,82 @@ import type { Store } from "./store.ts";
 // Where a text stands: between the tags, or in one of these attributes
 const ATTRIBUTES = ["placeholder", "alt", "aria-label", "title", "aria-description", "aria-valuetext", "label"];
 const PRESSABLE = "a,button,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option]";
-const UNSHOWN = /^(script|style|noscript|template|textarea|locodeck-marks)$/i;
+const UNSHOWN = /^(script|style|noscript|template|locodeck-marks)$/i;
 const PRESSES = ["pointerdown", "mousedown", "pointerup", "mouseup", "click", "auxclick", "dblclick", "contextmenu"] as const;
 const NEXT = ["ArrowRight", "ArrowDown"];
 const BACK = ["ArrowLeft", "ArrowUp"];
 
+// A <Locodeck> on the page, with the locodeck that changes its texts
+type Source = { store: Store; at: URL; signal: AbortSignal; finder: ReturnType<typeof createFinder>; awake?: Promise<void> };
 type Name = { namespace: string; key: string };
-type Place = { element: Element; node?: Text; where: string; text: string; matches: Match[] };
+type Place = { source: Source; element: Element; node?: Text; where: string; text: string; matches: Match[] };
 
-export type Editing = { choose(touch: boolean): void };
+export type Editing = { choose(event: Event): void };
 
 const sameString = (a: Name, b: Name) => a.namespace === b.namespace && a.key === b.key;
 const idOf = ({ namespace, key }: Name) => JSON.stringify([namespace, key]);
 
+// All of them share the marks, the keys and the window, so that a text has one mark and one Escape ends it.
+const sources = new Set<Source>();
+let page: ReturnType<typeof editPage> | undefined;
+
 export function edit(store: Store, at: string, signal: AbortSignal): Editing {
-  const finder = createFinder();
+  const source: Source = { store, at: new URL(at), signal, finder: createFinder() };
+  sources.add(source);
+  const { choose, left, end } = (page ??= editPage());
+  signal.addEventListener("abort", () => {
+    sources.delete(source);
+    if (sources.size) return left(source);
+    page = undefined;
+    end();
+  });
+  return { choose };
+}
+
+function editPage() {
+  const ended = new AbortController();
+  const { signal } = ended;
   const marks = createMarks();
 
   // ---------- what is where ----------
 
   // The first use renders the page once more, to hear from each part which strings it shows, and gets the
   // strings of the whole project, since a server may have rendered some that no part here knows of.
-  let awake: Promise<void> | undefined;
-  const wake = () =>
-    (awake ??= (async () => {
-      const learn = () => {
-        finder.know(store.known());
-        draw();
-      };
-      store.watch(finder.seen);
-      learn();
-      signal.addEventListener("abort", store.subscribe(learn));
-      const index = await fetch(`${store.from!.replace(/\/+$/, "")}/index.json`, { cache: "no-cache", credentials: "omit", signal: AbortSignal.timeout(3000) })
-        .then((answer) => (answer.ok ? answer.json() : null))
-        .catch(() => null);
-      await store.more(namespacesIn(index));
-      learn();
-    })());
+  const wake = () => Promise.all([...sources].map((source) => (source.awake ??= read(source))));
+  async function read({ store, finder, signal }: Source) {
+    const learn = () => {
+      finder.know(store.known());
+      draw();
+    };
+    store.watch(finder.seen);
+    learn();
+    signal.addEventListener("abort", store.subscribe(learn));
+    const index = await fetch(`${store.from!.replace(/\/+$/, "")}/index.json`, { cache: "no-cache", credentials: "omit", signal: AbortSignal.timeout(3000) })
+      .then((answer) => (answer.ok ? answer.json() : null))
+      .catch(() => null);
+    await store.more(namespacesIn(index));
+    learn();
+  }
+
+  // The strings behind a text, from the <Locodeck> that is known to show it, or else from the first with
+  // the same words
+  function find(text: string | null): { source: Source; text: string; matches: Match[] }[] {
+    const all = text ? [...sources].map((source) => ({ source, text, matches: source.finder.find(text) })) : [];
+    const one = all.find(({ matches }) => matches[0]?.seen) ?? all.find(({ matches }) => matches.length);
+    return one ? [one] : [];
+  }
 
   function attributePlaces(element: Element): Place[] {
     const texts: [where: string, text: string | null][] = ATTRIBUTES.map((name) => [name, element.getAttribute(name)]);
     if (element instanceof HTMLInputElement && /^(button|submit|reset)$/.test(element.type)) texts.unshift(["value", element.value]);
     if (element instanceof HTMLSelectElement) texts.unshift(...[...element.selectedOptions, ...element.options].map((option): [string, string] => ["text", option.text]));
-    return texts.flatMap(([where, text]) => {
-      const matches = text ? finder.find(text) : [];
-      return matches.length ? [{ element, where, text: text!, matches }] : [];
-    });
+    return texts.flatMap(([where, text]) => find(text).map((found) => ({ element, where, ...found })));
   }
 
   function textPlace(node: Text): Place[] {
-    const matches = finder.find(node.data);
-    return matches.length ? [{ element: node.parentElement!, node, where: "text", text: node.data, matches }] : [];
+    const element = node.parentElement!;
+    // what stands in a field belongs to whoever types there
+    return element.localName === "textarea" ? [] : find(node.data).map((found) => ({ element, node, where: "text", ...found }));
   }
 
   function placesIn(root: Element): Place[] {
@@ -113,27 +138,29 @@ export function edit(store: Store, at: string, signal: AbortSignal): Editing {
   }
 
   // Every string that a press there can mean: those of its text, then those of what else it says.
-  function stringsOf({ element, where, matches }: Place) {
-    const all = [{ where, matches }, ...attributePlaces(element)].flatMap((place) => place.matches.map((match) => ({ ...match, where: place.where })));
+  function stringsOf({ source, element, where, matches }: Place) {
+    const others = attributePlaces(element).filter((place) => place.source === source);
+    const all = [{ where, matches }, ...others].flatMap((place) => place.matches.map((match) => ({ ...match, where: place.where })));
     return all.filter((one, i) => all.findIndex((other) => sameString(one, other)) === i);
   }
 
   // ---------- the window ----------
 
-  const { origin } = new URL(at);
   let opened: Window | null = null;
-  // the last press, for a window that is ready only later
+  // the last press, for a window that is ready only later, and where it was
   let request: object | undefined;
+  let asking: Source | undefined;
   let unanswered: ReturnType<typeof setTimeout> | undefined;
   const pressed = new Map<string, Place>();
 
-  const tell = () => opened?.postMessage(request, origin);
+  const tell = () => opened?.postMessage(request, asking!.at.origin);
 
   function openWindow() {
     clearTimeout(unanswered);
+    const { store, at } = asking!;
     const left = Math.max(0, screenX + outerWidth - 520);
     // It has no name, since a frame in the page could take a window with one to an address of its own.
-    opened = window.open(`${at.replace(/\/+$/, "")}/edit`, "_blank", `popup,width=480,height=680,left=${left},top=${screenY + 80}`);
+    opened = window.open(`${at.href.replace(/\/+$/, "")}/edit`, "_blank", `popup,width=480,height=680,left=${left},top=${screenY + 80}`);
     if (!opened) return note("Allow windows for this site");
     unanswered = setTimeout(() => {
       if (!opened?.closed) return;
@@ -142,6 +169,12 @@ export function edit(store: Store, at: string, signal: AbortSignal): Editing {
   }
 
   function press(place: Place) {
+    const { source } = place;
+    const { store, at } = source;
+    // the answers name a string and no project, so those of another one do not count any more
+    if (asking && asking.store.from !== store.from) pressed.clear();
+    const elsewhere = asking && asking.at.origin !== at.origin;
+    asking = source;
     const strings = stringsOf(place);
     for (const one of strings) pressed.set(idOf(one), place);
     const { language, languages } = store.now();
@@ -153,7 +186,7 @@ export function edit(store: Store, at: string, signal: AbortSignal): Editing {
       languages,
       strings: strings.map(({ namespace, key, language, where, seen }) => ({ namespace, key, language, where, seen })),
     };
-    if (!opened || opened.closed) return openWindow();
+    if (!opened || opened.closed || elsewhere) return openWindow();
     opened.focus();
     tell();
     // it may show another page by now, where nobody answers
@@ -165,7 +198,7 @@ export function edit(store: Store, at: string, signal: AbortSignal): Editing {
   addEventListener(
     "message",
     ({ source, origin: from, data }) => {
-      if (!opened || source !== opened || from !== origin || !data || typeof data !== "object") return;
+      if (!opened || source !== opened || from !== asking!.at.origin || !data || typeof data !== "object") return;
       clearTimeout(unanswered);
       if (data.locodeck === "ready") tell();
       if (data.locodeck === "changed") void change(data);
@@ -177,17 +210,17 @@ export function edit(store: Store, at: string, signal: AbortSignal): Editing {
     if (typeof namespace !== "string" || typeof key !== "string" || typeof language !== "string" || typeof text !== "string") return;
     const string = { namespace, key };
     const place = pressed.get(idOf(string));
-    if (!place || !store.now().languages.includes(language)) return;
-    const before = placesIn(document.documentElement);
-    store.edit(namespace, language, key, text);
+    if (!place || !place.source.store.now().languages.includes(language)) return;
+    const { from } = place.source.store;
+    const before = placesIn(document.documentElement).filter(({ source }) => source.store.from === from);
+    for (const { store } of sources) if (store.from === from) store.edit(namespace, language, key, text);
     // React shows the new text wherever it rendered the old one, but not in what a server rendered.
     await new Promise((done) => setTimeout(done, 50));
-    const now = store.now().find(namespace, key);
-    if (!now) return;
-    for (const { element, node, where, text: old, matches } of before) {
+    for (const { source, element, node, where, text: old, matches } of before) {
+      const now = source.store.now().find(namespace, key);
       const match = matches.find((one) => sameString(one, string));
       const alone = matches.length === 1 || ((node ?? element) === (place.node ?? place.element) && !matches.some(({ seen }) => seen));
-      if (!match || !alone || (node ? node.data : element.getAttribute(where)) !== old) continue;
+      if (!now || !match || !alone || (node ? node.data : element.getAttribute(where)) !== old) continue;
       const words = rewrite(now.text, match, now.language)?.trim();
       if (words === undefined) continue;
       const next = /^\s*/.exec(old)![0] + words + /\s*$/.exec(old)![0];
@@ -273,8 +306,13 @@ export function edit(store: Store, at: string, signal: AbortSignal): Editing {
     draw();
   }
 
-  async function choose(touch: boolean) {
+  // Each <Locodeck> hears of the same keys and fingers.
+  let heard: Event | undefined;
+  async function choose(event: Event) {
+    if (event === heard) return void wake();
+    heard = event;
     if (choosing) return leave();
+    const touch = event.type === "touchstart";
     choosing = touch ? "touch" : "keys";
     focused = document.activeElement;
     guide();
@@ -359,5 +397,13 @@ export function edit(store: Store, at: string, signal: AbortSignal): Editing {
     else marks.clear();
   });
 
-  return { choose: (touch) => void choose(touch) };
+  return {
+    choose: (event: Event) => void choose(event),
+    // when one <Locodeck> of several is gone
+    left(source: Source) {
+      if (current?.source === source) current = undefined;
+      draw();
+    },
+    end: () => ended.abort(),
+  };
 }

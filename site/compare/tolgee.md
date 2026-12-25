@@ -38,7 +38,7 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 | AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
 | MCP server | 37 tools, sign in or use a key | 26 tools, sign in or use a key |
 | [Strings from a CDN](/docs/delivery) | Every plan, up to 10 addresses a project. A change arrives within a minute, and any of the last 50 versions can come back. | One on Free, several from Optimise, also into your own storage on paid plans. A change can take up to 15 minutes. Its docs name no way back to an older version. |
-| [React and Next.js](/docs/react#size) | 6.4 kB, with plurals, dates and rich text | 25.7 kB for the same |
+| [React and Next.js](/docs/react#size) | 6.6 kB, with plurals, dates and rich text | 25.7 kB for the same |
 | Other SDKs | Plain JavaScript | Angular, Vue, Svelte, i18next and plain JavaScript, and iOS and Android with texts from its CDN |
 | [Editing on the page](/docs/in-context-editing) | Also on your public site: hold Alt, press the text and sign in | On your public site with its browser extension, or with its tools for those you let in |
 | [Comments](/docs/comments) | On every string, with names and emails; also from the CLI and MCP | On every translation, with names and emails; its MCP tools have none |

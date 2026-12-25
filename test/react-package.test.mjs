@@ -89,7 +89,10 @@ test("numbers, dates and times take the usual styles and skeletons", () => {
     ["{x, date, ::MMMd}", day.toISOString(), "en", "Dec 3"],
     ["{x, time, short}", day, "en", "3:04 PM"],
     ["{x, time, ::Hmm}", day.getTime(), "en", "15:04"],
-    // what is not known shows the value, and a date the medium style
+    // a part that is not known is left out alone
+    ["{x, number, ::sign-accounting-always currency/USD}", 5, "en", "$5.00"],
+    ["{x, number, ::.0 weird}", 1234.5, "en", "1,234.5"],
+    // with nothing known the value shows as it is, and a date in the medium style
     ["{x, number, ::weird}", 1234.5, "en", "1234.5"],
     ["{x, number, ::currency/EURO}", 5, "en", "5"],
     ["{x, number}", "many", "en", "many"],
@@ -175,6 +178,14 @@ test("a language from the address of a page cannot lead out of the project's fol
   assert.deepEqual(addressesOf("https://cdn.test/p/abc", "%2e%2e/vi?x#"), ["https://cdn.test/p/abc/%252e%252e/vi%3Fx%23.json"]);
 });
 
+test("a language that is no real one counts as one that is not there", () => {
+  assert.deepEqual(chainOf("a-b-c-d-e"), ["a-b-c-d-e", "a-b-c-d", "a-b-c", "a-b", "a"]);
+  for (const tag of ["a-b-c-d-e-f", "a-".repeat(500) + "a", "x".repeat(36), "-".repeat(20)]) {
+    assert.deepEqual(chainOf(tag), [], tag);
+    assert.deepEqual(chainOf(tag, "en"), ["en"], tag);
+  }
+});
+
 // A page for the store alone: what it asks for, and what it gets
 function pageFor(t, files) {
   const asked = [];
@@ -186,12 +197,12 @@ function pageFor(t, files) {
     window: { addEventListener: add, removeEventListener() {} },
     document: { visibilityState: "visible", addEventListener: add, removeEventListener() {} },
     localStorage: { getItem: (name) => kept.get(name) ?? null, setItem: (name, value) => kept.set(name, value), removeItem: (name) => kept.delete(name) },
-    fetch: async (address) => {
+    fetch: async (address, { signal }) => {
       asked.push(address);
       if (answers.down) throw new TypeError("Failed to fetch");
       const file = address.slice("https://cdn.test/p/abc/".length, -".json".length);
       const wait = answers.slow?.[file];
-      if (wait) await wait;
+      if (wait) await Promise.race([wait, new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))]);
       return answers.files[file] ? new Response(JSON.stringify(answers.files[file])) : new Response("", { status: 404 });
     },
   };
@@ -288,6 +299,132 @@ test("another language takes over when all of it is here, and not when it did no
   // back at once, since it is here
   void store.setLanguage("vi");
   assert.equal(store.now().language, "vi");
+});
+
+test("a language shows when its own strings are here, and a slow one to fall back to holds up nothing", async (t) => {
+  const never = new Promise(() => {});
+  const late = [];
+  t.mock.method(AbortSignal, "timeout", () => {
+    late.push(new AbortController());
+    return late.at(-1).signal;
+  });
+  const page = pageFor(t, { vi: { pay: "Trả" }, en: { pay: "Pay", only: "Only here" } });
+  page.answers.slow = { en: never };
+  const errors = [];
+  const store = createStore({ from: FROM, language: "vi", fallback: "en", onError: ({ message }) => errors.push(message) });
+  store.start();
+  assert.equal(store.now().loading, true);
+  await settle();
+  assert.equal(text(store.now(), "pay"), "Trả");
+  assert.equal(store.now().loading, false);
+  assert.equal(store.now().find("default", "only"), null, "it may still come");
+
+  // the same for a language that somebody chooses
+  page.answers.files.ja = { pay: "支払う" };
+  await store.setLanguage("ja");
+  assert.equal(store.now().language, "ja");
+
+  // a request that hangs ends, and the next look asks again
+  for (const one of late) one.abort(new Error("too late"));
+  await settle();
+  assert.deepEqual(errors, [`The strings of en did not come from ${FROM}: too late`]);
+  assert.equal(store.now().find("default", "only"), undefined);
+  page.answers.slow = {};
+  page.asked.length = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 61_000 });
+  page.focus();
+  await settle();
+  assert.deepEqual(page.asked, [`${FROM}/ja.json`, `${FROM}/en.json`]);
+  assert.equal(text(store.now(), "only"), "Only here");
+});
+
+test("the text to fall back to does not show for a moment before the one of the language", async (t) => {
+  let arrive;
+  const page = pageFor(t, { vi: { pay: "Trả" }, en: { pay: "Pay" } });
+  page.answers.slow = { vi: new Promise((done) => (arrive = done)) };
+  const store = createStore({ from: FROM, language: "vi", fallback: "en" });
+  const seen = [];
+  store.subscribe(() => seen.push(text(store.now(), "pay")));
+  store.start();
+  await settle();
+  assert.deepEqual(seen, []);
+  arrive();
+  await settle();
+  assert.deepEqual([...new Set(seen)], ["Trả"]);
+});
+
+test("a language that did not come is asked for again when somebody chooses it again", async (t) => {
+  const page = pageFor(t, { en: { pay: "Pay" }, vi: { pay: "Trả" } });
+  const store = createStore({ from: FROM, language: "en", strings: { en: { pay: "Pay" } }, onError() {} });
+  store.start();
+  await settle();
+  page.answers.down = true;
+  await store.setLanguage("vi");
+  assert.equal(store.now().language, "en");
+  page.answers.down = false;
+  page.asked.length = 0;
+  await Promise.all([store.setLanguage("vi"), store.setLanguage("vi")]);
+  assert.deepEqual(page.asked, [`${FROM}/vi.json`], "two presses are one request");
+  assert.equal(store.now().language, "vi");
+  await store.setLanguage("vi");
+  assert.equal(page.asked.length, 1, "it is here");
+});
+
+test("a language that comes with its own strings leaves the page as it is until all of it is here", async (t) => {
+  const page = pageFor(t, { vi: { pay: "Trả" }, en: { pay: "Pay" }, "checkout/vi": { total: "Tổng" }, "checkout/en": { total: "Total" } });
+  const options = { from: FROM, language: "vi", strings: { vi: { pay: "Trả" } } };
+  const store = createStore(options);
+  store.need("checkout");
+  store.start();
+  await settle();
+  const seen = [];
+  store.subscribe(() => seen.push([store.now().language, text(store.now(), "pay"), text(store.now(), "total", "checkout")].join()));
+  // a server rendered the page in another language, and sent the strings of that one alone
+  store.update({ ...options, language: "en", strings: { en: { pay: "Pay" } } });
+  await store.setLanguage("en");
+  assert.deepEqual([...new Set(seen)], ["vi,Trả,Tổng", "en,Pay,Total"]);
+  // and back, with nothing but what is here
+  page.answers.down = true;
+  await store.setLanguage("vi");
+  assert.equal(seen.at(-1), "vi,Trả,Tổng");
+});
+
+test("strings that a server sends later are compared with the address once more", async (t) => {
+  const page = pageFor(t, { en: { pay: "Pay now" } });
+  const options = { from: FROM, language: "en", strings: { en: { pay: "Pay" } } };
+  const store = createStore(options);
+  store.start();
+  await settle();
+  page.asked.length = 0;
+  // a page that Next.js made between the two
+  store.update({ ...options, strings: { en: { pay: "Pay soon" } } });
+  assert.equal(text(store.now(), "pay"), "Pay soon");
+  await settle();
+  assert.equal(text(store.now(), "pay"), "Pay now");
+  assert.deepEqual(page.asked, [`${FROM}/en.json`]);
+  store.update({ ...options, strings: { en: { pay: "Pay soon" } } });
+  await settle();
+  assert.equal(page.asked.length, 1, "the same ones change nothing");
+});
+
+test("another time zone and another language to fall back to show at once", async (t) => {
+  const page = pageFor(t, { en: { hi: "Hi" }, de: { hi: "Hallo", bye: "Tschüss" } });
+  const options = { from: FROM, language: "vi", timeZone: "UTC", fallback: "en", strings: { vi: { at: "{x, time, short}" } } };
+  const store = createStore(options);
+  store.start();
+  await settle();
+  let shown = 0;
+  store.subscribe(() => shown++);
+  store.update({ ...options, fallback: ["en"] });
+  assert.equal(shown, 0, "the same said in another way");
+  store.update({ ...options, timeZone: "Asia/Tokyo" });
+  assert.deepEqual([shown, store.timeZone], [1, "Asia/Tokyo"]);
+  page.asked.length = 0;
+  store.update({ ...options, timeZone: "Asia/Tokyo", fallback: "de" });
+  assert.equal(store.now().find("default", "hi"), null, "on its way");
+  await settle();
+  assert.deepEqual(page.asked, [`${FROM}/de.json`]);
+  assert.deepEqual(store.now().find("default", "hi"), { text: "Hallo", language: "de" });
 });
 
 test("an address that fails leaves the strings of the app, and says so once", async (t) => {
@@ -447,8 +584,137 @@ test("getT asks for the strings of a server component, and keeps them for a minu
   assert.equal((await getT(options))("hello", { name: "Ana" }), "Chào Ana", "the last ones when the address is down");
   assert.equal((await getT({ ...options, from: `${FROM}/new` }))("hello", { name: "Ana" }), "Xin chào Ana", "those of the app when there are none");
   down = false;
-  assert.deepEqual(await getStrings({ ...options, language: "vi-VN", namespaces: ["default", "checkout"] }), { vi: answers.vi, "checkout/vi": answers["checkout/vi"] });
+  // with what the app has and the address does not, as in the browser
+  assert.deepEqual(await getStrings({ ...options, language: "vi-VN", namespaces: ["default", "checkout"] }), { vi: { ...options.strings.vi, ...answers.vi }, "checkout/vi": answers["checkout/vi"] });
+  assert.deepEqual(await getStrings({ ...options, strings: undefined }), { vi: answers.vi });
   assert.equal((await getT({ language: "vi", strings: options.strings }))("old"), "Cũ", "without an address there is no request");
+});
+
+// An address for server components, of its own for each test, since what it says is remembered
+function addressFor(t, files) {
+  const from = `https://cdn.test/p/${t.name.replace(/\W+/g, "-")}`;
+  const asked = [];
+  const answers = { files, how: () => {} };
+  const fetch = async (address, options) => {
+    const file = address.slice(from.length + 1, -".json".length);
+    asked.push(file);
+    const other = await answers.how(file, options);
+    if (other) return other;
+    return answers.files[file] ? Response.json(answers.files[file]) : new Response("", { status: 404 });
+  };
+  t.mock.method(globalThis, "fetch", fetch);
+  return { from, asked, answers, take: () => asked.splice(0) };
+}
+
+test("texts that the app has and the address does not have yet show on a server too", { skip: NO_REACT }, async (t) => {
+  const { getStrings, getT } = await src("server.ts");
+  const { from } = addressFor(t, { en: { nav: { home: "Start" } } });
+  const strings = { en: { "nav.home": "Home", nav: { map: "Map" }, constructor: "Built" } };
+  assert.deepEqual(await getStrings({ from, language: "en", strings }), { en: { "nav.home": "Start", "nav.map": "Map", constructor: "Built" } });
+  const s = await getT({ from, language: "en", strings });
+  assert.deepEqual([s("nav.home"), s("nav.map"), s("nobody")], ["Start", "Map", "nobody"]);
+});
+
+test("a server gets an error and not the names of the texts when the address fails and nobody has them", { skip: NO_REACT }, async (t) => {
+  const { getStrings, getT } = await src("server.ts");
+  const { from, answers } = addressFor(t, { en: { title: "Find your bus" }, "checkout/en": { total: "Total" } });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const errors = [];
+  const options = { from, language: "vi", fallback: "en", onError: ({ message }) => errors.push(message) };
+  const failing = (...files) => (answers.how = (file) => files.includes(file) && new Response("", { status: 503 }));
+  const says = (error) => error.message.startsWith(`The strings of vi did not come from ${from}: status 503.`) && error.message.includes("Pass the strings of your app as `strings`");
+
+  // a language to fall back to is enough, and so are the strings of the app
+  failing("vi");
+  assert.equal((await getT(options))("title"), "Find your bus");
+  assert.deepEqual(errors.splice(0), [`The strings of vi did not come from ${from}: status 503`]);
+  failing("vi", "en", "checkout/vi", "checkout/en");
+  await assert.rejects(getT({ ...options, namespace: "checkout" }), /did not come/);
+  assert.equal((await getT({ ...options, namespace: "checkout", strings: { "checkout/en": { total: "Sum" } } }))("total"), "Sum");
+  await assert.rejects(getT({ ...options, namespace: "checkout", strings: { en: { title: "Bus" }, "checkout/en": {} } }), /did not come/);
+  // what it said before is still there
+  t.mock.timers.setTime(Date.now() + 61_000);
+  assert.equal((await getT(options))("title"), "Find your bus");
+  // and one namespace without its texts is enough to say no
+  await assert.rejects(getStrings({ ...options, namespaces: ["default", "checkout"] }), /checkout/);
+
+  // nothing at all, also where it was known that a language is not there
+  const { from: other } = { from: `${from}-2` };
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 404 }));
+  assert.equal((await getT({ ...options, from: other }))("title"), "title", "a language that is not there is no failure");
+  t.mock.timers.setTime(Date.now() + 61_000);
+  t.mock.method(globalThis, "fetch", async () => new Response("", { status: 503 }));
+  await assert.rejects(getT({ ...options, from: other }), (error) => says({ message: error.message.replace(other, from) }));
+});
+
+test("a page waits five seconds for its strings, also when an answer stops halfway", { skip: NO_REACT }, async (t) => {
+  const { getT } = await src("server.ts");
+  const { from, answers } = addressFor(t, {});
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  answers.how = () => new Response(new ReadableStream({ start: (body) => body.enqueue(new TextEncoder().encode('{"a":')) }));
+  const errors = [];
+  let done;
+  const waiting = getT({ from, language: "en", strings: { en: { a: "A" } }, onError: ({ message }) => errors.push(message) }).then((s) => (done = s("a")));
+  await new Promise(setImmediate);
+  t.mock.timers.tick(4900);
+  await new Promise(setImmediate);
+  assert.equal(done, undefined);
+  t.mock.timers.tick(200);
+  await waiting;
+  assert.equal(done, "A");
+  assert.deepEqual(errors, [`The strings of en did not come from ${from}: no answer`]);
+});
+
+test("a language that somebody made up costs a server no request", { skip: NO_REACT }, async (t) => {
+  const { getT } = await src("server.ts");
+  const { from, take } = addressFor(t, { en: { title: "Find your bus" } });
+  assert.equal((await getT({ from, language: "a-".repeat(500) + "a", fallback: "en" }))("title"), "Find your bus");
+  assert.deepEqual(take(), ["en"]);
+  assert.equal((await getT({ from, language: "x".repeat(36) }))("title"), "title");
+  assert.deepEqual(take(), []);
+});
+
+test("in Next.js every page has a request, and a language that is not there is asked for once a minute", { skip: NO_REACT }, async (t) => {
+  const { getT } = await src("server.ts");
+  const { from, take, answers } = addressFor(t, { vi: { title: "Tìm xe" } });
+  const had = process.env.NEXT_RUNTIME;
+  process.env.NEXT_RUNTIME = "nodejs";
+  t.after(() => (had === undefined ? delete process.env.NEXT_RUNTIME : (process.env.NEXT_RUNTIME = had)));
+  let time = performance.now();
+  t.mock.method(performance, "now", () => time);
+  // Next.js renders a page anew for each view when its code asks for the time in this way
+  t.mock.method(Date, "now", () => assert.fail("Date.now() in Next.js"));
+  const options = [];
+  answers.how = (_, given) => void options.push(given);
+
+  // the App Router: its own fetch has to hear of what a page is made of
+  fetch.__nextPatched = true;
+  const view = async (language, fallback) => ((await getT({ from, language, fallback }))("title"), take());
+  assert.deepEqual((await view("vi-VN")).sort(), ["default/vi-VN", "vi", "vi-VN"]);
+  assert.deepEqual(options[0].next, { revalidate: 60 });
+  assert.equal(options[0].signal, undefined);
+  assert.deepEqual(await view("vi-VN"), ["vi"]);
+  assert.deepEqual(await view("ja"), ["ja", "default/ja"]);
+  assert.deepEqual(await view("ja"), ["ja"], "a page without a request would never be made again");
+  time += 61_000;
+  assert.deepEqual((await view("vi-VN")).sort(), ["default/vi-VN", "vi", "vi-VN"]);
+
+  // the pages router keeps nothing itself
+  delete fetch.__nextPatched;
+  assert.deepEqual(await view("vi-VN"), []);
+  time += 61_000;
+  assert.deepEqual((await view("vi-VN")).sort(), ["default/vi-VN", "vi", "vi-VN"]);
+  assert.deepEqual(await view("vi-VN"), []);
+});
+
+test("languages that somebody made up do not push out the strings that are kept", { skip: NO_REACT }, async (t) => {
+  const { getT } = await src("server.ts");
+  const { from, answers } = addressFor(t, { en: { title: "Find your bus" } });
+  await getT({ from, language: "en" });
+  for (let i = 0; i < 600; i++) await getT({ from, language: `x${i}` });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 61_000 });
+  answers.how = () => new Response("", { status: 503 });
+  assert.equal((await getT({ from, language: "en" }))("title"), "Find your bus");
 });
 
 // ---------- in a browser ----------
@@ -461,6 +727,8 @@ const STRINGS = {
   "checkout/en.json": { total: "Total" },
   "checkout/vi.json": { total: "Tổng cộng" },
 };
+// Another project, for a page that has two
+const OTHERS = { "en.json": { help: "Ask the driver", title: "Another title", close: "Close" } };
 const APP = `
   import { StrictMode, useState } from "react";
   import { createRoot, hydrateRoot } from "react-dom/client";
@@ -485,8 +753,17 @@ const APP = `
     </main>;
   }
   const Total = () => useT("checkout")("total");
-  const { strings, editing, hydrate, from = location.origin + "/p/abc" } = window.setup;
-  const app = <StrictMode><Locodeck from={from} language="en" strings={strings} editing={editing}><Page /></Locodeck></StrictMode>;
+  function Beside() {
+    const t = useT();
+    return <><p id="help">{t("help")}</p><p id="same">{t("title")}</p></>;
+  }
+  const { strings, editing, hydrate, beside, from = location.origin + "/p/abc" } = window.setup;
+  const appWith = (beside) => <StrictMode>
+    <Locodeck from={from} language="en" strings={strings} editing={editing}><Page /></Locodeck>
+    {beside && <Locodeck from={location.origin + beside} language="en" editing={editing}><Beside /></Locodeck>}
+  </StrictMode>;
+  const app = appWith(beside);
+  window.alone = () => window.root.render(appWith(null));
   window.errors = [];
   const root = document.getElementById("root");
   if (hydrate) hydrateRoot(root, app, { onRecoverableError: (error) => window.errors.push(String(error)) });
@@ -546,8 +823,9 @@ before(async () => {
     requests.push({ path, etag: request.headers["if-none-match"] });
     if (scripts.has(path)) return { headers: { "content-type": "text/javascript" }, body: scripts.get(path) };
     if (path === "/style.css") return { headers: { "content-type": "text/css" }, body: "* { border: 3px solid red !important; display: block !important } ::backdrop { background: black !important }" };
-    if (path.startsWith("/p/abc/")) {
-      const strings = path.endsWith("/index.json") ? { files: Object.fromEntries(Object.keys(STRINGS).map((name) => [name, "hash"])) } : STRINGS[path.slice(7)];
+    if (/^\/p\/(abc|def)\//.test(path)) {
+      const all = path.startsWith("/p/abc/") ? STRINGS : OTHERS;
+      const strings = path.endsWith("/index.json") ? { files: Object.fromEntries(Object.keys(all).map((name) => [name, "hash"])) } : all[path.slice(7)];
       if (!strings) return null;
       const body = JSON.stringify(strings);
       const etag = `"${createHash("sha1").update(body).digest("hex")}"`;
@@ -833,6 +1111,108 @@ test("keys choose a text without a mouse", { skip: NO_BROWSER }, async (t) => {
   assert.equal(await page.evaluate(() => document.activeElement.id), "close", "the page has its focus back");
 });
 
+test("Alt + Shift + E types its letter in a field, and only elsewhere starts to choose", { skip: NO_BROWSER }, async (t) => {
+  const { page } = await visit(t);
+  await page.evaluate(() => document.querySelector("main").insertAdjacentHTML("beforeend", '<textarea></textarea><p id="free" contenteditable>x</p>'));
+  const session = await page.context().newCDPSession(page);
+  for (const field of ["input", "textarea", "#free"]) {
+    await page.focus(field);
+    await page.keyboard.type("ann");
+    // as a Polish keyboard on a Mac sends it
+    for (const type of ["keyDown", "keyUp"]) await session.send("Input.dispatchKeyEvent", { type, modifiers: 9, code: "KeyE", key: "Ę", ...(type === "keyDown" && { text: "Ę" }) });
+    await page.waitForTimeout(250);
+    await page.keyboard.type("a");
+    assert.match(await page.$eval(field, (it) => it.value ?? it.textContent), /annĘa/, field);
+    assert.equal(await marksIn(page), null, field);
+  }
+  await page.focus("#close");
+  await page.keyboard.press("Alt+Shift+KeyE");
+  await page.waitForFunction(() => document.querySelector("locodeck-marks"));
+});
+
+test("the placeholder of a large field is a text like others, and what stands in the field is not", { skip: NO_BROWSER }, async (t) => {
+  const { page } = await visit(t);
+  // as a server renders it
+  await page.evaluate(() => document.querySelector("main").insertAdjacentHTML("beforeend", '<textarea placeholder="Search stops">Close</textarea>'));
+  await page.keyboard.press("Alt+Shift+KeyE");
+  const label = (text) => page.waitForFunction((text) => document.querySelector("locodeck-marks")?.shadowRoot.firstChild.firstChild.textContent === text, text);
+  await label("title");
+  // the last one on the page, and then the link before it
+  for (const text of ["search", "close  +1"]) {
+    await page.keyboard.press("ArrowLeft");
+    await label(text).catch(async () => assert.equal((await marksIn(page)).label, text));
+  }
+  await page.keyboard.press("ArrowRight");
+  await label("search");
+  const opened = page.context().waitForEvent("page");
+  await page.keyboard.press("Enter");
+  const window = await opened;
+  await window.waitForFunction(() => window.told?.length);
+  assert.deepEqual((await told(window)).strings.map(({ key, where }) => [key, where]), [["search", "placeholder"]]);
+  await window.evaluate(() => answer({ namespace: "default", key: "search", language: "en", text: "Find a stop" }));
+  await page.waitForFunction(() => document.querySelector("textarea").placeholder === "Find a stop");
+  assert.equal(await page.inputValue("textarea"), "Close");
+});
+
+test("two <Locodeck> on a page share the marks, the keys and the window", { skip: NO_BROWSER }, async (t) => {
+  const { page, problems } = await visit(t, { beside: "/p/def" });
+  await page.waitForFunction(() => document.querySelector("#help").textContent === "Ask the driver");
+  const at = { x: 10, y: 8 };
+  const label = async (selector, text) => {
+    await page.hover(selector, { position: at, force: true });
+    await page.waitForFunction((text) => document.querySelector("locodeck-marks")?.shadowRoot.firstChild.firstChild.textContent === text, text).catch(async () => assert.equal((await marksIn(page))?.label, text, selector));
+    assert.deepEqual([(await marksIn(page)).count, await page.locator("locodeck-marks").count()], [1, 1], selector);
+  };
+  const window = await press(page, "#help", at);
+  const about = async () => (({ project, strings }) => [project.slice(site.length), strings.map(({ key }) => key).join()])(await told(window));
+  assert.deepEqual(await about(), ["/p/def", "help"]);
+  await window.evaluate(() => answer({ namespace: "default", key: "help", language: "en", text: "Ask someone" }));
+  await page.waitForFunction(() => document.querySelector("#help").textContent === "Ask someone");
+
+  // both projects have a text with this key, and one with these words
+  await page.keyboard.down("Alt");
+  await label("#help", "help");
+  await label("h1", "title");
+  await label("#leave", "close  +1");
+  await page.click("h1", { position: at });
+  await page.keyboard.up("Alt");
+  await window.waitForFunction(() => window.told.length === 2);
+  assert.deepEqual(await about(), ["/p/abc", "title"]);
+  await window.evaluate(() => {
+    answer({ namespace: "default", key: "help", language: "en", text: "Hacked" });
+    answer({ namespace: "default", key: "title", language: "en", text: "Find it" });
+  });
+  await page.waitForFunction(() => document.querySelector("h1").textContent === "Find it");
+  assert.deepEqual([await page.textContent("#same"), await page.textContent("#help")], ["Another title", "Ask someone"]);
+
+  // the arrows go through the texts of both, and one Escape ends it
+  await page.focus("#leave");
+  await page.keyboard.press("Alt+Shift+KeyE");
+  for (const [key, text] of [[null, "close  +1"], ["ArrowDown", "help"], ["ArrowDown", "title"], ["ArrowUp", "help"]]) {
+    if (key) await page.keyboard.press(key);
+    await page.waitForFunction((text) => document.querySelector("locodeck-marks")?.shadowRoot.firstChild.firstChild.textContent === text, text).catch(async () => assert.equal((await marksIn(page))?.label, text));
+  }
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => !document.querySelector("locodeck-marks"));
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator("locodeck-marks").count(), 0);
+
+  // the one that stays goes on
+  await page.evaluate(() => window.alone());
+  await page.waitForFunction(() => !document.querySelector("#help"));
+  await mark(page, "h1");
+  assert.equal((await marksIn(page)).label, "title");
+  await page.keyboard.up("Alt");
+  assert.deepEqual(problems, []);
+
+  // the same project twice: a new text shows in both
+  const { page: twice } = await visit(t, { beside: "/p/abc" });
+  await twice.waitForFunction(() => document.querySelector("#same").textContent === "Find your bus");
+  const other = await press(twice, "#same", at);
+  await other.evaluate(() => answer({ namespace: "default", key: "title", language: "en", text: "Find it" }));
+  await twice.waitForFunction(() => document.querySelector("#same").textContent === "Find it" && document.querySelector("h1").textContent === "Find it");
+});
+
 test("two fingers held on a touch screen mark every text, and a tap picks one", { skip: NO_BROWSER }, async (t) => {
   const { page } = await visit(t, {}, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await page.waitForFunction(() => document.querySelector("#total").textContent === "Total");
@@ -894,6 +1274,11 @@ test("the package needs React and nothing else, and is public", () => {
   assert.deepEqual(manifest.dependencies ?? {}, {});
   assert.deepEqual(manifest.peerDependencies, { react: "^18.0.0 || ^19.0.0" });
   assert.deepEqual(manifest.publishConfig, { access: "public" });
+  // TypeScript without "exports", as moduleResolution node10 is
+  for (const [name, { types }] of Object.entries(manifest.exports).filter(([, to]) => to.types)) {
+    const file = name === "." ? manifest.types : manifest.typesVersions["*"][name.slice(2)][0];
+    assert.equal(file, types, name);
+  }
   const used = ["icu", "store", "strings", "translate", "index", "server", "editing", "find", "marks"].flatMap((name) =>
     [...readFileSync(new URL(`src/${name}.ts`, PACKAGE), "utf8").matchAll(/from "([^"]+)"/g)].map(([, from]) => from),
   );

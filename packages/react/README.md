@@ -77,7 +77,7 @@ After `::` stand skeletons, with spaces between them:
 
 Dates and times take the letters `G y M L d E j h H a m s S z`: `{when, date, ::yMMMd}`, `{when, time, ::jmm}`.
 
-Anything else shows the plain value, and a date its medium style. A message that is broken shows its text and says so in the console.
+Any other part is left out. With nothing in it that is known, a number shows as it is and a date in its medium style. A message that is broken shows its text and says so in the console.
 
 An apostrophe is an apostrophe: `l'{name}` shows `l'Ana`, as in locodeck. It quotes only where the braces do not work out otherwise, as in `Use '{' to start`. `''` is one apostrophe. A `#` in a `select` inside a plural is the number.
 
@@ -89,7 +89,7 @@ An apostrophe is an apostrophe: `l'{name}` shows `l'Ana`, as in locodeck. It quo
 
 Leave `strings` out, and texts are empty until the first ones arrive. `useLanguage().loading` tells you.
 
-`setLanguage("en")` changes the language when all of its strings are here, so the page never shows half of it. So does another `language` on `<Locodeck>`. When they do not come, the page stays in the language it had, and tries again with the next look.
+`setLanguage("en")` changes the language when its strings are here, for every namespace on the page, so nobody sees half of it. So does another `language` on `<Locodeck>`. When they do not come within 10 seconds, the page stays in the language it had. It tries again when somebody chooses that language again or comes back to the page.
 
 A namespace is a folder: `checkout/vi.json` at the address, `strings={{ vi, "checkout/vi": checkout }}` in your app. The address gets asked for it when the first component uses it.
 
@@ -97,19 +97,32 @@ You can serve the files yourself. Put what `locodeck pull` writes into a public 
 
 ## Next.js
 
+One file says where the strings are, and has those that come with your app:
+
+```ts
+// strings.ts
+import en from "./locales/en.json";
+import vi from "./locales/vi.json";
+
+export const from = "https://cdn.locodeck.app/p/…";
+export const strings = { en, vi };
+```
+
 Server components and `generateMetadata` use `@locodeck/react/server`, which sends no code to the browser:
 
 ```tsx
 // app/[lang]/page.tsx
+import Link from "next/link";
 import { getT } from "@locodeck/react/server";
+import { from, strings } from "../../strings";
 
 export async function generateMetadata({ params }) {
-  const t = await getT({ from, language: (await params).lang });
+  const t = await getT({ from, strings, language: (await params).lang, fallback: "en" });
   return { title: t("home.title") };
 }
 
 export default async function Page({ params }) {
-  const t = await getT({ from, language: (await params).lang, fallback: "en" });
+  const t = await getT({ from, strings, language: (await params).lang, fallback: "en" });
   return <p>{t.rich("terms", { shop: "Bus & Co" }, { a: <Link href="/terms" /> })}</p>;
 }
 ```
@@ -120,19 +133,33 @@ Client components need `<Locodeck>` in the layout. `getStrings` gets the newest 
 // app/[lang]/layout.tsx
 import { Locodeck } from "@locodeck/react";
 import { getStrings } from "@locodeck/react/server";
+import { from, strings } from "../../strings";
 
-const { lang: language } = await params;
-const strings = await getStrings({ from, language, fallback: "en", namespaces: ["default", "checkout"] });
+export const generateStaticParams = () => [{ lang: "en" }, { lang: "vi" }];
+export const dynamicParams = false; // any other language is a 404
 
-<Locodeck from={from} language={language} fallback="en" strings={strings} timeZone="Europe/Berlin">
-  {children}
-</Locodeck>
+export default async function Layout({ children, params }) {
+  const { lang } = await params;
+  const newest = await getStrings({ from, strings, language: lang, fallback: "en" });
+  return (
+    <html lang={lang}>
+      <body>
+        <Locodeck from={from} language={lang} fallback="en" strings={newest} timeZone="Europe/Berlin">
+          {children}
+        </Locodeck>
+      </body>
+    </html>
+  );
+}
 ```
 
-- Nothing else asks for strings on a server.
-- They are a minute old at most: Next.js renders a static page again after that. `revalidate` takes another number of seconds. With `cacheComponents` turned on, put `"use cache"` into the component, as for any other request.
-- `getT` and `getStrings` take `strings` too, for the day the address does not answer.
+- Pass `strings`, as above. They show when the address does not answer. Without them, `getT` and `getStrings` throw when there is no text at all: a build fails, a static page stays the last good one, and a dynamic page shows your error page.
+- `params.lang` comes from the address of the page, where anybody can write anything. Check it against your own list, as `dynamicParams = false` does. On a dynamic page, call `notFound()` for any other.
+- Next.js keeps a static page. A minute after the last look, the next visit makes it render the page again, and the visit after that has the new text. Client components ask the address themselves when the page opens. `revalidate` takes another number of seconds.
+- `getStrings` takes `namespaces: ["default", "checkout"]`, and `getT` takes `namespace: "checkout"`.
+- With `cacheComponents` turned on, put `"use cache"` into the component, as for any other request.
 - With dates in your texts, set `timeZone` in both places. Without one, the server and the browser can show two different times.
+- In `getServerSideProps`, `getT` remembers the strings for a minute in an app that has the pages router alone. Beside an App Router it asks for them on each view, so prefer `getStaticProps` with `revalidate` there.
 
 ## Keys that TypeScript checks
 
@@ -159,14 +186,14 @@ declare module "@locodeck/react" {
 |---|---|
 | Mouse | Hold Alt, move over a text and press it |
 | Touch | Hold two fingers on the page, then tap a text |
-| Keyboard | Alt + Shift + E, then arrows, Enter, and Esc to end |
+| Keyboard | Alt + Shift + E outside a field, then arrows, Enter, and Esc to end |
 
 It works on a production build, for texts that a server rendered, and for those in `placeholder`, `alt`, `title` and `aria-label`. Where several strings have the same text, the window lists them.
 
 Your page holds no key and no token. It tells the window which string was pressed, and takes back the new text. [EDITING.md](https://github.com/dan-tech-academy/locodeck/blob/main/packages/react/EDITING.md) says what each side checks. The code for it is loaded when somebody presses Alt, and not before.
 
 - `editing={false}` turns it off.
-- `editing="https://locodeck.example.com"` is for your own instance.
+- `editing="https://locodeck.example.com"` is for those who host locodeck themselves. Without it, a press opens locodeck.app, which does not know your project.
 - A site that sends `Cross-Origin-Opener-Policy: same-origin` has to send `same-origin-allow-popups` instead.
 
 ## `<Locodeck>`
@@ -174,7 +201,7 @@ Your page holds no key and no token. It tells the window which string was presse
 | | |
 |---|---|
 | `language` | Such as `vi` or `vi-VN` |
-| `from` | The address of the project's strings |
+| `from` | The address of the project's strings, read once |
 | `strings` | Those that come with the app, by language, or by namespace and language |
 | `fallback` | A language, or a list of them |
 | `timeZone` | For dates and times, such as `Asia/Ho_Chi_Minh` |
@@ -184,14 +211,14 @@ Your page holds no key and no token. It tells the window which string was presse
 
 ## Size
 
-The same small app with a hook, a link in a text, a plural and two languages, without React, minified and compressed with gzip, on 2026-12-24:
+The same small app with a hook, a link in a text, a plural and two languages, without React, minified and compressed with gzip, on 2026-12-25:
 
 | | |
 |---|---|
-| `@locodeck/react` 0.11.0 | 6.4 kB |
+| `@locodeck/react` 0.11.0 | 6.6 kB |
 | `@tolgee/react` and `@tolgee/format-icu` 7.4.1 | 25.7 kB |
 
-The code for editing is another 6.2 kB, for those who press Alt. `npm run build && npm run size` in this folder measures it again.
+The code for editing is another 6.5 kB, for those who press Alt. `npm run build && npm run size` in this folder measures it again.
 
 ## License
 

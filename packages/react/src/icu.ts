@@ -95,7 +95,7 @@ export function parse(text: string): Message | null {
 // ---------- numbers and dates ----------
 
 // The parts of a number skeleton that people use, by their long name and their short one. Any other
-// one shows the number as it is.
+// one is left out: a price with a sign that nobody knows is still a price.
 const NUMBER: Record<string, Intl.NumberFormatOptions> = {
   percent: { style: "percent" },
   "compact-short": { notation: "compact" },
@@ -147,8 +147,9 @@ function numberOptions(style: string): Intl.NumberFormatOptions & { scale?: numb
       options.minimumSignificantDigits = digits.length;
       options.maximumSignificantDigits = any ? 21 : digits.length + maybe.length;
     } else if (/^0+$/.test(token)) options.minimumIntegerDigits = token.length;
-    else throw token;
   }
+  // with nothing in it that is known, the number shows as it is
+  if (!Object.keys(options).length) throw style;
   return options;
 }
 

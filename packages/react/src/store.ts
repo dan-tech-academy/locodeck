@@ -39,6 +39,8 @@ export type Seen = (text: string, namespace: string, key: string, language: stri
 export type Store = ReturnType<typeof createStore>;
 
 const MINUTE = 60_000;
+// An answer that takes longer than this does not come any more.
+const PATIENCE = 10_000;
 
 type Texts = Map<string, string>;
 type Arrival = { file: string; raw?: string; texts?: Texts; error?: Error };
@@ -52,7 +54,7 @@ function printOf(value: unknown): string {
 }
 
 export function createStore(options: Options) {
-  const { from, timeZone } = options;
+  const { from } = options;
   let { language: wanted, strings: bundled = {} } = options;
   let language = wanted;
 
@@ -170,8 +172,10 @@ export function createStore(options: Options) {
   // The browser itself sends the ETag of the answer it has, and takes that one when nothing changed.
   async function request(file: string): Promise<Arrival> {
     try {
+      // for the whole answer and not only for its beginning; a browser without it waits
+      const signal = AbortSignal.timeout?.(PATIENCE);
       for (const address of addressesOf(from!, file)) {
-        const answer = await fetch(address, { cache: "no-cache", credentials: "omit" });
+        const answer = await fetch(address, { cache: "no-cache", credentials: "omit", signal });
         if (answer.status === 404) continue;
         if (!answer.ok) throw new Error(`status ${answer.status}`);
         const raw = await answer.text();
@@ -229,10 +233,21 @@ export function createStore(options: Options) {
 
   let asked = 0;
 
-  // Asks for files and shows them all at once, so that no text changes twice.
-  async function bring(files: string[]): Promise<void> {
+  // Asks for files. Those of the language itself show together, so that no text changes twice. The ones it
+  // falls back to come in behind them, and a slow one of these holds up nothing. Done when the language is
+  // here, or with `all` when every file is.
+  async function bring(files: string[], all = false): Promise<void> {
     if (!from) return;
-    const changed = (await Promise.all(files.map(ask))).map(take).some(Boolean);
+    const own = filesOf(namespaces, []);
+    const first = Promise.all(files.filter((file) => own.includes(file)).map(ask));
+    const rest = Promise.all(files.filter((file) => !own.includes(file)).map(ask));
+    show(await first);
+    const behind = rest.then((arrivals) => arrivals.length && show(arrivals));
+    if (all || language !== wanted) await behind;
+  }
+
+  function show(arrivals: Arrival[]) {
+    const changed = arrivals.map(take).some(Boolean);
     keep();
     const needed = filesOf(namespaces);
     if (needed.every((file) => settled.has(file))) busy = false;
@@ -244,7 +259,7 @@ export function createStore(options: Options) {
     else if (now === first) now = snapshot(textsOf, waits);
   }
 
-  const filesOf = (names: Iterable<string>) => [...names].flatMap((namespace) => chainOf(wanted, options.fallback).map((tag) => fileOf(namespace, tag)));
+  const filesOf = (names: Iterable<string>, fallback = options.fallback) => [...names].flatMap((namespace) => chainOf(wanted, fallback).map((tag) => fileOf(namespace, tag)));
   // the same without those that are here
   const missing = (names: Iterable<string>) => filesOf(names).filter((file) => !settled.get(file));
 
@@ -255,7 +270,8 @@ export function createStore(options: Options) {
   }
 
   function setLanguage(to: string): Promise<void> {
-    if (to === wanted) return Promise.resolve();
+    // one that did not come is asked for again
+    if (to === wanted && to === language) return Promise.resolve();
     wanted = to;
     // at once when its strings are here, or when there is nowhere to get them from
     const here = !from || has(to, textsOf, true);
@@ -268,7 +284,9 @@ export function createStore(options: Options) {
 
   return {
     from,
-    timeZone,
+    get timeZone() {
+      return options.timeZone;
+    },
     first: () => first,
     now: () => now,
     subscribe(listener: () => void) {
@@ -300,17 +318,23 @@ export function createStore(options: Options) {
 
     // New values of what the app says
     update(next: Options) {
-      options = next;
       const files = next.strings ?? {};
-      const changed = Object.keys({ ...bundled, ...files }).filter((file) => !sameTexts(ofApp(bundled, file), ofApp(files, file)));
-      bundled = files;
+      const changed = Object.keys(files).filter((file) => !sameTexts(ofApp(bundled, file), ofApp(files, file)));
+      const other = changed.length || next.timeZone !== options.timeZone || `${next.fallback}` !== `${options.fallback}`;
+      options = next;
+      // What is not among them any more stays: the page shows the language it had until the next one is here.
+      bundled = { ...bundled, ...files };
       add(files);
       for (const file of changed) {
-        // a server rendered the page again, with newer strings than those from when it was opened
+        // A server rendered the page again. Its strings are newer than those from when the page was opened,
+        // and still can be older than the address, so that one is asked again.
         newest.delete(file);
         merged.delete(file);
+        settled.delete(file);
       }
-      if (changed.length) publish();
+      if (!other) return;
+      publish();
+      if (asked) void bring(missing(namespaces));
     },
 
     // ---------- for editing ----------
@@ -324,7 +348,7 @@ export function createStore(options: Options) {
     // Gets the strings of more namespaces than the page asked for.
     async more(names: string[]) {
       for (const name of names) namespaces.add(name);
-      await bring(missing(namespaces));
+      await bring(missing(namespaces), true);
     },
     // Every text that is here, by the languages the page looks in
     known: () => [...namespaces].flatMap((namespace) => now.languages.map((tag) => ({ namespace, language: tag, texts: textsOf(fileOf(namespace, tag)) }))),
