@@ -3685,7 +3685,7 @@ function namedDelivery(all, word, project, jsonMode) {
 }
 
 function printDelivery(delivery, done = "") {
-  const { id, url, format, languages, namespaces, tag, state, automatic, version, live_version: live, held, pending, published_at: at, files, strings, bytes, missing_strings: left, missing, error } = delivery;
+  const { id, url, format, languages, namespaces, tag, state, automatic, version, live_version: live, held, pending, waits_until: next, published_at: at, files, strings, bytes, missing_strings: left, missing, error } = delivery;
   const name = plainLine(delivery.name);
   const publish = `\`locodeck delivery publish ${inShell(name)}\``;
   const line = (text) => process.stdout.write(`  ${text}\n`);
@@ -3703,7 +3703,7 @@ function printDelivery(delivery, done = "") {
   line(at ? `version ${live}, ${minuteOf(at)}: ${count(strings, "text")} in ${count(files, "file")}, ${bytes} bytes` : "not published yet");
   line(`ID ${id}`);
   if (held) line(`it stays at version ${live}, though ${version} is the newest: ${publish} goes on with what the project has now`);
-  else if (pending) line(automatic ? "changes since then follow by themselves" : `changes since then wait: ${publish} brings them`);
+  else if (pending) line(next ? `changes since then follow at ${minuteOf(next)}, as much was published today: ${publish} brings them now` : automatic ? "changes since then follow by themselves" : `changes since then wait: ${publish} brings them`);
   if (error) line(`the last publishing failed: ${plainLine(error)}`);
   if (left) line(`${count(left, "text")} left out:`);
   for (const it of missing) line(`  ${stringOf(it)}: ${plainLine(it.reason)}`);

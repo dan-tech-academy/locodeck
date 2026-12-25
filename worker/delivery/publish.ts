@@ -442,6 +442,19 @@ async function publishByItself(env: Bindings, id: string): Promise<Delivery | nu
   }
 }
 
+// Whether the deliveries of the owner of a project `p` have read too much today
+const readTooMuch = (): Sql => sql`COALESCE((SELECT used FROM usage_daily WHERE day = ${today()} AND metric = 'delivery:' || p.owner_id), 0) >= ${ROWS_A_DAY}`;
+
+/** For a list of deliveries `d`: whether they go out every 15 minutes only. */
+export const isSlow = (): Sql => sql`(SELECT ${readTooMuch()} FROM projects p WHERE p.id = d.project_id)`;
+
+/** When the changes of a slow delivery go out, or null when they do not wait for that. */
+export function waitsUntil({ automatic, live, version, changes, built, tried_at }: Delivery, now = Date.now()): string | null {
+  if (!automatic || live !== version || changes <= built || !tried_at) return null;
+  const next = Date.parse(tried_at) + SLOW_MS;
+  return next > now ? isoAt(next) : null;
+}
+
 /**
  * Publishes the deliveries that have changes and nobody at work on them: of one project, or of all of them for the
  * job of each minute, which finds what a request left behind. Whoever writes meanwhile finds a delivery taken and
@@ -455,10 +468,9 @@ export async function publishDue(env: Bindings, project: string | null, { ctx, s
     const now = Date.now();
     // the one that waits the longest first, so that every one has its turn
     const due = await sql`SELECT d.id, p.slug FROM deliveries d JOIN projects p ON p.id = d.project_id
-      LEFT JOIN usage_daily u ON u.day = ${today()} AND u.metric = 'delivery:' || p.owner_id
       WHERE d.automatic = 1 AND d.live = d.version AND d.changes > d.built AND (d.claimed_until IS NULL OR d.claimed_until <= ${isoAt(now)})
         AND ${project === null ? sql`true` : sql`d.project_id = ${project}`}
-        AND (COALESCE(u.used, 0) < ${ROWS_A_DAY} OR d.tried_at IS NULL OR d.tried_at <= ${isoAt(now - SLOW_MS)})
+        AND (NOT ${readTooMuch()} OR d.tried_at IS NULL OR d.tried_at <= ${isoAt(now - SLOW_MS)})
       ORDER BY d.tried_at LIMIT ${DELIVERIES_A_RUN}`
       .on(env.DB)
       .all<{ id: string; slug: string }>();

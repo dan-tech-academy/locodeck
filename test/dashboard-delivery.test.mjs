@@ -21,6 +21,7 @@ test("an address says in a few words whether it shows what the project has", () 
   };
   assert.deepEqual(says({}), ["live", "Live", undefined]);
   assert.deepEqual(says({ pending: true }), ["going", "Publishing", undefined]);
+  assert.deepEqual(says({ pending: true, waits_until: new Date(Date.now() + 12 * 60_000).toISOString() }), ["waiting", "Publishes in 12 minutes", "Publish now"]);
   assert.deepEqual(says({ pending: true, automatic: false }), ["waiting", "Changes wait", "Publish"]);
   assert.deepEqual(says({ error: "It is too large" }), ["failed", "Didn’t publish", "Publish"]);
   assert.deepEqual(says({ held: true, live_version: 2, pending: true }), ["held", "Held at version 2", "Follow the project"]);

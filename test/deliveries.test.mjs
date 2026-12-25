@@ -42,7 +42,7 @@ test("a delivery is at its address as soon as it is made", async () => {
   const made = await p.ok("POST", "/deliveries", { name: "Shop" });
   assert.deepEqual(
     { ...made, id: 0, url: 0, published_at: 0, created_at: 0 },
-    { id: 0, name: "Shop", url: 0, format: "json", extension: "json", languages: null, namespaces: null, tag: null, state: "translated,reviewed", automatic: true, version: 1, live_version: 1, held: false, pending: false, published_at: 0, files: 4, strings: 6, bytes: made.bytes, missing_strings: 0, missing: [], error: null, created_at: 0 },
+    { id: 0, name: "Shop", url: 0, format: "json", extension: "json", languages: null, namespaces: null, tag: null, state: "translated,reviewed", automatic: true, version: 1, live_version: 1, held: false, pending: false, waits_until: null, published_at: 0, files: 4, strings: 6, bytes: made.bytes, missing_strings: 0, missing: [], error: null, created_at: 0 },
   );
   assert.match(made.url, new RegExp(`^${BASE}/p/[A-Za-z0-9_-]{22}$`));
 

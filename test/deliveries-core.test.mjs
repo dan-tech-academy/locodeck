@@ -235,11 +235,14 @@ test("an account that reads too much publishes every quarter of an hour", option
   const d = await delivered();
   d.db.sqlite.exec(`INSERT INTO usage_daily (day, metric, used) VALUES ('${new Date().toISOString().slice(0, 10)}', 'delivery:user-1', 50000000) ON CONFLICT DO UPDATE SET used = excluded.used`);
   d.say("hai");
+  const [{ waits_until, pending }] = (await d.ask("GET", "")).data;
+  assert.deepEqual([pending, Math.round((Date.parse(waits_until) - Date.now()) / 60_000)], [true, 15]);
   await publishDue(d.bindings, null);
   assert.equal(d.text(), "một");
   d.db.sqlite.exec(`UPDATE deliveries SET tried_at = '${new Date(Date.now() - 16 * 60_000).toISOString()}'`);
   await publishDue(d.bindings, null);
   assert.equal(d.text(), "hai");
+  assert.equal((await d.ask("GET", "")).data[0].waits_until, null);
   // by hand it goes at once
   d.say("ba");
   await d.ask("POST", `/${d.id}/publish`);

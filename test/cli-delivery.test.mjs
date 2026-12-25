@@ -219,7 +219,7 @@ test("what other people wrote does not steer the terminal", async () => {
   const at = "2026-12-24T10:00:00.000Z";
   const row = {
     id: "d", name: bad, url: `https://x.example/p/${"k".repeat(22)}`, format: "json", extension: "json", languages: ["vi"], namespaces: [bad], tag: bad, state: "translated", automatic: true,
-    version: 2, live_version: 1, held: true, pending: false, published_at: at, files: 1, strings: 1, bytes: 1,
+    version: 2, live_version: 1, held: true, pending: false, waits_until: null, published_at: at, files: 1, strings: 1, bytes: 1,
     missing_strings: 1, missing: [{ namespace: bad, key: bad, language: "vi", reason: bad }], error: bad, created_at: at,
   };
   const version = { version: 1, live: true, created_at: at, by: { type: "user", name: bad }, files: 1, strings: 1, bytes: 1, changed: [`${bad}/vi.json`], changed_files: 1 };

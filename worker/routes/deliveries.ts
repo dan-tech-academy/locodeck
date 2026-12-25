@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { requireScope, type Actor } from "../auth.ts";
 import { actorLabel, actorView, getLanguages, getProjectForActor, type Project } from "../core.ts";
 import { VERSIONS_KEPT, deleteNotedDeliveries, forgetDeliveries } from "../delivery/clean.ts";
-import { bringBack, change, publish, withDelivery, type Delivery, type Missing } from "../delivery/publish.ts";
+import { bringBack, change, isSlow, publish, waitsUntil, withDelivery, type Delivery, type Missing } from "../delivery/publish.ts";
 import { parseStates, type State } from "../filters.ts";
 import { FORMAT_IDS, fileFormat, type FormatId } from "../formats/index.ts";
 import { parseTagFilter } from "../key-tags.ts";
@@ -83,10 +83,10 @@ function newKey(): string {
 
 // ---------- what an answer says ----------
 
-type Row = Delivery & { files: number | null; strings: number | null; bytes: number | null };
+type Row = Delivery & { files: number | null; strings: number | null; bytes: number | null; slow: number };
 
 // with the size of the version that is live
-const rowsOf = (where: Sql): Sql => sql`SELECT d.*, v.files, v.strings, v.bytes FROM deliveries d
+const rowsOf = (where: Sql): Sql => sql`SELECT d.*, v.files, v.strings, v.bytes, ${isSlow()} AS slow FROM deliveries d
   LEFT JOIN delivery_versions v ON v.delivery_id = d.id AND v.number = d.live WHERE ${where} ORDER BY d.created_at, d.id`;
 
 async function viewsOf(db: D1Database, origin: string, projectId: string, where: Sql) {
@@ -112,6 +112,8 @@ async function viewsOf(db: D1Database, origin: string, projectId: string, where:
     held: row.live !== row.version,
     // whether strings changed since the newest version
     pending: row.changes > row.built,
+    // when they go out, once the deliveries of the account have read so much today that they do it more seldom
+    waits_until: row.slow ? waitsUntil(row) : null,
     published_at: row.published_at,
     files: row.files ?? 0,
     strings: row.strings ?? 0,

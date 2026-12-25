@@ -598,6 +598,7 @@ const EXAMPLE_DELIVERY: JsonObject = {
   live_version: 12,
   held: false,
   pending: false,
+  waits_until: null,
   published_at: T2,
   files: 4,
   strings: 180,
@@ -3261,7 +3262,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   Delivery: {
     type: "object",
     required: [
-      "id", "name", "url", "format", "extension", "languages", "namespaces", "tag", "state", "automatic", "version", "live_version", "held", "pending",
+      "id", "name", "url", "format", "extension", "languages", "namespaces", "tag", "state", "automatic", "version", "live_version", "held", "pending", "waits_until",
       "published_at", "files", "strings", "bytes", "missing_strings", "missing", "error", "created_at",
     ],
     properties: {
@@ -3283,6 +3284,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       live_version: { ...COUNT, description: "The version at the address." },
       held: { type: "boolean", description: "An older version was brought back, and nothing is published until somebody does it." },
       pending: { type: "boolean", description: "Whether something changed since the newest version." },
+      waits_until: { ...NULLABLE_TIMESTAMP, description: "When these changes go out, on a day when the deliveries of the account have read so much that they do so every 15 minutes only; null otherwise." },
       published_at: { ...NULLABLE_TIMESTAMP, description: "When the address began to show the version it has." },
       files: { ...COUNT, description: "Files of the version at the address." },
       strings: { ...COUNT, description: "Texts in these files, each language counted." },

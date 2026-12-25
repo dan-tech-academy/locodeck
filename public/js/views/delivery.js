@@ -5,7 +5,7 @@ import { api, enc, projectPath } from "../api.js";
 import { may } from "../rights.js";
 import { baseLanguage } from "../session.js";
 import { origin } from "../snippets.js";
-import { el, fmtBytes, fmtDay, fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -34,6 +34,7 @@ export function stateOf(delivery) {
   if (delivery.held) return { id: "held", says: `Held at version ${delivery.live_version}`, icon: "history", palette: "violet", level: 48, act: "Follow the project" };
   if (delivery.error) return { id: "failed", says: "Didn’t publish", icon: "alert-triangle", palette: "coral", level: 18, act: "Publish" };
   if (!delivery.pending) return { id: "live", says: "Live", icon: "check", palette: "mint", level: 100 };
+  if (delivery.waits_until) return { id: "waiting", says: `Publishes ${fmtRelative(delivery.waits_until)}`, more: "Much was published today, so changes go out every 15 minutes", icon: "clock", palette: "amber", level: 48, act: "Publish now" };
   if (delivery.automatic) return { id: "going", says: "Publishing", palette: "sky", level: 72 };
   return { id: "waiting", says: "Changes wait", icon: "clock", palette: "amber", level: 48, act: "Publish" };
 }
@@ -123,7 +124,7 @@ const addressPart = ({ url }) => {
   return html`<div class="address"><span class="address__url">${url.slice(0, at)}<b>${url.slice(at)}</b></span>${copyButton(url, { label: "Copy", withLabel: true, variant: "primary", size: "lg" })}</div>`;
 };
 const statePart = (delivery, state) =>
-  html`<span class="chip chip--big">${state.icon ? icon(state.icon) : html`<span class="spinner" aria-hidden="true"></span>`}${state.says}</span>${state.id === "held" && delivery.pending ? html`<span class="t-sub">Newer changes wait</span>` : ""}`;
+  html`<span class="chip chip--big">${state.icon ? icon(state.icon) : html`<span class="spinner" aria-hidden="true"></span>`}${state.says}</span>${state.id === "held" && delivery.pending ? html`<span class="t-sub">Newer changes wait</span>` : state.more ? html`<span class="t-sub">${state.more}</span>` : ""}`;
 const sizePart = (delivery) =>
   html`<dl class="tally"><div><dt>${delivery.strings === 1 ? "text" : "texts"}</dt><dd class="num">${fmtNumber(delivery.strings)}</dd></div><div><dt>in ${plural(delivery.files, "file")}</dt><dd class="num">${fmtBytes(delivery.bytes)}</dd></div></dl>`;
 
@@ -687,7 +688,13 @@ export async function render(ctx) {
       tags,
       signal,
       delivery: view.delivery,
-      send: (body) => api(`${path}/${enc(view.delivery.id)}`, { method: "PATCH", body }),
+      send: (body) =>
+        api(`${path}/${enc(view.delivery.id)}`, { method: "PATCH", body }).catch((err) => {
+          // the settings are kept also when nothing could be published with them
+          turn++;
+          reload();
+          throw err;
+        }),
       onCancel: shut,
       onDone: (changed) => {
         turn++;
