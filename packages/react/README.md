@@ -93,7 +93,7 @@ Leave `strings` out, and texts are empty until the first ones arrive. `useLangua
 
 A namespace is a folder: `checkout/vi.json` at the address, `strings={{ vi, "checkout/vi": checkout }}` in your app. The address gets asked for it when the first component uses it.
 
-You can serve the files yourself. Put what `locodeck pull` writes into a public folder and give its address, such as `from="/strings"`. On another host it needs the header `access-control-allow-origin: *`.
+You can serve the files yourself. Put what `locodeck pull` writes into a public folder and give its address, such as `from="/strings"`. On another host it needs the header `access-control-allow-origin: *`. Editing needs the address of a delivery, so set `editing={false}` here.
 
 ## Next.js
 
@@ -215,7 +215,7 @@ The same small app with a hook, a link in a text, a plural and two languages, wi
 
 | | |
 |---|---|
-| `@locodeck/react` 0.11.0 | 6.6 kB |
+| `@locodeck/react` 0.12.0 | 6.6 kB |
 | `@tolgee/react` and `@tolgee/format-icu` 7.4.1 | 25.7 kB |
 
 The code for editing is another 6.5 kB, for those who press Alt. `npm run build && npm run size` in this folder measures it again.

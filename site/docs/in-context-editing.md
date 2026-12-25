@@ -4,11 +4,13 @@ description: Mark texts with data-lk, add one script, and your page shows its tr
 heading: Click the text. Fix the text.
 label: In-context editing
 summary: Edit translations on your running app.
-updated: 2026-12-24
-next: /docs/delivery, /features/in-context-editing, /docs/review-and-qa
+updated: 2026-12-25
+next: /docs/react, /features/in-context-editing, /docs/review-and-qa
 ---
 
 Add one script to your page and mark each text with `data-lk` and its key. The page then shows the translations from your project, and a translator can hold Alt, click a text and change it on the spot.
+
+With React or Next.js, take [the package](/docs/react) in its place. There your public site can be edited too, by whoever signs in, and holds no key.
 
 ## Add it to your page
 
@@ -89,6 +91,10 @@ Locodeck.t("home.buses", "", { count: 3 });
 Plurals and ordinals (`selectordinal`) follow the rules of the language, through the browser's `Intl.PluralRules`. Placeholders are filled only by `t` with values: an element with `data-lk` gets its text as it is stored. A `select` and a plural inside another plural are not filled in.
 
 `await` works at the top level only in a script with `type="module"`. In a plain script, call `Locodeck.load().then(...)`.
+
+## The window that says your site keeps its windows apart
+
+The [React package](/docs/react#change-a-text-on-the-page) edits in a window of locodeck. A site that sends the header `Cross-Origin-Opener-Policy: same-origin` cuts the line between the two. Send `same-origin-allow-popups` in its place.
 
 ## If nothing shows
 

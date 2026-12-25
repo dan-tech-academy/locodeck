@@ -1,11 +1,14 @@
-# Publishes packages/react as @locodeck/react (https://www.npmjs.com/package/@locodeck/react) when somebody
-# starts it. npm keeps each version as it was, so one that is there already is left alone.
+# Publishes packages/react as @locodeck/react (https://www.npmjs.com/package/@locodeck/react) when its version
+# changes. npm keeps each version as it was, so one that is there already is left alone.
 #
-# Once the package is on npm, this workflow can be its trusted publisher (in the package's settings there), and
-# the secret NPM_TOKEN is not needed any more: npm asks GitHub first and takes the token only without it.
+# This workflow is the package's trusted publisher (in the package's settings on npm): npm asks GitHub which
+# repository and which file a run is from. No token is stored, and a run that npm does not trust ends red.
 name: npm
 
 on:
+  push:
+    branches: [main]
+    paths: [packages/react/package.json]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +19,7 @@ concurrency: npm
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -29,18 +33,15 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
       - run: npm ci
+      - run: npm ci && node --test test/react-package.test.mjs
+        working-directory: .
       - name: Publish the version that npm does not have
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           version=$(node --print "require('./package.json').version")
-          has() { curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/$1"; }
-          if [ "$(has "@locodeck%2freact/$version")" = 200 ]; then
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/@locodeck%2freact/$version")
+          if [ "$status" = 200 ]; then
             echo "npm has $version already"
-          elif [ -z "$NODE_AUTH_TOKEN" ] && [ "$(has "@locodeck%2freact")" = 404 ]; then
-            echo "::error::The first version needs the secret NPM_TOKEN: a package has to be on npm before it can have a trusted publisher."
-            exit 1
           else
             npm publish --provenance --access public
           fi

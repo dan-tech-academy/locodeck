@@ -17,7 +17,7 @@ Open source translation management for apps. Bring the string files you have, le
 - Glossary: [names that stay as they are, and terms with one translation](https://locodeck.app/docs/glossary)
 - Agents: an [MCP server](https://locodeck.app/docs/mcp) with sign-in for Claude, ChatGPT, Cursor and VS Code, and [one prompt](https://locodeck.app/docs/agent-setup) that sets up an existing repository
 - Delivery: [strings at a public address](https://locodeck.app/docs/delivery) that your app reads, where a changed text arrives within a minute, with versions to go back to
-- In your app: [Alt + click a text](https://locodeck.app/docs/in-context-editing) to change it where it stands
+- In your app: [a package for React and Next.js](https://locodeck.app/docs/react) that takes its strings from there, and [Alt + click a text](https://locodeck.app/docs/in-context-editing) to change it where it stands, with React on your public site too
 - Automation: a [CLI](https://locodeck.app/docs/cli) without dependencies, a [GitHub Actions workflow](https://locodeck.app/docs/github-actions), a [REST API](https://locodeck.app/docs/rest-api) and signed [webhooks](https://locodeck.app/docs/webhooks)
 - Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, tags, plural forms, numbers, spelling and more, which can stop a build
 - Many strings at once: [tags, bulk actions with undo, and a trash](https://locodeck.app/docs/bulk-actions) that keeps what was deleted for 30 days

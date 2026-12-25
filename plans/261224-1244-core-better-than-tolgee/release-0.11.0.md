@@ -1,8 +1,8 @@
 # 0.11.0: strings delivered to the app, the React package, the comparison
 
-Status: the delivery is being released as 0.11.0. The React package waits for npm and goes out as 0.12.0. Part of [plan.md](plan.md).
+Status: 0.11.0 is live since 2026-12-25 with the delivery and the comparison ([record](#record)). The React package goes out as [0.12.0](release-0.12.0.md). Part of [plan.md](plan.md).
 
-The package, its page in the docs, its lines in the comparison and its code on the Delivery page are done and reviewed. They were taken out in one commit, "hold back the React package until it is on npm", since nobody can install it yet: the organization `@locodeck` and its token come from the owner. Then: run the workflow `npm`, revert that commit, release. What a site needs for editing in place (`/sites`, `/edit`) is in 0.11.0 already, and the Delivery page shows sites only where one is on the list.
+The package, its page in the docs, its lines in the comparison and its code on the Delivery page are done and reviewed. They were taken out of 0.11.0 in one commit, `c492a66`, "hold back the React package until it is on npm", since nobody could install it yet. What a site needs for editing in place (`/sites`, `/edit`) is in 0.11.0 already, and the Delivery page shows sites only where one is on the list.
 
 Checked on 2026-12-25 in an app with Next.js 16.5.3 built for production, against a delivery of a local instance: the texts are in the HTML of the server, a change showed there after 59 seconds without a new build, and a text was changed on the page after a sign-in. `packages/react/EDITING.md` is the contract for editing on a page.
 
@@ -90,3 +90,22 @@ Reading them takes `view`, everything else `manage`. The event `delivery.publish
 ## Deploying
 
 New in the account, as the owner was told: the Worker `locodeck-cdn` and `cdn.locodeck.app`. No bucket is made. The migration only adds, the main Worker gets `DELIVERY_URL=https://cdn.locodeck.app`, and `wrangler triggers deploy` turns on the job of each minute.
+
+## Record
+
+Merged as https://github.com/dan-tech-academy/locodeck/pull/73, deployed as Worker version `b2f5db8d` with the Worker `locodeck-cdn` on 2026-12-25, 06:44 UTC. The database was exported before `0022`, and the counts of its rows were the same after it. The files stand in the bucket of the screenshots, under `delivery/`.
+
+| Done means | What was seen |
+|---|---|
+| 1 | On the live site, in the API, the CLI, over MCP and in a browser on a computer and a phone: a delivery was made, changed, published, given another address and deleted |
+| 2 | On the live site, 20 of 20 changes: at the address after 12.5 seconds in the middle and 15.3 at the longest, in a browser that had the older file after 14.4 and 30.0 |
+| 3 | On the live site: version 1 was at the address after 8.5 seconds and stayed while a text changed. Publishing brought the newest after 8.2 |
+| 4 | `cdn.locodeck.app` is a Worker of its own, bound to storage and to no database |
+| 5 | With [0.12.0](release-0.12.0.md) |
+| 6 | A local instance without the setting `DELIVERY_URL` serves the same files under `/p/`, in the tests |
+| 7 | [The comparison](../../site/compare/tolgee.md) names delivery, comments and formats, each claim with the page and the day |
+| 8 | 1,522 tests passed on the commit that was merged. Isolated reviews, whose findings are fixed. 15 kinds of answers of the live API agree with its OpenAPI document. MCP with 37 tools. 0.11.0 is the latest in the MCP Registry. The logs of both Workers had no error in the 20 minutes after |
+
+- In the first minute after `cdn.locodeck.app` was made, two requests got a 500 that the Worker never saw. 900 requests four minutes later got none.
+- One request or job that stands still for longer than its 90 seconds can leave a gap for the next job to close, at most a minute later. When it is the hourly cleaning, and somebody brings back in that moment the very version that is too old, that version cannot be given another address until the next publishing.
+- A file that went up while both storage and the database failed can stay in storage unused until its delivery is deleted.

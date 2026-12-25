@@ -1,14 +1,14 @@
-# The core, better than Tolgee: 0.8.0 to 0.11.0
+# The core, better than Tolgee: 0.8.0 to 0.12.0
 
-Status: in progress. 0.8.0, 0.9.0 and 0.10.0 are live, 0.11.0 is under review
+Status: in progress. 0.8.0 to 0.11.0 are live, 0.12.0 with the React package is next. Open after that: the AI measure in point 2 below, which is for the owner to decide
 
-Objective: ten features that a small app team uses daily, each better than Tolgee's at a point that anybody can check against Tolgee's docs, live on https://locodeck.app in four releases. The preview the owner confirmed is [reports/261224-1225-advise-better-than-tolgee-preview.html](../reports/261224-1225-advise-better-than-tolgee-preview.html).
+Objective: ten features that a small app team uses daily, each better than Tolgee's at a point that anybody can check against Tolgee's docs, live on https://locodeck.app in five releases. The preview the owner confirmed is [reports/261224-1225-advise-better-than-tolgee-preview.html](../reports/261224-1225-advise-better-than-tolgee-preview.html).
 
 ## Done means
 
 1. The ten features run on https://locodeck.app, on every plan, and work from the dashboard, the REST API, the CLI and the MCP server (the React package stands outside those four). Each reaches the last column of the table below.
-2. AI context: on at least 60 ambiguous strings and 4 languages, a blind AI judge picks the new version in at least 70% of the pairs that differ. The older set, 40 strings in 8 languages, is still stored in full with no placeholder lost. Measured on 2026-12-24: 60.3%, so this is not reached yet ([release-0.9.0.md](release-0.9.0.md#measuring)). The older set is.
-3. CDN: an edited string changes at the public link within 60 seconds, and an older version can be brought back, measured on the live site.
+2. AI context: on at least 60 ambiguous strings and 4 languages, a blind AI judge picks the new version in at least 70% of the pairs that differ. The older set, 40 strings in 8 languages, is still stored in full with no placeholder lost. Not reached: 60.3% on 2026-12-24, and 61.1% on 2026-12-25 with a version that is not released, since it is hardly better than what is live ([release-0.9.0.md](release-0.9.0.md#measuring)). The older set is.
+3. CDN: an edited string changes at the public link within 60 seconds, and an older version can be brought back, measured on the live site. Measured on 2026-12-25: 20 of 20 changes, the longest 15.3 seconds at the address and 30 in a browser that had the older file; an older version was back after 8.5.
 4. Formats: sample files of each format come back without losing strings, plurals or notes.
 5. React: the package is on npm, smaller than Tolgee's when measured the same way, runs in a Next.js app, and text can be edited on a real production build with sign-in only.
 6. The comparison page, docs, README and pricing match what is there, including where Tolgee is still better.
@@ -38,14 +38,14 @@ Constraints: the design rules (Material Expressive, no borders, no hairlines, fe
 | 0.8.0, live | Rights by language, tags, bulk actions with undo, trash |
 | 0.9.0, live | Translation memory, AI context, all QA checks (closes issues 53 and 58) |
 | 0.10.0, live | Comments, notifications, formats |
-| 0.11.0 | CDN, comparison page |
-| 0.12.0 | React package, on the day it can be on npm |
+| 0.11.0, live | CDN, comparison page |
+| 0.12.0 | React package |
 
-The npm organization and its token come from the owner later; only the React package needs them, so it goes out by itself and the CDN does not wait.
+The npm organization came from the owner on 2026-12-25, so the React package goes out by itself and the CDN did not wait.
 
-Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md), [release-0.11.0.md](release-0.11.0.md).
+Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md), [release-0.11.0.md](release-0.11.0.md), [release-0.12.0.md](release-0.12.0.md).
 
-Issues: https://github.com/dan-tech-academy/locodeck/issues/66, https://github.com/dan-tech-academy/locodeck/issues/67, https://github.com/dan-tech-academy/locodeck/issues/68.
+Issues: https://github.com/dan-tech-academy/locodeck/issues/66, https://github.com/dan-tech-academy/locodeck/issues/67, https://github.com/dan-tech-academy/locodeck/issues/68, https://github.com/dan-tech-academy/locodeck/issues/72.
 
 ## Decisions
 

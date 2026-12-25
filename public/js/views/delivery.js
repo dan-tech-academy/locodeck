@@ -4,6 +4,7 @@
 import { api, enc, projectPath } from "../api.js";
 import { may } from "../rights.js";
 import { baseLanguage } from "../session.js";
+import { origin } from "../snippets.js";
 import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
@@ -20,6 +21,8 @@ import { byWhom, messageBack } from "./undo.js";
 const SHOWN_LANGUAGES = 12;
 const SHOWN_VERSIONS = 10;
 const PUBLIC = "Everybody who has the address can read these texts.";
+// where @locodeck/react opens a text, unless its code names another instance
+const HOSTED = "https://locodeck.app";
 // what the first address is called
 const FIRST_NAME = "Website";
 
@@ -51,6 +54,23 @@ export function snippetsOf(delivery, project) {
     name: "fetch",
     code: `const answer = await fetch(\n  "${folder}${enc(language)}.${delivery.extension}",\n);\nconst texts = await answer.${isJson ? "json" : "text"}();`,
   };
+  const react = {
+    id: "react",
+    name: "React",
+    code: `import { Locodeck, useT } from "@locodeck/react";
+
+function Pay() {
+  const t = useT(${namespace ? JSON.stringify(namespace) : ""});
+  return <button>{t("pay_button")}</button>;
+}
+
+<Locodeck
+  from="${delivery.url}"
+  language="${language}"${fallback ? `\n  fallback="${fallback}"` : ""}${origin() === HOSTED ? "" : `\n  editing="${origin()}"`}
+>
+  <Pay />
+</Locodeck>`,
+  };
   const i18next = {
     id: "i18next",
     name: "i18next",
@@ -65,7 +85,7 @@ i18next.use(HttpBackend).init({
 });`,
   };
   if (delivery.format === "i18next") return [i18next, plain];
-  return [plain];
+  return isJson ? [react, plain] : [plain];
 }
 
 /** The address of a site as somebody types it. Without a scheme it gets the one that goes with it. */
@@ -387,7 +407,8 @@ function wireSites(tile, { path, manages, signal, sites }) {
     setHtml(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">No site yet.</p>`);
   };
   const put = (site) => {
-    sites = [...sites.filter((it) => it.origin !== site.origin), site];
+    // the same list as the page has, which goes by it whether the sites are shown
+    sites.splice(0, sites.length, ...sites.filter((it) => it.origin !== site.origin), site);
     if (!signal.aborted) paint();
   };
   const add = (origin) => api(path, { method: "POST", body: { origin } });
@@ -445,7 +466,7 @@ function wireSites(tile, { path, manages, signal, sites }) {
       }
     }
     const at = sites.findIndex((it) => it.origin === origin);
-    sites = sites.filter((it) => it.origin !== origin);
+    sites.splice(0, sites.length, ...sites.filter((it) => it.origin !== origin));
     messageBack(`${hostOf(origin)} is off the list`, { failed: `Didn’t come back: ${hostOf(origin)}`, back: async () => put(await add(origin)) });
     if (signal.aborted) return;
     paint();
@@ -562,8 +583,8 @@ export async function render(ctx) {
     }
     list.hidden = !next.length;
     if (opener) opener.hidden = !next.length;
-    // what they are for needs a package that is not on npm yet, so whoever has none is not asked for one
-    $(".sites").hidden = !sites.length;
+    // what the sites are for begins with an address
+    $(".sites").hidden = !next.length && !sites.length;
     const first = $("[data-first]");
     if (next.length) first.replaceChildren();
     else if (!first.firstElementChild) {

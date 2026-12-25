@@ -4,7 +4,7 @@ description: Add one script, hold Alt and click a text on your running web app t
 heading: Alt, click, type.
 label: In-context editing
 summary: Fix a text where you see it.
-updated: 2026-12-23
+updated: 2026-12-25
 next: /docs/in-context-editing, /features/review, /docs/rest-api
 art: edit
 ---
@@ -48,9 +48,13 @@ The page shows the new text at once. An app that ships its translations as files
 
 ## Questions
 
-### Does it work with React or Vue?
+### Does it work with React and Next.js?
 
-It reads the page, not your components. Call `Locodeck.apply()` after new elements with `data-lk` appear, and expect a framework to put its own text back when it renders again.
+Yes, with the package `@locodeck/react`, also on your public site: whoever holds Alt and presses a text signs in to locodeck in a window and changes it there. The page holds no key. See [React and Next.js](/docs/react).
+
+### And with Vue or Svelte?
+
+The script reads the page, not your components. Call `Locodeck.apply()` after new elements with `data-lk` appear, and expect a framework to put its own text back when it renders again.
 
 ### Can I switch the language without a reload?
 

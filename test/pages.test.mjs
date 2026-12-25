@@ -102,6 +102,7 @@ test("every page has the share image that shows its heading", () => {
 test("everything that tells a version tells the one of the release", () => {
   const { version } = JSON.parse(read("package.json"));
   const lock = JSON.parse(read("package-lock.json"));
+  const react = JSON.parse(read("packages/react/package-lock.json"));
   const said = (file, pattern) => pattern.exec(read(file))?.[1];
   assert.deepEqual(
     {
@@ -111,8 +112,18 @@ test("everything that tells a version tells the one of the release", () => {
       CLI: said("cli/bin/locodeck.mjs", /^const VERSION = "([^"]+)";$/m),
       Worker: said("worker/util.ts", /^export const VERSION = "([^"]+)";$/m),
       SDK: said("public/sdk/locodeck.js", /^ {4}version: "([^"]+)",$/m),
+      // the workflow npm publishes the package when its version changes, and at no other time
+      React: [JSON.parse(read("packages/react/package.json")).version, react.version, react.packages[""].version, said("packages/react/README.md", /^\| `@locodeck\/react` (\S+) \|/m)],
     },
-    { "package-lock.json": [version, version], "cli/package.json": version, "server.json": version, CLI: version, Worker: version, SDK: version },
+    {
+      "package-lock.json": [version, version],
+      "cli/package.json": version,
+      "server.json": version,
+      CLI: version,
+      Worker: version,
+      SDK: version,
+      React: [version, version, version, version],
+    },
   );
 });
 
