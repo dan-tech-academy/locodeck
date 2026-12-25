@@ -67,7 +67,7 @@ One AI credit is one source word in one language. "Next bus" into five languages
 | Plus, $9 | 1,000 |
 | Pro, $29 | 10,000 |
 
-The hosted instance also has a daily limit of 600,000 characters for each account, about 100,000 words, or 40,000 in short texts that it looks at twice. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
+The hosted instance also has a daily limit of 600,000 characters for each account, about 100,000 words, or 11,000 in short texts that it translates several times and compares. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
 
 ## Questions
 
