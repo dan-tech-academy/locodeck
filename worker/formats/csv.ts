@@ -3,13 +3,16 @@ import { applyEdits, invalidFile, newlineOf } from "../mobile/shared.ts";
 import type { Edit, FileStrings, WrittenFile } from "../mobile/shared.ts";
 import { err } from "../util.ts";
 import { MAX_CELLS, changesFor, columnsOf, contentsOf, headerFor, readTables, tooManyCells } from "./table.ts";
-import type { Contents, Table } from "./table.ts";
+import type { Contents, Deleted, Table } from "./table.ts";
 import type { ProjectString } from "./types.ts";
 
 type Cell = { text: string; start: number; end: number; quoted: boolean };
 type Csv = { cells: Cell[][]; delimiter: string };
 
 const DELIMITERS = [",", ";", "\t"];
+
+// Every new row is as wide as the file, so a file of empty columns could grow without end
+const MAX_WRITTEN = 5_000_000;
 
 // Excel writes ; instead of , in countries that write 1,5 for one and a half. The header tells.
 function delimiterOf(data: string): string {
@@ -72,16 +75,23 @@ const tablesOf = (data: string): Table[] => (data.replace("\uFEFF", "").trim() ?
 export const readCsv = (data: string, language: string): FileStrings => readTables(tablesOf(data), language);
 export const csvContents = (data: string): Contents => contentsOf(tablesOf(data));
 
-export function writeCsv(data: string | null, strings: ProjectString[], languages: string[], base: string, unnamed: string): WrittenFile {
+export function writeCsv(data: string | null, strings: ProjectString[], languages: string[], base: string, unnamed: string, deleted: Deleted = []): WrittenFile {
   const file = data ?? `${headerFor(strings, languages).join(",")}\n`;
   const { cells, delimiter, table } = readTable(file);
   const newline = newlineOf(file);
   const encode = (text: string, quoted = false) => (quoted || text.includes(delimiter) || /["\r\n]|^\s|\s$/.test(text) ? `"${text.replace(/"/g, '""')}"` : text);
-  const { changes, leftOut, total } = changesFor([table], strings, languages, base, unnamed);
-  const [{ cells: changed, rows, width }] = changes;
+  const { changes, leftOut, total } = changesFor([table], strings, languages, base, unnamed, deleted);
+  const [{ cells: changed, rows, gone, width }] = changes;
   const edits: Edit[] = [];
   const before = Math.max(...(function* () { for (const row of table.rows) yield row.length; })());
+  if (rows.length * width + cells.length * (width - before) > MAX_WRITTEN) {
+    throw err(413, "too_large", `The file would have more than ${MAX_WRITTEN.toLocaleString("en")} cells. Take out its empty columns, or export fewer strings`);
+  }
   cells.forEach((row, i) => {
+    if (gone.has(i)) {
+      edits.push({ start: row[0].start, end: cells[i + 1]?.[0].start ?? file.length, text: "" });
+      return;
+    }
     const texts = changed.get(i);
     // a row gets every cell up to the new columns, so that all are of one length
     const more = width > before && !isBlank(row) ? Array.from({ length: width - row.length }, (_, k) => texts?.get(row.length + k) ?? "") : [];
@@ -94,7 +104,7 @@ export function writeCsv(data: string | null, strings: ProjectString[], language
     if (more.length) edits.push({ start: end, end, text: Array.from(more, (text) => delimiter + encode(text ?? "")).join("") });
   });
   const lines = rows.map((row) => Array.from({ length: width }, (_, i) => encode(row[i] ?? "")).join(delimiter) + newline).join("");
-  if (lines) edits.push({ start: file.length, end: file.length, text: (/[\r\n]$/.test(file) ? "" : newline) + lines });
+  if (lines) edits.push({ start: file.length, end: file.length, text: (/[\r\n]$/.test(file) || gone.has(cells.length - 1) ? "" : newline) + lines });
   return { data: applyEdits(file, edits), leftOut, total };
 }
 

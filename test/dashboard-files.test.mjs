@@ -3,10 +3,9 @@
 // Playwright (test/browser-dashboard.mjs) and are skipped without it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FILE_FORMATS } from "../worker/formats/index.ts";
+import { FILE_FORMATS, fileFormat } from "../worker/formats/index.ts";
 import { newProject, signUp } from "./strings-api.mjs";
-import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
-import { looksLike, standIn } from "./stand-in.mjs";
+import { SKIP, newWorld, open, sentTo, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.document ??= {};
 const { FORMATS, GROUPS, exportData, exportName, formatOf } = await import("../public/js/views/formats.js");
@@ -118,7 +117,7 @@ const save = async (s) => {
 test("a file shows its format, its language and what would change, and only then goes in", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TEXTS);
   const s = await open(world.owner, world.slug, "/io");
-  const asked = await standIn(s.page, "import", looksLike("json", { inserted: 1, updated: 1 }));
+  const asked = sentTo(s.page, "import");
   await choose(s, file("vi.json", '{"home":{"buy":"Mua ngay","gate":"Cổng"}}'));
   await until(() => s.focused(), (now) => now === "Import as Tiếng Việt");
   assert.equal(await s.focused(), "Import as Tiếng Việt", "Enter is all that is left");
@@ -152,33 +151,26 @@ test("a file shows its format, its language and what would change, and only then
 
 test("a table goes in for the languages that it has and that somebody leaves on", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TEXTS);
-  const languages = [{ tag: "en", language: "en" }, { tag: "vi_VN", language: "vi" }, { tag: "ja", language: "ja" }, { tag: "fr", language: null }];
   const s = await open(world.owner, world.slug, "/io");
-  const looks = looksLike("csv", { total: 4500, languages });
-  const asked = await standIn(s.page, "import", looks);
-  // every part of the file is stood in for, as none of it goes into the project
-  await s.page.route("**/import", async (route) => {
-    const body = route.request().postDataJSON();
-    if (body.dry_run) return route.fallback();
-    asked.push(body);
-    return route.fulfill({ json: { format: "csv", language: body.language, total_entries: 4500, inserted: 500, updated: 0, unchanged: 1000, created_keys: 0, next_offset: body.offset < 4000 ? body.offset + 2000 : null } });
-  });
-  await choose(s, file("translations.csv", "key,en,vi_VN,ja,fr\nhome.buy,Buy,Mua,買う,Acheter\n"));
+  const asked = sentTo(s.page, "import");
+  // more strings than one request takes, and no Japanese for the last fifty
+  const strings = Array.from({ length: 2100 }, (_, i) => `row.${i},Row ${i},Hàng ${i},${i < 2050 ? `行 ${i}` : ""},Ligne ${i}`);
+  await choose(s, file("translations.csv", ["key,en,VI,ja,fr", ...strings].join("\n")));
   await until(() => submit(s).innerText(), (now) => now === "Import 3 languages");
   assert.equal(await submit(s).innerText(), "Import 3 languages");
-  assert.match(await s.page.locator("[data-in]").innerText(), /4,500 strings[\s\S]*Not in this project: Français/);
+  assert.match(await s.page.locator("[data-in]").innerText(), /2,100 strings[\s\S]*Not in this project: Français/);
   assert.equal(asked[0].language, undefined);
   await s.page.locator('[data-in-langs] [data-tag="en"]').click();
   assert.equal(await submit(s).innerText(), "Import 2 languages");
   await submit(s).click();
   await s.page.locator(".tally").waitFor();
   const sent = asked.filter((b) => !b.dry_run);
-  assert.deepEqual(sent.map((b) => `${b.language} ${b.offset}`).sort(), ["ja 0", "ja 2000", "ja 4000", "vi 0", "vi 2000", "vi 4000"]);
-  assert.match(await s.text(".tally"), /3,000 new|new 3,000/);
+  assert.deepEqual(sent.map((b) => `${b.language} ${b.offset}`).sort(), ["ja 0", "ja 2000", "vi 0", "vi 2000"]);
+  assert.match(await s.text(".tally"), /4,150 new|new 4,150/);
   await s.page.locator("[data-reset]").click();
 
   // with none left on there is nothing to import
-  await choose(s, file("translations.csv", "key,en,vi_VN,ja,fr\n"));
+  await choose(s, file("translations.csv", "key,en,vi,ja,fr\nhome.buy,Buy,Mua,買う,Acheter\n"));
   await until(() => submit(s).innerText(), (now) => now === "Import 3 languages");
   for (const tag of ["en", "vi", "ja"]) await s.page.locator(`[data-in-langs] [data-tag="${tag}"]`).click();
   assert.equal(await submit(s).isDisabled(), true);
@@ -188,13 +180,6 @@ test("a table goes in for the languages that it has and that somebody leaves on"
 test("a format can be chosen when the name tells none, and changed when it tells a wrong one", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TEXTS);
   const s = await open(world.owner, world.slug, "/io");
-  let down = true;
-  await s.page.route("**/import", (route) => {
-    const { file_name: name } = route.request().postDataJSON();
-    if (name === "down.json" && down) return route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Not now." } } });
-    if (name && name !== "down.json") return route.fulfill({ status: 400, json: { error: { code: "validation", message: "Cannot tell the format", details: { field: "format" } } } });
-    return route.fallback();
-  });
   await choose(s, file("texts", "home.buy=Mua ngay"));
   await s.page.getByText("Which format is it?").waitFor();
   assert.equal(await submit(s).isDisabled(), true);
@@ -225,7 +210,7 @@ test("a format can be chosen when the name tells none, and changed when it tells
   assert.equal((await world.texts("vi"))["home.buy"], "Mua ngay");
 
   // a server that is not there for a moment is asked again
-  await standIn(s.page, "import", looksLike("json", { total: 1 }));
+  let down = true;
   await s.page.route("**/import", (route) => (down ? route.fulfill({ status: 503, json: { error: { code: "unavailable", message: "Not now." } } }) : route.fallback()));
   await choose(s, file("vi.json", '{"home":{"buy":"Mua"}}'));
   await s.page.locator("[data-in] .oops").getByText("Not now.").waitFor();
@@ -238,25 +223,23 @@ test("a format can be chosen when the name tells none, and changed when it tells
 
 test("a workbook goes in and comes out as its bytes, and shows as a table", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TEXTS);
-  const bytes = Buffer.from([80, 75, 3, 4, 0, 255, 13, 10]);
+  const { data: made } = await fileFormat("xlsx").write(null, [{ key: "home.buy", namespace: "default", description: "", texts: { vi: "Mua ngay" } }], ["vi"], "en", {});
+  const bytes = Buffer.from(made);
   const s = await open(world.owner, world.slug, "/io");
-  const taken = await standIn(s.page, "import", looksLike("xlsx", { languages: [{ tag: "vi", language: "vi" }] }));
+  const taken = sentTo(s.page, "import");
   await choose(s, file("texts.xlsx", bytes));
   await until(() => submit(s).innerText(), (now) => now === "Import as Tiếng Việt");
   assert.equal(taken[0].data, bytes.toString("base64"));
 
-  const asked = await standIn(s.page, "export", (body) =>
-    body.format === "xlsx"
-      ? { format: "xlsx", encoding: "base64", data: bytes.toString("base64"), total_entries: 2, left_out: [] }
-      : { format: "csv", encoding: "text", data: 'key,en,vi,ja\nhome.buy,"Buy ""a"" ticket,\nnow",Mua vé,\nhome.seat,Seat,Ghế,\n', total_entries: 2, left_out: [] },
-  );
+  await world.write({ "home.buy": { en: 'Buy "a" ticket,\nnow' } });
+  const asked = sentTo(s.page, "export");
   await s.page.locator('[data-kind="table"]').click();
   await s.page.locator(".cells td").first().waitFor();
-  assert.deepEqual(await s.page.locator(".cells tr").evaluateAll((rows) => rows.map((r) => [...r.children].map((c) => c.textContent))), [["key", "en", "vi", "ja"], ["home.buy", 'Buy "a" ticket,\nnow', "Mua vé", ""], ["home.seat", "Seat", "Ghế", ""]]);
+  assert.deepEqual(await s.page.locator(".cells tr").evaluateAll((rows) => rows.map((r) => [...r.children].map((c) => c.textContent))), [["key", "en", "ja", "vi"], ["home.buy", 'Buy "a" ticket,\nnow', "", "Mua vé"], ["home.seat", "Seat", "", "Ghế"]]);
   assert.deepEqual(asked.map((b) => [b.format, b.language]), [["csv", undefined]], "all languages, read as CSV");
   const [name, data] = await save(s);
   assert.equal(name, "translations.xlsx");
-  assert.deepEqual(data, bytes);
+  assert.deepEqual((await fileFormat("xlsx").read(new Uint8Array(data), "vi", "en")).entries.map(({ key, text }) => [key, text]), [["home.buy", "Mua vé"], ["home.seat", "Ghế"]]);
   assert.equal(await s.page.locator("[data-command] [data-copy]").getAttribute("data-copy"), `locodeck pull --project ${world.slug} --format xlsx`);
 
   // some of the languages, and one at least
@@ -285,7 +268,6 @@ test("a project without strings shows what a dropped file is, and can get its la
   const s = await open(owner, project.slug, "");
   await s.page.locator('[data-bring="file"]').waitFor();
   let failing = true;
-  await standIn(s.page, "import", looksLike("json"));
   await s.page.route("**/import", (route) => (failing && !route.request().postDataJSON().dry_run ? route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something broke." } } }) : route.fallback()));
   // dropped anywhere on the page
   await s.page.evaluate(() => {
@@ -312,7 +294,7 @@ test("strings that were chosen come out in one table with the languages of the p
   const world = await newWorld(TEXTS);
   await world.project.ok("POST", "/comments", { namespace: "default", key: "home.buy", language: "vi", text: "One" });
   const s = await open(world.owner, world.slug, "/translations?langs=vi");
-  const asked = await standIn(s.page, "export", () => ({ format: "xlsx", encoding: "base64", data: "UEsDBA==", total_entries: 1, left_out: [] }));
+  const asked = sentTo(s.page, "export");
   await s.page.locator('[data-filter="talk"]').click();
   await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 1);
   await s.page.locator('[data-action="pick-shown"]').click();
@@ -331,8 +313,7 @@ test("the page of files has room on every screen, with a file in it too", { skip
   const world = await newWorld(TEXTS, { languages: ["vi", "ja", "de", "fr", "pt-BR", "zh-Hans"] });
   for (const width of [320, 390, 768, 1280, 1440]) {
     const s = await open(world.owner, world.slug, "/io", { width, height: 800, touch: width < 800 });
-    await standIn(s.page, "import", looksLike("csv", { total: 1200, languages: ["en", "vi", "ja", "de", "fr", "pt-BR", "zh-Hans", "ko"].map((tag) => ({ tag, language: tag === "ko" ? null : tag })) }));
-    await choose(s, file(`translations-of-the-app-${"and-its-website-".repeat(4)}2026.csv`, "key,en\n"));
+    await choose(s, file(`translations-of-the-app-${"and-its-website-".repeat(4)}2026.csv`, "key,en,vi,ja,de,fr,pt-BR,zh-Hans,ko\na,a,a,a,a,a,a,a,a\n"));
     await until(() => submit(s).innerText(), (now) => now === "Import 7 languages");
     for (const { id } of GROUPS) {
       await s.page.locator(`[data-kind="${id}"]`).click();

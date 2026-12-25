@@ -4,12 +4,12 @@
 
 import { Hono } from "hono";
 import { requireScope, requireSessionUser, requireUser, type Actor } from "../auth.ts";
-import { COMMENTS, THERE, type PlacedRow } from "../comments.ts";
+import type { PlacedRow } from "../comments.ts";
 import { byView, peopleOf, written, type People, type Reader } from "../mentions.ts";
-import { commentMailer, markLines, openProjects, readLines, type OpenProject } from "../notifications.ts";
+import { commentMailer, heardOf, markLines, openProjects, readLines, type Line, type OpenProject } from "../notifications.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { decodeKeyCursor, encodeKeyCursor, err, json, jsonObject, limitParam, nowIso } from "../util.ts";
+import { decodeKeyCursor, encodeKeyCursor, err, isoAt, json, jsonObject, limitParam, nowIso } from "../util.ts";
 
 export const notificationRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -47,9 +47,7 @@ notificationRoutes.get("/", async (c) => {
   const sent = url.searchParams.get("cursor");
   const cursor = sent ? decodeKeyCursor(sent) : null;
   const projects = await openProjects(c.env, [actor.userId]);
-  const heard = projects.filter((p) => !p.muted).map((p) => p.id);
-  const mine = sql`FROM notifications n, ${COMMENTS}
-    WHERE c.id = n.comment_id AND n.user_id = ${actor.userId} AND c.project_id IN ${inList(heard)} AND ${THERE}`;
+  const mine = heardOf(actor.userId, projects);
   const onlyUnread = sql`AND n.read_at IS NULL`;
   const [rows, count] = await db.batch<Row & { n: number }>([
     sql`SELECT c.*, k.namespace, k.key, l.tag AS language, n.kind, n.created_at AS told_at, n.read_at ${mine}
@@ -84,18 +82,36 @@ function idsField(body: Record<string, unknown>): string[] | null {
   return ids;
 }
 
+const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/;
+
+// The time up to which all is read, as times are stored. A list shows what there was when it was asked for:
+// what came since is still news to whoever says that they have read it all.
+function untilField({ until, ids }: Record<string, unknown>): string | null {
+  if (until == null) return null;
+  const ms = typeof until === "string" && TIME.test(until) ? Date.parse(until) : NaN;
+  if (Number.isNaN(ms)) throw err(400, "validation", "until must be a time, such as the created_at of a notification", { field: "until" });
+  if (ids != null) throw err(400, "validation", "until goes with all: true", { field: "until" });
+  return isoAt(ms);
+}
+
 notificationRoutes.post("/read", async (c) => {
   const actor = requireReader(c.get("actor"));
   requireScope(actor, "write");
   const db = c.env.DB;
-  const ids = idsField(await jsonObject(c));
-  const chosen = ids ? sql`comment_id IN ${inList(ids)}` : sql`true`;
-  const statements = [sql`UPDATE notifications SET read_at = ${nowIso()} WHERE user_id = ${actor.userId} AND read_at IS NULL AND ${chosen}`];
+  const body = await jsonObject(c);
+  const ids = idsField(body);
+  const until = untilField(body);
+  const read = (which: Sql) => sql`UPDATE notifications SET read_at = ${nowIso()} WHERE user_id = ${actor.userId} AND read_at IS NULL AND comment_id IN ${which}`;
+  const statements = ids ? [read(inList(ids))] : [];
   // the id of a comment has no colon, and that of any other line has one
   if (!ids || ids.some((id) => id.includes(":"))) {
-    const lines = await readLines(db, actor.userId, await openProjects(c.env, [actor.userId]));
-    const read = lines.filter((line) => line.read_at === null && (!ids || ids.includes(line.id)));
-    if (read.length) statements.push(markLines(actor.userId, read));
+    const projects = await openProjects(c.env, [actor.userId]);
+    // All that they can see now. What is out of sight, as its project is off or its string in the trash, nobody has read.
+    if (!ids) statements.push(read(sql`(SELECT n.comment_id ${heardOf(actor.userId, projects)} AND n.read_at IS NULL ${until ? sql`AND n.created_at <= ${until}` : sql``})`));
+    // texts that wait have no time, and are news again by themselves once there are more
+    const chosen = (line: Line) => (ids ? ids.includes(line.id) : !until || line.created_at === null || line.created_at <= until);
+    const lines = (await readLines(db, actor.userId, projects)).filter((line) => line.read_at === null && chosen(line));
+    if (lines.length) statements.push(markLines(actor.userId, lines));
   }
   await db.batch(statements.map((statement) => statement.on(db)));
   return json({ ok: true });

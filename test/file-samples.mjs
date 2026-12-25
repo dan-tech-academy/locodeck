@@ -137,7 +137,7 @@ export const SAMPLES = {
     language: "ru",
     texts: {
       "Good morning, %s!": "Доброе утро, %s!",
-      "%d plant": "{count, plural, one {%d растение} few {%d растения} many {%d растений} other {%d растений}}",
+      "%d plant": "{count, plural, one {# растение} few {# растения} many {# растений} other {# растений}}",
       "menu\u2404Open": "Открыть",
       Help: 'Поливайте рано.\nНе в "полдень".',
       // an empty text is one that clears a translation, as it always was

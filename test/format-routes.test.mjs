@@ -2,14 +2,15 @@
 // fields of a request that are about files: file_name, offset, several languages, base64, length limits.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fileFormat } from "../worker/formats/index.ts";
 import { SAMPLES, sample } from "./file-samples.mjs";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 let token = "";
 
-async function api(path, { method = "GET", body, as = token } = {}) {
-  const headers = { ...(as ? { authorization: `Bearer ${as}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) };
-  const res = await fetch(BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+async function api(path, { method = "GET", body, raw = body === undefined ? undefined : JSON.stringify(body), as = token } = {}) {
+  const headers = { ...(as ? { authorization: `Bearer ${as}` } : {}), ...(raw === undefined ? {} : { "content-type": "application/json" }) };
+  const res = await fetch(BASE + path, { method, headers, body: raw });
   const bytes = Buffer.from(await res.arrayBuffer());
   const text = bytes.toString("utf8");
   const isJson = res.headers.get("content-type")?.startsWith("application/json");
@@ -224,6 +225,92 @@ test("a string that has gone from the file of the base language goes from the ot
   assert.match((await p.refused("export", { language: "vi", format: "yaml", data: "a: A", source: "a: [" }))[3], /source, the file of the base language/);
 });
 
+test("a string that was deleted in the project leaves every file, also that of the base language, but for phone apps", async () => {
+  const p = await project("format-deleted", ["vi"]);
+  await p.set("en", { a: "A", old: "Old", z: "Z" });
+  await p.set("vi", { a: "Á", old: "Cũ", z: "Dét" });
+  const unit = (id, source, target) => `<trans-unit id="${id}"><source>${source}</source>${target ? `<target>${target}</target>` : ""}</trans-unit>\n`;
+  const xliff = (units) => `<xliff version="1.2"><file source-language="en" original="app"><body>\n${units}</body></file></xliff>\n`;
+  const resx = (items) => `<root>\n${items.map(([name, text]) => `  <data name="${name}" xml:space="preserve">\n    <value>${text}</value>\n  </data>\n`).join("")}</root>\n`;
+  // the file as it is, and what is left: "mine" is a string of the code that nobody has pushed yet
+  const files = {
+    json: ['{\n\t"old": "Old",\n\t"a": "A",\n\t"mine": "Mine",\n\t"z": "Z"\n}\n', '{\n\t"a": "A",\n\t"mine": "Mine",\n\t"z": "Z"\n}\n'],
+    i18next: ['{\n  "a": "A",\n  "z": "Z",\n  "old": "Old"\n}\n', '{\n  "a": "A",\n  "z": "Z"\n}\n'],
+    yaml: ["a: A # first\nold: Old\nmine: Mine\nz: Z\n", "a: A # first\nmine: Mine\nz: Z\n"],
+    properties: ["a=A\nold=Old\nmine=Mine\nz=Z\n", "a=A\nmine=Mine\nz=Z\n"],
+    resx: [resx([["a", "A"], ["old", "Old"], ["z", "Z"]]), resx([["a", "A"], ["z", "Z"]])],
+    po: ['msgid "a"\nmsgstr "A"\n\n#: app.c:3\nmsgid "old"\nmsgstr "Old"\n\nmsgid "z"\nmsgstr "Z"\n', 'msgid "a"\nmsgstr "A"\n\nmsgid "z"\nmsgstr "Z"\n'],
+    xliff: [xliff(unit("a", "A") + unit("old", "Old") + unit("z", "Z")), xliff(unit("a", "A") + unit("z", "Z"))],
+    csv: ['key,text\n"old",Old\na,A\nmine,Mine\nz,Z', "key,text\na,A\nmine,Mine\nz,Z"],
+  };
+  const before = {};
+  for (const [format, [data]] of Object.entries(files)) before[format] = (await p.write({ language: "en", namespace: "default", format, data })).data;
+  for (const [format, [data]] of Object.entries(files)) assert.equal(before[format], data, `${format}: nothing is deleted yet`);
+  await ok(`${p.at}/keys/old`, { method: "DELETE" });
+  for (const [format, [data, after]] of Object.entries(files)) assert.equal((await p.write({ language: "en", namespace: "default", format, data })).data, after, format);
+
+  // the last row of a table, one of every language, and rows of another namespace with the same key
+  assert.equal((await p.write({ language: "en", namespace: "default", format: "csv", data: "key,text\na,A\nz,Z\nold,Old" })).data, "key,text\na,A\nz,Z\n");
+  assert.equal((await p.write({ namespace: "default", format: "csv", data: "key,en,vi\nold,Old,Cũ\na,A,\n" })).data, "key,en,vi\na,A,Á\nz,Z,Dét\n");
+  assert.equal((await p.write({ format: "csv", data: "key,namespace,en\nold,web,Mine\nold,default,Old\n", language: "en" })).data.split("\n").filter((row) => row.startsWith("old")).join(), "old,web,Mine");
+  const { data: workbook } = await fileFormat("xlsx").write(null, [{ key: "a", texts: { en: "A" } }, { key: "old", texts: { en: "Old" } }, { key: "z", texts: { en: "Z" } }], ["en"], "en");
+  const written = await p.write({ language: ["en"], namespace: "default", format: "xlsx", data: Buffer.from(workbook).toString("base64") });
+  assert.deepEqual((await fileFormat("xlsx").read(new Uint8Array(Buffer.from(written.data, "base64")), "en")).entries.map((e) => e.key), ["a", "z"]);
+  // a translation goes at once, also while the file of the base language still has the string
+  assert.equal((await p.write({ language: "vi", namespace: "default", format: "yaml", data: "a: Á\nold: Cũ\nz: Dét\n", source: "a: A\nold: Old\nz: Z\n" })).data, "a: Á\nz: Dét\n");
+  // an app whose code names a string is not built without it
+  const android = '<resources>\n    <string name="a">A</string>\n    <string name="old">Old</string>\n    <string name="z">Z</string>\n</resources>\n';
+  assert.equal((await p.write({ language: "en", namespace: "default", format: "android-xml", data: android })).data, android);
+  // strings that are asked for by their names change only themselves
+  assert.ok((await p.write({ language: "en", format: "yaml", keys: [{ key: "a", namespace: "default" }], data: "a: X\nold: Old\n" })).data.includes("old: Old"));
+  // one that came back, or that was made anew, stays
+  await p.set("en", { old: "New" });
+  assert.equal((await p.write({ language: "en", namespace: "default", format: "yaml", data: "a: A\nold: Old\nz: Z\n" })).data, "a: A\nold: New\nz: Z\n");
+});
+
+test("the name that a string had leaves the files as well: renamed, moved, moved back, and deleted for good", async () => {
+  const p = await project("format-former-names");
+  const pull = async (data, namespace = "default") => (await p.write({ language: "en", namespace, format: "json", data: JSON.stringify(data) })).data;
+  await p.set("en", { a: "A", b: "B", c: "C" });
+  await ok(`${p.at}/keys/a`, { method: "PATCH", body: { key: "a2" } });
+  assert.equal(await pull({ a: "A", b: "B", mine: "M" }), '{"b":"B","mine":"M","a2":"A","c":"C"}');
+  const { operation } = await ok(`${p.at}/bulk`, { method: "POST", body: { action: "move", filter: { search: "b" }, namespace: "web" } });
+  assert.equal(await pull({ a2: "A", b: "B", c: "C" }), '{"a2":"A","c":"C"}');
+  assert.equal(await pull({ b: "B" }, "web"), '{"b":"B"}');
+  await ok(`${p.at}/operations/${operation}/undo`, { method: "POST", body: {} });
+  assert.equal(await pull({ b: "B", mine: "M" }, "web"), '{"mine":"M"}');
+  assert.equal(await pull({ a2: "A", b: "B", c: "C" }), '{"a2":"A","b":"B","c":"C"}');
+  await ok(`${p.at}/keys/c`, { method: "DELETE" });
+  assert.equal((await ok(`${p.at}/trash`, { method: "DELETE", body: { all: true } })).deleted, 1);
+  assert.equal(await pull({ a2: "A", b: "B", c: "C" }), '{"a2":"A","b":"B"}');
+  // a name that is in use again is a name like any other
+  await p.set("en", { a: "Again" });
+  assert.equal(await pull({ a: "A", b: "B" }), '{"a":"Again","b":"B","a2":"A"}');
+});
+
+test("a pull and a push with nothing edited between them change no text and take back no approval", async () => {
+  const p = await project("format-same", ["vi"]);
+  const en = { beds: "{n, plural, one {# bed for {who}} other {# beds for {who}}}", hello: "Hello {name}", done: "100% done" };
+  const vi = { beds: "{n, plural, other {# luống cho {who}}}", hello: "Chào {name}", done: "Xong 100%" };
+  await p.set("en", en);
+  for (const [key, text] of Object.entries(vi)) await ok(`${p.at}/translations`, { method: "PUT", body: { key, language: "vi", text, state: "reviewed" } });
+  const states = async () => (await p.rows("vi")).map((row) => [row.key, row.text, row.state]);
+  const before = await states();
+  assert.deepEqual(before.map((row) => row[2]), ["reviewed", "reviewed", "reviewed"]);
+  for (const format of Object.keys(SAMPLES)) {
+    for (const [language, texts] of [["en", en], ["vi", vi]]) {
+      const { data, left_out } = await p.write({ language, format });
+      const { updated, unchanged } = await p.load({ language, format, data });
+      assert.deepEqual([updated, unchanged], [0, Object.keys(texts).length - new Set(left_out.map(({ key }) => key)).size], `${format}, ${language}`);
+    }
+  }
+  assert.deepEqual(await states(), before);
+  // what somebody did change goes in, next to one that says the same
+  const edited = await p.load({ language: "vi", format: "i18next", data: { beds_other: "{{count}} luống của {{who}}", hello: "Chào {{name}}" } });
+  assert.deepEqual([edited.updated, edited.unchanged], [1, 1]);
+  assert.equal((await p.texts("vi")).beds, "{count, plural, other {{count} luống của {who}}}");
+});
+
 test("the length limit of a string comes from the file, for whoever may edit, and goes back into it", async () => {
   const p = await project("format-limits", ["vi"]);
   await p.set("en", { a: "A", b: "B", c: "C" });
@@ -270,6 +357,11 @@ test("data over 10 MB answers 413, and data of the wrong kind 400", async () => 
   assert.deepEqual((await p.refused("import", { language: "en", format: "xlsx", data: "not base64!" })).slice(0, 2), [400, "validation"]);
   assert.match((await p.refused("import", { language: "en", format: "xlsx", data: {} }))[3], /base64/);
   assert.match((await p.refused("import", { language: "en", format: "resx", data: {} }))[3], /must be a string/);
+  // an object with too many groups in each other is refused for that, whatever it measures
+  for (const depth of [102, 3000]) {
+    const { status, body } = await api(`${p.at}/import`, { method: "POST", raw: `{"language":"en","format":"json","data":${'{"a":'.repeat(depth)}"x"${"}".repeat(depth)}}` });
+    assert.deepEqual([status, body.error.code, /100 deep/.test(body.error.message)], [400, "validation", true], String(depth));
+  }
   assert.match((await p.refused("import", { language: "en", format: "toml", data: "" }))[3], /format must be one of: json, .*apple-xliff/);
 });
 

@@ -30,7 +30,7 @@ Copy the setup prompt from your project and paste it into Claude Code, Cursor, C
 7. Sends the files with `locodeck push`.
 8. Shows you the result of `locodeck stats`.
 
-The prompt tells it to leave your files as they are and not to commit. YAML files, iOS `.stringsdict` files and gettext plurals have no format here, so the agent converts those to JSON first.
+The prompt tells it to leave your files as they are and not to commit. A file in none of the [nineteen formats](/docs/file-formats), such as a TypeScript one, goes in as JSON that the agent makes from it.
 
 ## What it can reach
 

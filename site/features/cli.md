@@ -32,7 +32,7 @@ wrote locales/en.json (104 bytes)
 wrote locales/ja.json (95 bytes)
 ```
 
-For another kind of file, tell `init` once: `--format android-xml`, `ios-strings`, `xcstrings`, `arb`, `po`, `csv`, `xliff` or `flat-json`.
+For another kind of file, tell `init` once: `--format i18next`, `yaml`, `po`, `xlsx`, `android-xml`, `xcstrings` or another of [nineteen](/docs/file-formats).
 
 ## Look before you push
 

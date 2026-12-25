@@ -1,6 +1,6 @@
 # 0.9.0: translation memory, AI that reads the context, every check
 
-Status: all parts are put together and under review. Item 3 below is not reached: 60.3% in place of 70%. Part of [plan.md](plan.md).
+Status: released on 2026-12-25. Item 3 below is not reached: 60.3% in place of 70%, so it stays open. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -236,3 +236,19 @@ Measured after that: of 534 fixes that were offered for texts broken on purpose,
 | Memory (done, on the branch `wt/memory` until 0.8.0 is out) | new `worker/memory/`, its test |
 | Wiring, server (now, on `wt/wiring`) | `0020`, routes, automatic translation, for memory and checks; the context for AI after its part is finished |
 | CLI, MCP, OpenAPI, docs; dashboard | after the wiring |
+
+## Record
+
+Merged as https://github.com/dan-tech-academy/locodeck/pull/70, deployed as Worker version `a2def518` on 2026-12-25, 00:38 UTC.
+
+| Done means | What was seen |
+|---|---|
+| 1 | On the live site: an approved text filled the same text by itself, "Save the changes" found "Save changes" at 86%, a TMX file of 1,500 entries went in within 0.8 s, was searched and taken out |
+| 2 | On the live site: five strings into Vietnamese and German in 5 to 9 s, a picture was read for one of them, and the history names what was read |
+| 3 | Not reached, see "Measuring" |
+| 4 | On the live site: findings, a fix, its undo, one ignored, a misspelt word found by proofreading in 2 to 3 s. On a computer and a phone too |
+| 5 | 1,143 tests passed on the commit that was merged. 25 kinds of answers of the live API agree with its OpenAPI document. A freshly installed CLI, MCP with 29 tools. 0.9.0 is the latest in the MCP Registry |
+
+- A press on "Fix" in the dashboard takes about 2 s on the live site, a request that writes and one that reads the text again.
+- A picture is looked at when the first translation needs it, not when it is stored.
+- `PUT /translations` answers 404 for a key that does not exist. A check that skipped over that answer looked like a defect of the memory.

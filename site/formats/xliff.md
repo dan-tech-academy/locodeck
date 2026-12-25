@@ -1,6 +1,6 @@
 ---
 title: Translate XLIFF files or convert JSON to XLIFF
-description: Export XLIFF 1.2 for a translation agency and import it when it comes back, while your app keeps its JSON or strings.xml. Inline tags stay, notes do not.
+description: Export XLIFF 1.2 for a translation agency and import it when it comes back, while your app keeps its JSON or strings.xml. Inline tags and notes stay.
 heading: JSON in. XLIFF out.
 label: XLIFF
 summary: Hand work to an agency and take it back.
@@ -35,15 +35,20 @@ Only strings that have a translation are in the file. Fill the gaps with machine
 - A unit without any `<target>` is left out and named, and locodeck keeps the text it has. In the file of your base language, the `<source>` is the text.
 - Inline tags such as `<x id="1"/>` and `<g id="2">` stay in the text as they are written, and an export writes them back as tags. The [QA checks](/docs/review-and-qa#qa-checks) report a translation that lost one, added one or left one open, as an error. A machine translation that changed or lost a tag is not stored.
 - CDATA sections and entities such as `&#233;` are read as their characters.
-- Notes, states and the marks of translation tools, such as `<mrk mtype="seg">`, are ignored. The text inside a mark is kept.
+- A `<note>` becomes the description of a key that has none.
+- States and the marks of translation tools, such as `<mrk mtype="seg">`, are ignored. The text inside a mark is kept.
 
-An export is a new file with one `<file>` element. It does not carry over the names, notes or attributes of a file you imported.
+When `pull` finds the file, only the targets that differ change. Notes, attributes and the order of the units stay. A new file has one `<file>` element.
 
 ## Questions
 
 ### Which XLIFF version does locodeck support?
 
 XLIFF 1.2 only. A 2.x file is refused with a message that names its version, so save it as 1.2 first.
+
+### Can I import XLIFF from Xcode?
+
+Yes, what Export Localizations writes, with [`--format apple-xliff`](/docs/file-formats#xliff-from-xcode).
 
 ### Can I import XLIFF from Angular?
 

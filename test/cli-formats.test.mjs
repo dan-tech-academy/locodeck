@@ -36,6 +36,7 @@ async function project(slug, others = ["vi"]) {
     slug,
     key,
     set: (language, data, namespace = "default") => post(`${at}/import`, { language, format: "flat-json", data, namespace }),
+    remove: (name) => api(`${at}/keys/${name}`, { method: "DELETE" }),
     texts: (language, namespace = "default") => api(`${at}/export?language=${language}&format=flat-json&namespace=${namespace}`),
   };
 }
@@ -494,6 +495,14 @@ test("a pull into files of the first formats changes only what differs, and leav
     assert.equal(app.read(name), data.replace("Cũ", "Trang chủ"), format);
     assert.match((await app.run("pull", "--format", format, "--lang", "vi")).stdout, / is up to date$/m);
   }
+  // what was deleted in the project goes from every file, so the next push does not bring it back
+  const app = folder(p, { "locales/en.json": '{\n  "b": "B",\n  "nav": {\n    "home": "Home"\n  },\n  "own": "Own"\n}\n', "locales/vi.json": '{\n  "nav": {\n    "home": "Trang chủ"\n  },\n  "b": "Bê"\n}\n' });
+  await p.remove("b");
+  await app.works("pull");
+  assert.deepEqual([app.read("locales/en.json"), app.read("locales/vi.json")], ['{\n  "nav": {\n    "home": "Home"\n  },\n  "own": "Own"\n}\n', '{\n  "nav": {\n    "home": "Trang chủ"\n  }\n}\n']);
+  await app.works("push");
+  await app.works("pull", "--dir", "fresh");
+  assert.deepEqual(JSON.parse(app.read("fresh/en.json")), { nav: { home: "Home" }, own: "Own" });
   // these always got a file for each language, also one without a text yet
   const empty = folder(await project("cli-empty"), {});
   await empty.works("pull");

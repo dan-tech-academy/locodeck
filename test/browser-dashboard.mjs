@@ -94,6 +94,13 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
   return self;
 }
 
+/** What a page sends to `path` of a project from now on, as a list that grows. */
+export function sentTo(page, path) {
+  const sent = [];
+  page.on("request", (r) => r.method() === "POST" && new RegExp(`/v1/projects/[^/]+/${path}$`).test(r.url()) && sent.push(r.postDataJSON()));
+  return sent;
+}
+
 /** Waits until `is` holds of what `read` answers with, for what the server does after it has answered. */
 export async function until(read, is, tries = 40) {
   for (let i = 0; ; i++) {

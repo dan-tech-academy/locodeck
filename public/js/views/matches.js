@@ -53,9 +53,17 @@ function whereFrom({ from, state, updated_at }, slug) {
   return html`<span class="match__from"><span>${place}</span> <span>${timeAgo(updated_at)}</span></span>`;
 }
 
-// `slug`, the row and the languages are those of the open string. A press takes the text.
+// `slug`, the row and the languages are those of the open string. A press takes the text. One with `typed` is
+// what this person typed there before.
 export function matchList(matches, { slug, row, tag, base }) {
   return html`${matches.map((it, i) => {
+    if (it.typed) {
+      return html`<button type="button" class="match" data-match="${i}" aria-pressed="false">
+        <span class="match__score" aria-hidden="true">${icon("pencil")}</span>
+        <span class="match__say"><b class="match__text" lang="${tag}" dir="auto">${it.text}</b><span class="match__from">Yours, not saved</span></span>
+        <span class="match__take" aria-hidden="true">${icon("check")}</span>
+      </button>`;
+    }
     // rounding must not call two texts the same
     const score = it.score >= 1 ? 100 : Math.min(99, Math.round(it.score * 100));
     return html`<button type="button" class="match" data-match="${i}" aria-pressed="false">

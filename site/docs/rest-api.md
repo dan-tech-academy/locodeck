@@ -89,6 +89,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 | 409 | `conflict` | It exists already, or something changed meanwhile |
 | 409 | `limit_reached` | The project has as many deliveries or sites as it may, which `details.limit` says |
 | 410 | `expired` | A code, a link or a sign-in request ran out |
+| 413 | `too_large` | A file of more than 10 MB. Split it. |
 | 429 | `rate_limited`, `quota_exceeded` | Wait. See [limits](#limits). |
 | 502, 503 | `mt_unavailable`, `billing_unavailable`, `database_unavailable`, `read_only` and others | A service behind the instance does not answer, or is turned off |
 
@@ -103,7 +104,8 @@ A client gets 100 units per 10 seconds, where a read costs 1 and a write 2. Past
 | What | Most |
 |---|---|
 | Texts in one batch | 500, in up to 10 pairs of language and namespace |
-| Strings in one import | 2,000 |
+| Strings in one import | 2,000, and more with `offset` |
+| File in one import or export | 10 MB |
 | Keys in one delete, one request of a bulk action or one restore | 500 |
 | Texts in one request of a bulk action | 5,000, which is keys times languages |
 | Keys named in one export | 2,000 |
@@ -184,7 +186,7 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 
 In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translation. A text that did not change keeps its state, and a changed one goes back to `translated`.
 
-`comments` is the number of open [threads](#comments-and-notifications) on each row. In the matrix it is an object with a number for each language, and under `""` for the string as a whole. `comments=open` keeps the strings that have one, about a language you ask for or as a whole. The checks and both exports take it too.
+`comments` is the number of open [threads](#comments-and-notifications) on each row. In the matrix it is an object with a number for each language, and under `""` for the string as a whole. Threads about the base language count there too when you do not ask for that language. `comments=open` keeps the strings that have a thread about a language you ask for, about the base language or about the string as a whole. The checks and both exports take it too.
 
 ## Checks and memory
 
@@ -260,14 +262,21 @@ A deleted key stays in the trash for 30 days with its translations, history, tag
 
 | Method | Path | What it does |
 |---|---|---|
-| POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, tags?, only_missing?, create_keys?, dry_run?}` |
+| POST | `/v1/projects/:slug/import` | Read a file: `{language, format or file_name, data, namespace?, tags?, only_missing?, create_keys?, dry_run?, offset?}` |
 | GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, `tag`, `state`, `comments`, and `download=1` to get it as a download |
-| POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file a phone app has: `{format, language?, namespace?, tag?, state?, comments?, keys?, data?, source?}` |
+| POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file you have: `{format, language?, namespace?, tag?, state?, comments?, keys?, data?, source?}` |
 | POST | `/v1/projects/:slug/translate` | Fill missing translations from the memory and with AI: `{language, namespace?, keys?, only_missing?, skip_keys?, limit?, operation?}` |
 
-An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. For PO, XLIFF and the files of phone apps, `left_out` lists what did not go in: `{key, language, reason}`.
+An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. `left_out` lists what did not go in: `{key, language, reason}`.
 
-The POST export takes every format, and `keys` picks the strings by name. For `android-xml`, `ios-strings`, `xcstrings` and `arb`, `data` is the file as the app has it now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. The answer is `{data, total_entries, left_out}`, and the `read` scope is enough. `xcstrings` without a `language` takes every language. See [file formats](/docs/file-formats).
+- `file_name`, such as `config/locales/vi.yml`, stands in for `format`: the name and the content tell it. Every answer says the `format`. A name that tells nothing is a 400 with `details.field` `format`.
+- `data` is the text of the file, or for JSON formats the object. An `.xlsx` file goes in as base64. More than 10 MB is a 413 `too_large`.
+- A file with more than 2,000 strings goes in part by part. Send it with `offset: 0`, then again with the `next_offset` of each answer, until that is `null`. Each answer counts its own part, except `total_entries`, which is the whole file. Without `offset`, such a file is a 400.
+- For `csv`, `xlsx` and `xcstrings`, a `dry_run` without `language` answers with `file_languages`, a list of `{tag, language}`. `tag` is what the file says, and `language` is the tag in your project, or `null` when it has none like it.
+
+The POST export takes every format, and `keys` picks the strings by name. `data` is the file as it is now, and only the translations that differ change in it. `source` is the file of the base language, which tells which strings left the code. A name leaves the file too when its key was deleted, renamed or moved in the last 30 days, unless it is the base language's file of a phone app. The answer is `{format, language, namespace, encoding, data, total_entries, left_out}`, and the `read` scope is enough. `encoding` is `base64` for `xlsx` and `text` for the others. GET gives the file itself.
+
+`csv`, `xlsx` and `xcstrings` can hold several languages: `language` is then a list, or in GET has commas between the tags. Without it, they hold every language. See [file formats](/docs/file-formats).
 
 `translate` answers with `translated`, `failed_keys` (no answer that an app could show, so nothing is stored), `deferred_keys` (for later, when today's characters or your credits ran out) and `remaining_missing`. `operation` is what an [undo](#many-strings-at-once) takes back. `mt_quota` is the daily limit with less left, of your account or of the instance: `{limit, used, resets_at}`. When nothing fits any more, you get 429 `quota_exceeded`. Its `details.scope` says which of the two it was, `account` or `instance`, and `details.metric` is `mt_characters`, or `writes` when the daily [database rows](/docs/plans-and-limits#what-happens-at-a-rate-limit) ran out instead.
 
@@ -275,12 +284,12 @@ The POST export takes every format, and `keys` picks the strings by name. For `a
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/v1/projects/:slug/comments` | Threads of [comments](/docs/comments), newest first, filtered by `key`, `namespace`, `language` and `state`, which is `open` or `resolved`. An empty `language=` finds those about a string as a whole. |
+| GET | `/v1/projects/:slug/comments` | Threads of [comments](/docs/comments), newest first, filtered by `key`, `namespace`, `language`, `thread` and `state`, which is `open` or `resolved`. An empty `language=` finds those about a string as a whole. `thread=` with the ID of a comment finds its thread, also after the string was renamed or moved. |
 | POST | `/v1/projects/:slug/comments` | Begin a thread: `{key, text, namespace?, language?, mentions?}`, or answer in one: `{thread, text, mentions?}`. The answer is `{id, thread, not_found}`. |
 | PATCH | `/v1/projects/:slug/comments/:id` | Change your comment with `{text, mentions?}`, or close its thread with `{resolved: true}` and open it again with `false` |
 | DELETE | `/v1/projects/:slug/comments/:id` | Delete a comment. `thread` is what is left, or null. |
 | GET | `/v1/notifications` | What is new for you in all your projects: `{data, unread, next_cursor}`. `unread=1` leaves out what you have read. |
-| POST | `/v1/notifications/read` | Mark as read: `{ids}` or `{all: true}` |
+| POST | `/v1/notifications/read` | Mark as read: `{ids}` or `{all: true, until?}`. With `until`, what came after that time stays unread. |
 | GET, PATCH | `/v1/notifications/settings` | Which emails you get, and which projects you hear of: `{email: {mention, reply}, projects: {"my-app": "none"}}`. `email_status` says whether they reach you. |
 | GET, POST | `/v1/notifications/unsubscribe?t=` | The page behind the link in an email, and turning these emails off. They need no token. |
 
@@ -296,6 +305,7 @@ curl -X POST "$API/comments" -H "Authorization: Bearer $KEY" \
 - Writing takes the scopes `read` and `write`. A project API key names nobody, so with one the text above stays as it is and `@Ana` is in `not_found`. Use a personal token to name people.
 - To close a thread, send the ID of its first comment, which is the ID of the thread. For an answer you get a 400 with the right one in `details.thread`.
 - Notifications belong to a person, so they take a personal token.
+- When your program marks all as read, send the `created_at` of the newest one it showed as `until`. Otherwise it also marks a comment that came meanwhile, and no email goes out about it.
 
 ## Deliveries and sites
 

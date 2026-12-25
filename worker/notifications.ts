@@ -15,7 +15,7 @@
 // of a string in the trash, is out of sight and not gone.
 
 import type { Actor } from "./auth.ts";
-import type { NewComment } from "./comments.ts";
+import { COMMENTS, THERE, type NewComment } from "./comments.ts";
 import type { Project } from "./core.ts";
 import { mailer, type Mailer } from "./email.ts";
 import { emailedTotal, notificationEmailLimit, today } from "./limits.ts";
@@ -81,8 +81,8 @@ type Told = {
  * who is not named any more is not.
  *
  * The people that one account's comments reach by email are counted, and past EMAILED_A_DAY they are told
- * at the bell alone. That is decided as the comment is written, so requests that race pass it by one
- * comment at most.
+ * at the bell alone. Of a comment that concerns more people than are left of the day, those who are named in
+ * it come first. It is counted in the batch that writes the comment, so requests that race do not pass it.
  */
 export function tellAbout(
   instance: { env: Bindings; url: string },
@@ -111,6 +111,13 @@ export function tellAbout(
   // first, since somebody who is named hears that, and not that there is an answer
   if (comment.mentions.length) statements.push(tell("mention", sql`SELECT value AS id FROM json_each(${named})`));
   if (what === "answer") {
+    // Whoever answers has read what they answer, so it is news no more, and no email is sent about it.
+    if (author) {
+      statements.push(
+        sql`UPDATE notifications SET read_at = ${now} WHERE user_id = ${author} AND read_at IS NULL AND comment_id IN (
+          SELECT o.id FROM comments me JOIN comments o ON o.id = me.thread_id OR o.thread_id = me.thread_id WHERE me.id = ${id})`,
+      );
+    }
     statements.push(
       tell("reply", sql`SELECT w.user_id AS id FROM comments me JOIN comments w ON w.id = me.thread_id OR w.thread_id = me.thread_id WHERE me.id = ${id} AND w.text <> ''`),
     );
@@ -131,11 +138,13 @@ export function tellAbout(
     const origin = webAddress(env.SITE_URL)?.origin ?? webOrigin(url);
     due = statements.length;
     statements.push(
+      // in the order of the alphabet a mention comes before a reply
       sql`UPDATE notifications SET email_at = ${isoAt(Date.parse(now) + EMAIL_DELAY_MS)}, email_origin = ${origin}
-        WHERE comment_id = ${id} AND created_at = ${now} AND kind IN ('mention', 'reply')
-          AND EXISTS (SELECT 1 FROM users u LEFT JOIN notification_settings s ON s.user_id = u.id
-            WHERE u.id = notifications.user_id AND ${wantsEmail("notifications.kind")})
-          AND COALESCE((SELECT used FROM usage_daily WHERE day = ${day} AND metric = ${metric}), 0) < ${limit}`,
+        WHERE comment_id = ${id} AND user_id IN (
+          SELECT n.user_id FROM notifications n JOIN users u ON u.id = n.user_id LEFT JOIN notification_settings s ON s.user_id = u.id
+          WHERE n.comment_id = ${id} AND n.created_at = ${now} AND n.kind IN ('mention', 'reply') AND ${wantsEmail("n.kind")}
+          ORDER BY n.kind, n.user_id
+          LIMIT MAX(0, ${limit} - COALESCE((SELECT used FROM usage_daily WHERE day = ${day} AND metric = ${metric}), 0)))`,
       sql`INSERT INTO usage_daily (day, metric, used)
         SELECT ${day}, ${metric}, COUNT(*) FROM notifications
           WHERE comment_id = ${id} AND created_at = ${now} AND email_at IS NOT NULL GROUP BY comment_id
@@ -222,6 +231,12 @@ export async function readLines(db: D1Database, userId: string, projects: OpenPr
   }
   return lines;
 }
+
+// Lines about comments `c`, whose strings and languages are joined, that somebody can see now: of the projects
+// they can open and want to hear of, on strings that are there.
+export const heardOf = (userId: string, projects: OpenProject[]): Sql =>
+  sql`FROM notifications n, ${COMMENTS} WHERE c.id = n.comment_id AND n.user_id = ${userId}
+    AND c.project_id IN ${inList(projects.filter((p) => !p.muted).map((p) => p.id))} AND ${THERE}`;
 
 /** Notes that somebody read these lines. */
 export function markLines(userId: string, lines: Line[]): Sql {

@@ -89,6 +89,8 @@ For scripts and for your bill, three things change in 0.9.0:
 
 Version 0.10.0 brings [comments and notifications](/docs/comments). `0021_comments_notifications.sql` only adds tables, so apply it before you deploy. If your instance sends email, it now also sends some about comments: look at [their limit](#turn-on-email) first.
 
+It also reads and writes [nineteen file formats](/docs/file-formats) in place of nine. `pull` now changes JSON, CSV, PO and XLIFF files in place, where it wrote them anew before, and an import with more than 10 MB of `data` answers 413.
+
 Version 0.11.0 brings [deliveries](/docs/delivery). `0022_deliveries.sql` only adds tables, so apply it before you deploy. The files go into the bucket you have. If you keep a `wrangler.jsonc` of your own, take two things over from the new one: the rate limiter `DELIVERY_RATE_LIMITER`, and `* * * * *` under `crons`, which publishes what a request left behind.
 
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.

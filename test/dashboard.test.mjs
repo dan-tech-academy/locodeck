@@ -13,6 +13,7 @@ import { join } from "node:path";
 globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
 const { detectLanguage, languageInName } = await import("../public/js/views/file-in.js");
+const { FORMATS } = await import("../public/js/views/formats.js");
 const { translateLine } = await import("../public/js/views/first-line.js");
 const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
@@ -115,8 +116,7 @@ test("the agent setup prompt holds no key, pins the sign-in, the link and the MC
     assert.deepEqual(server.args, ["mcp", "--project", "my-app", "--base-url", "https://locodeck.test"]);
   }
   assert.match(prompt, /locodeck push --file <path> --lang <tag> --format <format>/);
-  assert.match(prompt, /Gettext plural entries/);
-  for (const format of ["android-xml", "ios-strings", "xcstrings", "arb"]) assert.ok(prompt.includes(format), format);
+  for (const { id } of FORMATS) assert.match(prompt, new RegExp(`(?<![\\w-])${id}(?![\\w-])`), id);
 });
 
 test("placeholders of web and phone apps are holes, the words of a plural's cases are not", () => {

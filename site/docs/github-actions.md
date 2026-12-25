@@ -95,15 +95,17 @@ If you edit English in locodeck instead, leave out the first `push`. Texts that 
 
 ## For a phone app
 
+This goes for every other format than JSON too, such as `rails-yaml` or `xlsx`.
+
 1. Write `locodeck push --lang en` instead of the first `push`.
 2. Add `--format`, such as `--format android-xml`, to every `push` and `pull`. You can skip this if a `.locodeck.json` in the repository names the format.
 3. Put your files' folder in `paths` and in `git add`.
 
-[Mobile files](/docs/mobile-files) shows the formats and their folders.
+[Mobile files](/docs/mobile-files) and [the CLI](/docs/cli#where-the-files-are) show the formats and their folders.
 
 ## Good to know
 
-- The first pull request also sorts the keys in JSON files by name, because `pull` writes them that way.
+- `pull` changes only the translations that differ, so the pull request shows those and nothing else. Your files keep their order and comments.
 - GitHub holds back the workflows of a pull request that another workflow opened. Select "Approve workflows to run" on it to start them.
 - A new run updates the pull request that is open instead of opening a second one.
 - The workflow translates nothing by itself. Fill a language in the dashboard, or see [AI translation](/docs/ai-translation) for a step you can add.

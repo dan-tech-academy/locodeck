@@ -5,7 +5,7 @@ import { NAMED, XML_LIMITS, decodeEntities, readXml } from "../mobile/xml.ts";
 import type { Element } from "../mobile/xml.ts";
 import { err } from "../util.ts";
 import { MAX_CELLS, changesFor, columnsOf, contentsOf, headerFor, readTables, tooManyCells } from "./table.ts";
-import type { Contents, Table, TableChanges } from "./table.ts";
+import type { Contents, Deleted, Table, TableChanges } from "./table.ts";
 import type { ProjectString } from "./types.ts";
 import { contentEdit, plainText, xmlText } from "./xml-text.ts";
 import { openZip, writeZip } from "./zip.ts";
@@ -19,8 +19,9 @@ const escape = (text: string) =>
   text.replace(/_(?=x[\da-fA-F]{4}_)/g, "_x005F_").replace(/[\0-\x08\x0b-\x1f\ufffe\uffff]/g, (ch) => `_x${ch.charCodeAt(0).toString(16).padStart(4, "0").toUpperCase()}_`);
 
 const MAX_CELL_TEXT = 32_767;
+const TOO_LONG = `has more than ${MAX_CELL_TEXT.toLocaleString("en")} characters, which is what a cell of Excel holds`;
 function checkText(text: string): void {
-  if (text.length > MAX_CELL_TEXT) throw new Unfit(`has more than ${MAX_CELL_TEXT.toLocaleString("en")} characters, which is what a cell of Excel holds`);
+  if (text.length > MAX_CELL_TEXT) throw new Unfit(TOO_LONG);
   xmlText(escape(text), "\n");
 }
 
@@ -39,6 +40,8 @@ function richText(data: string, node: Element): string {
 
 // a cell with a text in it is up to four elements
 const LIMITS = { depth: XML_LIMITS.depth, elements: 1_000_000 };
+// Many cells can name one shared text, so a small file can stand for more text than anybody could read
+const MAX_LENT_TEXT = 20_000_000;
 
 type Row = { node: Element; number: number; cells: Map<number, Element> };
 // `formulas` are the cells that Excel works out, by row and column
@@ -66,7 +69,7 @@ async function readWorkbook(bytes: Uint8Array): Promise<Workbook> {
   if (sharedText) for (const item of childrenOf(readXml(sharedText, LIMITS).root.nodes[0], "si")) shared.push(richText(sharedText, item));
 
   const sheets: Sheet[] = [];
-  let left = MAX_CELLS;
+  const left = { cells: MAX_CELLS, lent: MAX_LENT_TEXT };
   for (const list of childrenOf(readXml(book, LIMITS).root.nodes[0], "sheets")) {
     for (const node of childrenOf(list, "sheet")) {
       const id = [...node.attrs].find(([name]) => name.endsWith(":id"))?.[1] ?? "";
@@ -77,7 +80,6 @@ async function readWorkbook(bytes: Uint8Array): Promise<Workbook> {
       const [body] = childrenOf(root, "sheetData");
       if (!body) continue;
       const sheet = readSheet(target.path, data, root, body, shared, left);
-      left -= sheet.lines.reduce((sum, { cells }) => sum + cells.size, 0);
       if (columnsOf(sheet.rows[0])) sheets.push(sheet);
     }
   }
@@ -85,12 +87,11 @@ async function readWorkbook(bytes: Uint8Array): Promise<Workbook> {
   return { zip, sheets };
 }
 
-function readSheet(path: string, data: string, root: Element, body: Element, shared: string[], max: number): Sheet {
+function readSheet(path: string, data: string, root: Element, body: Element, shared: string[], left: { cells: number; lent: number }): Sheet {
   const rows: string[][] = [];
   const odd = new Map<string, string>();
   const lines: Row[] = [];
   const formulas: string[] = [];
-  let count = 0;
   let number = 0;
   for (const node of childrenOf(body, "row")) {
     number = Number(node.attrs.get("r")) || number + 1;
@@ -98,7 +99,7 @@ function readSheet(path: string, data: string, root: Element, body: Element, sha
     const texts: string[] = [];
     let at = -1;
     for (const cell of childrenOf(node, "c")) {
-      if (++count > max) throw tooManyCells();
+      if (--left.cells < 0) throw tooManyCells();
       const letters = /^[A-Z]{1,3}/.exec(cell.attrs.get("r") ?? "")?.[0];
       at = letters ? columnNumber(letters) : at + 1;
       cells.set(at, cell);
@@ -109,11 +110,16 @@ function readSheet(path: string, data: string, root: Element, body: Element, sha
       if (type === "inlineStr") text = childrenOf(cell, "is").map((node) => richText(data, node)).join("");
       else if (value) {
         text = plainText(data, value);
-        if (type === "s") text = shared[Number(text)] ?? "";
+        if (type === "s") {
+          text = shared[Number(text)] ?? "";
+          left.lent -= text.length <= MAX_CELL_TEXT ? text.length : 0;
+          if (left.lent < 0) throw err(413, "too_large", `data has cells with more than ${MAX_LENT_TEXT.toLocaleString("en")} characters of text. Split the workbook into several files`);
+        }
         else if (type === "b") text = text === "1" ? "TRUE" : "FALSE";
         else if (type === "str") text = unescape(text);
       }
       if (type === "e") odd.set(`${rows.length},${at}`, `has the error ${text} in its cell`);
+      else if (text.length > MAX_CELL_TEXT) odd.set(`${rows.length},${at}`, TOO_LONG);
       else if (text) texts[at] = text;
       // a formula stays what it is: its text can be read, and only Excel can change it
       if (isFormula && type !== "e") formulas.push(`${rows.length},${at}`);
@@ -134,7 +140,7 @@ export const xlsxContents = async (data: Uint8Array): Promise<Contents> => conte
 const cellTree = (prefix: string, ref: string, style: string | null, text: string) =>
   `<${prefix}c r="${ref}"${style ? ` s="${style}"` : ""} t="inlineStr"><${prefix}is><${prefix}t xml:space="preserve">${xmlText(escape(text), "\n")}</${prefix}t></${prefix}is></${prefix}c>`;
 
-function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, width }: TableChanges): string {
+function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, gone, width }: TableChanges): string {
   const edits: Edit[] = [];
   const prefix = body.name.slice(0, body.name.indexOf(":") + 1);
   const styleOf = (cell: Element | undefined) => cell?.attrs.get("s") ?? null;
@@ -168,6 +174,9 @@ function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, w
     if (spans) edits.push({ start: node.start + spans.index, end: node.start + spans.index + spans[0].length, text: "" });
   }
 
+  // the row stays empty, as others can be named by their numbers in the file
+  for (const index of gone) edits.push({ start: lines[index].node.start, end: lines[index].node.end, text: "" });
+
   const last = lines[lines.length - 1];
   const fresh = rows.map((row, i) => {
     const number = last.number + 1 + i;
@@ -188,18 +197,18 @@ function editSheet({ data, root, body, lines }: Sheet, { cells: changed, rows, w
   return applyEdits(data, edits);
 }
 
-export async function writeXlsx(data: Uint8Array | null, strings: ProjectString[], languages: string[], base: string, unnamed: string): Promise<{ data: Uint8Array; leftOut: LeftOut[]; total: number }> {
+export async function writeXlsx(data: Uint8Array | null, strings: ProjectString[], languages: string[], base: string, unnamed: string, deleted: Deleted = []): Promise<{ data: Uint8Array; leftOut: LeftOut[]; total: number }> {
   if (!data?.length) {
     const header = headerFor(strings, languages);
-    const { changes, leftOut, total } = changesFor([{ rows: [header] }], strings, languages, base, unnamed, checkText);
+    const { changes, leftOut, total } = changesFor([{ rows: [header] }], strings, languages, base, unnamed, deleted, checkText);
     return { data: await newWorkbook(header, changes[0].rows), leftOut, total };
   }
   const { zip, sheets } = await readWorkbook(data);
   for (const { odd, formulas } of sheets) for (const cell of formulas) odd!.set(cell, "is worked out by a formula in the file");
-  const { changes, leftOut, total } = changesFor(sheets, strings, languages, base, unnamed, checkText);
+  const { changes, leftOut, total } = changesFor(sheets, strings, languages, base, unnamed, deleted, checkText);
   const texts = new Map<string, string>();
   sheets.forEach((sheet, i) => {
-    if (changes[i].cells.size || changes[i].rows.length) texts.set(sheet.path, editSheet(sheet, changes[i]));
+    if (changes[i].cells.size || changes[i].rows.length || changes[i].gone.size) texts.set(sheet.path, editSheet(sheet, changes[i]));
   });
   return { data: texts.size ? await zip.replace(texts) : data, leftOut, total };
 }

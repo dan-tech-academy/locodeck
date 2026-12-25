@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { deleteAccountHandler, pruneDeletedAccounts } from "./account.ts";
-import { deleteNotedImages, purgeTrash } from "./deletion.ts";
+import { deleteNotedImages, forgetFormerNames, purgeTrash } from "./deletion.ts";
 import { cleanDeliveries, deleteNotedDeliveries } from "./delivery/clean.ts";
 import { publishDue } from "./delivery/publish.ts";
 import { serveDelivery } from "./delivery/serve.ts";
@@ -265,6 +265,7 @@ export default {
       ["notification pruning", () => pruneNotifications(env.DB)],
       // the trash first, which notes the images of its strings
       ["trash cleanup", () => purgeTrash(env.DB)],
+      ["former name cleanup", () => forgetFormerNames(env.DB)],
       ["deleted image cleanup", () => deleteNotedImages(env)],
       ["old version cleanup", () => cleanDeliveries(env)],
       ["usage pruning", () => pruneUsage(env.DB)],

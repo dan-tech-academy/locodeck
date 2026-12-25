@@ -505,6 +505,8 @@ export async function render(ctx) {
   const looked = () => (shown.length ? shown : [base.tag]);
   // the languages whose texts come with their findings: the shown ones, and the source for whoever may change it
   const checked = () => (writesBase ? [...shown, base.tag] : looked());
+  // the languages that the filter looks at: those the list is asked for
+  const filtered = () => (byState() ? looked() : checked());
   // whether what there is to fix in the source text is listed as well
   const fixesSource = () => writesBase && (sourceCounts || !shown.length);
   // whether the filter is for the state of translations, which the source has none of
@@ -513,7 +515,7 @@ export async function render(ctx) {
   // another one is chosen meanwhile. `languages` says which texts to bring along where the filter leaves
   // that open, ten of them at the most.
   const listPaths = () => {
-    const [free, seen] = [!looksAtTexts(), byState() ? looked() : checked()];
+    const [free, seen] = [!looksAtTexts(), filtered()];
     const held = `${FILTERS.find((f) => f.id === filter).query}${ns ? `&namespace=${enc(ns)}` : ""}${q ? `&search=${enc(q)}` : ""}${tagged.length ? `&tag=${enc(writeTags(tagged))}` : ""}`;
     return (limit, from, languages = null) =>
       projectPath(slug, `/translations/matrix?languages=${enc((languages && free ? languages.slice(0, MOST_SHOWN) : seen).join(","))}&limit=${limit}${held}${from ? `&cursor=${enc(from)}` : ""}`);
@@ -526,7 +528,7 @@ export async function render(ctx) {
     ...(filter === "missing" ? { missing: true } : {}),
     ...(STATES[filter] ? { state: STATES[filter] } : {}),
     ...(filter === "talk" ? { comments: "open" } : {}),
-    ...(looksAtTexts() ? { languages: looked() } : {}),
+    ...(looksAtTexts() ? { languages: filtered() } : {}),
   });
   // What reads a page of the list with what the checks found, `from` where the one before ended. For what there
   // is to fix the strings are looked through twice, for errors and then for warnings, a limited number at a
@@ -557,10 +559,15 @@ export async function render(ctx) {
     };
   };
   // A page of a list that goes by the state of translations, with what the checks find in its source texts:
-  // named in that filter, the source would be one of the languages it looks at.
+  // named in that filter, the source would be one of the languages it looks at. Without an answer about the
+  // source the strings are there all the same.
   const withSource = async (page, signal) => {
     if (!page.data.length) return page;
-    const found = await api(projectPath(slug, `/qa?language=${enc(base.tag)}&missing=0&limit=200&ids=${page.data.map((r) => r.key_id).join(",")}`), { signal });
+    const found = await api(projectPath(slug, `/qa?language=${enc(base.tag)}&missing=0&limit=200&ids=${page.data.map((r) => r.key_id).join(",")}`), { signal }).catch((err) => {
+      if (signal.aborted) throw err;
+      return null;
+    });
+    if (!found) return page;
     const issues = new Map(found.data.map((r) => [`${r.namespace} ${r.key}`, r.issues]));
     for (const r of page.data) r.issues = { ...r.issues, [base.tag]: issues.get(`${r.namespace} ${r.key}`) || [] };
     return page;
@@ -629,6 +636,7 @@ export async function render(ctx) {
     grid.removeAttribute("aria-busy");
   };
   const merge = (r, askedAt) => {
+    r.comments = talk.counts(r.comments);
     const row = byId.get(r.key_id);
     if (!row) {
       byId.set(r.key_id, r);
@@ -703,6 +711,16 @@ export async function render(ctx) {
     beside.add(row);
     paint();
     return row;
+  };
+  // The string that a thread is about: the link to one is older than the name that its string has now.
+  const stringOf = async (thread) => {
+    const [found] = (await api(projectPath(slug, `/comments?thread=${enc(thread)}`), { signal: ctx.signal })).data;
+    if (!found) return null;
+    if (found.key.trim() !== q) {
+      search.value = q = found.key.trim();
+      await load("new");
+    }
+    return stringNamed(found.key, found.namespace);
   };
   const ending = new IntersectionObserver((seen) => seen.some((x) => x.isIntersecting) && cursor && !broke && !listing && load("more"), { rootMargin: "800px" });
   ctx.signal.addEventListener("abort", () => ending.disconnect(), { once: true });
@@ -1754,7 +1772,8 @@ export async function render(ctx) {
   if (ctx.signal.aborted) return;
   if (ctx.query.get("new")) $("[data-new] form")?.elements.key.focus({ preventScroll: true });
   if (namespace) {
-    const row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
+    let row = await stringNamed(ctx.query.get("q") || "", namespace).catch(() => null);
+    if (!row && thread) row = await stringOf(thread).catch(() => null);
     if (ctx.signal.aborted) return;
     if (row && thread) openCell(row, shown.find((t) => named.includes(t)) || base.tag, { part: "talk", thread });
     else if (!row && thread) toast("This string is gone", { type: "info" });

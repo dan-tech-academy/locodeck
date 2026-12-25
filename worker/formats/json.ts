@@ -36,6 +36,15 @@ function checkSize(data: string): void {
   }
 }
 
+/** Refuses a tree of JSON with more groups in each other than a file may have, before anything walks through it. */
+export function checkDepth(tree: unknown): void {
+  let level = [tree];
+  for (let depth = 0; level.length; depth++) {
+    if (depth > MAX_DEPTH + 1) throw tooDeep();
+    level = level.flatMap((value) => (value !== null && typeof value === "object" ? Object.values(value) : [])).filter((value) => value !== null && typeof value === "object");
+  }
+}
+
 function flattenJson(obj: unknown, prefix?: string, depth = 0): Entry[] {
   if (depth > MAX_DEPTH) throw tooDeep();
   const out: Entry[] = [];
@@ -84,6 +93,22 @@ export function readJsonFile(format: "json" | "flat-json", data: string): FileSt
   const entries = format === "json" ? flattenJson(tree) : parseFlatJson(tree);
   const keys = new Set(entries.map(({ key }) => key));
   return { entries, unread: [], has: (key) => keys.has(key) };
+}
+
+// Which strings the app's file in the base language has. It is asked for nothing else, so a value in it that
+// is no text is only a name.
+export function namesInJson(format: "json" | "flat-json", data: string): (key: string) => boolean {
+  const names = new Set<string>();
+  const walk = (value: object, prefix: string) => {
+    for (const [name, inner] of Object.entries(value)) {
+      if (format === "json" && inner !== null && typeof inner === "object" && !Array.isArray(inner)) walk(inner, `${prefix}${name}.`);
+      else names.add(prefix + name);
+    }
+  };
+  const tree = parseJson(data);
+  if (tree === null || typeof tree !== "object" || Array.isArray(tree)) throw err(400, "validation", "data must be a JSON object with texts in it");
+  walk(tree, "");
+  return (key) => names.has(key);
 }
 
 // ---------- a file edited in place ----------

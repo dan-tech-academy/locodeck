@@ -19,7 +19,7 @@ import {
 } from "../comments.ts";
 import { actorLabel, getKey, getLanguage, getProjectForActor, type Project } from "../core.ts";
 import { chargeComment } from "../limits.ts";
-import { byView, mentionsOf, peopleOf, readMentions, written, type People, type Reader } from "../mentions.ts";
+import { byView, peopleOf, readMentions, shownBefore, written, type People, type Reader } from "../mentions.ts";
 import { emailSoon } from "../notification-emails.ts";
 import { tellAbout } from "../notifications.ts";
 import { didIt } from "../operations.ts";
@@ -126,6 +126,9 @@ commentRoutes.get("/:slug/comments", async (c) => {
     conditions.push(sql`c.project_id = ${project.id}`);
     if (namespace) conditions.push(sql`k.namespace = ${namespace}`);
   }
+  // By any comment in it, as an answer names it. A link has this ID, and its string can have another name by now.
+  const thread = query("thread");
+  if (thread) conditions.push(sql`c.id = COALESCE((SELECT thread_id FROM comments WHERE id = ${thread}), ${thread})`);
   const language = query("language");
   if (language) conditions.push(sql`c.language_id = ${(await getLanguage(db, project.id, language)).id}`);
   else if (language === "") conditions.push(sql`c.language_id IS NULL`);
@@ -201,7 +204,7 @@ commentRoutes.post("/:slug/comments", async (c) => {
   }
 
   const reader = await readerOf(db, project, a);
-  const named = readMentions(text, writerOf(project, a, reader.people), meant ?? []);
+  const named = readMentions(text, writerOf(project, a, reader.people), meant);
   await chargeComment(db, a);
   const comment: NewComment = {
     id: uuid(),
@@ -270,9 +273,7 @@ async function changeText(c: Ctx, project: Project, a: Actor, row: PlacedRow, re
   const db = c.env.DB;
   if (!didIt(row, a)) throw err(403, "forbidden", "Somebody else wrote this comment, and only they can change it.");
   if (row.text === "") throw notFound();
-  const before = mentionsOf(row).map(([id]) => id);
-  // whoever has one of two equal names stays the one who is meant, unless the request says otherwise
-  const named = readMentions(textField(body), writerOf(project, a, reader.people), meantField(body) ?? before);
+  const named = readMentions(textField(body), writerOf(project, a, reader.people), meantField(body), shownBefore(row, reader));
   const mentions = JSON.stringify(named.mentions);
   if (named.text !== row.text || mentions !== row.mentions) {
     await chargeComment(db, a);
