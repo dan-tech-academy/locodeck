@@ -51,7 +51,7 @@ The comparison pages were rewritten on 2026-12-25 to win readers for locodeck, a
 4. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
 5. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
 6. README.md: say that Claude has the last word on locodeck.app too. It names only instances of one's own until then.
-7. The pages below `site/`: say again that Claude has the last word, on /features/ai-translation, /docs/ai-translation, /docs/plans-and-limits and in the AI rows below /compare. The words are in `368065a`.
+7. The pages below `site/`: the owner wants no model named, only "frontier models from Anthropic, OpenAI and Google". Today the pages say that of the agents that people connect over MCP. Once Claude is on, they can say of the built-in AI what is then true of it, by maker and not by model.
 8. Two defects that only an instance with `AI_GATEWAY` has. A call to Claude that comes too late is not handed to `waitUntil`, so when the Worker ends first, the most it can cost stays counted: about 28 such calls end Claude for an account for the day. And a call that throws counts as free, also when the gateway drops the connection after Anthropic has done the work.
 9. The versions, the whole suite, an isolated review from `55a3440` on, and the rest of a release.
 

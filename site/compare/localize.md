@@ -54,7 +54,7 @@ The whole code is open under MIT and runs on your own Cloudflare account. Locali
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | A Translation QA step before publishing |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
 | Glossary | Every plan | Yes |
-| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | Claude, GPT and DeepL, with a quality score |
+| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | Claude, GPT and DeepL, with a quality score |
 | Self-hosting | MIT, on your Cloudflare account | Cloud-based |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://localizestatus.com/) |
 

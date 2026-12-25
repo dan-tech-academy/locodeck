@@ -4,7 +4,7 @@ description: Connect Claude, ChatGPT, Cursor or VS Code to your app strings. The
 heading: Ask your agent for Japanese.
 label: MCP server
 summary: Claude or ChatGPT writes the strings.
-updated: 2026-12-24
+updated: 2026-12-25
 next: /docs/mcp, /docs/agent-setup, /blog/mcp-for-localization
 art: agent
 ---
@@ -36,6 +36,7 @@ There are 37 tools. One `set_translations` call writes up to 500 texts, all of t
 
 ## Why let an agent translate
 
+- You bring the model: a frontier one from Anthropic, OpenAI or Google, in the agent you already use.
 - It can open your code and see which screen a string is on. The built-in [AI translation](/features/ai-translation) sees the screenshots you added and what you wrote about a text, but not your code.
 - It can read [your glossary](/docs/glossary) and the translations you have.
 - It writes plural messages with every form a language needs.
