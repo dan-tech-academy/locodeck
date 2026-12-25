@@ -126,6 +126,9 @@ commentRoutes.get("/:slug/comments", async (c) => {
     conditions.push(sql`c.project_id = ${project.id}`);
     if (namespace) conditions.push(sql`k.namespace = ${namespace}`);
   }
+  // By any comment in it, as an answer names it. A link has this ID, and its string can have another name by now.
+  const thread = query("thread");
+  if (thread) conditions.push(sql`c.id = COALESCE((SELECT thread_id FROM comments WHERE id = ${thread}), ${thread})`);
   const language = query("language");
   if (language) conditions.push(sql`c.language_id = ${(await getLanguage(db, project.id, language)).id}`);
   else if (language === "") conditions.push(sql`c.language_id IS NULL`);

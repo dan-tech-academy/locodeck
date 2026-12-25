@@ -7025,6 +7025,14 @@ const paths: JsonObject = {
         parameterRef("Cursor"),
       ],
       errors: [400, 404],
+        {
+          name: "thread",
+          in: "query",
+          required: false,
+          description: "Only the thread that has the comment with this id, whatever its key is called by now. The page is empty when it is gone or its key is in the trash.",
+          schema: { type: "string" },
+          example: COMMENT_ID,
+        },
       responses: { "200": jsonResponse("One page of threads.", schemaRef("CommentPage"), { data: [EXAMPLE_THREAD], next_cursor: null }) },
     }),
     post: operation({

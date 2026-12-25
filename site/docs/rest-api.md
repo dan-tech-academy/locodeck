@@ -280,7 +280,7 @@ The POST export takes every format, and `keys` picks the strings by name. `data`
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/v1/projects/:slug/comments` | Threads of [comments](/docs/comments), newest first, filtered by `key`, `namespace`, `language` and `state`, which is `open` or `resolved`. An empty `language=` finds those about a string as a whole. |
+| GET | `/v1/projects/:slug/comments` | Threads of [comments](/docs/comments), newest first, filtered by `key`, `namespace`, `language`, `thread` and `state`, which is `open` or `resolved`. An empty `language=` finds those about a string as a whole. `thread=` with the ID of a comment finds its thread, also after the string was renamed or moved. |
 | POST | `/v1/projects/:slug/comments` | Begin a thread: `{key, text, namespace?, language?, mentions?}`, or answer in one: `{thread, text, mentions?}`. The answer is `{id, thread, not_found}`. |
 | PATCH | `/v1/projects/:slug/comments/:id` | Change your comment with `{text, mentions?}`, or close its thread with `{resolved: true}` and open it again with `false` |
 | DELETE | `/v1/projects/:slug/comments/:id` | Delete a comment. `thread` is what is left, or null. |
