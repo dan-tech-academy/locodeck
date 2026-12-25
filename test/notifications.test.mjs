@@ -532,14 +532,34 @@ test("emails: the limits of the instance, of a person and of whoever writes; the
   await full.later();
   assert.deepEqual([full.sent.map((m) => m.to), await unread(full, "user-2")], [["user-3@example.com"], 1]);
 
-  // what one account writes reaches 150 people a day by email, passed by one comment at most
+  // what one account writes reaches 150 people a day by email, and the comment that passes that has the rest of them
   const crowd = stocked(21);
   const text = Array.from({ length: 20 }, (_, i) => `@User${i + 2}`).join(" ");
   for (let i = 0; i < 10; i++) await crowd.write("user-1", { key: "a", text });
-  assert.deepEqual([crowd.due(), crowd.used("emailed:user:user-1")], [160, 160]);
+  assert.deepEqual([crowd.due(), crowd.used("emailed:user:user-1")], [150, 150]);
   // somebody else's still go out
   await crowd.write("user-3", { key: "a", text: "@User2" });
-  assert.deepEqual([crowd.due(), await unread(crowd, "user-2")], [161, 11]);
+  assert.deepEqual([crowd.due(), await unread(crowd, "user-2")], [151, 11]);
+});
+
+test("emails: of a comment that concerns more people than are left of the day, those who are named get one", { skip: NO_SQLITE }, async () => {
+  const { db, run, write, bell, later, sent, used } = stocked(12);
+  const thread = await write("user-12", { key: "a", text: "first" });
+  for (let i = 2; i <= 9; i++) await write(`user-${i}`, { thread, text: "me too" });
+  await later();
+  sent.length = 0;
+  run("INSERT INTO usage_daily (day, metric, used) VALUES (?, 'emailed:user:user-1', 147)", new Date().toISOString().slice(0, 10));
+  // two are named, and nine more wrote in the thread
+  await write("user-1", { thread, text: "@User10 @User11 look" });
+  assert.equal(used("emailed:user:user-1"), 150);
+  assert.equal(await later(), 3);
+  const to = sent.map((m) => m.to);
+  assert.ok(to.includes("user-10@example.com") && to.includes("user-11@example.com"), to.join());
+  // everybody has it at the bell
+  const [{ n }] = db.sqlite.prepare("SELECT COUNT(*) AS n FROM notifications WHERE comment_id = (SELECT id FROM comments WHERE text LIKE '%look')").all();
+  assert.equal(n, 11);
+  await write("user-1", { thread, text: "@User10 again" });
+  assert.deepEqual([await later(), used("emailed:user:user-1"), (await bell("user-10", "GET", "?unread=1")).body.data.filter((line) => line.kind === "mention").length], [0, 150, 2]);
 });
 
 test("emails: more people than one round sends to all get theirs in one run", { skip: NO_SQLITE }, async () => {
