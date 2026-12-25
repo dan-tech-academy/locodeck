@@ -439,6 +439,76 @@ test("a link in an email leads to its thread also after the string was renamed o
   assert.deepEqual(await look(linkOf("home.seat", whole)), ["English, home.seat", "On all of it", "home.seat", 1]);
 });
 
+test("what was typed into a thread that is gone waits in the field for a new comment", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  const { id: thread } = await say(world, world.owner, { key: "home.buy", language: "vi", text: "First" });
+  const { id: mine } = await say(world, linh, { thread, text: "Mine" });
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  const box = s.page.locator(".cell--open");
+  const kept = () => s.page.evaluate(() => Object.values(JSON.parse(localStorage.getItem("locodeck_comments"))?.items ?? {}).map((c) => c.text));
+  const fresh = box.locator(".threads > .say textarea");
+  const leave = async () => {
+    await box.locator('[data-do="close"]').click();
+    await box.waitFor({ state: "detached" });
+  };
+  await cellOf(s, "home.buy", "vi").click();
+  await box.locator(".said").nth(1).waitFor();
+  await box.locator('[data-talk="edit"]').click();
+  await box.locator(".said .say textarea").fill("Mine, but better");
+  await box.locator(".thread > .thread__end .say textarea").fill("an answer");
+  await leave();
+
+  // the comment that was being changed goes, and its thread stays
+  await world.project.ok("DELETE", `/comments/${mine}`);
+  await cellOf(s, "home.buy", "vi").click();
+  await until(() => fresh.inputValue(), Boolean);
+  assert.equal(await fresh.inputValue(), "Mine, but better");
+  assert.equal(await box.locator(".thread > .thread__end .say textarea").inputValue(), "an answer", "its thread is there");
+  await leave();
+  // now the thread as well, and what is typed already stands first
+  await world.project.ok("DELETE", `/comments/${thread}`);
+  await cellOf(s, "home.buy", "vi").click();
+  await until(() => fresh.inputValue(), (text) => /an answer/.test(text));
+  assert.equal(await fresh.inputValue(), "Mine, but better\n\nan answer");
+  assert.deepEqual(await kept(), ["Mine, but better\n\nan answer"]);
+  await fresh.press("Control+Enter");
+  await box.locator(".thread").waitFor();
+  assert.deepEqual(await kept(), []);
+  await leave();
+  assert.match(await cellOf(s, "home.buy", "vi").innerText(), /1 open thread:/, "nothing is left that was not sent");
+
+  // it goes while somebody writes in it: the text and the keyboard come to the field
+  await cellOf(s, "home.buy", "vi").click();
+  const answer = box.locator(".thread .say textarea");
+  await answer.fill("too late");
+  const [{ id: second }] = await threads(world, "home.buy");
+  await world.project.ok("DELETE", `/comments/${second}`);
+  await answer.press("Control+Enter");
+  assert.match(await s.message("Comment not sent"), /not found/);
+  assert.deepEqual([await fresh.inputValue(), await box.locator(".thread").count()], ["too late", 0]);
+  assert.equal(await fresh.evaluate((f) => f === document.activeElement), true);
+  // once it is cleared, nothing is left either
+  await fresh.fill("");
+  await leave();
+  assert.equal(await cellOf(s, "home.buy", "vi").locator(".talks").count(), 0);
+
+  // one's own thread goes with an answer typed in it
+  const { id: own } = await say(world, linh, { key: "home.seat", language: "vi", text: "Mine alone" });
+  await s.page.reload();
+  await cellOf(s, "home.seat", "vi").click();
+  await box.locator(".thread .say textarea").fill("and more");
+  assert.ok(own);
+  const trash = box.locator('[data-talk="delete"]');
+  await trash.click();
+  await s.page.waitForTimeout(400);
+  await trash.click();
+  await box.locator(".thread").waitFor({ state: "detached" });
+  assert.equal(await fresh.inputValue(), "and more");
+  assert.equal(await fresh.evaluate((f) => f === document.activeElement), true);
+  await s.close();
+});
+
 test("whoever only translates sees what is asked about the source text, in every cell and in the filter", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TEXTS);
   const linh = await world.join("Linh", "translate", ["vi"]);
