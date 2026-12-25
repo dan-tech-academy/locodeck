@@ -46,6 +46,10 @@ Take out English and French together. The French column is empty, next to the En
 
 An import never deletes keys that the sheet does not have.
 
+## Texts that look like formulas
+
+A spreadsheet runs a cell of a CSV file that begins with `=`, `+`, `-` or `@` as a formula. locodeck writes your texts as they are, so take out an Excel workbook when other people write in your project. Its cells are texts, and stay so.
+
 ## Questions
 
 ### Can one CSV hold all languages?

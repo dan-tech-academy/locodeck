@@ -59,7 +59,7 @@ locodeck pull --file public/locales/ja/common.json \
 - A new file has two spaces of indentation and its keys sorted by name.
 - Strings without a translation are left out, so your app can fall back to English.
 - Characters such as `あ` are written as they are, not as escapes.
-- A key can be a text or a group, not both. With `nav` and `nav.map` in one project, you get `{"nav": "Go", "nav.map": "Map"}`, and a push reads that back as the same two keys. If your framework does not, use flat JSON.
+- A key can be a text or a group, not both. With `nav` and `nav.map` in one project, a new file has `{"nav": "Go", "nav.map": "Map"}`, and a push reads that back as the same two keys. If your framework does not, use flat JSON. In a file that has the group `nav` already, the text `nav` is left out and named.
 
 ## What the parser refuses
 
@@ -82,4 +82,4 @@ Yes. Their ICU messages are stored as one text each and come back unchanged. Tha
 
 ### How many strings fit in one file?
 
-With `locodeck push`, any number: more than 2,000 go up in parts. In the dashboard a file holds up to 2,000.
+As many as 10 MB hold. The dashboard and `locodeck push` send more than 2,000 strings in parts.

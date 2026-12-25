@@ -33,9 +33,11 @@ import {
   wordsAccount,
   type CreditReservation,
 } from "../plans.ts";
+import { namesOutOfUse } from "../deletion.ts";
 import { formatOfFile } from "../formats/detect.ts";
-import { FORMAT_IDS, fileFormat, fromBase64, toBase64 } from "../formats/index.ts";
+import { FORMAT_IDS, fileFormat, fromBase64, hasOwnWords, sameInFile, toBase64 } from "../formats/index.ts";
 import type { FileData, FileFormat, FileStrings, ProjectString, Written } from "../formats/index.ts";
+import { checkDepth } from "../formats/json.ts";
 import { sameTag } from "../formats/types.ts";
 import { findNames, keysWhere, namesField, parseStates, type KeyFilter, type State } from "../filters.ts";
 import { checkTagRoom, parseTagFilter, tagsField } from "../key-tags.ts";
@@ -71,7 +73,10 @@ const languagesOf = async (db: D1Database, projectId: string) =>
 // A file as it stands in JSON: bytes in base64, a text, or for a format that is JSON itself also the object.
 function fileData({ id, binary, contentType }: FileFormat, value: unknown, field: string): FileData {
   if (typeof value !== "string") {
-    if (contentType.startsWith("application/json")) return JSON.stringify(value, null, 2);
+    if (contentType.startsWith("application/json")) {
+      checkDepth(value);
+      return JSON.stringify(value, null, 2);
+    }
     throw err(400, "validation", `${field} for format '${id}' must be a string${binary ? ", the file in base64" : ""}`, { field });
   }
   return binary ? fromBase64(value) : value;
@@ -100,6 +105,33 @@ function offsetField({ offset }: Record<string, unknown>): number | null {
 }
 
 const nameOf = ({ namespace, key }: { namespace: string; key: string }) => JSON.stringify([namespace, key]);
+
+// The entries, each with the text that the project has where the file says the same in its own way. So a pull
+// and a push with nothing edited between them change no text, and take back no approval.
+async function asStored<T extends { namespace: string; key: string; text: string }>(
+  db: D1Database,
+  project: Project,
+  format: FileFormat,
+  data: FileData,
+  file: FileStrings,
+  entries: T[],
+  language: { id: string; tag: string },
+  base: string,
+): Promise<T[]> {
+  // without a placeholder or a plural there is one way to say it
+  const names = hasOwnWords(format) ? entries.filter(({ text }) => /[{%]/.test(text)) : [];
+  if (!names.length) return entries;
+  const { results } = await sql`SELECT k.key, t.text FROM json_each(${JSON.stringify(names.map(({ key }) => key))}) j
+      JOIN keys k ON k.project_id = ${project.id} AND k.namespace = ${names[0].namespace} AND k.key = j.value
+      JOIN translations t ON t.key_id = k.id AND t.language_id = ${language.id} AND t.text <> ''`
+    .on(db)
+    .all<{ key: string; text: string }>();
+  const inFile = new Map(names.map(({ key, text }) => [key, text]));
+  const others = new Map(results.filter(({ key, text }) => text !== inFile.get(key)).map(({ key, text }) => [key, text]));
+  if (!others.size) return entries;
+  const same = await sameInFile(format, data, file, others, language.tag, base);
+  return entries.map((entry) => (same.has(entry.key) ? { ...entry, text: others.get(entry.key)! } : entry));
+}
 
 transferRoutes.post("/:slug/import", async (c) => {
   const a = requireScope(actor(c), "write");
@@ -145,7 +177,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   if (offset === null && all.length > IMPORT_MAX) {
     throw err(400, "validation", `Too many entries in one request (max ${IMPORT_MAX}); split the file and import in chunks, or send offset and import it part by part`);
   }
-  const entries = all.slice(offset ?? 0, (offset ?? 0) + IMPORT_MAX);
+  const entries = await asStored(c.env.DB, project, format, data, file, all.slice(offset ?? 0, (offset ?? 0) + IMPORT_MAX), lang, base.tag);
 
   // Whoever may not edit the project writes to the strings that are there, and leaves what describes them.
   const edits = may(project.access, "edit");
@@ -248,7 +280,7 @@ function checkLanguages({ id, holds }: FileFormat, languages: Languages, missing
 // The project's texts in a file. `data` is the file as it is now, and `source` the one of the base language,
 // which tells the strings that left the code from those the project could not take. Where base texts are only
 // the source of the others, and where nobody chose languages, they go in whatever their state. With
-// `withDeleted`, the strings in the trash leave the file.
+// `withDeleted`, the names that strings had and have no more leave the file.
 async function exportFile(
   db: D1Database,
   project: Project,
@@ -279,14 +311,8 @@ async function exportFile(
   for (const t of texts.results as { key_id: string; tag: string; text: string }[]) strings.get(t.key_id)!.texts[t.tag] = t.text;
   const tags = chosen.map((l) => l.tag);
   const language = typeof languages === "string" ? tags[0] : tags;
-  const deleted = withDeleted
-    ? await sql`SELECT DISTINCT t.key, t.namespace FROM trashed_keys t
-        WHERE t.project_id = ${project.id} AND ${namespace ? sql`t.namespace = ${namespace}` : sql`true`}
-          AND NOT EXISTS (SELECT 1 FROM keys k WHERE k.project_id = t.project_id AND k.namespace = t.namespace AND k.key = t.key)`
-        .on(db)
-        .all<{ key: string; namespace: string }>()
-    : null;
-  const file = await format.write(data, [...strings.values()], language, base.tag, { source, namespace: namespace ?? undefined, deleted: deleted?.results });
+  const deleted = withDeleted ? await namesOutOfUse(db, project.id, namespace) : undefined;
+  const file = await format.write(data, [...strings.values()], language, base.tag, { source, namespace: namespace ?? undefined, deleted });
   return { ...file, language: languages && language };
 }
 

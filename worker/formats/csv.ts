@@ -11,6 +11,9 @@ type Csv = { cells: Cell[][]; delimiter: string };
 
 const DELIMITERS = [",", ";", "\t"];
 
+// Every new row is as wide as the file, so a file of empty columns could grow without end
+const MAX_WRITTEN = 5_000_000;
+
 // Excel writes ; instead of , in countries that write 1,5 for one and a half. The header tells.
 function delimiterOf(data: string): string {
   const header = data.slice(0, 10_000).replace(/"(?:[^"]|"")*"/g, "").split(/[\r\n]/, 1)[0];
@@ -81,6 +84,9 @@ export function writeCsv(data: string | null, strings: ProjectString[], language
   const [{ cells: changed, rows, gone, width }] = changes;
   const edits: Edit[] = [];
   const before = Math.max(...(function* () { for (const row of table.rows) yield row.length; })());
+  if (rows.length * width + cells.length * (width - before) > MAX_WRITTEN) {
+    throw err(413, "too_large", `The file would have more than ${MAX_WRITTEN.toLocaleString("en")} cells. Take out its empty columns, or export fewer strings`);
+  }
   cells.forEach((row, i) => {
     if (gone.has(i)) {
       edits.push({ start: row[0].start, end: cells[i + 1]?.[0].start ?? file.length, text: "" });

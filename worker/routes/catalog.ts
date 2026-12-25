@@ -18,7 +18,7 @@ import {
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { autoTranslate, fillFromMemory, fillGapsOf, findGaps } from "../auto-translate.ts";
 import { commentCounts, commentsByLanguage, commentsColumn, commentsFilter, forgetCommentsIn } from "../comments.ts";
-import { forgetLanguage } from "../deletion.ts";
+import { forgetLanguage, noteFormerNames } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
 import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tagsField } from "../key-tags.ts";
@@ -259,15 +259,15 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
   const targetKey = newKey || row.key;
   const targetNs = newNamespace || row.namespace;
   const taken = () => err(409, "conflict", `Key '${targetKey}' already exists in namespace '${targetNs}'`);
-  if (targetKey !== row.key || targetNs !== row.namespace) {
-    if (await getKey(c.env.DB, project.id, targetNs, targetKey)) throw taken();
-  }
+  const isRenamed = targetKey !== row.key || targetNs !== row.namespace;
+  if (isRenamed && (await getKey(c.env.DB, project.id, targetNs, targetKey))) throw taken();
   if (tags) await checkTagRoom(c.env.DB, project.id, tags);
   const [updated] = await c.env.DB
     .batch([
       c.env.DB
         .prepare("UPDATE keys SET key = ?, namespace = ?, description = ?, max_length = ? WHERE id = ?")
         .bind(targetKey, targetNs, body["description"] === undefined ? row.description : description, maxLength === undefined ? row.max_length : maxLength, row.id),
+      ...(isRenamed ? [noteFormerNames(sql`SELECT ${project.id}, ${row.namespace}, ${row.key}, ${nowIso()}`).on(c.env.DB)] : []),
       ...(tags ? replaceTags(row.id, tags).map((statement) => statement.on(c.env.DB)) : []),
     ])
     .catch((e: unknown) => {

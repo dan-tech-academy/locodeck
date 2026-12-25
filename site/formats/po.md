@@ -51,13 +51,13 @@ A `msgid` that looks like a name, such as `home.title`, is not taken for a text.
 
 ## Plurals
 
-A plural is one ICU message in locodeck, such as `{count, plural, one {%d Halt} other {%d Halte}}`. On the way out, each form goes to the number that the `Plural-Forms` line of the file gives it. A new file gets the line of its language, so Polish has three forms and Japanese one:
+A plural is one ICU message in locodeck, such as `{count, plural, one {# Halt} other {# Halte}}`. The `#` is the `%d` of the file, and a number with a name, such as `%(count)d`, stays as it is. On the way out, each form goes to the number that the `Plural-Forms` line of the file gives it. A new file gets the line of its language, so Polish has three forms and Japanese one:
 
 ```po
 "Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
 ```
 
-A `select` and a plural with an `offset` have no place in a PO file. They are left out and named.
+Gettext has no forms for a `select`, a plural with an `offset` or a case such as `=0`. These stand in `msgstr` as the ICU message they are.
 
 ## What push leaves out
 

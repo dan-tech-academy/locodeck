@@ -10,7 +10,7 @@ import { member, readJson } from "../mobile/json-text.ts";
 import { ApiError, checkKey, err } from "../util.ts";
 import { readAppleXliff, writeAppleXliff } from "./apple-xliff.ts";
 import { csvContents, readCsv, writeCsv, writeKeyText } from "./csv.ts";
-import { readI18next, readJsonFile, writeJsonFile } from "./json.ts";
+import { namesInJson, readI18next, readJsonFile, writeJsonFile } from "./json.ts";
 import { readPo, writePo } from "./po.ts";
 import { readProperties, writeProperties } from "./properties.ts";
 import { readResx, writeResx } from "./resx.ts";
@@ -135,6 +135,8 @@ function namingBroken({ entries, unread, has }: FileStrings): FileStrings {
 type OneLanguage = {
   read: (data: string, language: string, base: string) => FileStrings;
   write: (data: string | null, task: Task) => WrittenFile;
+  // which strings a file of the base language has, where `read` asks more of a file than that
+  namesIn?: (data: string) => (key: string) => boolean;
 };
 
 const about = (strings: ProjectString[]) => new Map(strings.flatMap(({ key, description }): [string, string][] => (description ? [[key, description]] : [])));
@@ -168,7 +170,7 @@ function byKey(all: ProjectString[], languages: string[]): { strings: ProjectStr
 
 const mapOf = (strings: ProjectString[]): Strings => new Map(strings.map(({ key, texts }) => [key, texts]));
 
-function oneLanguage(id: FormatId, extension: string, contentType: string, { read, write }: OneLanguage, ofPhoneApp = false): FileFormat {
+function oneLanguage(id: FormatId, extension: string, contentType: string, { read, write, namesIn }: OneLanguage, ofPhoneApp = false): FileFormat {
   return {
     id,
     extension,
@@ -182,10 +184,10 @@ function oneLanguage(id: FormatId, extension: string, contentType: string, { rea
       const text = data === null ? null : textOf(data, id);
       const isNew = isBlank(text);
       const origin = language === base || source === null || isBlank(textOf(source, id)) ? null : textOf(source, id);
-      let inSource: FileStrings | null = null;
+      let inSource: ((key: string) => boolean) | null = null;
       if (origin !== null) {
         try {
-          inSource = read(origin, base, base);
+          inSource = namesIn ? namesIn(origin) : read(origin, base, base).has;
         } catch (e) {
           if (!(e instanceof ApiError)) throw e;
           throw err(e.status, e.code, e.message.replace(/^data/, "source, the file of the base language,"), e.details);
@@ -193,7 +195,7 @@ function oneLanguage(id: FormatId, extension: string, contentType: string, { rea
       }
       const { strings, leftOut } = byKey(all, [language]);
       const texts = mapOf(strings);
-      const isGone = (key: string) => texts.has(key) || (inSource !== null && !inSource.has(key));
+      const isGone = (key: string) => texts.has(key) || (inSource !== null && !inSource(key));
       const gone = new Set(ofPhoneApp ? [] : deleted.map(({ key }) => key).filter((key) => !texts.has(key)));
       const written = write(isNew ? null : text, { strings: texts, about: about(strings), limits: limits(strings), language, base, isGone, deleted: gone, source: origin });
       return { data: (isNew ? markOf(text) : "") + written.data, leftOut: [...written.leftOut, ...leftOut], total: written.total };
@@ -206,6 +208,7 @@ const whole = (format: FileFormat): FileFormat => ({ ...format, read: async (...
 const json = (format: "json" | "flat-json"): OneLanguage => ({
   read: (data) => readJsonFile(format, data),
   write: (data, task) => writeJsonFile(format, data, task),
+  namesIn: (data) => namesInJson(format, data),
 });
 
 // A new XLIFF has room for a key that several namespaces have: the namespace stands before it. A key can
@@ -328,6 +331,23 @@ export function fileFormat(id: string): FileFormat {
   const format = FILE_FORMATS.get(id as FormatId);
   if (!format) throw err(400, "validation", `format must be one of: ${FORMAT_IDS.join(", ")}`, { field: "format" });
   return format;
+}
+
+// ---------- texts that read otherwise and say the same ----------
+
+// These have a text as ICU, as the project has it. The others say plurals and placeholders in their own way.
+const AS_THEY_STAND: ReadonlySet<FormatId> = new Set(["json", "flat-json", "yaml", "flat-yaml", "properties", "resx", "csv", "xlsx", "xliff"]);
+export const hasOwnWords = ({ id }: FileFormat): boolean => !AS_THEY_STAND.has(id);
+
+// Of some texts of the project, the keys of those that the file has already, though it reads as another text:
+// {n, plural, other {# files}} comes back as {count, plural, other {# files}}. They are written into the file,
+// and nothing that is read from it may change by that.
+export async function sameInFile(format: FileFormat, data: FileData, { entries }: FileStrings, texts: ReadonlyMap<string, string>, language: string, base: string): Promise<Set<string>> {
+  const strings = [...texts].map(([key, text]) => ({ key, texts: { [language]: text } }));
+  const written = await format.write(data, strings, language, base);
+  const leftOut = new Set(written.leftOut.map(({ key }) => key));
+  const now = new Map((await format.read(written.data, language, base)).entries.map(({ key, text }) => [key, text]));
+  return new Set(entries.filter(({ key, text }) => texts.has(key) && !leftOut.has(key) && now.get(key) === text).map(({ key }) => key));
 }
 
 // ---------- base64 ----------

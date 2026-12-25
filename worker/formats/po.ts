@@ -160,6 +160,28 @@ function ruleFor(all: PoEntry[], language: string): (forms: number) => PluralRul
 // language of the code, which is what gettext shows for an entry without a msgstr.
 const isName = (msgid: string) => /^[\w-]+(?:[._:/][\w-]+)+$/.test(msgid);
 
+// What prints the number in a text: %d, %(count)d of Python, or a name in braces
+const NUMBER = /%\(\w+\)[di]|%(?:\d{1,2}\$)?l{0,2}[diu]|\{\w*\}/g;
+// what stands for it while a message is put together, in which a # is only a character
+const COUNT = "\uE000";
+
+// Whether the number of a plural is the %d in its texts, which every other format can print too. One with
+// a name keeps that, since the code asks for it, and so does a text that prints several numbers.
+function countsByD(entry: PoEntry, forms: string[]): boolean {
+  if (entry.plural?.text.match(NUMBER)?.join() !== "%d") return false;
+  // the quote before a number would make it a plain character in ICU
+  return [entry.plural.text, ...forms].every((text) => text.split("%d").length <= 2 && !/%%|%\d+\$|'%d|\uE000/.test(text));
+}
+
+function pluralIn(entry: PoEntry, forms: string[], rule: PluralRule, language: string): { text: string; unused: number[] } {
+  if (!countsByD(entry, forms)) {
+    const { message, unused } = messageOf(forms, rule, language);
+    return { text: message, unused };
+  }
+  const { message, unused } = messageOf(forms.map((form) => form.replace("%d", COUNT)), rule, language);
+  return { text: message.replaceAll(COUNT, "#"), unused };
+}
+
 // What an entry says in ICU, or null for a plural that nobody has translated. The empty msgstr of a single
 // text clears that text, as it always has.
 function textOf(entry: PoEntry, ruleOfFile: (forms: number) => PluralRule, language: string, isBase: boolean): { text: string; unused: number[] } | null {
@@ -168,15 +190,14 @@ function textOf(entry: PoEntry, ruleOfFile: (forms: number) => PluralRule, langu
   if (texts.every((text) => text === "")) {
     if (!isBase || !msgid || isName(msgid)) return isPlural(entry) ? null : { text: "", unused: [] };
     if (!entry.plural) return { text: msgid, unused: [] };
-    return { text: messageOf([msgid, entry.plural.text], GERMANIC, language).message, unused: [] };
+    return { text: pluralIn(entry, [msgid, entry.plural.text], GERMANIC, language).text, unused: [] };
   }
   if (!isPlural(entry)) return { text: texts[0], unused: [] };
   const forms = Array.from({ length: Math.max(...entry.texts.keys()) + 1 }, (_, i) => entry.texts.get(i)?.text ?? "");
   const rule = ruleOfFile(forms.length);
   const missing = forms.findIndex((form, i) => !form && i < rule.count);
   if (missing >= 0) throw new Unfit(`has no text in msgstr[${missing}]`);
-  const { message, unused } = messageOf(forms, rule, language);
-  return { text: message, unused };
+  return pluralIn(entry, forms, rule, language);
 }
 
 // An entry flagged fuzzy is a guess that nobody has checked, so it is left out, as msgfmt does.
@@ -205,8 +226,18 @@ export function readPo(data: string, language: string, isBase: boolean): FileStr
 
 // ---------- writing ----------
 
-// What prints the number in a text: %d, %(count)d of Python, or a name in braces
-const NUMBER = /%\(\w+\)[di]|%(?:\d{1,2}\$)?l{0,2}[diu]|\{\w*\}/;
+const firstMark = (text: string | undefined) => text?.match(NUMBER)?.[0];
+
+// The text for each form of a plural, or null for a message that gettext has no forms for: a select, an
+// offset, a case for one number.
+function formsOrNull(text: string, rule: PluralRule, language: string, mark: string): string[] | null {
+  try {
+    return formsFor(text, rule, language, mark) ?? new Array<string>(rule.count).fill(text);
+  } catch (e) {
+    reasonOf(e);
+    return null;
+  }
+}
 
 // "text", or a line for each of its lines, as the file has it
 function literalOf(text: string, isLong: boolean, newline: string): string {
@@ -227,11 +258,18 @@ export function writePo(data: string | null, task: Task): WrittenFile {
   const hasRule = /^Plural-Forms:(?!.*INTEGER)/im.test(header?.texts.get(0)?.text ?? "");
   const ruleHere = (forms: number) => (hasRule || (forms && forms !== own.count) ? ruleInFile(forms) : own);
   const edits: Edit[] = [];
+  const gone = new Set<PoEntry>();
   const leftOut: LeftOut[] = [];
   let total = 0;
   let needsRule = false;
 
   const inFile = new Map(all.map((entry) => [keyOf(entry), entry]));
+  // Whether an entry with one text has an ICU message in it, or has to have one: what gettext has no forms
+  // for stands so in the files of every language.
+  const isMessage = (entry: PoEntry, key: string) => {
+    const now = entry.texts.get(0)?.text;
+    return hasCases(now || (isBase ? "" : sourceIn(task, key)));
+  };
   const confirm = (entry: PoEntry) => {
     if (!entry.fuzzy) return;
     // the flag goes, and the line with it when there is no other
@@ -257,7 +295,10 @@ export function writePo(data: string | null, task: Task): WrittenFile {
       if (!now || !readable || entry.fuzzy || !leavesFile(task, key)) continue;
       // The entry comes from the code. What the project does not have any more goes as a whole.
       if (strings.has(key)) for (const { start, end } of entry.texts.values()) edits.push({ start, end, text: '""' });
-      else edits.push({ start: entry.start, end: entry.end + (/^(?:[ \t]*\r?\n){1,2}/.exec(file.slice(entry.end, entry.end + 80))?.[0].length ?? 0), text: "" });
+      else {
+        gone.add(entry);
+        edits.push({ start: entry.start, end: entry.end + (/^(?:[ \t]*\r?\n){1,2}/.exec(file.slice(entry.end, entry.end + 80))?.[0].length ?? 0), text: "" });
+      }
       continue;
     }
     try {
@@ -265,11 +306,11 @@ export function writePo(data: string | null, task: Task): WrittenFile {
         let forms = [text];
         if (isPlural(entry)) {
           const rule = ruleHere(entry.texts.size > 1 ? entry.texts.size : 0);
-          const mark = NUMBER.exec(entry.plural?.text ?? "")?.[0] ?? NUMBER.exec(entry.msgid!.text)?.[0] ?? "%d";
+          const mark = firstMark(entry.plural?.text) ?? firstMark(entry.msgid!.text) ?? "%d";
           forms = formsFor(text, rule, language, mark) ?? new Array<string>(rule.count).fill(text);
           if (entry.isPython && forms.some((form) => /%\d+\$/.test(form))) throw new Unfit("prints its number twice, which Python takes only with a name, such as %(count)d");
           needsRule ||= !hasRule;
-        } else if (hasCases(text) && !hasCases(entry.texts.get(0)?.text ?? "")) throw new Unfit("is a plural or a select, and one text in the file");
+        } else if (hasCases(text) && !isMessage(entry, key)) throw new Unfit("is a plural or a select, and one text in the file");
         let last = entry.texts.get(0) ?? null;
         forms.forEach((form, i) => {
           const literal = entry.texts.get(i);
@@ -293,14 +334,14 @@ export function writePo(data: string | null, task: Task): WrittenFile {
     const note = noteIn(task, key);
     try {
       if (key === "") throw new Unfit("has no name, which is the header of a PO file");
+      // A message that gettext has no forms for stands as it is, and so it does when only the base language's is one
       let lines = `msgstr "${escape(text)}"`;
-      if (hasCases(text) || hasCases(source)) {
-        if (source && !hasCases(source)) throw new Unfit(`is a plural, and one text in ${base}`);
-        // msgid is the key, which tells the entry, and the base language's text has the other form of it
-        const plural = formsFor(source || text, GERMANIC, base, "%d")![1];
-        const mark = NUMBER.exec(plural)?.[0] ?? "%d";
-        const rule = ruleHere(0);
-        const forms = formsFor(text, rule, language, mark) ?? new Array<string>(rule.count).fill(text);
+      const counts = hasCases(source || text);
+      // msgid is the key, which tells the entry, and the base language's text has the other form of it
+      const plural = counts ? formsOrNull(source || text, ruleOf(base), base, "%d")?.at(-1) : undefined;
+      const rule = ruleHere(0);
+      const forms = plural === undefined ? null : formsOrNull(text, rule, language, firstMark(plural) ?? "%d");
+      if (plural !== undefined && forms) {
         lines = [`msgid_plural "${escape(source ? plural : key.slice(key.indexOf(CONTEXT_END) + 1))}"`, ...forms.map((form, i) => `msgstr[${i}] "${escape(form)}"`)].join(newline);
         needsRule ||= !hasRule;
       }
@@ -320,9 +361,15 @@ export function writePo(data: string | null, task: Task): WrittenFile {
     else edits.push({ start: file[0] === "\uFEFF" ? 1 : 0, end: file[0] === "\uFEFF" ? 1 : 0, text: [`msgid ""`, `msgstr ""`, `"Content-Type: text/plain; charset=UTF-8\\n"`, line, "", ""].join(newline) });
   }
   if (fresh.length) {
-    // behind the last entry, and before those that are no longer in use
-    const end = all[all.length - 1]?.end ?? file.trimEnd().length;
-    edits.push({ start: end, end, text: fresh.map((entry) => (end ? newline + newline : "") + entry).join("") + (end >= file.length ? newline : "") });
+    // behind the last entry that stays, and before those that are no longer in use
+    const last = all.findLast((entry) => !gone.has(entry));
+    const at = last?.end ?? all[0]?.start ?? file.trimEnd().length;
+    const isLast = !file.slice(at).trim() || (!last && !file.slice(all.at(-1)?.end ?? at).trim());
+    const text = fresh.join(newline + newline);
+    if (last || !all.length) edits.push({ start: at, end: at, text: (at ? newline + newline : "") + text + (at >= file.length ? newline : "") });
+    else edits.push({ start: at, end: at, text: text + newline + (isLast ? "" : newline) });
   }
-  return { data: applyEdits(file, edits), leftOut, total };
+  const written = applyEdits(file, edits);
+  // the blank line before an entry that went is none at the end of a file
+  return { data: gone.size && !file.slice(all.at(-1)!.end).trim() ? written.trimEnd() + newline : written, leftOut, total };
 }

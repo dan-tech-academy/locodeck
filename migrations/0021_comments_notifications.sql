@@ -1,5 +1,5 @@
--- Comments on strings (worker/comments.ts) and what people are told (worker/notifications.ts). Everything
--- here is new, so apply it before deploying the Worker that reads it: the one before keeps working on it.
+-- Comments on strings (worker/comments.ts), what people are told (worker/notifications.ts) and the names that
+-- strings had before (worker/deletion.ts). Everything here is new, so apply it before deploying the Worker that reads it: the one before keeps working on it.
 -- Nothing relies on foreign key actions: what goes with a string, a language, a project or an account is
 -- named by the batch that deletes it.
 
@@ -94,3 +94,15 @@ CREATE TABLE waiting_texts (
   counts TEXT NOT NULL,
   fresh_until TEXT NOT NULL
 ) WITHOUT ROWID;
+
+-- Names that a string left when somebody gave it another one, moved it or deleted it for good. For 30 days
+-- an export that edits a file takes them out of it, as it does with the names in the trash. Otherwise the
+-- next push would make a new string of each.
+CREATE TABLE former_names (
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  namespace TEXT NOT NULL,
+  key TEXT NOT NULL,
+  left_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, namespace, key)
+) WITHOUT ROWID;
+CREATE INDEX idx_former_names_left ON former_names(left_at);

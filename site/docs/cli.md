@@ -178,7 +178,7 @@ If a part fails, such as one with a bad entry, the parts before it stay in. The 
 
 `locodeck pull` writes every language of the project, the base language included. In a file that is there, only the texts that differ change: comments, order and spacing stay. A new file has its keys sorted by name.
 
-- A key that you delete in the project leaves every file, for as long as it is in [the trash](/docs/bulk-actions#the-trash). Files of phone apps keep it in the base language, because an app whose code names a string does not build without it.
+- A key that you delete in the project leaves every file with your next `pull`, and so does the old name of a key that you rename or move to another namespace. locodeck remembers these names for 30 days. Files of phone apps keep it in the base language, because an app whose code names a string does not build without it.
 - Every other string of the base language's file stays, such as one that nobody has pushed yet.
 - A translation leaves its file when its key is gone from both the project and the base language's file, or when the project has the key without that translation.
 - What a file has no place for is printed with the reason, and is under `left_out` with `--json`.

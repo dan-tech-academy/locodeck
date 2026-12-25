@@ -8,9 +8,9 @@ import { SAMPLES, sample } from "./file-samples.mjs";
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 let token = "";
 
-async function api(path, { method = "GET", body, as = token } = {}) {
-  const headers = { ...(as ? { authorization: `Bearer ${as}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) };
-  const res = await fetch(BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+async function api(path, { method = "GET", body, raw = body === undefined ? undefined : JSON.stringify(body), as = token } = {}) {
+  const headers = { ...(as ? { authorization: `Bearer ${as}` } : {}), ...(raw === undefined ? {} : { "content-type": "application/json" }) };
+  const res = await fetch(BASE + path, { method, headers, body: raw });
   const bytes = Buffer.from(await res.arrayBuffer());
   const text = bytes.toString("utf8");
   const isJson = res.headers.get("content-type")?.startsWith("application/json");
@@ -268,6 +268,49 @@ test("a string that was deleted in the project leaves every file, also that of t
   assert.equal((await p.write({ language: "en", namespace: "default", format: "yaml", data: "a: A\nold: Old\nz: Z\n" })).data, "a: A\nold: New\nz: Z\n");
 });
 
+test("the name that a string had leaves the files as well: renamed, moved, moved back, and deleted for good", async () => {
+  const p = await project("format-former-names");
+  const pull = async (data, namespace = "default") => (await p.write({ language: "en", namespace, format: "json", data: JSON.stringify(data) })).data;
+  await p.set("en", { a: "A", b: "B", c: "C" });
+  await ok(`${p.at}/keys/a`, { method: "PATCH", body: { key: "a2" } });
+  assert.equal(await pull({ a: "A", b: "B", mine: "M" }), '{"b":"B","mine":"M","a2":"A","c":"C"}');
+  const { operation } = await ok(`${p.at}/bulk`, { method: "POST", body: { action: "move", filter: { search: "b" }, namespace: "web" } });
+  assert.equal(await pull({ a2: "A", b: "B", c: "C" }), '{"a2":"A","c":"C"}');
+  assert.equal(await pull({ b: "B" }, "web"), '{"b":"B"}');
+  await ok(`${p.at}/operations/${operation}/undo`, { method: "POST", body: {} });
+  assert.equal(await pull({ b: "B", mine: "M" }, "web"), '{"mine":"M"}');
+  assert.equal(await pull({ a2: "A", b: "B", c: "C" }), '{"a2":"A","b":"B","c":"C"}');
+  await ok(`${p.at}/keys/c`, { method: "DELETE" });
+  assert.equal((await ok(`${p.at}/trash`, { method: "DELETE", body: { all: true } })).deleted, 1);
+  assert.equal(await pull({ a2: "A", b: "B", c: "C" }), '{"a2":"A","b":"B"}');
+  // a name that is in use again is a name like any other
+  await p.set("en", { a: "Again" });
+  assert.equal(await pull({ a: "A", b: "B" }), '{"a":"Again","b":"B","a2":"A"}');
+});
+
+test("a pull and a push with nothing edited between them change no text and take back no approval", async () => {
+  const p = await project("format-same", ["vi"]);
+  const en = { beds: "{n, plural, one {# bed for {who}} other {# beds for {who}}}", hello: "Hello {name}", done: "100% done" };
+  const vi = { beds: "{n, plural, other {# luống cho {who}}}", hello: "Chào {name}", done: "Xong 100%" };
+  await p.set("en", en);
+  for (const [key, text] of Object.entries(vi)) await ok(`${p.at}/translations`, { method: "PUT", body: { key, language: "vi", text, state: "reviewed" } });
+  const states = async () => (await p.rows("vi")).map((row) => [row.key, row.text, row.state]);
+  const before = await states();
+  assert.deepEqual(before.map((row) => row[2]), ["reviewed", "reviewed", "reviewed"]);
+  for (const format of Object.keys(SAMPLES)) {
+    for (const [language, texts] of [["en", en], ["vi", vi]]) {
+      const { data, left_out } = await p.write({ language, format });
+      const { updated, unchanged } = await p.load({ language, format, data });
+      assert.deepEqual([updated, unchanged], [0, Object.keys(texts).length - new Set(left_out.map(({ key }) => key)).size], `${format}, ${language}`);
+    }
+  }
+  assert.deepEqual(await states(), before);
+  // what somebody did change goes in, next to one that says the same
+  const edited = await p.load({ language: "vi", format: "i18next", data: { beds_other: "{{count}} luống của {{who}}", hello: "Chào {{name}}" } });
+  assert.deepEqual([edited.updated, edited.unchanged], [1, 1]);
+  assert.equal((await p.texts("vi")).beds, "{count, plural, other {{count} luống của {who}}}");
+});
+
 test("the length limit of a string comes from the file, for whoever may edit, and goes back into it", async () => {
   const p = await project("format-limits", ["vi"]);
   await p.set("en", { a: "A", b: "B", c: "C" });
@@ -314,6 +357,11 @@ test("data over 10 MB answers 413, and data of the wrong kind 400", async () => 
   assert.deepEqual((await p.refused("import", { language: "en", format: "xlsx", data: "not base64!" })).slice(0, 2), [400, "validation"]);
   assert.match((await p.refused("import", { language: "en", format: "xlsx", data: {} }))[3], /base64/);
   assert.match((await p.refused("import", { language: "en", format: "resx", data: {} }))[3], /must be a string/);
+  // an object with too many groups in each other is refused for that, whatever it measures
+  for (const depth of [102, 3000]) {
+    const { status, body } = await api(`${p.at}/import`, { method: "POST", raw: `{"language":"en","format":"json","data":${'{"a":'.repeat(depth)}"x"${"}".repeat(depth)}}` });
+    assert.deepEqual([status, body.error.code, /100 deep/.test(body.error.message)], [400, "validation", true], String(depth));
+  }
   assert.match((await p.refused("import", { language: "en", format: "toml", data: "" }))[3], /format must be one of: json, .*apple-xliff/);
 });
 

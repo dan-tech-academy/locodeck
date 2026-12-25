@@ -4,6 +4,7 @@
 import { formsOf } from "../qa.ts";
 import { QUANTITIES, Unfit, hasCases, reasonOf, refusal } from "../mobile/shared.ts";
 import type { FileStrings, LeftOut } from "../mobile/shared.ts";
+import { err } from "../util.ts";
 import { pluralFrom, pluralTo, sameText, toIcu } from "./placeholders.ts";
 import type { Notation } from "./placeholders.ts";
 import { leavesFile, sourceIn, textIn } from "./types.ts";
@@ -50,7 +51,7 @@ export type Dialect = {
 // ---------- the strings in it ----------
 
 type Part = { value: Value; member: Member | null };
-type Unit = { key: string; kind: "text" | "plural" | "ordinal"; text: string; parts: Map<string, Part>; group: Value; inList: boolean };
+type Unit = { key: string; kind: "text" | "plural" | "ordinal"; text: string; parts: Map<string, Part>; group: Value; inList: boolean; earlier: Member[] };
 type Strings = { units: Map<string, Unit>; reasons: Map<string, string>; known: Set<string>; places: Map<string, Value> };
 
 const PLURAL_NAME = /^([^]+)_(zero|one|two|few|many|other)$/;
@@ -69,7 +70,10 @@ function stringsOf(root: Value, dialect: Dialect, language: string, isKey: (key:
   const places = new Map<string, Value>();
 
   const add = (key: string, kind: Unit["kind"], parts: Unit["parts"], group: Value, inList: boolean) => {
-    if (units.has(key)) reasons.set(key, AGAIN);
+    // of a name that stands twice the last one counts, and the ones before it go with it
+    const before = units.get(key);
+    const earlier = before ? [...before.earlier, ...[...before.parts.values()].flatMap(({ member }) => member ?? [])] : [];
+    if (before) reasons.set(key, AGAIN);
     known.add(key);
     try {
       for (const part of parts.values()) if ((part.value.text?.length ?? 0) > MAX_TEXT) throw new Unfit("is too long for a text");
@@ -79,7 +83,7 @@ function stringsOf(root: Value, dialect: Dialect, language: string, isKey: (key:
       const reason = refusal(key, text);
       if (reason) throw new Unfit(reason);
       if (reasons.get(key) !== AGAIN) reasons.delete(key);
-      units.set(key, { key, kind, text, parts, group, inList });
+      units.set(key, { key, kind, text, parts, group, inList, earlier });
     } catch (e) {
       units.delete(key);
       reasons.set(key, reasonOf(e));
@@ -179,6 +183,10 @@ const inOrder = (names: Iterable<string>) => [...names].sort((a, b) => QUANTITIE
 export function changesFor(root: Value, dialect: Dialect, task: Task): { changes: Changes; leftOut: LeftOut[]; total: number } {
   const { notation } = dialect;
   const { strings, language, base } = task;
+  // the texts would stand beside the groups, and nothing would read both
+  if (dialect.flat && root.members!.some((m) => m.value.members?.length)) {
+    throw err(400, "validation", "data has groups of strings, and this format has none. Name the format that has them, or take the file away to begin a new one");
+  }
   const { units, reasons, known, places } = stringsOf(root, dialect, language, (key) => strings.has(key));
   const changes: Changes = { texts: new Map(), gone: new Set(), added: [], appended: [] };
   const leftOut: LeftOut[] = [];
@@ -230,14 +238,14 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
         const current = () => new Map([...parts].map(([name, part]) => [name, part.value.text!]));
         update(unit, text === unit.text ? current() : partsFor(unit, text));
         total++;
-      } else if (unit.text && leavesFile(task, key) && !reasons.has(key)) {
+      } else if (unit.text && leavesFile(task, key) && (reasons.get(key) ?? AGAIN) === AGAIN) {
         if (unit.inList) throw new Unfit("has no text, and the items of a list keep their places");
         const used = [...parts.values()].find((part) => part.value.used)?.value.used;
         if (used) throw new Unfit(`has no text, and other strings of the file use it as &${used}`);
         // an alias can go, and what a group takes over from another one cannot
         const lentBy = [...parts.values()].find(({ value: { shared } }) => shared && shared.own !== "replace")?.value.shared;
         if (lentBy) throw new Unfit(`has no text, and is a copy of &${lentBy.name} in the file`);
-        for (const { member } of parts.values()) changes.gone.add(member!);
+        for (const member of [...unit.earlier, ...[...parts.values()].map((part) => part.member!)]) changes.gone.add(member);
       }
     } catch (e) {
       leave(key, reasonOf(e));

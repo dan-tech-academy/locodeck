@@ -73,17 +73,19 @@ A plural is one text in ICU form, whatever file it comes from:
 |---|---|---|
 | `i18next` | `item_one` and `item_other`, or `item_ordinal_one` for "1st" | `{{name}}`, which is `{name}` in locodeck |
 | `rails-yaml` | A group with `one`, `other` and so on | `%{name}`, which is `{name}` in locodeck |
-| `po` | `msgid_plural` with `msgstr[0]`, `msgstr[1]` in the order of `Plural-Forms` | Such as `%d` and `%(name)s`, kept as they are |
+| `po` | `msgid_plural` with `msgstr[0]`, `msgstr[1]` in the order of `Plural-Forms` | Such as `%s` and `%(name)s`, kept as they are. The `%d` of a plural is `#` in locodeck. |
 | `android-xml`, `compose-xml` | `<plurals>` | Such as `%1$s`, kept as they are |
 | `ios-stringsdict`, `xcstrings`, `apple-xliff` | A text for each form | Such as `%@` and `%lld`, kept as they are |
 | `arb` | ICU | `{name}` |
 | `json`, `flat-json`, `yaml`, `flat-yaml`, `properties`, `resx`, `csv`, `xlsx`, `xliff` | None of their own: the ICU text stands in the file | Such as `{0}`, kept as they are |
 
-The formats in the first five rows have no place for a `select` or a plural with an `offset`, so these are left out.
+The formats in the first five rows have no place for a `select` or a plural with an `offset`. A PO file gets the ICU text in `msgstr`, and the others leave it out.
+
+A plural that comes back in the words of the file and says the same counts as unchanged. So a pull and a push without an edit keep every approval.
 
 ## JSON, CSV, PO and XLIFF
 
-- JSON: every value is a text or another object. Lists and numbers are refused. With the keys `nav` and `nav.map`, an export has both side by side: `{"nav": "...", "nav.map": "..."}`.
+- JSON: every value is a text or another object. Lists and numbers are refused. With the keys `nav` and `nav.map`, a new file has both side by side: `{"nav": "...", "nav.map": "..."}`. A file that has the group `nav` already leaves the text `nav` out and names it.
 - CSV: the first row names the columns, and quoting is as in RFC 4180. Columns with other names are ignored and stay in your file.
 - PO: a `msgctxt` is part of the key, as in `menu␄Open`, and is written back.
 - XLIFF: inline tags such as `<x id="1"/>` stay in the text. An empty `<target>` clears the text. In a file of the base language, a unit without a `<target>` takes its `<source>` as the text. `maxwidth` with `size-unit="char"` is the [limit of the string](/docs/review-and-qa#a-limit-for-a-string). A 2.x file is refused.

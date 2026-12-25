@@ -67,7 +67,14 @@ What the routes, the CLI, the MCP server and the dashboard keep to, so that they
 - `xlsx` comes as bytes from `GET`, and as base64 with `encoding: "base64"` from `POST`. For the others `encoding` is `"text"`.
 - `left_out` as today: `[{ key, language, reason }]`.
 
-What a client of 0.9.0 sends keeps its answer, apart from the 413 and a PO file with a broken line.
+What a client of 0.9.0 sends keeps its answer, apart from the 413, a PO file with a broken line and a plural in a PO file, which has `msgid_plural` now.
+
+Settled in the review before the release:
+
+- A message that gettext has no forms for (`select`, `offset`, `=0`) stands in `msgstr` as ICU, as in 0.9.0. The `%d` of a plural is `#` in the project; a number with a name keeps it.
+- An import counts a text as unchanged when the project's own text, written into that file, reads as the same. So a pull and a push without an edit take back no approval, in every format with words of its own for plurals and placeholders.
+- Names that a key had (deleted, deleted for good, renamed, moved) leave the files for 30 days: `trashed_keys` and `former_names` together. A key that can only read gets this as well, since it could read those names while they were in use.
+- A CSV file is written as the texts are, also where a cell begins with `=`. The page about CSV says so and names Excel workbooks, whose cells are texts.
 
 CLI: `push` and `pull` take every format. Where the files of a format usually are:
 

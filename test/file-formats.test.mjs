@@ -21,7 +21,7 @@ async function read(id, data, language = "en", base = "en") {
 
 // Writes a project given as { language: { key: text } } into a file, with notes, namespaces and limits by
 // key, and with the file of the base language as `source`.
-async function write(id, data, project, languages = ["en"], { base = "en", notes = {}, spaces = {}, limits = {}, source = null, namespace } = {}) {
+async function write(id, data, project, languages = ["en"], { base = "en", notes = {}, spaces = {}, limits = {}, source = null, namespace, deleted } = {}) {
   const strings = new Map();
   for (const [language, texts] of Object.entries(project)) {
     for (const [key, text] of Object.entries(texts)) {
@@ -29,7 +29,7 @@ async function write(id, data, project, languages = ["en"], { base = "en", notes
       if (text) strings.get(key).texts[language] = text;
     }
   }
-  const file = await fileFormat(id).write(data, [...strings.values()], languages, base, { source, namespace });
+  const file = await fileFormat(id).write(data, [...strings.values()], languages, base, { source, namespace, deleted });
   return { ...file, reasons: reasonsOf(file.leftOut) };
 }
 
@@ -444,6 +444,73 @@ test("po: contexts, notes, the fuzzy flag and the header", async () => {
   assert.match((await write("po", python, { en: { "%(n)d bed": "{n, plural, one {# of # bed} other {# beds}}" } })).data, /msgstr\[0\] "%\(n\)d of %\(n\)d bed"/);
 });
 
+const gone = (...keys) => ({ deleted: keys.map((key) => ({ key, namespace: "default" })) });
+
+test("po: a string that is new takes the place of the last one, whatever follows it", async () => {
+  const project = { en: { a: "A", neu: "New" }, vi: { a: "Á", neu: "Mới" } };
+  for (const newline of ["\n", "\r\n"]) {
+    for (const [last, rest] of [["\n", ""], ["", ""], ["\n", '\n#~ msgid "past"\n#~ msgstr "x"\n'], ["\n", '#~ msgid "past"\n#~ msgstr "x"\n'], ["\n", "\n# the end\n"], ["\n", "\n\n# the end"]]) {
+      const data = `msgid ""\nmsgstr ""\n"Language: vi\\n"\n\nmsgid "a"\nmsgstr "Á"\n\nmsgid "old"\nmsgstr "Cũ"${last}${rest}`.replaceAll("\n", newline);
+      const written = await write("po", data, project, ["vi"], gone("old"));
+      const found = await read("po", written.data, "vi");
+      assert.deepEqual([found.texts, found.reasons], [project.vi, {}], JSON.stringify(rest));
+      for (const line of rest.split("\n").filter(Boolean)) once(written.data, line);
+      if (rest) assert.match(written.data, /"Mới"(?:\r?\n){2,3}#/);
+      else assert.ok(written.data.endsWith(`"Mới"${newline}`), JSON.stringify(written.data));
+    }
+  }
+  // the only entry of a file
+  assert.equal((await write("po", '# top\nmsgid "old"\nmsgstr "Cũ"\n', { vi: { neu: "Mới" } }, ["vi"], gone("old"))).data, 'msgid "neu"\nmsgstr "Mới"\n');
+});
+
+test("po: the number of a plural is a # here, and a message that gettext has no forms for stands as it is", async () => {
+  const texts = {
+    files: "{count, plural, one {# file} other {# files}}",
+    zero: "{n, plural, =0 {none} one {# file} other {# files}}",
+    who: "{who, select, she {her file} other {their file}}",
+    more: "{n, plural, offset:1 one {you and # more} other {you and # others}}",
+  };
+  const fresh = await write("po", null, { en: texts });
+  assert.deepEqual(fresh.reasons, {});
+  assert.deepEqual((await read("po", fresh.data)).texts, texts);
+  once(fresh.data, 'msgid "files"\nmsgid_plural "%d files"\nmsgstr[0] "%d file"\nmsgstr[1] "%d files"');
+  assert.equal((await write("po", fresh.data, { en: texts })).data, fresh.data);
+  // a translation needs no case for 0 to go into the file, and one text of a message changes in its place
+  const vi = { files: "{count, plural, other {# tệp}}", zero: "{n, plural, other {# tệp}}", who: "{who, select, other {tệp}}" };
+  const theirs = await write("po", null, { en: texts, vi }, ["vi"]);
+  assert.deepEqual([theirs.reasons, (await read("po", theirs.data, "vi")).texts], [{}, vi]);
+  assert.deepEqual((await read("po", (await write("po", theirs.data, { en: texts, vi: { ...vi, zero: texts.zero } }, ["vi"])).data, "vi")).texts, { ...vi, zero: texts.zero });
+  // the number has a name in the code, there are several, or a quote before it would hide it
+  const kept = async (one, other) => (await read("po", `msgid "k"\nmsgid_plural "${other}"\nmsgstr[0] "${one}"\nmsgstr[1] "${other}"\n`)).texts.k;
+  assert.equal(await kept("%(n)d bed", "%(n)d beds"), "{count, plural, one {%(n)d bed} other {%(n)d beds}}");
+  assert.equal(await kept("%d bed in %d", "%d beds in %d"), "{count, plural, one {%d bed in %d} other {%d beds in %d}}");
+  assert.equal(await kept("a bed", "%d beds"), "{count, plural, one {a bed} other {# beds}}");
+  assert.equal(await kept("#1 of %d", "all of %d"), "{count, plural, one {'#'1 of #} other {all of #}}");
+});
+
+// ---------- JSON and tables ----------
+
+test("json: a name that stands twice goes as a whole", async () => {
+  assert.equal((await write("json", '{"a":"1","a":"2","b":"3"}', { en: { b: "3" } }, ["en"], gone("a"))).data, '{"b":"3"}');
+  assert.equal((await write("json", '{\n  "a": "1",\n  "b": "3",\n  "a": "2"\n}\n', { en: { b: "3" } }, ["en"], gone("a"))).data, '{\n  "b": "3"\n}\n');
+});
+
+test("json: the file of the base language is asked for its names alone", async () => {
+  const project = { en: { a: "A" }, vi: { a: "Á" } };
+  const source = '{"version":3,"list":["x"],"a":"A","b":{"c":"C"}}';
+  // "old" has left the code, and nobody has pushed "b.c" yet
+  assert.equal((await write("json", '{"a":"Cũ","old":"x","b":{"c":"Xê"}}', project, ["vi"], { source })).data, '{"a":"Á","b":{"c":"Xê"}}');
+  for (const wrong of ["[]", "{", '"a"']) await assert.rejects(write("json", '{"a":"x"}', project, ["vi"], { source: wrong }), /source, the file of the base language/);
+});
+
+test("a file with groups is none of a flat format, and nothing is written into it", async () => {
+  const project = { en: { b: "B", "home.title": "T2" } };
+  await assert.rejects(write("flat-json", '{"b":"B","home":{"title":"T"}}', project), (e) => e.status === 400 && /groups/.test(e.message));
+  await assert.rejects(write("flat-yaml", "b: B\nhome:\n  title: T\n", project), (e) => e.status === 400 && /groups/.test(e.message));
+  // what it leaves alone may be anything else
+  assert.equal((await write("flat-json", '{"b":"X","version":3}', { en: { b: "B" } })).data, '{"b":"B","version":3}');
+});
+
 // ---------- XLIFF ----------
 
 test("xliff: a file changes in its targets, and the source is not taken for a translation", async () => {
@@ -697,6 +764,12 @@ test("too many strings, cells and forms are refused", async () => {
   await inTime("csv", () => refused("csv", `key,en\na${fill(",")}`, /500,000 cells/));
   await inTime("csv", () => refused("csv", `key,en\na,"${fill('""')}`, /never closed/));
   await inTime("plural forms", async () => assert.match(await bed(`nplurals=2; plural=${"n+".repeat(100_000)}n;`, ["A", "B"], "en"), /Plural-Forms/));
+  // each new row of a table is as wide as its first one
+  const strings = { en: Object.fromEntries(many((i) => [`k${i}`, "v"], 2000)) };
+  for (const width of [60_000, 490_000]) {
+    await inTime("a wide table", () => assert.rejects(write("csv", `key,en${",".repeat(width)}\n`, strings), (e) => e.status === 413 && /5,000,000 cells/.test(e.message)));
+  }
+  assert.equal((await write("csv", `key,en${",".repeat(100)}\n`, strings)).total, 2000);
   await inTime("a long text", async () => assert.match((await read("i18next", JSON.stringify({ a: fill("{{x}} ") }))).reasons.a, /too long/));
 });
 
@@ -753,6 +826,16 @@ test("xlsx: a ZIP that unpacks without end, lies about its sizes or is damaged i
   await inTime("far cells", async () => assert.deepEqual((await read("xlsx", far)).texts, { k: "far" }));
   const cells = await sheetOf(`<row r="1"><c r="A1" t="str"><v>key</v></c><c r="B1" t="str"><v>en</v></c></row>${'<row><c t="str"><v>k</v></c><c><v>1</v></c></row>'.repeat(260_000)}`);
   await inTime("many cells", () => refused("xlsx", cells, /elements|cells/));
+  // one text that many cells name
+  const lent = (count, text) =>
+    sheetOf(`<row><c t="str"><v>key</v></c><c t="str"><v>en</v></c></row>${Array.from({ length: count }, (_, i) => `<row><c t="str"><v>k${i}</v></c><c t="s"><v>0</v></c></row>`).join("")}`, `<si><t>${text}</t></si>`);
+  const long = await lent(2000, "{x} ".repeat(1_000_000));
+  await inTime("a text longer than a cell", async () => {
+    const { entries, unread } = await read("xlsx", long);
+    assert.deepEqual([entries.length, unread.length, unread[0].reason], [0, 2000, "has more than 32,767 characters, which is what a cell of Excel holds"]);
+  });
+  const many = await lent(2000, "{x} ".repeat(8000));
+  await inTime("many long texts", () => refused("xlsx", many, /20,000,000 characters/));
 });
 
 test("2,000 strings go into a file and out of it in a moment", async () => {

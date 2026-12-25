@@ -173,7 +173,7 @@ test("a language that is deleted goes out of the trash too", async () => {
 const { bulkRoutes } = NO_SQLITE ? {} : await import("../worker/routes/bulk.ts");
 const { catalogRoutes } = NO_SQLITE ? {} : await import("../worker/routes/catalog.ts");
 const { trashRoutes } = NO_SQLITE ? {} : await import("../worker/routes/trash.ts");
-const { deleteNotedImages, deleteProjects, purgeTrash } = NO_SQLITE ? {} : await import("../worker/deletion.ts");
+const { deleteNotedImages, deleteProjects, forgetFormerNames, namesOutOfUse, purgeTrash } = NO_SQLITE ? {} : await import("../worker/deletion.ts");
 const { deleteAccountHandler } = NO_SQLITE ? {} : await import("../worker/account.ts");
 const { hashPassword } = NO_SQLITE ? {} : await import("../worker/auth.ts");
 const { countWords, recountWords } = NO_SQLITE ? {} : await import("../worker/plans.ts");
@@ -325,6 +325,12 @@ test("a big trash is emptied at once for whoever looks, and the hourly job does 
   assert.equal(counts(db, TRASH).trashed_keys, 6000);
   assert.deepEqual((await ok(db, trashRoutes, "POST", "/trash/restore", { ids: ["k8000"] })).restored, []);
   assert.deepEqual([await purgeTrash(db), await purgeTrash(db), await purgeTrash(db), await purgeTrash(db)], [2000, 2000, 2000, 0]);
+  // their names are known for as long as they would have been in the trash
+  assert.equal((await namesOutOfUse(db, "project-1", null)).length, 8000);
+  await forgetFormerNames(db);
+  assert.equal((await namesOutOfUse(db, "project-1", "default")).length, 8000);
+  await forgetFormerNames(db, Date.now() + 31 * 86_400_000);
+  assert.equal((await namesOutOfUse(db, "project-1", null)).length, 0);
 });
 
 test("undoing a deletion ends when the trash was emptied since, and brings back what was deleted after that", { skip: NO_SQLITE }, async () => {
