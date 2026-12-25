@@ -53,7 +53,7 @@ When the key does not say enough, write [a comment](/docs/comments) on the strin
 
 ## History
 
-Each text keeps its history. Press History in an open text to see the last 50 changes, each with the old and the new text, the time and who made it: a person, AI, [the memory](/docs/translation-memory), an API key or a connected app. An approval is an entry too. A text of AI also says [what was read for it](/docs/ai-translation#what-ai-reads), such as two pictures and the note of the language.
+Each text keeps its history. Press History in an open text to see the last 50 changes, each with the old and the new text, the time and who made it: a person, AI, [the memory](/docs/translation-memory), an API key or a connected app. An approval is an entry too. A text of AI also names its model and says [what was read for it](/docs/ai-translation#what-ai-reads), such as two pictures and the note of the language.
 
 The names of people show only to someone who is signed in. An API key sees that a person made the change, without the name.
 

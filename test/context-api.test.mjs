@@ -114,7 +114,7 @@ const contextOf = async (db, key, language) => (await history(db, key, language)
 // what the model was told about a string when it looked at the draft
 const entryOf = (ai, key) => ai.looks.flatMap(({ entries }) => entries).find((it) => it.key === key);
 const used = (db) => db.sqlite.prepare("SELECT used FROM usage_daily WHERE metric = 'mt_chars'").get()?.used ?? 0;
-const NOTHING = { pictures: 0, near: [], earlier: false, memory: 0, note: false, about: true, description: false, terms: 0 };
+const NOTHING = { model: "@cf/google/gemma-4-26b-a4b-it", pictures: 0, near: [], earlier: false, memory: 0, note: false, about: true, description: false, terms: 0 };
 
 // ---------- the note of a language ----------
 
@@ -451,5 +451,5 @@ test("the history says what AI read, and has nothing for other texts", options, 
   await ok(db, "PUT", "/translations", { key: "pay", language: "vi", text: "Trả bằng Wallet" });
   const [mine, ai] = await history(db, "pay");
   assert.equal(mine.context, null);
-  assert.deepEqual(ai.context, { pictures: 1, near: ["back"], earlier: false, memory: 0, note: true, about: true, description: true, terms: 1 });
+  assert.deepEqual(ai.context, { ...NOTHING, pictures: 1, near: ["back"], note: true, description: true, terms: 1 });
 });

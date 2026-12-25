@@ -32,7 +32,7 @@ Pick Localize (localizejs.com) when you want a whole website or web app translat
 | 20 people, 100,000 words | $180 a month or $1,512 a year on Plus | From $25,000 a year, by quote |
 | What counts | Words stored and people | Content volume, page views, languages, projects and more |
 | How texts get in | String files, CLI, API or typing | A script on your pages, files, CLI or API |
-| AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Claude, GPT and DeepL, with a quality score |
+| AI translation | Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | Claude, GPT and DeepL, with a quality score |
 | Human translators | No | Yes, billed separately |
 | MCP server | 37 tools | None found in its docs |
 | In-context editing | On your live site with [the React package](/docs/react), or on texts you mark with `data-lk` | On-Page Editor on your live site |

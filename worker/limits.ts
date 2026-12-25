@@ -9,7 +9,7 @@
 import type { Context } from "hono";
 import type { Actor } from "./auth.ts";
 import { limitedAddress } from "./client-address.ts";
-import { TooLate } from "./translate.ts";
+import { CLAUDE, TooLate, type TranslationAi } from "./translate.ts";
 import type { Bindings, RateLimiter, Variables } from "./types.ts";
 import { ApiError } from "./util.ts";
 
@@ -123,10 +123,10 @@ export async function chargeWork(c: Ctx, units: number): Promise<void> {
 
 // ---------- daily limits of AI translation: D1 table usage_daily ----------
 
-// Characters of source text sent to Workers AI per UTC day: for each account, counted for the owner of
-// the project whoever translates, and for the whole instance. The first keeps one account from using up
-// the second, which bounds what Workers AI can cost.
-export const DEFAULT_ACCOUNT_MT_DAILY_CHARS = 600_000;
+// Characters of source text sent to AI per UTC day: for each account, counted for the owner of the project
+// whoever translates, and for the whole instance. The first keeps one account from using up the second, which
+// bounds what AI can cost.
+export const DEFAULT_ACCOUNT_MT_DAILY_CHARS = 3_000_000;
 export const DEFAULT_MT_DAILY_CHARS = 6_000_000;
 
 // A daily limit from a var: a whole number of at least 0, or the default when unset or invalid.
@@ -169,7 +169,7 @@ const nextUtcMidnight = (now: Date) =>
 export type DailyTotal = { metric: string; limit: number };
 
 /**
- * The statement that adds `amount` to all of these totals of today, or to none (no changes) where it does
+ * The statement that adds `amount` to all of these totals of today, or to none (no rows come back) where it does
  * not fit one of the limits. Requests that race cannot pass a limit together.
  */
 export const addToday = (db: D1Database, totals: DailyTotal[], amount: number, now = new Date()): D1PreparedStatement =>
@@ -180,7 +180,8 @@ export const addToday = (db: D1Database, totals: DailyTotal[], amount: number, n
        WHERE NOT EXISTS (
          SELECT 1 FROM json_each(?3) l LEFT JOIN usage_daily u ON u.day = ?1 AND u.metric = json_extract(l.value, '$.metric')
          WHERE COALESCE(u.used, 0) + ?2 > json_extract(l.value, '$.limit'))
-       ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
+       ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used
+       RETURNING metric, used`,
     )
     .bind(utcDay(now), amount, JSON.stringify(totals));
 
@@ -200,8 +201,8 @@ export const today = (now = new Date()): string => utcDay(now);
 /** Counts a comment that is written or changed, and refuses it with 429 past the day's number. */
 export async function chargeComment(db: D1Database, actor: Actor, now = new Date()): Promise<void> {
   const metric = `comments:user:${actingAccount(actor)}`;
-  const counted = await addToday(db, [{ metric, limit: COMMENTS_A_DAY }], 1, now).run();
-  if (counted.meta.changes) return;
+  const { results } = await addToday(db, [{ metric, limit: COMMENTS_A_DAY }], 1, now).all();
+  if (results.length) return;
   const whose = actor.type === "user" ? "Your account" : "The account that owns this project";
   const resets = nextUtcMidnight(now);
   throw tooManyRequests(
@@ -226,7 +227,8 @@ type Scope = "account" | "instance";
 export type MtQuota = { limit: number; used: number; resets_at: string };
 // `scope` is whose limit it is
 export type MtAllowance = MtQuota & { scope: Scope };
-export type MtReservation = { day: string; metrics: string[]; chars: number };
+// `claude` says whether the day has anything left for the dearer model
+export type MtReservation = { day: string; limits: DailyTotal[]; chars: number; claude: boolean };
 
 const mtLimits = (env: Bindings, ownerId: string): { scope: Scope; metric: string; limit: number }[] => [
   { scope: "account", metric: `mt_chars:user:${ownerId}`, limit: dailyLimit(env.ACCOUNT_MT_DAILY_CHAR_LIMIT, DEFAULT_ACCOUNT_MT_DAILY_CHARS) },
@@ -258,18 +260,19 @@ export async function mtAllowance(env: Bindings, ownerId: string, now = new Date
 export async function reserveMt(env: Bindings, ownerId: string, chars: number, now = new Date()): Promise<MtReservation | null> {
   const day = utcDay(now);
   const limits = mtLimits(env, ownerId);
-  const metrics = limits.map((l) => l.metric);
-  if (chars < 1) return { day, metrics, chars: 0 };
-  const res = await addToday(env.DB, limits, chars, now).run();
-  return (res.meta?.changes ?? 0) > 0 ? { day, metrics, chars } : null;
+  if (chars < 1) return { day, limits, chars: 0, claude: false };
+  const { results } = await addToday(env.DB, limits, chars, now).all<{ metric: string; used: number }>();
+  if (!results.length) return null;
+  const claude = limits.every(({ metric, limit }) => results.find((it) => it.metric === metric)!.used <= limit * CLAUDE_PART);
+  return { day, limits, chars, claude };
 }
 
 // Changes the count of a day by `chars`: below 0 for what goes back.
-async function correctMt(env: Bindings, { day, metrics }: MtReservation, chars: number): Promise<void> {
+async function correctMt(env: Bindings, { day, limits }: MtReservation, chars: number): Promise<void> {
   if (!chars) return;
   try {
     await env.DB.prepare("UPDATE usage_daily SET used = max(0, used + ?) WHERE day = ? AND metric IN (?, ?)")
-      .bind(chars, day, ...metrics)
+      .bind(chars, day, ...limits.map(({ metric }) => metric))
       .run();
   } catch {
     // the counts stay a little wrong until the day ends; nothing else depends on them
@@ -279,30 +282,68 @@ async function correctMt(env: Bindings, { day, metrics }: MtReservation, chars: 
 // The model reads more than the text: how to translate, the key and its description, the words of the
 // glossary, and all of it again when an answer was wrong. For ordinary texts that comes to fewer tokens
 // than these for each character. A second look with pictures, near strings and memory takes a short text to about
-// two and a half times as many. A token it writes costs as much as three that it reads. What costs more counts for
-// as many characters as it costs, or the limits would not bound the bill: at these numbers 1,000,000 characters
-// are about $0.80.
+// two and a half times as many, and one that Claude looks at to many times more. What costs more counts for as
+// many characters as it costs, or the limits would not bound the bill: at these numbers 1,000,000 characters are
+// about $0.80.
 const READ_TOKENS_PER_CHAR = 8;
-const READ_TOKENS_PER_WRITTEN = 3;
+// How many tokens that Gemma reads ($0.10 for a million) one token costs as much as.
+const GEMMA_PRICE = { read: 1, written: 3 };
+const CLAUDE_PRICE = { read: 20, written: 100 };
+// Claude has the last word until this part of a daily limit is used. The rest is for Gemma alone, which does with
+// it many times as many texts, so that no text stays missing because the dear model used up the day.
+const CLAUDE_PART = 0.8;
+
+type Usage = Partial<Record<"prompt_tokens" | "completion_tokens" | "input_tokens" | "output_tokens", number>>;
+const asChars = (tokens: number): number => Math.ceil(tokens / READ_TOKENS_PER_CHAR);
+// What a call to Claude can come to at most, in characters: all that it may write, most of which it seldom needs.
+function mostOf(input: unknown): number {
+  const { max_tokens } = input as { max_tokens?: number };
+  return asChars((CLAUDE_PRICE.read * JSON.stringify(input).length) / 4 + CLAUDE_PRICE.written * (max_tokens ?? 0));
+}
 
 // Asks the model for what the characters are reserved for. They are used once it was asked, whatever it
 // answered. Only when it failed do they go back, and those that `ask` gives back because it did not get to them.
-export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: Pick<Ai, "run">, giveBack: (chars: number) => void) => Promise<T>): Promise<T> {
+// A call to Claude takes the most that it can cost before it begins, and gives back the rest at its end. So calls
+// that run at the same time cannot pass the limits together, and one that nobody waits for any more stays counted
+// until it ends: it is paid for all the same.
+export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: TranslationAi, giveBack: (chars: number) => void) => Promise<T>): Promise<T> {
   let tokens = 0;
-  const run = async (model: string, input: unknown): Promise<unknown> => {
-    const result = await (env.AI!.run as (model: string, input: unknown) => Promise<unknown>).call(env.AI, model, input);
-    const { usage } = (result ?? {}) as { usage?: { prompt_tokens?: number; completion_tokens?: number } };
-    tokens += (Number(usage?.prompt_tokens) || 0) + READ_TOKENS_PER_WRITTEN * (Number(usage?.completion_tokens) || 0);
+  const call = async (price: typeof GEMMA_PRICE, args: unknown[]): Promise<{ result: unknown; cost?: number }> => {
+    const result = await (env.AI!.run as (...args: unknown[]) => Promise<unknown>).call(env.AI, ...args);
+    const { usage } = (result ?? {}) as { usage?: Usage };
+    const [read, written] = [usage?.prompt_tokens ?? usage?.input_tokens, usage?.completion_tokens ?? usage?.output_tokens];
+    return { result, cost: usage && price.read * (Number(read) || 0) + price.written * (Number(written) || 0) };
+  };
+  const askClaude = async (args: unknown[]): Promise<unknown> => {
+    const most = mostOf(args[1]);
+    const parts = reservation.limits.map(({ metric, limit }) => ({ metric, limit: limit * CLAUDE_PART }));
+    const { results } = await addToday(env.DB, parts, most, new Date(reservation.day)).all();
+    if (!results.length) throw new Error("too little is left of a daily limit");
+    // one that failed costs nothing, and one that does not say what it cost is taken to have cost the most
+    let chars = 0;
+    try {
+      const { result, cost } = await call(CLAUDE_PRICE, args);
+      chars = cost === undefined ? most : asChars(cost);
+      return result;
+    } finally {
+      await correctMt(env, reservation, chars - most);
+    }
+  };
+  const run = async (...args: unknown[]): Promise<unknown> => {
+    if (args[0] === CLAUDE) return askClaude(args);
+    const { result, cost } = await call(GEMMA_PRICE, args);
+    tokens += cost ?? 0;
     return result;
   };
+  const ai = { run, gateway: reservation.claude ? env.AI_GATEWAY : undefined } as TranslationAi;
   let { chars } = reservation;
   try {
-    return await ask({ run } as Pick<Ai, "run">, (unused) => void (chars -= unused));
+    return await ask(ai, (unused) => void (chars -= unused));
   } catch (e) {
     if (!(e instanceof TooLate)) chars = 0;
     throw e;
   } finally {
-    await correctMt(env, reservation, Math.max(chars, Math.ceil(tokens / READ_TOKENS_PER_CHAR)) - reservation.chars);
+    await correctMt(env, reservation, Math.max(chars, asChars(tokens)) - reservation.chars);
   }
 }
 

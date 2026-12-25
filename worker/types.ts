@@ -30,7 +30,10 @@ export type Bindings = {
   DELIVERY_RATE_LIMITER?: RateLimiter;
   // Where those files are served instead of at this instance: the address of the Worker in cdn/
   DELIVERY_URL?: string;
-  // most characters of source text AI translation may send to Workers AI per UTC day, for the projects
+  // The AI Gateway of this Cloudflare account through which Claude has the last word on translations
+  // (worker/translate.ts). Its credits pay for that. Without one, or without credits, Workers AI does it all.
+  AI_GATEWAY?: string;
+  // most characters of source text AI translation may send to the model per UTC day, for the projects
   // of each account and for the instance
   ACCOUNT_MT_DAILY_CHAR_LIMIT?: string | number;
   MT_DAILY_CHAR_LIMIT?: string | number;

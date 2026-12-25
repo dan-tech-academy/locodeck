@@ -20,7 +20,7 @@ One Cloudflare Worker serves the dashboard, the REST API, the MCP server, the CL
 |---|---|---|
 | D1 | Accounts, projects, texts and history | `DB` |
 | R2 | Screenshots, and the files of [deliveries](/docs/delivery) | `SCREENSHOTS` |
-| Workers AI | Nothing. It translates, looks at screenshots and reads for spelling with `@cf/google/gemma-4-26b-a4b-it`. | `AI` |
+| Workers AI | Nothing. It translates, looks at screenshots and reads for spelling with `@cf/google/gemma-4-26b-a4b-it`. [Claude](#give-claude-the-last-word) is asked through it too, if you turn that on. | `AI` |
 | Email Sending | Nothing. It sends login codes, reset links and emails about comments. | `EMAIL` |
 | Static assets | The dashboard and the SDK | `ASSETS` |
 
@@ -198,14 +198,31 @@ The sign-up form then shows the check, also on the page where a connected app as
 
 `GET /v1/auth/config` says whether the check is on. Turnstile's test keys do not work here: they answer for the host `example.com` and without an action. Try it with the real keys.
 
+## Give Claude the last word
+
+AI translation works without this: Gemma on Workers AI writes a draft and looks at it again. With an AI Gateway, Claude Sonnet 5.6 does the second look instead. You need no account with Anthropic, since Cloudflare bills it from credits that you load first.
+
+1. In the Cloudflare dashboard, open AI, AI Gateway and create a gateway, for example `default`.
+2. In its settings, turn on Zero Data Retention, turn off the logs and leave caching off. The privacy page of your instance says that nobody keeps the texts, and otherwise that is not true.
+3. Under Credits Available, choose Manage and load credits. This takes a credit or debit card that is not prepaid. PayPal, Apple Pay and Google Pay do not work here.
+4. Name the gateway under `vars` in `wrangler.jsonc`, and deploy:
+
+```jsonc
+"AI_GATEWAY": "default"
+```
+
+- When the credits run out, translation goes on with Gemma alone, and the Worker's logs say `Claude did not look at …`. AI Gateway can also load credits by itself when few are left.
+- Claude costs [$2 for a million input tokens and $10 for a million output tokens](https://developers.cloudflare.com/ai/models/anthropic/claude-sonnet-5.6/), and Cloudflare adds 5% when you load credits. The [daily limits](#set-the-daily-limits) count it by what it costs. From 80% of a limit on, Gemma works alone. A call holds the most it can cost until it has its answer, 80,000 characters and more, so Claude never gets to work under limits of 100,000 or less.
+- To turn it off, remove the setting and deploy.
+
 ## Set the daily limits
 
 Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it runs. These settings, under `vars` in `wrangler.jsonc`, cap what an instance spends in a day:
 
 | Setting | Default | What it caps |
 |---|---|---|
-| `ACCOUNT_MT_DAILY_CHAR_LIMIT` | 600000 | Characters that AI translates or reads for spelling and grammar in a UTC day for the projects of one account |
-| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of Workers AI in December 2026. `0` in this or the one above turns both off, with 503 `mt_unavailable`. |
+| `ACCOUNT_MT_DAILY_CHAR_LIMIT` | 3000000 | Characters that AI translates or reads for spelling and grammar in a UTC day for the projects of one account |
+| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of December 2026, with Claude or without. `0` in this or the one above turns both off, with 503 `mt_unavailable`. |
 | `ACCOUNT_DAILY_WRITE_LIMIT` | 200000 | Rows that requests for one account write in a UTC day |
 | `DAILY_WRITE_LIMIT` | 1000000 | Rows that all requests write in a UTC day. `0` in this or the one above makes the instance read-only, with 503 `read_only`. |
 | `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |

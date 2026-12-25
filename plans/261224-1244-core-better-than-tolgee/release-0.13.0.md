@@ -2,7 +2,7 @@
 
 Status: in progress with Claude Sonnet 5.6, which the owner chose on 2026-12-25 because Opus costs too much. Part of [plan.md](plan.md), point 2.
 
-On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account has none, so none of them could be called yet.
+On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account has none, so none of them could be called.
 
 ## What was measured
 
@@ -24,15 +24,33 @@ The second look of the live version, with the same questions, on the second set 
 - On the first set, DeepSeek was picked in 60.8% and GLM in 64.8%.
 - Eight pairs of Gemma have no verdict. The set is open, so none of this is the final measure.
 
-## Proposal
+## What was decided
 
-1. Sonnet 5.6 for the second look, DeepSeek V4.1 Flash for the drafts.
-2. An instance without credits, such as a self-hosted one, uses DeepSeek for both.
-3. Measured once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
+1. Gemma keeps the drafts, the pictures and the reading for spelling. Sonnet 5.6 has the second look, at every text that has words.
+2. DeepSeek V4.1 Flash is out, for the drafts and as the model of an instance without credits: Workers AI allows it 20 requests a minute for a whole account, and Gemma 300.
+3. The setting `AI_GATEWAY` turns Claude on. Without it everything works as in 0.12.0, but for the limit of an account in point 5, so an instance that somebody hosts needs nothing new.
+4. Whatever goes wrong with Claude, an answer that nobody can read included, the draft is there. Gemma then looks at the texts that it looked at before. An error of the gateway, such as credits that ran out, ends the calls to Claude for that language of the request and is written to the logs.
+5. The daily limits count Claude by its price, so 6,000,000 characters still stand for about 5 USD. From 80% of a limit on, Gemma works alone. The limit of an account goes from 600,000 to 3,000,000, since Claude would use up the old one after 1,500 to 3,000 short words. A call to Claude takes the most that it can cost before it begins and gives back the rest at its end, so calls that run together cannot pass the limits together.
+6. Anthropic alone gets the texts. A gateway made since 9 December 2026 may also send them to Google or Amazon, which serve Claude too, so each call names Anthropic. Each call also turns the logs off.
+7. The privacy page names Anthropic where the setting is on, and the history of a text names the model that had the last word. Where an answer of Claude was thrown away, that is Gemma.
+8. No text goes without its translation because Claude is slow. Claude begins once all drafts are there, after a save those of all languages, and holds at most five of the six connections of a Worker. The price: in simulation, with 8 seconds for a look, Claude gets to 60 of 100 texts in one call and to all of 50, and to none when a save fills eight languages with forty texts each. How long it really takes decides whether that is enough.
 
-Cost of the second look for 1,000 words, reckoned from the tokens of the live version: Sonnet about 0.16 USD without thinking and 0.31 with twice as many tokens for it, Opus 0.33 and 0.62. A pack of credits sells 1,000 words for 0.60 to 1.00 USD. The 1,000 credits of a new account would cost up to 0.31 USD with Sonnet.
+Cost of the second look for 1,000 words, reckoned from the tokens of the live version: Sonnet about 0.16 USD without thinking and 0.31 with twice as many tokens for it, Opus 0.33 and 0.62. A pack of credits sells 1,000 words for 0.60 to 1.00 USD. The 1,000 credits of a new account would cost up to 0.31 USD with Sonnet. At 5 USD a day that is 15,000 to 30,000 words a day for the whole service.
+
+## State
+
+The code, the tests and the docs are written. Two isolated reviews found defects, which are fixed: the worst lost translations when Claude was slow, let calls at the same time pass the daily limit, and took an answer that nobody could read for a yes to every draft. In the simulations of the second review as many texts are lost with a slow Claude as without Claude. No call to Claude has gone through yet: the account has no credits, and each one ends with 402. So nothing here says how good, how fast or how dear the real thing is.
+
+## Before the release
+
+1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.
+2. The gateway `default`: Zero Data Retention on, logs off, and a spend limit of 5 USD a day as a second bound. See that a call which names an unknown provider fails, or the header does not reach the gateway.
+3. Measure on the open sets: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost.
+4. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
+5. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
+6. The versions, the whole suite, an isolated review, and the rest of a release.
 
 ## Open, for the owner
 
-- Loading credits: a purchase.
-- Whether free accounts get the strong model too. The daily limit of 6,000,000 characters is reckoned for Gemma at about 5 USD, and has to come down for a dearer model.
+- Whether free accounts get Claude too. As written, everybody does.
+- Whether 5 USD a day is still the right bound.

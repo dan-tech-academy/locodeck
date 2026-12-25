@@ -35,7 +35,7 @@ Pick Lokalise when localization is a job of its own in your company, with tasks,
 | Free plan | 20,000 words, 1 person | 14-day trial |
 | What counts | Words stored, in every language | Words processed: first imports, translations and updates |
 | People | $9 each | Translators free; 5 other seats on Explorer, 10 on Growth |
-| AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | GPT, Claude and Gemini with context; Google and DeepL |
+| AI translation | Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | GPT, Claude and Gemini with context; Google and DeepL |
 | MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
 | In-context editing | Every plan | From Growth |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Placeholders, HTML, links, numbers, spelling and grammar |
@@ -76,4 +76,4 @@ Words that are imported for the first time, translated or updated, while words t
 
 ### Is locodeck's AI translation as good as Lokalise's?
 
-That was not measured. locodeck uses one open model, Gemma 4, while Lokalise's Pro AI picks between GPT, Claude and Gemini. Both read your glossary and key descriptions.
+That was not measured. locodeck uses Claude Sonnet 5.6 on a draft of Gemma 4, while Lokalise's Pro AI picks between GPT, Claude and Gemini. Both read your glossary and key descriptions.

@@ -376,7 +376,7 @@ Changing a team or answering an invite needs a personal token, not a project API
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/v1/auth/config` | What the instance has turned on: `{turnstile_site_key, billing, password_reset, email_code, providers, site}` |
+| GET | `/v1/auth/config` | What the instance has turned on: `{turnstile_site_key, billing, password_reset, email_code, providers, claude, site}` |
 | POST | `/v1/auth/signup` | Make an account: `{email, password, name?, turnstile_token?}`. The answer is `{user, token}`. |
 | POST | `/v1/auth/login` | Log in: `{email, password}`. The answer is `{user, token}`. |
 | POST | `/v1/auth/code` | Email a login code: `{email, signup?, name?, turnstile_token?}`. The answer is `{request, expires_in}`, whether an account has the address or not. |

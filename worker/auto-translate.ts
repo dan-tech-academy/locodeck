@@ -11,7 +11,7 @@ import type { MemoryScope } from "./memory/find.ts";
 import { memoryScope } from "./memory/scope.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted, type CreditReservation } from "./plans.ts";
-import { BACKGROUND_CALL_SECONDS, inTime, translateTexts, type LookTurn, type Translated } from "./translate.ts";
+import { BACKGROUND_CALL_SECONDS, CLAUDE_AT_ONCE, inTime, translateTexts, type LookTurn, type Translated } from "./translate.ts";
 import type { Bindings } from "./types.ts";
 import { fireWebhookEvents } from "./webhooks.ts";
 
@@ -121,7 +121,8 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     let wordsUsed = account?.words_used ?? 0;
     let stopped = false;
 
-    const lanes = new Lanes(LANGUAGES_AT_ONCE);
+    // Claude waits for the drafts of all languages, and leaves a connection free, as it does within one language
+    const lanes = new Lanes(LANGUAGES_AT_ONCE, env.AI_GATEWAY ? CLAUDE_AT_ONCE : undefined);
     const passed = () => Date.now() - start;
 
     // The translations of a language, with an empty text where there is none. `drafted` ends its turn: the look at
@@ -138,7 +139,7 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
         try {
           await look(LOOK_END_MS - passed());
         } finally {
-          lanes.give();
+          lanes.give(true);
         }
       };
       return spendMt(env, reservation, (ai) => inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS, inTurn), GIVE_UP_MS - passed()));
@@ -204,23 +205,24 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
   }
 }
 
-// Turns for so many at once. Whoever asks for one with `behind` waits until nobody else does.
+// Turns for so many at once. Whoever asks for one with `behind` waits until nobody else does. Where `apart` says how
+// many of them may have one at a time, they also wait until nobody else has one.
 class Lanes {
   #free: number;
+  #apart?: number;
+  // the turns that are taken, by who took them
+  #taken = { ahead: 0, behind: 0 };
   #waiting: (() => void)[] = [];
   #behind: (() => void)[] = [];
 
-  constructor(free: number) {
+  constructor(free: number, apart?: number) {
     this.#free = free;
+    this.#apart = apart;
   }
 
-  /** Whether there was a turn within `ms`. Every turn that was taken has to be given back. */
+  /** Whether there was a turn within `ms`. Every turn that was taken has to be given back, the way it was taken. */
   async take(ms: number, behind = false): Promise<boolean> {
     if (ms <= 0) return false;
-    if (this.#free) {
-      this.#free--;
-      return true;
-    }
     const line = behind ? this.#behind : this.#waiting;
     return new Promise((resolve) => {
       const go = () => {
@@ -232,13 +234,26 @@ class Lanes {
         resolve(false);
       }, ms);
       line.push(go);
+      this.#next();
     });
   }
 
-  give(): void {
-    const next = this.#waiting.shift() ?? this.#behind.shift();
-    if (next) next();
-    else this.#free++;
+  give(behind = false): void {
+    this.#free++;
+    this.#taken[behind ? "behind" : "ahead"]--;
+    this.#next();
+  }
+
+  #next(): void {
+    while (this.#free) {
+      const first = this.#waiting.shift();
+      const { ahead, behind } = this.#taken;
+      const go = first ?? (this.#apart === undefined || (!ahead && behind < this.#apart) ? this.#behind.shift() : undefined);
+      if (!go) return;
+      this.#free--;
+      this.#taken[first ? "ahead" : "behind"]++;
+      go();
+    }
   }
 }
 

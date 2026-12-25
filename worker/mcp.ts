@@ -912,7 +912,7 @@ const TOOLS: Tool[] = [
   {
     name: "get_translation_history",
     title: "Get translation history",
-    description: "Show who changed a translation and when, newest first, with old and new text. A text of AI has context: what AI had read for it, such as pictures, near keys (near), similar translations from the memory and terms of the glossary.",
+    description: "Show who changed a translation and when, newest first, with old and new text. A text of AI has context: what AI had read for it, such as pictures, near keys (near), similar translations from the memory and terms of the glossary, and which model had the last word (model).",
     scope: "read",
     annotations: read,
     inputSchema: obj({ project: PROJECT, key: KEY, language: LANGUAGE, namespace: NAMESPACE }, ["key", "language"]),

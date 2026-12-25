@@ -1518,6 +1518,16 @@ test("Privacy says what is kept of comments, for how long, and how to stop the e
   assert.doesNotMatch(String(privacy(site, { email_code: false, providers: [] })), /by email too/);
 });
 
+test("Privacy names Anthropic only where Claude reads what AI translates", async () => {
+  const { privacy } = await import("../public/js/views/legal.js");
+  const site = { operator: "Ana Example", contact: "ana@example.com", country: "Portugal" };
+  const [without, withClaude] = [false, true].map((claude) => String(privacy(site, { email_code: false, providers: [], claude })));
+  assert.doesNotMatch(without, /Anthropic|Claude/);
+  assert.match(without, /The model runs at Cloudflare, which trains no AI on them/);
+  assert.match(withClaude, /data-viewer="claude"[^>]*>Anthropic</);
+  assert.match(withClaude, /Claude, at Anthropic, reads all of this but the pictures, of which it gets a short description/);
+});
+
 test("every view loads in Node and has an entry point", async () => {
   const names = readdirSync(new URL("../public/js/views/", import.meta.url)).filter((f) => f.endsWith(".js"));
   assert.ok(names.length > 15, names.join());

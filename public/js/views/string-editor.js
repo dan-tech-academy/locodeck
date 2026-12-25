@@ -24,6 +24,9 @@ const asTyped = (text) => (text || "").replace(/\r\n?/g, "\n");
 
 // ---------- history ----------
 
+// What people call the models that have the last word on a text.
+const MODELS = { "anthropic/claude-sonnet-5.6": "Claude Sonnet 5.6", "@cf/google/gemma-4-26b-a4b-it": "Gemma 4" };
+
 // Who made a change. An app names itself when it registers, so its name is unverified and never
 // stands alone.
 function whoMade(h, me) {
@@ -32,7 +35,8 @@ function whoMade(h, me) {
     const name = String(h.actor_name ?? "").trim();
     return name ? `${name} (connected app)` : "Connected app";
   }
-  return { machine: "AI", memory: "Memory", api_key: "API key" }[h.actor_type] || "Unknown";
+  if (h.actor_type === "machine") return MODELS[h.context?.model] ? `AI (${MODELS[h.context.model]})` : "AI";
+  return { memory: "Memory", api_key: "API key" }[h.actor_type] || "Unknown";
 }
 
 // What AI read for a text besides the text itself, in the order of what helps most. An older text, or one of

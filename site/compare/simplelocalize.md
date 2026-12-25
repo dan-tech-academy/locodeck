@@ -32,7 +32,7 @@ Pick SimpleLocalize when you translate into many languages or have more than a f
 | 5 people, 100,000 words | $45 a month on Plus | $15 a month on Developer, for 2,000 keys |
 | 20 people, 100,000 words | $180 a month on Plus | $39 a month on Team, for 6,000 keys |
 | What counts | Words in every language, and people | Keys, whatever the number of languages |
-| AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
+| AI translation | Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
 | MCP server | 37 tools, sign in or use a key | Every plan, sign in or use a key |
 | In-context editing | [React package](/docs/react) or JavaScript SDK | Chrome extension |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | From Developer: over 30 kinds, with AI fixes |
@@ -72,4 +72,4 @@ Its CLI is. locodeck is open source as a whole, under MIT, and you can host it y
 
 ### Which one has the better AI translation?
 
-That was not measured. SimpleLocalize lets you choose between several models and runs its QA checks on what they write. locodeck uses one open model, Gemma 4, and stores a text only when its placeholders and tags are right. Both can look at screenshots.
+That was not measured. SimpleLocalize lets you choose between several models and runs its QA checks on what they write. locodeck uses Claude Sonnet 5.6 on a draft of Gemma 4, and stores a text only when its placeholders and tags are right. Both can look at screenshots.

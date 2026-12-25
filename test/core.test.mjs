@@ -1727,6 +1727,68 @@ test("a call that costs more than its characters stand for counts for what it co
   assert.equal(await reserveMt(env, "one", 1), null);
 });
 
+test("Claude counts for what it costs, and leaves the last part of a day to Gemma", { skip: NO_SQLITE }, async () => {
+  const env = { DB: database(), ACCOUNT_MT_DAILY_CHAR_LIMIT: 100_000, MT_DAILY_CHAR_LIMIT: 200_000, AI_GATEWAY: "main" };
+  const seen = [];
+  env.AI = { run: async (...args) => (seen.push(args), { usage: { input_tokens: 1000, output_tokens: 200 } }) };
+  const gatewayAt = async (owner, chars) => spendMt(env, await reserveMt(env, owner, chars), async ({ gateway }) => gateway);
+  const used = async (owner) => (await mtAllowance(env, owner)).used;
+
+  const input = { messages: [], max_tokens: 500 };
+  await spendMt(env, await reserveMt(env, "one", 10), (ai) => ai.run("anthropic/claude-sonnet-5.6", input, { gateway: { id: ai.gateway } }));
+  assert.deepEqual(seen, [["anthropic/claude-sonnet-5.6", input, { gateway: { id: "main" } }]]);
+  // 20 times the price of what Gemma reads for a token read, 100 times for one written, and 8 to a character
+  assert.equal(await used("one"), 10 + (20 * 1000 + 100 * 200) / 8, "beside the characters, which the drafts of Gemma are counted by");
+
+  assert.equal(await gatewayAt("one", 74_990), "main", "80,000 of 100,000");
+  assert.equal(await gatewayAt("one", 1), undefined);
+  assert.equal(await gatewayAt("two", 79_999), "main", "160,000 of the 200,000 of the instance");
+  assert.equal(await gatewayAt("three", 1), undefined);
+  delete env.AI_GATEWAY;
+  assert.equal(await gatewayAt("four", 1), undefined);
+});
+
+test("calls to Claude that begin together cannot pass its part of the limits together", { skip: NO_SQLITE }, async () => {
+  const env = { DB: database(), ACCOUNT_MT_DAILY_CHAR_LIMIT: 100_000, AI_GATEWAY: "main" };
+  let asked = 0;
+  env.AI = { run: async () => {
+    asked++;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return { usage: { input_tokens: 1000, output_tokens: 1000 } };
+  } };
+  const refused = [];
+  await Promise.all(Array.from({ length: 30 }, async () => {
+    const reservation = await reserveMt(env, "one", 10);
+    assert.equal(reservation.claude, true, "the day is as good as unused when they begin");
+    await spendMt(env, reservation, (ai) => ai.run("anthropic/claude-sonnet-5.6", { messages: "x".repeat(4000), max_tokens: 2000 }, {}).catch((e) => refused.push(e.message)));
+  }));
+  // each takes about 27,500 ahead, 1,000 tokens read and at most 2,000 written, and comes to 15,000 in the end
+  assert.deepEqual([asked, refused.length, new Set(refused)], [2, 28, new Set(["too little is left of a daily limit"])]);
+  assert.equal((await mtAllowance(env, "one")).used, 2 * 15_000 + 30 * 10);
+});
+
+test("a call to Claude that nobody waits for any more counts, and one that fails costs nothing", { skip: NO_SQLITE }, async () => {
+  const env = { DB: database(), AI_GATEWAY: "main" };
+  const used = async (owner) => (await mtAllowance(env, owner)).used;
+  const input = { messages: "x".repeat(4000), max_tokens: 2000 };
+  const ask = async (owner, model, run) => {
+    env.AI = { run };
+    await spendMt(env, await reserveMt(env, owner, 10), (ai) => Promise.race([ai.run(model, input).catch(() => {}), new Promise((resolve) => setTimeout(resolve, 20))]));
+    return used(owner);
+  };
+  const never = () => new Promise(() => {});
+  const late = await ask("one", "anthropic/claude-sonnet-5.6", never);
+  assert.ok(late > 25_000 && late < 30_000, `${late}: about 1,000 tokens read and all that it may write`);
+  assert.equal(await ask("two", "anthropic/claude-sonnet-5.6", async () => { throw new Error("2021: Insufficient balance"); }), 10);
+  assert.equal(await ask("three", "@cf/google/gemma-4-26b-a4b-it", never), 10);
+  assert.equal(await ask("four", "anthropic/claude-sonnet-5.6", async () => ({ content: [] })), late, "an answer that does not say what it cost");
+  // one that comes too late says it all the same
+  const slow = async () => (await new Promise((resolve) => setTimeout(resolve, 40)), { usage: { input_tokens: 1000, output_tokens: 100 } });
+  assert.equal(await ask("five", "anthropic/claude-sonnet-5.6", slow), late);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(await used("five"), 10 + (20 * 1000 + 100 * 100) / 8);
+});
+
 test("a limit of 0 turns machine translation off, and the error names the setting", { skip: NO_SQLITE }, async () => {
   for (const name of ["ACCOUNT_MT_DAILY_CHAR_LIMIT", "MT_DAILY_CHAR_LIMIT"]) {
     const env = { DB: database(), [name]: 0 };
@@ -1844,11 +1906,11 @@ test("automatic translation stops at the owner's credits, words and characters o
 
   const chars = database();
   automatic(chars);
-  chars.sqlite.prepare("INSERT INTO usage_daily (day, metric, used) VALUES (?, 'mt_chars:user:user-1', 599990)").run(new Date().toISOString().slice(0, 10));
+  chars.sqlite.prepare("INSERT INTO usage_daily (day, metric, used) VALUES (?, 'mt_chars:user:user-1', 2999990)").run(new Date().toISOString().slice(0, 10));
   await save(chars, model(), SOURCES);
   // 10 characters: "one two", and "six" with it
   assert.deepEqual(machineTexts(chars), ["vi a: vi: one two", "vi c: vi: six"]);
-  assert.equal(chars.sqlite.prepare("SELECT used FROM usage_daily WHERE metric = 'mt_chars:user:user-1'").get().used, 600_000);
+  assert.equal(chars.sqlite.prepare("SELECT used FROM usage_daily WHERE metric = 'mt_chars:user:user-1'").get().used, 3_000_000);
 });
 
 test("automatic translation gives back what it holds when the model fails", { skip: NO_ROUTE }, async () => {

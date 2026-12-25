@@ -8,9 +8,9 @@ import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 
 const TERMS_OF = "22 December 2026";
-const PRIVACY_OF = "24 December 2026";
+const PRIVACY_OF = "25 December 2026";
 // the day each was last changed, as the sitemap writes it
-export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-24" };
+export const LEGAL_UPDATED = { "/terms": "2026-12-22", "/privacy": "2026-12-25" };
 
 const fact = (value, gap) => (value ? html`${value}` : html`<mark class="todo">${gap}</mark>`);
 const contactOf = (site) => (/^[^@\s]+@[^@\s]+$/.test(site.contact || "") ? html`<a class="link" href="mailto:${site.contact}">${site.contact}</a>` : fact(site.contact, "contact email"));
@@ -44,15 +44,17 @@ const VIEWERS = [
   ["loco", "locodeck", "peri", "To run the service and see which pages are read, and for nothing else."],
   ["team", "Your team", "lime", "Only in the projects you share."],
   ["cf", "Cloudflare", "amber", "Hosts locodeck, sends its emails, counts page views and runs the AI translation. Your words don’t train it."],
+  ["claude", "Anthropic", "sky", "Its model Claude has the last word on AI translations. Your words don’t train it."],
   ["polar", "Polar", "violet", "Sells the plans and credits."],
   ["rest", "Anyone else", "mint", "No ads, nothing sold."],
 ];
+const viewersOf = ({ claude }) => VIEWERS.filter(([id]) => id !== "claude" || claude);
 const dataOf = ({ providers }) => [
   ["Name", "users", "loco team cf"],
   ["Email", "mail", "loco team cf polar"],
   ...(providers.length ? [[`${names(providers)} account`, "user", "loco cf"]] : []),
-  ["Strings, translations and glossary", "strings", "loco team cf"],
-  ["Edit history", "history", "loco team cf"],
+  ["Strings, translations and glossary", "strings", "loco team cf claude"],
+  ["Edit history", "history", "loco team cf claude"],
   ["Comments", "pencil", "loco team cf"],
   ["Notifications", "mail", "loco cf"],
   ["Screenshots", "image", "loco team cf"],
@@ -73,7 +75,8 @@ function sightOf(viewer, data) {
 const eye = (seen) => icon(seen ? "eye" : "eye-off");
 const says = (seen) => (seen ? ": seen" : ": not seen");
 
-// `ways` are the sign-ins of the instance that need a word here: codes by email, Google and GitHub
+// `ways` are what an instance may have that needs a word here: codes by email, Google and GitHub to sign in
+// with, and Claude for AI translation
 export function privacy(site, ways = { email_code: false, providers: [] }) {
   const doors = ways.providers.length > 0;
   const data = dataOf(ways);
@@ -82,7 +85,7 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
   return html`<section class="hero who l-${first.palette}" data-who>
       ${wave(first.level, "xl")}
       <h1 class="t-hero">Who sees what?</h1>
-      <div class="group group--lang group--wrap" role="group" aria-label="Who">${VIEWERS.map(([id, name]) => html`<button type="button" class="btn btn--lg" data-viewer="${id}" aria-pressed="${String(id === first.id)}">${name}</button>`)}</div>
+      <div class="group group--lang group--wrap" role="group" aria-label="Who">${viewersOf(ways).map(([id, name]) => html`<button type="button" class="btn btn--lg" data-viewer="${id}" aria-pressed="${String(id === first.id)}">${name}</button>`)}</div>
       <ul class="data" aria-label="What locodeck keeps">${data.map(([name, glyph], i) => html`<li class="datum${first.sees[i] ? " is-seen" : ""}">${icon(glyph)}${name}<span data-eye>${eye(first.sees[i])}</span><span class="sr-only" data-says>${says(first.sees[i])}</span></li>`)}</ul>
       <p class="t-title" aria-live="polite" data-note>${first.note}</p>
     </section>
@@ -98,7 +101,7 @@ export function privacy(site, ways = { email_code: false, providers: [] }) {
       ${doors ? clause({ span: 7, palette: "sky", shape: mark("cookie9", "user"), title: `${names(ways.providers)}, if you like.`, big: false, body: html`<p>When you log in that way, locodeck reads only your account id, name, user name and email addresses there. They learn that you came here.</p>` }) : ""}
       ${clause({ span: 5, big: false, palette: "peri", shape: mark("square", "lock"), title: "Passwords and keys are scrambled.", body: html`<p>Only a hash is stored. Nobody can read them back.</p>` })}
       ${clause({ span: doors ? 5 : 7, big: false, palette: "amber", shape: mark("cookie6", "globe"), title: "No cookies.", body: html`<p>Your browser keeps your sign-in, your theme, the last project and languages you opened, and, while you log in or pay, what that step needs.</p>` })}
-      ${clause({ span: doors ? 7 : 6, big: false, palette: "mint", shape: mark("sunny", "sparkle"), title: "What AI reads.", body: html`<p>The text, its key and description, what you say about your app, and the glossary words in the text. The model runs at Cloudflare, which trains no AI on them. Unless the law asks for it, Cloudflare keeps nothing once the answer is out.</p>` })}
+      ${clause({ span: doors ? 7 : 6, big: false, palette: "mint", shape: mark("sunny", "sparkle"), title: "What AI reads.", body: html`<p>The text and what belongs to it: its key, description and screenshots, strings near it, earlier translations, its glossary words, and your notes on the app and the language. ${ways.claude ? "A model at Cloudflare looks at the pictures and writes a draft. Claude, at Anthropic, reads all of this but the pictures, of which it gets a short description, and has the last word. Neither company trains AI on them, or keeps anything once the answer is out, unless the law asks for it." : "The model runs at Cloudflare, which trains no AI on them. Unless the law asks for it, Cloudflare keeps nothing once the answer is out."}</p>` })}
       ${clause({ span: doors ? 4 : 6, big: false, palette: "coral", shape: mark("gem", "search"), title: "Page views are counted.", body: html`<p>Cloudflare Web Analytics notes the page, the one you came from, your country, browser and device, and how fast it all was. Not your account, nor which project you open. locodeck can look back six months.</p>` })}
       ${clause({ span: doors ? 4 : 6, big: false, palette: "violet", shape: mark("clover", "mail"), title: "Comments reach people.", body: html`<p>A comment stays with its string until somebody deletes it, and everyone in the project can read it. Whoever it names or answers hears of it${ways.email_code ? ", by email too. Every such email has a link that stops them, without signing in" : ""}.</p>` })}
       ${clause({ span: doors ? 4 : 6, title: "Who runs this?", body: html`<p>${runBy(site)}<br>${PRIVACY_OF}</p>` })}

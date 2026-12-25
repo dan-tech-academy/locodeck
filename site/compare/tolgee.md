@@ -35,7 +35,7 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 | 5 people, 100,000 words | $45 a month on Plus | $119 a month on Translate |
 | 20 people, 100,000 words | $180 a month on Plus | $119 a month on Translate |
 | What counts | Words in every language, base included | The same |
-| AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
+| AI translation | Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
 | MCP server | 37 tools, sign in or use a key | 26 tools, sign in or use a key |
 | [Strings from a CDN](/docs/delivery) | Every plan, up to 10 addresses a project. A change arrives within a minute, and any of the last 50 versions can come back. | One on Free, several from Optimise, also into your own storage on paid plans. A change can take up to 15 minutes. Its docs name no way back to an older version. |
 | [React and Next.js](/docs/react#size) | 6.6 kB, with plurals, dates and rich text | 25.7 kB for the same |
@@ -85,7 +85,7 @@ For 100,000 words paid by the month, yes up to 13 people: $9 each against $119 f
 
 ### Is the AI translation as good as Tolgee's?
 
-That was not measured. locodeck uses Gemma 4, an open model, and Tolgee uses Claude and GPT models. Both look at screenshots, descriptions and nearby keys.
+That was not measured. locodeck uses Claude Sonnet 5.6 on a draft of Gemma 4, and Tolgee uses Claude and GPT models. Both look at screenshots, descriptions and nearby keys.
 
 ### Can I host both myself for free?
 
