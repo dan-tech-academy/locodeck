@@ -1836,7 +1836,7 @@ test("a gettext plural is one string, and the context of an entry is part of its
   const counted = await api("/v1/projects/po-edges/import", { method: "POST", token: state.token, body: { language: "en", format: "po", data: plural } });
   assert.deepEqual([counted.status, counted.body.created_keys, counted.body.left_out], [200, 2, []]);
   const all = await api("/v1/projects/po-edges/export?language=en&format=flat-json", { token: state.token });
-  assert.equal(all.body["po.files"], "{count, plural, one {%d file} other {%d files}}");
+  assert.equal(all.body["po.files"], "{count, plural, one {# file} other {# files}}");
 
   assert.equal((await api("/v1/projects/po-edges", { method: "DELETE", token: state.token })).status, 200);
 });
