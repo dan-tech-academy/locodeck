@@ -7,7 +7,7 @@ import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.11.0";
+const VERSION = "0.12.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");

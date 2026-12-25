@@ -93,6 +93,8 @@ It also reads and writes [nineteen file formats](/docs/file-formats) in place of
 
 Version 0.11.0 brings [deliveries](/docs/delivery). `0022_deliveries.sql` only adds tables, so apply it before you deploy. The files go into the bucket you have. If you keep a `wrangler.jsonc` of your own, take two things over from the new one: the rate limiter `DELIVERY_RATE_LIMITER`, and `* * * * *` under `crons`, which publishes what a request left behind.
 
+Version 0.12.0 brings the [React package](/docs/react). There is no migration and no new setting.
+
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.

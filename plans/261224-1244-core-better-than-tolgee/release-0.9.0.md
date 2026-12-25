@@ -54,6 +54,19 @@ Result of 2026-12-24, on 80 strings in 4 languages that nobody who worked on the
 - The older set, 40 strings in 8 languages, is stored in full: 320 of 320.
 - The new version reads and writes about three times as many tokens as the old one. In texts of about four words, 1,000 words cost about 0.01 USD in place of 0.003.
 
+Tried again on 2026-12-25. About twenty versions of the second look were compared on that set and an older one, both open by then. The last one translates twice more without knowing the draft, asks the first question once more, and has each translation given points against the draft, in both orders. On the two open sets it was picked in 67 to 69% of the pairs. Then it was measured once on a third set, 80 strings in 4 languages by an author who saw no prompt, by the same rules:
+
+| | Pairs that differ | New version picked | Old version picked | Same |
+|---|---|---|---|---|
+| The last version tried, against 0.7.0 | 126 | 61.1% | 21.8% | 17.1% |
+| What is live since 0.9.0, against 0.7.0 | 97 | 58.2% | 21.1% | 20.6% |
+| The last version tried, against what is live | 91 | 42.3% | 30.8% | 26.9% |
+
+- Not reached. The two judges said the same about 116 of the 126 pairs.
+- The last version is better in about 3 of 100 of these texts, which chance alone can explain. It costs four times as much and takes about twice as long, so it is not released. Its code is in the commit `12787d7`, taken back by the next one.
+- What holds the share down: on the open sets, a quarter of the pairs differed only because the model worded the first draft in another way the next time. Those are won half of the time, whatever comes after.
+- The older set is stored in full by both: 320 of 320.
+
 ### What the version that is released does
 
 - It writes drafts as before, and then looks at them again in a second call with all that is known: at most two pictures, three near strings, two entries of the memory, what the text was before, the notes. A model that got all of it in the first call gave worse answers than one that got it for a draft.

@@ -215,7 +215,7 @@ The same small app with a hook, a link in a text, a plural and two languages, wi
 
 | | |
 |---|---|
-| `@locodeck/react` 0.11.0 | 6.6 kB |
+| `@locodeck/react` 0.12.0 | 6.6 kB |
 | `@tolgee/react` and `@tolgee/format-icu` 7.4.1 | 25.7 kB |
 
 The code for editing is another 6.5 kB, for those who press Alt. `npm run build && npm run size` in this folder measures it again.
