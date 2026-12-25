@@ -127,6 +127,25 @@ test("the list: by string, namespace, language and state, a page at a time", asy
   }
 });
 
+test("a thread is found by any comment in it, wherever its string is by now", async () => {
+  const q = await newProject(owner, "comments-moved");
+  await q.write({ "default/home": { en: "Home" } });
+  const { id } = await q.ok("POST", "/comments", { key: "home", language: "vi", text: "first" });
+  const answer = await q.ok("POST", "/comments", { thread: id, text: "second" });
+  await q.ok("POST", "/comments", { key: "home", text: "another" });
+  const find = async (query) => (await q.ok("GET", `/comments?thread=${query}`)).data.map((t) => [t.id, t.namespace, t.key, t.comments.length]);
+  assert.deepEqual([await find(id), await find(answer.id)], [[[id, "default", "home", 2]], [[id, "default", "home", 2]]]);
+  await q.ok("PATCH", "/keys/home", { key: "start" });
+  assert.deepEqual(await find(id), [[id, "default", "start", 2]]);
+  await q.ok("PATCH", "/keys/start", { namespace: "web" });
+  assert.deepEqual(await find(id), [[id, "web", "start", 2]]);
+  // with the other filters it is one more, and what is not there is no error
+  assert.deepEqual([await find(`${id}&state=resolved`), await find(`${id}&language=`), await find("none")], [[], [], []]);
+  assert.deepEqual((await p.ok("GET", `/comments?thread=${id}`)).data, [], "a thread of another project");
+  await q.ok("DELETE", "/keys/start?namespace=web");
+  assert.deepEqual(await find(id), [], "its string is in the trash");
+});
+
 test("a request that says too little, too much or something unknown is refused and writes nothing", async () => {
   const { id } = await comment({ key: "title", text: "First" });
   const answer = await p.ok("POST", "/comments", { thread: id, text: "Second" });
