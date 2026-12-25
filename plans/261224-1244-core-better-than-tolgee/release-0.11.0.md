@@ -36,7 +36,7 @@ delivery/k/<key>                           { delivery, version }: the one that i
 
 - Publishing writes files, then the version, then `k/<key>`, so nobody ever sees half a version.
 - The Worker of the address keeps `k/<key>` for 10 seconds and files for good, in the cache of its location.
-- The last 50 versions of the last 90 days can be brought back, and the live one always stays. The hourly job deletes the rest, with the files that no version names any more. A delivery or project that goes takes everything along.
+- The last 50 versions can be brought back, each until 90 days after a newer one replaced it, and the live one always stays. The hourly job deletes the rest, with the files that no version names any more. A delivery or project that goes takes everything along.
 
 ### When it is published
 
