@@ -6,7 +6,8 @@
 // A count reads every text of the project, which costs time and database reads on a big one, and a
 // dashboard asks for the bell again and again. So the numbers of a big project are kept for a while, longer
 // the more there was to read: over a day a project costs about the same, however big it is and however many
-// people look. A small one is counted each time.
+// people look. A small one is counted each time, also for somebody with many of them: its numbers would be
+// old before the bell is asked again, and each would be a row written for nothing.
 
 import { inList, sql } from "./sql.ts";
 import { isoAt, nowIso } from "./util.ts";
@@ -55,11 +56,14 @@ async function countTexts(db: D1Database, projectIds: string[]): Promise<Map<str
   for (const row of keys.results) counted.get(row.project_id)!.keys = row.n;
   for (const { project_id, language_id, there, translated } of texts.results) counted.get(project_id)!.languages[language_id] = { there, translated };
 
-  const read = [...keys.results, ...texts.results].reduce((total, row) => total + row.n, 0);
-  if (read > KEEP_FROM_ROWS) {
+  const read = new Map<string, number>();
+  for (const { project_id, n } of [...keys.results, ...texts.results]) read.set(project_id, (read.get(project_id) ?? 0) + n);
+  const now = Date.now();
+  const big = [...read].filter(([, rows]) => rows > KEEP_FROM_ROWS).map(([id, rows]) => [id, counted.get(id), isoAt(now + rows * KEEP_MS_PER_ROW)]);
+  if (big.length) {
     await sql`INSERT INTO waiting_texts (project_id, counts, fresh_until)
-      SELECT p.id, json_extract(j.value, '$[1]'), ${isoAt(Date.now() + read * KEEP_MS_PER_ROW)}
-      FROM json_each(${JSON.stringify([...counted])}) j JOIN projects p ON p.id = json_extract(j.value, '$[0]') WHERE true
+      SELECT p.id, json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]')
+      FROM json_each(${JSON.stringify(big)}) j JOIN projects p ON p.id = json_extract(j.value, '$[0]') WHERE true
       ON CONFLICT (project_id) DO UPDATE SET counts = excluded.counts, fresh_until = excluded.fresh_until`
       .on(db)
       .run();

@@ -597,6 +597,29 @@ test("after 90 days a line is gone, read or not", { skip: NO_SQLITE }, async () 
   assert.deepEqual(counts(), [2, 1, 2]);
   const now = Date.now();
   const DAYS = 90 * 86_400_000;
+test("somebody with many small projects has them counted each time, and only a big one is kept", { skip: NO_SQLITE }, async () => {
+  const { waitingTexts } = await import("../worker/waiting.ts");
+  const { db, run } = stocked();
+  const key = db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, ?, 'default', ?)");
+  const ids = ["project-1"];
+  for (let i = 2; i <= 61; i++) {
+    ids.push(`project-${i}`);
+    run("INSERT INTO projects (id, slug, name, owner_id) VALUES (?, ?, ?, 'user-1')", `project-${i}`, `small-${i}`, `Small ${i}`);
+    run("INSERT INTO languages (id, project_id, tag, name) VALUES (?, ?, 'vi', 'Vietnamese')", `vi-${i}`, `project-${i}`);
+    for (let j = 0; j < 100; j++) key.run(`k${i}-${j}`, `project-${i}`, `k${j}`);
+  }
+  const kept = () => db.sqlite.prepare("SELECT project_id FROM waiting_texts").all().map((row) => row.project_id);
+  const missing = async () => (await waitingTexts(db, ids)).get("project-61")[0].translate;
+  assert.deepEqual([await missing(), kept()], [100, []], "6,001 strings in all, and none of the projects is big");
+  for (let j = 0; j < 5000; j++) key.run(`big-${j}`, "project-1", `big-${j}`);
+  assert.deepEqual([await missing(), kept()], [100, ["project-1"]]);
+  const seconds = (Date.parse(db.sqlite.prepare("SELECT fresh_until FROM waiting_texts").get().fresh_until) - Date.now()) / 1000;
+  assert.ok(seconds > 13 && seconds <= 15.1, `its own 5,001 rows are kept for 15 seconds, not ${seconds}`);
+  // a small one is right at once
+  run("DELETE FROM keys WHERE id = 'k61-0'");
+  assert.equal(await missing(), 99);
+});
+
   db.sqlite.prepare("UPDATE notifications SET created_at = ? WHERE comment_id = ?").run(new Date(now - DAYS).toISOString(), old);
   await pruneNotifications(db, now - 60_000);
   assert.deepEqual(counts(), [2, 1, 2]);
