@@ -38,6 +38,18 @@ test("the code to copy fits the format, the languages and the namespaces of the 
   for (const line of ['import { Locodeck, useT } from "@locodeck/react";', "useT()", `from="${url}"`, 'language="vi"', 'fallback="en"']) assert.ok(react.code.includes(line), line);
   assert.ok(plain.code.includes(`"${url}/vi.json"`) && plain.code.includes("answer.json()"));
 
+  // who hosts it has the texts edited there, and locodeck.app is where the package goes by itself
+  const here = globalThis.location;
+  try {
+    for (const [origin, line] of [["https://locodeck.example", '\n  editing="https://locodeck.example"\n>'], ["https://locodeck.app", '\n  fallback="en"\n>']]) {
+      globalThis.location = { origin, hash: "" };
+      assert.ok(of({})[0].code.includes(line), origin);
+      assert.equal(of({})[0].code.includes("editing"), origin !== "https://locodeck.app");
+    }
+  } finally {
+    globalThis.location = here;
+  }
+
   // a folder for the namespace, and no language to fall back to that is not there
   const [own, file] = of({ format: "flat-json", languages: ["ja"], namespaces: ["check out"] });
   assert.ok(own.code.includes('useT("check out")') && own.code.includes('language="ja"') && !own.code.includes("fallback"));
@@ -125,6 +137,7 @@ test("a project without an address shows what one does, says who can read it, an
   // the code to copy has the address in it
   const code = state(s).locator(".delivery__use code");
   assert.ok((await code.innerText()).includes(`from="${made.url}"`));
+  assert.ok((await code.innerText()).includes(`editing="${await s.page.evaluate(() => location.origin)}"`));
   await state(s).getByRole("button", { name: "fetch" }).click();
   assert.ok((await code.innerText()).includes(`"${made.url}/ja.json"`));
   assert.equal(await s.focused(), "fetch", "the keyboard stays where it was");
@@ -461,12 +474,22 @@ test("an address is replaced or deleted only with a second press, which says wha
   // another one beside it: that one cannot do the same, so it is chosen in the form
   await s.page.getByRole("button", { name: "New" }).click();
   const form = s.page.locator("form.goes");
-  await form.getByLabel("Name", { exact: true }).fill("App");
+  const name = form.getByLabel("Name", { exact: true });
+  assert.equal(await name.inputValue(), "Website");
+  await s.page.keyboard.press("Enter");
+  await says(s, "Live", "Website");
+  assert.deepEqual(await s.texts(".delivery h2"), ["Shop", "Website"]);
+  // the next one has to be told apart from it
+  await s.page.getByRole("button", { name: "New" }).click();
+  assert.equal(await name.inputValue(), "");
+  await s.page.keyboard.press("Enter");
+  await form.getByText("Give it a name.").waitFor();
+  await name.fill("App");
   await s.page.keyboard.press("Enter");
   await says(s, "Live", "App");
-  assert.deepEqual(await s.texts(".delivery h2"), ["Shop", "App"]);
+  assert.deepEqual(await s.texts(".delivery h2"), ["Shop", "Website", "App"]);
 
-  for (const [name, focus] of [["App", "New"], ["Shop", "Make the address"]]) {
+  for (const [name, focus] of [["App", "New"], ["Website", "New"], ["Shop", "Make the address"]]) {
     await doing(s, "more", name).click();
     await s.page.getByRole("menuitem", { name: /^Delete/ }).click();
     await s.page.waitForTimeout(400);

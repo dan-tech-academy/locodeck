@@ -4,7 +4,7 @@ description: Deploy locodeck to your own Cloudflare account: database, address, 
 heading: Your own locodeck, on your Cloudflare account.
 label: Self-hosting
 summary: Deploy it, set it up, keep costs in check.
-updated: 2026-12-24
+updated: 2026-12-25
 next: /docs/cli, /docs/teams, /docs/plans-and-limits
 ---
 
@@ -278,6 +278,8 @@ npx wrangler deploy -c cdn/wrangler.jsonc
 3. In the `wrangler.jsonc` of the instance, add `"DELIVERY_URL": "https://cdn.example.com"` under `vars`, and deploy the instance.
 
 New and old deliveries show that address from then on. The one at the instance goes on working.
+
+With the [React package](/docs/react), tell your app where texts are edited: `<Locodeck editing="https://<instance>" …>`. The code on the Delivery page has it. Without it, a press on a text opens locodeck.app.
 
 ## Add a status page
 

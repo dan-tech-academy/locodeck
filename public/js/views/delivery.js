@@ -4,6 +4,7 @@
 import { api, enc, projectPath } from "../api.js";
 import { may } from "../rights.js";
 import { baseLanguage } from "../session.js";
+import { origin } from "../snippets.js";
 import { el, fmtBytes, fmtDay, fmtNumber, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
@@ -20,6 +21,10 @@ import { byWhom, messageBack } from "./undo.js";
 const SHOWN_LANGUAGES = 12;
 const SHOWN_VERSIONS = 10;
 const PUBLIC = "Everybody who has the address can read these texts.";
+// where @locodeck/react opens a text, unless its code names another instance
+const HOSTED = "https://locodeck.app";
+// what the first address is called
+const FIRST_NAME = "Website";
 
 // ---------- in words ----------
 
@@ -60,7 +65,7 @@ function Pay() {
 
 <Locodeck
   from="${delivery.url}"
-  language="${language}"${fallback ? `\n  fallback="${fallback}"` : ""}
+  language="${language}"${fallback ? `\n  fallback="${fallback}"` : ""}${origin() === HOSTED ? "" : `\n  editing="${origin()}"`}
 >
   <Pay />
 </Locodeck>`,
@@ -191,10 +196,10 @@ const formatItems = (chosen, onPick) =>
 const namesIn = (text) => [...new Set(text.split(",").map((name) => name.trim()).filter(Boolean))];
 
 /**
- * The form of an address in `box`, for a new one or for `delivery`. `send(body)` stores it, where the body of
- * one that exists has only what is another now, and answers with the address.
+ * The form of an address in `box`, for a new one, which begins with `name`, or for `delivery`. `send(body)`
+ * stores it, where the body of one that exists has only what is another now, and answers with the address.
  */
-function openForm(box, { project, slug, tags, signal, delivery = null, send, onDone, onCancel }) {
+function openForm(box, { project, slug, tags, signal, delivery = null, name = "", send, onDone, onCancel }) {
   const { languages } = project;
   const now = { format: delivery?.format ?? "json", all: !delivery?.languages, some: new Set(delivery?.languages ?? languages.map((l) => l.tag)), tagged: readTags(delivery?.tag) };
   const id = nextId("delivery");
@@ -202,7 +207,7 @@ function openForm(box, { project, slug, tags, signal, delivery = null, send, onD
   setHtml(
     box,
     makerForm({
-      fields: html`<div class="field"><label for="${id}">Name</label><input id="${id}" name="name" value="${delivery?.name ?? "Website"}" maxlength="100" autocomplete="off" /></div>
+      fields: html`<div class="field"><label for="${id}">Name</label><input id="${id}" name="name" value="${delivery?.name ?? name}" maxlength="100" autocomplete="off" /></div>
         <div class="goes__langs" data-langs></div>
         <div class="row row--tight"><button type="button" class="btn" data-format aria-haspopup="menu" aria-expanded="false"></button>
           <label class="mini-field">Namespaces<input name="namespaces" value="${(delivery?.namespaces ?? []).join(", ")}" placeholder="all" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
@@ -702,6 +707,8 @@ export async function render(ctx) {
       slug,
       tags,
       signal,
+      // two of one name could not be told apart
+      name: deliveries.some((d) => d.name === FIRST_NAME) ? "" : FIRST_NAME,
       send: (body) => api(path, { method: "POST", body }),
       onCancel: shut,
       onDone: (made) => {
