@@ -226,6 +226,8 @@ export async function render(ctx) {
     const after = root.querySelector(".win__after");
     let busy = false;
     let matches = [];
+    // the text is saved, and its approval failed: the next press approves
+    let unapproved = false;
 
     const changed = () => text.may_write && area.value !== asTyped(text.text);
     const sync = () => {
@@ -244,7 +246,7 @@ export async function render(ctx) {
               : html`<button type="button" class="btn btn--warn btn--sm" data-put="${hole}" aria-label="Insert ${hole}">${icon("plus")}<span>${hole}</span></button>`,
           )}`,
         );
-        button.disabled = busy || !changed();
+        button.disabled = busy || !(changed() || unapproved);
       }
       if (most) {
         const slot = form.querySelector("[data-limit]");
@@ -280,7 +282,8 @@ export async function render(ctx) {
     };
 
     async function save() {
-      if (busy || !changed()) return;
+      const isOther = changed();
+      if (busy || !(isOther || unapproved)) return;
       fail(null);
       setHtml(after, "");
       busy = true;
@@ -290,9 +293,13 @@ export async function render(ctx) {
       const typed = area.value;
       const name = { namespace: string.namespace, key: string.key, language: text.language };
       try {
-        await api(projectPath(slug, "/translations"), { method: "PUT", body: { ...name, text: typed } });
-        Object.assign(text, { text: typed, state: typed ? "translated" : "untranslated" });
-        if (approves && typed) text.state = (await api(projectPath(slug, "/translations/review"), { method: "POST", body: { ...name, action: "approve" } })).state;
+        if (isOther) {
+          await api(projectPath(slug, "/translations"), { method: "PUT", body: { ...name, text: typed } });
+          Object.assign(text, { text: typed, state: typed ? "translated" : "untranslated" });
+          unapproved = approves && !!typed;
+        }
+        if (unapproved) text.state = (await api(projectPath(slug, "/translations/review"), { method: "POST", body: { ...name, action: "approve" } })).state;
+        unapproved = false;
       } catch (err) {
         if (isHere()) fail(err);
         return;
