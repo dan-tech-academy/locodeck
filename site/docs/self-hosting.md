@@ -93,8 +93,6 @@ It also reads and writes [nineteen file formats](/docs/file-formats) in place of
 
 Version 0.11.0 brings [deliveries](/docs/delivery). `0022_deliveries.sql` only adds tables, so apply it before you deploy. The files go into the bucket you have. If you keep a `wrangler.jsonc` of your own, take two things over from the new one: the rate limiter `DELIVERY_RATE_LIMITER`, and `* * * * *` under `crons`, which publishes what a request left behind.
 
-Version 0.12.0 brings the [React package](/docs/react) and AI translation that compares what it wrote before it takes it. There is no migration. Short texts that AI knows something about cost you about four times as much as before, $0.04 for 1,000 words, and a day's limits hold fewer of them: see [the daily limits](#set-the-daily-limits).
-
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
@@ -212,8 +210,8 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 | `CODE_EMAIL_DAILY_LIMIT` | 200 | Login codes sent in 24 hours |
 | `NOTIFICATION_EMAIL_DAILY_LIMIT` | 500 | Emails about comments sent in a UTC day. What does not go out shows at the bell. |
 
-- You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial with texts of about four words, that was $0.003 for 1,000 words, and $0.04 where AI also read pictures, near strings and the memory and compared several translations. What costs more counts for more characters, so a day at the limit of the instance stays at about $5.
-- Workers AI gives away 10,000 neurons a day, enough for about 2,500 words in such short texts with all of that, or 30,000 without. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
+- You pay Workers AI yourself: [$0.10 for a million input tokens and $0.30 for a million output tokens](https://developers.cloudflare.com/workers-ai/platform/pricing/). In a trial with texts of about four words, that was $0.003 for 1,000 words, and $0.01 where AI looked at them again with pictures, near strings and the memory. What costs more counts for more characters, so a day at the limit of the instance stays at about $5.
+- Workers AI gives away 10,000 neurons a day, enough for about 10,000 words in such short texts with all of that, or 30,000 without. Past them, AI translation costs money on the Workers Paid plan and fails on the Free plan.
 - D1 bills every row a write touches, index entries included, and that is what locodeck counts, with the background work a request starts. The defaults keep a month of full days, 30 million rows, inside the 50 million a month of the Workers Paid plan.
 - Undoing an action and restoring keys from the trash go on until twice the budget of an account or of the instance is used, because the action itself may be what used it up.
 - On the Workers Free plan, D1 stops every database of your account for the rest of the day after 100,000 rows. Set both lower there, for example 10,000 for an account and 50,000 for the instance. That leaves room for requests that go over and for writes the budget does not count: the OAuth endpoints, the two tasks, last-used times and what a delivery that publishes by itself notes.
