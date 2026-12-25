@@ -111,6 +111,13 @@ export function tellAbout(
   // first, since somebody who is named hears that, and not that there is an answer
   if (comment.mentions.length) statements.push(tell("mention", sql`SELECT value AS id FROM json_each(${named})`));
   if (what === "answer") {
+    // Whoever answers has read what they answer, so it is news no more, and no email is sent about it.
+    if (author) {
+      statements.push(
+        sql`UPDATE notifications SET read_at = ${now} WHERE user_id = ${author} AND read_at IS NULL AND comment_id IN (
+          SELECT o.id FROM comments me JOIN comments o ON o.id = me.thread_id OR o.thread_id = me.thread_id WHERE me.id = ${id})`,
+      );
+    }
     statements.push(
       tell("reply", sql`SELECT w.user_id AS id FROM comments me JOIN comments w ON w.id = me.thread_id OR w.thread_id = me.thread_id WHERE me.id = ${id} AND w.text <> ''`),
     );

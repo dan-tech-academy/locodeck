@@ -248,8 +248,8 @@ test("an email within a minute, one for all that came meanwhile, and a link that
   await proveAddress(zoe);
   assert.equal((await settings(zoe)).body.email_status, "on");
   const began = Date.now();
-  const { id } = await q.ok("POST", "/comments", { key: "checkout title", language: "vi", text: "@Zoe @Uma <b>look</b> at https://evil.example.com" });
-  await q.ok("POST", "/comments", { thread: id, text: "Fine" }, zoe.token);
+  const { id } = await q.ok("POST", "/comments", { key: "checkout title", language: "vi", text: "Is it fine?" }, zoe.token);
+  await q.ok("POST", "/comments", { thread: id, text: "@Zoe @Uma <b>look</b> at https://evil.example.com" });
   await q.ok("POST", "/comments", { thread: id, text: "Thanks\nfor that" });
   // the first email is the code
   while (emailsTo(zoe.email).length < 2 && Date.now() - began < 60_000) await delay(500);
@@ -647,6 +647,29 @@ test("somebody with many small projects has them counted each time, and only a b
   assert.deepEqual(counts(), [1, 1, 2]);
   await pruneNotifications(db, now + DAYS + 60_000);
   assert.deepEqual(counts(), [0, 0, 2]);
+});
+
+test("whoever answers has read what they answer: it is news no more, and no email comes of it", { skip: NO_SQLITE }, async () => {
+  const { db, write, bell, later, sent } = stocked();
+  const unread = async (id) => (await bell(id, "GET", "?unread=1")).body.data.filter((n) => n.kind !== "strings").map((n) => n.text);
+  const thread = await write("user-1", { key: "a", text: "@User2 @User3 is this right?" });
+  await write("user-1", { key: "a", text: "@User2 elsewhere" });
+  const answer = await write("user-3", { thread, text: "Ask @User2" });
+  assert.deepEqual(await unread("user-2"), ["Ask @User2", "@User2 elsewhere", "@User2 @User3 is this right?"]);
+  // to an answer in the thread, which is as good as to the thread
+  await write("user-2", { thread: answer, text: "Yes" });
+  assert.deepEqual(await unread("user-2"), ["@User2 elsewhere"], "another thread is not answered by it");
+  // user-3 wrote there before user-2 did
+  assert.deepEqual(await unread("user-3"), ["Yes"]);
+  assert.equal(await later(), 3);
+  const mails = Object.fromEntries(sent.map((m) => [m.to, [...m.text.matchAll(/^> (.*)$/gm)].map(([, text]) => text)]));
+  assert.deepEqual(mails, { "user-2@example.com": ["@User2 elsewhere"], "user-3@example.com": ["Yes"], "core@example.com": ["Ask @User2", "Yes"] });
+
+  // an answer that is not written reads nothing
+  await write("user-1", { thread, text: "@User2 one more" });
+  db.meanwhile((sqlite) => sqlite.exec(`DELETE FROM comments WHERE thread_id = '${thread}' AND text = 'x'; DELETE FROM keys`));
+  await assert.rejects(write("user-2", { thread, text: "late" }));
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM notifications n JOIN comments c ON c.id = n.comment_id WHERE n.user_id = 'user-2' AND n.read_at IS NULL AND c.text LIKE '% one more'").get().n, 1);
 });
 
 test("a comment that comes while somebody reads their bell stays unread", { skip: NO_SQLITE }, async () => {

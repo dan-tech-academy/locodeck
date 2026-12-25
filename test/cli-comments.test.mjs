@@ -161,7 +161,8 @@ test("the inbox has what is new, all of it, and what is read leaves it", async (
   const ana = await join(owner, p, "Ana", "review", ["vi", "ja"]);
   const [me, hers] = [shell(p, owner), shell(p, ana)];
   await p.ok("POST", "/comments", { key: "title", language: "vi", text: "@Ana, is\nthis right?" });
-  await p.ok("POST", "/comments", { thread: (await threads(p))[0].id, text: "Yes" }, ana.token);
+  const { id: thread } = await p.ok("POST", "/comments", { key: "title", language: "vi", text: "Is it a heading?" });
+  await p.ok("POST", "/comments", { thread, text: "Yes" }, ana.token);
   await p.ok("POST", "/comments", { key: "pay", text: "What is it?" }, ana.token);
 
   const waits = `${p.slug}: 4 texts to translate, 3 in ja and 1 in vi: strings:<id>:translate\n${p.slug}: 2 texts to approve in vi: strings:<id>:review\n`;
@@ -172,11 +173,11 @@ test("the inbox has what is new, all of it, and what is read leaves it", async (
 
   const { data, unread } = await hers.json("inbox");
   assert.deepEqual([data.map((line) => line.kind), unread], [["strings", "strings", "mention"], 3]);
-  // the ID of a line is that of the comment, so it is the one to answer
-  assert.equal(told(await hers.text("comment", "--reply", data[2].id, "It is")), "answered on title [vi]: <id>\n");
   const read = await hers.run("inbox", "read", data[2].id, data[0].id, "gone");
   assert.deepEqual(read, { status: 0, stdout: "2 marked as read\n", stderr: "note: not among what you have not read: gone\n" });
   assert.deepEqual((await hers.json("inbox")).data.map((line) => line.waiting), ["review"]);
+  // the ID of a line is that of the comment, so it is the one to answer
+  assert.equal(told(await hers.text("comment", "--reply", data[2].id, "It is")), "answered on title [vi]: <id>\n");
   const all = told(await hers.text("inbox", "--all"));
   for (const part of ["3 in ja and 1 in vi, read: strings:<id>:translate\n", `named you on title [vi] in ${p.slug}, <time>, read: <id>\n`]) assert.ok(all.includes(part), all);
   assert.equal((await hers.fails(1, "inbox", "read", data[2].id)).code, "not_found");
