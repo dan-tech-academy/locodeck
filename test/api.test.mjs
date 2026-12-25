@@ -129,7 +129,7 @@ test("project create, duplicate slug, get, list", async () => {
 
   const got = await api("/v1/projects/demo-app", { token: state.token });
   assert.equal(got.status, 200);
-  assert.deepEqual(got.body.languages, [{ tag: "en", name: "en", is_base: true }]);
+  assert.deepEqual(got.body.languages, [{ tag: "en", name: "en", is_base: true, checks: {}, note: "" }]);
   assert.equal(got.body.key_count, 0);
   // a signed-in owner may do everything in their project
   assert.deepEqual(got.body.access, { scopes: ["read", "write", "translate"], permission: "manage", languages: null });
@@ -1164,7 +1164,7 @@ test("QA endpoint flags placeholder mismatches", async () => {
   assert.ok(row);
   const codes = row.issues.map((i) => i.code);
   assert.ok(codes.includes("missing_placeholder"));
-  assert.ok(row.issues.some((i) => i.detail === "{minutes}"));
+  assert.ok(row.issues.some((i) => i.detail === "{minutes} is missing"));
 
   // gaps are findings as well, unless they are left out
   await api("/v1/projects/demo-app/keys", { method: "POST", token: state.token, body: { key: "qa.gap" } });
@@ -1194,8 +1194,10 @@ test("QA endpoint flags placeholder mismatches", async () => {
 
   const noLang = await api("/v1/projects/demo-app/qa", { token: state.token });
   assert.equal(noLang.status, 400);
-  const baseTarget = await api("/v1/projects/demo-app/qa?language=en", { token: state.token });
-  assert.equal(baseTarget.status, 400);
+  // the base language has findings of its own, for which nothing else is needed
+  const ofBase = await api("/v1/projects/demo-app/qa?language=en&limit=200", { token: state.token });
+  assert.equal(ofBase.status, 200);
+  assert.ok(!ofBase.body.data.some((r) => ["qa.placeholders", "qa.gap"].includes(r.key)), "both have a good text");
 });
 
 // The runtime of the Worker brings the plural rules, so this asks the server and not Node.
@@ -1216,7 +1218,7 @@ test("the checks know the plural forms of each language", async () => {
   for (const tag of tags.slice(1)) {
     const res = await api(`${project}/qa?language=${tag}`, { token: state.token });
     assert.equal(res.status, 200, JSON.stringify(res.body));
-    issues[tag] = Object.fromEntries(res.body.data.map((row) => [row.key, row.issues.map((issue) => `${issue.code.split("_")[0]} ${issue.detail}`).join(", ")]));
+    issues[tag] = Object.fromEntries(res.body.data.map((row) => [row.key, row.issues.map((issue) => `${issue.code.split("_")[0]} ${/"([^"]+)"/.exec(issue.detail)[1]}`).join(", ")]));
   }
   assert.deepEqual(issues, {
     pl: { files: "missing few, missing many", names: "unknown kilka, missing few" },
@@ -1631,7 +1633,7 @@ test("without an ID a project gets the one of its name, numbered when that is ta
   assert.deepEqual([await named("Metro bus"), await named("Metro bus")], ["metro-bus", "metro-bus-2"]);
   // the project is there under its ID, with its base language
   const second = await api("/v1/projects/metro-bus-2", { token: state.token });
-  assert.deepEqual(second.body.languages, [{ tag: "en", name: "en", is_base: true }]);
+  assert.deepEqual(second.body.languages, [{ tag: "en", name: "en", is_base: true, checks: {}, note: "" }]);
 
   // ten at once, for two accounts: each its own number, and random digits once 2 to 9 are taken
   const other = await api("/v1/auth/signup", { method: "POST", body: { email: "numbered@example.com", password: "password123" } });
@@ -1934,6 +1936,7 @@ test("translations batch: many languages and namespaces in one request", async (
       { language: "vi", namespace: "errors", total_entries: 1, created_keys: 1, inserted: 1, updated: 0, unchanged: 0 },
     ],
     auto_mt: null,
+    from_memory: 0,
   });
   const en = await api("/v1/projects/batch-demo/export?language=en&format=flat-json", { token: state.token, raw: true });
   assert.deepEqual(JSON.parse(en.text), { "home.go": "Go!", "home.title": "Find your bus" });

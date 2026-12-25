@@ -1,5 +1,5 @@
-// The MCP tools that go over many strings, a request of the API after the other: bulk_update and
-// undo_operation (worker/mcp.ts). They get the API as a function, and answer with counts and a few names, as
+// The MCP tools that go over many strings, a request of the API after the other: bulk_update, undo_operation
+// and create_keys (worker/mcp.ts). They get the API as a function, and answer with counts and a few names, as
 // a model reads every word of an answer.
 
 import { stringsAtOnce } from "./operations.ts";
@@ -21,7 +21,7 @@ export class ToolFailure extends Error {
   }
 }
 
-export const TEXT_ACTIONS = ["approve", "unapprove", "copy", "clear", "fill"];
+export const TEXT_ACTIONS = ["approve", "unapprove", "copy", "clear", "fill", "fix"];
 export const STRING_ACTIONS = ["tag", "untag", "move", "delete"];
 // One call of a tool makes this many requests of 500 strings each. They fit the D1 calls that a request may
 // make on the Workers Free plan (worker/util.ts), and the time a client waits for a tool.
@@ -52,20 +52,21 @@ function secondsToWait(e: unknown): number | null {
 /**
  * Runs `step` from `cursor` on, until it has nothing left or `more` says that the call has done enough, and
  * answers where to go on. A rate limit that is met on the way ends it there; to any other error, `done` adds
- * what the steps before it did.
+ * what the steps before it did. `begun` is whether a step that fails did something too.
  */
 async function goThrough(
   cursor: string | null,
   step: (cursor: string | null) => Promise<string | null>,
   more: (steps: number) => boolean,
   done: () => string,
+  begun: () => boolean = () => false,
 ): Promise<{ next: string | null; wait: number }> {
   let next = cursor;
   for (let steps = 0; ; ) {
     try {
       next = await step(next);
     } catch (e) {
-      if (!steps || !(e instanceof ToolFailure)) throw e;
+      if ((!steps && !begun()) || !(e instanceof ToolFailure)) throw e;
       const wait = secondsToWait(e);
       if (wait === null) throw new ToolFailure(`${e.message} ${done()}`, e.data);
       return { next, wait };
@@ -118,12 +119,13 @@ export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Re
   if (onTexts && !a.languages) throw new ToolFailure(`${a.action} needs languages: the ones whose texts it changes`);
   if (a.new_namespace != null && a.action !== "move") throw new ToolFailure(`new_namespace goes with move only, and ${a.action} was asked for`);
   if (!a.keys === !a.filter) throw new ToolFailure("Pass either keys or filter; an empty filter, {}, means every key of the project");
-  const { action, languages, from, only_missing, tags, keys, filter } = a;
+  const { action, languages, from, only_missing, tags, keys, filter, codes } = a;
+  if (!codes === (action === "fix")) throw new ToolFailure(codes ? "codes goes with fix" : "fix needs codes: the checks of run_qa whose findings it puts right");
   if (action === "fill" && (filter?.state || filter?.languages)) {
     throw new ToolFailure("fill writes only where its languages have no text: leave state and languages out of the filter");
   }
   if (action === "fill" && !a.dry_run) return fillWithAi(api, path, a);
-  let request: Args = { action, languages, from, only_missing, tags, namespace: a.new_namespace, keys, filter };
+  let request: Args = { action, languages, from, only_missing, codes, tags, namespace: a.new_namespace, keys, filter };
   if (action === "fill") {
     // The AI would write where copying the base texts into the empty places would. A search finds an empty
     // text by its key or its base text only.
@@ -136,6 +138,17 @@ export async function bulkUpdate(api: Api, path: string, args: Args): Promise<Re
     for (const name of ["matched", "changed", "changed_keys"] as const) all[name] += res[name];
     all.skipped.push(...res.skipped);
   };
+  if (a.dry_run && action === "fix") {
+    // it checks every text that it counts, so it takes as many calls as the fix itself
+    const look = async (cursor: string | null) => {
+      const res = await api("POST", `${path}/bulk`, { body: { ...request, cursor, dry_run: true } });
+      add(res);
+      return res.next_cursor;
+    };
+    const end = await goThrough(a.cursor ?? null, look, (steps) => steps < BULK_REQUESTS, () => "Nothing was changed.");
+    const { operation, undo_until, ...seen } = counted(all) as Args;
+    return { action, dry_run: true, ...seen, next_cursor: end.next, ...goOn("bulk_update", end, null) };
+  }
   if (a.dry_run) {
     // The AI goes over its texts bit by bit, so fill may name more keys than one request to copy takes.
     const most = action === "fill" && keys ? stringsAtOnce(languages.length) : BULK_STRINGS;
@@ -216,6 +229,7 @@ async function nextGroup(api: Api, path: string, a: Args, at: string | null, mos
 
 async function fillWithAi(api: Api, path: string, a: Args): Promise<Record<string, unknown>> {
   const all: Bulk = { operation: a.operation ?? null, matched: 0, changed: 0, skipped: [] };
+  let fromMemory = 0;
   let limits: Args = {};
   let deferred = 0;
   let work = 0;
@@ -224,30 +238,41 @@ async function fillWithAi(api: Api, path: string, a: Args): Promise<Record<strin
     work++;
     if (!keys.length) return next;
     work += 2;
-    const translate = (names: string[]) => {
+    const ask = (names: string[]) => {
       const body = { language, namespace, keys: names, only_missing: true, limit: FILL_TEXTS, operation: all.operation };
       return api("POST", `${path}/translate`, { body });
     };
-    const res = await translate(keys).catch((e) => {
-      // One string can be too much for the model, and would stop every call that comes to it. When the
-      // others fail without it too, the model is down.
-      const { code, details } = errorOf(e);
-      const others = keys.filter((key) => key !== details?.key);
-      if (code !== "mt_unavailable" || !others.length || others.length === keys.length) throw e;
-      all.skipped.push({ namespace, key: details!.key!, language, reason: "failed" });
-      return translate(others);
-    });
-    all.operation = res.operation ?? all.operation;
+    const translate = (names: string[]) =>
+      ask(names).catch((e) => {
+        // One string can be too much for the model, and would stop every call that comes to it. When the
+        // others fail without it too, the model is down.
+        const { code, details } = errorOf(e);
+        const others = names.filter((key) => key !== details?.key);
+        if (code !== "mt_unavailable" || !others.length || others.length === names.length) throw e;
+        all.skipped.push({ namespace, key: details!.key!, language, reason: "failed" });
+        return ask(others);
+      });
     all.matched += keys.length;
-    all.changed += res.translated;
-    all.skipped.push(...res.failed_keys.map((key: string) => ({ namespace, key, language, reason: "failed" })));
-    deferred += res.deferred_keys.length;
-    limits = { mt_quota: res.mt_quota, credits: res.credits };
+    let known = false;
+    const count = (res: Args) => {
+      known = res.from_memory > 0 && res.from_memory === res.translated;
+      all.operation = res.operation ?? all.operation;
+      all.changed += res.translated;
+      fromMemory += res.from_memory;
+      all.skipped.push(...res.failed_keys.map((key: string) => ({ namespace, key, language, reason: "failed" })));
+      limits = { mt_quota: res.mt_quota, credits: res.credits };
+      return res.deferred_keys;
+    };
+    let left: string[] = count(await translate(keys));
+    // Where only the memory gave something, AI may have been refused. Asked again for the rest, for which the
+    // memory has nothing, it says why.
+    if (left.length && known) left = count(await translate(left));
+    deferred += left.length;
     return next;
   };
   const more = () => !deferred && work < FILL_WORK && all.matched < FILL_TEXTS;
-  const end = await goThrough(a.cursor ?? null, step, more, () => soFar(all));
-  const answer = { action: "fill", ...counted(all), deferred_count: deferred, ...limits };
+  const end = await goThrough(a.cursor ?? null, step, more, () => soFar(all), () => all.changed > 0);
+  const answer = { action: "fill", ...counted(all), from_memory: fromMemory, deferred_count: deferred, ...limits };
   if (!deferred) return { ...answer, next_cursor: end.next, ...goOn("bulk_update", end, all.operation) };
   // what is left does not fit today's limit or the owner's credits, so going on now would be refused
   return {
@@ -284,5 +309,61 @@ export async function undoOperation(api: Api, path: string, a: Args): Promise<Re
     renamed: shortened(all.renamed),
     next_cursor: end.next,
     ...goOn("undo_operation", end, null),
+  };
+}
+
+// A request for each, and one for their texts.
+export const KEYS_AT_ONCE = 20;
+
+// Creates keys one after the other. One that is there already stays as it is, and an error on the way ends it with
+// what was created until then.
+export async function createKeys(api: Api, path: string, a: Args): Promise<Record<string, unknown>> {
+  const wanted = (a.keys as Args[]).map(({ namespace, tags, ...rest }) => ({ ...rest, namespace: namespace || a.namespace || "default", tags: tags ?? a.tags })) as Args[];
+  const nameOf = ({ namespace, key }: Args) => ({ namespace, key });
+  const twice = wanted.find((k, i) => wanted.findIndex((other) => other.key === k.key && other.namespace === k.namespace) !== i);
+  if (twice) throw new ToolFailure(`keys names '${twice.key}' in '${twice.namespace}' twice`);
+  const created: Args[] = [];
+  const existing: Args[] = [];
+  let problem: ToolFailure | null = null;
+  for (const { key, namespace, description, max_length, tags } of wanted) {
+    try {
+      await api("POST", `${path}/keys`, { body: { key, namespace, description, max_length, tags } });
+      created.push({ namespace, key });
+    } catch (e) {
+      if (!(e instanceof ToolFailure)) throw e;
+      if (errorOf(e).code === "conflict" && !(errorOf(e).details as Args | undefined)?.limit) {
+        existing.push({ namespace, key });
+        continue;
+      }
+      if (!created.length) throw e;
+      problem = e;
+      break;
+    }
+  }
+  const isNew = (k: Args) => created.some((it) => it.key === k.key && it.namespace === k.namespace);
+  const texts = wanted.filter((k) => k.text && isNew(k));
+  let unwritten: string | null = null;
+  if (texts.length) {
+    try {
+      const { data } = await api("GET", `${path}/languages`);
+      const language = data.find((l: { is_base: boolean }) => l.is_base).tag;
+      await api("PUT", `${path}/translations/batch`, { body: { items: texts.map(({ key, namespace, text }) => ({ key, namespace, language, text })) } });
+    } catch (e) {
+      if (!(e instanceof ToolFailure)) throw e;
+      unwritten = e.message;
+    }
+  }
+  const left = wanted.filter((k) => !isNew(k) && !existing.some((it) => it.key === k.key && it.namespace === k.namespace));
+  const notes = [
+    ...(existing.length ? ["Those in existing were there before and are as they were: change them with update_key and set_translations."] : []),
+    ...(problem ? [`It stopped before those in left: ${problem.message}`] : []),
+    ...(unwritten ? [`The new keys have no base text yet: ${unwritten} Write them with set_translations.`] : []),
+  ];
+  return {
+    created_count: created.length,
+    created,
+    existing: existing.map(nameOf),
+    ...(left.length ? { left: left.map(nameOf) } : {}),
+    ...(notes.length ? { note: notes.join(" ") } : {}),
   };
 }

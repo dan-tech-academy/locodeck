@@ -5,6 +5,7 @@ import {
   countWords,
   memberSeatSql,
   memberSuspended,
+  hasText,
   wordsDeltaStatement,
   wordsLimitAborted,
   wordsLimitRefusal,
@@ -17,14 +18,30 @@ import { tagStrings } from "./key-tags.ts";
 import { FULL_ACCESS, readAccess } from "./permissions.ts";
 import type { Access } from "./permissions.ts";
 import type { Bindings } from "./types.ts";
-import { err, uuid, nowIso, D1_LIST_CHUNK } from "./util.ts";
+import { sql, type Sql } from "./sql.ts";
+import { err, uuid, nowIso, D1_LIST_CHUNK, listsThatFit } from "./util.ts";
 
 // What the caller is in a project: its owner, a member of the owner's team working in it, or null
 // for a project API key, which belongs to the project.
 export type ProjectRole = "owner" | "member" | null;
-export type Project = { id: string; slug: string; name: string; owner_id: string; auto_mt: number; about: string; role: ProjectRole; access: Access };
-export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number };
-export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string };
+// memory_fill and shares_memory are its settings of the translation memory (worker/memory/), and `checks` holds
+// the severities chosen for it, as JSON (worker/findings.ts).
+export type Project = {
+  id: string;
+  slug: string;
+  name: string;
+  owner_id: string;
+  auto_mt: number;
+  about: string;
+  memory_fill: number;
+  shares_memory: number;
+  checks: string;
+  role: ProjectRole;
+  access: Access;
+};
+export type Language = { id: string; project_id: string; tag: string; name: string; is_base: number; checks: string; note: string };
+export const LANGUAGE_COLUMNS = "id, project_id, tag, name, is_base, checks, note";
+export type KeyRow = { id: string; project_id: string; namespace: string; key: string; description: string; max_length: number | null };
 
 export const SEAT_SUSPENDED_MESSAGE =
   "Your access to this project is paused: its owner's plan has fewer seats than people on the team. Ask the owner to add a seat.";
@@ -49,7 +66,7 @@ export async function getProjectForActor(
 ): Promise<Project> {
   const db = env.DB;
   const found = await db
-    .prepare("SELECT id, slug, name, owner_id, auto_mt, about FROM projects WHERE slug = ?")
+    .prepare("SELECT id, slug, name, owner_id, auto_mt, about, memory_fill, shares_memory, checks FROM projects WHERE slug = ?")
     .bind(slug)
     .first<Omit<Project, "role" | "access">>();
   if (!found) throw err(404, "not_found", "Project not found");
@@ -145,7 +162,7 @@ export function requireOwner(project: Project, action: string): void {
 
 export async function getLanguage(db: D1Database, projectId: string, tag: string): Promise<Language> {
   const lang = await db
-    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ? AND tag = ?")
+    .prepare(`SELECT ${LANGUAGE_COLUMNS} FROM languages WHERE project_id = ? AND tag = ?`)
     .bind(projectId, tag)
     .first<Language>();
   if (!lang) throw err(404, "not_found", `Language '${tag}' not found`);
@@ -155,7 +172,7 @@ export async function getLanguage(db: D1Database, projectId: string, tag: string
 /** The languages with these tags, each once and in their order; 404 names the first that the project has not. */
 export async function getLanguages(db: D1Database, projectId: string, tags: string[]): Promise<Language[]> {
   const { results } = await db
-    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ?")
+    .prepare(`SELECT ${LANGUAGE_COLUMNS} FROM languages WHERE project_id = ?`)
     .bind(projectId)
     .all<Language>();
   // tags are told apart without regard to case, as in the database, and ASCII
@@ -173,7 +190,7 @@ export async function getLanguages(db: D1Database, projectId: string, tags: stri
 
 export async function getBaseLanguage(db: D1Database, projectId: string): Promise<Language> {
   const lang = await db
-    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ? AND is_base = 1")
+    .prepare(`SELECT ${LANGUAGE_COLUMNS} FROM languages WHERE project_id = ? AND is_base = 1`)
     .bind(projectId)
     .first<Language>();
   if (!lang) throw err(409, "conflict", "Project has no base language");
@@ -188,14 +205,26 @@ export async function getKey(
 ): Promise<KeyRow | null> {
   return db
     .prepare(
-      "SELECT id, project_id, namespace, key, description FROM keys WHERE project_id = ? AND namespace = ? AND key = ?",
+      "SELECT id, project_id, namespace, key, description, max_length FROM keys WHERE project_id = ? AND namespace = ? AND key = ?",
     )
     .bind(projectId, namespace, key)
     .first<KeyRow>();
 }
 
-// `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on.
-export type TranslationWrite = { keyId: string; languageId: string; tag: string; text: string; state?: string; mt: number };
+// `tag` is the language's tag, whose word boundaries count the words of `text` while billing is on. `by` is who
+// wrote this one, where that is not who wrote the others, and with `onlyMissing` it fills an empty cell alone.
+// `context` is what AI read for the text (worker/context/gather.ts), for its history.
+export type TranslationWrite = {
+  keyId: string;
+  languageId: string;
+  tag: string;
+  text: string;
+  state?: string;
+  mt: number;
+  by?: HistoryActor;
+  onlyMissing?: boolean;
+  context?: string;
+};
 // kept: a write that only fills empty cells found a text and left it. skipped: the key does not exist
 // and the write creates none.
 export type WriteOutcome = "inserted" | "updated" | "unchanged" | "kept" | "skipped";
@@ -223,9 +252,9 @@ const INSERT_CELL = `INSERT INTO translations (id, key_id, language_id, text, st
 // The history of the cell, written before the update below so that it holds what the update replaces: the
 // row this write inserted (?2, nothing before it), or a row it is about to change.
 const RECORD_CELL = `INSERT INTO translation_history
-    (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, operation_id, old_state, old_mt, old_words)
+    (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, operation_id, old_state, old_mt, old_words, context)
   SELECT ?1, t.id, CASE WHEN t.id = ?2 THEN NULL ELSE t.text END, ?3, ?4, ?5, ?6, ?11,
-    CASE WHEN t.id = ?2 THEN NULL ELSE t.state END, CASE WHEN t.id = ?2 THEN NULL ELSE t.mt END, CASE WHEN t.id = ?2 THEN NULL ELSE t.words END
+    CASE WHEN t.id = ?2 THEN NULL ELSE t.state END, CASE WHEN t.id = ?2 THEN NULL ELSE t.mt END, CASE WHEN t.id = ?2 THEN NULL ELSE t.words END, ?12
   FROM translations t
   WHERE t.key_id = ?7 AND t.language_id = ?8
     AND (t.id = ?2 OR (${mayChange("?10", "t.text")} AND (t.text <> ?3 OR t.state <> ${nextState("?3", "?9", "t.text", "t.state")})))`;
@@ -236,13 +265,13 @@ const UPDATE_CELL = `UPDATE translations SET text = ?1, words = ?8, state = ${ne
 
 // These three with their values, in the order they run. `id` is the row that the first one inserts,
 // `state` the one that the caller gives, and `fills` is 1 when only an empty cell may change.
-type Cell = { keyId: string; languageId: string; text: string; mt: number };
+type Cell = { keyId: string; languageId: string; text: string; mt: number; context?: string };
 const insertCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null) =>
   db.prepare(INSERT_CELL).bind(id, it.keyId, it.languageId, it.text, state, it.mt, now, words);
 const recordCell = (db: D1Database, id: string, it: Cell, by: HistoryActor, state: string | null, fills: 0 | 1, part?: OperationPart) =>
   db
     .prepare(RECORD_CELL)
-    .bind(`${part?.stamp ?? ""}${uuid()}`, id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills, part?.id ?? null);
+    .bind(`${part?.stamp ?? ""}${uuid()}`, id, it.text, by.actorType, by.actorId, by.actorName, it.keyId, it.languageId, state, fills, part?.id ?? null, it.context ?? null);
 const updateCell = (db: D1Database, id: string, it: Cell, state: string | null, now: string, words: number | null, fills: 0 | 1) =>
   db.prepare(UPDATE_CELL).bind(it.text, state, it.mt, now, it.keyId, it.languageId, id, words, fills);
 
@@ -251,9 +280,12 @@ const updateCell = (db: D1Database, id: string, it: Cell, state: string | null, 
 export type OperationPart = { id: string; stamp: string };
 
 /**
- * Stores machine translations with their history in one transaction, each only where the cell is missing or
- * empty when it runs: a text that a person saved meanwhile stays. It reads nothing before, and returns for
- * each cell whether it was filled.
+ * Stores translations that nobody typed, each cell once, with their history in one transaction, and each only
+ * where the cell is missing or empty when it runs: a text that a person saved meanwhile stays. With `baseId`, the
+ * base language, each cell comes with the base text that it was made from, and one whose base text is another by
+ * then, or gone, is not filled: nobody would see that its translation is of an old text. `by` is AI, whose
+ * texts are marked as such, or the translation memory. It reads nothing before, and returns for each cell
+ * whether it was filled. The memory can fill thousands of cells at once, so they go in lists.
  *
  * With an `owner` (billing on), each cell comes with the words of its text, and the owner's total moves by
  * the words of the cells that are filled. When that would take the total past `allowed` (null: unlimited),
@@ -261,22 +293,37 @@ export type OperationPart = { id: string; stamp: string };
  */
 export async function fillCells(
   db: D1Database,
-  cells: { keyId: string; languageId: string; text: string; words: number | null }[],
+  cells: { keyId: string; languageId: string; text: string; words: number | null; context?: string; source?: string }[],
   by: HistoryActor,
   owner: { id: string; allowed: number | null } | null,
+  baseId: string | null = null,
 ): Promise<boolean[]> {
-  const now = nowIso();
-  const total = owner
-    ? [wordsDeltaStatement(db, owner.id, cells.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1]), owner.allowed)]
-    : [];
-  const statements = cells.flatMap(({ keyId, languageId, text, words }) => {
-    const id = uuid();
-    const it = { keyId, languageId, text, mt: 1 };
-    return [insertCell(db, id, it, null, now, words), recordCell(db, id, it, by, null, 1), updateCell(db, id, it, null, now, words, 1)];
+  if (!cells.length) return [];
+  const field = (n: number) => sql`json_extract(j.value, ${`$[${n}]`})`;
+  const isOfNow = baseId ? hasText(field(1), baseId, field(7)) : sql`true`;
+  const statements = listsThatFit(cells, ({ text, context = "", source = "" }) => text.length + context.length + source.length).flatMap((list) => {
+    const from = sql`FROM json_each(${JSON.stringify(list.map((it) => [uuid(), it.keyId, it.languageId, it.text, it.words, uuid(), it.context ?? null, it.source ?? null]))}) j`;
+    const counted = list.map((it): WordsCell => [it.keyId, it.languageId, it.words ?? 0, 1, 0, 1, it.source]);
+    // as in RECORD_CELL: the row this write inserts has nothing before it
+    const record = (before: Sql, row: Sql) => sql`INSERT INTO translation_history
+        (id, translation_id, old_text, new_text, actor_type, actor_id, actor_name, context, old_state, old_mt, old_words)
+      SELECT ${field(5)}, t.id, ${before}, ${field(3)}, ${by.actorType}, ${by.actorId}, ${by.actorName}, ${field(6)}, ${row}`;
+    return [
+      ...(owner ? [wordsDeltaStatement(db, owner.id, counted, owner.allowed, baseId)] : []),
+      sql`${record(sql`t.text`, sql`t.state, t.mt, t.words`)} ${from}
+        CROSS JOIN translations t ON t.key_id = ${field(1)} AND t.language_id = ${field(2)} WHERE t.text = '' AND ${isOfNow}`.on(db),
+      sql`INSERT INTO translations (id, key_id, language_id, text, state, mt, updated_at, words)
+        SELECT ${field(0)}, k.id, ${field(2)}, ${field(3)}, 'translated', ${by.actorType === MACHINE.actorType ? 1 : 0}, ${nowIso()}, ${field(4)}
+        ${from} CROSS JOIN keys k ON k.id = ${field(1)} WHERE ${isOfNow}
+        ON CONFLICT (key_id, language_id) DO UPDATE SET text = excluded.text, state = excluded.state, mt = excluded.mt,
+          updated_at = excluded.updated_at, words = excluded.words WHERE translations.text = ''
+        RETURNING key_id, language_id`.on(db),
+      sql`${record(sql`NULL`, sql`NULL, NULL, NULL`)} ${from} CROSS JOIN translations t ON t.id = ${field(0)}`.on(db),
+    ];
   });
-  const results = (await db.batch([...total, ...statements])).slice(total.length);
-  const wrote = (i: number) => (results[i].meta?.changes ?? 0) > 0;
-  return cells.map((_, i) => wrote(3 * i) || wrote(3 * i + 2));
+  const results = await db.batch<{ key_id: string; language_id: string }>(statements);
+  const filled = new Set(results.flatMap(({ results }) => (results ?? []).map((row) => `${row.key_id}\n${row.language_id}`)));
+  return cells.map(({ keyId, languageId }) => filled.has(`${keyId}\n${languageId}`));
 }
 
 type TranslationPlan = {
@@ -337,7 +384,7 @@ async function planTranslationWrites(
 
   const now = nowIso();
   const cellStatements: D1PreparedStatement[] = [];
-  const fills = onlyMissing ? 1 : 0;
+  const fillsOnly = (it: TranslationWrite) => onlyMissing || it.onlyMissing === true;
   // per item: the index of its insert (-1 when the cell existed) and of its update in
   // cellStatements, or what the read already decided
   const written: ({ insertAt: number; updateAt: number } | "unchanged" | "kept")[] = [];
@@ -346,6 +393,7 @@ async function planTranslationWrites(
   const change: WordsChange = { delta: 0, growth: 0 };
   for (const it of items) {
     const given = it.state ?? null;
+    const fills = fillsOnly(it) ? 1 : 0;
     const existing = existingByPair.get(pair(it.keyId, it.languageId));
     if (existing) {
       const state = it.text === "" ? "untranslated" : (given ?? (existing.text === it.text ? existing.state : "translated"));
@@ -353,7 +401,7 @@ async function planTranslationWrites(
         written.push("unchanged");
         continue;
       }
-      if (onlyMissing && existing.text !== "") {
+      if (fills && existing.text !== "") {
         written.push("kept");
         continue;
       }
@@ -378,7 +426,7 @@ async function planTranslationWrites(
       insertAt = cellStatements.length;
       cellStatements.push(insertCell(db, id, it, given, now, words));
     }
-    cellStatements.push(recordCell(db, id, it, by, given, fills, part));
+    cellStatements.push(recordCell(db, id, it, it.by ?? by, given, fills, part));
     written.push({ insertAt, updateAt: cellStatements.length });
     cellStatements.push(updateCell(db, id, it, given, now, words, fills));
   }
@@ -394,12 +442,12 @@ async function planTranslationWrites(
     statements: [...counter, ...cellStatements],
     expected: written.map((w) => (typeof w === "string" ? w : w.insertAt >= 0 ? "inserted" : "updated")),
     outcomes: (results) =>
-      written.map((w) => {
+      written.map((w, i) => {
         if (typeof w === "string") return w;
         if (w.insertAt >= 0 && changed(results[offset + w.insertAt])) return "inserted";
         if (changed(results[offset + w.updateAt])) return "updated";
         // another request saved the cell since the read
-        return onlyMissing ? "kept" : "unchanged";
+        return fillsOnly(items[i]) ? "kept" : "unchanged";
       }),
     failure: async (e) => (account && counter.length && wordsLimitAborted(e) ? wordsLimitRefusal(db, account, cells) : e),
   };
@@ -611,6 +659,8 @@ export async function bulkUpsertTranslations(
 export type HistoryActor = { actorType: string; actorId: string | null; actorName: string | null };
 
 export const MACHINE: HistoryActor = { actorType: "machine", actorId: null, actorName: null };
+// the translation memory, which fills a text that was approved elsewhere (worker/memory/fill.ts)
+export const MEMORY: HistoryActor = { actorType: "memory", actorId: null, actorName: null };
 
 export function actorLabel(actor: Actor | null): HistoryActor {
   if (!actor) return { actorType: "user", actorId: null, actorName: null };

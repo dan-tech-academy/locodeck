@@ -11,17 +11,22 @@ import {
   actorLabel,
   nameTaken,
   DELETED_ACCOUNT,
+  LANGUAGE_COLUMNS,
+  type Language,
+  type Project,
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
-import { autoTranslate } from "../auto-translate.ts";
-import { forgetTrashedLanguage } from "../deletion.ts";
+import { autoTranslate, fillFromMemory, fillGapsOf, findGaps } from "../auto-translate.ts";
+import { forgetLanguage } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
 import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tagsField } from "../key-tags.ts";
-import { qaPair } from "../qa.ts";
+import { Checker, checksField, chosenSeverities, codeField, type Listed } from "../findings.ts";
 import { getBaseLanguage } from "../core.ts";
 import { chargeWork, workUnits } from "../limits.ts";
-import { cellHistory, deleteStrings, openOperation } from "../operations.ts";
+import type { MemoryScope } from "../memory/find.ts";
+import { memoryScope } from "../memory/scope.ts";
+import { ROWS_PER_TEXT, cellHistory, deleteStrings, openOperation } from "../operations.ts";
 import { may, mayWrite, requireLanguage, requirePermission, requireStringsExist } from "../permissions.ts";
 import { releaseWords, wordsAccount } from "../plans.ts";
 import { raw, sql } from "../sql.ts";
@@ -56,12 +61,12 @@ function actor(c: { get: (k: string) => unknown }) {
 // The origin the dashboard is served from, for the upgrade link of a plan_limit error.
 const originOf = (c: { req: { url: string } }) => new URL(c.req.url).origin;
 
-// A page of a list in the order of namespace and name, from rows read with one more than fit on it.
-function pageOf<T extends { namespace: string; key: string }>(rows: T[], limit: number): { page: T[]; next_cursor: string | null } {
-  const page = rows.slice(0, limit);
-  const last = page[page.length - 1];
-  return { page, next_cursor: rows.length > limit ? encodeKeyCursor(last.namespace, last.key) : null };
-}
+type Named = { namespace: string; key: string };
+// Where a list in the order of namespace and name goes on after `read` of its rows, null when these are all.
+const cursorAfter = (rows: Named[], read: number): string | null => (rows.length > read ? encodeKeyCursor(rows[read - 1].namespace, rows[read - 1].key) : null);
+
+// A page of such a list, from rows read with one more than fit on it.
+const pageOf = <T extends Named>(rows: T[], limit: number): { page: T[]; next_cursor: string | null } => ({ page: rows.slice(0, limit), next_cursor: cursorAfter(rows, limit) });
 
 // The cursor of a request, as a condition on `keys k`.
 function afterCursor(url: URL) {
@@ -78,10 +83,10 @@ catalogRoutes.get("/:slug/languages", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const rows = await c.env.DB
-    .prepare("SELECT tag, name, is_base, created_at FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
+    .prepare("SELECT tag, name, is_base, checks, note, created_at FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
-    .all<{ tag: string; name: string; is_base: number; created_at: string }>();
-  return json({ data: (rows.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })) });
+    .all<{ tag: string; name: string; is_base: number; checks: string; note: string; created_at: string }>();
+  return json({ data: (rows.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1, checks: chosenSeverities(l) })) });
 });
 
 catalogRoutes.post("/:slug/languages", async (c) => {
@@ -110,7 +115,7 @@ catalogRoutes.post("/:slug/languages", async (c) => {
     .prepare("INSERT INTO languages (id, project_id, tag, name, is_base) VALUES (?, ?, ?, ?, ?)")
     .bind(id, project.id, tag, name, isBase)
     .run();
-  return json({ id, tag, name, is_base: isBase === 1 }, 201);
+  return json({ id, tag, name, is_base: isBase === 1, note: "" }, 201);
 });
 
 catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
@@ -121,6 +126,10 @@ catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const name = optString(body, "name", 100);
   const makeBase = body["is_base"] === true;
+  // the severities of the checks in this language, over those of the project
+  const checks = checksField(body);
+  // what a translator into it has to know, such as how to speak to people; "" takes it away
+  const note = body["note"] === undefined ? undefined : optString(body, "note", 500).trim();
 
   const stmts = [];
   if (name) {
@@ -130,7 +139,9 @@ catalogRoutes.patch("/:slug/languages/:tag", async (c) => {
     stmts.push(c.env.DB.prepare("UPDATE languages SET is_base = 0 WHERE project_id = ?").bind(project.id));
     stmts.push(c.env.DB.prepare("UPDATE languages SET is_base = 1 WHERE id = ?").bind(lang.id));
   }
-  if (stmts.length === 0) throw err(400, "validation", "Nothing to update (supported: name, is_base)");
+  if (checks !== undefined) stmts.push(c.env.DB.prepare("UPDATE languages SET checks = json_patch(checks, ?) WHERE id = ?").bind(checks, lang.id));
+  if (note !== undefined) stmts.push(c.env.DB.prepare("UPDATE languages SET note = ? WHERE id = ?").bind(note, lang.id));
+  if (stmts.length === 0) throw err(400, "validation", "Nothing to update (supported: name, is_base, checks, note)");
   await c.env.DB.batch(stmts);
   return json({ ok: true });
 });
@@ -150,7 +161,7 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
       )
       .bind(lang.id),
     c.env.DB.prepare("DELETE FROM translations WHERE language_id = ?").bind(lang.id),
-    ...forgetTrashedLanguage(c.env.DB, lang),
+    ...forgetLanguage(c.env.DB, lang),
     ...forgetGlossaryLanguage(c.env.DB, lang),
     c.env.DB.prepare("DELETE FROM languages WHERE id = ?").bind(lang.id),
   ]);
@@ -169,13 +180,23 @@ catalogRoutes.get("/:slug/keys", async (c) => {
     q: url.searchParams.get("q"),
     tag: parseTagFilter(url.searchParams.get("tag")),
   });
-  const { results } = await sql`SELECT k.id, k.namespace, k.key, k.description, k.created_at, ${TAGS_COLUMN} AS tags
+  const { results } = await sql`SELECT k.id, k.namespace, k.key, k.description, k.max_length, k.created_at, ${TAGS_COLUMN} AS tags
     FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
     .on(c.env.DB)
-    .all<{ id: string; namespace: string; key: string; description: string; created_at: string; tags: string }>();
+    .all<{ id: string; namespace: string; key: string; description: string; max_length: number | null; created_at: string; tags: string }>();
   const { page, next_cursor } = pageOf(results, limit);
   return json({ data: page.map((k) => ({ ...k, tags: tagsOf(k) })), next_cursor });
 });
+
+// The most characters a text of the string may have, null for no limit; undefined when the request says nothing.
+// A longer text is stored all the same: the checks find it (too_long).
+const MAX_TEXT_LENGTH = 100_000;
+function maxLengthField(body: Record<string, unknown>): number | null | undefined {
+  const value = body.max_length;
+  if (value === undefined || value === null) return value;
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_TEXT_LENGTH) return value;
+  throw err(400, "validation", `max_length must be a whole number from 1 to ${MAX_TEXT_LENGTH}, or null for no limit`, { field: "max_length" });
+}
 
 catalogRoutes.post("/:slug/keys", async (c) => {
   const a = requireScope(actor(c), "write");
@@ -187,6 +208,7 @@ catalogRoutes.post("/:slug/keys", async (c) => {
   const namespace = optString(body, "namespace", 200) || "default";
   const description = optString(body, "description", 1000);
 
+  const maxLength = maxLengthField(body) ?? null;
   const tags = tagsField(body) ?? [];
 
   const taken = () => err(409, "conflict", `Key '${key}' already exists in namespace '${namespace}'`);
@@ -197,8 +219,8 @@ catalogRoutes.post("/:slug/keys", async (c) => {
   const results = await c.env.DB
     .batch<{ tags: string }>([
       c.env.DB
-        .prepare("INSERT INTO keys (id, project_id, namespace, key, description) VALUES (?, ?, ?, ?, ?)")
-        .bind(id, project.id, namespace, key, description),
+        .prepare("INSERT INTO keys (id, project_id, namespace, key, description, max_length) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(id, project.id, namespace, key, description, maxLength),
       ...(tags.length ? [tagStrings([id], tags).on(c.env.DB)] : []),
       // as the project spells them
       sql`SELECT ${TAGS_COLUMN} AS tags FROM keys k WHERE k.id = ${id}`.on(c.env.DB),
@@ -208,7 +230,7 @@ catalogRoutes.post("/:slug/keys", async (c) => {
       throw nameTaken(e) ? taken() : e;
     });
   fireWebhooks(c.executionCtx, c.env, project, "key.created", { key, namespace, description });
-  return json({ id, namespace, key, description, tags: tagsOf(results[results.length - 1].results[0]) }, 201);
+  return json({ id, namespace, key, description, max_length: maxLength, tags: tagsOf(results[results.length - 1].results[0]) }, 201);
 });
 
 catalogRoutes.patch("/:slug/keys/:key", async (c) => {
@@ -225,9 +247,10 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
   if (newKey) checkKey(newKey);
   const newNamespace = optString(body, "namespace", 200);
   const description = optString(body, "description", 1000);
+  const maxLength = maxLengthField(body);
   const tags = tagsField(body);
-  if (!newKey && !newNamespace && body["description"] === undefined && !tags) {
-    throw err(400, "validation", "Nothing to update (supported: key, namespace, description, tags)");
+  if (!newKey && !newNamespace && body["description"] === undefined && maxLength === undefined && !tags) {
+    throw err(400, "validation", "Nothing to update (supported: key, namespace, description, max_length, tags)");
   }
 
   const targetKey = newKey || row.key;
@@ -240,8 +263,8 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
   const [updated] = await c.env.DB
     .batch([
       c.env.DB
-        .prepare("UPDATE keys SET key = ?, namespace = ?, description = ? WHERE id = ?")
-        .bind(targetKey, targetNs, body["description"] === undefined ? row.description : description, row.id),
+        .prepare("UPDATE keys SET key = ?, namespace = ?, description = ?, max_length = ? WHERE id = ?")
+        .bind(targetKey, targetNs, body["description"] === undefined ? row.description : description, maxLength === undefined ? row.max_length : maxLength, row.id),
       ...(tags ? replaceTags(row.id, tags).map((statement) => statement.on(c.env.DB)) : []),
     ])
     .catch((e: unknown) => {
@@ -312,6 +335,45 @@ catalogRoutes.delete("/:slug/keys", async (c) => {
 
 // ---------- translations ----------
 
+// With checks=1 a list says what the checks find in the texts of its page, and with ignored=1 also what somebody
+// ignored. Strings without a text are left out: that they lack one is seen without it.
+type Checks = { findings: (language: Language, text: string | null | undefined, stored: { key_id: string; base_text?: string | null; max_length: number | null }) => Promise<Listed[]> };
+
+async function checksOf(c: { env: Bindings }, project: Project, url: URL, languages: Language[], rows: { key_id: string }[]): Promise<Checks | null> {
+  if (url.searchParams.get("checks") !== "1") return null;
+  const base = await getBaseLanguage(c.env.DB, project.id);
+  const checker = await Checker.of(c.env.DB, project, base, languages, rows.map((row) => row.key_id));
+  const shown = shownIn(url);
+  return {
+    findings: async (language, text, { key_id, base_text, max_length }) =>
+      text ? shown(await checker.findings(language, { keyId: key_id, source: base_text ?? "", text, maxLength: max_length })) : [],
+  };
+}
+
+// Of what the checks find, what a request wants to see.
+const shownIn = (url: URL) => {
+  const all = url.searchParams.get("ignored") === "1";
+  return (found: Listed[]): Listed[] => (all ? found : found.filter((it) => !it.ignored));
+};
+
+// Whether a finding is one that the list is to have strings for (?findings and ?codes), or null for a list of
+// all strings. What somebody ignored is none, also where the list shows it.
+function findingFilter(url: URL): ((finding: Listed) => boolean) | null {
+  const severity = url.searchParams.get("findings");
+  const codes = url.searchParams.get("codes")?.split(",").map((code) => codeField(code.trim(), "codes"));
+  if (severity === null && !codes) return null;
+  if (severity !== null && severity !== "error" && severity !== "warning") throw err(400, "validation", "findings must be error or warning", { field: "findings" });
+  if (url.searchParams.get("checks") !== "1") throw err(400, "validation", "findings and codes need checks=1", { field: "checks" });
+  // that would mean to check every text of the project
+  if (url.searchParams.get("count") === "1") throw err(400, "validation", "count=1 does not go with findings or codes", { field: "count" });
+  return (it) => !it.ignored && (severity === null || it.severity === severity) && (!codes || codes.includes(it.code));
+}
+
+// Findings are not stored, so such a list looks for them in as many strings as the largest page of the matrix has
+// texts. A page can then be short, or empty, and still have a cursor.
+const TEXTS_CHECKED = 2000;
+const rowsToCheck = (limit: number, languages: number) => Math.max(limit, Math.floor(TEXTS_CHECKED / languages));
+
 catalogRoutes.get("/:slug/translations", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -320,6 +382,8 @@ catalogRoutes.get("/:slug/translations", async (c) => {
   if (!langTag) throw err(400, "validation", "Missing required query param: language");
   const lang = await getLanguage(c.env.DB, project.id, langTag);
   const limit = limitParam(url);
+  const wanted = findingFilter(url);
+  const most = wanted ? rowsToCheck(limit, 1) : limit;
   const where = keysWhere(project.id, {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
@@ -332,22 +396,32 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     .prepare("SELECT id FROM languages WHERE project_id = ? AND is_base = 1")
     .bind(project.id)
     .first<{ id: string }>();
-  const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, ${TAGS_COLUMN} AS tags,
+  const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, k.max_length, ${TAGS_COLUMN} AS tags,
       t.text, t.state, t.mt, t.updated_at${baseLang ? sql`, bt.text AS base_text` : sql``}
     FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ${lang.id}
     ${baseLang ? sql`LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${baseLang.id}` : sql``}
-    WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
+    WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
     .on(c.env.DB)
-    .all<Record<string, unknown> & { namespace: string; key: string; tags: string }>();
-  const { page, next_cursor } = pageOf(results, limit);
-  return json({ language: lang.tag, data: page.map((r) => ({ ...r, tags: tagsOf(r) })), next_cursor });
+    .all<ListRow>();
+  const page = results.slice(0, most);
+  const checks = await checksOf(c, project, url, [lang], page);
+  const data = [];
+  let read = 0;
+  while (read < page.length && data.length < limit) {
+    const r = page[read++];
+    const issues = await checks?.findings(lang, r.text, r);
+    if (!wanted || issues?.some(wanted)) data.push({ ...r, tags: tagsOf(r), ...(issues && { issues }) });
+  }
+  return json({ language: lang.tag, data, next_cursor: cursorAfter(results, read) });
 });
+
+type ListRow = Record<string, unknown> & { key_id: string; namespace: string; key: string; max_length: number | null; tags: string; text: string | null; base_text?: string | null };
 
 // Multi-language matrix view: one row per key, per-language entries as JSON.
 // Filters apply across the selected languages: missing = any language empty,
 // state = any language in one of these states (untranslated also covers keys with no row),
-// search = the text in the key name, the base text or any language. With count=1 the answer
-// also has how many keys fit, whatever the page.
+// search = the text in the key name, the base text or any language, findings = a finding in any language.
+// With count=1 the answer also has how many keys fit, whatever the page.
 catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const a = requireScope(actor(c), "read");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
@@ -361,6 +435,8 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
   const languages = await getLanguages(c.env.DB, project.id, requested);
 
   const limit = limitParam(url);
+  const wanted = findingFilter(url);
+  const most = wanted ? rowsToCheck(limit, languages.length) : limit;
   const where = keysWhere(project.id, {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
@@ -378,73 +454,53 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
         FROM translations t WHERE t.key_id = k.id AND t.language_id = ${l.id}) AS ${raw(`l${i}`)}`,
     )
     .reduce((all, column) => sql`${all}${column}`);
-  const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, ${TAGS_COLUMN} AS tags,
+  const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, k.max_length, ${TAGS_COLUMN} AS tags,
       (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${columns}
-    FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
+    FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
     .on(c.env.DB)
-    .all<{ key_id: string; namespace: string; key: string; description: string; tags: string; base_text: string | null; [cell: `l${number}`]: string | null }>();
-  const { page, next_cursor } = pageOf(results, limit);
+    .all<{
+      key_id: string;
+      namespace: string;
+      key: string;
+      description: string;
+      max_length: number | null;
+      tags: string;
+      base_text: string | null;
+      [cell: `l${number}`]: string | null;
+    }>();
+  const page = results.slice(0, most);
   const count =
     url.searchParams.get("count") === "1"
       ? await sql`SELECT COUNT(*) AS total FROM keys k WHERE ${where}`.on(c.env.DB).first<{ total: number }>()
       : null;
-  return json({
-    languages: languages.map((l) => l.tag),
-    data: page.map((r) => ({
+  const checks = await checksOf(c, project, url, languages, page);
+  const data = [];
+  let read = 0;
+  while (read < page.length && data.length < limit) {
+    const r = page[read++];
+    const cells = languages.map((_, i): { text: string } | null => JSON.parse(r[`l${i}`] ?? "null"));
+    // by language, those alone where something was found
+    const issues: Record<string, Listed[]> = {};
+    if (checks) {
+      for (const [i, language] of languages.entries()) {
+        const found = await checks.findings(language, cells[i]?.text, r);
+        if (found.length) issues[language.tag] = found;
+      }
+    }
+    if (wanted && !Object.values(issues).some((found) => found.some(wanted))) continue;
+    data.push({
       key_id: r.key_id,
       namespace: r.namespace,
       key: r.key,
       description: r.description,
+      max_length: r.max_length,
       tags: tagsOf(r),
       base_text: r.base_text,
-      translations: Object.fromEntries(languages.map((l, i) => [l.tag, JSON.parse(r[`l${i}`] ?? "null")])),
-    })),
-    next_cursor,
-    ...count,
-  });
-});
-
-// QA: compare base text against target-language translations and report issues.
-catalogRoutes.get("/:slug/qa", async (c) => {
-  const a = requireScope(actor(c), "read");
-  const project = await getProjectForActor(c.env, a, c.req.param("slug"));
-  const url = new URL(c.req.url);
-  const langTag = url.searchParams.get("language");
-  if (!langTag) throw err(400, "validation", "Missing required query param: language");
-  const limit = limitParam(url);
-
-  const target = await getLanguage(c.env.DB, project.id, langTag);
-  const base = await getBaseLanguage(c.env.DB, project.id);
-  if (target.id === base.id) throw err(400, "validation", "Target language is the base language");
-
-  const where = keysWhere(project.id, {
-    namespace: url.searchParams.get("namespace"),
-    tag: parseTagFilter(url.searchParams.get("tag")),
-  });
-  // a gap is a finding too, and a language with many of them would leave no room for the others
-  const there = url.searchParams.get("missing") === "0" ? sql`tt.text <> ''` : sql`true`;
-  const scan = limit * 5;
-  const { results: list } = await sql`SELECT k.key, k.namespace, bt.text AS source_text, tt.text AS target_text, ${TAGS_COLUMN} AS tags
-    FROM keys k
-    JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${base.id}
-    LEFT JOIN translations tt ON tt.key_id = k.id AND tt.language_id = ${target.id}
-    WHERE bt.text <> '' AND ${there} AND ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${scan + 1}`
-    .on(c.env.DB)
-    .all<{ key: string; namespace: string; source_text: string; target_text: string | null; tags: string }>();
-
-  const issues = [];
-  let read = 0;
-  while (read < Math.min(list.length, scan) && issues.length < limit) {
-    const r = list[read++];
-    const found = qaPair(r.source_text, r.target_text ?? "", target.tag);
-    if (found.length > 0) issues.push({ key: r.key, namespace: r.namespace, tags: tagsOf(r), language: target.tag, issues: found });
+      translations: Object.fromEntries(languages.map((l, i) => [l.tag, cells[i]])),
+      ...(checks && { issues }),
+    });
   }
-  const last = list[read - 1];
-  return json({
-    language: target.tag,
-    data: issues,
-    next_cursor: read < list.length ? encodeKeyCursor(last.namespace, last.key) : null,
-  });
+  return json({ languages: languages.map((l) => l.tag), data, next_cursor: cursorAfter(results, read), ...count });
 });
 
 catalogRoutes.put("/:slug/translations", async (c) => {
@@ -512,17 +568,14 @@ catalogRoutes.put("/:slug/translations", async (c) => {
     });
   }
 
-  // auto-MT: a base-language upsert fills missing translations in the other
-  // project languages in the background (marked machine-translated). Machine
+  // A base-language upsert fills missing translations in the other project languages in the background: with
+  // what was approved for the same text before, and then by auto-MT (marked machine-translated). Machine
   // translation consumes the AI binding, so it requires the 'translate' scope
   // just like the manual translate endpoint. Signed-in users are unrestricted;
   // API keys and connected apps (OAuth) need the scope.
-  const canTranslate = hasScope(a, "translate");
-  if (changed && text !== "" && project.auto_mt && c.env.AI && canTranslate) {
-    const base = await getBaseLanguage(c.env.DB, project.id);
-    if (base.id === lang.id) {
-      c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, [keyRow.id], base));
-    }
+  if (changed && text !== "" && lang.is_base) {
+    const ai = Boolean(project.auto_mt && c.env.AI && hasScope(a, "translate"));
+    if (ai || project.memory_fill) c.executionCtx.waitUntil(fillGapsOf(c.executionCtx, c.env, project, a, keyRow.id, lang, ai));
   }
   return json({ ok: true, changed });
 });
@@ -573,9 +626,9 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
   // for the keys that the batch creates
   const tags = tagsField(body) ?? [];
   const langRows = await c.env.DB
-    .prepare("SELECT id, project_id, tag, name, is_base FROM languages WHERE project_id = ?")
+    .prepare(`SELECT ${LANGUAGE_COLUMNS} FROM languages WHERE project_id = ?`)
     .bind(project.id)
-    .all<import("../core.ts").Language>();
+    .all<Language>();
   const languages = langRows.results ?? [];
   // language tags match ignoring case, as everywhere else; items carry the project's spelling
   const langByTag = new Map(languages.map((l) => [l.tag.toLowerCase(), l]));
@@ -656,45 +709,50 @@ catalogRoutes.put("/:slug/translations/batch", async (c) => {
     results.map((r) => ({ event: "import.completed", data: r })),
   );
 
-  // auto-MT, as for a single base-language edit: same conditions, background work, daily cap
+  // Empty translations are filled as after a single base-language edit. What the memory has is stored before the
+  // answer, since it takes no longer than the batch itself; AI works in the background, with a daily cap.
   let autoMt: { queued_keys: number; skipped_keys: number } | null = null;
+  let fromMemory = 0;
   const base = languages.find((l) => l.is_base);
-  const targets = languages.length - 1;
-  if (project.auto_mt && c.env.AI && hasScope(a, "translate") && base && targets > 0) {
-    const keyIdOf = (it: BatchItem) => keyIds.get(JSON.stringify([it.namespace, it.key]))!;
-    const changed = ordered.filter((it, i) => it.language === base.tag && it.text !== "" && outcomes[i] !== "unchanged");
+  const ai = Boolean(project.auto_mt && c.env.AI && hasScope(a, "translate"));
+  if (base && languages.length > 1 && (ai || project.memory_fill)) {
+    const changed = ordered
+      .filter((it, i) => it.language === base.tag && it.text !== "" && outcomes[i] !== "unchanged")
+      .map((it) => keyIds.get(JSON.stringify([it.namespace, it.key]))!);
     // only empty translations are filled, read after this batch wrote its own: a key whose other
     // languages are all filled needs nothing
-    const targetIds = JSON.stringify(languages.filter((l) => !l.is_base).map((l) => l.id));
-    const filled = new Map<string, number>();
-    for (let i = 0; i < changed.length; i += D1_LIST_CHUNK) {
-      const rows = await c.env.DB
-        .prepare(
-          `SELECT key_id, COUNT(*) AS n FROM translations
-           WHERE key_id IN (SELECT value FROM json_each(?)) AND language_id IN (SELECT value FROM json_each(?)) AND text <> ''
-           GROUP BY key_id`,
-        )
-        .bind(JSON.stringify(changed.slice(i, i + D1_LIST_CHUNK).map(keyIdOf)), targetIds)
-        .all<{ key_id: string; n: number }>();
-      for (const r of rows.results ?? []) filled.set(r.key_id, r.n);
-    }
-    const queued: BatchItem[] = [];
-    let texts = 0;
-    let skipped = 0;
-    for (const it of changed) {
-      const empty = targets - (filled.get(keyIdOf(it)) ?? 0);
-      if (empty <= 0) continue;
-      if (texts + empty > BATCH_AUTO_MT_CALLS) {
-        skipped++;
-        continue;
+    let gaps = changed.length ? await findGaps(c.env.DB, project, changed, base) : [];
+    let scope: MemoryScope | null = null;
+    try {
+      if (gaps.length) scope = await memoryScope(c.env.DB, a, project, base);
+      const { filled, left } = scope ? await fillFromMemory(c.env, project, base, scope, gaps, async (texts) => c.get("writeMeter")?.reserve(c.env, a, texts * ROWS_PER_TEXT.made)) : { filled: [], left: gaps };
+      gaps = left;
+      fromMemory = filled.length;
+      if (fromMemory) {
+        await chargeWork(c, workUnits.imported(fromMemory));
+        const tags = [...new Set(filled.map(({ language }) => language.tag))].sort();
+        fireWebhooks(c.executionCtx, c.env, project, "bulk.completed", { action: "memory", operation: null, languages: tags, matched: changed.length, changed: fromMemory });
       }
-      texts += empty;
-      queued.push(it);
+    } catch {
+      // the batch is written, and what the memory could not store now stays missing
     }
-    autoMt = { queued_keys: queued.length, skipped_keys: skipped };
-    if (queued.length) c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, queued.map(keyIdOf), base));
+    if (ai) {
+      const empty = new Map<string, number>();
+      for (const { strings } of gaps) for (const { id } of strings) empty.set(id, (empty.get(id) ?? 0) + 1);
+      const queued = new Set<string>();
+      let texts = 0;
+      for (const id of changed) {
+        const more = empty.get(id) ?? 0;
+        if (!more || texts + more > BATCH_AUTO_MT_CALLS) continue;
+        texts += more;
+        queued.add(id);
+      }
+      autoMt = { queued_keys: queued.size, skipped_keys: empty.size - queued.size };
+      const queue = gaps.map(({ language, strings }) => ({ language, strings: strings.filter(({ id }) => queued.has(id)) })).filter(({ strings }) => strings.length);
+      if (queue.length && scope) c.executionCtx.waitUntil(autoTranslate(c.executionCtx, c.env, project, queue, base, scope));
+    }
   }
-  return json({ results, auto_mt: autoMt });
+  return json({ results, auto_mt: autoMt, from_memory: fromMemory });
 });
 
 // ---------- review workflow ----------
@@ -759,7 +817,7 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   if (!keyRow) throw err(404, "not_found", "Key not found");
   const rows = await c.env.DB
     .prepare(
-      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at, h.actor_id, u.name AS user_name
+      `SELECT h.old_text, h.new_text, h.actor_type, h.actor_name, h.created_at, h.context, h.actor_id, u.name AS user_name
        FROM translation_history h
        JOIN translations t ON t.id = h.translation_id
        LEFT JOIN users u ON h.actor_type = 'user' AND u.id = h.actor_id
@@ -772,8 +830,10 @@ catalogRoutes.get("/:slug/translations/history", async (c) => {
   // the others, as in its member list.
   const named = a.type === "user";
   return json({
-    data: (rows.results ?? []).map(({ actor_id, user_name, ...entry }) => ({
+    data: (rows.results ?? []).map(({ actor_id, user_name, context, ...entry }) => ({
       ...entry,
+      // what AI read for its text (worker/context/gather.ts); null for a text of anybody else
+      context: context ? JSON.parse(context) : null,
       user: named && entry.actor_type === "user" && actor_id ? { id: actor_id, name: user_name ?? DELETED_ACCOUNT } : null,
     })),
   });

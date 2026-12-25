@@ -1,6 +1,6 @@
 ---
 title: Tolgee alternative for small teams: locodeck vs Tolgee
-description: Both are open source and both have an MCP server. locodeck costs less for up to 13 people. Tolgee adds unlimited paid seats, translation memory and an SLA.
+description: Both are open source and both have an MCP server. locodeck costs less for up to 13 people. Tolgee adds unlimited paid seats, branching, mobile SDKs and an SLA.
 heading: locodeck or Tolgee?
 label: locodeck vs Tolgee
 summary: Two open source tools, priced by different things.
@@ -10,20 +10,20 @@ checked: 2026-12-23
 next: /pricing, /docs/self-hosting, /features/mcp-server
 ---
 
-Pick locodeck when a few people translate an app and want every feature at a small price. Pick Tolgee when many people work on the texts, or when you want AI translation that looks at screenshots, translation memory and SDKs for your framework.
+Pick locodeck when a few people translate an app and want every feature at a small price. Pick Tolgee when many people work on the texts, or when you want Claude or GPT models, branching and SDKs for your framework.
 
 ## Pick locodeck for
 
 - A team of up to 13: at 100,000 words, paid by the month, it costs less than Tolgee
-- QA checks and webhooks on every plan, the free one too
+- QA checks, a translation memory over all your projects and webhooks on every plan, the free one too
 - Undo for bulk actions, and 30 days to bring a deleted string back
 - Self-hosting under MIT with no limit on people
 
 ## Pick Tolgee for
 
-- AI translation by Claude or GPT models that looks at screenshots, descriptions and nearby keys
+- AI translation by Claude or GPT models
 - Unlimited seats on every paid cloud plan
-- Translation memory and branching
+- Branching, and several shared memories, each with its own projects and entries added by hand
 - Support with an SLA, on Enterprise
 - Web and mobile SDKs and a Figma plugin
 
@@ -33,16 +33,17 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 | 5 people, 100,000 words | $45 a month on Plus | $119 a month on Translate |
 | 20 people, 100,000 words | $180 a month on Plus | $119 a month on Translate |
 | What counts | Words in every language, base included | The same |
-| AI translation | Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
-| MCP server | 25 tools, sign in or use a key | 26 tools, sign in or use a key |
+| AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
+| MCP server | 29 tools, sign in or use a key | 26 tools, sign in or use a key |
 | In-context editing | Plain JavaScript SDK | JavaScript SDK and browser extension |
 | [Tags](/docs/bulk-actions#tags) | Filter lists and exports, also with `release-*` | The same |
 | [Bulk actions](/docs/bulk-actions#change-many-strings) | Approve, fill, copy, clear, tag, move, delete and export, with undo for 24 hours | The same ones, and more for its memory and tasks. Its docs name no undo. |
 | [Trash](/docs/bulk-actions#the-trash) | 30 days. A string whose name is taken comes back under another one. | 7 days. Restoring fails while the name is taken. |
 | [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages | The same five, two of them for chosen languages; single permissions from Manage |
-| QA checks | Every plan: placeholders, plural forms, braces, spaces, length | From Optimise, $220 a month at 100,000 words, with spelling and grammar |
+| [QA checks](/docs/review-and-qa#qa-checks) | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | From Optimise, $220 a month at 100,000 words, with spelling and grammar by an engine of rules for about 30 languages |
 | Glossary | Every plan, up to 500 words | From Translate |
-| Memory and branching | No | From Optimise |
+| [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | One for each project on every plan, shared ones from Optimise, with TMX files in and out |
+| Branching | No | From Optimise |
 | Self-hosting | MIT, on your Cloudflare account | Docker, free up to 10 seats; more seats, QA checks and branching need a license |
 | Support | Email on every plan, within 2 working days; no SLA | Premium on Enterprise: Slack, critical issues within 12 hours, 99.9% uptime SLA |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.tolgee.io/) |
@@ -53,7 +54,7 @@ By the year, locodeck costs $378 for 5 people and $1,512 for 20. Tolgee's Transl
 
 ## Moving from Tolgee
 
-Open Export in Tolgee and pick a format that locodeck [reads too](/docs/file-formats): JSON, Android XML, `.xcstrings` or Flutter ARB. Keep the ICU message format for JSON. Import the base language first, then the others. The glossary is not in these files, so [add its words again](/docs/glossary). Memories and branches have no place in locodeck.
+Open Export in Tolgee and pick a format that locodeck [reads too](/docs/file-formats): JSON, Android XML, `.xcstrings` or Flutter ARB. Keep the ICU message format for JSON. Import the base language first, then the others. The glossary is not in these files, so [add its words again](/docs/glossary). A memory comes along as a TMX file: export it in Tolgee and [import it here](/docs/translation-memory#bring-a-tmx-file). Branches have no place in locodeck.
 
 ## Sources
 
@@ -65,7 +66,7 @@ Open Export in Tolgee and pick a format that locodeck [reads too](/docs/file-for
 - [In-context translating](https://docs.tolgee.io/js-sdk/in-context)
 - [Export](https://docs.tolgee.io/platform/projects_and_organizations/export) and [formats](https://docs.tolgee.io/platform/supported_formats)
 - [Security policy](https://tolgee.io/info-security-policy)
-- Read on 24 December 2026: [support and SLA](https://tolgee.io/enterprise), [status page](https://status.tolgee.io/), backups in the security policy, [batch operations](https://docs.tolgee.io/platform/translation_keys/batch_operations), [trash](https://docs.tolgee.io/platform/translation_keys/trash), [members and permissions](https://docs.tolgee.io/platform/projects_and_organizations/members), tags in its export, [MCP tools](https://docs.tolgee.io/platform/integrations/mcp_server/usage)
+- Read on 24 December 2026: [support and SLA](https://tolgee.io/enterprise), [status page](https://status.tolgee.io/), backups in the security policy, [batch operations](https://docs.tolgee.io/platform/translation_keys/batch_operations), [trash](https://docs.tolgee.io/platform/translation_keys/trash), [members and permissions](https://docs.tolgee.io/platform/projects_and_organizations/members), tags in its export, [translation memory](https://docs.tolgee.io/platform/translation_process/managing_translation_memories), [MCP tools](https://docs.tolgee.io/platform/integrations/mcp_server/usage)
 
 ## Questions
 
@@ -75,7 +76,7 @@ For 100,000 words paid by the month, yes up to 13 people: $9 each against $119 f
 
 ### Is the AI translation as good as Tolgee's?
 
-That was not measured. locodeck uses Gemma 4, an open model that reads the key, its description, a text about your app and the glossary. Tolgee uses Claude and GPT models, which can also look at screenshots and nearby keys.
+That was not measured. locodeck uses Gemma 4, an open model, and Tolgee uses Claude and GPT models. Both look at screenshots, descriptions and nearby keys.
 
 ### Can I host both myself for free?
 

@@ -1,6 +1,6 @@
 ---
 title: AI translation for app strings, ready to review
-description: Fill every missing app string with AI that reads its key, your notes and your glossary, then approve the drafts. You have 1,000 AI credits to start with.
+description: Fill every missing app string with AI that reads your screenshots, notes and glossary, then approve the drafts. You have 1,000 AI credits to start with.
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
@@ -9,7 +9,7 @@ next: /docs/ai-translation, /features/mcp-server, /features/qa-checks
 art: fill
 ---
 
-AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. It reads what you say about your app and the words of your glossary, and what it writes is a draft for someone to read.
+AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. It looks at your screenshots, reads what you say about your app and the words of your glossary, and what it writes is a draft for someone to read. A text you approved before is filled from [the memory](/docs/translation-memory) instead, without credits.
 
 ## One button, or three lines
 
@@ -29,29 +29,33 @@ locodeck pull --lang ja
 |---|---|
 | Its key | `ticket.open` |
 | The note on the key | Button that opens the ticket |
+| Its screenshots | A button under the map |
+| Strings near it | `ticket.title` and `ticket.close` |
+| What you approved for the same text or one like it | Open tickets |
+| What it said before you changed the source | Open ticket |
+| Your note on the language | Say bạn, never quý khách. |
 | What you say about your app | Bus tickets for commuters. Friendly, short sentences. |
 | Its words in [your glossary](/docs/glossary) | Night Pass is never translated |
 
-The model is Gemma 4 26B, an open model from Google that runs on Cloudflare Workers AI.
+The history of a text says which of these were read for it. The model is Gemma 4 26B, an open model from Google that runs on Cloudflare Workers AI.
 
 ## What comes back
 
 - A sentence for every plural form the language has: four in Polish, from an English text with two.
 - Every placeholder and tag. An answer that lost one is asked for once more. If it is still wrong, it is not stored and costs nothing.
-- One way to speak to people in each language, such as "vous" in French, unless your text about the app names another.
+- One way to speak to people in each language, such as "vous" in French, unless your note on the language names another.
 - The language of the region, such as `pt-BR` or `pt-PT`.
 
 In locodeck's own trial on 24 December 2026, with 40 short app texts in 8 languages, the judge, an AI model that did not know which model wrote what, preferred these translations to those of the model used before in 271 of the 280 pairs that differed.
 
 ## What it does not know
 
-- Your screens and your code. It gets no screenshots.
-- Your earlier translations. There is no translation memory.
-- Whether it kept to your glossary. Only a word that is never translated is checked.
+- Your code, and screens that nobody added a screenshot of.
+- Whether it kept to your glossary. Before a text is stored, only a word that is never translated is checked. [The checks](/features/qa-checks) report the others.
 
 ## When it has to know more
 
-Connect an AI agent to [the MCP server](/features/mcp-server). It can look at your code and at the translations you have, and it uses no AI credits. Read those texts too.
+Connect an AI agent to [the MCP server](/features/mcp-server). It can look at your code and read all the translations you have, and it uses no AI credits. Read those texts too.
 
 ## What it costs
 
@@ -63,7 +67,7 @@ One AI credit is one source word in one language. "Next bus" into five languages
 | Plus, $9 | 1,000 |
 | Pro, $29 | 10,000 |
 
-The hosted instance also has a daily limit of 600,000 characters for each account, about 100,000 words. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
+The hosted instance also has a daily limit of 600,000 characters for each account, about 100,000 words, or 40,000 in short texts that it looks at twice. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
 
 ## Questions
 

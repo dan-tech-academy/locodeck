@@ -193,8 +193,18 @@ export function setShownLanguages(slug, tags) {
   localStorage.setItem(SHOWN_KEY, JSON.stringify({ ...shownByProject(), [slug]: tags }));
 }
 
+// Texts that were typed and could not be stored before their page was left. `place` is who typed one, the
+// project, the string and the language, so nobody else who signs in here comes upon it. Each is kept as
+// { text, over }, with the stored text it was typed over: by the next visit that can be another one.
+const unsaved = new Map();
+
+export const keepText = (place, kept) => unsaved.set(JSON.stringify(place), kept);
+export const keptText = (place) => unsaved.get(JSON.stringify(place)) ?? null;
+export const dropText = (place) => unsaved.delete(JSON.stringify(place));
+
 // What this browser knows of someone's projects, which the next person to sign in here has no use for.
 export function forgetPlaces() {
+  unsaved.clear();
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);
 }

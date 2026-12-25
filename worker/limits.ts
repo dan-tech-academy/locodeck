@@ -98,6 +98,8 @@ export const workUnits = {
   machineTranslated: (strings: number) => Math.ceil(strings / 2),
   // bytes of a stored screenshot: 256 KiB per unit
   stored: (bytes: number) => Math.floor(bytes / (256 * 1024)),
+  // a look into the translation memory, which reads every base text that the caller can see
+  memorySearched: 4,
 };
 
 const isRead = (method: string) => method === "GET" || method === "HEAD";
@@ -247,15 +249,16 @@ async function correctMt(env: Bindings, { day, metrics }: MtReservation, chars: 
 
 // The model reads more than the text: how to translate, the key and its description, the words of the
 // glossary, and all of it again when an answer was wrong. For ordinary texts that comes to fewer tokens
-// than these for each character, and a token it writes costs as much as three that it reads. What costs more,
-// such as thousands of short texts with long descriptions, counts for as many characters as it costs, or the
-// limits would not bound the bill: at these numbers 1,000,000 characters are about $0.80.
+// than these for each character. A second look with pictures, near strings and memory takes a short text to about
+// two and a half times as many. A token it writes costs as much as three that it reads. What costs more counts for
+// as many characters as it costs, or the limits would not bound the bill: at these numbers 1,000,000 characters
+// are about $0.80.
 const READ_TOKENS_PER_CHAR = 8;
 const READ_TOKENS_PER_WRITTEN = 3;
 
 // Asks the model for what the characters are reserved for. They are used once it was asked, whatever it
-// answered. Only when it failed do they go back.
-export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: Pick<Ai, "run">) => Promise<T>): Promise<T> {
+// answered. Only when it failed do they go back, and those that `ask` gives back because it did not get to them.
+export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: Pick<Ai, "run">, giveBack: (chars: number) => void) => Promise<T>): Promise<T> {
   let tokens = 0;
   const run = async (model: string, input: unknown): Promise<unknown> => {
     const result = await (env.AI!.run as (model: string, input: unknown) => Promise<unknown>).call(env.AI, model, input);
@@ -265,7 +268,7 @@ export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask:
   };
   let { chars } = reservation;
   try {
-    return await ask({ run } as Pick<Ai, "run">);
+    return await ask({ run } as Pick<Ai, "run">, (unused) => void (chars -= unused));
   } catch (e) {
     if (!(e instanceof TooLate)) chars = 0;
     throw e;

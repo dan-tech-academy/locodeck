@@ -710,7 +710,42 @@ test("the rows a request writes count for its account and for the instance", { s
     body: { key: "rows.k0000", language: "en", text: "Changed" },
   });
   assert.equal(changed.status, 200);
-  assert.equal(await rowsReach(metric, withKey + 4), withKey + 4);
+  // the text with its place in the index by text, and the history entry with its two
+  assert.equal(await rowsReach(metric, withKey + 5), withKey + 5);
+});
+
+test("a text that the memory fills and one that a fix changes count their rows like any other", { skip: NEEDS_STATE }, async () => {
+  const u = await newUser("rowsmemory");
+  const slug = await newProject(u.token, "rowsmemory");
+  await post(`/v1/projects/${slug}/languages`, { tag: "vi", name: "Vietnamese" }, { token: u.token });
+  const save = (items) => call("PUT", `/v1/projects/${slug}/translations/batch`, { token: u.token, body: { items } });
+  await save([{ key: "a", language: "en", text: "Save" }, { key: "a", language: "vi", text: "Lưu " }]);
+  await post(`/v1/projects/${slug}/translations/review`, { key: "a", language: "vi", action: "approve" }, { token: u.token });
+  const metric = await accountMetric(u.token);
+  // what a request adds to the count, once nothing more comes
+  const rowsOf = async (request) => {
+    let before = -1;
+    while (before !== rowsUsed(metric)) {
+      before = rowsUsed(metric);
+      await delay(1500);
+    }
+    const answer = await request();
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    await rowsReach(metric, before + 1);
+    await delay(1500);
+    return { rows: rowsUsed(metric) - before, body: answer.body };
+  };
+  const alone = await rowsOf(() => save([{ key: "b", language: "en", text: "Open" }]));
+  const filled = await rowsOf(() => save([{ key: "c", language: "en", text: "Save" }]));
+  assert.deepEqual([alone.body.from_memory, filled.body.from_memory], [0, 1]);
+  // a new text with four places in indexes, and its history with two
+  assert.equal(filled.rows - alone.rows, 8);
+
+  const fix = { action: "fix", languages: ["vi"], codes: ["trailing_space_mismatch"], filter: {} };
+  const fixed = await rowsOf(() => post(`/v1/projects/${slug}/bulk`, fix, { token: u.token }));
+  assert.equal(fixed.body.changed, 2);
+  // six for each text, and the action itself
+  assert.ok(fixed.rows >= 12 && fixed.rows <= 18, `${fixed.rows} rows for two texts`);
 });
 
 test("collecting a key approved in the browser counts its rows for the project's owner, and once for the instance", { skip: NEEDS_STATE }, async () => {

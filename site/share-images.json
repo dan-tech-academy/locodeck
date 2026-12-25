@@ -229,6 +229,20 @@
    }
   ]
  },
+ "/docs/translation-memory": {
+  "palette": "sky",
+  "label": "Docs, Translation memory",
+  "heading": "Translate it once.",
+  "shapes": [
+   {
+    "shape": "gem",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "history"
+   }
+  ]
+ },
  "/docs/glossary": {
   "palette": "sky",
   "label": "Docs, Glossary",

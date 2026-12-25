@@ -1384,10 +1384,10 @@ test("the strings pages have nothing that a right does not allow", { skip: SKIP 
   // the ones in the middle are held to Vietnamese, but for whoever edits
   const seen = {
     view: ["export", { fill: 0, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
-    translate: ["fill,copy,clear,export", { fill: 1, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
-    review: ["approve,fill,copy,clear,export", { fill: 1, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
-    edit: ["approve,fill,tag,move,copy,clear,delete,export", { fill: 1, fresh: 1, add: 0, menu: "Copy key,Edit,Pictures,Delete" }],
-    manage: ["approve,fill,tag,move,copy,clear,delete,export", { fill: 1, fresh: 1, add: 1, menu: "Copy key,Edit,Pictures,Delete" }],
+    translate: ["fill,fix,copy,clear,export", { fill: 1, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
+    review: ["approve,fill,fix,copy,clear,export", { fill: 1, fresh: 0, add: 0, menu: "Copy key,Pictures" }],
+    edit: ["approve,fill,fix,tag,move,copy,clear,delete,export", { fill: 1, fresh: 1, add: 0, menu: "Copy key,Edit,Pictures,Delete" }],
+    manage: ["approve,fill,fix,tag,move,copy,clear,delete,export", { fill: 1, fresh: 1, add: 1, menu: "Copy key,Edit,Pictures,Delete" }],
   };
   for (const [right, [acts, parts]] of Object.entries(seen)) {
     await world.give(user, right, { translate: ["vi"], review: ["vi"] }[right]);
@@ -1480,8 +1480,8 @@ test("on a phone everything is large enough to press, and the bar takes the plac
   assert.deepEqual(await small('[data-nav="pick"], [data-action="pick-shown"], .dock button'), []);
   assert.equal(await wide(), 0);
   // what the bar has no room for is in a menu
-  assert.deepEqual((await page.locator(".dock .act:visible").allInnerTexts()).map((t) => t.trim()), ["Approve", "Fill", "Tag", "More"]);
-  for (const name of ["Move", "Copy from", "Clear", "Export", "Delete"]) {
+  assert.deepEqual((await page.locator(".dock .act:visible").allInnerTexts()).map((t) => t.trim()), ["Approve", "Fill", "Fix", "More"]);
+  for (const name of ["Tag", "Move", "Copy from", "Clear", "Export", "Delete"]) {
     await page.locator("[data-more-acts]").tap();
     await page.getByRole("menuitem", { name }).tap();
     await page.locator(".asks").waitFor();

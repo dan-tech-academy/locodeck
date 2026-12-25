@@ -1,6 +1,6 @@
 # 0.9.0: translation memory, AI that reads the context, every check
 
-Status: the core of the three parts is written, the context for AI still in progress; the server for memory and checks is being wired. Part of [plan.md](plan.md).
+Status: all parts are put together and under review. Item 3 below is not reached: 60.3% in place of 70%. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -40,10 +40,48 @@ type TranslationContext = { source: string; target: string; about: string; terms
 - The set to judge with is written by somebody else and stays closed to whoever works on the prompts, who writes a set of their own to try things on.
 - Old: the version of 0.7.0, with everything that it reads. New: the same strings with the new fields.
 - The judge gets the source, what the string means, and the two answers in random order, without their names. It answers A, B or same.
+- Fixed before any verdict was read: "same" counts as not picked, and the result is the mean of two judges who each see every pair, with A and B the other way round for the second.
+
+Result of 2026-12-24, on 80 strings in 4 languages that nobody who worked on the prompts had seen, run once with the version that is released:
+
+| | Judge 1 | Judge 2 | Mean |
+|---|---|---|---|
+| New version picked | 71 of 116 | 69 of 116 | 60.3% |
+| Old version picked | 19 | 20 | 16.8% |
+| Same | 26 | 27 | 22.8% |
+
+- Not reached. 116 of the 320 pairs differ, and the new version was picked in 60.3% of them, below the 70% that was agreed. Without "same" it is 78.2%. The two judges say the same about 110 of the 116.
+- The older set, 40 strings in 8 languages, is stored in full: 320 of 320.
+- The new version reads and writes about three times as many tokens as the old one. In texts of about four words, 1,000 words cost about 0.01 USD in place of 0.003.
+
+### What the version that is released does
+
+- It writes drafts as before, and then looks at them again in a second call with all that is known: at most two pictures, three near strings, two entries of the memory, what the text was before, the notes. A model that got all of it in the first call gave worse answers than one that got it for a draft.
+- When the second call fails or comes too late, the drafts stay. The history names only what was read for the answer that was stored.
+- Translation by itself gives the second look the time that is left of the 23 seconds after a response.
 
 ### Kept
 
-`screenshots.seen` (text; NULL until read), `languages.note` (at most 500 characters), and in `translation_history` what was read for an AI translation, as short JSON: `{ pictures, near: [keys], earlier, memory: n, note, about, terms: n }`.
+`screenshots.seen` (text; NULL until read), `languages.note` (at most 500 characters), and in `translation_history` what was read for an AI translation, as short JSON: `{ pictures: n, near: [keys], earlier, memory: n, note, about, description, terms: n }`. `note` is that of the language, `about` what the project says about its app, and `description` the string's own; these three and `earlier` are true or false. Beside `seen` a picture keeps when AI last began to look at it and how often (`seen_at`, `seen_tries`), which no route shows.
+
+### In the routes
+
+- `PATCH .../languages/{tag}` takes `note` (at most 500 characters, `""` takes it away; right: `manage`), and languages answer with it.
+- A picture is read when a string it belongs to is about to be translated by AI and nobody read it yet, also by automatic translation, a few for one request, and then stands in `seen` on the lists of screenshots (`null` until then). It costs no credits and counts toward the day's characters. A picture that cannot be read never stops a translation, and is not tried again for ever.
+- `GET .../history` answers `context` on an entry of AI: `{ pictures, near: [keys], earlier, memory, note, about, description, terms }`, else `null`.
+- `POST /translate`, the batch routes and automatic translation all give the model the same context. Where two approved translations of one source differ, AI gets both.
+
+### What the server settled beyond that
+
+- `gather` in `worker/context/gather.ts` is the one place that puts it together. For 50 strings in a project of 60,000 it takes four calls to the database and 0.3 seconds on a local one, nearly all of it for like texts.
+- To find like texts the database reads all base texts of the owner once for each string. A call reads at most 120,000 texts that way, and looks for at most 20 strings: 20 in a project of 5,000, two in one of 60,000. The approved translations of the very same text come without that, and for one short word there is no search.
+- The memory for AI is the one that fills: what the caller cannot open never reaches the model. It is approved translations alone, at most three for a text, and it is asked too where `memory_fill` is off. A string that is being translated is no example for itself.
+- A request looks at new pictures for at most 8 seconds, 6 after the response, six at a time and one for each string before a second one: about 18 and 12, never more than 24. The rest waits for the next translation, and those strings go out without them. The two newest pictures that say something go along with a string.
+- A second request that wants a picture while another one looks at it waits for that and reads nothing itself.
+- `seen` holds as long as the picture is there: it says where the text stands, which a new wording does not change. A new picture is a new entry and is read. `seen` is `""` where the text is not on the picture, and that holds until the base text changes. A picture that gave no answer is tried three times, and then again only when the text changes.
+- A new picture counts as 150 characters of the day, or as what the model says that it read, where that is more. It gets only what the translation leaves, so near the limit a text goes out without its pictures.
+- What a text was before counts when the source has changed since the last translation, also where that was taken away. The translation of the same source is no earlier one.
+- A translation that says the same as the one that stood there leaves no entry in the history, and so no `context`.
 
 ## Checks
 
@@ -99,6 +137,17 @@ checkText({ source, text, language, baseLanguage, maxLength?, terms?, read?, sev
 - Measured on 302,829 translations that 13 open source projects ship: every check speaks up on less than 1 text of 100 over all languages; the highest are Czech (2.9) and French (2.4) punctuation, where the reports read were true differences.
 - `site/docs/review-and-qa.md` says what AI reading finds and what it misses, with the figures.
 
+### What the server settled beyond that
+
+- Lists show findings only with `checks=1` (`ignored=1` adds the ignored ones): `issues` on each row of `GET /translations`, by language on `GET /translations/matrix`. Without it nothing changes and nothing is read. With 60,000 strings on a local database, 50 rows take 2 ms in place of 1, a matrix of 50 rows and 6 languages 5 ms in place of 1, both with three more database calls; `GET /qa` 6 ms in place of 2.
+- A finding stays ignored by string, language, code and the first 500 characters of its `detail`, also when the text changes, until somebody takes that back. Ignoring one that the checks do not find now is a 404. In a text where a finding was ignored, its code offers no `fix`, as a fix would put that one right too. Ignoring one in the base language takes `edit`, like any change there.
+- `checks` on `PATCH /projects/{slug}` and on `PATCH .../languages/{tag}` changes the codes it names; `null` puts a code back to the default, or for a language to what the project says. It takes `manage`. A project answers with every code, a language with those set for it.
+- `max_length` on a string is 1 to 100,000 or `null`, in `POST` and `PATCH .../keys`, and stands on every list of strings.
+- `POST /qa/read` takes `{ language, keys?, namespace?, tag?, limit?, cursor? }`, reads at most 20 texts and 20,000 characters a call, skips texts that were read already, and answers `{ language, read, failed_keys, data, next_cursor, mt_quota, credits_spent, credits }`. It needs `translate` in the language. After 30 seconds it answers with what was read by then; `failed_keys` names the texts that were not, which cost no credits, and which the next page does not try again: send them as `keys`. When nothing was read it answers 502.
+- With `dry_run: true` it reads nothing and answers `{ language, dry_run, texts, credits }` for everything that is unread under the same `namespace`, `tag` and `keys`, whatever `limit` and `cursor` say; `credits` is `null` without plans. In a project of 60,000 strings that takes 0.2 seconds. A text that changed since it was read is compared by its hash; if all 60,000 had changed, that would take 2 to 3 seconds.
+- `POST /bulk` with `action: "fix"` needs `codes`, changes at most 1,000 texts a request and goes on with `next_cursor`. It changes a text only while it is the one that was checked. A text of AI stays marked as such, and an approved one needs review again, like after any change. Undo brings text and state back.
+- `GET .../translations/matrix` and `GET .../translations` take, together with `checks=1`, `findings=error` or `warning` and `codes=a,b`: only strings where one of the languages has such a finding that nobody ignored. Either one is enough, and `issues` still has everything that is found in the string. An unknown or empty value, a missing `checks=1` and `count=1` beside them are a 400. A page goes over 2,000 texts at most, so it can be short or empty and still have a `next_cursor`. That takes 0.04 seconds on a local database, and a project of 60,000 strings has 30 such pages for one language.
+
 ## Memory
 
 - What is in it: the texts of all projects of one owner that share a base language, as they are now, and entries from TMX files. Nothing is copied: a query reads the strings, so nothing goes stale. A project can stay out (`shares_memory`, on by default).
@@ -123,6 +172,60 @@ writeTmx(units, { sourceLanguage, tool }): string
 - Entries of files are stored under `plainTag(language)`. Projects that keep their texts to themselves are left out of `projectIds` by the caller. An account that goes takes its entries along, in the list of `worker/account.ts`.
 - One search for similar texts reads every base text of the account, so it runs when a string is opened and not while somebody types.
 - Entries of files count as approved.
+
+### What the server settled beyond that
+
+- What the memory gives depends on who asks, and what it fills on who causes that: a person or a connected app has the projects of the owner that they can open, a project key its own project. So a base text that the owner saves can be filled from a project that a member of this one cannot open. They then see the text, as in any translation of the owner, but neither the history nor a webhook says where it came from.
+- A project with `shares_memory` off still uses its own texts and those that others share. A project key that can only read gets nothing from the memory (403), since such keys may stand in public apps.
+- Entries of files are for everyone who works in one of the owner's projects. `/v1/memory` is for the account itself: a project key gets 401, and `export` with `project` is for the owner of that project alone. The file has approved texts only, and without `project` the entries of files too, but no project that keeps its texts to itself.
+- Filling does not depend on automatic translation, on Workers AI or on the scope `translate`. It costs words of the plan and rows like any text, no credits and no characters. An import fills nothing, as it asks no AI today either.
+- `PUT /translations/batch` fills within the request, at most 5,000 texts, and answers `from_memory`; `PUT /translations` fills afterwards. A batch fires one `bulk.completed` for that, with `action: "memory"` and `operation: null`.
+- `POST /translate` looks for the first 500 strings of a call in the memory, fills at most `limit` texts, and gives AI the rest within the same operation. `translated` counts both and `from_memory` the filled ones. Where the memory filled something and AI cannot work (no binding, no credits, no characters left, a model that is down), the call answers 200, with the strings that it named or that a limit kept back in `deferred_keys`. Strings that are named and have a text go to AI only.
+- A search costs four requests of the rate limit. With 60,000 strings on a local database it takes 0.2 seconds; a batch of 500 base texts that finds 1,284 translations takes 0.2 seconds in place of 0.1.
+- An import takes `source_language` for files that name none, and answers `{ name, added, replaced, kept, unread, unformatted, total }`. More than 50,000 entries are a 409, and nothing of the file is stored.
+
+## Surfaces
+
+The API is what the two lists "What the server settled beyond that" say. Everything below is on every plan, and somebody without the right to it does not see it.
+
+### CLI
+
+```
+qa [--lang vi,de] [--tag t] [--fail-on error|warning|never] [--ignored]   every language unless --lang names some; exit 1 when an error stands
+qa --spelling                       AI reads the texts first; says what it costs in credits before it begins, asks on a terminal, needs --yes without one
+qa --fix [--code a,b]               puts right what has one right answer, says what it changed and how to take it back
+qa ignore <key> --lang vi --code c  one finding out of sight; --undo brings it back
+bulk fix --code a,b --lang vi       the action of the server
+memory <text or key> --lang vi      what the memory has for it, best first
+memory list | import <file.tmx> [--replace] | export [--lang vi] [--out file] | delete <id>... | --all
+languages note <tag> ["text"]       what a translator into this language has to know
+```
+
+`translate` says how many texts came from the memory without credits. `qa` keeps ending with 0 or 1 where it did in 0.7.0, unless a new check finds an error. `push` takes `max_length` where the format carries one.
+
+### MCP
+
+`run_qa` with severities, `ignored`, and `spelling: true` for reading by AI (it says the credits it took); `ignore_finding`; `bulk_update` with `action: "fix"`; `search_memory`; `update_language` for the note and the checks of a language. `update_project` takes `checks`, `memory_fill` and `shares_memory`; `create_keys` and `update_key` take `max_length`. No tool deletes the memory.
+
+### Dashboard
+
+- A string: under the text of each language what the checks found, in plain words, with Fix where there is one right answer and Ignore; what the memory has, best first, with how alike it is and where it comes from, one press to take it; the limit of characters with a count while typing. The history says Memory, and for a text of AI what was read for it (2 pictures, 4 strings near it, the note of the language).
+- Strings: a filter for texts with findings, errors before warnings, and in the bar for chosen strings Fix.
+- Checks: a place of their own in the project: findings by kind with their number, each one leading to its strings, Fix all for a kind, ignored ones apart, and "Read spelling and grammar" by language with its cost in credits before it begins.
+- Settings of the project: each check as an error, a warning or off, for all languages or for one; the note of each language; whether the memory fills by itself, and whether other projects get its texts.
+- Account: the memory from files: import and export of TMX, search, delete.
+
+## Reviews
+
+Three people who had not written any of it looked at the whole difference to 0.8.0 on 2026-12-24, each at one part. None of them found something that had to stop the release. What they said to fix before it is fixed:
+
+| Part | Found | Now |
+|---|---|---|
+| Server | A lookup read every base text of the project once for each string that was saved. A fill could be stored for a base text that had changed meanwhile. Automatic translation reached fewer languages than before, since it looked at its drafts again too early. A connected app could delete the memory. | Fixed, each with a test |
+| Checks and CLI | `qa --fix` changed right texts: links of the same page in another language, a "?" that a language leaves out, words that are doubled on purpose. A plural that prints its count was told to be missing a number. One text of 99,000 characters stopped the checks of a whole language. Control characters in a text reached the terminal. | Such findings are said without a fix. The same text takes 0.6 seconds. Nothing reaches the terminal raw, and `--fix` lists what it changed |
+| Dashboard | Proofread could not be used with 100 languages. In a list of base texts Fix changed other languages. Findings of the base text were counted in one place and not in others. A failed request left the page looking for ever. The page Checks was 18 pixels too wide on tablets. | Fixed, each with a test or a new picture |
+
+Measured after that: of 534 fixes that were offered for texts broken on purpose, 415 bring back the very text that was there before. Among 150 good translations in 12 languages two had a finding, and both were true.
 
 ## Pieces
 

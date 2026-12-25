@@ -1,18 +1,26 @@
-// An open cell of the strings page: one text in one language, with what it takes to get it right. The
-// placeholders it must keep and the words of the glossary are one press away, the machine can write a
-// first version, its history is behind one button, and approving it takes one more.
+// An open cell of the strings page: one text in one language, with what it takes to get it right. What the
+// checks found stands under it, the placeholders it must keep, the words of the glossary and the texts of the
+// memory are one press away, the machine can write a first version, its history is behind one button, and
+// approving it takes one more.
 import { api, enc, projectPath } from "../api.js";
-import { el, html, modKey, setHtml, timeAgo } from "../ui/dom.js";
+import { isPlanLimit } from "../plans.js";
+import { navigate } from "../router.js";
+import { dropText, keepText, keptText } from "../session.js";
+import { el, fmtNumber, html, modKey, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass } from "../ui/look.js";
-import { toastError } from "../ui/toast.js";
-import { announce, bones, chip, errorBox, setBusy, showErrorBox } from "../ui/widgets.js";
-import { placeholdersOf, slipText } from "./shared.js";
+import { toast, toastError } from "../ui/toast.js";
+import { announce, bones, chip, copyText, errorBox, setBusy, share, showErrorBox } from "../ui/widgets.js";
+import { findingList, lengthShown } from "./findings.js";
+import { matchList } from "./matches.js";
+import { placeholdersOf, stringsHref } from "./shared.js";
 
 // Letters get smaller as a text gets longer.
 const sizeOf = (text) => (text.length > 240 ? "s" : text.length > 70 ? "m" : "");
 const growsAlone = () => CSS.supports("field-sizing", "content");
 const waitsForReview = (data) => Boolean(data.text) && data.state !== "reviewed";
+// a text field writes every line break as \n
+const asTyped = (text) => (text || "").replace(/\r\n?/g, "\n");
 
 // ---------- history ----------
 
@@ -24,7 +32,24 @@ function whoMade(h, me) {
     const name = String(h.actor_name ?? "").trim();
     return name ? `${name} (connected app)` : "Connected app";
   }
-  return { machine: "AI", api_key: "API key" }[h.actor_type] || "Unknown";
+  return { machine: "AI", memory: "Memory", api_key: "API key" }[h.actor_type] || "Unknown";
+}
+
+// What AI read for a text besides the text itself, in the order of what helps most. An older text, or one of
+// an older server, says nothing of it.
+export function whatWasRead(context) {
+  if (!context) return [];
+  const { pictures = 0, near = [], earlier, memory = 0, note, about, description, terms = 0 } = context;
+  return [
+    pictures && { icon: "image", say: plural(pictures, "picture") },
+    description && { icon: "file-text", say: "the note of the string" },
+    near.length && { icon: "strings", say: `${plural(near.length, "string")} near it`, tip: near.join(", ") },
+    earlier && { icon: "history", say: "the text before" },
+    memory && { icon: "library", say: `${fmtNumber(memory)} from the memory` },
+    terms && { icon: "book-open", say: `${plural(terms, "word")} of the glossary` },
+    note && { icon: "globe", say: "the note of the language" },
+    about && { icon: "info", say: "about the app" },
+  ].filter(Boolean);
 }
 
 // An entry whose text did not change is a review. What the newest one decided is what holds now; of
@@ -38,8 +63,9 @@ function historyItem(h, { older, newest, reviewed, tag, me }) {
     ? { icon: "check-double", say: !newest ? "Review changed" : reviewed ? "Approved" : "Approval taken back" }
     : h.new_text === ""
       ? { icon: "minus", say: "Emptied" }
-      : { icon: h.actor_type === "machine" ? "sparkle" : "pencil" };
-  return html`<li>${icon(what.icon)}${before}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span></li>`;
+      : { icon: { machine: "sparkle", memory: "library" }[h.actor_type] || "pencil" };
+  const read = review ? [] : whatWasRead(h.context);
+  return html`<li>${icon(what.icon)}${before}${what.say ? html`<span>${what.say}</span>` : html`<span lang="${tag}" dir="auto">${h.new_text}</span>`}<span class="t-label">${whoMade(h, me)}, ${timeAgo(h.created_at)}</span>${read.length ? html`<span class="hist__read"><b>Read</b>${read.map((it) => html`<span ${it.tip ? html`data-tip="${it.tip}"` : ""}>${icon(it.icon)}${it.say}</span>`)}</span>` : ""}</li>`;
 }
 
 // Shows a text's history in `slot`, or puts it away again; `btn` says which. `reviewed` is whether the text
@@ -79,7 +105,7 @@ export function wordChips(words, tag) {
 
 // The same cell for whoever may not write in it: the text in full, and its history. It answers to the same
 // calls as the editor.
-function stringReader({ slug, row, tag, name, said, isBase, data, me, signal, onDone }) {
+function stringReader({ slug, row, tag, name, said, isBase, data, slips, me, signal, onDone }) {
   let over = false;
   const box = el(html`<div class="cell cell--open cell--read ${langClass(tag)}" role="group" tabindex="-1" aria-label="${said}, ${row.key}">
     <div class="cell__head">
@@ -89,8 +115,11 @@ function stringReader({ slug, row, tag, name, said, isBase, data, me, signal, on
       <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="Close" data-tip="Close (Esc)">${icon("x")}</button>
     </div>
     <p class="paper paper--read" data-size="${sizeOf(data.text || "")}" lang="${tag}" dir="auto">${data.text || html`<span class="muted">No text yet</span>`}</p>
+    <ul class="flaws" data-flaws></ul>
     <div data-history hidden></div>
   </div>`);
+  const check = (found) => setHtml(box.querySelector("[data-flaws]"), findingList(found, { writes: false }));
+  check(slips);
   const finish = (how) => {
     if (!over) onDone(how);
     over = true;
@@ -118,7 +147,8 @@ function stringReader({ slug, row, tag, name, said, isBase, data, me, signal, on
     },
     draft: false,
     learn() {},
-    check() {},
+    check,
+    renew() {},
   };
 }
 
@@ -126,17 +156,20 @@ function stringReader({ slug, row, tag, name, said, isBase, data, me, signal, on
 
 // `data` is what the server holds: { text, state, mt }. A base text's state is not in the list, so it
 // comes with `unknown` and is asked for with `look()`. `words` are those of the glossary in the source
-// text. Without `mayWrite` the cell is only to read, and without `mayReview` nothing is approved. The
-// callbacks answer with the new data: `save` (text), `review` (approve or not) and `fill` (the machine's
-// text). `onDone(how)` is called once, when the cell can close: "cancel", "leave", "save" or "approve".
+// text, and `slips` what the checks found in the stored one. Without `mayWrite` the cell is only to read, and
+// without `mayReview` nothing is approved. The callbacks answer with the new data: `save` (text), `review`
+// (approve or not), `fill` (the machine's text) and `fix` (the text without this finding, and whether that was
+// found in the text as it is stored). `ignore` takes a finding out of sight, and `recall` answers with what the
+// memory has. `onDone(how)` is called once, when the cell can close: "cancel", "leave", "save" or "approve".
 export function stringEditor(options) {
   if (!options.mayWrite) return stringReader(options);
-  const { slug, row, tag, name, said, isBase, mayReview, me, signal, save, review, fill, look, onDone } = options;
+  const { slug, row, tag, base, name, said, isBase, mayReview, me, signal, save, review, fill, fix, ignore, recall, look, onDone } = options;
   let { data: held, slips, words } = options;
   let busy = null;
   let over = false;
   const holes = isBase ? [] : placeholdersOf(row.base_text);
   const canFill = Boolean(fill) && Boolean(row.base_text);
+  const most = row.max_length || 0;
   const box = el(html`<form class="cell cell--open ${langClass(tag)}" novalidate tabindex="-1" aria-label="${said}, ${row.key}">
     <div class="cell__head">
       <b class="truncate">${name}</b>${isBase ? html`<span class="t-label truncate">${row.key}</span>` : ""}<span class="t-label truncate" data-when></span>
@@ -144,11 +177,10 @@ export function stringEditor(options) {
       ${historyButton}
       <button type="button" class="btn btn--text btn--icon btn--sm" data-do="close" aria-label="Close" data-tip="Close (Esc)">${icon("x")}</button>
     </div>
-    <label class="paper"><span class="sr-only">${said} for ${row.key}</span><textarea rows="1" lang="${tag}" dir="auto" maxlength="100000" spellcheck="true"></textarea></label>
+    <label class="paper"><span class="sr-only">${said} for ${row.key}</span><textarea rows="1" lang="${tag}" dir="auto" maxlength="100000" spellcheck="true" ${most ? html`aria-description="At most ${plural(most, "character")}"` : ""}></textarea>${most ? html`<span class="limit" data-limit aria-hidden="true"><i></i><b class="num"></b></span>` : ""}</label>
     ${errorBox({ box: true })}
+    <ul class="flaws" data-flaws aria-label="What the checks found"></ul>
     <div class="chips" data-words role="group" aria-label="Insert from the glossary" hidden></div>
-    <div class="chips" data-slips hidden></div>
-    <div data-history hidden></div>
     <div class="cell__acts">
       <div class="chips" data-holes></div>
       ${canFill ? html`<button type="button" class="btn btn--block" data-do="fill">${icon("sparkle")}<span>Fill</span></button>` : ""}
@@ -157,6 +189,8 @@ export function stringEditor(options) {
       <button type="button" class="btn btn--block" data-do="approve" data-tip="${modKey} Shift Enter">${icon("check-double")}<span>Approve</span></button>
       <button type="submit" class="btn btn--block" data-tip="${modKey} Enter">Save</button>
     </div>
+    <div data-history hidden></div>
+    <div class="matches" data-matches role="group" aria-label="Other texts" hidden></div>
   </form>`);
   const $ = (sel) => box.querySelector(sel);
   const area = $("textarea");
@@ -167,15 +201,80 @@ export function stringEditor(options) {
   const fillBtn = $('[data-do="fill"]');
   // what is stored is what the field begins with, so the page can tell what was typed and not saved
   area.defaultValue = held.text || "";
+  // What was typed here before and could not be stored is in the field again. Once another text was stored
+  // meanwhile it is only offered, as leaving the field would put it in the place of that one.
+  const place = [me?.id, slug, row.key_id, tag];
+  const kept = keptText(place);
+  const isBack = kept !== null && kept.over === (held.text || "");
+  if (isBack) {
+    area.value = kept.text;
+    dropText(place);
+  }
   // the text to translate stands where the translation will
   if (!isBase && row.base_text) area.placeholder = row.base_text;
 
-  // a text field writes every line break as \n, so those of a file are no edit
-  const changed = () => area.value !== (held.text || "").replace(/\r\n?/g, "\n");
+  // the line breaks of a file are no edit
+  const changed = () => area.value !== asTyped(held.text);
 
   const showWords = () => {
     $("[data-words]").hidden = !words.length;
     setHtml($("[data-words]"), wordChips(words, tag));
+  };
+
+  // What the checks found is about the text as it is stored. While somebody types it stays where it is, only
+  // paler, so nothing moves around the field.
+  let shownSlips = null;
+  const showSlips = (found = slips) => {
+    if (shownSlips === found) return;
+    shownSlips = found;
+    const list = $("[data-flaws]");
+    // the keyboard goes back to the text when what it stood on is gone
+    if (list.contains(document.activeElement)) area.focus({ preventScroll: true });
+    setHtml(list, findingList(found, { writes: true }));
+  };
+
+  // how much of the characters it may have a text takes
+  let tooLong = false;
+  const showLimit = () => {
+    if (!most) return;
+    const n = lengthShown(area.value);
+    const slot = $("[data-limit]");
+    slot.style.setProperty("--full", `${share(n, most)}%`);
+    slot.lastElementChild.textContent = `${fmtNumber(n)} of ${fmtNumber(most)}`;
+    slot.classList.toggle("is-over", n > most);
+    if (n > most && !tooLong) announce(`Longer than ${plural(most, "character")}`);
+    tooLong = n > most;
+  };
+
+  // What the memory has, after what was typed here before. A press takes a text in the place of what stands
+  // there, and one more brings that back; it is an edit like any other, so the field's own undo knows it too.
+  let matches = [];
+  let before = null;
+  const offer = (found) => {
+    matches = [...(kept && !isBack ? [{ text: kept.text, typed: true }] : []), ...found];
+    if (!matches.length) return;
+    setHtml($("[data-matches]"), matchList(matches, { slug, row, tag, base }));
+    $("[data-matches]").hidden = false;
+    showMatches();
+  };
+  const showMatches = () => {
+    for (const btn of box.querySelectorAll("[data-match]")) btn.setAttribute("aria-pressed", String(area.value === asTyped(matches[btn.dataset.match].text)));
+  };
+  const replaceText = (text) => {
+    area.focus({ preventScroll: true });
+    area.select();
+    // the old command is the only one that the field can undo
+    if (document.execCommand(text ? "insertText" : "delete", false, text) && area.value === text) return;
+    area.value = text;
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const takeMatch = (btn) => {
+    const text = asTyped(matches[btn.dataset.match].text);
+    if (area.value !== text) {
+      // going from one to the next, what was there first is what comes back
+      if (!matches.some((it) => asTyped(it.text) === area.value)) before = area.value;
+      replaceText(text);
+    } else if (before !== null) replaceText(before);
   };
 
   // What the buttons say follows the text: the loud one is the next step.
@@ -195,11 +294,10 @@ export function stringEditor(options) {
           : html`<button type="button" class="btn btn--warn btn--sm" data-put="${h}" aria-label="Insert ${h}">${icon("plus")}<span>${h}</span></button>`,
       )}`,
     );
-    const slot = $("[data-slips]");
-    // a missing placeholder is said by its button, and a check is about the text it was run on
-    const others = changed() ? [] : slips.filter((s) => s.code !== "missing_placeholder");
-    slot.hidden = !others.length;
-    setHtml(slot, html`${others.map((s) => chip(slipText(s), "warn", { icon: "alert-triangle" }))}`);
+    if (!changed()) showSlips();
+    $("[data-flaws]").classList.toggle("is-old", changed());
+    showLimit();
+    showMatches();
     if (fillBtn) fillBtn.hidden = Boolean(text);
     setHtml($("[data-when]"), held.updated_at ? timeAgo(held.updated_at) : "");
     approveBtn.hidden = Boolean(held.unknown) || !mayReview;
@@ -222,6 +320,22 @@ export function stringEditor(options) {
     else area.removeAttribute("aria-invalid");
   };
   const isHere = () => box.contains(document.activeElement);
+  const show = (data) => {
+    held = data;
+    area.value = held.text || "";
+    area.defaultValue = area.value;
+  };
+  // The page is gone and its text is not stored: it waits in the string, and the message leads there. Whoever
+  // may not write it any more, or finds no string there, takes it along instead.
+  const leftBehind = (err) => {
+    const text = area.value;
+    keepText(place, { text, over: held.text || "" });
+    const action =
+      err?.status === 403 || err?.status === 404
+        ? { label: "Copy text", onClick: async () => ((await copyText(text)) ? toast("Copied") : toast("Didn’t copy", { type: "error" })) }
+        : { label: "Open", onClick: () => navigate(stringsHref(slug, { langs: tag, q: row.key, open: row.namespace })) };
+    toast("Didn’t save", { type: "error", detail: err?.message, error: err, duration: 15_000, action: isPlanLimit(err) ? null : action });
+  };
   // One request at a time; the text cannot change under it. A button that waits cannot keep the
   // focus, so the text takes it.
   const work = async (btn, fn) => {
@@ -236,6 +350,7 @@ export function stringEditor(options) {
     } catch (err) {
       // the page may be gone by now, and the text with it
       if (box.isConnected) fail(err);
+      else if (changed()) leftBehind(err);
       else toastError(err, "Didn’t save");
       return false;
     } finally {
@@ -266,6 +381,7 @@ export function stringEditor(options) {
       if (changed()) {
         held = await save(area.value);
         area.defaultValue = area.value;
+        dropText(place);
       }
       return how === "approve" && held.text ? review(true) : held;
     }).then((ok) => {
@@ -288,6 +404,10 @@ export function stringEditor(options) {
   box.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
     if (!btn || busy) return;
+    if (btn.dataset.match) {
+      takeMatch(btn);
+      return;
+    }
     if (btn.dataset.put) {
       area.focus({ preventScroll: true });
       area.setRangeText(btn.dataset.put, area.selectionStart, area.selectionEnd, "end");
@@ -301,12 +421,56 @@ export function stringEditor(options) {
       case "history":
         flipHistory(btn, $("[data-history]"), { slug, row, tag, me, signal, reviewed: held.state === "reviewed" });
         break;
+      case "show": {
+        area.focus({ preventScroll: true });
+        // the places are those of the stored text
+        if (changed()) break;
+        const [from, to] = shownSlips[btn.closest("[data-flaw]").dataset.flaw].at.map((at) => asTyped(held.text.slice(0, at)).length);
+        area.setSelectionRange(from, to);
+        break;
+      }
+      case "fix": {
+        const finding = shownSlips[btn.closest("[data-flaw]").dataset.flaw];
+        // what is typed is stored first, and it is that text which is put right
+        const asFound = !changed();
+        busy = work(btn, async () => {
+          if (changed()) {
+            held = await save(area.value);
+            area.defaultValue = area.value;
+          }
+          return fix(finding, asFound);
+        }).then((ok) => {
+          busy = null;
+          if (!ok) return false;
+          show(held);
+          sync();
+          if (!isHere()) finish("leave");
+          return true;
+        });
+        break;
+      }
+      case "ignore": {
+        const finding = shownSlips[btn.closest("[data-flaw]").dataset.flaw];
+        fail(null);
+        // a button that waits lets go of the keyboard, and a cell without it closes
+        if (isHere()) area.focus({ preventScroll: true });
+        setBusy(btn, true);
+        ignore(finding).then(
+          // it goes at once, also while the others wait for what is typed
+          () => shownSlips.includes(finding) && showSlips(shownSlips.filter((it) => it !== finding)),
+          (err) => {
+            setBusy(btn, false);
+            if (box.isConnected) fail(err);
+            else toastError(err, "Didn’t ignore");
+          },
+        );
+        break;
+      }
       case "fill":
         busy = work(btn, fill).then((ok) => {
           busy = null;
           if (!ok) return false;
-          area.value = held.text || "";
-          area.defaultValue = area.value;
+          show(held);
           sync();
           if (!isHere()) finish("leave");
           else if (mayReview) approveBtn.focus({ preventScroll: true });
@@ -359,16 +523,36 @@ export function stringEditor(options) {
   document.addEventListener("pointerdown", () => (pressed = true), { capture: true, signal: away.signal });
   document.addEventListener("pointerup", pressOver, { capture: true, signal: away.signal });
   document.addEventListener("pointercancel", pressOver, { capture: true, signal: away.signal });
+  // A message is no other place: whoever presses Undo in one is still at this text, and gets back to it.
+  let lent = false;
+  const takeBack = () => {
+    if (lent && document.activeElement === document.body) area.focus({ preventScroll: true });
+    lent = false;
+  };
+  // once the page is left its own save is the last one
+  let gone = false;
   box.addEventListener("focusout", (e) => {
-    if (over || box.contains(e.relatedTarget)) return;
+    if (over || gone || box.contains(e.relatedTarget)) return;
+    if (e.relatedTarget?.closest(".toasts")) {
+      lent = true;
+      return;
+    }
     const leave = () => {
-      if (!over && document.hasFocus() && !isHere()) commit("leave");
+      if (!over && !gone && document.hasFocus() && !isHere()) commit("leave");
     };
     if (pressed) leaving = leave;
     else setTimeout(leave, 40);
   });
   // the page is left with the cell open: what was typed is kept
-  signal.addEventListener("abort", () => (changed() ? commit("leave") : finish("leave")), { once: true, signal: away.signal });
+  signal.addEventListener(
+    "abort",
+    () => {
+      gone = true;
+      if (changed()) commit("leave");
+      else finish("leave");
+    },
+    { once: true, signal: away.signal },
+  );
 
   return {
     el: box,
@@ -376,6 +560,14 @@ export function stringEditor(options) {
     start(part = "text") {
       showWords();
       sync();
+      // it counts as typed (app.js), as it is not stored
+      if (isBack) area.dispatchEvent(new Event("input", { bubbles: true }));
+      offer([]);
+      recall?.(away.signal).then(
+        (found) => over || offer(found),
+        // without the memory a text can still be written
+        () => {},
+      );
       if (part === "approve" && !approveBtn.disabled && !approveBtn.hidden) approveBtn.focus({ preventScroll: true });
       else {
         area.focus({ preventScroll: true });
@@ -410,8 +602,15 @@ export function stringEditor(options) {
     },
     // Newer findings of the checks, for the text as it is stored.
     check(found) {
-      slips = found;
+      if (JSON.stringify(found) !== JSON.stringify(slips)) slips = found;
       if (!busy) sync();
+      if (!over) takeBack();
+    },
+    // The text as the server has it now, after it was taken back for example. What is typed stays.
+    renew(data) {
+      if (over || busy || changed() || held.unknown || data.text === held.text) return;
+      show(data);
+      sync();
     },
   };
 }

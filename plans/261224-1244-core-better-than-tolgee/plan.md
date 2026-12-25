@@ -1,13 +1,13 @@
 # The core, better than Tolgee: 0.8.0 to 0.11.0
 
-Status: in progress, wave 0.8.0
+Status: in progress. 0.8.0 is live, 0.9.0 is under review, 0.10.0 is being put together
 
 Objective: ten features that a small app team uses daily, each better than Tolgee's at a point that anybody can check against Tolgee's docs, live on https://locodeck.app in four releases. The preview the owner confirmed is [reports/261224-1225-advise-better-than-tolgee-preview.html](../reports/261224-1225-advise-better-than-tolgee-preview.html).
 
 ## Done means
 
 1. The ten features run on https://locodeck.app, on every plan, and work from the dashboard, the REST API, the CLI and the MCP server (the React package stands outside those four). Each reaches the last column of the table below.
-2. AI context: on at least 60 ambiguous strings and 4 languages, a blind AI judge picks the new version in at least 70% of the pairs that differ. The older set, 40 strings in 8 languages, is still stored in full with no placeholder lost.
+2. AI context: on at least 60 ambiguous strings and 4 languages, a blind AI judge picks the new version in at least 70% of the pairs that differ. The older set, 40 strings in 8 languages, is still stored in full with no placeholder lost. Measured on 2026-12-24: 60.3%, so this is not reached yet ([release-0.9.0.md](release-0.9.0.md#measuring)). The older set is.
 3. CDN: an edited string changes at the public link within 60 seconds, and an older version can be brought back, measured on the live site.
 4. Formats: sample files of each format come back without losing strings, plurals or notes.
 5. React: the package is on npm, smaller than Tolgee's when measured the same way, runs in a Next.js app, and text can be edited on a real production build with sign-in only.
@@ -35,14 +35,14 @@ Constraints: the design rules (Material Expressive, no borders, no hairlines, fe
 
 | Release | Holds |
 |---|---|
-| 0.8.0 | Rights by language, tags, bulk actions with undo, trash |
+| 0.8.0, live | Rights by language, tags, bulk actions with undo, trash |
 | 0.9.0 | Translation memory, AI context, all QA checks (closes issues 53 and 58) |
 | 0.10.0 | Comments, notifications, formats |
 | 0.11.0 | CDN, React package, comparison page |
 
 The npm organization and its token come from the owner later; only 0.11.0 needs them.
 
-Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md). The last one is written when its turn comes.
+Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md), [release-0.11.0.md](release-0.11.0.md).
 
 Issues: https://github.com/dan-tech-academy/locodeck/issues/66, https://github.com/dan-tech-academy/locodeck/issues/67, https://github.com/dan-tech-academy/locodeck/issues/68.
 

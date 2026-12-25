@@ -23,7 +23,7 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 
 - Commits straight to your Git repository
 - Any number of translators at one price
-- Translation memory and a long list of quality checks
+- A long list of quality checks, made for each file format
 - Backups of a single project that you can put back
 - Many more file formats, such as YAML, RESX, Java properties and Qt
 - Free hosting for public open source projects, on request
@@ -35,12 +35,12 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 | What counts | Words in every language, and people | Strings in every language, source included |
 | License | MIT | GPLv3 or later |
 | Self-hosting | Free, on your Cloudflare account | Free, on your own server; support is optional |
-| AI translation | Built in: Gemma 4, an open model that reads the key, its description, a text about your app and your glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
-| MCP server | 25 tools | None found in its docs; a community project has one |
+| AI translation | Built in: Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
+| MCP server | 29 tools | None found in its docs; a community project has one |
 | In-context editing | Yes | None found in its docs; screenshots and nearby strings show context |
-| QA checks | Placeholders, plural forms, braces, spaces, length | Many more, for each format, with some automatic fixes |
+| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Many more, for each format, with some automatic fixes |
 | Glossary | Every plan, up to 500 words | Yes |
-| Translation memory | No | Yes |
+| [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
 | Git | A CLI and a GitHub Actions workflow that opens pull requests | Built in |
 | Support | Email on every plan, within 2 working days; no SLA | Priority email on Hosted Weblate; paid plans for your own server |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.weblate.org/) |

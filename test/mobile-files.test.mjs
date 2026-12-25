@@ -143,7 +143,7 @@ test("an import reads what it can and names the rest", async () => {
 
   const issues = async () => (await ok(`${p.at}/qa?language=vi&missing=0`)).data.flatMap((row) => row.issues.map((i) => `${i.code} ${i.detail}`));
   await p.set("vi", { hello: "Chào", files: "{count, plural, other {# tệp}}" });
-  assert.deepEqual(await issues(), ["missing_placeholder %1$s"]);
+  assert.deepEqual(await issues(), ["missing_placeholder %1$s is missing", "missing_tag <b> is missing"]);
 });
 
 test("the descriptions of a Flutter file go to the keys that have none", async () => {

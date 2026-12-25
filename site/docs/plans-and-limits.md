@@ -21,7 +21,7 @@ Free holds 20,000 words, Plus 100,000 for $9 a month and Pro has no word limit f
 | API keys in a project | 1 | 5 | No limit |
 | Seat for a person you invite | None | $9 a month or $75.60 a year | $9 a month or $75.60 a year |
 
-A year costs 30% less than twelve months. Apart from these figures, the plans do not differ. Each has a [glossary](/docs/glossary) for every project and the same [support](/docs/support). [Pricing](/pricing) has the prices as they are now, and the Plan page in the dashboard shows what you use.
+A year costs 30% less than twelve months. Apart from these figures, the plans do not differ. Each has a [glossary](/docs/glossary) for every project, the [translation memory](/docs/translation-memory), every [check](/docs/review-and-qa#qa-checks) and the same [support](/docs/support). [Pricing](/pricing) has the prices as they are now, and the Plan page in the dashboard shows what you use.
 
 A plan belongs to the account that owns a project. Whoever writes there, you, a [member of your team](/docs/teams), an API key or a connected app, uses your words and your credits. A [self-hosted](/docs/self-hosting) instance without billing has no plans and none of these limits.
 
@@ -32,7 +32,7 @@ Your words are those of every text stored in every project you own: the base lan
 - Each text is split at the word boundaries of its language, so Japanese, Chinese and Thai count the words a dictionary has. Spaces and punctuation count nothing.
 - An ICU message counts as it is written. `Hello {name}` is 2 words, and `{count, plural, one {# item} other {# items}}` is 6.
 - The tags of an XLIFF text, such as `<x id="1"/>`, count nothing.
-- Descriptions, the glossary and what a project says about its app count nothing.
+- Descriptions, the glossary, notes and what a project says about its app count nothing. Neither do the entries of [the memory](/docs/translation-memory#bring-a-tmx-file) that came from files.
 - Deleting a key, a language or a project frees its words. So does shortening or clearing a text. A key in [the trash](/docs/bulk-actions#the-trash) counts nothing, and counts again once it is back.
 
 ## What happens at a plan limit
@@ -64,6 +64,8 @@ One credit is one word of your base text translated into one language by AI. A t
 - The credits of your plan come every month, also when you pay by the year, and do not add up. On Free, a month starts on the first, in UTC. On Plus and Pro, it starts on the day of the month you paid.
 - Credit packs work on every plan: 5,000 credits for $5, 25,000 for $20 and 100,000 for $60. They never expire either.
 - The credits of the plan are used first, then those that do not expire.
+- [Reading for spelling and grammar](/docs/review-and-qa#let-ai-read-for-spelling-and-grammar) costs one credit per word of the text that is read. A text without an answer costs nothing.
+- A translation from [the memory](/docs/translation-memory) costs no credits, and neither do the other checks.
 - Credits for a text that fails return to you. Its characters stay counted toward the [daily limit](#rate-limits), because AI has read them.
 - When a credit pack is refunded, its credits go, down to 0 at most.
 
@@ -88,10 +90,10 @@ These hold on every plan and protect the instance.
 | What | How much | Counted for |
 |---|---|---|
 | REST API and MCP requests | 100 units per 10 seconds: a read costs 1, a write 2 | Your account with all its tokens and apps, or one API key |
-| Work a request did | 1 more unit per 20 rows an import or a bulk action changed, 5 keys deleted or restored at once, 2 texts translated by AI or 256 KB of a screenshot | The same |
+| Work a request did | 1 more unit per 20 rows an import or a bulk action changed, 5 keys deleted or restored at once, 2 texts translated or read by AI or 256 KB of a screenshot. A search in the memory costs 4 more. | The same |
 | Database rows written | 200,000 a day | Your account. An API key, and collecting one with `login --project`, count for the project's owner. |
 | Database rows written | 1,000,000 a day | The whole instance |
-| AI translation | 600,000 characters of base text a day, about 100,000 words. Each language counts them again. Where AI has much more to read than the texts, such as long descriptions, that counts too. | The account that owns the project |
+| AI translation | 600,000 characters of base text a day, about 100,000 words. Each language counts them again. What AI reads for spelling and grammar counts here as well. What AI reads beyond the texts counts where it is much more: a short text that it looks at again with pictures, near strings or the memory comes to about two and a half times its characters. A new picture counts as 150. | The account that owns the project |
 | AI translation | 6,000,000 characters of base text a day | The whole instance |
 | Sign-in attempts of any kind, setting a new password, deleting an account | 10 a minute | Your network address |
 | Sign-ups | 5 a minute | Your network address |
@@ -113,4 +115,4 @@ Reads with an API key count for each visitor and not for the key, so a key in a 
 - 429 `quota_exceeded`: the day's characters or rows are used up, or the login codes of 24 hours. The day's figures start again at 00:00 UTC. For those two, `details.metric` says `mt_characters` or `writes`, and `details.scope` says `account` or `instance`.
 - Too many password reset links: the page says the same as always, and no email comes.
 
-When the rows of a day are used up, reading, deleting, logging in and logging out still work. Undoing an action and restoring keys from the trash work until twice the rows are used. A new key with its text writes about 12 rows, a new translation 8, a changed one 4, a new project 8 and one that did not change none. While the whole instance is out, sign-ups and new `login --project` requests wait too. A request that began to write before the limit runs to its end.
+When the rows of a day are used up, reading, deleting, logging in and logging out still work. Undoing an action and restoring keys from the trash work until twice the rows are used. A new key with its text writes about 12 rows, a new translation 8, a changed one 5, a new project 8 and one that did not change none. While the whole instance is out, sign-ups and new `login --project` requests wait too. A request that began to write before the limit runs to its end.

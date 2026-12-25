@@ -184,8 +184,8 @@ With `--state` or `--tag`, JSON, CSV, PO and XLIFF files hold only what fits. In
 # AI fills what a language lacks, 100 keys a call and up to 5,000 a run
 locodeck translate --lang vi
 
-# broken placeholders and other slips
-locodeck qa --lang vi
+# broken placeholders and other slips, in every language
+locodeck qa
 
 # how far each language is
 locodeck stats
@@ -200,15 +200,61 @@ en   5           5           100      0         0
 vi   5           5           100      0         5
 ```
 
-`translate`, `qa` and `keys` look at the namespace the folder is linked to, or at the one you name with `--namespace`. `qa` checks every key there.
+`translate`, `qa` and `keys` look at the namespace the folder is linked to, or at the one you name with `--namespace`. Without either, `qa` checks every key of the project.
 
 `translate` needs a login, a personal token or a key with the `translate` scope. A key approved in the browser does not have it, so the CLI uses your login where there is one.
 
+`translate` takes what [the memory](/docs/translation-memory) has first, without credits, and says how many texts that were.
+
 When strings fail, `translate` goes on with the others and names the failed ones at the end, under `failed_keys` with `--json`. Another run tries them again. It ends with exit code 0 also when strings are left. `locodeck undo` takes the whole run back within 24 hours.
+
+## Checks
+
+`locodeck qa` runs [every check](/docs/review-and-qa#qa-checks) and ends with exit code 1 when it found an error, so it can stop a build. `--fail-on warning` is stricter, and `--fail-on never` always ends with 0 when the check itself worked.
+
+```bash
+# one part of the project
+locodeck qa --lang vi,ja --tag release-2
+
+# put right what has one right answer, and list the texts that changed
+locodeck qa --fix
+
+# one finding out of sight
+locodeck qa ignore home.title --lang vi --code missing_number
+
+# AI reads the texts for spelling and grammar first, for credits
+locodeck qa --lang vi --spelling
+```
+
+> Before version 0.9.0, `qa` looked at one language and ended with 0 whatever it found. If a job runs it and must go on as before, add `--fail-on never`. A job that reads `data` from `--json` and stops when it is not empty now also stops for warnings, whatever version of the CLI it has: look at `errors` instead.
+
+With `--json`, `data` lists each string with its `issues`, and `errors` and `warnings` count them. Each issue has a `severity`. These need an instance with version 0.9.0 or newer.
+
+## Settings and memory
+
+```bash
+# what the settings are
+locodeck settings
+
+# a check that is an error here, and one that is off in Vietnamese
+locodeck settings --checks glossary_term=error
+locodeck settings --checks case_mismatch=off --lang vi
+
+# what a translator into Vietnamese has to know
+locodeck languages note vi "Say bạn, never quý khách."
+
+# what was translated before for a text like this
+locodeck memory "Save changes" --lang vi
+
+# the memory of another tool
+locodeck memory import old.tmx
+```
+
+[Translation memory](/docs/translation-memory) says what fills by itself and who sees it.
 
 ## Many strings at once
 
-`bulk` approves, copies, clears, fills, tags, moves or deletes all the strings that you name or that a filter finds. `undo` takes the last action back.
+`bulk` approves, copies, clears, fills, fixes, tags, moves or deletes all the strings that you name or that a filter finds. `undo` takes the last action back.
 
 ```bash
 # how many would it be?
@@ -218,7 +264,7 @@ locodeck bulk approve --lang vi --state translated
 locodeck undo
 ```
 
-`clear`, `move`, `delete` and a `copy` without `--only-missing` ask before they change anything by a filter or with `--all`. Where nobody can answer, such as in CI, they stop with `yes_required` until you add `--yes`. No other command asks.
+`clear`, `move`, `delete` and a `copy` without `--only-missing` ask before they change anything by a filter or with `--all`. Where nobody can answer, such as in CI, they stop with `yes_required` until you add `--yes`. So do `qa --spelling` and `memory delete --all`. No other command asks.
 
 [Tags and bulk actions](/docs/bulk-actions) has every action, every filter and the trash.
 
@@ -277,16 +323,25 @@ Both need an instance with version 0.6.0 or newer.
 | `languages` | List the languages |
 | `languages add vi ja` | Add languages. One that is there stays as it is. |
 | `languages add en --base` | Add a language if needed and make it the base. `--name` gives one language a name. |
+| `languages note vi "Say bạn"` | Say what a translator into this language has to know, up to 500 characters. Without a text it shows the note, and an empty one takes it away. |
 | `push`, `pull` | Send files, write files |
 | `keys --q home` | List keys. `--namespace` shows one namespace, and `--tag` those a [tag filter](/docs/bulk-actions#tags) finds. |
 | `stats` | Progress of every language |
 | `translate --lang vi` | Fill missing translations with AI |
-| `qa --lang vi` | Check translations. `--tag` checks those a tag filter finds. |
+| `qa` | [Check every text](#checks). `--lang` and `--tag` look at a part, `--fail-on` says what ends it with 1, and `--ignored` lists the ignored findings too. |
+| `qa --fix` | Put right what has one right answer. `--code` does it for some checks only. |
+| `qa --spelling` | Have AI read the texts first, for credits |
+| `qa ignore home.title --lang vi --code missing_number` | Ignore a finding. `--undo` brings it back. |
 | `glossary` | List the [glossary](#glossary) |
 | `glossary set stop --lang vi --text "trạm"` | Add or change a term. `--note` says what it means, and `--keep` that it is never translated. |
 | `glossary rm stop` | Delete a term |
+| `settings` | Show the settings of the project |
 | `settings --about "A bus ticket app"` | Say what your app is, up to 500 characters. An empty text clears it. |
 | `settings --auto-mt on` | Turn [automatic translation](/docs/ai-translation#translate-every-change-by-itself) on or off |
+| `settings --memory-fill off` | Turn [filling from the memory](/docs/translation-memory#what-fills-by-itself) on or off. `--shares-memory` does the same for giving texts to your other projects. |
+| `settings --checks missing_number=off` | Make a check an `error`, a `warning`, `off` or `default`, with `--lang` for one language |
+| `memory "Save changes" --lang vi` | Show [what was translated before](/docs/translation-memory#look-beside-a-string) for a text or a key |
+| `memory list` | List the entries that came from files. `memory import old.tmx`, `memory export` and `memory delete` do the rest. |
 | `set home.title --lang vi --text "Tìm xe buýt"` | Write one translation of a key that exists. `--state reviewed` approves it too. |
 | `review home.title approve --lang vi` | Approve a translation, or `reject` it |
 | `tags` | List the [tags](/docs/bulk-actions#tags). `tags rename old new` renames one, and `tags rm old` takes it off every key. |
@@ -315,7 +370,7 @@ These work with every command.
 | `--base-url` | `LOCODECK_BASE_URL` | The instance |
 | `--json` | none | Print the result as JSON |
 
-Several tags, languages, keys or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members` and `invite`, which stop there too.
+Several tags, languages, keys, checks or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members` and `invite`, which stop there too.
 
 ## Which credential is used
 
@@ -326,7 +381,7 @@ The CLI takes the first of these it finds:
 3. A key saved for this project on this instance.
 4. The saved login.
 
-`projects`, `settings`, `members` and `invite` act for your account, so they use the login even where a project key is saved. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
+`projects`, `settings`, `members`, `invite` and the `memory` commands for files act for your account, so they use the login even where a project key is saved. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
 
 ## Which instance it goes to
 
@@ -346,7 +401,7 @@ Every command but `mcp` takes `--json`. An error is then printed on stdout as `{
 | Exit code | Meaning |
 |---|---|
 | `0` | Done |
-| `1` | It failed: the instance refused, the network failed, a file could not be read, you answered no |
+| `1` | It failed: the instance refused, the network failed, a file could not be read, you answered no. Or `qa` found an error. |
 | `2` | Wrong usage, or the CLI refused to guess: `base_url_required`, `insecure_base_url`, `redirected`, `replace_required`, `yes_required` |
 
 When the instance answers 429 `rate_limited`, the CLI waits as long as it is told and tries again, up to five times. The limits are in [plans and limits](/docs/plans-and-limits#rate-limits).

@@ -1,4 +1,6 @@
-export const VERSION = "0.8.0";
+import type { MiddlewareHandler } from "hono";
+
+export const VERSION = "0.9.0";
 
 // Fields are assigned in the constructor rather than declared as parameter properties, so that
 // Node can load this module by stripping the types, as the tests that run without a server do.
@@ -38,6 +40,16 @@ export function inBackground(c: { readonly executionCtx: { waitUntil(work: Promi
     /* no execution context (in-process callers): the work still runs, unawaited */
   }
 }
+
+/**
+ * For a route that takes credits first and stores what they paid for at the end: it runs to that end also when the
+ * client goes away in the middle.
+ */
+export const toItsEnd: MiddlewareHandler = (c, next) => {
+  const work = next();
+  inBackground(c, work.catch(() => {}));
+  return work;
+};
 
 export function uuid(): string {
   return crypto.randomUUID();
@@ -211,6 +223,25 @@ export function checkKey(key: string): void {
 // (`IN (SELECT value FROM json_each(?))`), and a request's writes go out in one batch, which is also
 // one transaction.
 export const D1_LIST_CHUNK = 500; // 500 keys of at most 500 characters stay far below 2 MB
+
+// D1 takes 2 MB in one value. A character takes at most three bytes in it, or six as JSON writes some.
+const MOST_OF_A_LIST = 300_000;
+
+/** Splits what a statement gets as one JSON list, by the characters of each item, into lists that D1 takes. */
+export function listsThatFit<T>(items: Iterable<T>, lengthOf: (item: T) => number): T[][] {
+  const lists: T[][] = [];
+  let left = 0;
+  for (const item of items) {
+    const length = lengthOf(item);
+    if (!lists.length || length > left || lists[lists.length - 1].length === D1_LIST_CHUNK) {
+      lists.push([]);
+      left = MOST_OF_A_LIST;
+    }
+    lists[lists.length - 1].push(item);
+    left -= length;
+  }
+  return lists;
+}
 
 export function limitParam(url: URL, def = 50, max = 200): number {
   const raw = url.searchParams.get("limit");

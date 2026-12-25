@@ -131,11 +131,13 @@ In every table, `:slug` is the ID of the project.
 | GET | `/v1/projects` | Your projects and those you are a member of, each with `role`, `permission`, `languages`, `owner` and `suspended` |
 | POST | `/v1/projects` | Make a project: `{name, slug?, base_language?}`. Without `slug`, its ID comes from the name, with a number when that one is taken, and the answer has it in `slug`. A `slug` that is taken gets 409. |
 | GET | `/v1/projects/:slug` | One project. `access` says what your token may do in it: `{scopes, permission, languages}`. |
-| PATCH | `/v1/projects/:slug` | Rename it (owner only), set `auto_mt`, or say what your app is in `about`, which AI translation reads. Needs a personal token and the right to manage. |
+| PATCH | `/v1/projects/:slug` | Rename it (owner only), set `auto_mt`, `memory_fill` and `shares_memory`, say what your app is in `about`, which AI translation reads, or how much each [check](/docs/review-and-qa#choose-what-matters) matters in `checks`. Needs a personal token and the right to manage. |
 | DELETE | `/v1/projects/:slug` | Delete it with everything in it (owner only) |
 | GET | `/v1/projects/:slug/stats` | Progress of every language. `namespace` looks at one namespace. |
 | GET, POST | `/v1/projects/:slug/languages` | List languages, or add one: `{tag, name?}` |
-| PATCH, DELETE | `/v1/projects/:slug/languages/:tag` | Rename it or make it the base with `is_base`, or delete it. The base language cannot be deleted. |
+| PATCH, DELETE | `/v1/projects/:slug/languages/:tag` | Rename it, make it the base with `is_base`, say in `note` what a translator into it has to know, set `checks` for it alone, or delete it. The base language cannot be deleted. |
+
+`checks` is an object such as `{"glossary_term": "error", "missing_number": "off"}`. The checks you leave out stay as they are, and `null` puts one back.
 
 ## Glossary
 
@@ -162,26 +164,43 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 
 | Method | Path | What it does |
 |---|---|---|
-| GET, POST | `/v1/projects/:slug/keys` | List keys, filtered by `namespace`, `tag` and `q`, or create one: `{key, namespace?, description?, tags?}` |
+| GET, POST | `/v1/projects/:slug/keys` | List keys, filtered by `namespace`, `tag` and `q`, or create one: `{key, namespace?, description?, tags?, max_length?}`. `max_length` is the most characters a text of it may have. |
 | DELETE | `/v1/projects/:slug/keys` | Move up to 500 to [the trash](#tags-and-the-trash): `{keys, namespace?}`. Names that do not exist are passed over. |
-| PATCH, DELETE | `/v1/projects/:slug/keys/:key?namespace=` | Rename, move, describe or tag a key, or move it to the trash |
+| PATCH, DELETE | `/v1/projects/:slug/keys/:key?namespace=` | Rename, move, describe, tag or limit a key, or move it to the trash |
 | GET | `/v1/projects/:slug/translations?language=` | One language with `base_text`, filtered by `missing=1`, `state`, `tag`, `q` and `namespace` |
 | GET | `/v1/projects/:slug/translations/matrix?languages=en,vi` | Up to 10 languages side by side. `search` finds a text in the key, the base text or any of them, and `count=1` adds the `total`. |
 | PUT | `/v1/projects/:slug/translations` | Write one text of a key that exists: `{key, language, text, namespace?, state?}` |
 | PUT | `/v1/projects/:slug/translations/batch` | Write up to 500 texts and create missing keys: `{items: [{key, language, text, namespace?}], tags?}` |
 | POST | `/v1/projects/:slug/translations/review` | Approve or reject: `{key, language, action}` |
 | GET | `/v1/projects/:slug/translations/history` | The last 50 changes of one key in one language, with who made each |
-| GET | `/v1/projects/:slug/qa?language=` | [QA issues](/docs/review-and-qa#qa-checks). `missing=0` leaves out keys without a translation. |
 
 `state` takes several states with commas between, and `tag` a [filter of tags](/docs/bulk-actions#tags) such as `release-*,-old`. Where you send `tags` for a key, they replace the ones it has. An import and a batch put theirs on the keys they create.
 
 In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translation. A text that did not change keeps its state, and a changed one goes back to `translated`.
 
+## Checks and memory
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/projects/:slug/qa?language=` | What the [checks](/docs/review-and-qa#qa-checks) find in a language, the base language too. `missing=0` leaves out keys without a translation, `ignored=1` adds what was ignored, and `ids` asks about up to 200 keys alone. |
+| PUT | `/v1/projects/:slug/qa/ignored` | Ignore a finding, or bring it back: `{key, language, code, detail, ignored, namespace?}` |
+| POST | `/v1/projects/:slug/qa/read` | Have AI read up to 20 texts for spelling and grammar: `{language, keys?, namespace?, tag?, limit?, cursor?}`. With `dry_run: true` it says how many are left and what they cost. |
+| GET | `/v1/projects/:slug/memory?language=` | What [the memory](/docs/translation-memory) has for a `key` or a `text`, best first |
+| GET, DELETE | `/v1/memory` | List the entries that came from files, filtered by `search` and `language`, or delete some: `{ids}` or `{all: true}` |
+| POST | `/v1/memory/import` | Import a TMX file: `{data, name, conflict?, source_language?}`, where `conflict` is `keep` or `replace` |
+| GET | `/v1/memory/export` | A TMX file of your memory, or with `project` of one project |
+
+A finding has `code`, `severity`, `detail` and `ignored`. Where they are known, it also has the `form` of a plural, the place `at` as two positions in the text, and `fix`, which is the whole text put right.
+
+With `checks=1`, both lists of translations have the findings of each text as `issues`. `findings=error` or `codes=missing_placeholder,too_long` then keep only the keys with such a finding. A page can be short or empty while `next_cursor` says that more follows, so go on until it is null.
+
+`/v1/memory` belongs to an account and takes no project API key, and a connected app cannot delete entries. A key that can only read gets nothing from the memory of a project either.
+
 ## Many strings at once
 
 | Method | Path | What it does |
 |---|---|---|
-| POST | `/v1/projects/:slug/bulk` | Do one action on many keys: `{action, keys or filter, languages?, from?, only_missing?, tags?, namespace?, dry_run?, operation?, cursor?}` |
+| POST | `/v1/projects/:slug/bulk` | Do one action on many keys: `{action, keys or filter, languages?, from?, only_missing?, codes?, tags?, namespace?, dry_run?, operation?, cursor?}` |
 | GET | `/v1/projects/:slug/operations` | What can be taken back: the bulk actions, deletions and AI runs of the last 24 hours, the latest 50. `mine=1` lists only your own. |
 | POST | `/v1/projects/:slug/operations/:id/undo` | Take one back. The answer is `{undone, kept, next_cursor}`. |
 
@@ -206,11 +225,12 @@ curl -X POST "$API/bulk" -H "Authorization: Bearer $KEY" \
 }
 ```
 
-- `action` is `approve`, `unapprove`, `copy`, `clear`, `tag`, `untag`, `move` or `delete`. [Tags and bulk actions](/docs/bulk-actions#change-many-strings) says what each one does and which right it takes.
+- `action` is `approve`, `unapprove`, `copy`, `clear`, `fix`, `tag`, `untag`, `move` or `delete`. [Tags and bulk actions](/docs/bulk-actions#change-many-strings) says what each one does and which right it takes.
 - Send either `keys`, a list of `{key, namespace?}`, or `filter` with any of `namespace`, `q`, `search`, `tag`, `state`, `missing` and `languages`. An empty `filter` is every key of the project. A field in it that says nothing, such as `"tag": ""`, is a 400. So are `languages` without `state`, `missing` or `search`, because they only say where those look, and a field of the request that does not exist, such as `dryRun`.
 - One request goes over 500 keys at most, and over fewer when it writes texts in more than 10 languages. A `filter` is cut to that for you. More in `keys` is a 400, and `details.max` says how many fit.
 - While `next_cursor` is not null, send the same request with it as `cursor` and with the `operation` of the answer. All of them are then one action, which one undo takes back.
-- `dry_run: true` counts all keys at once and changes nothing. It needs the `read` scope too, and so does a filter.
+- `fix` puts right what the checks in `codes` find in `languages`, where there is one right answer. It checks 1,000 texts a request.
+- `dry_run: true` counts all keys at once and changes nothing. With `fix` it goes on with `next_cursor` too. It needs the `read` scope too, and so does a filter.
 - `skipped` names the keys the action could not be done on, each with a `reason`: `not_found`, `name_taken` or `too_many_tags`.
 
 An undo works for 24 hours. Start it without a `cursor`. When its answer has a `next_cursor`, send it again with that as `cursor`. `kept` counts what somebody changed since, which stays. When a key came back under another name because its own was taken, `renamed` lists it.
@@ -235,7 +255,7 @@ A deleted key stays in the trash for 30 days with its translations, history, tag
 | POST | `/v1/projects/:slug/import` | Read a file: `{language, format, data, namespace?, tags?, only_missing?, create_keys?, dry_run?}` |
 | GET | `/v1/projects/:slug/export` | Write a file: `language`, `format`, `namespace`, `tag`, `state`, and `download=1` to get it as a download |
 | POST | `/v1/projects/:slug/export` | Write a file of the keys you name, or write into the file a phone app has: `{format, language?, namespace?, tag?, state?, keys?, data?, source?}` |
-| POST | `/v1/projects/:slug/translate` | Fill missing translations with AI: `{language, namespace?, keys?, only_missing?, skip_keys?, limit?, operation?}` |
+| POST | `/v1/projects/:slug/translate` | Fill missing translations from the memory and with AI: `{language, namespace?, keys?, only_missing?, skip_keys?, limit?, operation?}` |
 
 An import answers with counters: `inserted`, `updated`, `unchanged` and `created_keys`. `only_missing` keeps every text that is there. `create_keys: false` passes over keys the project lacks. `dry_run` writes nothing, names the keys that only one side has, and needs the `read` scope too. An instance older than 0.3.0 ignores these three and imports, so check `GET /v1/health` first if that matters. For PO, XLIFF and the files of phone apps, `left_out` lists what did not go in: `{key, language, reason}`.
 

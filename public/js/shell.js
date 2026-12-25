@@ -107,6 +107,7 @@ export function createShell({ onLogout }) {
         { type: "header", label: me?.name || "Signed in", description: me?.email || "" },
         ...late.map((i) => ({ label: i.label, icon: i.icon, href: i.href, current: i.id === state.section })),
         ...(phone.matches && shown ? [{ label: "All projects", icon: "folder", href: "#/projects" }] : []),
+        { label: "Memory", icon: "library", href: "#/memory", current: state.section === "memory" },
         { label: dark ? "Light" : "Dark", icon: dark ? "sun" : "moon", onSelect: () => setTheme(dark ? "light" : "dark") },
         ...(waysIn ? [{ label: "Sign-in", icon: "key", href: "#/sign-in", current: state.section === "sign-in" }] : []),
         { label: "Delete account", icon: "trash", href: "#/delete-account" },

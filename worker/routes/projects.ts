@@ -11,6 +11,7 @@ import {
   type CreatorRow,
 } from "../core.ts";
 import { deleteNotedImages, deleteProjects } from "../deletion.ts";
+import { checksField, chosenSeverities, severitiesOf } from "../findings.ts";
 import { may, readAccess, requirePermission } from "../permissions.ts";
 import {
   apiKeyLimit,
@@ -129,9 +130,9 @@ projectRoutes.get("/:slug", async (c) => {
   if (!actor) throw err(401, "unauthorized", "Missing or invalid credentials");
   const project = await getProjectForActor(c.env, actor, c.req.param("slug"));
   const langs = await c.env.DB
-    .prepare("SELECT tag, name, is_base FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
+    .prepare("SELECT tag, name, is_base, checks, note FROM languages WHERE project_id = ? ORDER BY is_base DESC, tag ASC")
     .bind(project.id)
-    .all<{ tag: string; name: string; is_base: number }>();
+    .all<{ tag: string; name: string; is_base: number; checks: string; note: string }>();
   const counts = await c.env.DB
     .prepare("SELECT (SELECT COUNT(*) FROM keys WHERE project_id = ?1) AS n, (SELECT name FROM users WHERE id = ?2) AS owner_name")
     .bind(project.id, project.owner_id)
@@ -142,7 +143,11 @@ projectRoutes.get("/:slug", async (c) => {
     name: project.name,
     auto_mt: !!project.auto_mt,
     about: project.about,
-    languages: (langs.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1 })),
+    memory_fill: project.memory_fill === 1,
+    shares_memory: project.shares_memory === 1,
+    // every check with its severity here; a language names those that it has another one for
+    checks: severitiesOf(project),
+    languages: (langs.results ?? []).map((l) => ({ ...l, is_base: l.is_base === 1, checks: chosenSeverities(l) })),
     key_count: counts?.n ?? 0,
     // what the credential of this request may do here, and the person behind it, so a client can tell
     // whether a key it holds is enough for a job before it starts (the CLI replaces a saved key that
@@ -165,11 +170,18 @@ projectRoutes.patch("/:slug", async (c) => {
   const autoMt = body["auto_mt"];
   // what the app is, which AI translation reads; an empty text takes it away
   const about = body["about"] === undefined ? undefined : optString(body, "about", ABOUT_MAX_LENGTH).trim();
-  if (!name && autoMt === undefined && about === undefined) {
-    throw err(400, "validation", "Nothing to update (supported: name, auto_mt, about)");
+  // whether empty translations are filled from the memory, and whether the owner's other projects get the texts
+  // of this one from it
+  const memoryFill = body["memory_fill"];
+  const sharesMemory = body["shares_memory"];
+  const checks = checksField(body);
+  if (!name && [autoMt, about, memoryFill, sharesMemory, checks].every((it) => it === undefined)) {
+    throw err(400, "validation", "Nothing to update (supported: name, auto_mt, about, memory_fill, shares_memory, checks)");
   }
   if (autoMt !== undefined && typeof autoMt !== "boolean") throw err(400, "validation", "auto_mt must be a boolean");
-  // whoever manages the project may turn auto_mt on or off and say what the app is; the name is the owner's
+  if (memoryFill !== undefined && typeof memoryFill !== "boolean") throw err(400, "validation", "memory_fill must be a boolean", { field: "memory_fill" });
+  if (sharesMemory !== undefined && typeof sharesMemory !== "boolean") throw err(400, "validation", "shares_memory must be a boolean", { field: "shares_memory" });
+  // whoever manages the project may change its settings; the name is the owner's
   if (name) requireOwner(project, "rename it");
   requirePermission(project, "manage");
   // automatic machine translation spends Workers AI on every later base-language edit, which is
@@ -180,6 +192,9 @@ projectRoutes.patch("/:slug", async (c) => {
     await c.env.DB.prepare("UPDATE projects SET auto_mt = ? WHERE id = ?").bind(autoMt ? 1 : 0, project.id).run();
   }
   if (about !== undefined) await c.env.DB.prepare("UPDATE projects SET about = ? WHERE id = ?").bind(about, project.id).run();
+  if (memoryFill !== undefined) await c.env.DB.prepare("UPDATE projects SET memory_fill = ? WHERE id = ?").bind(memoryFill ? 1 : 0, project.id).run();
+  if (sharesMemory !== undefined) await c.env.DB.prepare("UPDATE projects SET shares_memory = ? WHERE id = ?").bind(sharesMemory ? 1 : 0, project.id).run();
+  if (checks !== undefined) await c.env.DB.prepare("UPDATE projects SET checks = json_patch(checks, ?) WHERE id = ?").bind(checks, project.id).run();
   return json({ ok: true });
 });
 

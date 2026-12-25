@@ -19,6 +19,7 @@ const DID = {
   approve: { icon: "check-double", unit: "text", say: "approved", needs: "review" },
   unapprove: { icon: "undo", unit: "text", say: "sent back", needs: "review" },
   translate: { icon: "sparkle", unit: "text", say: "filled", needs: "translate" },
+  fix: { icon: "wrench", unit: "text", say: "put right", needs: "translate" },
   copy: { icon: "copy", unit: "text", say: "copied", needs: "translate" },
   clear: { icon: "eraser", unit: "text", say: "cleared", needs: "translate" },
   tag: { icon: "tag", unit: "string", say: "tagged", needs: "edit" },
@@ -37,7 +38,7 @@ export const saysDone = (action, n) => `${plural(n, didOf(action).unit)} ${didOf
 export function byWhom(by, yours = false) {
   const name = String(by?.name ?? "").trim();
   if (by?.type === "user") return yours ? "You" : name || "Someone";
-  const what = { oauth_app: "connected app", api_key: "API key", machine: "AI" }[by?.type] || "";
+  const what = { oauth_app: "connected app", api_key: "API key", machine: "AI", memory: "Memory" }[by?.type] || "";
   return name && what ? `${name} (${what})` : name || (what && what[0].toUpperCase() + what.slice(1)) || "Someone";
 }
 
@@ -114,10 +115,9 @@ function listen() {
   });
 }
 
-/** The message after an action, with Undo when there is an `operation` to take back. The rest is what undo() takes. */
-export function doneMessage(title, { detail = "", operation = null, ...how }) {
-  if (!operation) return toast(title, { detail });
-  const dismiss = toast(title, { detail, duration: STAYS, action: { label: "Undo", onClick: () => undo({ operation, ...how }) } });
+// A message with Undo, which the keyboard can press as well.
+function withUndo(title, detail, onClick) {
+  const dismiss = toast(title, { detail, duration: STAYS, action: { label: "Undo", onClick } });
   const buttons = document.querySelectorAll(".toasts [data-toast-action]");
   listen();
   latest = buttons[buttons.length - 1];
@@ -125,6 +125,14 @@ export function doneMessage(title, { detail = "", operation = null, ...how }) {
   latest.setAttribute("aria-keyshortcuts", "Control+Z Meta+Z");
   return dismiss;
 }
+
+/** The message after an action, with Undo when there is an `operation` to take back. The rest is what undo() takes. */
+export function doneMessage(title, { detail = "", operation = null, ...how }) {
+  return operation ? withUndo(title, detail, () => undo({ operation, ...how })) : toast(title, { detail });
+}
+
+/** The same for what is no action of the server: `back()` takes it back, and `failed` says that it did not. */
+export const messageBack = (title, { detail = "", failed, back }) => withUndo(title, detail, () => back().catch((err) => toastError(err, failed)));
 
 /**
  * Says what an action did, with a way back, and what ended it early. `sum` is { changed, operation, stopped,

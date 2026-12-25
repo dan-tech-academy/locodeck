@@ -14,13 +14,14 @@ import { chip, codeBlock, coverageParts, emptyState, errorBox, pageBar, setBusy,
 import { BILLING_HREF, creditsLeft } from "../plans.js";
 import { may, mayWrite, writable } from "../rights.js";
 import { isMemberProject, roleLabel, twinId } from "../team.js";
-import { fillAllMarkup, fillAllState, findSlips, langName, languageFiller, languageName, languageOffers, openProject, ownLanguages, slipText, stringsHref, swapControl, withHoles } from "./shared.js";
+import { fillAllMarkup, fillAllState, langName, languageFiller, languageName, languageOffers, openProject, ownLanguages, stringsHref, swapControl, withHoles } from "./shared.js";
 import { bring, wireBring } from "./bring.js";
+import { openFindings, severityIcon } from "./findings.js";
 import { firstLine, firstLines, wireFirstLine } from "./first-line.js";
 
 const OFFERS = 4;
-// languages checked for slips side by side
-const AT_ONCE = 8;
+// languages that the tile of the checks looks at; the page of the checks looks through all of it
+const LOOKED_AT = 8;
 
 const spinner = html`<span class="spinner" aria-hidden="true"></span>`;
 
@@ -117,17 +118,22 @@ const offerMarkup = (o) =>
 
 // ---------- the tiles below ----------
 
-// The first slip the checks found, drawn the way it is, or that there is none.
-function slipTile(slug, base, found) {
+// What the checks found: how many texts, and the worst of it drawn the way it is. `more` is whether there is
+// more to look through than was looked at here.
+function checksTile(slug, base, found, more) {
+  const href = `#/p/${enc(slug)}/checks`;
   if (!found.length) {
-    return html`<section class="tile tile--good slip in"><h2 class="t-head">No slips.</h2><span class="shape s-cookie9" aria-hidden="true">${icon("check-double")}</span></section>`;
+    return html`<a class="tile tile--good slip in" href="${href}"><h2 class="t-head">${more ? "Checks" : "Nothing to fix."}</h2><span class="shape s-cookie9" aria-hidden="true">${icon(more ? "shield-check" : "check-double")}</span></a>`;
   }
-  const { lang, row, item } = found[0];
+  const { lang, row, item, issue } = found[0];
   const tags = new Set(found.map((f) => f.lang.tag));
-  const where = tags.size === 1 ? langName(lang) : `${tags.size} languages`;
-  return html`<a class="tile tile--warn slip in" href="${stringsHref(slug, { langs: lang.tag, q: item.key, open: item.namespace })}">
-    <h2 class="t-head">${found.length === 1 ? "1 slip" : `${fmtNumber(found.length)} slips`} in ${where}</h2>
-    <div class="slip__demo"><p lang="${base.tag}"><span>${withHoles(row?.base_text ?? item.key)}</span></p><p lang="${lang.tag}"><span>${withHoles(row?.translations?.[lang.tag]?.text ?? "")}</span>${chip(slipText(item.issues[0]), "warn", { icon: "alert-triangle" })}</p></div>
+  const where = tags.size === 1 && !more ? langName(lang) : plural(tags.size, "language");
+  // a source text stands alone
+  const source = row?.base_text ?? item.key;
+  const own = lang.tag === base.tag;
+  return html`<a class="tile tile--warn slip in" href="${href}">
+    <h2 class="t-head">${fmtNumber(found.length)}${more ? "+" : ""} to fix in ${where}</h2>
+    <div class="slip__demo">${own ? "" : html`<p lang="${base.tag}" dir="auto"><span>${withHoles(source)}</span></p>`}<p><span lang="${lang.tag}" dir="auto">${withHoles(own ? source : (row?.translations?.[lang.tag]?.text ?? ""))}</span><span class="chip chip--${issue.severity === "error" ? "bad" : "warn"}">${severityIcon(issue.severity)}<span>${issue.detail}</span></span></p></div>
   </a>`;
 }
 
@@ -166,7 +172,8 @@ export async function render(ctx) {
     onStep: (tag, res) => {
       const l = find(tag);
       l.translated = (l.translated || 0) + res.translated;
-      l.machine = (l.machine || 0) + res.translated;
+      // what came from the memory was approved before, and is not of AI
+      l.machine = (l.machine || 0) + res.translated - (res.from_memory || 0);
       if (res.credits) credits = creditsLeft(res.credits);
       sync();
     },
@@ -214,7 +221,7 @@ export async function render(ctx) {
       if (err?.name === "AbortError") return;
     }
     sync();
-    paintSlips();
+    paintChecks();
   };
 
   // A project that has no strings begins with another page, which stays while somebody types in it.
@@ -381,27 +388,27 @@ export async function render(ctx) {
 
   // only the newest look at them is shown
   let looks = 0;
-  const paintSlips = async () => {
-    const slot = $("[data-slips]");
+  const paintChecks = async () => {
+    const slot = $("[data-checks]");
     if (!slot) return;
     const mine = ++looks;
-    // the ones this person can put right
-    const langs = writable(project.access, targets()).filter((l) => l.translated);
+    // the ones this person can put right, the source among them
+    const langs = writable(project.access, stats.languages).filter((l) => l.translated);
     slot.hidden = !langs.length;
     if (!langs.length) return;
     try {
-      const found = [];
-      for (let i = 0; i < langs.length; i += AT_ONCE) {
-        const some = langs.slice(i, i + AT_ONCE);
-        const reports = await Promise.all(some.map((l) => findSlips(slug, l.tag, ctx.signal)));
-        some.forEach((lang, n) => found.push(...reports[n].map((item) => ({ lang, item }))));
-      }
+      const looked = langs.slice(0, LOOKED_AT);
+      const pages = await Promise.all(looked.map((l) => api(projectPath(slug, `/qa?language=${enc(l.tag)}&missing=0&limit=200`), { signal: ctx.signal })));
+      const more = looked.length < langs.length || pages.some((page) => page.next_cursor !== null);
+      const found = looked
+        .flatMap((lang, i) => pages[i].data.map((item) => ({ lang, item, issue: openFindings(item.issues)[0] })))
+        .sort((a, b) => (b.issue.severity === "error") - (a.issue.severity === "error"));
       if (found.length) {
         const { lang, item } = found[0];
         const page = await api(projectPath(slug, `/translations/matrix?languages=${enc(lang.tag)}&namespace=${enc(item.namespace)}&q=${enc(item.key)}&limit=200`), { signal: ctx.signal });
         found[0].row = page.data.find((r) => r.key === item.key);
       }
-      if (mine === looks) setHtml(slot, slipTile(slug, base, found));
+      if (mine === looks) setHtml(slot, checksTile(slug, base, found, more));
     } catch (err) {
       if (err?.name !== "AbortError" && mine === looks) slot.hidden = true;
     }
@@ -483,10 +490,10 @@ export async function render(ctx) {
         actions: html`<span data-credits-slot hidden></span>${langs.length ? html`<span data-all data-next="${next.mode}">${fillAllMarkup(next)}</span>` : ""}`,
       })}
       ${langs.length || manages() ? html`<section class="tubes${langs.length > 6 ? " tubes--many" : ""}" aria-label="Languages">${langs.map((l, i) => tube(slug, l, i, runOf(l.tag), project.access))}${manages() ? addTile() : ""}</section>` : ""}
-      <section class="two">${writable(project.access, langs).length ? html`<div data-slips><div class="tile bone slip"></div></div>` : ""}${shipTile(slug)}</section>`,
+      <section class="two">${writable(project.access, stats.languages).length ? html`<div data-checks><div class="tile bone slip"></div></div>` : ""}${shipTile(slug)}</section>`,
     );
     if (pick || (!langs.length && manages())) openPick(pick);
-    paintSlips();
+    paintChecks();
     paintCredits();
   };
 

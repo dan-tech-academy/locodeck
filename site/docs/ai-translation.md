@@ -5,10 +5,10 @@ heading: Mind the gaps. Then fill them.
 label: AI translation
 summary: Fill the gaps once, or on every change.
 updated: 2026-12-24
-next: /docs/glossary, /docs/review-and-qa, /docs/plans-and-limits
+next: /docs/translation-memory, /docs/glossary, /docs/review-and-qa
 ---
 
-Press Fill on a language, run `locodeck translate --lang vi` or call the API, and AI writes every translation that is missing. It works from your base language, leaves texts that are there alone, and marks what it wrote so a person can check it.
+Press Fill on a language, run `locodeck translate --lang vi` or call the API, and every missing translation is written: from [the memory](/docs/translation-memory) where you approved one for the same text before, and by AI for the rest. It works from your base language, leaves texts that are there alone, and marks what AI wrote so a person can check it.
 
 ## Fill a language
 
@@ -23,7 +23,7 @@ The command, the tool and the API fill one namespace at a time, and the dashboar
 
 A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Read it before you ship it. To take a whole run back within 24 hours, use [undo](/docs/bulk-actions#take-it-back).
 
-The model is Gemma 4, `@cf/google/gemma-4-26b-a4b-it`, on Cloudflare Workers AI. It does not see your screens or your code.
+The model is Gemma 4, `@cf/google/gemma-4-26b-a4b-it`, on Cloudflare Workers AI. It does not see your code.
 
 - A plural gets a sentence for every form the language has, so an English text with `one` and `other` comes back in Polish with `few` and `many` too.
 - An answer that lost a placeholder, a tag or a plural form is asked for once more. If it is still wrong, nothing is stored and the text stays missing.
@@ -31,15 +31,34 @@ The model is Gemma 4, `@cf/google/gemma-4-26b-a4b-it`, on Cloudflare Workers AI.
 - Each language speaks to people in one way, such as "vous" in French.
 - Brazilian Portuguese (`pt-BR`) and European Portuguese (`pt-PT`) are asked for as what they are, and so is every other region.
 
+## What AI reads
+
+With each text, the model gets what your project knows about it. There is nothing to turn on.
+
+| It reads | What that is |
+|---|---|
+| Pictures | The two newest [screenshots](/docs/review-and-qa#screenshots) of the string that show the text. AI looks at a picture once and keeps a sentence or two on it, which every language uses. |
+| Strings near it | The three whose keys stand closest to it in the namespace. One that has a word in common with it brings its translation. |
+| What it was before | The earlier text and its translation, when the base text has changed since |
+| The memory | The two closest approved translations of the same text or of similar ones. Not for one short word, which can mean something else in another place. |
+| Your words | The key, its description, the glossary, the note of the language and what the project says about its app |
+
+AI writes a draft first and then looks at it again with all of this. The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
+
+- The second look has to be done within the time of the call. When the model is slow, some drafts stay as they are.
+- Looking at a new picture takes about two seconds, so a call looks at about 18 of them. It translates the other strings without theirs.
+- An approved translation of the same text is always found. Similar ones are looked up for up to 20 strings a call, and for fewer in accounts with tens of thousands of strings.
+
 ## Tell it about your app
 
-The model gets each text with its key, the key's description, what the project says about its app, and the words of the glossary that the text holds. You can write all of them:
+The more you wrote, the more it knows:
 
 1. Say what your app is, for whom, and how it speaks. In Settings, that is About this app, up to 500 characters. In a terminal, it is `locodeck settings --about "Bus tickets for commuters. Friendly, short sentences."`
 2. Describe a key that can be read in two ways, in the menu of its row on Strings. "Button that opens the ticket" settles what `Open` means. The model reads the first 500 characters.
 3. Put names and your own terms into [the glossary](/docs/glossary).
+4. Say what a translator into one language has to know, such as how to speak to people. In Settings, that is under Notes on languages, up to 500 characters. In a terminal, it is `locodeck languages note vi "Say bạn, never quý khách."`
 
-To be formal in German or say "tu" in French, name that form in the text about your app. All of this holds from the next translation on. For a text that is there, open it and press Fill.
+To be formal in German or say "tu" in French, name that form in the note of the language. All of this holds from the next translation on. For a text that is there, open it and press Fill.
 
 ## Translate every change by itself
 
@@ -49,7 +68,7 @@ Turn on Auto-fill new strings in the project's settings, or run:
 locodeck settings --auto-mt on
 ```
 
-From then on, when someone saves a text in the base language, AI fills the languages that are still empty for that key, in the background. A translation that is there is never replaced, also when the base text changed.
+From then on, when someone saves a text in the base language, AI fills the languages that are still empty for that key, in the background. What the memory has goes in first, and [that needs no switch](/docs/translation-memory#what-fills-by-itself). A translation that is there is never replaced, also when the base text changed.
 
 - It starts when a text is saved in the dashboard, by `locodeck set`, by the API or by an agent, with a login or a key that has the `translate` scope.
 - It does not start for files: `locodeck push`, an import and a file you drop in the dashboard. Fill the languages after those.
@@ -68,7 +87,7 @@ locodeck translate --lang ja
 
 One AI credit is one word of your base text translated into one language. "Find your bus" has 3 words, so it costs 3 credits for each language. Every account has 1,000 credits to start with, which do not expire. Free gives you 100 more a month, Plus 1,000 and Pro 10,000, and [credit packs](/docs/plans-and-limits#ai-credits) add to them.
 
-Credits for a text that is not stored return to you. A project spends the credits of its owner, whoever starts the run.
+A translation from [the memory](/docs/translation-memory) costs nothing. Credits for a text that is not stored return to you. A project spends the credits of its owner, whoever starts the run.
 
 ## Call the API
 
@@ -91,7 +110,8 @@ curl -X POST https://locodeck.app/v1/projects/my-app/translate \
 
 | In the answer | What it says |
 |---|---|
-| `translated` | How many texts were written |
+| `translated` | How many texts were written, with those from the memory |
+| `from_memory` | How many of them came from the memory, without credits |
 | `remaining_missing` | How many are still missing. Call again until only keys that failed are left. |
 | `operation` | What an undo takes back, or null when nothing was written |
 | `failed_keys` | Keys without an answer an app could show. Nothing is stored for them, so try again or write them yourself. |
@@ -108,4 +128,4 @@ curl -X POST https://locodeck.app/v1/projects/my-app/translate \
 | 429 `rate_limited` | Too many calls in a short time | Wait as long as `Retry-After` says. The CLI does it for you. |
 | 502 or 503 `mt_unavailable` | The model does not answer, or AI translation is turned off | Try again later, or ask who runs the instance |
 
-A run that fits only in part translates what fits and lists the rest in `deferred_keys`.
+A run that fits only in part translates what fits and lists the rest in `deferred_keys`. When only the memory filled something and AI cannot work, the answer is 200, and the next call says why AI stopped.

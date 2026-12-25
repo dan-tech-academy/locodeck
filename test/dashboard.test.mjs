@@ -14,7 +14,7 @@ globalThis.location = { origin: "https://locodeck.test" };
 const { sdkSnippet, agentSetupPrompt, cliLines, mcpApps, restCurl } = await import("../public/js/snippets.js");
 const { catalogLanguages, detectLanguage, importFile, languageInName, lookInto } = await import("../public/js/views/io.js");
 const { translateLine } = await import("../public/js/views/first-line.js");
-const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, slipText, withHoles, wordsIn } = await import("../public/js/views/shared.js");
+const { addString, fillLanguage, keyFor, markWords, mtErrorMessage, placeholdersOf, withHoles, wordsIn } = await import("../public/js/views/shared.js");
 const plans = await import("../public/js/plans.js");
 const team = await import("../public/js/team.js");
 const { errorDetail, errorState, isSeatSuspended } = await import("../public/js/ui/widgets.js");
@@ -130,16 +130,6 @@ test("placeholders of web and phone apps are holes, the words of a plural's case
   assert.equal(withHoles("a {b} <c>").map(String).join(""), 'a <span class="hole">{b}</span> &lt;c&gt;');
   // nothing of the text is lost, whatever is in it
   for (const text of Object.keys(cases)) assert.equal(withHoles(text).map(String).join("").replace(/<[^>]*>/g, ""), text);
-});
-
-test("what a check found is said in a few words", () => {
-  const said = {
-    "{name} missing": { code: "missing_placeholder", detail: "{name}" },
-    "Broken syntax": { code: "malformed_text", detail: "Malformed plural block for 'count'" },
-    "few form missing": { code: "missing_plural_form", detail: "few" },
-    "Unknown form andere": { code: "unknown_plural_form", detail: "andere" },
-  };
-  for (const [words, issue] of Object.entries(said)) assert.equal(slipText(issue), words);
 });
 
 // Plays POST /translate for a namespace: `strings` holds what the model makes of each one that is
@@ -294,7 +284,7 @@ function lineOf(t, { now = "", model = "Chào", lost = false, later = 0 } = {}) 
       if (later && world.looked === later) world.now = model;
       return Response.json({ data: [{ key: "hi_there", translations: {} }, { key: "hi", translations: { vi: world.now ? { text: world.now } : null } }], next_cursor: null });
     }
-    assert.deepEqual(JSON.parse(body), { language: "vi", namespace: "default", keys: ["hi"] });
+    assert.deepEqual(JSON.parse(body), { language: "vi", namespace: "default", keys: ["hi"], only_missing: true });
     world.asked++;
     const translated = model && model !== world.now ? 1 : 0;
     world.now = model || world.now;
@@ -1547,7 +1537,7 @@ test("every view loads in Node and has an entry point", async () => {
   assert.ok(names.length > 15, names.join());
   // parts that views share have none of their own
   const parts = [
-    "agent-setup.js", "bring.js", "bulk.js", "choose.js", "email-code.js", "first-line.js", "legal.js", "owned.js", "right-control.js", "shared.js",
+    "agent-setup.js", "bring.js", "bulk.js", "check-settings.js", "choose.js", "email-code.js", "findings.js", "first-line.js", "legal.js", "matches.js", "owned.js", "right-control.js", "shared.js",
     "string-editor.js", "string-pictures.js", "surface.js", "tags.js", "undo.js",
   ];
   for (const name of names) {

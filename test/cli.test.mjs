@@ -1506,7 +1506,7 @@ test("cli glossary lists, sets and removes terms, and settings --about says what
   assert.equal(await about(), "A bus app");
   assert.deepEqual(JSON.parse(settings("--about", "", "--auto-mt", "off", "--json").stdout), { project: "cli-demo", auto_mt: false, about: "" });
   assert.equal(await about(), "");
-  assert.equal(settings().status, 2);
+  assert.match(settings().stdout, /^about +\(nothing\)\nauto-mt +off\n/);
   assert.equal(settings("--about", "x".repeat(501)).status, 1);
 });
 
@@ -1663,13 +1663,15 @@ test("cli qa checks every key of a project, however many there are", async () =>
   const lost = ["k0000", ...names.slice(300, 560), "k1099"];
   assert.equal((await load("vi", (key) => (lost.includes(key) ? "Chào" : "Chào {name}"))).status, 200);
 
-  const report = cliJson(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir);
-  assert.deepEqual(Object.keys(report), ["language", "data", "next_cursor"]);
-  assert.deepEqual([report.language, report.next_cursor], ["vi", null]);
+  const run = cli(["qa", "--project", "cli-qa", "--lang", "vi", "--json"], state.dir);
+  assert.equal(run.status, 1, "a lost placeholder is an error");
+  const report = JSON.parse(run.stdout);
+  // the first three are what a script of an earlier version reads
+  assert.deepEqual([report.language, report.next_cursor, report.languages, report.errors, report.warnings], ["vi", null, ["vi"], lost.length, 0]);
   assert.deepEqual(report.data.map((row) => row.key), lost);
-  assert.deepEqual(report.data[0].issues, [{ code: "missing_placeholder", detail: "{name}" }]);
+  assert.deepEqual(report.data[0].issues, [{ code: "missing_placeholder", severity: "error", detail: "{name} is missing", ignored: false }]);
   const shown = cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir);
-  assert.ok(shown.stdout.endsWith("k1099 [vi]\n  missing_placeholder: {name}\n"), shown.stdout.slice(-200));
+  assert.ok(shown.stdout.endsWith(`k1099 [vi]\n  error missing_placeholder: {name} is missing\n${lost.length} errors and 0 warnings in vi\n`), shown.stdout.slice(-200));
 
   assert.equal((await load("vi", () => "Chào {name}")).status, 200);
   assert.equal(cli(["qa", "--project", "cli-qa", "--lang", "vi"], state.dir).stdout, "no issues for vi\n");
