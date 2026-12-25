@@ -6,6 +6,12 @@ import { PRINTF, formsOf, printfArgs, printfIn, qaPair } from "./qa.ts";
 import { pairTags } from "./tags.ts";
 
 export const MODEL = "@cf/google/gemma-4-26b-a4b-it";
+// Has the last word on a translation where the instance has an AI Gateway with credits for it. It is called
+// through the same binding, without a key of its own.
+export const CLAUDE = "anthropic/claude-sonnet-5.6";
+
+// What the models are asked through: the binding, and the gateway that leads to Claude, if there is one.
+export type TranslationAi = Pick<Ai, "run"> & { gateway?: string };
 
 // A text to translate: its key, what the key's description says about it, and the text itself. The rest is
 // what else is known about it, and a text without any of that is asked for just as well.
@@ -489,6 +495,13 @@ const LOOK_PIECES = 8;
 // with less than this part of the time for one call it would seldom come to an end
 const LEAST_LOOK = 0.25;
 const CALLS_AT_ONCE = 6;
+// A call goes on when nobody waits for it any more, and a slow Claude must not take every connection that the
+// translations need to be stored.
+export const CLAUDE_AT_ONCE = CALLS_AT_ONCE - 1;
+// How many of the calls are looks at most, while drafts are still to come and after that. A look may take all the time
+// that it has, and a text that came back wrong has to be asked for again meanwhile. Claude takes longer than Gemma and
+// looks at everything, so it waits for all of the drafts.
+const looksAtOnce = (withClaude: boolean) => (withClaude ? { beside: 0, after: CLAUDE_AT_ONCE } : { beside: 4, after: CALLS_AT_ONCE });
 // Most calls take 3 to 8 seconds. Work after the response has 30 in all (ctx.waitUntil), for both rounds.
 const CALL_SECONDS = 25;
 export const BACKGROUND_CALL_SECONDS = 13;
@@ -710,25 +723,21 @@ function lookInstructions(texts: string[], context: TranslationContext, has: Has
 
 export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 
-const answerFormat = (means: boolean) => ({
-  type: "json_schema",
-  json_schema: {
-    name: "translations",
-    schema: {
-      type: "object",
-      properties: {
-        translations: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: { n: { type: "integer" }, ...(means ? { means: { type: "string" } } : {}), text: { type: "string" } },
-            required: means ? ["n", "means", "text"] : ["n", "text"],
-          },
-        },
+const answerSchema = (means: boolean, rule = {}) => ({
+  type: "object",
+  properties: {
+    translations: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { n: { type: "integer" }, ...(means ? { means: { type: "string" } } : {}), text: { type: "string" } },
+        required: means ? ["n", "means", "text"] : ["n", "text"],
+        ...rule,
       },
-      required: ["translations"],
     },
   },
+  required: ["translations"],
+  ...rule,
 });
 
 // The last words of every call. Without them the model follows what a description, a near string or a picture
@@ -738,8 +747,8 @@ const TASK =
 
 type Call = { size: number; system: string; user: Record<string, unknown>; temperature: number; maxTokens: number };
 // What the model read about a text in a second look: how many pictures, the keys of near strings, whether what it
-// was before, and how many translations of the memory.
-export type Read = { pictures: number; near: string[]; earlier: boolean; memory: number };
+// was before, and how many translations of the memory. And which model had the last word, if one was asked.
+export type Read = { model: string | null; pictures: number; near: string[]; earlier: boolean; memory: number };
 export type Translated = { text: string; read: Read };
 // Runs a second look when there is time for it, and tells it how many milliseconds it has. One that never runs
 // leaves the drafts as they are.
@@ -771,12 +780,12 @@ function draftCall(asks: Ask[], answers: Map<Piece, string>, context: Translatio
 }
 
 // with what it reads about each piece
-function lookCall(pieces: Piece[], drafts: Map<Piece, string>, context: TranslationContext): { call: Call; reads: Read[] } {
+function lookCall(pieces: Piece[], drafts: Map<Piece, string>, context: TranslationContext): { call: Call; reads: Omit<Read, "model">[] } {
   const { source, target } = context;
   const seenFits = roomFor(CALL_SEEN);
   const earlierFits = roomFor(CALL_EARLIER);
   const memoryFits = roomFor(CALL_MEMORY);
-  const reads: Read[] = [];
+  const reads: Omit<Read, "model">[] = [];
   const texts = pieces.map((piece, n) => {
     const { job, text, when, values } = piece;
     const { seen = [], earlier } = job;
@@ -827,23 +836,48 @@ function lookCall(pieces: Piece[], drafts: Map<Piece, string>, context: Translat
   return { call, reads };
 }
 
-// What the model says to each entry of a call, with "" for one that it left out. Throws when the call fails.
-async function askModel(ai: Pick<Ai, "run">, call: Call, means: boolean, ms: number): Promise<Said[]> {
+// How a call is put to each model.
+const forGemma = ({ system, user, temperature, maxTokens }: Call, means: boolean) => ({
+  messages: [
+    { role: "system", content: system },
+    { role: "user", content: JSON.stringify(user) },
+  ],
+  response_format: { type: "json_schema", json_schema: { name: "translations", schema: answerSchema(means) } },
+  chat_template_kwargs: { enable_thinking: false },
+  temperature,
+  max_tokens: Math.min(16_000, maxTokens),
+});
+// It always thinks first, for as long as `effort` lets it, and that counts as written too. It takes no schema that
+// leaves room for other properties.
+const forClaude = ({ system, user, maxTokens }: Call, means: boolean) => ({
+  system,
+  messages: [{ role: "user", content: JSON.stringify(user) }],
+  output_config: { effort: "low", format: { type: "json_schema", schema: answerSchema(means, { additionalProperties: false }) } },
+  max_tokens: 4000 + maxTokens,
+});
+
+// The model was reached, and had nothing to say to these texts.
+class NoAnswer extends Error {}
+
+// What Claude says to a call. Throws when it did not get to the end of an answer: one that it refused, or that
+// was cut off, is none. The privacy page says who reads the texts: the gateway writes none of them down, in its
+// logs or its cache, and sends them to Anthropic alone, though other companies serve its models too.
+async function askClaude(ai: TranslationAi, call: Call, means: boolean): Promise<unknown> {
+  const run = ai.run as (model: string, input: unknown, options: unknown) => Promise<unknown>;
+  const result = await run.call(ai, CLAUDE, forClaude(call, means), {
+    gateway: { id: ai.gateway, collectLog: false, skipCache: true },
+    extraHeaders: { "cf-aig-allowed-providers": "anthropic" },
+  });
+  const { stop_reason } = (result ?? {}) as { stop_reason?: string };
+  if (stop_reason !== "end_turn") throw new NoAnswer(`it gave no answer (${stop_reason})`);
+  return result;
+}
+
+// What a model says to each entry of a call, with nothing for one that it left out. Throws when the call fails.
+async function askModel(ai: TranslationAi, call: Call, means: boolean, ms: number, model = MODEL): Promise<(Said | undefined)[]> {
   const run = ai.run as (model: string, input: unknown) => Promise<unknown>;
-  const result = await inTime(
-    run.call(ai, MODEL, {
-      messages: [
-        { role: "system", content: call.system },
-        { role: "user", content: JSON.stringify(call.user) },
-      ],
-      response_format: answerFormat(means),
-      chat_template_kwargs: { enable_thinking: false },
-      temperature: call.temperature,
-      max_tokens: Math.min(16_000, call.maxTokens),
-    }),
-    ms,
-  );
-  const out: Said[] = Array.from({ length: call.size }, () => ({ text: "", means: "" }));
+  const result = await inTime(model === CLAUDE ? askClaude(ai, call, means) : run.call(ai, model, forGemma(call, means)), ms);
+  const out: (Said | undefined)[] = Array.from({ length: call.size }, () => undefined);
   for (const it of translationsOf(result))
     if (typeof it?.text === "string" && Number.isInteger(it.n) && it.n in out) out[it.n] = { text: it.text.trim(), means: typeof it.means === "string" ? it.means : "" };
   return out;
@@ -881,10 +915,11 @@ export async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-// What the model wrote, whichever way Workers AI hands it over.
+// What the model wrote, whichever way it is handed over: Workers AI has two, and in an answer of Claude the
+// last text comes after what it thought.
 export function contentOf(result: unknown): unknown {
-  const { response, choices } = (result ?? {}) as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
-  return response ?? choices?.[0]?.message?.content;
+  const { response, choices, content } = (result ?? {}) as { response?: unknown; choices?: { message?: { content?: unknown } }[]; content?: { type?: string; text?: string }[] };
+  return response ?? choices?.[0]?.message?.content ?? (Array.isArray(content) ? content.findLast(({ type }) => type === "text")?.text : undefined);
 }
 
 // The JSON that it wrote, null when it is none.
@@ -919,20 +954,24 @@ function callsFor(asks: Ask[]): Ask[][] {
   return calls;
 }
 
-// Does the work in its order, a few at once, and also what is added while it runs.
+// Does the work in its order, a few at once, and also what is added while it runs. Drafts go before looks.
 type Work = () => Promise<void>;
-function sideBySide(queue: Work[]): Promise<void> {
+type Queue = { drafts: Work[]; looks: Work[] };
+function sideBySide(queue: Queue, most: ReturnType<typeof looksAtOnce>): Promise<void> {
   return new Promise((resolve, reject) => {
-    let running = 0;
+    const running = { drafts: 0, looks: 0 };
+    const free = () => CALLS_AT_ONCE - running.drafts - running.looks;
+    const start = (kind: keyof Queue) => {
+      running[kind]++;
+      queue[kind].shift()!().then(() => {
+        running[kind]--;
+        next();
+      }, reject);
+    };
     const next = () => {
-      while (running < CALLS_AT_ONCE && queue.length) {
-        running++;
-        queue.shift()!().then(() => {
-          running--;
-          next();
-        }, reject);
-      }
-      if (!running) resolve();
+      while (queue.drafts.length && free()) start("drafts");
+      while (queue.looks.length && free() && running.looks < (running.drafts ? most.beside : most.after)) start("looks");
+      if (free() === CALLS_AT_ONCE) resolve();
     };
     next();
   });
@@ -943,7 +982,7 @@ function sideBySide(queue: Work[]): Promise<void> {
 // `seconds` is how long one call of the first round may take, and the whole second round. The second look at
 // the drafts has as long from the start, so it never makes the work longer than the two rounds. Whoever has other
 // work beside this one gives it its time with `inTurn`.
-export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: TranslationContext, seconds = CALL_SECONDS, inTurn?: LookTurn): Promise<Translated[]> {
+export async function translateTexts(ai: TranslationAi, jobs: Job[], context: TranslationContext, seconds = CALL_SECONDS, inTurn?: LookTurn): Promise<Translated[]> {
   const lookEnd = Date.now() + seconds * 1000;
   const turn: LookTurn = inTurn ?? ((look) => look(lookEnd - Date.now()));
   const plans = jobs.map((job) => planOf(job, context));
@@ -960,34 +999,62 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
     const { text } = jobs[i];
     return brokenBy(text, answer, context.target) || (blocksIn(text).length && messageLoss(text, answer, context)) ? "" : answer;
   };
-  const queue: Work[] = [];
+  const queue: Queue = { drafts: [], looks: [] };
   let answered = !first.length;
   let failure: unknown;
   let asking = 0;
-  const askAi = async (call: Call, means: boolean, ms: number) => {
+  const askAi = async (call: Call, means: boolean, ms: number, model?: string) => {
     asking++;
     try {
-      return await askModel(ai, call, means, ms);
+      return await askModel(ai, call, means, ms, model);
     } finally {
       asking--;
     }
   };
 
   const better = new Map<Piece, string>();
-  const read = new Map<Job, Read>();
-  let unseen = jobs.flatMap((job, i) => (plans[i] && isWorthALook(job, context.source) ? [i] : []));
-  const lookAt = async (call: Ask[], ms: number): Promise<void> => {
-    if (ms < seconds * 1000 * LEAST_LOOK) return;
-    const pieces = call.map(({ piece }) => piece);
+  const read = new Map<Job, Omit<Read, "model">>();
+  // the pieces whose draft Claude let stand, or changed into what an app can show
+  const settled = new Set<Piece>();
+  let looker = ai.gateway ? CLAUDE : MODEL;
+  // Claude looks at every draft, Gemma only where there is more to read than it had for the draft
+  const looksAt = (job: Job, model: string) => (model === CLAUDE ? hasWords(job.text) : isWorthALook(job, context.source));
+  let unseen = jobs.flatMap((job, i) => (plans[i] && looksAt(job, looker) ? [i] : []));
+  const lookAt = async (asks: Ask[], ms: number, model = looker): Promise<void> => {
+    const call = asks.filter(({ piece }) => looksAt(piece.job, model));
+    if (!call.length || ms < seconds * 1000 * LEAST_LOOK) return;
+    const until = Date.now() + ms;
     // whatever goes wrong here, the drafts are there
-    const { call: look, reads } = lookCall(pieces, answers, context);
-    const said = await askAi(look, true, ms).catch(() => []);
-    said.forEach(({ text, means }, i) => {
-      const piece = pieces[i];
+    const { call: look, reads } = lookCall(call.map(({ piece }) => piece), answers, context);
+    let said: (Said | undefined)[] = [];
+    let why = "it left them out";
+    try {
+      said = await askAi(look, true, ms, model);
+    } catch (e) {
+      if (model !== CLAUDE) return;
+      // the credits of the gateway may have run out: whoever runs the instance has to hear of it, and the rest
+      // of the texts need not find it out one by one
+      if (!(e instanceof NoAnswer)) looker = MODEL;
+      why = e instanceof Error ? e.message : String(e);
+    }
+    const left: Ask[] = [];
+    for (const [i, ask] of call.entries()) {
+      const { piece } = ask;
+      const it = said[i];
+      if (!it && model === CLAUDE) {
+        left.push(ask);
+        continue;
+      }
       read.set(piece.job, reads[i]);
+      const { text, means } = it ?? { text: "", means: "" };
       const answer = withoutQuotes(piece, piece.text.includes('"') ? text : text.replace(LAST_QUOTE, "$1"));
-      if (answer && !isLeftAsItWas(piece, answer, means, context) && !faultOf(piece, answer, context) && !doubt(piece, answer, context)) better.set(piece, answer);
-    });
+      if (answer && (isLeftAsItWas(piece, answer, means, context) || faultOf(piece, answer, context) || doubt(piece, answer, context))) continue;
+      if (answer) better.set(piece, answer);
+      if (model === CLAUDE) settled.add(piece);
+    }
+    if (!left.length) return;
+    console.error(`Claude did not look at ${left.length} translations: ${why}`);
+    return lookAt(left, until - Date.now(), MODEL);
   };
   // Looks at the drafts that are there, without waiting for the slowest call when there are enough of them.
   const lookAgain = (isLast: boolean) => {
@@ -995,7 +1062,7 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
     const asks = ready.flatMap((i) => plans[i]!.pieces.filter(({ text }) => hasWords(text)).map((piece) => ({ piece, fault: "" })));
     if (!isLast && asks.length < LOOK_PIECES) return;
     unseen = unseen.filter((i) => !ready.includes(i));
-    for (const call of callsFor(asks)) queue.push(() => turn((ms) => lookAt(call, ms)));
+    for (const call of callsFor(asks)) queue.looks.push(() => turn((ms) => lookAt(call, ms)));
   };
 
   // the second round is for what went wrong in the first
@@ -1011,7 +1078,7 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
       if (ms <= 0 || (!answered && round && failed >= CALLS_AT_ONCE)) return;
       try {
         const words = draftCall(call, answers, context);
-        const said = (await askTwice((time) => askAi(words, false, time), ms, () => asking < CALLS_AT_ONCE)).map(({ text }, i) => withoutQuotes(call[i].piece, text));
+        const said = (await askTwice((time) => askAi(words, false, time), ms, () => asking < CALLS_AT_ONCE)).map((it, i) => withoutQuotes(call[i].piece, it?.text ?? ""));
         answered = true;
         const alone = !said.some(Boolean);
         call.forEach(({ piece, fair }, i) => {
@@ -1031,7 +1098,7 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
       }
     };
     for (const call of calls)
-      queue.push(async () => {
+      queue.drafts.push(async () => {
         await askFor(call);
         const isLast = !--left;
         if (isLast && round) for (const { piece, fair } of asks) if (fair) open.delete(piece);
@@ -1041,14 +1108,18 @@ export async function translateTexts(ai: Pick<Ai, "run">, jobs: Job[], context: 
       });
   };
   askRound(first, 0);
-  await sideBySide(queue);
+  await sideBySide(queue, looksAtOnce(Boolean(ai.gateway)));
   if (!answered) throw failure;
 
   return plans.map((plan, i) => {
+    const pieces = plan?.pieces.filter((piece) => hasWords(piece.text)) ?? [];
     // the forms of a plural speak of a thing in the same words, so they change together or not at all
-    const isBetter = plan?.pieces.every((piece) => better.has(piece) || !hasWords(piece.text));
-    const text = (isBetter && built(i, new Map([...answers, ...better]))) || built(i, answers);
-    return { text, read: read.get(jobs[i]) ?? { pictures: 0, near: [], earlier: false, memory: 0 } };
+    const changed = pieces.filter((piece) => better.has(piece)).length;
+    const improved = changed && changed === pieces.length && built(i, new Map([...answers, ...better]));
+    // whoever wanted another text than the one that is stored did not have the last word
+    const isClaude = pieces.length && pieces.every((piece) => settled.has(piece)) && (improved || !changed);
+    const model = isClaude ? CLAUDE : hasWords(jobs[i].text) ? MODEL : null;
+    return { text: improved || built(i, answers), read: { model, ...(read.get(jobs[i]) ?? { pictures: 0, near: [], earlier: false, memory: 0 }) } };
   });
 }
 

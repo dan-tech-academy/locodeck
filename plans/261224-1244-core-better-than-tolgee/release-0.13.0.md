@@ -1,0 +1,59 @@
+# 0.13.0: a stronger model for AI translation
+
+Status: merged to main on 2026-12-25 at the owner's word, not released. The model is Claude Sonnet 5.6, which the owner chose because Opus costs too much. Part of [plan.md](plan.md), point 2.
+
+On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account has none, so none of them could be called.
+
+## What was measured
+
+The second look of the live version, with the same questions, on the second set (80 strings, 4 languages, open by now), against 0.7.0. The share is that of the pairs that differ. "Net" is how many of the 320 texts got better less those that got worse.
+
+| Model | New version picked | Net, two Claude judges | Net, GLM 5.3 | Net, gpt-oss-120b |
+|---|---|---|---|---|
+| Gemma 4 26B, live | 61.5% | +50 | +46 | +55 |
+| Qwen 3.8 27B | 39.9% | +1 | | |
+| GLM 5.3 | 54.8% | +72 | | |
+| DeepSeek V4.1 Flash | 58.6% | +89 | +71 | |
+| Claude Haiku 5.5, stand-in | 57.2% | +76 | +58 | |
+| Claude Sonnet 5.6, stand-in | 73.4% | +158 | +118 | +95 |
+| Claude Opus 5.6, stand-in | 79.7% | +172 | +112 | +88 |
+
+- Stand-in: an agent of that model answered the questions of the second look, on the drafts of DeepSeek. It read more than one question at a time, so the real calls can come out lower.
+- The judges of the first two columns are Claude, which may favour Claude. The other two judges picked Sonnet in 66.6% and 66.4% of the pairs, and Opus in 66.2% and 65.5%. By them the 70% is not reached, but the gain over 0.7.0 is about twice that of Gemma.
+- All of them see little between Sonnet and Opus. Opus costs twice as much.
+- On the first set, DeepSeek was picked in 60.8% and GLM in 64.8%.
+- Eight pairs of Gemma have no verdict. The set is open, so none of this is the final measure.
+
+## What was decided
+
+1. Gemma keeps the drafts, the pictures and the reading for spelling. Sonnet 5.6 has the second look, at every text that has words.
+2. DeepSeek V4.1 Flash is out, for the drafts and as the model of an instance without credits: Workers AI allows it 20 requests a minute for a whole account, and Gemma 300.
+3. The setting `AI_GATEWAY` turns Claude on. Without it everything works as in 0.12.0, but for the limit of an account in point 5, so an instance that somebody hosts needs nothing new.
+4. Whatever goes wrong with Claude, an answer that nobody can read included, the draft is there. Gemma then looks at the texts that it looked at before. An error of the gateway, such as credits that ran out, ends the calls to Claude for that language of the request and is written to the logs.
+5. The daily limits count Claude by its price, so 6,000,000 characters still stand for about 5 USD. From 80% of a limit on, Gemma works alone. The limit of an account goes from 600,000 to 3,000,000, since Claude would use up the old one after 1,500 to 3,000 short words. A call to Claude takes the most that it can cost before it begins and gives back the rest at its end, so calls that run together cannot pass the limits together.
+6. Anthropic alone gets the texts. A gateway made since 9 December 2026 may also send them to Google or Amazon, which serve Claude too, so each call names Anthropic. Each call also turns the logs off.
+7. The privacy page names Anthropic where the setting is on, and the history of a text names the model that had the last word. Where an answer of Claude was thrown away, that is Gemma.
+8. No text goes without its translation because Claude is slow. Claude begins once all drafts are there, after a save those of all languages, and holds at most five of the six connections of a Worker. The price: in simulation, with 8 seconds for a look, Claude gets to 60 of 100 texts in one call and to all of 50, and to none when a save fills eight languages with forty texts each. How long it really takes decides whether that is enough.
+
+Cost of the second look for 1,000 words, reckoned from the tokens of the live version: Sonnet about 0.16 USD without thinking and 0.31 with twice as many tokens for it, Opus 0.33 and 0.62. A pack of credits sells 1,000 words for 0.60 to 1.00 USD. The 1,000 credits of a new account would cost up to 0.31 USD with Sonnet. At 5 USD a day that is 15,000 to 30,000 words a day for the whole service.
+
+## State
+
+The code, the tests and the docs are written. Two isolated reviews found defects, which are fixed: the worst lost translations when Claude was slow, let calls at the same time pass the daily limit, and took an answer that nobody could read for a yes to every draft. In the simulations of the second review as many texts are lost with a slow Claude as without Claude. No call to Claude has gone through yet: the account has no credits, and each one ends with 402. So nothing here says how good, how fast or how dear the real thing is.
+
+main is ahead of locodeck.app, which stays at 0.12.0: the versions are not raised, nothing is deployed and `AI_GATEWAY` is not set there. The pages below `site/` already say that Claude has the last word, so main is not to be deployed to locodeck.app before that is true, not even for a small fix: take such a fix from 0.12.0 (`55a3440`). The fixes of the second review have the whole suite behind them, but no review of their own yet.
+
+## Before the release
+
+1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.
+2. The gateway `default`: Zero Data Retention on, logs off, and a spend limit of 5 USD a day as a second bound. See that a call which names an unknown provider fails, or the header does not reach the gateway.
+3. Measure on the open sets: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost.
+4. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
+5. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
+6. README.md: say that Claude has the last word on locodeck.app too. It names only instances of one's own until then.
+7. The versions, the whole suite, an isolated review from `55a3440` on, and the rest of a release.
+
+## Open, for the owner
+
+- Whether free accounts get Claude too. As written, everybody does.
+- Whether 5 USD a day is still the right bound.

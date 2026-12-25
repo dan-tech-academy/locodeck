@@ -23,7 +23,7 @@ const CLI = new URL("../cli/bin/locodeck.mjs", import.meta.url).pathname;
 const RUN = randomBytes(4).toString("hex");
 // MT_DAILY_CHAR_LIMIT and ACCOUNT_MT_DAILY_CHAR_LIMIT in wrangler.jsonc
 const MT_DAILY_CHARS = 6_000_000;
-const ACCOUNT_MT_DAILY_CHARS = 600_000;
+const ACCOUNT_MT_DAILY_CHARS = 3_000_000;
 
 let host = Math.floor(Math.random() * 200);
 const address = () => `203.0.113.${(host++ % 254) + 1}`;
@@ -431,7 +431,7 @@ test("an account's own daily limit stops its projects, whoever translates, and n
     for (const token of [u.token, key]) {
       const res = await post(`/v1/projects/${slug}/translate`, { language: "vi" }, { token });
       assert.deepEqual([res.status, res.body.error.code], [429, "quota_exceeded"]);
-      assert.match(res.body.error.message, /the daily limit of 600,000 characters for the account that owns this project is used up/);
+      assert.match(res.body.error.message, /the daily limit of 3,000,000 characters for the account that owns this project is used up/);
       const { metric: what, scope, limit, used } = res.body.error.details;
       assert.deepEqual([what, scope, limit, used], ["mt_characters", "account", ACCOUNT_MT_DAILY_CHARS, ACCOUNT_MT_DAILY_CHARS - 1]);
     }
@@ -512,7 +512,7 @@ const quotaExceeded = () => ({
   body: {
     error: {
       code: "quota_exceeded",
-      message: "Machine translation is paused until 00:00 UTC: the daily limit of 600,000 characters for the account that owns this project is used up.",
+      message: "Machine translation is paused until 00:00 UTC: the daily limit of 3,000,000 characters for the account that owns this project is used up.",
       details: { retry_after: 3600, metric: "mt_characters", scope: "account", limit: 600000, used: 600000, resets_at: "2026-12-20T00:00:00.000Z" },
     },
   },
@@ -568,7 +568,7 @@ test("the CLI waits out a short rate limit and stops at the daily cap", async ()
   try {
     const res = await runCli(["translate", "--lang", "vi", "--project", "demo", "--token", "ldk_pat_stand_in"], { LOCODECK_BASE_URL: capped.url });
     assert.equal(res.status, 1);
-    assert.match(res.stderr, /daily limit of 600,000 characters for the account that owns this project is used up/);
+    assert.match(res.stderr, /daily limit of 3,000,000 characters for the account that owns this project is used up/);
     assert.equal(capped.seen.length, 1);
   } finally {
     capped.close();
@@ -624,7 +624,7 @@ test("the MCP bridge waits out a short rate limit and passes the daily cap on", 
     const res = await bridge(capped.url);
     assert.equal(res.replies.length, 1);
     assert.equal(res.replies[0].id, 7);
-    assert.match(res.replies[0].error.message, /daily limit of 600,000 characters for the account that owns this project is used up/);
+    assert.match(res.replies[0].error.message, /daily limit of 3,000,000 characters for the account that owns this project is used up/);
     assert.equal(capped.seen.length, 1);
   } finally {
     capped.close();

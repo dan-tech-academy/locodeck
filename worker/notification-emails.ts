@@ -127,7 +127,7 @@ async function sendRound(env: Bindings, mail: Mailer, now: number): Promise<{ pe
     { metric: `notification_emails:user:${userId}`, limit: EMAILS_A_PERSON },
   ];
   const counted = await db.batch(emails.map(({ userId }) => addToday(db, totals(userId), 1)));
-  const allowed = emails.filter((_, i) => counted[i].meta.changes > 0);
+  const allowed = emails.filter((_, i) => counted[i].results.length > 0);
   if (allowed.length < emails.length) {
     const message = "some people were told of comments at the bell only: the emails they or the instance may get in a day are used up (NOTIFICATION_EMAIL_DAILY_LIMIT)";
     console.warn(JSON.stringify({ level: "warn", message, emails: emails.length - allowed.length }));

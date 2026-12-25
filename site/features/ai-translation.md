@@ -4,7 +4,7 @@ description: Fill every missing app string with AI that reads your screenshots, 
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
-updated: 2026-12-24
+updated: 2026-12-25
 next: /docs/ai-translation, /features/mcp-server, /features/qa-checks
 art: fill
 ---
@@ -37,7 +37,7 @@ locodeck pull --lang ja
 | What you say about your app | Bus tickets for commuters. Friendly, short sentences. |
 | Its words in [your glossary](/docs/glossary) | Night Pass is never translated |
 
-The history of a text says which of these were read for it. The model is Gemma 4 26B, an open model from Google that runs on Cloudflare Workers AI.
+Two models work on it. Gemma 4, an open model from Google, looks at your screenshots and writes a draft. Claude Sonnet 5.6 from Anthropic has the last word. The history of a text says which of these were read for it.
 
 ## What comes back
 
@@ -67,7 +67,7 @@ One AI credit is one source word in one language. "Next bus" into five languages
 | Plus, $9 | 1,000 |
 | Pro, $29 | 10,000 |
 
-The hosted instance also has a daily limit of 600,000 characters for each account, about 100,000 words, or 40,000 in short texts that it looks at twice. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
+The hosted instance also has a [daily limit](/docs/plans-and-limits#rate-limits) for each account. When most of it is used, Gemma translates without Claude, enough for 40,000 to 100,000 words more. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
 
 ## Questions
 

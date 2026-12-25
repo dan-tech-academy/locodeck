@@ -14,14 +14,15 @@ export const authRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>
 
 // What the pages before sign-in need to know: the Turnstile site key when sign-ups need a browser
 // check, whether the instance sells plans, whether it can email a password reset link and a login code,
-// which of Google and GitHub it has and where they start, and who runs it, for the public pages (null on
-// an instance without them). The public pages carry the same (worker/pages/app-pages.ts).
+// which of Google and GitHub it has and where they start, whether Claude reads what AI translates, and who runs
+// it, for the public pages (null on an instance without them). The public pages carry the same (worker/pages/app-pages.ts).
 export const authConfig = (env: Bindings, requestUrl: string) => ({
   turnstile_site_key: turnstileConfig(env)?.siteKey ?? null,
   billing: billingEnabled(env),
   password_reset: resetMailer(env) !== null,
   email_code: codeMailer(env) !== null,
   providers: providerLinks(env, webOrigin(requestUrl)),
+  claude: Boolean(env.AI_GATEWAY),
   site: siteOf(env),
 });
 export type AuthConfig = ReturnType<typeof authConfig>;

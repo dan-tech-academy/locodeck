@@ -3,7 +3,7 @@
 // stand-in plays the model.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MODEL, TooLate, readsMemory, translateTexts } from "../worker/translate.ts";
+import { CLAUDE, MODEL, TooLate, readsMemory, translateTexts } from "../worker/translate.ts";
 import { termsIn } from "../public/js/terms.js";
 
 // The model: `answer` gets each entry it is asked about, with how often its text was asked before, and
@@ -31,6 +31,28 @@ function model(answer) {
       return { choices: [{ message: { content: JSON.stringify({ translations }) } }] };
     },
   };
+}
+
+// The same with a gateway to Claude: `claude` gets each draft that it looks at, and answers as `answer` does, or
+// gives an object for what the whole answer has instead, such as another stop_reason.
+function withClaude(answer, claude) {
+  const ai = model(answer);
+  const gemma = ai.run.bind(ai);
+  const asked = [];
+  return Object.assign(ai, {
+    asked,
+    gateway: "default",
+    async run(name, input, options) {
+      if (name === MODEL) return gemma(name, input);
+      const entries = JSON.parse(input.messages[0].content).texts;
+      asked.push({ name, input, options, entries });
+      const said = entries.map((entry) => claude(entry));
+      const other = said.find((it) => typeof it === "object");
+      if (other instanceof Error) throw other;
+      const text = JSON.stringify({ translations: said.map((text, i) => ({ n: entries[i].n, means: "what it means", text })) });
+      return { type: "message", content: [{ type: "thinking", thinking: "" }, { type: "text", text }], stop_reason: "end_turn", ...other };
+    },
+  });
 }
 
 const CONTEXT = { source: "en", target: "vi", about: "", terms: [] };
@@ -474,10 +496,10 @@ test("an answer tells what was read for it, which is nothing without a second lo
     { ...job("Send it now", "send"), earlier: { source: "Send it", text: "Gửi" }, memory: [like(1)] },
     { ...job("Free", "free"), memory: [like(1)] },
   ];
-  const nothing = { pictures: 0, near: [], earlier: false, memory: 0 };
+  const nothing = { model: MODEL, pictures: 0, near: [], earlier: false, memory: 0 };
   const reads = async (ai, seconds) => (await translateTexts(ai, jobs, CONTEXT, seconds)).map(({ read }) => read);
   const kept = model(({ text, draft }) => (draft ? "" : `vi ${text}`));
-  assert.deepEqual(await reads(kept), [{ pictures: 2, near: ["ride.3", "ride.4", "ride.5"], earlier: false, memory: 2 }, { ...nothing, earlier: true }, nothing]);
+  assert.deepEqual(await reads(kept), [{ ...nothing, pictures: 2, near: ["ride.3", "ride.4", "ride.5"], memory: 2 }, { ...nothing, earlier: true }, nothing]);
   const failed = model(({ text, draft }) => (draft ? new Error("no backend") : `vi ${text}`));
   assert.deepEqual(await reads(failed), [nothing, nothing, nothing]);
 });
@@ -731,6 +753,137 @@ test("a call that hangs is asked a second time beside it, and the first answer c
   const failed = model((_, before) => (before ? "Lưu" : new Error("no backend")));
   assert.deepEqual(await translate(failed, ["Save"]), ["Lưu"]);
   assert.equal(failed.calls.length, 2);
+});
+
+test("with a gateway Claude looks at every draft, and what it says goes through the same checks", async () => {
+  const jobs = [job("Book"), { ...job("Hi {name}", "hi"), seen: ["A title."] }, job("Save the form", "save"), job("{a} / {b}", "page")];
+  const claude = { Book: "Đặt chỗ", "Hi {name}": "Chào bạn", "Save the form": "" };
+  const ai = withClaude(({ text }) => `vi ${text}`, ({ text }) => claude[text]);
+  const said = await translateTexts(ai, jobs, CONTEXT);
+  assert.deepEqual(said.map(({ text }) => text), ["Đặt chỗ", "vi Hi {name}", "vi Save the form", "{a} / {b}"], "the second one lost a placeholder");
+  assert.deepEqual(said.map(({ read }) => [read.model, read.pictures]), [[CLAUDE, 0], [MODEL, 1], [CLAUDE, 0], [null, 0]], "whose text it is, or who let it stand, and nobody was asked for the last one");
+  assert.equal(ai.calls.length, 1, "Gemma wrote the drafts and nothing else");
+  const [{ name, input, options, entries }, ...more] = ai.asked;
+  assert.deepEqual([name, more], ["anthropic/claude-sonnet-5.6", []]);
+  assert.deepEqual(options, { gateway: { id: "default", collectLog: false, skipCache: true }, extraHeaders: { "cf-aig-allowed-providers": "anthropic" } }, "the gateway keeps no texts, and sends them to nobody else");
+  assert.deepEqual(entries.map(({ text, draft }) => [text, draft]), [["Book", "vi Book"], ["Hi {name}", "vi Hi {name}"], ["Save the form", "vi Save the form"]]);
+  // it takes no other fields, and nothing outside JSON Schema
+  assert.deepEqual(Object.keys(input).sort(), ["max_tokens", "messages", "output_config", "system"]);
+  assert.deepEqual(input.messages.map(({ role }) => role), ["user"]);
+  assert.match(input.system, /from English \(en\) to Vietnamese \(vi\)/);
+  const { schema } = input.output_config.format;
+  assert.deepEqual([schema.additionalProperties, schema.properties.translations.items.additionalProperties], [false, false]);
+});
+
+test("where Claude gives no answer, Gemma looks at what is worth it, and nothing is lost", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const jobs = [job("Book"), { ...job("Charge", "charge"), seen: ["A button."] }];
+  const gemma = ({ text, draft }) => (draft ? `Gemma ${text}` : `vi ${text}`);
+  const failures = [
+    new Error("2021: Insufficient balance; add money to your gateway or use BYOK"),
+    { stop_reason: "refusal", content: [] },
+    { stop_reason: "schema_enforcement_failed" },
+    { stop_reason: "max_tokens" },
+    // it says that it is done, and there is nothing to read
+    { content: [{ type: "text", text: "Here are the translations:" }] },
+    { content: [{ type: "text", text: '{"translations":[]}' }] },
+    { content: [{ type: "thinking", thinking: "" }] },
+  ];
+  for (const failure of failures) {
+    const ai = withClaude(gemma, () => failure);
+    const said = await translateTexts(ai, jobs, CONTEXT);
+    assert.deepEqual(said.map(({ text }) => text), ["vi Book", "Gemma Charge"]);
+    assert.deepEqual(said.map(({ read }) => [read.model, read.pictures]), [[MODEL, 0], [MODEL, 1]]);
+    assert.equal(ai.asked.length, 1, "it is not asked twice");
+  }
+  assert.match(log.mock.calls[0].arguments[0], /Claude did not look at 2 translations: 2021: Insufficient balance/);
+});
+
+test("without credits Claude is not asked for the rest of the texts, and one that it refuses does not stop it", async (t) => {
+  t.mock.method(console, "error", () => {});
+  // more texts than it is asked for at once
+  const jobs = Array.from({ length: 200 }, (_, i) => job(`Book the ride ${i}`, `ride.${i}`));
+  const draft = ({ text, draft }) => (draft ? text.replace("Book the ride", "Xem chuyến") : `vi ${text}`);
+  const broke = withClaude(draft, () => new Error("2021: Insufficient balance"));
+  const drafts = await translateTexts(broke, jobs, CONTEXT);
+  assert.ok(drafts.every(({ text }, i) => text === `vi Book the ride ${i}`), "Gemma has nothing more to read about them, so it does not look");
+  assert.ok(broke.asked.length <= 6, `${broke.asked.length} calls`);
+  const picky = withClaude(draft, ({ text }) => (text.endsWith(" 7") ? { stop_reason: "refusal" } : text.replace("Book the ride", "Đặt chuyến")));
+  const said = await translateTexts(picky, jobs, CONTEXT);
+  assert.equal(picky.asked.flatMap(({ entries }) => entries).length, 200);
+  const kept = said.filter(({ text }) => text.startsWith("vi ")).length;
+  assert.ok(kept >= 1 && kept <= 12, `${kept} drafts kept`);
+});
+
+test("a plural whose forms do not all change keeps the draft, and the history does not say that Claude wrote it", async () => {
+  const plural = job("{n, plural, one {# ticket left} other {# tickets left}}");
+  const draft = ({ text }) => text.replace(/tickets? left/, text.includes("tickets") ? "Karten da" : "Karte da");
+  const claude = (forms) => withClaude(draft, ({ text }) => forms[text.includes("tickets") ? 1 : 0]);
+  const after = async (forms) => (await translateTexts(claude(forms), [plural], { ...CONTEXT, target: "de" })).map(({ text, read }) => [text, read.model])[0];
+  assert.deepEqual(await after(["Noch 1 Karte", "Noch 3 Karten"]), ["{n, plural, one {Noch # Karte} other {Noch # Karten}}", CLAUDE]);
+  assert.deepEqual(await after(["", ""]), ["{n, plural, one {# Karte da} other {# Karten da}}", CLAUDE]);
+  assert.deepEqual(await after(["", "Noch 3 Karten"]), ["{n, plural, one {# Karte da} other {# Karten da}}", MODEL]);
+});
+
+test("a slow Claude keeps no text from being asked for again, and leaves a connection free", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  t.mock.method(console, "error", () => {});
+  const after = async (claude) => {
+    // 100 texts are nine calls. The first two fail, so each of their texts goes out alone.
+    const jobs = Array.from({ length: 100 }, (_, i) => job(`Hi {name}, seat ${i}`, `seat.${i}`));
+    const ai = withClaude(({ text }) => text.replace("Hi", "Chào").replace("seat", "ghế"), () => "");
+    if (!claude) delete ai.gateway;
+    const { run } = ai;
+    const did = { drafts: 0, open: { [MODEL]: 0, [CLAUDE]: 0 }, most: 0, beside: 0 };
+    ai.run = async (name, ...rest) => {
+      const n = name === MODEL ? ++did.drafts : 0;
+      did.open[name]++;
+      if (name === CLAUDE) did.most = Math.max(did.most, did.open[CLAUDE]);
+      if (did.open[CLAUDE]) did.beside = Math.max(did.beside, did.open[MODEL]);
+      await new Promise((resolve) => setTimeout(resolve, name === CLAUDE ? claude : 5000));
+      did.open[name]--;
+      if (n === 1 || n === 2) throw new Error("no backend");
+      return run(name, ...rest);
+    };
+    let said;
+    translateTexts(ai, jobs, CONTEXT, 25).then((it) => (said = it));
+    for (let ms = 0; !said && ms < 90_000; ms += 500) {
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+      if (!said) t.mock.timers.tick(500);
+    }
+    return { lost: said.filter(({ text }) => !text).length, most: did.most, beside: did.beside };
+  };
+  assert.deepEqual(await after(0), { lost: 0, most: 0, beside: 0 });
+  assert.deepEqual(await after(60_000), { lost: 0, most: 0, beside: 0 }, "there was no time left for a look");
+});
+
+test("Claude begins after the last draft, five calls at a time", async () => {
+  const jobs = Array.from({ length: 80 }, (_, i) => job(`Hi {name}, seat ${i}`, `seat.${i}`));
+  const ai = withClaude(({ text }) => text.replace("Hi", "Chào").replace("seat", "ghế"), () => "");
+  const { run } = ai;
+  const open = { [MODEL]: 0, [CLAUDE]: 0 };
+  let most = 0;
+  ai.run = async (name, ...rest) => {
+    open[name]++;
+    if (name === CLAUDE) assert.equal(open[MODEL], 0);
+    most = Math.max(most, open[CLAUDE]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    open[name]--;
+    return run(name, ...rest);
+  };
+  const said = await translateTexts(ai, jobs, CONTEXT);
+  assert.ok(said.every(({ read }) => read.model === CLAUDE));
+  assert.equal(most, 5, "a Worker has six connections, and the translations have to be stored");
+});
+
+test("what Claude leaves out goes to Gemma, and its English for a draft in another language is no last word", async (t) => {
+  const log = t.mock.method(console, "error", () => {});
+  const jobs = [job("Book"), { ...job("Charge", "charge"), seen: ["A button."] }, job("Dashboard", "dashboard")];
+  const answers = [{ n: 0, means: "to reserve", text: "Đặt chỗ" }, { n: 2, means: "the first page", text: "Dashboard" }];
+  const ai = withClaude(({ text, draft }) => (draft ? `Gemma ${text}` : `vi ${text}`), () => ({ content: [{ type: "text", text: JSON.stringify({ translations: answers }) }] }));
+  const said = await translateTexts(ai, jobs, CONTEXT);
+  assert.deepEqual(said.map(({ text, read }) => [text, read.model]), [["Đặt chỗ", CLAUDE], ["Gemma Charge", MODEL], ["vi Dashboard", MODEL]]);
+  assert.match(log.mock.calls[0].arguments[0], /Claude did not look at 1 translations: it left them out/);
 });
 
 test("the words of a glossary are found as people write them, the longer one first, and never in code", () => {

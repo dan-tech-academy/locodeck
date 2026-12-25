@@ -18,7 +18,7 @@ import { DELIVERIES_MAX, DELIVERY_FORMATS } from "./routes/deliveries.ts";
 import { GLOSSARY_MAX_CHANGES, GLOSSARY_MAX_ENTRIES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
 import { SITES_MAX } from "./routes/sites.ts";
-import { MODEL } from "./translate.ts";
+import { CLAUDE, MODEL } from "./translate.ts";
 import { VERSION } from "./util.ts";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -651,7 +651,7 @@ const EXAMPLE_TRANSLATE_RESULT: JsonObject = {
   deferred_keys: [],
   remaining_missing: 0,
   operation: OPERATION_ID,
-  mt_quota: { limit: 600000, used: 1842, resets_at: "2026-12-20T00:00:00.000Z" },
+  mt_quota: { limit: 3000000, used: 1842, resets_at: "2026-12-20T00:00:00.000Z" },
   credits: { plan: 94, purchased: 5000, period_end: "2027-01-01T00:00:00.000Z" },
 };
 
@@ -842,7 +842,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AuthConfig: {
     type: "object",
-    required: ["turnstile_site_key", "billing", "password_reset", "email_code", "providers", "site"],
+    required: ["turnstile_site_key", "billing", "password_reset", "email_code", "providers", "claude", "site"],
     properties: {
       turnstile_site_key: {
         type: ["string", "null"],
@@ -885,6 +885,10 @@ const schemas: Record<SchemaName, JsonObject> = {
             },
           },
         },
+      },
+      claude: {
+        type: "boolean",
+        description: "Whether Claude, from Anthropic, has the last word on AI translations. When false, a model at Cloudflare does all of it.",
       },
       site: {
         ...nullable({
@@ -2396,6 +2400,7 @@ const schemas: Record<SchemaName, JsonObject> = {
     type: "object",
     required: ["pictures", "near", "earlier", "memory", "note", "about", "description", "terms"],
     properties: {
+      model: { type: ["string", "null"], description: "The model that had the last word on the text; null where none was asked, as the text has no words. A text of an older version has none." },
       pictures: { ...COUNT, description: "Screenshots of the key on which AI found the text." },
       near: { ...arrayOf({ type: "string" }), description: "Keys that stand right beside this one, at most three, whose texts AI read with it." },
       earlier: { type: "boolean", description: "Whether AI saw what the text was before it changed, and its translation." },
@@ -4396,8 +4401,8 @@ const responses: Record<ResponseName, JsonObject> = {
       dailyMachineTranslation: errorExample(
         "Daily machine translation limit",
         "quota_exceeded",
-        "Machine translation is paused until 00:00 UTC: the daily limit of 600,000 characters for the account that owns this project is used up.",
-        { retry_after: 20512, metric: "mt_characters", scope: "account", limit: 600000, used: 600000, resets_at: "2026-12-20T00:00:00.000Z" },
+        "Machine translation is paused until 00:00 UTC: the daily limit of 3,000,000 characters for the account that owns this project is used up.",
+        { retry_after: 20512, metric: "mt_characters", scope: "account", limit: 3000000, used: 3000000, resets_at: "2026-12-20T00:00:00.000Z" },
       ),
       dailyWrites: errorExample(
         "Daily write budget",
@@ -4928,7 +4933,8 @@ const paths: JsonObject = {
       description: text(
         "Tells the pages before sign-in whether this instance asks for a Cloudflare Turnstile browser check at",
         "sign-up, and with which site key, whether it sells plans (billing), whether it can email a password reset",
-        "link and a login code, which providers people can sign in with, and who runs it. No side effects.",
+        "link and a login code, which providers people can sign in with, whether AI translation asks Claude, and who",
+        "runs it. No side effects.",
       ),
       access: PUBLIC,
       responses: {
@@ -4945,6 +4951,7 @@ const paths: JsonObject = {
                 "https://github.com/login/oauth/authorize?client_id=Iv1.example&redirect_uri=https%3A%2F%2Flocodeck.example.com%2Fv1%2Fauth%2Fproviders%2Fgithub%2Fcallback&response_type=code&scope=user%3Aemail&prompt=select_account",
             },
           ],
+          claude: true,
           site: null,
         }),
       },
@@ -6758,7 +6765,7 @@ const paths: JsonObject = {
               actor_type: "machine",
               actor_name: null,
               user: null,
-              context: { pictures: 1, near: ["home.start"], earlier: false, memory: 2, note: true, about: true, description: true, terms: 1 },
+              context: { model: CLAUDE, pictures: 1, near: ["home.start"], earlier: false, memory: 2, note: true, about: true, description: true, terms: 1 },
               created_at: T2,
             },
           ],
@@ -7091,6 +7098,8 @@ const paths: JsonObject = {
       summary: "Machine translate missing translations",
       description: text(
         `Fills translations of the target language from the base language with Workers AI (${MODEL}).`,
+        `Where the instance has an AI Gateway for it, ${CLAUDE} looks at each of them after that, as long as there is time`,
+        "and not too much of the daily limit is used. The history of a translation names the model that had the last word.",
         "Where the project has memory_fill on, an empty translation first gets what people approved for the same base",
         "text before, without credits (from_memory), and AI writes the others.",
         "The model reads each key's description, the screenshots of the key, the texts near it, what the memory has for",
@@ -8601,8 +8610,8 @@ function describeApi(origin: string): string {
     text(
       "Over the limit, a call gets 429 `rate_limited` with `Retry-After` (seconds, also in `details.retry_after`):",
       "wait that long and send it again. The CLI does this by itself. Machine translation also has daily limits,",
-      "counted in characters of source text: one for the account that owns the project, 600,000 by default, and one",
-      "for the whole instance, 6,000,000. When one is used up, calls get 429 `quota_exceeded` until 00:00 UTC:",
+      "counted in characters of source text: one for the account that owns the project, 3,000,000 by default, and one",
+      "for the whole instance, 6,000,000. What a dearer model does counts for as many as it costs. When one is used up, calls get 429 `quota_exceeded` until 00:00 UTC:",
       "`details.metric` is `mt_characters` and `details.scope` is `account` or `instance`.",
     ),
     text(

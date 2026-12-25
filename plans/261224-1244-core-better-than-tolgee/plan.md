@@ -1,6 +1,6 @@
 # The core, better than Tolgee: 0.8.0 to 0.12.0
 
-Status: in progress. 0.8.0 to 0.11.0 are live, 0.12.0 with the React package is next. Open after that: the AI measure in point 2 below, which is for the owner to decide
+Status: in progress. 0.8.0 to 0.12.0 are live. Open: the AI measure in point 2 below, with a stronger model ([release-0.13.0.md](release-0.13.0.md))
 
 Objective: ten features that a small app team uses daily, each better than Tolgee's at a point that anybody can check against Tolgee's docs, live on https://locodeck.app in five releases. The preview the owner confirmed is [reports/261224-1225-advise-better-than-tolgee-preview.html](../reports/261224-1225-advise-better-than-tolgee-preview.html).
 
@@ -27,7 +27,7 @@ Objective: ten features that a small app team uses daily, each better than Tolge
 | Formats | About 18 | Every one of theirs |
 | React and Next.js | Good SDK. Editing in production needs its extension or a key | A smaller package. Editing in production needs only sign-in |
 
-Out of scope: branching, tasks, suggestions and community translation, Figma, Slack, SDKs other than React, a browser extension, reading keys out of code, SSO, ordering human translation, prices and seats, models other than Gemma, and any claim that the AI is better than Tolgee's.
+Out of scope: branching, tasks, suggestions and community translation, Figma, Slack, SDKs other than React, a browser extension, reading keys out of code, SSO, ordering human translation, prices and seats, models other than Gemma (until 2026-12-25, when the owner allowed a stronger one), and any claim that the AI is better than Tolgee's.
 
 Constraints: the design rules (Material Expressive, no borders, no hairlines, few fonts, short copy, the UI shows the feature), content in English, API, CLI and MCP clients that exist keep working, self-hosting needs no further service, the AI ceiling of about 5 USD a day stays.
 
@@ -39,11 +39,12 @@ Constraints: the design rules (Material Expressive, no borders, no hairlines, fe
 | 0.9.0, live | Translation memory, AI context, all QA checks (closes issues 53 and 58) |
 | 0.10.0, live | Comments, notifications, formats |
 | 0.11.0, live | CDN, comparison page |
-| 0.12.0 | React package |
+| 0.12.0, live | React package |
+| 0.13.0 | Claude Sonnet 5.6 for AI translation |
 
 The npm organization came from the owner on 2026-12-25, so the React package goes out by itself and the CDN did not wait.
 
-Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md), [release-0.11.0.md](release-0.11.0.md), [release-0.12.0.md](release-0.12.0.md).
+Details: [release-0.8.0.md](release-0.8.0.md), [release-0.9.0.md](release-0.9.0.md), [release-0.10.0.md](release-0.10.0.md) with [formats.md](formats.md), [release-0.11.0.md](release-0.11.0.md), [release-0.12.0.md](release-0.12.0.md), [release-0.13.0.md](release-0.13.0.md).
 
 Issues: https://github.com/dan-tech-academy/locodeck/issues/66, https://github.com/dan-tech-academy/locodeck/issues/67, https://github.com/dan-tech-academy/locodeck/issues/68, https://github.com/dan-tech-academy/locodeck/issues/72.
 

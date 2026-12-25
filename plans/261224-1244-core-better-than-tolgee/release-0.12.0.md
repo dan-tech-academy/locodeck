@@ -1,6 +1,6 @@
 # 0.12.0: the React package
 
-Status: ready to release. Part of [plan.md](plan.md).
+Status: live since 2026-12-25, 10:06 UTC. Part of [plan.md](plan.md).
 
 ## Done means
 
@@ -16,3 +16,18 @@ Status: ready to release. Part of [plan.md](plan.md).
 The package was on npm as 0.11.0 on 2026-12-25 already, published with a token, since a package has to be there before it can have a trusted publisher.
 
 AI translation stays as it is: a new version of it was measured and not released ([release-0.9.0.md](release-0.9.0.md#measuring)).
+
+## Record
+
+Merged as https://github.com/dan-tech-academy/locodeck/pull/74, deployed as Worker version `90a13826` on 2026-12-25, 10:06 UTC. No migration.
+
+| Done means | What was seen |
+|---|---|
+| 1 | `@locodeck/react@0.12.0` is on npm with `trustedPublisher.id` `github` and a signed attestation. The workflow has no token any more |
+| 2 | On the live site, with the package from npm in a Next.js 16.5 app built for production: the server's HTML has the texts, and a change was there after 59 seconds without a new build |
+| 3 | In the same app: a text was changed on the page with a sign-in only. It showed at once there, and for everybody else after 53 seconds |
+| 4 | 6.6 kB against 25.7 kB for `@tolgee/react` 7.4.1, measured by the script |
+| 5 | `/docs/react`, the Delivery page, the comparison and the README, looked at on the live site |
+| 6 | 1,511 tests passed before the review. The suites that its fixes touch passed again after them. 0.12.0 is the latest in the MCP Registry. No request failed in the first ten minutes |
+
+- `test/public-pages.test.mjs` needs the prices that the billing suite puts into the cache, so it fails when it runs without `billing` before it.

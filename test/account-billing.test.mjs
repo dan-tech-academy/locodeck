@@ -78,6 +78,7 @@ test("this instance says who runs it, and that it sends no email", { skip: SKIP 
     billing: true,
     password_reset: false,
     email_code: false,
+    claude: false,
     site: { operator: "Ana Example", contact: "hello@locodeck.example.com", country: null, status_url: null },
   });
   for (const path of ["/v1/auth/password/forgot", "/v1/auth/code"]) {

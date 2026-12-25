@@ -162,7 +162,7 @@ test("the history of a text of AI says what was read for it, and pictures what A
     before: async (page) => {
       await page.route("**/translations/history?*", (route) =>
         route.fulfill({ json: { data: [
-          { id: "2", old_text: null, new_text: "Mua", actor_type: "machine", actor_name: null, created_at: new Date().toISOString(), context: { pictures: 1, near: ["a.pay", "a.stop"], earlier: false, memory: 0, note: true, about: true, description: false, terms: 1 } },
+          { id: "2", old_text: null, new_text: "Mua", actor_type: "machine", actor_name: null, created_at: new Date().toISOString(), context: { model: "anthropic/claude-sonnet-5.6", pictures: 1, near: ["a.pay", "a.stop"], earlier: false, memory: 0, note: true, about: true, description: false, terms: 1 } },
         ] } }));
       await page.route("**/screenshots?*", async (route) => {
         const res = await route.fetch();
@@ -175,6 +175,7 @@ test("the history of a text of AI says what was read for it, and pictures what A
   const box = await s.write("a.buy", "vi");
   await box.getByRole("button", { name: "History" }).click();
   await box.locator(".hist__read").waitFor();
+  assert.match(await box.locator("li", { has: s.page.locator(".hist__read") }).innerText(), /AI \(Claude Sonnet 5\.6\), /);
   assert.deepEqual(await s.texts(".hist__read > span"), ["1 picture", "2 strings near it", "1 word of the glossary", "the note of the language", "about the app"]);
   await s.page.keyboard.press("Escape");
   await s.row("a.buy").getByRole("button", { name: /^More/ }).click();

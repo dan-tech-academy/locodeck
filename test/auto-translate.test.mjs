@@ -10,6 +10,7 @@ const load = (path) => (NO_SQLITE ? {} : import(path));
 const { autoTranslate, findGaps } = await load("../worker/auto-translate.ts");
 const { getBaseLanguage, getProjectForActor } = await load("../worker/core.ts");
 const { memoryScope } = await load("../worker/memory/scope.ts");
+const { CLAUDE } = await load("../worker/translate.ts");
 
 const OWNER = { type: "user", userId: "user-1", tokenId: "token-1" };
 const TAGS = "ar bg cs da de el es et fa fi fr he hi hr hu id it ja ko lt lv ms nl nb pl pt ro ru sk sl sv th tr uk vi zh".split(" ");
@@ -29,15 +30,21 @@ function project(languages, { picture = false } = {}) {
   return db;
 }
 
-// Fills the first string with a model that needs `ms` for each call. `atOnce` is the most calls at a time.
-async function fill(db, ms) {
+// Fills the first string with a model that needs `ms` for each call. `atOnce` is the most calls at a time. With
+// `claude` there is a gateway, and Claude needs so many for a look.
+async function fill(db, ms, claude) {
   const did = { drafts: 0, looks: 0, pictures: 0, atOnce: 0, seconds: 0 };
   let open = 0;
-  const run = async (_model, { messages }) => {
-    const asked = messages[1].content;
+  let drafting = 0;
+  const run = async (model, { messages }) => {
+    const isClaude = model === CLAUDE;
+    const asked = messages.at(-1).content;
     did.atOnce = Math.max(did.atOnce, ++open);
-    await sleep(ms);
+    if (isClaude) did.beside = Math.max(did.beside ?? 0, drafting);
+    else drafting++;
+    await sleep(isClaude ? claude : ms);
     open--;
+    if (!isClaude) drafting--;
     if (Array.isArray(asked)) {
       did.pictures++;
       return { choices: [{ message: { content: JSON.stringify({ written: "Save the changes", beside: "", could: "", note: "A button." }) } }] };
@@ -45,9 +52,11 @@ async function fill(db, ms) {
     const said = JSON.parse(asked);
     const texts = Array.isArray(said) ? said : said.texts;
     did[texts.some(({ draft }) => draft) ? "looks" : "drafts"]++;
-    return { choices: [{ message: { content: JSON.stringify({ translations: texts.map(({ n, text, draft }) => ({ n, means: "x", text: draft ? "yy Lorem ipsum" : "xx Dolor sit" })) }) } }] };
+    const answer = JSON.stringify({ translations: texts.map(({ n, draft }) => ({ n, means: "x", text: draft ? "yy Lorem ipsum" : "xx Dolor sit" })) });
+    if (isClaude) return { content: [{ type: "text", text: answer }], stop_reason: "end_turn", usage: { input_tokens: 1500, output_tokens: 300 } };
+    return { choices: [{ message: { content: answer } }] };
   };
-  const env = { DB: db, AI: { run }, SCREENSHOTS: { get: async () => ({ arrayBuffer: async () => new ArrayBuffer(1000) }) } };
+  const env = { DB: db, AI: { run }, ...(claude ? { AI_GATEWAY: "main" } : {}), SCREENSHOTS: { get: async () => ({ arrayBuffer: async () => new ArrayBuffer(1000) }) } };
   const project = await getProjectForActor(env, OWNER, "core");
   const base = await getBaseLanguage(db, project.id);
   const gaps = await findGaps(db, project, ["key-0"], base);
@@ -92,4 +101,15 @@ test("with time left every draft gets a second look, and a new picture is read b
 test("a picture takes no language its translation", options, async () => {
   const { filled, pictures } = await fill(project(36, { picture: true }), 5000);
   assert.deepEqual([filled, pictures], [24, 0]);
+});
+
+test("Claude begins once every language has its draft, and a slow one takes no language its translation", options, async () => {
+  const quick = await fill(project(9), 3000, 5000);
+  assert.deepEqual([quick.filled, quick.lookedAt, quick.beside, quick.atOnce], [9, 9, 0, 6]);
+  // it never answers: 18 languages have their drafts after 9 s, and are stored when the time for looks is over
+  const hung = await fill(project(18), 3000, 60_000);
+  assert.deepEqual([hung.filled, hung.lookedAt], [18, 0]);
+  assert.ok(hung.seconds <= 24, `${hung.seconds} s`);
+  // as many as without it
+  assert.equal((await fill(project(36), 5000, 60_000)).filled, 24);
 });

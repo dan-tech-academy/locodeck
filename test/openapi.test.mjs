@@ -299,6 +299,18 @@ function caller(doc, problems) {
   };
 }
 
+test("every example is as its schema says", async () => {
+  const doc = await fetchDocument();
+  const problems = new Set();
+  for (const { where, op } of pathOperations(doc))
+    for (const [status, response] of Object.entries(op.responses)) {
+      const { schema, example, examples } = deref(doc, response).content?.["application/json"] ?? {};
+      const given = [...(example === undefined ? [] : [example]), ...Object.values(examples ?? {}).map((it) => deref(doc, it).value)];
+      if (schema) for (const value of given) for (const problem of differences(doc, schema, value, "example")) problems.add(`${where} ${status}: ${problem}`);
+    }
+  assertNoProblems([...problems], "Examples that differ from the schema");
+});
+
 // The example of an operation: what it is sent, and what it answers.
 function operationExample(doc, id) {
   const { op } = [...pathOperations(doc)].find((o) => o.op.operationId === id);

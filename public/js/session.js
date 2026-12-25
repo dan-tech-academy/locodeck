@@ -46,14 +46,16 @@ export function getMe() {
 
 // Instance settings for the dashboard: the Turnstile site key for sign-up (or null), whether billing
 // is on, whether a lost password can be reset by email, whether a code by email and which of Google and
-// GitHub open an account, and who runs the instance (site), without which there are no public pages. Asked once per page load; a failed request reads as none of them
-// and is asked again next time, so a passing network error never hides anything for the whole visit.
+// GitHub open an account, whether Claude reads what AI translates, and who runs the instance (site), without
+// which there are no public pages. Asked once per page load; a failed request reads as none of them and is asked
+// again next time, so a passing network error never hides anything for the whole visit.
 const authConfig = (c) => ({
   turnstile_site_key: c?.turnstile_site_key || null,
   billing: c?.billing === true,
   password_reset: c?.password_reset === true,
   email_code: c?.email_code === true,
   providers: Array.isArray(c?.providers) ? c.providers : [],
+  claude: c?.claude === true,
   site: c?.site || null,
 });
 
