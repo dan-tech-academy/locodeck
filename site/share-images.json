@@ -660,7 +660,7 @@
  "/compare/tolgee": {
   "palette": "amber",
   "label": "locodeck vs Tolgee",
-  "heading": "Open source, for less than half.",
+  "heading": "Every feature, for less than half.",
   "shapes": [
    {
     "shape": "gem",
@@ -748,7 +748,7 @@
  "/compare/weblate": {
   "palette": "amber",
   "label": "locodeck vs Weblate",
-  "heading": "No server to look after.",
+  "heading": "In-context editing and AI, built in.",
   "shapes": [
    {
     "shape": "gem",

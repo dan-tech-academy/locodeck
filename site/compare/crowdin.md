@@ -46,6 +46,7 @@ The whole code is open under MIT and runs on your own Cloudflare account.
 | | locodeck | Crowdin |
 |---|---|---|
 | 5 people, 100,000 words | $45 a month on Plus | $89 a month on Pro, $108 from 6 languages |
+| Free plan | 20,000 words for one person, every feature | 40,000 words, 1 private project |
 | In-context editing | Every plan | From Team, $450 a month billed yearly |
 | [Webhooks](/docs/webhooks) | Every plan | From Team |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Every plan; custom checks from Team |
@@ -53,7 +54,7 @@ The whole code is open under MIT and runs on your own Cloudflare account.
 | Glossary | Every plan | Every plan |
 | MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
 | AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
-| [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages, at no extra price | Managers are extra on Pro, 5 included on Team |
+| [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages; $9 a person, whatever the right | Managers are extra on Pro, 5 included on Team |
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.crowdin.com/) |
 

@@ -1,7 +1,7 @@
 ---
-title: Weblate alternative with no server to look after
+title: Weblate alternative with in-context editing and AI built in
 description: locodeck adds in-context editing, an MCP server and built-in AI to open source translation, and runs on Cloudflare without a server that you have to update.
-heading: No server to look after.
+heading: In-context editing and AI, built in.
 label: locodeck vs Weblate
 summary: Edit in the app, with AI already in.
 updated: 2026-12-25
@@ -13,7 +13,7 @@ theirs: €70
 next: /docs/self-hosting, /docs/quick-start, /docs/github-actions
 ---
 
-locodeck is the open source alternative to Weblate for app teams. You change a text where it stands in your app, AI writes the first draft without an account anywhere else, and your own copy runs on Cloudflare, with no server to update.
+locodeck is an open source alternative to Weblate for app teams. You change a text where it stands in your app, AI writes the first draft without an account anywhere else, and your own copy runs on Cloudflare, with no server to update.
 
 ## Why locodeck
 
@@ -23,19 +23,19 @@ Hold Alt, press a text in your running app and type. Weblate's docs name no such
 
 ### AI is already in
 
-Press Fill, and every gap has a draft that knows your screenshots, notes and glossary. For Weblate you bring an account at OpenAI, Anthropic, DeepL or another service.
+Press Fill, and AI drafts what is missing, with your screenshots, notes and glossary. For Weblate you connect a service yourself, such as OpenAI, DeepL or your own Ollama.
 
 ### Your agent can do the work
 
 37 MCP tools let Claude, ChatGPT or Cursor add a language, fill it and run the checks. Weblate's docs name no MCP server.
 
-### Nothing to patch at night
+### No server to patch at night
 
 Your own copy is one Cloudflare Worker with its database. No machine, no Docker, no upgrades of an operating system.
 
-### Live without a release
+### Less to pay for a small team
 
-Your app can read its strings from a public address, where a change arrives within a minute and 50 versions wait to be brought back.
+5 people with 100,000 words pay $45 a month here, and €70 at Hosted Weblate. By the year it is $378 against €700.
 
 ### MIT
 
@@ -46,7 +46,7 @@ Take the code into whatever you build. Weblate is under the GPL, version 3 or la
 | | locodeck | Weblate |
 |---|---|---|
 | 5 people, 100,000 words | $45 a month on Plus | €70 a month for up to 40,000 strings |
-| Free plan | 20,000 words, every feature | 14-day trial; free for public open source projects, on request |
+| Free plan | 20,000 words for one person, every feature | 14-day trial; free for public open source projects, on request |
 | In-context editing | Every plan | None found in its docs; screenshots and nearby strings show context |
 | AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
 | MCP server | 37 tools, sign in or use a key | None found in its docs; a community project has one |
@@ -87,7 +87,7 @@ Weblate commits translations to your repository, so the newest files are already
 
 ### Which one is easier to host?
 
-locodeck. It runs on Cloudflare's services, so there is no server to keep up to date, and Cloudflare bills what you use. Weblate runs on a server of yours, for example with Docker.
+locodeck. It runs on Cloudflare's services, so there is no server to keep up to date, and Cloudflare bills what you use. When you host Weblate yourself, it runs on a server of yours, for example with Docker.
 
 ### Does locodeck work with Git?
 

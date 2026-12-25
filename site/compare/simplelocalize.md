@@ -7,7 +7,7 @@ summary: Checks, glossary and memory for free.
 updated: 2026-12-25
 rival: SimpleLocalize
 checked: 2026-12-23
-cost: 5 people, 100,000 words in 2 languages, a month
+cost: 5 people, 10,000 short strings in 2 languages, a month
 ours: $45
 theirs: $79
 next: /pricing, /docs/quick-start, /docs/self-hosting
@@ -23,15 +23,15 @@ QA checks, a glossary and a memory over all your projects come with the free pla
 
 ### All of it is open
 
-The dashboard, the API, the MCP server and the CLI are under MIT, and your own copy keeps your texts in your own Cloudflare account. Of SimpleLocalize, the CLI is open source.
+The dashboard, the API, the MCP server and the CLI are under MIT, and your own copy keeps your texts in your own Cloudflare account. Of SimpleLocalize, tools such as the CLI and the MCP server are open source, and the platform is not.
 
-### Long texts cost less
+### Many strings, a lower price
 
-100,000 words in 2 languages cost 5 people $45 a month. In SimpleLocalize they are about 10,000 keys, for $79.
+10,000 strings of 5 words in 2 languages cost 5 people $45 a month, and $79 in SimpleLocalize, which counts keys.
 
 ### Editing without an extension
 
-Hold Alt and press a text in your app. SimpleLocalize edits on the page through a Chrome extension.
+Hold Alt and press a text in your app, in any browser. SimpleLocalize now does this through a Chrome extension.
 
 ### Mistakes can be taken back
 
@@ -46,14 +46,14 @@ Bulk actions have an undo for 24 hours, and deleted strings wait 30 days in the 
 | | locodeck | SimpleLocalize |
 |---|---|---|
 | 5 people, 100,000 words in 2 languages | $45 a month on Plus | $79 a month on Team, with 4,000 extra keys |
-| Free plan | 20,000 words, every feature | 500 keys |
+| Free plan | 20,000 words for one person, every feature | 500 keys |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | From Developer: over 30 kinds, with AI fixes |
 | Glossary | Every plan | From Developer |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Team |
-| In-context editing | [React package](/docs/react) or a script, in any browser | Chrome extension |
+| In-context editing | [React package](/docs/react) or a script, in any browser | Chrome extension; an older script still works |
 | MCP server | 37 tools, sign in or use a key | Every plan, sign in or use a key |
 | AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
-| Open source | All of it, under MIT | The CLI |
+| Open source | All of it, under MIT | Tools such as the CLI and the MCP server |
 | Self-hosting | On your Cloudflare account, for any number of people | None found in its docs |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://simplelocalize.statuspage.io/) |
 
@@ -61,7 +61,7 @@ SimpleLocalize counts keys, and locodeck words in every language. The prices tak
 
 ## When SimpleLocalize fits better
 
-- Many languages: a key costs the same in 2 or in 20, so 100,000 words in 10 languages cost 5 people $15 a month
+- 4 languages or more, or long texts: a key costs the same in 2 languages or in 20, so 100,000 words in 10 languages cost 5 people $15 a month
 - You want snapshots that bring back one project
 - You need its plugins for Figma, Shopify, VS Code or IntelliJ
 - The built-in AI has to be a model you choose
@@ -84,11 +84,11 @@ In SimpleLocalize, open Data, pick a format and start the export. JSON, Android 
 
 ### Is locodeck cheaper than SimpleLocalize?
 
-With long texts in a few languages, yes: 100,000 words in 2 languages cost 5 people $45 a month against $79. With many languages SimpleLocalize costs less, because it counts keys.
+With many short texts in 2 or 3 languages, yes: 100,000 words in 2 languages, at 5 words for each key, cost 5 people $45 a month against $79. With longer texts or from 4 languages on, SimpleLocalize costs less, because it counts keys.
 
 ### Is SimpleLocalize open source?
 
-Its CLI is. locodeck is open source as a whole, under MIT, and you can host it yourself.
+Tools such as its CLI and its MCP server are, and the platform is not. locodeck is open source as a whole, under MIT, and you can host it yourself.
 
 ### Can I use Claude or GPT with locodeck?
 

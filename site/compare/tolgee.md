@@ -1,7 +1,7 @@
 ---
 title: Tolgee alternative with every feature on every plan
 description: 5 people with 100,000 words pay $45 a month on locodeck and $119 on Tolgee. QA checks, a shared memory and delivery within a minute are on every plan.
-heading: Open source, for less than half.
+heading: Every feature, for less than half.
 label: locodeck vs Tolgee
 summary: Every feature on every plan, from $0.
 updated: 2026-12-25
@@ -13,7 +13,7 @@ theirs: $119
 next: /pricing, /docs/quick-start, /features/mcp-server
 ---
 
-locodeck is the open source alternative to Tolgee for teams that ship apps. Five people with 100,000 words pay $45 a month, against $119 on Tolgee's Translate plan, and no feature waits behind a bigger plan.
+locodeck is an open source alternative to Tolgee for teams that ship apps. Five people with 100,000 words pay $45 a month, against $119 on Tolgee's Translate plan, and no feature waits behind a bigger plan.
 
 ## Why locodeck
 
@@ -23,7 +23,7 @@ QA checks and a memory over all your projects come with the free plan. In Tolgee
 
 ### Live within a minute
 
-A changed text is in your app within a minute, and one press brings back any of the last 50 versions. Tolgee's docs give a change up to 15 minutes and name no way back.
+A changed text is in your app within a minute, and one press brings back any of the last 50 versions. Tolgee's docs give a change up to 15 minutes, usually less, and name no way back.
 
 ### About a quarter of the JavaScript
 
@@ -50,7 +50,7 @@ MIT, on your own Cloudflare account, without a seat limit. Tolgee on your own se
 | [QA checks](/docs/review-and-qa#qa-checks) | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | From Optimise, $220 a month at 100,000 words |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | One for each project on every plan, shared ones from Optimise |
 | Glossary | Every plan | From Translate |
-| [Strings from a CDN](/docs/delivery) | Every plan, up to 10 addresses a project, live within a minute, with 50 versions to go back to | One on Free, several from Optimise. A change can take up to 15 minutes. |
+| [Strings from a CDN](/docs/delivery) | Every plan, up to 10 addresses a project, live within a minute, with the last 50 versions of 90 days to go back to | One on Free, several from Optimise. A change can take up to 15 minutes, usually less. |
 | [React and Next.js](/docs/react#size) | 6.6 kB | 25.7 kB for the same |
 | [Editing on the page](/docs/in-context-editing) | On your public React site with nothing but your sign-in, or with a script on any page | On your public site with its browser extension, or with its tools for those you let in |
 | MCP server | 37 tools, sign in or use a key | 26 tools, sign in or use a key |
@@ -60,7 +60,8 @@ MIT, on your own Cloudflare account, without a seat limit. Tolgee on your own se
 | [Trash](/docs/bulk-actions#the-trash) | 30 days. A string whose name is taken comes back under another one. | 7 days. Restoring fails while the name is taken. |
 | [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages | The same five, two of them for chosen languages; single permissions from Manage |
 | [File formats](/docs/file-formats) | 19. `locodeck pull` changes a file in place, so its comments and order stay. | The same ones |
-| Self-hosting | MIT, any number of people, no server to look after | Docker, free up to 10 seats; more seats, QA checks and branching need a license |
+| License | MIT, all of it | Apache 2.0, with paid features under a license of its own |
+| Self-hosting | Any number of people, no server to look after | Docker, free up to 10 seats; more seats, QA checks and branching need a license |
 
 By the year, locodeck costs $378 for 5 people. Tolgee's Translate costs $1,188.
 
@@ -97,7 +98,7 @@ Yes, for teams of up to 13. With 100,000 words, paid by the month, each person c
 
 ### What does the free plan leave out?
 
-No feature. It holds 20,000 words for one person, with QA checks, the translation memory, delivery, editing on the page and the MCP server. Tolgee's free plan has 30,000 words and 3 seats, without QA checks or a shared memory.
+Only other people. It is for one person, with 20,000 words, one API key for each project and 100 AI credits a month. QA checks, the translation memory, delivery, editing on the page and the MCP server are all there. Tolgee's free plan has 30,000 words and 3 seats, without QA checks or a shared memory.
 
 ### Can Claude or ChatGPT write my translations?
 

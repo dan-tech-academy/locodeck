@@ -7,7 +7,7 @@ summary: Your own string files, for $9 a month.
 updated: 2026-12-25
 rival: Localize
 checked: 2026-12-23
-cost: 5 people, 100,000 words, a year
+cost: A year for 5 people on Plus, and a custom plan
 ours: $378
 theirs: from $25,000
 next: /pricing, /docs/quick-start, /docs/react
@@ -27,7 +27,7 @@ locodeck counts words and people. A quote of Localize depends on page views too,
 
 ### Your files stay yours
 
-19 formats go in and come back, with your key names, comments and order. Localize knows a text by its source sentence and an ID of its own.
+`locodeck pull` changes your own files in place, in 19 formats, so key names, comments and order stay. Localize knows a text by its source sentence and an ID of its own.
 
 ### Your agent signs in and starts
 

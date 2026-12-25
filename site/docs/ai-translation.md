@@ -43,7 +43,7 @@ With each text, the model gets what your project knows about it. There is nothin
 | The memory | The two closest approved translations of the same text or of similar ones. Not for one short word, which can mean something else in another place. |
 | Your words | The key, its description, the glossary, the note of the language and what the project says about its app |
 
-AI writes a draft first and then looks at it again with all of this. The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
+The draft comes from the text and your words. Where there is more to read, AI looks at it again with all of this. The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
 
 - The second look has to be done within the time of the call. When the model is slow, some drafts stay as they are.
 - Looking at a new picture takes about two seconds, so a call looks at about 18 of them. It translates the other strings without theirs.
