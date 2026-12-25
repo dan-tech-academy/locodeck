@@ -26,6 +26,10 @@ export type Bindings = {
   OAUTH_RATE_LIMITER?: RateLimiter;
   AUTH_RATE_LIMITER?: RateLimiter;
   API_RATE_LIMITER?: RateLimiter;
+  // for the files of deliveries (worker/delivery/serve.ts), by client address
+  DELIVERY_RATE_LIMITER?: RateLimiter;
+  // Where those files are served instead of at this instance: the address of the Worker in cdn/
+  DELIVERY_URL?: string;
   // most characters of source text AI translation may send to Workers AI per UTC day, for the projects
   // of each account and for the instance
   ACCOUNT_MT_DAILY_CHAR_LIMIT?: string | number;

@@ -5,7 +5,7 @@ heading: Click the text. Fix the text.
 label: In-context editing
 summary: Edit translations on your running app.
 updated: 2026-12-24
-next: /features/in-context-editing, /docs/review-and-qa, /blog/icu-plurals-by-language
+next: /docs/delivery, /features/in-context-editing, /docs/review-and-qa
 ---
 
 Add one script to your page and mark each text with `data-lk` and its key. The page then shows the translations from your project, and a translator can hold Alt, click a text and change it on the spot.

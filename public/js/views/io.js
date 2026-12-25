@@ -42,10 +42,12 @@ function press(group, btn) {
   for (const b of group.querySelectorAll("[aria-pressed]")) b.setAttribute("aria-pressed", String(b === btn));
 }
 
+const bar = (slug) => pageBar({ title: "Files", actions: html`<a class="btn btn--block btn--lg" href="#/p/${enc(slug)}/delivery">${icon("send")}<span>Delivery</span></a>` });
+
 export async function render(ctx) {
   const { slug } = ctx.params;
   ctx.setTitle("Files");
-  setHtml(ctx.root, html`${pageBar({ title: "Files" })}<div class="io"><div class="tile bone"></div><div class="tile bone"></div></div>`);
+  setHtml(ctx.root, html`${bar(slug)}<div class="io"><div class="tile bone"></div><div class="tile bone"></div></div>`);
   const loaded = await openProject(ctx);
   if (!loaded) return;
   const [project] = loaded;
@@ -60,7 +62,7 @@ export async function render(ctx) {
 
   setHtml(
     ctx.root,
-    html`${pageBar({ title: "Files" })}
+    html`${bar(slug)}
       <div class="io${mine.length ? "" : " io--out"}">
         ${mine.length ? html`<form class="tile tile--lang l-peri drop" data-in novalidate></form>` : ""}
         <section class="tile out" aria-label="Take out">

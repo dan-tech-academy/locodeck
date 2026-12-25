@@ -20,6 +20,7 @@ export const WEBHOOK_EVENTS = [
   "key.restored",
   "comment.created",
   "comment.resolved",
+  "delivery.published",
 ] as const;
 
 const te = new TextEncoder();

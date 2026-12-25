@@ -28,7 +28,7 @@ const COLORS: Record<string, (code: string) => string> = {
   bash: (s) => s.replace(/^(\s*#.*)$/gm, (line) => token("com", line)).replace(QUOTED, (text) => token("str", text)),
   source: (s) => s.replace(/(^|\s)(\/\/.*|#.*)$|(&quot;(?:\\.|(?!&quot;).)*&quot;)/gm, (_, before, comment, text) => (comment ? `${before}${token("com", comment)}` : token("str", text))),
 };
-const ALIASES: Record<string, string> = { html: "xml", sh: "bash", shell: "bash", powershell: "bash", yml: "yaml", js: "source", javascript: "source", ts: "source", dart: "source", kotlin: "source", swift: "source", strings: "source", po: "source" };
+const ALIASES: Record<string, string> = { html: "xml", sh: "bash", shell: "bash", powershell: "bash", yml: "yaml", js: "source", jsx: "source", tsx: "source", javascript: "source", ts: "source", dart: "source", kotlin: "source", swift: "source", strings: "source", po: "source" };
 const colored = (code: string, lang: string): Markup => {
   if (lang === "json") return raw(highlight(code, "json"));
   const color = COLORS[ALIASES[lang] ?? lang];

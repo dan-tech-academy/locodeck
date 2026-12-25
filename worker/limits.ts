@@ -8,6 +8,7 @@
 
 import type { Context } from "hono";
 import type { Actor } from "./auth.ts";
+import { limitedAddress } from "./client-address.ts";
 import { TooLate } from "./translate.ts";
 import type { Bindings, RateLimiter, Variables } from "./types.ts";
 import { ApiError } from "./util.ts";
@@ -19,27 +20,6 @@ const AUTH_WINDOW_SECONDS = 60;
 const API_WINDOW_SECONDS = 10;
 
 // ---------- shared ----------
-
-// The client address Cloudflare reports, as a rate limit key. IPv6 clients count by /64 prefix,
-// since one client usually holds the whole prefix. Null when the request did not come through
-// Cloudflare: local development (wrangler dev) sees loopback addresses only, Cloudflare never
-// reports one, and nothing is limited there.
-export function limitedAddress(headers: Headers): string | null {
-  const ip = headers.get("cf-connecting-ip")?.trim().toLowerCase();
-  if (!ip || /^(127\.|::1$|::ffff:127\.)/.test(ip)) return null;
-  const v4 = /^(?:::ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(ip);
-  if (v4) return v4[1];
-  if (!ip.includes(":")) return ip;
-  const [head, tail] = ip.split("::");
-  const front = head ? head.split(":") : [];
-  const back = tail === undefined ? [] : tail ? tail.split(":") : [];
-  const groups =
-    tail === undefined ? front : [...front, ...Array(Math.max(0, 8 - front.length - back.length)).fill("0"), ...back];
-  return `${groups
-    .slice(0, 4)
-    .map((g) => g.replace(/^0+(?=.)/, ""))
-    .join(":")}::/64`;
-}
 
 // Takes `units` from an allowance. A limiter that fails lets the request through: it guards the
 // service and must not take it down.
@@ -473,8 +453,11 @@ export class WriteMeter {
   // the types, which only removes syntax that erases cleanly
   private readonly db: D1Database;
   private readonly waitUntil: (p: Promise<unknown>) => void;
+  // hears of each statement that wrote something, once it did (worker/delivery/watch.ts)
+  private readonly onWrite: ((sql: string) => void) | undefined;
 
-  constructor(db: D1Database, metrics: string[], waitUntil: (p: Promise<unknown>) => void) {
+  constructor(db: D1Database, metrics: string[], waitUntil: (p: Promise<unknown>) => void, onWrite?: (sql: string) => void) {
+    this.onWrite = onWrite;
     this.db = db;
     this.metrics = [...metrics];
     this.waitUntil = waitUntil;
@@ -487,8 +470,9 @@ export class WriteMeter {
     if (!this.metrics.includes(metric)) this.metrics.push(metric);
   }
 
-  add(rows: unknown): void {
+  add(rows: unknown, sql: string): void {
     if (typeof rows !== "number" || !(rows > 0)) return;
+    this.onWrite?.(sql);
     this.rows += rows;
     if (!this.finished || this.pending) return;
     this.pending = true;
@@ -544,8 +528,8 @@ export class WriteMeter {
   }
 }
 
-// The original statement behind each metered one, for batch().
-const unmetered = new WeakMap<object, D1PreparedStatement>();
+// The original statement behind each metered one, for batch(), and its SQL.
+const unmetered = new WeakMap<object, { inner: D1PreparedStatement; sql: string }>();
 
 // Statements that start with SELECT only read. Any other statement read with first() runs through
 // all(), which reports the rows it wrote. raw() and exec() pass through uncounted: nothing here
@@ -561,7 +545,7 @@ class MeteredStatement {
     this.sql = sql;
     this.inner = inner;
     this.meter = meter;
-    unmetered.set(this, inner);
+    unmetered.set(this, { inner, sql });
   }
 
   bind(...values: unknown[]): MeteredStatement {
@@ -570,13 +554,13 @@ class MeteredStatement {
 
   async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
     const res = await this.inner.run<T>();
-    this.meter.add(res.meta?.rows_written);
+    this.meter.add(res.meta?.rows_written, this.sql);
     return res;
   }
 
   async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
     const res = await this.inner.all<T>();
-    this.meter.add(res.meta?.rows_written);
+    this.meter.add(res.meta?.rows_written, this.sql);
     return res;
   }
 
@@ -598,8 +582,8 @@ export function meteredDb(db: D1Database, meter: WriteMeter): D1Database {
   const metered = {
     prepare: (sql: string) => new MeteredStatement(sql, db.prepare(sql), meter),
     batch: async <T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> => {
-      const results = await db.batch<T>(statements.map((s) => unmetered.get(s) ?? s));
-      for (const res of results) meter.add(res.meta?.rows_written);
+      const results = await db.batch<T>(statements.map((s) => unmetered.get(s)?.inner ?? s));
+      for (const [i, res] of results.entries()) meter.add(res.meta?.rows_written, unmetered.get(statements[i])?.sql ?? "");
       return results;
     },
     exec: (sql: string) => db.exec(sql),

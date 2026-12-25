@@ -2,6 +2,10 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { deleteAccountHandler, pruneDeletedAccounts } from "./account.ts";
 import { deleteNotedImages, forgetFormerNames, purgeTrash } from "./deletion.ts";
+import { cleanDeliveries, deleteNotedDeliveries } from "./delivery/clean.ts";
+import { publishDue } from "./delivery/publish.ts";
+import { serveDelivery } from "./delivery/serve.ts";
+import { watchOf } from "./delivery/watch.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -15,6 +19,8 @@ import { tagRoutes } from "./routes/tags.ts";
 import { bulkRoutes } from "./routes/bulk.ts";
 import { trashRoutes } from "./routes/trash.ts";
 import { commentRoutes } from "./routes/comments.ts";
+import { deliveryRoutes } from "./routes/deliveries.ts";
+import { editRoutes, siteRoutes } from "./routes/sites.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { sendDueEmails } from "./notification-emails.ts";
 import { pruneNotifications } from "./notifications.ts";
@@ -95,22 +101,25 @@ app.use("/v1/*", async (c, next) => {
   // Signing out with a valid token only takes that token away, once, so it is never refused: a
   // client that used up its allowance can still end its session. Without one it counts as usual.
   const signOut = actor?.type === "user" && c.req.method === "POST" && c.req.path === "/v1/auth/logout";
-  // An export is a POST when the app's file comes with it. It writes nothing, so it counts as a read.
-  const exportFile = c.req.method === "POST" && /^\/v1\/projects\/[^/]+\/export$/.test(c.req.path);
+  // An export is a POST when the app's file comes with it, and the window for editing on a page asks with one.
+  // They write nothing, so they count as a read.
+  const onlyReads = c.req.method === "POST" && /^\/v1\/(projects\/[^/]+\/export|edit)$/.test(c.req.path);
   // Taking an action back, or strings out of the trash, goes on past the budget, since the action itself may
   // be what used it up. It ends at twice the budget: deleting is never refused, and deleting and bringing
   // back in turns would write without end.
   const bringsBack = c.req.method === "POST" && /^\/v1\/projects\/[^/]+\/(operations\/[^/]+\/undo|trash\/restore)$/.test(c.req.path);
   if (!signOut && !polarWebhook) {
     // per credential, or per client address without valid credentials (worker/limits.ts)
-    await chargeRequest(c, actor, exportFile ? READ_UNITS : undefined);
+    await chargeRequest(c, actor, onlyReads ? READ_UNITS : undefined);
     // a project API key whose creator has no access to the project now is refused, once counted
     const paused = pausedKeyError(actor);
     if (paused) throw paused;
-    if (actor && !exportFile && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor, { times: bringsBack ? 2 : 1 });
+    if (actor && !onlyReads && isBudgetedWrite(c.req.method)) await checkWriteBudget(db, c.env, actor, { times: bringsBack ? 2 : 1 });
   }
-  // the D1 rows this request and its background work write count against today's write budgets
-  const meter = new WriteMeter(db, writeMetrics(actor), waitUntil);
+  // The D1 rows this request and its background work write count against today's write budgets, and what they
+  // write of a project's strings goes to its deliveries.
+  const watch = watchOf(c.env, c.req.path, { waitUntil });
+  const meter = new WriteMeter(db, writeMetrics(actor), waitUntil, (statement) => watch?.wrote(statement));
   c.set("writeMeter", meter);
   c.env = { ...c.env, DB: meteredDb(db, meter) };
   try {
@@ -162,6 +171,9 @@ app.route("/v1/projects", tagRoutes);
 app.route("/v1/projects", bulkRoutes);
 app.route("/v1/projects", trashRoutes);
 app.route("/v1/projects", commentRoutes);
+app.route("/v1/projects", deliveryRoutes);
+app.route("/v1/projects", siteRoutes);
+app.route("/v1/edit", editRoutes);
 app.route("/v1/projects", webhookRoutes);
 app.route("/v1/projects", projectMemberRoutes);
 app.route("/v1/memory", memoryRoutes);
@@ -171,6 +183,16 @@ app.route("/v1/notifications", notificationRoutes);
 app.route("/v1/billing", billingRoutes);
 
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
+
+// The files of deliveries, for an instance that has no Worker of its own for them (cdn/).
+app.all("/p/*", (c) =>
+  serveDelivery(c.req.raw, {
+    storage: c.env.SCREENSHOTS,
+    cache: typeof caches === "undefined" ? undefined : caches.default,
+    limiter: c.env.DELIVERY_RATE_LIMITER,
+    waitUntil: (work) => c.executionCtx.waitUntil(work),
+  }),
+);
 
 app.route("/", oauthProtocolRoutes);
 // A page asked for at an address this instance had before moves to the one it has now (worker/site.ts).
@@ -189,6 +211,9 @@ app.get("/device", (c) => {
   const code = new URL(c.req.url).searchParams.get("code");
   return c.redirect(code ? `/#/device?code=${encodeURIComponent(code)}` : "/#/device", 302);
 });
+// The window that a site opens to edit its texts in place (public/js/views/edit.js), without a query: the
+// site says there what was pressed.
+app.get("/edit", (c) => c.redirect("/#/edit", 302));
 // The public pages (worker/site.ts): the four of the dashboard, those written in site/, and what search
 // engines and AI assistants read of them.
 app.route("/", pageRoutes);
@@ -201,6 +226,9 @@ app.all("*", async (c) => {
   if (file && file.status !== 404) return file;
   return (await missingPage(c)) ?? file ?? json({ error: { code: "not_found", message: "Not found" } }, 404);
 });
+
+// one of the two in wrangler.jsonc; the other one is the hourly
+const EACH_MINUTE = "* * * * *";
 
 export default {
   fetch: app.fetch,
@@ -218,9 +246,17 @@ export default {
   // 30 days. With billing off, the words tasks write nothing but forget the counting pass's place once.
   // Each task runs on its own: one that fails is logged and the others still run. The purchases, which
   // may take many calls when a lot was bought unnoticed, and the counting come last.
-  async scheduled(_controller: ScheduledController, env: Bindings) {
+  // And each minute: takes the addresses of deliveries down that are gone (worker/delivery/), and publishes the
+  // changes that a request which ended early left to the others. That comes last, as a large one can use up the
+  // calls to storage and the database that Cloudflare gives a run.
+  async scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    const since = Date.now();
     const billing = billingEnabled(env);
-    const tasks: [name: string, run: () => Promise<unknown>][] = [
+    const each: [name: string, run: () => Promise<unknown>][] = [
+      ["deleted delivery cleanup", () => deleteNotedDeliveries(env)],
+      ["publishing", () => publishDue(env, null, { ctx, since })],
+    ];
+    const tasks: [name: string, run: () => Promise<unknown>][] = controller.cron === EACH_MINUTE ? each : [
       ["emails about comments", () => sendDueEmails(env)],
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
@@ -233,6 +269,7 @@ export default {
       ["trash cleanup", () => purgeTrash(env.DB)],
       ["former name cleanup", () => forgetFormerNames(env.DB)],
       ["deleted image cleanup", () => deleteNotedImages(env)],
+      ["old version cleanup", () => cleanDeliveries(env)],
       ["usage pruning", () => pruneUsage(env.DB)],
       ["seat hold settling", () => settleSeatHolds(env)],
       ["overdue subscription reading", () => followOverdueSubscriptions(env)],

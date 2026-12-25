@@ -1,0 +1,46 @@
+# Publishes packages/react as @locodeck/react (https://www.npmjs.com/package/@locodeck/react) when somebody
+# starts it. npm keeps each version as it was, so one that is there already is left alone.
+#
+# Once the package is on npm, this workflow can be its trusted publisher (in the package's settings there), and
+# the secret NPM_TOKEN is not needed any more: npm asks GitHub first and takes the token only without it.
+name: npm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # says to npm which repository and which commit the package is from
+
+concurrency: npm
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/react
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm ci
+      - name: Publish the version that npm does not have
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(node --print "require('./package.json').version")
+          has() { curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/$1"; }
+          if [ "$(has "@locodeck%2freact/$version")" = 200 ]; then
+            echo "npm has $version already"
+          elif [ -z "$NODE_AUTH_TOKEN" ] && [ "$(has "@locodeck%2freact")" = 404 ]; then
+            echo "::error::The first version needs the secret NPM_TOKEN: a package has to be on npm before it can have a trusted publisher."
+            exit 1
+          else
+            npm publish --provenance --access public
+          fi

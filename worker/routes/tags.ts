@@ -5,6 +5,7 @@
 import { Hono } from "hono";
 import { requireScope, type Actor } from "../auth.ts";
 import { getProjectForActor } from "../core.ts";
+import { renameTagInDeliveries } from "../delivery/publish.ts";
 import { addTags, foldAscii, tagField } from "../key-tags.ts";
 import { chargeWork, workUnits } from "../limits.ts";
 import { requirePermission } from "../permissions.ts";
@@ -47,6 +48,7 @@ tagRoutes.patch("/:slug/tags/:tag", async (c) => {
   const results = await c.env.DB.batch<{ tag: string; keys: number }>([
     ...renaming.map((statement) => statement.on(c.env.DB)),
     sql`SELECT tag, COUNT(*) AS keys FROM key_tags WHERE project_id = ${project.id} AND tag = ${to} GROUP BY tag`.on(c.env.DB),
+    ...(await renameTagInDeliveries(c.env.DB, project.id, from, to)),
   ]);
   const { changes } = results[renaming.length - 1].meta;
   if (!changes) throw notFound(from);

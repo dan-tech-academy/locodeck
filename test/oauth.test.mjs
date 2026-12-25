@@ -236,7 +236,7 @@ test("the MCP SDK client signs in end to end", async () => {
 
   const client = new Client({ name: "oauth-test", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(MCP_URL, { authProvider: provider }));
-  assert.equal((await client.listTools()).tools.length, 33);
+  assert.equal((await client.listTools()).tools.length, 37);
   const projects = await client.callTool({ name: "list_projects", arguments: {} });
   assert.ok(!projects.isError);
   assert.ok(projects.structuredContent.data.some((p) => p.slug === "oauth-demo"));

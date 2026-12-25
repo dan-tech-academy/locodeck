@@ -10,7 +10,7 @@ import {
   requireOwner,
   type CreatorRow,
 } from "../core.ts";
-import { deleteNotedImages, deleteProjects } from "../deletion.ts";
+import { deleteNotedFiles, deleteProjects } from "../deletion.ts";
 import { checksField, chosenSeverities, severitiesOf } from "../findings.ts";
 import { may, readAccess, requirePermission } from "../permissions.ts";
 import {
@@ -208,7 +208,7 @@ projectRoutes.delete("/:slug", async (c) => {
     ...releaseWords(c.env.DB, wordsAccount(c.env, project, new URL(c.req.url).origin), scope),
     ...deleteProjects(c.env.DB, scope),
   ]);
-  inBackground(c, deleteNotedImages(c.env));
+  inBackground(c, deleteNotedFiles(c.env));
   return json({ ok: true });
 });
 

@@ -1,0 +1,798 @@
+// Delivery: the strings of a project at an address of their own, from which apps load them. Each address says
+// what stands there, whether that is what the project has, and what stood there before. Below are the sites
+// whose texts can be changed on their own pages.
+import { api, enc, projectPath } from "../api.js";
+import { may } from "../rights.js";
+import { baseLanguage } from "../session.js";
+import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { icon } from "../ui/icons.js";
+import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
+import { openMenu } from "../ui/menu.js";
+import { toast, toastError } from "../ui/toast.js";
+import { announce, chip, codeBlock, copyButton, errorBox, fieldError, setBusy, showErrorBox, switchButton } from "../ui/widgets.js";
+import { FORMATS, GROUPS, formatOf } from "./formats.js";
+import { makerForm, wireMaker } from "./owned.js";
+import { langName, openProject } from "./shared.js";
+import { filterChips, openTagFilter, projectTags, readTags, sameTag, writeTags } from "./tags.js";
+import { byWhom, messageBack } from "./undo.js";
+
+// languages and versions that show before the rest does
+const SHOWN_LANGUAGES = 12;
+const SHOWN_VERSIONS = 10;
+const PUBLIC = "Everybody who has the address can read these texts.";
+// what the first address is called
+const FIRST_NAME = "Website";
+
+// ---------- in words ----------
+
+/** What an address shows of the project: `level` is the water in its tile, `act` the press that brings it up to date. */
+export function stateOf(delivery) {
+  // One that is held stays as it is, so what went wrong before it was does not matter any more
+  if (delivery.held) return { id: "held", says: `Held at version ${delivery.live_version}`, icon: "history", palette: "violet", level: 48, act: "Follow the project" };
+  if (delivery.error) return { id: "failed", says: "Didn’t publish", icon: "alert-triangle", palette: "coral", level: 18, act: "Publish" };
+  if (!delivery.pending) return { id: "live", says: "Live", icon: "check", palette: "mint", level: 100 };
+  if (delivery.waits_until) return { id: "waiting", says: `Publishes ${Date.parse(delivery.waits_until) - Date.now() < 60_000 ? "in a moment" : fmtRelative(delivery.waits_until)}`, more: "Much was published today, so changes go out every 15 minutes", icon: "clock", palette: "amber", level: 48, act: "Publish now" };
+  if (delivery.automatic) return { id: "going", says: "Publishing", palette: "sky", level: 72 };
+  return { id: "waiting", says: "Changes wait", icon: "clock", palette: "amber", level: 48, act: "Publish" };
+}
+
+/** Code that loads the texts of an address, for what its format is read by: { id, name, lang, code }, the likeliest first. */
+export function snippetsOf(delivery, project) {
+  const base = baseLanguage(project)?.tag;
+  const tags = delivery.languages ?? project.languages.map((l) => l.tag);
+  const language = tags.find((tag) => tag !== base) || tags[0] || base;
+  const fallback = language !== base && tags.includes(base) ? base : "";
+  // a namespace has a folder of its own, except for the default one
+  const namespace = delivery.namespaces && !delivery.namespaces.includes("default") ? delivery.namespaces[0] : "";
+  const folder = `${delivery.url}/${namespace ? `${enc(namespace)}/` : ""}`;
+  const isJson = delivery.extension === "json";
+  const plain = {
+    id: "fetch",
+    name: "fetch",
+    code: `const answer = await fetch(\n  "${folder}${enc(language)}.${delivery.extension}",\n);\nconst texts = await answer.${isJson ? "json" : "text"}();`,
+  };
+  const i18next = {
+    id: "i18next",
+    name: "i18next",
+    code: `import i18next from "i18next";
+import HttpBackend from "i18next-http-backend";
+
+i18next.use(HttpBackend).init({
+  lng: "${language}",${fallback ? `\n  fallbackLng: "${fallback}",` : ""}
+  backend: {
+    loadPath: "${folder}{{lng}}.json",
+  },
+});`,
+  };
+  if (delivery.format === "i18next") return [i18next, plain];
+  return [plain];
+}
+
+/** The address of a site as somebody types it. Without a scheme it gets the one that goes with it. */
+export function siteOf(typed) {
+  const text = typed.trim();
+  if (!text) throw fieldError("origin", "Type the address of your site.");
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(text);
+  const full = /^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `${local ? "http" : "https"}://${text}`;
+  const url = URL.canParse(full) ? new URL(full) : null;
+  if (!url?.hostname) throw fieldError("origin", "This is no address of a site.");
+  if (url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) return url.origin;
+  throw fieldError("origin", "Start it with https://. Only localhost goes without.");
+}
+
+// ---------- the parts of an address ----------
+
+const shell = (delivery, manages) => el(html`<section class="delivery" data-id="${delivery.id}" aria-labelledby="delivery-${delivery.id}">
+  <div class="tile tile--lang delivery__at">${wave(stateOf(delivery).level, "xl")}
+    <div class="delivery__top"><div class="delivery__name"><h2 class="t-head" id="delivery-${delivery.id}"></h2><p class="t-sub" data-part="when"></p></div>${
+      manages
+        ? html`<div class="row row--tight"><button type="button" class="btn btn--veil" data-do="change" aria-expanded="false">${icon("pencil")}<span>Change</span></button><button type="button" class="btn btn--veil btn--icon" data-do="more" aria-haspopup="menu" aria-expanded="false" aria-label="More">${icon("more-horizontal")}</button></div>`
+        : ""
+    }</div>
+    <div data-part="address"></div>
+    <div data-form hidden></div>
+    <div class="delivery__now"><div class="row"><div role="status" data-part="state"></div><div data-part="act"></div></div><div data-part="size"></div></div>
+    <div data-part="oops"></div>
+  </div>
+  <section class="tile delivery__out" aria-label="What goes out" data-part="out"></section>
+  <section class="tile delivery__past" aria-label="Versions" data-part="past"></section>
+  <section class="tile tile--ink delivery__use" aria-label="How to use it" data-part="use"></section>
+</section>`);
+
+const addressPart = ({ url }) => {
+  const at = url.lastIndexOf("/") + 1;
+  return html`<div class="address"><span class="address__url">${url.slice(0, at)}<b>${url.slice(at)}</b></span>${copyButton(url, { label: "Copy", withLabel: true, variant: "primary", size: "lg" })}</div>`;
+};
+const statePart = (delivery, state) =>
+  html`<span class="chip chip--big">${state.icon ? icon(state.icon) : html`<span class="spinner" aria-hidden="true"></span>`}${state.says}</span>${state.id === "held" && delivery.pending ? html`<span class="t-sub">Newer changes wait</span>` : state.more ? html`<span class="t-sub">${state.more}</span>` : ""}`;
+const sizePart = (delivery) =>
+  html`<dl class="tally"><div><dt>${delivery.strings === 1 ? "text" : "texts"}</dt><dd class="num">${fmtNumber(delivery.strings)}</dd></div><div><dt>in ${plural(delivery.files, "file")}</dt><dd class="num">${fmtBytes(delivery.bytes)}</dd></div></dl>`;
+
+// The texts that the format has no place for: the server names the first of them.
+const missingPart = ({ missing_strings: count, missing }) =>
+  count
+    ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${plural(count, "text")} left out</summary><ul tabindex="0" aria-label="Left out">${missing.map(
+        (x) => html`<li><b>${x.key}</b><span>${x.language}: ${x.reason}</span></li>`,
+      )}${count > missing.length ? html`<li>${fmtNumber(count - missing.length)} more</li>` : ""}</ul></details>`
+    : "";
+
+function outPart(delivery, languages) {
+  const tags = delivery.languages ?? languages.map((l) => l.tag);
+  const shown = tags.length > SHOWN_LANGUAGES ? tags.slice(0, SHOWN_LANGUAGES - 1) : tags;
+  const nameOf = (tag) => langName(languages.find((l) => l.tag === tag) || { tag });
+  return html`<h3 class="t-title">Goes out</h3>
+    <div class="row row--tight">${shown.map((tag) => html`<span data-tip="${nameOf(tag)}">${langShape(tag, { size: 52, label: tagLabel(tag, nameOf(tag)) })}</span>`)}${tags.length > shown.length ? chip(`${fmtNumber(tags.length - shown.length)} more`) : ""}</div>
+    <div class="chips">${delivery.languages ? "" : chip("All languages", "", { icon: "languages" })}${chip(formatOf(delivery.format).name, "", { icon: "files" })}${
+      delivery.state === "reviewed" ? chip("Approved only", "", { icon: "check-double" }) : delivery.state === "translated" ? chip("Not approved yet", "", { icon: "eye" }) : chip("Every text", "", { icon: "strings" })
+    }${delivery.automatic ? chip("By itself", "", { icon: "refresh-cw" }) : chip("By hand", "", { icon: "cursor" })}${(delivery.namespaces || []).map((name) => html`<span class="chip">${icon("folder")}<span class="sr-only">Namespace </span>${name}</span>`)}${readTags(delivery.tag).map(
+      ({ tag, not }) => html`<span class="chip">${icon(not ? "minus" : "tag")}<span class="sr-only">${not ? "Without tag " : "Tag "}</span>${tag}</span>`,
+    )}</div>
+    ${missingPart(delivery)}`;
+}
+
+function usePart(delivery, project, chosen) {
+  const all = snippetsOf(delivery, project);
+  const { id, code } = all.find((s) => s.id === chosen) || all[0];
+  return html`<div class="delivery__with"><h3 class="t-title">In your app</h3>${
+    all.length > 1 ? html`<div class="group group--ink" role="group" aria-label="With">${all.map((s) => html`<button type="button" class="btn" data-do="use:${s.id}" aria-pressed="${String(s.id === id)}">${s.name}</button>`)}</div>` : ""
+  }</div>${codeBlock(code, { lang: "html", label: "Copy the code" })}`;
+}
+
+// The versions side by side, as high as many files changed in them, the newest at the end.
+function pastPart({ versions, all, open, failed }, manages) {
+  const head = (more = "") => html`<div class="delivery__with"><h3 class="t-title">Versions</h3>${more}</div>`;
+  if (failed) return html`${head()}${errorBox({ box: true, err: failed })}<p><button type="button" class="btn" data-do="versions">${icon("refresh-cw")}<span>Try again</span></button></p>`;
+  if (!versions) return html`${head()}<div class="bones" role="status" aria-label="Loading"><i></i></div>`;
+  const some = !all && versions.length > SHOWN_VERSIONS && versions.findIndex((v) => v.live) < SHOWN_VERSIONS;
+  const shown = (some ? versions.slice(0, SHOWN_VERSIONS) : [...versions]).reverse();
+  const most = Math.log1p(Math.max(...versions.map((v) => v.changed_files), 1));
+  const pressed = versions.find((v) => v.version === open);
+  // one of them can be reached with Tab, and the others from there with the arrows
+  const stop = shown.find((v) => v === pressed) || shown.find((v) => v.live) || shown.at(-1);
+  return html`${head(some ? html`<button type="button" class="btn btn--sm" data-do="older">${icon("history")}<span>${fmtNumber(versions.length - SHOWN_VERSIONS)} older</span></button>` : "")}
+    <div class="past" role="group" aria-label="Versions, the newest last">${shown.map(
+      (v) => html`<button type="button" class="past__one${v.live ? " is-live" : ""}" style="--tall:${Math.round((Math.log1p(v.changed_files) / most) * 100)}" data-do="version:${v.version}" aria-pressed="${String(v === pressed)}" aria-label="Version ${v.version}${v.live ? ", live" : ""}" tabindex="${v === stop ? 0 : -1}"><span class="num">${v.version}</span></button>`,
+    )}</div>
+    ${pressed ? versionPart(pressed, manages) : ""}`;
+}
+
+const NAMED = 3;
+const versionPart = (v, manages) => html`<div class="past__say in">
+  <div class="grow"><b>Version ${v.version}${v.live ? ", live" : ""}</b>
+    <span>${timeAgo(v.created_at)}, ${v.by.type === "delivery" ? "by itself" : `by ${byWhom(v.by)}`}</span>
+    <span>${plural(v.changed_files, "file")} changed</span>
+    ${v.changed.length ? html`<span class="t-label">${v.changed.slice(0, NAMED).join(", ")}${v.changed_files > NAMED ? ` and ${fmtNumber(v.changed_files - NAMED)} more` : ""}</span>` : ""}</div>
+  ${manages && !v.live ? html`<button type="button" class="btn btn--primary" data-do="back">${icon("undo")}<span>Bring back</span></button>` : ""}
+</div>`;
+
+// ---------- what goes out, to choose ----------
+
+// one language in a file, which is what an address is for
+const formatItems = (chosen, onPick) =>
+  GROUPS.flatMap((group) => {
+    const formats = FORMATS.filter((f) => f.group === group.id && !f.many);
+    return formats.length ? [{ type: "header", label: group.name }, ...formats.map((f) => ({ label: f.name, meta: `.${f.ext}`, current: f.id === chosen, onSelect: () => onPick(f.id) }))] : [];
+  });
+
+const namesIn = (text) => [...new Set(text.split(",").map((name) => name.trim()).filter(Boolean))];
+
+/**
+ * The form of an address in `box`, for a new one, which begins with `name`, or for `delivery`. `send(body)`
+ * stores it, where the body of one that exists has only what is another now, and answers with the address.
+ */
+function openForm(box, { project, slug, tags, signal, delivery = null, name = "", send, onDone, onCancel }) {
+  const { languages } = project;
+  const now = { format: delivery?.format ?? "json", all: !delivery?.languages, some: new Set(delivery?.languages ?? languages.map((l) => l.tag)), tagged: readTags(delivery?.tag) };
+  const id = nextId("delivery");
+  const flip = (label, name, checked) => html`<label class="flip"><span>${label}</span>${switchButton({ checked, label, attrs: `data-flip="${name}"` })}</label>`;
+  setHtml(
+    box,
+    makerForm({
+      fields: html`<div class="field"><label for="${id}">Name</label><input id="${id}" name="name" value="${delivery?.name ?? name}" maxlength="100" autocomplete="off" /></div>
+        <div class="goes__langs" data-langs></div>
+        <div class="row row--tight"><button type="button" class="btn" data-format aria-haspopup="menu" aria-expanded="false"></button>
+          <label class="mini-field">Namespaces<input name="namespaces" value="${(delivery?.namespaces ?? []).join(", ")}" placeholder="all" autocomplete="off" autocapitalize="off" spellcheck="false" /></label>
+          <button type="button" class="btn" data-tags aria-haspopup="dialog" aria-expanded="false">${icon("tag")}<span>Tags</span></button><span class="goes__tags" data-tagged></span></div>
+        <div class="goes__flips">${flip("Approved only", "approved", delivery?.state === "reviewed")}${flip("Publishes by itself", "automatic", delivery?.automatic ?? true)}</div>`,
+      end: delivery ? "" : html`<p class="public">${icon("eye")}<span>${PUBLIC}</span></p>`,
+      submit: delivery ? "Save" : "Make the address",
+      cancel: "Cancel",
+    }),
+  );
+  box.hidden = false;
+  const form = box.querySelector("form");
+  form.classList.add("goes");
+  const $ = (sel) => form.querySelector(sel);
+
+  const paintLanguages = () =>
+    setHtml(
+      $("[data-langs]"),
+      html`<button type="button" class="chip chip--tap" data-all aria-pressed="${String(now.all)}">${icon("languages")}<span>All languages</span></button><div class="deck deck--s" role="group" aria-label="Languages">${languages.map(
+        (l) => html`<button type="button" class="lang ${langClass(l.tag)}" data-tag="${l.tag}" aria-pressed="${String(now.some.has(l.tag))}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
+      )}</div>`,
+    );
+  const paintFormat = () => {
+    setHtml($("[data-format]"), html`${icon("files")}<span>${formatOf(now.format).name}</span>${icon("chevron-down")}`);
+    $("[data-format]").setAttribute("aria-label", `Format: ${formatOf(now.format).name}`);
+  };
+  const paintTags = () => setHtml($("[data-tagged]"), html`${filterChips(now.tagged)}`);
+  paintLanguages();
+  paintFormat();
+  paintTags();
+
+  const isOn = (name) => $(`[data-flip="${name}"]`).getAttribute("aria-checked") === "true";
+  const said = () => {
+    const namespaces = namesIn(form.elements.namespaces.value);
+    return {
+      name: form.elements.name.value.trim(),
+      format: now.format,
+      languages: now.all ? null : languages.map((l) => l.tag).filter((tag) => now.some.has(tag)),
+      namespaces: namespaces.length ? namespaces : null,
+      tag: writeTags(now.tagged),
+      state: isOn("approved") ? "reviewed" : "translated,reviewed",
+      automatic: isOn("automatic"),
+    };
+  };
+  const before = said();
+  // What went out and came back with an error may be saved all the same, so it goes out with every press from then on
+  const unsure = new Set();
+
+  form.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    if (btn.dataset.flip) btn.setAttribute("aria-checked", String(!isOn(btn.dataset.flip)));
+    else if ("cancel" in btn.dataset) onCancel();
+    else if ("all" in btn.dataset) {
+      now.all = !now.all;
+      now.some = new Set(languages.map((l) => l.tag));
+      paintLanguages();
+      $("[data-all]").focus({ preventScroll: true });
+    } else if (btn.dataset.tag) {
+      const { tag } = btn.dataset;
+      // an address has one language at least
+      if (now.some.has(tag) && now.some.size === 1) return;
+      if (!now.some.delete(tag)) now.some.add(tag);
+      now.all = false;
+      paintLanguages();
+      $(`[data-tag="${CSS.escape(tag)}"]`).focus({ preventScroll: true });
+    } else if ("format" in btn.dataset) {
+      openMenu(btn, {
+        label: "Format",
+        items: formatItems(now.format, (format) => {
+          now.format = format;
+          paintFormat();
+        }),
+      });
+    } else if ("tags" in btn.dataset) {
+      openTagFilter(btn, {
+        slug,
+        tags,
+        filter: () => now.tagged,
+        onFilter: (next) => {
+          now.tagged = next;
+          paintTags();
+        },
+        signal,
+      });
+    } else if (btn.dataset.action === "tag-off") {
+      now.tagged = now.tagged.filter((f) => !sameTag(f.tag, btn.dataset.name));
+      paintTags();
+      $("[data-tags]").focus({ preventScroll: true });
+    }
+  });
+  form.addEventListener("keydown", (e) => e.key === "Escape" && !e.defaultPrevented && onCancel());
+  wireMaker(form, {
+    signal,
+    busy: delivery ? "Saving" : "Making",
+    send: async () => {
+      const body = said();
+      if (!body.name) throw fieldError("name", "Give it a name.");
+      if (!delivery) return send(body);
+      const other = Object.fromEntries(Object.entries(body).filter(([field, value]) => unsure.has(field) || JSON.stringify(value) !== JSON.stringify(before[field])));
+      if (!Object.keys(other).length) return null;
+      try {
+        return await send(other);
+      } catch (err) {
+        for (const field of Object.keys(other)) unsure.add(field);
+        throw err;
+      }
+    },
+    onDone,
+  });
+  form.elements.name.focus();
+}
+
+function shutForm(box) {
+  box.hidden = true;
+  box.replaceChildren();
+}
+
+// ---------- no address yet ----------
+
+const SAMPLE = "Buy ticket";
+const SAMPLE_KEY = "buy_button";
+// how long a text is on its way in the picture
+const ON_ITS_WAY = 700;
+
+// A text on the left, and an app on the right that has it a moment later. It can be tried.
+const firstTile = (manages) => html`<section class="tile tile--lang l-mint begin" aria-labelledby="begin">
+  <h2 class="t-display" id="begin">Change a text. Your app has it.</h2>
+  <div class="play" data-play>
+    <label class="play__text"><span class="t-label">${SAMPLE_KEY}</span><input value="${SAMPLE}" maxlength="24" autocomplete="off" spellcheck="false" aria-label="A text to try it with" /></label>
+    <span class="play__way" aria-hidden="true"><i class="wiggle"></i>${icon("arrow-right")}</span>
+    <div class="play__app"><div class="play__trip" aria-hidden="true"><span class="shape shape--strong s-cookie9">${icon("seat")}</span><i></i><i></i></div><output class="play__button" aria-label="In the app">${SAMPLE}</output></div>
+  </div>
+  <div data-form hidden></div>
+  <div class="begin__do" data-begin>${
+    manages
+      ? html`<p class="public">${icon("eye")}<span>${PUBLIC}</span></p>${errorBox({ box: true })}<div class="row row--tight"><button type="button" class="btn btn--lang btn--lg" data-do="make">Make the address</button><button type="button" class="btn btn--text btn--lg" data-do="choose">Choose what goes out</button></div>`
+      : html`<p class="public">${icon("info")}<span>Whoever manages this project can make its address.</span></p>`
+  }</div>
+</section>`;
+
+function play(box, signal) {
+  const input = box.querySelector("input");
+  const app = box.querySelector("output");
+  let timer = 0;
+  const arrive = () => {
+    clearTimeout(timer);
+    box.classList.add("is-going");
+    timer = setTimeout(() => {
+      box.classList.remove("is-going");
+      // an app without the text shows its key
+      app.textContent = input.value.trim() || SAMPLE_KEY;
+      app.classList.remove("is-new");
+      // a new layout in between, so that it moves again
+      void app.offsetWidth;
+      app.classList.add("is-new");
+    }, ON_ITS_WAY);
+  };
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  input.addEventListener("input", arrive);
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  // it is typed once by itself, unless somebody types there
+  const [first] = SAMPLE.split(" ");
+  input.value = app.textContent = first;
+  let letters = first.length;
+  const type = () => {
+    if (input.value !== SAMPLE.slice(0, letters)) return;
+    if (letters === SAMPLE.length || document.activeElement === input) return arrive();
+    input.value = SAMPLE.slice(0, ++letters);
+    timer = setTimeout(type, 110);
+  };
+  timer = setTimeout(type, 900);
+}
+
+// ---------- the sites ----------
+
+const sitesTile = (manages) => html`<section class="tile list sites" aria-labelledby="sites">
+  <div class="list__top"><h2 class="t-head" id="sites">Sites</h2>${manages ? html`<button type="button" class="btn btn--lg" data-site-new aria-expanded="false" aria-describedby="sites">${icon("plus")}<span>Add</span></button>` : ""}</div>
+  <p class="t-sub">Where <code class="inline">@locodeck/react</code> runs, hold Alt and press a text to change it.</p>
+  <div data-make hidden></div>
+  <div data-list></div>
+</section>`;
+
+const siteRow = (site, manages) => html`<li data-site="${site.origin}">
+  <span class="shape s-cookie6 l-sky" aria-hidden="true">${icon("globe")}</span>
+  <span class="grow"><b>${site.origin}</b><span class="t-label">Since ${fmtDay(site.created_at)}</span></span>
+  ${manages ? html`<button type="button" class="btn btn--text" data-site-off aria-label="Remove ${hostOf(site.origin)}">Remove</button>` : ""}
+</li>`;
+
+function wireSites(tile, { path, manages, signal, sites }) {
+  const make = tile.querySelector("[data-make]");
+  const list = tile.querySelector("[data-list]");
+  const opener = tile.querySelector("[data-site-new]");
+  const paint = () => {
+    sites.sort((a, b) => (a.origin < b.origin ? -1 : 1));
+    setHtml(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">No site yet.</p>`);
+  };
+  const put = (site) => {
+    sites = [...sites.filter((it) => it.origin !== site.origin), site];
+    if (!signal.aborted) paint();
+  };
+  const add = (origin) => api(path, { method: "POST", body: { origin } });
+  paint();
+  if (!manages) return;
+
+  const shut = () => {
+    shutForm(make);
+    opener.setAttribute("aria-expanded", "false");
+    setHtml(opener, html`${icon("plus")}<span>Add</span>`);
+    opener.focus({ preventScroll: true });
+  };
+  opener.addEventListener("click", () => {
+    if (!make.hidden) return shut();
+    const id = nextId("site");
+    setHtml(
+      make,
+      makerForm({
+        fields: html`<div class="field field--block"><label for="${id}">Address of the site</label><input id="${id}" name="origin" inputmode="url" placeholder="https://example.com" maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" /></div>`,
+        submit: "Add",
+      }),
+    );
+    make.hidden = false;
+    opener.setAttribute("aria-expanded", "true");
+    setHtml(opener, html`${icon("x")}<span>Close</span>`);
+    const form = make.querySelector("form");
+    wireMaker(form, {
+      signal,
+      busy: "Adding",
+      send: async (fd) => add(siteOf(String(fd.get("origin") || ""))),
+      onDone: (site) => {
+        put(site);
+        shut();
+        announce(`${hostOf(site.origin)} added`);
+      },
+    });
+    form.elements.origin.focus();
+  });
+  make.addEventListener("keydown", (e) => e.key === "Escape" && shut());
+
+  list.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-site-off]");
+    if (!btn) return;
+    const { site: origin } = btn.closest("[data-site]").dataset;
+    setBusy(btn, true);
+    try {
+      await api(`${path}?origin=${enc(origin)}`, { method: "DELETE" });
+    } catch (err) {
+      if (signal.aborted) return;
+      // somebody else was faster
+      if (err?.status !== 404) {
+        setBusy(btn, false);
+        toastError(err, `Still there: ${hostOf(origin)}`);
+        return;
+      }
+    }
+    const at = sites.findIndex((it) => it.origin === origin);
+    sites = sites.filter((it) => it.origin !== origin);
+    messageBack(`${hostOf(origin)} is off the list`, { failed: `Didn’t come back: ${hostOf(origin)}`, back: async () => put(await add(origin)) });
+    if (signal.aborted) return;
+    paint();
+    (list.querySelectorAll("[data-site-off]")[Math.min(at, sites.length - 1)] || opener).focus({ preventScroll: true });
+  });
+}
+
+// ---------- the page ----------
+
+const bar = (slug, end = "") => html`<header class="bar">
+  <a class="btn btn--block btn--lg btn--icon" href="#/p/${enc(slug)}/io" aria-label="Back to Files" data-tip="Back to Files">${icon("arrow-left")}</a>
+  <h1 class="t-display">Delivery</h1><span class="grow"></span>${end}
+</header>`;
+
+// While changes are on their way the page asks again, soon at first and then ever more rarely.
+const FIRST_LOOK = 1500;
+const LOOKS_GROW = 1.6;
+const LAST_LOOK = 60_000;
+
+export async function render(ctx) {
+  const { slug } = ctx.params;
+  const { signal } = ctx;
+  ctx.setTitle("Delivery");
+  setHtml(ctx.root, html`${bar(slug)}<div class="tile bone delivery__bone"></div>`);
+  const loaded = await openProject(ctx, "/deliveries", "/sites");
+  if (!loaded) return;
+  const [project, { data: found }, { data: sites }] = loaded;
+  ctx.setTitle("Delivery", project.name);
+  const manages = may(project.access, "manage");
+  const path = projectPath(slug, "/deliveries");
+  const tags = projectTags(slug, signal);
+
+  setHtml(
+    ctx.root,
+    html`${bar(slug, manages ? html`<button type="button" class="btn btn--primary btn--lg" data-new aria-expanded="false" hidden>${icon("plus")}<span>New</span></button>` : "")}
+      <div class="deliveries"><section class="tile" aria-label="New address" data-another hidden></section><div data-first></div><div class="deliveries" data-all></div>${sitesTile(manages)}</div>`,
+  );
+  const $ = (sel) => ctx.root.querySelector(sel);
+  const opener = $("[data-new]");
+  const another = $("[data-another]");
+
+  let deliveries = [];
+  // what is open in each: its element, its versions, the one that was pressed, the code that was chosen
+  const views = new Map();
+  const drawn = new WeakMap();
+
+  // Draws a part anew only when it says something else, so that what is read, open or focused stays.
+  const draw = (view, name, markup) => {
+    const part = view.root.querySelector(`[data-part="${name}"]`);
+    const text = String(markup);
+    if (drawn.get(part) === text) return;
+    drawn.set(part, text);
+    const held = part.contains(document.activeElement) ? document.activeElement : null;
+    setHtml(part, markup);
+    if (held) ((held.dataset.do && part.querySelector(`[data-do="${CSS.escape(held.dataset.do)}"]`)) || part.querySelector('[aria-pressed="true"]') || view.root.querySelector("[data-copy]")).focus({ preventScroll: true });
+  };
+  const paintPast = (view) => draw(view, "past", pastPart(view, manages));
+  const paint = (view) => {
+    const { delivery, root } = view;
+    const state = stateOf(delivery);
+    root.className = `delivery l-${state.palette}`;
+    root.dataset.state = state.id;
+    root.querySelector(".wave").style.setProperty("--level", state.level);
+    root.querySelector("h2").textContent = delivery.name;
+    root.querySelector('[data-do="more"]')?.setAttribute("aria-label", `More for ${delivery.name}`);
+    draw(view, "when", html`Published ${timeAgo(delivery.published_at)}`);
+    draw(view, "address", addressPart(delivery));
+    draw(view, "state", statePart(delivery, state));
+    draw(view, "act", manages && state.act ? html`<button type="button" class="btn btn--lang btn--lg" data-do="publish">${state.act}</button>` : "");
+    draw(view, "size", sizePart(delivery));
+    draw(view, "oops", state.id === "failed" ? errorBox({ box: true, err: delivery.error }) : "");
+    draw(view, "out", outPart(delivery, project.languages));
+    draw(view, "use", usePart(delivery, project, view.use));
+    paintPast(view);
+  };
+
+  const loadVersions = async (view) => {
+    const { id, version, live_version: live } = view.delivery;
+    view.of = `${version} ${live}`;
+    try {
+      const { data } = await api(`${path}/${enc(id)}/versions`, { signal });
+      if (signal.aborted || view.of !== `${version} ${live}`) return;
+      Object.assign(view, { versions: data, failed: null });
+    } catch (err) {
+      if (signal.aborted) return;
+      // the ones that are there still tell what they told, and are asked for again with the next look
+      if (view.versions) view.of = "";
+      else view.failed = err;
+    }
+    paintPast(view);
+  };
+
+  // Takes in the addresses as the server has them now.
+  const show = (next) => {
+    deliveries = next;
+    const list = $("[data-all]");
+    let lost = false;
+    for (const [id, view] of views) {
+      if (next.some((d) => d.id === id)) continue;
+      lost ||= view.root.contains(document.activeElement);
+      view.root.remove();
+      views.delete(id);
+    }
+    for (const delivery of next) {
+      let view = views.get(delivery.id);
+      if (!view) {
+        view = { root: shell(delivery, manages), versions: null, all: false, open: null, use: "", failed: null, of: "" };
+        views.set(delivery.id, view);
+        list.append(view.root);
+      }
+      view.delivery = delivery;
+      paint(view);
+      if (view.of !== `${delivery.version} ${delivery.live_version}`) loadVersions(view);
+    }
+    list.hidden = !next.length;
+    if (opener) opener.hidden = !next.length;
+    // what they are for needs a package that is not on npm yet, so whoever has none is not asked for one
+    $(".sites").hidden = !sites.length;
+    const first = $("[data-first]");
+    if (next.length) first.replaceChildren();
+    else if (!first.firstElementChild) {
+      setHtml(first, firstTile(manages));
+      play(first.querySelector("[data-play]"), signal);
+    }
+    // the keyboard goes on where the next one is made
+    if (lost) ((next.length ? opener : $('[data-do="make"]')) || $(".bar a")).focus({ preventScroll: true });
+    watch();
+  };
+  const put = (delivery) => show(deliveries.some((d) => d.id === delivery.id) ? deliveries.map((d) => (d.id === delivery.id ? delivery : d)) : [...deliveries, delivery]);
+
+  // ---------- keeping up ----------
+
+  // counts what is done here: an answer that was asked for before it says what was
+  let turn = 0;
+  let wait = FIRST_LOOK;
+  let timer = 0;
+  const reload = async () => {
+    const mine = turn;
+    // without an answer the page stays as it is
+    const res = await api(path, { signal }).catch(() => null);
+    if (res && !signal.aborted && mine === turn) show(res.data);
+  };
+  function watch() {
+    clearTimeout(timer);
+    if (signal.aborted || document.hidden || !deliveries.some((d) => d.pending)) return;
+    timer = setTimeout(async () => {
+      wait = Math.min(wait * LOOKS_GROW, LAST_LOOK);
+      await reload();
+      watch();
+    }, wait);
+  }
+  const watchClosely = () => {
+    wait = FIRST_LOOK;
+    watch();
+  };
+  document.addEventListener("visibilitychange", watchClosely, { signal });
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  ctx.refresh = reload;
+
+  // ---------- what is pressed ----------
+
+  /** Asks the server for something that changes an address, and shows what it is then. `btn` waits for it. */
+  const act = async (btn, { failed, busy = "", work, after = () => {} }) => {
+    turn++;
+    setBusy(btn, true, busy);
+    let done = null;
+    try {
+      done = await work();
+    } catch (err) {
+      if (signal.aborted) return;
+      toastError(err, failed);
+    } finally {
+      turn++;
+    }
+    if (signal.aborted) return;
+    // the button has the focus again before another one can take its place
+    setBusy(btn, false);
+    if (done) {
+      if (done.id) put(done);
+      after(done);
+    } else reload();
+    watchClosely();
+  };
+  const post = (delivery, end) => api(`${path}/${enc(delivery.id)}${end}`, { method: "POST" });
+
+  const drop = (view, btn) =>
+    act(btn, {
+      failed: `Still there: ${view.delivery.name}`,
+      work: () => api(`${path}/${enc(view.delivery.id)}`, { method: "DELETE" }),
+      after: () => {
+        toast(`${view.delivery.name} is deleted`);
+        show(deliveries.filter((d) => d !== view.delivery));
+      },
+    });
+  const openMore = (view, btn) =>
+    openMenu(btn, {
+      align: "end",
+      label: `More for ${view.delivery.name}`,
+      items: [
+        {
+          label: "Replace the address",
+          description: "The old one stops. Every app needs the new one.",
+          icon: "link",
+          ask: "Stop the old one?",
+          onSelect: () =>
+            act(btn, {
+              failed: "The address is the same",
+              work: () => api(`${path}/${enc(view.delivery.id)}`, { method: "PATCH", body: { new_address: true } }),
+              after: () => toast("This is the new address", { detail: "Put it into your apps." }),
+            }),
+        },
+        { label: "Delete", description: "Apps get no texts from it any more.", icon: "trash", danger: true, ask: "Delete it?", onSelect: () => drop(view, btn) },
+      ],
+    });
+
+  const openChange = (view, btn) => {
+    const box = view.root.querySelector("[data-form]");
+    const shut = () => {
+      shutForm(box);
+      btn.setAttribute("aria-expanded", "false");
+      btn.focus({ preventScroll: true });
+    };
+    if (!box.hidden) return shut();
+    btn.setAttribute("aria-expanded", "true");
+    openForm(box, {
+      project,
+      slug,
+      tags,
+      signal,
+      delivery: view.delivery,
+      send: (body) =>
+        api(`${path}/${enc(view.delivery.id)}`, { method: "PATCH", body }).catch((err) => {
+          // the settings are kept also when nothing could be published with them
+          turn++;
+          reload();
+          throw err;
+        }),
+      onCancel: shut,
+      onDone: (changed) => {
+        turn++;
+        shut();
+        if (!changed) return;
+        put(changed);
+        announce("Saved");
+        watchClosely();
+      },
+    });
+  };
+
+  // the form of a new address in `box`, and `shut` for when it is done
+  const openNew = (box, shut) =>
+    openForm(box, {
+      project,
+      slug,
+      tags,
+      signal,
+      // two of one name could not be told apart
+      name: deliveries.some((d) => d.name === FIRST_NAME) ? "" : FIRST_NAME,
+      send: (body) => api(path, { method: "POST", body }),
+      onCancel: shut,
+      onDone: (made) => {
+        shut();
+        arrived(made);
+      },
+    });
+  const arrived = (made) => {
+    turn++;
+    put(made);
+    const { root } = views.get(made.id);
+    root.scrollIntoView({ block: "nearest" });
+    root.querySelector("[data-copy]").focus({ preventScroll: true });
+    announce("The address is live");
+  };
+
+  opener?.addEventListener("click", () => {
+    const shut = () => {
+      shutForm(another);
+      opener.setAttribute("aria-expanded", "false");
+      opener.focus({ preventScroll: true });
+    };
+    if (!another.hidden) return shut();
+    opener.setAttribute("aria-expanded", "true");
+    openNew(another, shut);
+  });
+  $("[data-first]").addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-do]");
+    const box = $("[data-first] [data-form]");
+    const begin = $("[data-begin]");
+    if (btn?.dataset.do === "choose") {
+      begin.hidden = true;
+      openNew(box, () => {
+        shutForm(box);
+        begin.hidden = false;
+        btn.focus({ preventScroll: true });
+      });
+    } else if (btn?.dataset.do === "make") {
+      const oops = begin.querySelector(".oops");
+      showErrorBox(oops, null);
+      setBusy(btn, true, "Making");
+      try {
+        const made = await api(path, { method: "POST", body: {} });
+        if (!signal.aborted) arrived(made);
+      } catch (err) {
+        if (signal.aborted) return;
+        setBusy(btn, false);
+        showErrorBox(oops, err);
+      }
+    }
+  });
+
+  $("[data-all]").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-do]");
+    const view = btn && views.get(btn.closest("[data-id]").dataset.id);
+    if (!view) return;
+    const [what, which] = btn.dataset.do.split(":");
+    const { delivery } = view;
+    if (what === "change") openChange(view, btn);
+    else if (what === "more") openMore(view, btn);
+    else if (what === "publish") act(btn, { failed: "Didn’t publish", busy: "Publishing", work: () => post(delivery, "/publish") });
+    else if (what === "back") act(btn, { failed: "Didn’t come back", work: () => post(delivery, `/versions/${view.open}/live`), after: () => announce(`Version ${view.open} is live`) });
+    else if (what === "use") {
+      view.use = which;
+      draw(view, "use", usePart(delivery, project, which));
+    } else if (what === "version" || what === "older") {
+      if (what === "older") view.all = true;
+      else view.open = view.open === Number(which) ? null : Number(which);
+      paintPast(view);
+      const says = view.root.querySelectorAll(".past__say .grow > *");
+      if (what === "version" && says.length) announce([...says].map((x) => x.textContent).join(", "));
+    } else if (what === "versions") {
+      view.failed = null;
+      paintPast(view);
+      loadVersions(view);
+    }
+  });
+  $("[data-all]").addEventListener("keydown", (e) => {
+    const one = e.target.closest(".past__one");
+    const step = { ArrowLeft: -1, ArrowRight: 1, Home: -Infinity, End: Infinity }[e.key];
+    if (!one || !step) return;
+    e.preventDefault();
+    const all = [...one.parentElement.children];
+    const next = all[Math.max(0, Math.min(all.length - 1, all.indexOf(one) + step))];
+    one.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus();
+  });
+
+  wireSites($(".sites"), { path: projectPath(slug, "/sites"), manages, signal, sites });
+  show(found);
+}

@@ -9,6 +9,7 @@ import docsGithubActions from "../../site/docs/github-actions.md";
 import docsMcp from "../../site/docs/mcp.md";
 import docsAgentSetup from "../../site/docs/agent-setup.md";
 import docsInContextEditing from "../../site/docs/in-context-editing.md";
+import docsDelivery from "../../site/docs/delivery.md";
 import docsRestApi from "../../site/docs/rest-api.md";
 import docsFileFormats from "../../site/docs/file-formats.md";
 import docsAiTranslation from "../../site/docs/ai-translation.md";
@@ -65,6 +66,7 @@ const FILES: Record<string, string> = {
   "docs/mcp.md": docsMcp,
   "docs/agent-setup.md": docsAgentSetup,
   "docs/in-context-editing.md": docsInContextEditing,
+  "docs/delivery.md": docsDelivery,
   "docs/rest-api.md": docsRestApi,
   "docs/file-formats.md": docsFileFormats,
   "docs/ai-translation.md": docsAiTranslation,

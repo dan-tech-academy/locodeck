@@ -1,6 +1,6 @@
 # 0.10.0: comments, notifications, every file format
 
-Status: finished and reviewed, being released. Part of [plan.md](plan.md), with the formats in [formats.md](formats.md).
+Status: live since 2026-12-25, 03:33 UTC. What was checked is under [Record](#record). Part of [plan.md](plan.md), with the formats in [formats.md](formats.md).
 
 ## Done means
 
@@ -72,3 +72,17 @@ Notifications:
 - An import takes `max_length` where the format carries it: `maxwidth` with `size-unit="char"` in XLIFF 1.2, the size restriction module in XLIFF 2.0. An export writes it back.
 - Emails about comments: at most 500 a day stays. Cloudflare allowed this account 1,000 a day on 2026-12-24 (`GET /accounts/{id}/email/sending/limits`), and reset links and login codes take at most 300 of them. Look again before the release.
 - Only the owner of a project can name somebody by their email, and a project key names nobody: a match would tell what they may not know.
+
+## Record
+
+Merged as https://github.com/dan-tech-academy/locodeck/pull/71, deployed as Worker version `4cb07358` on 2026-12-25, 03:33 UTC. The database was exported before `0021`, and the counts of its rows were the same after it.
+
+| Done means | What was seen |
+|---|---|
+| 1 | On the live site, in the API, the CLI, over MCP and in a browser on a computer and a phone: somebody was named, answered, and the thread was resolved. A key that can only read sees no comments |
+| 2 | On the live site: the bell told of the name, the answer, the invite and the texts that wait. An email went out 20 seconds after the comment and was delivered. Who answers before that gets none |
+| 3 | On the live site: 19 formats went out, in and out again unchanged. A YAML file kept its comment and its quotes, and a renamed key took its new name there |
+| 4 | 1,369 tests passed on the commit that was merged. Four isolated reviews, whose findings are fixed. 23 kinds of answers of the live API agree with its OpenAPI document. A freshly installed CLI, MCP with 33 tools. 0.10.0 is the latest in the MCP Registry |
+
+- A test address with a `+` in it, such as `hello+mate10@locodeck.app`, takes no email: Cloudflare answers `routing_unknown_address`. Ask with one that is routed.
+- A key whose name ends in `_ordinal` can still read as an ordinal of i18next after a round trip.

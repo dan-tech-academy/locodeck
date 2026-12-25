@@ -1,6 +1,10 @@
 # 0.11.0: strings delivered to the app, the React package, the comparison
 
-Status: designed. Part of [plan.md](plan.md). The package itself is done on the branch `wt/react`; its `EDITING.md` is the contract for editing on a page.
+Status: the delivery is being released as 0.11.0. The React package waits for npm and goes out as 0.12.0. Part of [plan.md](plan.md).
+
+The package, its page in the docs, its lines in the comparison and its code on the Delivery page are done and reviewed. They were taken out in one commit, "hold back the React package until it is on npm", since nobody can install it yet: the organization `@locodeck` and its token come from the owner. Then: run the workflow `npm`, revert that commit, release. What a site needs for editing in place (`/sites`, `/edit`) is in 0.11.0 already, and the Delivery page shows sites only where one is on the list.
+
+Checked on 2026-12-25 in an app with Next.js 16.5.3 built for production, against a delivery of a local instance: the texts are in the HTML of the server, a change showed there after 59 seconds without a new build, and a text was changed on the page after a sign-in. `packages/react/EDITING.md` is the contract for editing on a page.
 
 ## Done means
 
@@ -27,14 +31,16 @@ Status: designed. Part of [plan.md](plan.md). The package itself is done on the 
 Files stand in R2 under their hash, so an unchanged file is stored once, and a version is a list of names and hashes:
 
 ```
-d/<delivery id>/f/<sha-256>       a file
-d/<delivery id>/v/<number>.json   a version: { version, time, languages, files: { "vi.json": hash } }
-k/<key>                           { delivery, version }: the one that is live
+delivery/d/<delivery id>/f/<sha-256>       a file
+delivery/d/<delivery id>/v/<number>.json   a version: { version, time, languages, files: { "vi.json": hash } }
+delivery/k/<key>                           { delivery, version }: the one that is live
 ```
+
+- They go into the bucket the instance has for its screenshots, under `delivery/`. Nobody who hosts it has to make another one, and the Worker of the address reads nothing outside that prefix.
 
 - Publishing writes files, then the version, then `k/<key>`, so nobody ever sees half a version.
 - The Worker of the address keeps `k/<key>` for 10 seconds and files for good, in the cache of its location.
-- The last 50 versions of the last 90 days can be brought back, and the live one always stays. The hourly job deletes the rest, with the files that no version names any more. A delivery or project that goes takes everything along.
+- The last 50 versions can be brought back, each until 90 days after a newer one replaced it, and the live one always stays. The hourly job deletes the rest, with the files that no version names any more. A delivery or project that goes takes everything along.
 
 ### When it is published
 
@@ -47,7 +53,7 @@ k/<key>                           { delivery, version }: the one that is live
 
 ### Back to an older version
 
-`k/<key>` points to that version, and the delivery is held there: changes are gathered, and nothing goes out until somebody presses Go on. The page shows that in large type, since a text that does not appear is the first thing people will ask about.
+`k/<key>` points to that version, and the delivery is held there: changes are gathered, and nothing goes out until somebody publishes again. There is no `resume` of its own: `publish` goes on with the newest. The page shows that in large type, since a text that does not appear is the first thing people will ask about.
 
 ### API
 
@@ -58,9 +64,8 @@ k/<key>                           { delivery, version }: the one that is live
 | `POST .../deliveries/{id}/publish` | now |
 | `GET .../deliveries/{id}/versions` | number, time, how many files and strings changed, who |
 | `POST .../deliveries/{id}/versions/{number}/live` | brings it back and holds it there |
-| `POST .../deliveries/{id}/resume` | goes on with the newest |
 
-Reading them takes `view`, everything else `manage`. The event `delivery.published` goes to webhooks. CLI: `locodeck delivery` with `list`, `add`, `set`, `publish`, `versions`, `back`, `resume`, `rm`. MCP: `list_deliveries`, `create_delivery`, `publish_delivery`, `bring_back_version`; no tool deletes one.
+Reading them takes `view`, everything else `manage`. The event `delivery.published` goes to webhooks. CLI: `locodeck delivery` with `list`, `add`, `set`, `publish`, `versions`, `back`, `rm`. MCP: `list_deliveries`, `create_delivery`, `publish_delivery`, `bring_back_version`; no tool deletes one.
 
 ### Limits
 
@@ -84,4 +89,4 @@ Reading them takes `view`, everything else `manage`. The event `delivery.publish
 
 ## Deploying
 
-New in the account, as the owner was told: the bucket `locodeck-delivery`, the Worker `locodeck-cdn`, and `cdn.locodeck.app`. The migration only adds.
+New in the account, as the owner was told: the Worker `locodeck-cdn` and `cdn.locodeck.app`. No bucket is made. The migration only adds, the main Worker gets `DELIVERY_URL=https://cdn.locodeck.app`, and `wrangler triggers deploy` turns on the job of each minute.

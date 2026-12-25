@@ -4,7 +4,7 @@ description: Localize translates whole websites with a script, from $25,000 a ye
 heading: locodeck or Localize?
 label: locodeck vs Localize
 summary: String files or a script on your site.
-updated: 2026-12-24
+updated: 2026-12-25
 rival: Localize
 checked: 2026-12-23
 next: /pricing, /docs/quick-start, /compare/simplelocalize
@@ -34,9 +34,9 @@ Pick Localize (localizejs.com) when you want a whole website or web app translat
 | How texts get in | String files, CLI, API or typing | A script on your pages, files, CLI or API |
 | AI translation | Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | Claude, GPT and DeepL, with a quality score |
 | Human translators | No | Yes, billed separately |
-| MCP server | 33 tools | None found in its docs |
+| MCP server | 37 tools | None found in its docs |
 | In-context editing | On texts you mark with `data-lk` | On-Page Editor on your live site |
-| QA | Checks for placeholders, plural forms, braces, spaces and length | A Translation QA step before publishing |
+| QA | 27 kinds of checks, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | A Translation QA step before publishing |
 | Glossary | Every plan, up to 500 words | Yes |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
 | Self-hosting | MIT, on your Cloudflare account | Cloud-based |
@@ -72,4 +72,4 @@ No. locodeck's script works on texts you marked with a key, while Localize finds
 
 ### Does Localize have an MCP server?
 
-Its docs named none on 23 December 2026. locodeck has one with 33 tools.
+Its docs named none on 23 December 2026. locodeck has one with 37 tools.

@@ -15,7 +15,9 @@ const MCP_URL = new URL("/mcp", BASE);
 const ALL_TOOLS = [
   "add_comment",
   "add_language",
+  "bring_back_version",
   "bulk_update",
+  "create_delivery",
   "create_keys",
   "create_project",
   "delete_key",
@@ -27,6 +29,7 @@ const ALL_TOOLS = [
   "import_translations",
   "invite_member",
   "list_comments",
+  "list_deliveries",
   "list_members",
   "list_notifications",
   "list_projects",
@@ -34,6 +37,7 @@ const ALL_TOOLS = [
   "list_translations",
   "list_trash",
   "machine_translate",
+  "publish_delivery",
   "resolve_comment",
   "restore_keys",
   "review_translation",
@@ -130,7 +134,7 @@ test("initialize negotiates the latest protocol and lists every tool for a signe
     assert.equal(typeof t.annotations.readOnlyHint, "boolean", t.name);
   }
   const changing = tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name).sort();
-  assert.deepEqual(changing, ["bulk_update", "delete_key", "invite_member", "set_member_access", "undo_operation", "update_glossary"]);
+  assert.deepEqual(changing, ["bring_back_version", "bulk_update", "delete_key", "invite_member", "set_member_access", "undo_operation", "update_glossary"]);
   await client.close();
 });
 
@@ -1160,6 +1164,53 @@ test("an agent reads what was asked about strings, asks, answers and closes a th
   }
   // the question about the string as a whole is for those who may edit it, or who asked
   assert.match(await toolError(his, "resolve_comment", { project, thread: whole.id }), /forbidden/);
+});
+
+test("an agent puts strings at a public address, publishes them and brings an older version back", async () => {
+  const p = await newProject("mcp-delivery", ["vi"]);
+  await p.write("en", { pay: "Pay" });
+  await p.write("vi", { pay: "Trả" });
+  await p.write("vi", { total: "Tổng" }, "checkout");
+  const { client } = await connect(state.token);
+  const project = p.slug;
+  assert.deepEqual(await ok(client, "list_deliveries", { project }), { data: [] });
+
+  const made = await ok(client, "create_delivery", { project, name: "App", languages: ["vi"], automatic: false });
+  assert.deepEqual([made.name, made.format, made.languages, made.namespaces, made.state, made.automatic, made.version, made.strings], ["App", "json", ["vi"], null, "translated,reviewed", false, 1, 2]);
+  // as the description of the tool says where the files are
+  assert.deepEqual(await (await fetch(`${made.url}/vi.${made.extension}`)).json(), { pay: "Trả" });
+  assert.deepEqual(await (await fetch(`${made.url}/checkout/vi.${made.extension}`)).json(), { total: "Tổng" });
+
+  await p.write("vi", { pay: "Trả tiền" });
+  for (let i = 0; i < 40 && !(await ok(client, "list_deliveries", { project })).data[0].pending; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  const delivery = made.id;
+  const published = await ok(client, "publish_delivery", { project, delivery });
+  assert.deepEqual([published.version, published.pending], [2, false]);
+  const back = await ok(client, "bring_back_version", { project, delivery, version: 1 });
+  assert.deepEqual([back.version, back.live_version, back.held], [2, 1, true]);
+  const one = await ok(client, "list_deliveries", { project, delivery });
+  assert.deepEqual([one.id, one.held, one.versions.map(({ version, live }) => [version, live])], [delivery, true, [[2, false], [1, true]]]);
+  assert.equal((await ok(client, "publish_delivery", { project, delivery })).held, false);
+
+  for (const [name, args, message] of [
+    ["create_delivery", { format: "csv" }, /format must be one of: json, /],
+    ["create_delivery", { state: "translated" }, /state must be one of/],
+    ["create_delivery", { languages: ["fr"] }, /not_found/],
+    ["create_delivery", { tag: "a*b" }, /validation/],
+    ["publish_delivery", { delivery: "none" }, /not_found/],
+    ["bring_back_version", { delivery, version: 9 }, /There is no version 9 any more/],
+    ["bring_back_version", { delivery, version: 0 }, /version must be at least 1/],
+    ["list_deliveries", { delivery: "none" }, /not_found/],
+  ]) {
+    assert.match(await toolError(client, name, { project, ...args }), message, `${name} ${JSON.stringify(args)}`);
+  }
+  const editor = await signUp("mcp-delivery-editor");
+  await joinProject(project, editor, "edit");
+  const { client: theirs } = await connect(editor.token);
+  assert.equal((await ok(theirs, "list_deliveries", { project })).data.length, 1);
+  for (const [name, args] of [["create_delivery", {}], ["publish_delivery", { delivery }], ["bring_back_version", { delivery, version: 1 }]]) {
+    assert.match(await toolError(theirs, name, { project, ...args }), /forbidden/, name);
+  }
 });
 
 test("list_notifications has what is new for a person, and a project key has no such tool", async () => {

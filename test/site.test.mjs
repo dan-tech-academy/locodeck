@@ -20,6 +20,7 @@ const ANSWERS = {
   "/demo": [200, undefined],
   "/demo.html": [307, "/demo"],
   "/device": [302, "/#/device"],
+  "/edit": [302, "/#/edit"],
   "/pricing": [302, "/#/pricing"],
   "/terms": [302, "/#/terms"],
   "/privacy": [302, "/#/privacy"],

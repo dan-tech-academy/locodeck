@@ -332,6 +332,30 @@ locodeck inbox
 
 `keys`, `qa` and `bulk` take `--comments` for the strings with an open thread. All of this needs an instance with version 0.10.0 or newer.
 
+## Deliveries
+
+A [delivery](/docs/delivery) puts strings at a public address, where your app fetches them. Whoever has the address can read them.
+
+```bash
+# every text of the project, or a part of it in another format
+locodeck delivery add Website
+locodeck delivery add Android --format android-xml --lang vi,ja --tag android
+
+# the deliveries of the project, with their addresses
+locodeck delivery
+
+# what was published, an older version back, and on with what the project has now
+locodeck delivery versions Website
+locodeck delivery back 11 Website
+locodeck delivery publish Website
+```
+
+A delivery goes by its name, its ID or its address, and with one delivery you can leave that out. `set` changes one with the flags of `add` and `--name`, where `all` takes a limit away, as in `--lang all`. `--manual` publishes only when you say so, and `--automatic` goes back to every change.
+
+`delivery rm` and `delivery set --new-address` end an address that apps may use, so they ask first. Without a terminal, they want `--yes`.
+
+`locodeck sites` lists the sites that show the strings of the project. `sites add https://example.com` and `sites rm https://example.com` change the list. Changing a delivery or this list takes the right to [manage the project](/docs/teams#what-members-can-do). All of this needs an instance with version 0.11.0 or newer.
+
 ## Glossary
 
 Terms that have one translation everywhere, or none at all, belong in the project's glossary. AI translation follows it.
@@ -401,6 +425,13 @@ Both need an instance with version 0.6.0 or newer.
 | `comment --resolve <id>` | Close a thread. `--reopen` opens it again, and `--delete` deletes a comment. |
 | `inbox` | List what is new for you in all your projects. `--all` adds what you have read. |
 | `inbox read <id>` | Mark something as read, or with `--all` everything that `inbox` showed you last. What came after that stays unread. |
+| `delivery` | List the [deliveries](#deliveries), each with its address, its version and what was left out |
+| `delivery add Website` | Put strings at a public address. `--format`, `--lang`, `--namespace`, `--tag`, `--state` and `--manual` say which and how. |
+| `delivery set Website --lang all` | Change a delivery. `--name` renames it, and `--new-address` gives it another address. |
+| `delivery publish` | Publish what the project has now |
+| `delivery versions` | List what was published. `delivery back 11` shows version 11 again. |
+| `delivery rm Website` | Delete a delivery and end its address |
+| `sites` | List the sites that show the strings. `sites add` and `sites rm` take an address. |
 | `shot home.title --file home.png` | Attach a screenshot to a key |
 | `shots home.title` | List the screenshots of a key |
 | `webhooks list` | List webhooks. `add`, `delete`, `test` and `deliveries` do the rest. |
@@ -421,7 +452,7 @@ These work with every command.
 | `--base-url` | `LOCODECK_BASE_URL` | The instance |
 | `--json` | none | Print the result as JSON |
 
-Several tags, languages, keys, checks or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members`, `invite` and `comment`, which stop there too.
+Several tags, languages, keys, checks or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members`, `invite`, `comment` and `delivery`, which stop there too.
 
 ## Which credential is used
 
@@ -432,7 +463,7 @@ The CLI takes the first of these it finds:
 3. A key saved for this project on this instance.
 4. The saved login.
 
-`projects`, `settings`, `members`, `invite`, `inbox` and the `memory` commands for files act for your account, so they use the login even where a project key is saved. So do `comments` and `comment` where your login opens the project, because a key has no name and names nobody. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
+`projects`, `settings`, `members`, `invite`, `inbox` and the `memory` commands for files act for your account, so they use the login even where a project key is saved. So do `comments` and `comment` where your login opens the project, because a key has no name and names nobody. `translate`, `undo`, `trash`, `delivery` and `sites` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
 
 ## Which instance it goes to
 

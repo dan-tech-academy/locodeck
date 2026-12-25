@@ -1693,7 +1693,7 @@ test("rows taken ahead go back to the day they came from, and the request is hel
   const waiting = await Promise.race([held[0].then(() => "over"), new Promise((resolve) => setTimeout(resolve, 20, "held"))]);
   assert.deepEqual([held.length, waiting], [1, "held"], "it would end when its client leaves, and nobody gave the rows back");
 
-  meter.add(12);
+  meter.add(12, "");
   meter.finish();
   await Promise.all(held);
   assert.deepEqual(used(), [["2026-03-01", "rows", 12], ["2026-03-01", "rows:user:one", 12]]);
