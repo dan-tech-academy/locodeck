@@ -22,7 +22,8 @@ export type KeyFilter = {
   // somebody asked something about the string that is still open
   comments?: "open" | null;
   // the IDs of the languages that search, states, missing and comments look at; without them, comments
-  // looks at every language. What is asked about the string as a whole counts whatever the languages.
+  // looks at every language. What is asked about the string as a whole or about its base text counts
+  // whatever the languages: every other text is made from that one.
   languages?: string[];
   // these strings only, by their IDs
   ids?: string[];
@@ -120,7 +121,10 @@ function inStates(states: State[], languages: string[]): Sql {
 export const OPEN_THREAD = raw("oc.thread_id IS NULL AND oc.resolved_at IS NULL");
 
 function hasOpenThread(projectId: string, languages: string[] | undefined): Sql {
-  const about = languages ? sql`(oc.language_id IS NULL OR oc.language_id IN ${inList(languages)})` : sql`true`;
+  const about = languages
+    ? sql`(oc.language_id IS NULL OR oc.language_id IN ${inList(languages)}
+        OR oc.language_id = (SELECT id FROM languages WHERE project_id = ${projectId} AND is_base = 1))`
+    : sql`true`;
   return sql`k.id IN (SELECT oc.key_id FROM comments oc WHERE oc.project_id = ${projectId} AND ${OPEN_THREAD} AND ${about})`;
 }
 

@@ -1963,7 +1963,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "language; null when the base text does not exist.",
         ),
       },
-      comments: { ...COUNT, description: `${OPEN_THREADS} on the key about this language or about it as a whole. Not there for a project API key that only reads.` },
+      comments: { ...COUNT, description: `${OPEN_THREADS} on the key about this language, about the base language or about it as a whole. Not there for a project API key that only reads.` },
       issues: ISSUES,
     },
   },
@@ -2004,7 +2004,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       comments: {
         type: "object",
-        description: `${OPEN_THREADS} on the key: by the tag of each requested language, and under an empty name those about the key as a whole. Not there for a project API key that only reads.`,
+        description: `${OPEN_THREADS} on the key: by the tag of each requested language, and under an empty name those about the key as a whole, with those about the base language when that is not requested. Not there for a project API key that only reads.`,
         additionalProperties: COUNT,
       },
       issues: {
@@ -3941,8 +3941,8 @@ const parameters: Record<ParameterName, JsonObject> = {
     in: "query",
     required: false,
     description: text(
-      "open keeps only keys with an open thread of comments: about one of the languages that the request is for, or about",
-      "the key as a whole. A request without a language looks at all of them. A project API key that only reads gets 403.",
+      "open keeps only keys with an open thread of comments: about one of the languages that the request is for, about the base",
+      "language, or about the key as a whole. A request without a language looks at all of them. A project API key that only reads gets 403.",
     ),
     schema: { type: "string", enum: ["open"] },
   },
