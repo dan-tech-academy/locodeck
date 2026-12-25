@@ -13,7 +13,7 @@ export const KINDS: Record<Kind, { name: string; palette: string; pages: string[
     name: "Docs",
     palette: "sky",
     pages: [
-      "quick-start", "cli", "mobile-files", "github-actions", "mcp", "agent-setup", "in-context-editing", "delivery", "rest-api",
+      "quick-start", "cli", "mobile-files", "github-actions", "mcp", "agent-setup", "in-context-editing", "delivery", "react", "rest-api",
       "file-formats", "ai-translation", "translation-memory", "glossary", "review-and-qa", "comments", "bulk-actions", "webhooks", "teams", "plans-and-limits", "support", "self-hosting",
     ],
   },
@@ -40,6 +40,7 @@ const LOOKS: Record<string, [palette: string, shape: string, sign: string]> = {
   "/docs/agent-setup": ["pink", "flower", "sparkle"],
   "/docs/in-context-editing": ["coral", "cookie4", "cursor"],
   "/docs/delivery": ["violet", "burst", "globe"],
+  "/docs/react": ["sky", "gem", "plug"],
   "/docs/rest-api": ["sky", "pentagon", "code"],
   "/docs/file-formats": ["lime", "cookie7", "file-text"],
   "/docs/ai-translation": ["mint", "sunny", "sparkle"],

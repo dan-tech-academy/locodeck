@@ -67,7 +67,7 @@ document.querySelector("h1").textContent = text("home.title");
 ```
 
 - Keep a copy of the files in your app, as [`locodeck pull`](/docs/cli#pull) writes them, for a phone or a server that cannot reach the address.
-- A text with a `{name}` or a plural is an [ICU message](/docs/file-formats#plurals). The i18n library of your app fills it in.
+- A text with a `{name}` or a plural is an [ICU message](/docs/file-formats#plurals-and-placeholders). The i18n library of your app fills it in.
 
 ## How fast a change arrives
 
