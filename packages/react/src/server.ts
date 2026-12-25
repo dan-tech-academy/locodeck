@@ -60,7 +60,7 @@ async function request(address: string, revalidate: number): Promise<Strings | u
   const last = kept.get(address);
   const load = async (): Promise<Kept> => {
     const headers: Record<string, string> = !inApp && last?.etag ? { "if-none-match": last.etag } : {};
-    // The signal ends the connection too. With one, Next.js would ask again for each part of a page.
+    // The signal ends the connection too. To Next.js, one means that each part of a page asks for itself.
     const answer = await fetch(address, { headers, ...(onNext() ? { next: { revalidate } } : { signal: AbortSignal.timeout(PATIENCE) }) } as RequestInit);
     if (answer.status === 304 && last) return { ...last, at: now() };
     if (answer.status === 404) return { at: now(), etag: null };
