@@ -39,7 +39,7 @@ import { FORMAT_IDS, fileFormat, fromBase64, hasOwnWords, mayBePlurals, sameInFi
 import type { FileData, FileFormat, FileStrings, IsPlural, ProjectString, Written } from "../formats/index.ts";
 import { checkDepth } from "../formats/json.ts";
 import { sameTag } from "../formats/types.ts";
-import { hasCases } from "../mobile/shared.ts";
+import { isPluralText } from "../mobile/shared.ts";
 import { findNames, keysWhere, namesField, parseStates, type KeyFilter, type State } from "../filters.ts";
 import { checkTagRoom, parseTagFilter, tagsField } from "../key-tags.ts";
 import { approvedFor } from "../memory/fill.ts";
@@ -142,14 +142,14 @@ async function readFile(db: D1Database, projectId: string, namespace: string, fo
   const file = await format.read(data, language, base.tag);
   const names = mayBePlurals(format, file);
   const plurals = new Set<string>();
-  for (let i = 0; i < names.length; i += 5000) {
-    const { results } = await sql`SELECT k.key, t.text FROM json_each(${JSON.stringify(names.slice(i, i + 5000))}) j
+  for (let i = 0; i < names.length; i += 1000) {
+    const { results } = await sql`SELECT k.key, t.text FROM json_each(${JSON.stringify(names.slice(i, i + 1000))}) j
         CROSS JOIN keys k ON k.project_id = ${projectId} AND k.namespace = ${namespace} AND k.key = j.value
         CROSS JOIN translations t ON t.key_id = k.id AND t.language_id = ${base.id}
         WHERE NOT EXISTS (SELECT 1 FROM keys o WHERE o.project_id = k.project_id AND o.namespace = k.namespace AND o.key = k.key || '_other')`
       .on(db)
       .all<{ key: string; text: string }>();
-    for (const { key, text } of results) if (hasCases(text)) plurals.add(key);
+    for (const { key, text } of results) if (isPluralText(text)) plurals.add(key);
   }
   if (!plurals.size) return { file };
   const isPlural = (key: string) => plurals.has(key);

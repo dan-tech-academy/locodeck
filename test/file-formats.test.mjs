@@ -207,6 +207,27 @@ test("i18next and Rails: a plural without a text in a language leaves the string
   assert.equal((await write("rails-yaml", rails, { en: { files, "files.one": "a file", "files.other": "files" }, de: { "files.one": "Datei", "files.other": "Dateien" } }, ["de"])).data, rails);
 });
 
+test("i18next and Rails: a plural that an export leaves out keeps its forms, also once strings with their names are deleted", async () => {
+  const file = '{\n  "files_one": "{{count}} file",\n  "files_other": "{{count}} files",\n  "hi": "Hi"\n}\n';
+  const old = gone("files_one", "files_other");
+  assert.equal((await write("i18next", file, { en: { hi: "Hi" } }, ["en"], old)).data, file);
+  assert.equal((await write("i18next", file, { en: { files: "", hi: "Hi" } }, ["en"], gone("files_other"))).data, file);
+  const rails = 'en:\n  files:\n    one: "a file"\n    other: "files"\n  hi: "Hi"\n';
+  assert.equal((await write("rails-yaml", rails, { en: { hi: "Hi" } }, ["en"], gone("files.one", "files.other"))).data, rails);
+  // and it goes as a whole once it is deleted itself
+  assert.deepEqual(JSON.parse((await write("i18next", file, { en: { hi: "Hi" } }, ["en"], gone("files", "files_other"))).data), { hi: "Hi" });
+});
+
+test("i18next: a file with many names that end in _other is read in a moment", async () => {
+  const names = Array.from({ length: 20_000 }, (_, i) => [`k${i}_other`, "Text"]);
+  const others = Array.from({ length: 20_000 }, (_, i) => [`k${i}${i % 2 ? "_title" : "0title"}`, "Text"]);
+  const started = Date.now();
+  const { texts } = await read("i18next", JSON.stringify(Object.fromEntries([...names, ...others])), "vi");
+  assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+  // k1_title stands beside k1_other, so that one is a string of its own
+  assert.deepEqual([texts.k0, texts.k0_other, texts.k1, texts.k1_other], ["{count, plural, other {Text}}", undefined, undefined, "Text"]);
+});
+
 test("i18next: what the first file says stays in the second one", async () => {
   // i18next shows cart_zero for the number 0, and read again it would be a form of the plural
   const cart = { cart: "{count, plural, one {# item} other {# items}}", cart_zero: "Your cart is empty" };
@@ -550,11 +571,11 @@ test("po: the number of a plural is a # here, and a message that gettext has no 
   const theirs = await write("po", null, { en: texts, vi }, ["vi"]);
   assert.deepEqual([theirs.reasons, (await read("po", theirs.data, "vi")).texts], [{}, vi]);
   assert.deepEqual((await read("po", (await write("po", theirs.data, { en: texts, vi: { ...vi, zero: texts.zero } }, ["vi"])).data, "vi")).texts, { ...vi, zero: texts.zero });
-  // the number has a name in the code, there are several, or a quote before it would hide it
   // a msgid_plural that is only a name, as one gets whose string has no text in the base language
   const nameless = await write("po", null, { en: { cats: "" }, de: { cats: "{count, plural, one {# Katze} other {# Katzen}}" } }, ["de"]);
   once(nameless.data, 'msgid_plural "cats"\nmsgstr[0] "%d Katze"');
   assert.equal((await read("po", nameless.data, "de")).texts.cats, "{count, plural, one {# Katze} other {# Katzen}}");
+  // the number has a name in the code, there are several, or a quote before it would hide it
   const kept = async (one, other) => (await read("po", `msgid "k"\nmsgid_plural "${other}"\nmsgstr[0] "${one}"\nmsgstr[1] "${other}"\n`)).texts.k;
   assert.equal(await kept("%(n)d bed", "%(n)d beds"), "{count, plural, one {%(n)d bed} other {%(n)d beds}}");
   assert.equal(await kept("%d bed in %d", "%d beds in %d"), "{count, plural, one {%d bed in %d} other {%d beds in %d}}");

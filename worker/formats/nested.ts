@@ -64,14 +64,12 @@ const AGAIN = "is in the file more than once, and the last one counts";
 // or other in the group files, and this settles which one stands there.
 type Known = {
   isKey: (key: string) => boolean;
-  // also of one that somebody deleted: its text is not to become a plural
-  wasKey: (key: string) => boolean;
   // the plurals with a text in the language, by how the names of their forms begin
   stems: ReadonlyMap<string, string>;
 };
-const NOTHING: Known = { isKey: () => false, wasKey: () => false, stems: new Map() };
+const NOTHING: Known = { isKey: () => false, stems: new Map() };
 
-function stringsOf(root: Value, dialect: Dialect, language: string, { isKey, wasKey, stems }: Known = NOTHING): Strings {
+function stringsOf(root: Value, dialect: Dialect, language: string, { isKey, stems }: Known = NOTHING): Strings {
   const { notation } = dialect;
   const units = new Map<string, Unit>();
   const reasons = new Map<string, string>();
@@ -112,14 +110,25 @@ function stringsOf(root: Value, dialect: Dialect, language: string, { isKey, was
       found.get(base)!.set(category, { value: member.value, member });
     }
     const all = new Map<string, { key: string; kind: Unit["kind"]; parts: Map<string, Part> }>();
+    let sorted: string[] | undefined;
+    // Whether another name than `base`_other begins like it. In order they stand together.
+    const hasBeside = (base: string): boolean => {
+      sorted ??= [...names.keys()].sort();
+      let [low, high] = [0, sorted.length];
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (sorted[middle] < `${base}_`) low = middle + 1;
+        else high = middle;
+      }
+      return sorted.slice(low, low + 2).some((name) => name.startsWith(`${base}_`) && name !== `${base}_other`);
+    };
     const isPlural = (base: string, parts: Map<string, Part>): boolean => {
       const other = parts.get("other")?.value.text;
       if (other === undefined || [...parts.values()].some((part) => part.value.text === undefined)) return false;
-      if (wasKey(`${prefix}${base}_other`) && !stems.has(prefix + base)) return false;
+      if (isKey(`${prefix}${base}_other`) && !stems.has(prefix + base)) return false;
       if (parts.size > 1 || base.endsWith(ORDINAL_END) || isKey(prefix + base) || /\{\{-?\s*count\b/.test(other)) return true;
       // Alone it is a plural in a language with one form, unless it is the last of a row: reason_spam, reason_other
-      const beside = [...names.keys()].some((name) => name.startsWith(`${base}_`) && name !== `${base}_other`);
-      return !beside && [...formsOf(language).cardinal.keys()].join() === "other";
+      return [...formsOf(language).cardinal.keys()].join() === "other" && !hasBeside(base);
     };
     const taken = (name: string) => names.get(name)?.value.text !== undefined;
     for (const [base, parts] of found) {
@@ -141,7 +150,7 @@ function stringsOf(root: Value, dialect: Dialect, language: string, { isKey, was
   const isPluralGroup = (key: string, members: Member[]) =>
     members.some((m) => m.name === "other") &&
     members.every((m) => QUANTITIES.includes(m.name) && m.value.text !== undefined) &&
-    !(wasKey(`${key}.other`) && !stems.has(key));
+    !(isKey(`${key}.other`) && !stems.has(key));
 
   const visit = (value: Value, key: string, member: Member | null, group: Value, inList: boolean) => {
     known.add(key);
@@ -228,7 +237,7 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
   }
   const stems = stemsOf(dialect, task);
   const isKey = (key: string) => strings.has(key);
-  const { units, reasons, known, places } = stringsOf(root, dialect, language, { isKey, wasKey: (key) => isKey(key) || task.deleted.has(key), stems });
+  const { units, reasons, known, places } = stringsOf(root, dialect, language, { isKey, stems });
   const changes: Changes = { texts: new Map(), gone: new Set(), added: [], appended: [] };
   const leftOut: LeftOut[] = [];
   const leave = (key: string, reason: string) => leftOut.push({ key, language, reason });

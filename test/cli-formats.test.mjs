@@ -286,6 +286,30 @@ test("i18next: one form alone is the plural that the project has", async () => {
   assert.equal(JSON.parse(app.read("locales/vi.json")).item_other, "Mục");
 });
 
+test("i18next: a select and an ordinal are no plural that one form alone could belong to", async () => {
+  const p = await project("cli-i18next-select");
+  const [title, day] = ["{gender, select, male {Mr} other {Mx}}", "{count, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}"];
+  await p.set("en", { title, day });
+  const data = '{\n  "title_male": "Mr",\n  "title_other": "Mx",\n  "day_other": "Another day"\n}\n';
+  const app = folder(p, { "locales/en.json": data });
+  await app.works("push", "--format", "i18next", "--lang", "en");
+  assert.deepEqual(await p.texts("en"), { title, day, title_male: "Mr", title_other: "Mx", day_other: "Another day" });
+});
+
+test("i18next: a pull of a part takes no plural out of the files once the old strings are deleted", async () => {
+  const p = await project("cli-i18next-part");
+  const file = (one, other, hi) => `{\n  "files_one": "{{count}} ${one}",\n  "files_other": "{{count}} ${other}",\n  "hi": "${hi}"\n}\n`;
+  const [en, vi] = [file("file", "files", "Hi"), file("tệp", "tệp", "Chào")];
+  const app = folder(p, { "locales/en.json": en, "locales/vi.json": vi });
+  for (const format of ["json", "i18next"]) await app.works("push", "--format", format);
+  for (const key of ["files_one", "files_other"]) await p.remove(key);
+  await api(`/v1/projects/${p.slug}/keys/hi`, { method: "PATCH", body: { tags: ["app"] } });
+  for (const only of [["--tag", "app"], []]) {
+    await app.works("pull", "--format", "i18next", ...only);
+    assert.deepEqual([app.read("locales/en.json"), app.read("locales/vi.json")], [en, vi]);
+  }
+});
+
 test("i18next: the files of other namespaces, and one file for each language", async () => {
   const p = await project("cli-i18next-names");
   // the name that i18next itself gives a namespace when the app names none
