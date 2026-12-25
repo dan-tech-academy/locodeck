@@ -9,7 +9,7 @@
 import type { Context } from "hono";
 import type { Actor } from "./auth.ts";
 import { limitedAddress } from "./client-address.ts";
-import { NoMoney, costsNothing, frontierModels, mostWritten, usageOf, type FrontierModel } from "./frontier.ts";
+import { frontierModels, mayBePaid, mostWritten, usageOf, type FrontierModel } from "./frontier.ts";
 import { TooLate, type TranslationAi } from "./translate.ts";
 import type { Bindings, RateLimiter, Variables } from "./types.ts";
 import { ApiError } from "./util.ts";
@@ -319,7 +319,7 @@ export async function spendMt<T>(
     const most = mostOf(price, args[1]);
     const parts = reservation.limits.map(({ metric, limit }) => ({ metric, limit: limit * FRONTIER_PART }));
     const { results } = await addToday(env.DB, parts, most, new Date(reservation.day)).all();
-    if (!results.length) throw new NoMoney("too little is left of a daily limit");
+    if (!results.length) throw new Error("too little is left of a daily limit");
     // one that does not say what it cost is taken to have cost the most
     let chars = most;
     try {
@@ -328,7 +328,7 @@ export async function spendMt<T>(
       if (used) chars = asChars(inGemma(price, used));
       return result;
     } catch (e) {
-      if (costsNothing(e)) chars = 0;
+      if (!mayBePaid(e)) chars = 0;
       throw e;
     } finally {
       await correctMt(env, reservation, chars - most);

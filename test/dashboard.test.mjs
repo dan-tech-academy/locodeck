@@ -1530,6 +1530,9 @@ test("Privacy names the makers whose models read what AI translates, and no othe
   assert.match(without, /The model runs at Cloudflare, which trains no AI on them/);
   assert.match(one, /A model of OpenAI reads all of this but the pictures, of which it gets a short description/);
   assert.match(all, /A model of Anthropic, OpenAI or Google reads all of this/);
+  // Google turns its cache off for a whole account at most, not for a request
+  assert.match(all, /A cache may hold it for up to 24 hours/);
+  assert.doesNotMatch(without, /cache/);
 });
 
 test("every view loads in Node and has an entry point", async () => {

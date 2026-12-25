@@ -1,6 +1,6 @@
 // Machine translation: what the model is asked, and which of its answers an app can show.
 import { termsIn } from "../public/js/terms.js";
-import { NoAnswer, NoMoney, askFrontier, type FrontierModel } from "./frontier.ts";
+import { GatewayShut, NoAnswer, askFrontier, type FrontierModel } from "./frontier.ts";
 import { CATEGORIES, messageBlocks, selectPlural, showing, type Block } from "./icu.ts";
 import { compareKeys } from "./near.ts";
 import { PRINTF, formsOf, printfArgs, printfIn, qaPair } from "./qa.ts";
@@ -996,8 +996,8 @@ export async function translateTexts(ai: TranslationAi, jobs: Job[], context: Tr
 
   const better = new Map<Piece, string>();
   const read = new Map<Job, Omit<Read, "model">>();
-  // the pieces whose draft a frontier model let stand, or changed into what an app can show, and which one
-  const settled = new Map<Piece, FrontierModel>();
+  // the pieces whose draft a model let stand, or changed into what an app can show, and which one
+  const settled = new Map<Piece, string>();
   const frontier = ai.frontier ?? [];
   const down = new Set<FrontierModel>();
   // a frontier model looks at every draft, Gemma only where there is more to read than it had for the draft
@@ -1019,23 +1019,20 @@ export async function translateTexts(ai: TranslationAi, jobs: Job[], context: Tr
       if (!looker) return;
       // the credits of the gateway may have run out: whoever runs the instance has to hear of it, and the rest
       // of the texts need not find it out one by one
-      for (const model of e instanceof NoMoney ? frontier : e instanceof NoAnswer ? [] : [looker]) down.add(model);
+      for (const model of e instanceof GatewayShut ? frontier : e instanceof NoAnswer ? [] : [looker]) down.add(model);
       why = e instanceof Error ? e.message : String(e);
     }
-    const left: Ask[] = [];
-    for (const [i, ask] of call.entries()) {
-      const { piece } = ask;
-      const it = said[i];
-      if (!it && looker) {
-        left.push(ask);
-        continue;
-      }
+    // the next model gets a plural whole, since another one chooses other words for the same thing
+    const missing = new Set(looker ? call.flatMap(({ piece }, i) => (said[i] ? [] : [piece.job])) : []);
+    const left = call.filter(({ piece }) => missing.has(piece.job));
+    for (const [i, { piece }] of call.entries()) {
+      if (missing.has(piece.job)) continue;
       read.set(piece.job, reads[i]);
-      const { text, means } = it ?? { text: "", means: "" };
+      const { text, means } = said[i] ?? { text: "", means: "" };
       const answer = withoutQuotes(piece, piece.text.includes('"') ? text : text.replace(LAST_QUOTE, "$1"));
       if (answer && (isLeftAsItWas(piece, answer, means, context) || faultOf(piece, answer, context) || doubt(piece, answer, context))) continue;
       if (answer) better.set(piece, answer);
-      if (looker) settled.set(piece, looker);
+      settled.set(piece, looker?.id ?? MODEL);
     }
     if (!left.length || !looker) return;
     console.error(`${looker.id} did not look at ${left.length} translations: ${why}`);
@@ -1098,12 +1095,12 @@ export async function translateTexts(ai: TranslationAi, jobs: Job[], context: Tr
 
   return plans.map((plan, i) => {
     const pieces = plan?.pieces.filter((piece) => hasWords(piece.text)) ?? [];
-    // the forms of a plural speak of a thing in the same words, so they change together or not at all
+    // the forms of a plural speak of a thing in the same words, so they change together, by one model, or not at all
     const changed = pieces.filter((piece) => better.has(piece)).length;
-    const improved = changed && changed === pieces.length && built(i, new Map([...answers, ...better]));
+    const [by, ...others] = new Set(pieces.map((piece) => settled.get(piece)));
+    const improved = changed && changed === pieces.length && !others.length && built(i, new Map([...answers, ...better]));
     // whoever wanted another text than the one that is stored did not have the last word
-    const isSettled = pieces.length && pieces.every((piece) => settled.has(piece)) && (improved || !changed);
-    const model = isSettled ? settled.get(pieces[0])!.id : hasWords(jobs[i].text) ? MODEL : null;
+    const model = by && !others.length && (improved || !changed) ? by : hasWords(jobs[i].text) ? MODEL : null;
     return { text: improved || built(i, answers), read: { model, ...(read.get(jobs[i]) ?? { pictures: 0, near: [], earlier: false, memory: 0 }) } };
   });
 }

@@ -26,6 +26,7 @@ import {
   reserveCredits,
   wordsAccount,
 } from "../worker/plans.ts";
+import { translateTexts } from "../worker/translate.ts";
 import { MAX_SLUG_LENGTH, sha256hex, slugify, slugsFor, toItsEnd } from "../worker/util.ts";
 import { checkWebhookUrl } from "../worker/webhook-url.ts";
 import { slugify as slugifyInDashboard } from "../public/js/ui/dom.js";
@@ -1490,6 +1491,35 @@ test("machine translation gives back the credits it holds when the day's charact
   assert.deepEqual(machineCells(db), {});
 });
 
+test("a translate call tells the Worker of each call to a frontier model, whose cost is known when it ends", { skip: NO_ROUTE }, async () => {
+  const kept = async (settings) => {
+    const db = database();
+    translatable(db);
+    let asked = 0;
+    const drafts = model();
+    const run = async (id, input, ...more) => {
+      if (!id.startsWith("anthropic/")) return drafts.run(id, input, ...more);
+      asked++;
+      const translations = JSON.parse(input.messages[0].content).texts.map(({ n }) => ({ n, means: "x", text: "xong" }));
+      return { content: [{ type: "text", text: JSON.stringify({ translations }) }], stop_reason: "end_turn", usage: { input_tokens: 800, output_tokens: 80 } };
+    };
+    const background = [];
+    const res = await mounted("/v1/projects", routeModules.transferRoutes).request(
+      "/v1/projects/core/translate",
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ language: "vi" }) },
+      { ...BILLING, ...settings, DB: db, AI: { run } },
+      { waitUntil: (work) => background.push(work), passThroughOnException() {} },
+    );
+    assert.equal(res.status, 200);
+    await Promise.all(background);
+    assert.deepEqual(Object.keys(machineCells(db)), ["a", "b", "c"]);
+    return { asked, background: background.length };
+  };
+  const without = await kept({});
+  const { asked, background } = await kept({ AI_GATEWAY: "main" });
+  assert.deepEqual([without.asked, asked > 0, background - without.background], [0, true, asked]);
+});
+
 test("machine translation gives back every credit when a database error after the model stops it before storing", { skip: NO_ROUTE }, async () => {
   // the day's characters cannot be read again once the model translated every string: nothing is
   // stored, so no credit is spent, while the characters sent to the model stay counted
@@ -1780,6 +1810,7 @@ test("a call to Claude that nobody waits for any more counts, and one that the g
   const late = await ask("one", "anthropic/claude-sonnet-5.6", never);
   assert.ok(late > 25_000 && late < 30_000, `${late}: about 1,000 tokens read and all that it may write`);
   assert.equal(await ask("two", "anthropic/claude-sonnet-5.6", async () => { throw new Error("2021: Insufficient balance"); }), 10);
+  assert.equal(await ask("two", "anthropic/claude-sonnet-5.6", async () => { throw new Error("Spending limit exceeded"); }), 20, "a policy gives no number");
   assert.equal(await ask("three", "@cf/google/gemma-4-26b-a4b-it", never), 10);
   assert.equal(await ask("four", "anthropic/claude-sonnet-5.6", async () => ({ content: [] })), late, "an answer that does not say what it cost");
   assert.equal(await ask("six", "anthropic/claude-sonnet-5.6", async () => { throw new Error("Network connection lost."); }), late, "the work may have been done");
@@ -1809,6 +1840,22 @@ test("each frontier model counts at its own price, by its own word for what it r
   assert.equal(await cost("two", "google/gemini-4-hydrogen", { usageMetadata: { promptTokenCount: 800, candidatesTokenCount: 20, totalTokenCount: 880 } }), (15 * 800 + 75 * 80) / 8);
   env.AI_MODELS = "openai/gpt-6-luna 0.1/0.5";
   assert.equal(await cost("three", "openai/gpt-6-luna", { usage: { input_tokens: 800, output_tokens: 80 } }), (800 + 5 * 80) / 8);
+});
+
+test("where too little of a day is left for a dear model, a cheap one behind it has the last word", { skip: NO_SQLITE }, async (t) => {
+  t.mock.method(console, "error", () => {});
+  const [CLAUDE, LUNA] = ["anthropic/claude-sonnet-5.6", "openai/gpt-6-luna"];
+  const env = { DB: database(), ACCOUNT_MT_DAILY_CHAR_LIMIT: 60_000, AI_GATEWAY: "main", AI_MODELS: `${CLAUDE} 2/10, ${LUNA} 0.1/0.5` };
+  const asked = [];
+  env.AI = { run: async (model, input) => {
+    asked.push(model);
+    const said = JSON.parse(model === LUNA ? input.input : input.messages.at(-1).content);
+    const text = JSON.stringify({ translations: [{ n: (said.texts ?? said)[0].n, means: "x", text: model === LUNA ? "Đặt" : "Sách" }] });
+    if (model !== LUNA) return { choices: [{ message: { content: text } }] };
+    return { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 800, output_tokens: 80 } };
+  } };
+  const [{ text, read }] = await spendMt(env, await reserveMt(env, "one", 4), (ai) => translateTexts(ai, [{ key: "a", about: "", text: "Book" }], { source: "en", target: "vi", about: "", terms: [] }));
+  assert.deepEqual([text, read.model, asked.includes(CLAUDE)], ["Đặt", LUNA, false]);
 });
 
 test("a limit of 0 turns machine translation off, and the error names the setting", { skip: NO_SQLITE }, async () => {

@@ -91,16 +91,16 @@ export function frontierModels(env: Pick<Bindings, "AI_GATEWAY" | "AI_MODELS">):
   if (!env.AI_GATEWAY) return [];
   const setting = String(env.AI_MODELS ?? "").trim() || DEFAULT_MODELS;
   const wrong: string[] = [];
-  const models = setting.split(",").flatMap((entry): FrontierModel[] => {
-    const [, id, maker, read, written] = ENTRY.exec(entry.trim()) ?? [];
-    // without a price the daily limits would not bound the bill
-    if (Number(read) > 0 && Number(written) > 0) return [{ id, maker: maker as Maker, read: Number(read), written: Number(written) }];
-    wrong.push(entry.trim());
-    return [];
-  });
+  const models: FrontierModel[] = [];
+  for (const entry of setting.split(",").map((it) => it.trim()).filter(Boolean)) {
+    const [, id, maker, read, written] = ENTRY.exec(entry) ?? [];
+    // without a price the daily limits would not bound the bill, and nobody asks a model again that had nothing to say
+    if (Number(read) > 0 && Number(written) > 0 && !models.some((model) => model.id === id)) models.push({ id, maker: maker as Maker, read: Number(read), written: Number(written) });
+    else wrong.push(entry);
+  }
   if (wrong.length && toldOf !== setting) {
     toldOf = setting;
-    console.error(`AI_MODELS: left out ${wrong.map((entry) => `"${entry}"`).join(", ")}. An entry is a model of anthropic, openai or google and its price, such as "anthropic/claude-sonnet-5.6 2/10".`);
+    console.error(`AI_MODELS: left out ${wrong.map((entry) => `"${entry}"`).join(", ")}. An entry is another model of anthropic, openai or google and its price, such as "anthropic/claude-sonnet-5.6 2/10".`);
   }
   return models;
 }
@@ -110,13 +110,13 @@ export const frontierMakers = (env: Bindings): Maker[] => [...new Set(frontierMo
 
 // The model was reached, and had nothing to say to these texts.
 export class NoAnswer extends Error {}
-// No model can be asked: the credits are used up, or a limit on what they may cost is.
-export class NoMoney extends Error {}
+// The gateway lets no model be asked: the credits are used up, or a limit on them is.
+export class GatewayShut extends Error {}
 
-// The number that the gateway puts before the reason of an error of its own.
-const codeOf = (error: unknown) => /^(?:\w+: )?(\d{4}): /.exec(error instanceof Error ? error.message : String(error))?.[1];
-// the credits, twice, and the spend limit of the gateway
-const NO_MONEY = ["2021", "2052", "2045"];
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+// By the number that the gateway puts before its reason: no credits (2021, 2049, 2052), too many calls (2018) and a
+// spend limit (2045). A policy, which has taken the place of spend limits, is documented with these words and no number.
+const isShut = (error: unknown) => /^(?:\w+: )?(?:2018|2021|2045|2049|2052): |spend(?:ing)? limit exceeded/i.test(messageOf(error));
 
 // What a model says to a question. Throws when it did not get to the end of an answer: one that it refused, or that
 // was cut off, is none. The gateway writes no text down, in its logs or its cache.
@@ -130,7 +130,7 @@ export async function askFrontier(run: (...args: unknown[]) => Promise<unknown>,
     });
     said = (result ?? {}) as Result;
   } catch (e) {
-    throw NO_MONEY.includes(codeOf(e) ?? "") ? new NoMoney((e as Error).message) : e;
+    throw isShut(e) ? new GatewayShut(messageOf(e)) : e;
   }
   if (end(said) !== done) throw new NoAnswer(`it gave no answer (${end(said)})`);
   return (parts(said) ?? []).map(({ text }) => text ?? "").join("");
@@ -159,6 +159,6 @@ export function mostWritten(input: unknown): number {
   return max_tokens ?? max_output_tokens ?? generationConfig?.maxOutputTokens ?? 0;
 }
 
-// Whether nobody pays for a call that failed. An error with a number is the gateway's own, and it charges for the
-// tokens of an answer, which it did not get. Any other can be a connection that broke once the work was done.
-export const costsNothing = (error: unknown): boolean => codeOf(error) !== undefined;
+// Whether somebody may have to pay for a call that failed. The gateway charges for the tokens of an answer, and an error
+// that it gives has none. Only when the connection to it breaks can the work have been done.
+export const mayBePaid = (error: unknown): boolean => !/^(?:\w+: )?\d{4}: /.test(messageOf(error)) && /connection|network|internal error/i.test(messageOf(error));

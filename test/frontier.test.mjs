@@ -2,7 +2,7 @@
 // each maker is asked and answers, and who is asked when one gives no answer. Runs without a server.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NoAnswer, NoMoney, askFrontier, costsNothing, frontierMakers, frontierModels, mostWritten, usageOf } from "../worker/frontier.ts";
+import { GatewayShut, NoAnswer, askFrontier, frontierMakers, frontierModels, mayBePaid, mostWritten, usageOf } from "../worker/frontier.ts";
 import { MODEL, translateTexts } from "../worker/translate.ts";
 
 const ALL = frontierModels({ AI_GATEWAY: "default" });
@@ -36,21 +36,21 @@ test("an instance asks the models it names, in that order, and none without a ga
   assert.ok(ALL.every(({ id, maker, read, written }) => id.startsWith(`${maker}/`) && read > 0 && written > read));
   const models = (AI_MODELS) => frontierModels({ AI_GATEWAY: "main", AI_MODELS });
   assert.deepEqual(models(""), ALL);
-  assert.deepEqual(models(" google/gemini-4-neon 3/15,anthropic/claude-opus-5.6   4/20 "), [
+  assert.deepEqual(models(" google/gemini-4-neon 3/15,anthropic/claude-haiku-5.5   0.1/0.5, "), [
     { id: "google/gemini-4-neon", maker: "google", read: 3, written: 15 },
-    { id: "anthropic/claude-opus-5.6", maker: "anthropic", read: 4, written: 20 },
+    { id: "anthropic/claude-haiku-5.5", maker: "anthropic", read: 0.1, written: 0.5 },
   ]);
   assert.deepEqual(frontierModels({ AI_MODELS: "openai/gpt-6.2-sol 2/10" }), []);
   assert.deepEqual(frontierMakers({}), []);
   assert.deepEqual(frontierMakers({ AI_GATEWAY: "main", AI_MODELS: "openai/gpt-6.2-sol 2/10, google/gemini-4-hydrogen 1.5/7.5, openai/gpt-6-luna 0.1/0.5" }), ["openai", "google"]);
   assert.equal(log.mock.callCount(), 0);
 
-  // without a price nothing would bound the bill
-  const setting = "openai/gpt-6.2-sol, xai/grok-5 2/10, google/gemini-4-hydrogen 0/7.5, openai/gpt-6-luna 0.1/0.5";
-  assert.deepEqual(models(setting).map(({ id }) => id), ["openai/gpt-6-luna"]);
+  // without a price nothing would bound the bill, and a model that is named twice would be asked and paid twice
+  const setting = "openai/gpt-6.2-sol, xai/grok-5 2/10, google/gemini-4-hydrogen 0/7.5, openai/gpt-6-luna 0.1/0.5, openai/gpt-6-luna 1/5";
+  assert.deepEqual(models(setting), [{ id: "openai/gpt-6-luna", maker: "openai", read: 0.1, written: 0.5 }]);
   models(setting);
   assert.equal(log.mock.callCount(), 1, "the logs hear of it once");
-  assert.match(log.mock.calls[0].arguments[0], /left out "openai\/gpt-6\.2-sol", "xai\/grok-5 2\/10", "google\/gemini-4-hydrogen 0\/7\.5"\./);
+  assert.match(log.mock.calls[0].arguments[0], /left out "openai\/gpt-6\.2-sol", "xai\/grok-5 2\/10", "google\/gemini-4-hydrogen 0\/7\.5", "openai\/gpt-6-luna 1\/5"\./);
 });
 
 test("each maker is asked in its own format, alone, and nobody keeps the texts", async () => {
@@ -89,13 +89,15 @@ test("each maker is asked in its own format, alone, and nobody keeps the texts",
   assert.equal(usageOf({ usage: {} }), undefined);
 });
 
-test("an error of the gateway costs nothing, and one about the credits speaks for all models", async () => {
+test("only a call that the connection lost may be paid, and an error about the credits speaks for all models", async () => {
   const gateway = Object.assign(new Error("7003: User Input Error"), { name: "AiGatewayError" });
-  assert.deepEqual([gateway, new Error("AiGatewayError: 2005: Failed to get response from provider")].map(costsNothing), [true, true]);
-  assert.deepEqual([new Error("Network connection lost."), new Error("The year 2026: a report"), "gone"].map(costsNothing), [false, false, false]);
+  const policy = [new Error("Spending limit exceeded"), new Error("Access denied by policy")];
+  assert.deepEqual([gateway, new Error("AiGatewayError: 2005: Failed to get response from provider"), new Error("2002: The connection failed"), ...policy].map(mayBePaid), [false, false, false, false, false]);
+  assert.deepEqual([new Error("Network connection lost."), new Error("internal error; reference = abc"), "connection reset"].map(mayBePaid), [true, true, true]);
   const fail = (error) => askFrontier(async () => { throw error; }, "main", ALL[0], { system: "", user: "", schema: () => ({}), maxTokens: 1 });
-  for (const message of ["2021: Insufficient balance", "2052: Insufficient balance", "2045: Spend limit exceeded"]) await assert.rejects(fail(new Error(message)), NoMoney);
-  await assert.rejects(fail(gateway), (e) => e === gateway);
+  const shut = ["2021: Insufficient balance", "2052: Insufficient balance", "AiGatewayError: 2049: Insufficient balance", "2018: Too many requests", "2045: Spend limit exceeded", "Spending limit exceeded"];
+  for (const message of shut) await assert.rejects(fail(new Error(message)), GatewayShut, message);
+  for (const error of [gateway, policy[1]]) await assert.rejects(fail(error), (e) => e === error);
 });
 
 // ---------- who has the last word ----------
@@ -121,7 +123,7 @@ function models(says) {
   };
   return { asked, run, gateway: "default", frontier: ALL };
 }
-const wordOf = async (ai, jobs) => (await translateTexts(ai, jobs, CONTEXT)).map(({ text, read }) => [text, read.model]);
+const wordOf = async (ai, jobs, target = "vi") => (await translateTexts(ai, jobs, { ...CONTEXT, target })).map(({ text, read }) => [text, read.model]);
 
 test("the first model has the last word, and the next one where it gives none", async (t) => {
   const log = t.mock.method(console, "error", () => {});
@@ -149,6 +151,18 @@ test("the first model has the last word, and the next one where it gives none", 
   assert.deepEqual(silent.asked.map(([maker]) => maker), ["anthropic", "openai", "google"]);
 });
 
+test("the forms of a plural are of one model", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const plural = job("{count, plural, one {{count} booking} other {{count} bookings}}", 0);
+  // Claude leaves one form out, and calls the thing by another name than GPT does
+  const ai = models({ anthropic: (text) => (/bookings/.test(text) ? undefined : text.replace("booking", "Reservierung")), openai: (text) => text.replace(/bookings?/, "Bestellung") });
+  const [[said, model], [other, first]] = await wordOf(ai, [plural, job("A booking", 1)], "de");
+  assert.deepEqual([said.match(/Reservierung/g), said.match(/Bestellung/g)?.length, model], [null, 2, of("openai").id], said);
+  assert.deepEqual([other, first], ["A Reservierung", of("anthropic").id], "what else it said stands");
+  const [, asked] = ai.asked;
+  assert.deepEqual([asked[0], asked[1].length, asked[1].includes("A booking")], ["openai", 2, false], JSON.stringify(ai.asked));
+});
+
 test("a model that fails is not asked again, and without credits none is", async (t) => {
   t.mock.method(console, "error", () => {});
   // more texts than are asked for at once
@@ -160,8 +174,10 @@ test("a model that fails is not asked again, and without credits none is", async
   assert.ok(count(down, "anthropic") <= 5, `${count(down, "anthropic")} calls`);
   assert.equal(count(down, "google"), 0);
 
-  const broke = models({ anthropic: () => new Error("2021: Insufficient balance") });
-  assert.ok((await wordOf(broke, jobs)).every(([text]) => text.startsWith("vi ")));
-  assert.ok(broke.asked.length <= 5, `${broke.asked.length} calls`);
-  assert.deepEqual([count(broke, "openai"), count(broke, "google")], [0, 0], "they are paid from the same credits");
+  for (const message of ["2021: Insufficient balance", "2049: Insufficient balance", "Spending limit exceeded"]) {
+    const broke = models({ anthropic: () => new Error(message) });
+    assert.ok((await wordOf(broke, jobs)).every(([text]) => text.startsWith("vi ")));
+    assert.ok(broke.asked.length <= 5, `${broke.asked.length} calls`);
+    assert.deepEqual([count(broke, "openai"), count(broke, "google")], [0, 0], "they are paid from the same credits");
+  }
 });

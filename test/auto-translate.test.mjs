@@ -33,15 +33,17 @@ function project(languages, { picture = false } = {}) {
 // Fills the first string with a model that needs `ms` for each call. `atOnce` is the most calls at a time. With
 // `claude` there is a gateway, and Claude needs so many for a look.
 async function fill(db, ms, claude) {
-  const did = { drafts: 0, looks: 0, pictures: 0, atOnce: 0, seconds: 0 };
+  const did = { drafts: 0, looks: 0, pictures: 0, atOnce: 0, seconds: 0, asked: 0, kept: 0 };
   let open = 0;
   let drafting = 0;
   const run = async (model, { messages }) => {
     const isClaude = model === CLAUDE;
     const asked = messages.at(-1).content;
     did.atOnce = Math.max(did.atOnce, ++open);
-    if (isClaude) did.beside = Math.max(did.beside ?? 0, drafting);
-    else drafting++;
+    if (isClaude) {
+      did.asked++;
+      did.beside = Math.max(did.beside ?? 0, drafting);
+    } else drafting++;
     await sleep(isClaude ? claude : ms);
     open--;
     if (!isClaude) drafting--;
@@ -64,7 +66,7 @@ async function fill(db, ms, claude) {
   try {
     const start = Date.now();
     let isDone = false;
-    const work = autoTranslate({ waitUntil() {}, passThroughOnException() {} }, env, project, gaps, base, await memoryScope(db, OWNER, project, base)).then(() => (isDone = true));
+    const work = autoTranslate({ waitUntil: () => did.kept++, passThroughOnException() {} }, env, project, gaps, base, await memoryScope(db, OWNER, project, base)).then(() => (isDone = true));
     while (!isDone) {
       // what is ready runs before the clock moves on
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
@@ -110,6 +112,8 @@ test("Claude begins once every language has its draft, and a slow one takes no l
   const hung = await fill(project(18), 3000, 60_000);
   assert.deepEqual([hung.filled, hung.lookedAt], [18, 0]);
   assert.ok(hung.seconds <= 24, `${hung.seconds} s`);
+  // what each call costs is known when it ends, so the Worker is told to wait for it, beside the webhooks of each language
+  assert.deepEqual([quick, hung].map(({ asked, kept, filled }) => asked > 0 && kept - filled === asked), [true, true]);
   // as many as without it
   assert.equal((await fill(project(36), 5000, 60_000)).filled, 24);
 });
