@@ -1,17 +1,16 @@
 // Machine translation: what the model is asked, and which of its answers an app can show.
 import { termsIn } from "../public/js/terms.js";
+import { GatewayShut, NoAnswer, askFrontier, type FrontierModel } from "./frontier.ts";
 import { CATEGORIES, messageBlocks, selectPlural, showing, type Block } from "./icu.ts";
 import { compareKeys } from "./near.ts";
 import { PRINTF, formsOf, printfArgs, printfIn, qaPair } from "./qa.ts";
 import { pairTags } from "./tags.ts";
 
 export const MODEL = "@cf/google/gemma-4-26b-a4b-it";
-// Has the last word on a translation where the instance has an AI Gateway with credits for it. It is called
-// through the same binding, without a key of its own.
-export const CLAUDE = "anthropic/claude-sonnet-5.6";
 
-// What the models are asked through: the binding, and the gateway that leads to Claude, if there is one.
-export type TranslationAi = Pick<Ai, "run"> & { gateway?: string };
+// What the models are asked through: the binding, and the gateway that leads to the dearer ones (worker/frontier.ts),
+// if there is one. The first of these has the last word on a translation, and the next where it gives none.
+export type TranslationAi = Pick<Ai, "run"> & { gateway?: string; frontier?: FrontierModel[] };
 
 // A text to translate: its key, what the key's description says about it, and the text itself. The rest is
 // what else is known about it, and a text without any of that is asked for just as well.
@@ -495,13 +494,13 @@ const LOOK_PIECES = 8;
 // with less than this part of the time for one call it would seldom come to an end
 const LEAST_LOOK = 0.25;
 const CALLS_AT_ONCE = 6;
-// A call goes on when nobody waits for it any more, and a slow Claude must not take every connection that the
+// A call goes on when nobody waits for it any more, and a slow frontier model must not take every connection that the
 // translations need to be stored.
-export const CLAUDE_AT_ONCE = CALLS_AT_ONCE - 1;
+export const FRONTIER_AT_ONCE = CALLS_AT_ONCE - 1;
 // How many of the calls are looks at most, while drafts are still to come and after that. A look may take all the time
-// that it has, and a text that came back wrong has to be asked for again meanwhile. Claude takes longer than Gemma and
-// looks at everything, so it waits for all of the drafts.
-const looksAtOnce = (withClaude: boolean) => (withClaude ? { beside: 0, after: CLAUDE_AT_ONCE } : { beside: 4, after: CALLS_AT_ONCE });
+// that it has, and a text that came back wrong has to be asked for again meanwhile. A frontier model takes longer than
+// Gemma and looks at everything, so it waits for all of the drafts.
+const looksAtOnce = (withFrontier: boolean) => (withFrontier ? { beside: 0, after: FRONTIER_AT_ONCE } : { beside: 4, after: CALLS_AT_ONCE });
 // Most calls take 3 to 8 seconds. Work after the response has 30 in all (ctx.waitUntil), for both rounds.
 const CALL_SECONDS = 25;
 export const BACKGROUND_CALL_SECONDS = 13;
@@ -836,7 +835,7 @@ function lookCall(pieces: Piece[], drafts: Map<Piece, string>, context: Translat
   return { call, reads };
 }
 
-// How a call is put to each model.
+// How a call is put to Gemma.
 const forGemma = ({ system, user, temperature, maxTokens }: Call, means: boolean) => ({
   messages: [
     { role: "system", content: system },
@@ -847,36 +846,20 @@ const forGemma = ({ system, user, temperature, maxTokens }: Call, means: boolean
   temperature,
   max_tokens: Math.min(16_000, maxTokens),
 });
-// It always thinks first, for as long as `effort` lets it, and that counts as written too. It takes no schema that
-// leaves room for other properties.
-const forClaude = ({ system, user, maxTokens }: Call, means: boolean) => ({
+// The same for a frontier model, which writes down what it thinks before the answer, or none of it.
+const THOUGHT_TOKENS = 4000;
+const forFrontier = ({ system, user, maxTokens }: Call, means: boolean) => ({
   system,
-  messages: [{ role: "user", content: JSON.stringify(user) }],
-  output_config: { effort: "low", format: { type: "json_schema", schema: answerSchema(means, { additionalProperties: false }) } },
-  max_tokens: 4000 + maxTokens,
+  user: JSON.stringify(user),
+  schema: (rule?: object) => answerSchema(means, rule),
+  maxTokens: THOUGHT_TOKENS + maxTokens,
 });
 
-// The model was reached, and had nothing to say to these texts.
-class NoAnswer extends Error {}
-
-// What Claude says to a call. Throws when it did not get to the end of an answer: one that it refused, or that
-// was cut off, is none. The privacy page says who reads the texts: the gateway writes none of them down, in its
-// logs or its cache, and sends them to Anthropic alone, though other companies serve its models too.
-async function askClaude(ai: TranslationAi, call: Call, means: boolean): Promise<unknown> {
-  const run = ai.run as (model: string, input: unknown, options: unknown) => Promise<unknown>;
-  const result = await run.call(ai, CLAUDE, forClaude(call, means), {
-    gateway: { id: ai.gateway, collectLog: false, skipCache: true },
-    extraHeaders: { "cf-aig-allowed-providers": "anthropic" },
-  });
-  const { stop_reason } = (result ?? {}) as { stop_reason?: string };
-  if (stop_reason !== "end_turn") throw new NoAnswer(`it gave no answer (${stop_reason})`);
-  return result;
-}
-
 // What a model says to each entry of a call, with nothing for one that it left out. Throws when the call fails.
-async function askModel(ai: TranslationAi, call: Call, means: boolean, ms: number, model = MODEL): Promise<(Said | undefined)[]> {
-  const run = ai.run as (model: string, input: unknown) => Promise<unknown>;
-  const result = await inTime(model === CLAUDE ? askClaude(ai, call, means) : run.call(ai, model, forGemma(call, means)), ms);
+async function askModel(ai: TranslationAi, call: Call, means: boolean, ms: number, frontier?: FrontierModel): Promise<(Said | undefined)[]> {
+  const run = (...args: unknown[]) => (ai.run as (...args: unknown[]) => Promise<unknown>).apply(ai, args);
+  const asked = frontier ? askFrontier(run, ai.gateway!, frontier, forFrontier(call, means)).then((response) => ({ response })) : run(MODEL, forGemma(call, means));
+  const result = await inTime(asked, ms);
   const out: (Said | undefined)[] = Array.from({ length: call.size }, () => undefined);
   for (const it of translationsOf(result))
     if (typeof it?.text === "string" && Number.isInteger(it.n) && it.n in out) out[it.n] = { text: it.text.trim(), means: typeof it.means === "string" ? it.means : "" };
@@ -915,11 +898,10 @@ export async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
   }
 }
 
-// What the model wrote, whichever way it is handed over: Workers AI has two, and in an answer of Claude the
-// last text comes after what it thought.
+// What the model wrote, whichever of the two ways of Workers AI it is handed over.
 export function contentOf(result: unknown): unknown {
-  const { response, choices, content } = (result ?? {}) as { response?: unknown; choices?: { message?: { content?: unknown } }[]; content?: { type?: string; text?: string }[] };
-  return response ?? choices?.[0]?.message?.content ?? (Array.isArray(content) ? content.findLast(({ type }) => type === "text")?.text : undefined);
+  const { response, choices } = (result ?? {}) as { response?: unknown; choices?: { message?: { content?: unknown } }[] };
+  return response ?? choices?.[0]?.message?.content;
 }
 
 // The JSON that it wrote, null when it is none.
@@ -1003,10 +985,10 @@ export async function translateTexts(ai: TranslationAi, jobs: Job[], context: Tr
   let answered = !first.length;
   let failure: unknown;
   let asking = 0;
-  const askAi = async (call: Call, means: boolean, ms: number, model?: string) => {
+  const askAi = async (call: Call, means: boolean, ms: number, frontier?: FrontierModel) => {
     asking++;
     try {
-      return await askModel(ai, call, means, ms, model);
+      return await askModel(ai, call, means, ms, frontier);
     } finally {
       asking--;
     }
@@ -1014,14 +996,17 @@ export async function translateTexts(ai: TranslationAi, jobs: Job[], context: Tr
 
   const better = new Map<Piece, string>();
   const read = new Map<Job, Omit<Read, "model">>();
-  // the pieces whose draft Claude let stand, or changed into what an app can show
-  const settled = new Set<Piece>();
-  let looker = ai.gateway ? CLAUDE : MODEL;
-  // Claude looks at every draft, Gemma only where there is more to read than it had for the draft
-  const looksAt = (job: Job, model: string) => (model === CLAUDE ? hasWords(job.text) : isWorthALook(job, context.source));
-  let unseen = jobs.flatMap((job, i) => (plans[i] && looksAt(job, looker) ? [i] : []));
-  const lookAt = async (asks: Ask[], ms: number, model = looker): Promise<void> => {
-    const call = asks.filter(({ piece }) => looksAt(piece.job, model));
+  // the pieces whose draft a model let stand, or changed into what an app can show, and which one
+  const settled = new Map<Piece, string>();
+  const frontier = ai.frontier ?? [];
+  const down = new Set<FrontierModel>();
+  // a frontier model looks at every draft, Gemma only where there is more to read than it had for the draft
+  const looksAt = (job: Job, looker?: FrontierModel) => (looker ? hasWords(job.text) : isWorthALook(job, context.source));
+  let unseen = jobs.flatMap((job, i) => (plans[i] && looksAt(job, frontier[0]) ? [i] : []));
+  // `after` are the models that had nothing to say to these drafts. When none is left, Gemma looks at them.
+  const lookAt = async (asks: Ask[], ms: number, after: FrontierModel[] = []): Promise<void> => {
+    const looker = frontier.find((model) => !down.has(model) && !after.includes(model));
+    const call = asks.filter(({ piece }) => looksAt(piece.job, looker));
     if (!call.length || ms < seconds * 1000 * LEAST_LOOK) return;
     const until = Date.now() + ms;
     // whatever goes wrong here, the drafts are there
@@ -1029,32 +1014,29 @@ export async function translateTexts(ai: TranslationAi, jobs: Job[], context: Tr
     let said: (Said | undefined)[] = [];
     let why = "it left them out";
     try {
-      said = await askAi(look, true, ms, model);
+      said = await askAi(look, true, ms, looker);
     } catch (e) {
-      if (model !== CLAUDE) return;
+      if (!looker) return;
       // the credits of the gateway may have run out: whoever runs the instance has to hear of it, and the rest
       // of the texts need not find it out one by one
-      if (!(e instanceof NoAnswer)) looker = MODEL;
+      for (const model of e instanceof GatewayShut ? frontier : e instanceof NoAnswer ? [] : [looker]) down.add(model);
       why = e instanceof Error ? e.message : String(e);
     }
-    const left: Ask[] = [];
-    for (const [i, ask] of call.entries()) {
-      const { piece } = ask;
-      const it = said[i];
-      if (!it && model === CLAUDE) {
-        left.push(ask);
-        continue;
-      }
+    // the next model gets a plural whole, since another one chooses other words for the same thing
+    const missing = new Set(looker ? call.flatMap(({ piece }, i) => (said[i] ? [] : [piece.job])) : []);
+    const left = call.filter(({ piece }) => missing.has(piece.job));
+    for (const [i, { piece }] of call.entries()) {
+      if (missing.has(piece.job)) continue;
       read.set(piece.job, reads[i]);
-      const { text, means } = it ?? { text: "", means: "" };
+      const { text, means } = said[i] ?? { text: "", means: "" };
       const answer = withoutQuotes(piece, piece.text.includes('"') ? text : text.replace(LAST_QUOTE, "$1"));
       if (answer && (isLeftAsItWas(piece, answer, means, context) || faultOf(piece, answer, context) || doubt(piece, answer, context))) continue;
       if (answer) better.set(piece, answer);
-      if (model === CLAUDE) settled.add(piece);
+      settled.set(piece, looker?.id ?? MODEL);
     }
-    if (!left.length) return;
-    console.error(`Claude did not look at ${left.length} translations: ${why}`);
-    return lookAt(left, until - Date.now(), MODEL);
+    if (!left.length || !looker) return;
+    console.error(`${looker.id} did not look at ${left.length} translations: ${why}`);
+    return lookAt(left, until - Date.now(), [...after, looker]);
   };
   // Looks at the drafts that are there, without waiting for the slowest call when there are enough of them.
   const lookAgain = (isLast: boolean) => {
@@ -1108,17 +1090,17 @@ export async function translateTexts(ai: TranslationAi, jobs: Job[], context: Tr
       });
   };
   askRound(first, 0);
-  await sideBySide(queue, looksAtOnce(Boolean(ai.gateway)));
+  await sideBySide(queue, looksAtOnce(frontier.length > 0));
   if (!answered) throw failure;
 
   return plans.map((plan, i) => {
     const pieces = plan?.pieces.filter((piece) => hasWords(piece.text)) ?? [];
-    // the forms of a plural speak of a thing in the same words, so they change together or not at all
+    // the forms of a plural speak of a thing in the same words, so they change together, by one model, or not at all
     const changed = pieces.filter((piece) => better.has(piece)).length;
-    const improved = changed && changed === pieces.length && built(i, new Map([...answers, ...better]));
+    const [by, ...others] = new Set(pieces.map((piece) => settled.get(piece)));
+    const improved = changed && changed === pieces.length && !others.length && built(i, new Map([...answers, ...better]));
     // whoever wanted another text than the one that is stored did not have the last word
-    const isClaude = pieces.length && pieces.every((piece) => settled.has(piece)) && (improved || !changed);
-    const model = isClaude ? CLAUDE : hasWords(jobs[i].text) ? MODEL : null;
+    const model = by && !others.length && (improved || !changed) ? by : hasWords(jobs[i].text) ? MODEL : null;
     return { text: improved || built(i, answers), read: { model, ...(read.get(jobs[i]) ?? { pictures: 0, near: [], earlier: false, memory: 0 }) } };
   });
 }

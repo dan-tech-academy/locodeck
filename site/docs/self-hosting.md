@@ -20,7 +20,7 @@ One Cloudflare Worker serves the dashboard, the REST API, the MCP server, the CL
 |---|---|---|
 | D1 | Accounts, projects, texts and history | `DB` |
 | R2 | Screenshots, and the files of [deliveries](/docs/delivery) | `SCREENSHOTS` |
-| Workers AI | Nothing. It translates, looks at screenshots and reads for spelling with `@cf/google/gemma-4-26b-a4b-it`. [Claude](#give-claude-the-last-word) is asked through it too, if you turn that on. | `AI` |
+| Workers AI | Nothing. It translates, looks at screenshots and reads for spelling with `@cf/google/gemma-4-26b-a4b-it`. [Frontier models](#give-a-frontier-model-the-last-word) are asked through it too, if you turn that on. | `AI` |
 | Email Sending | Nothing. It sends login codes, reset links and emails about comments. | `EMAIL` |
 | Static assets | The dashboard and the SDK | `ASSETS` |
 
@@ -198,12 +198,12 @@ The sign-up form then shows the check, also on the page where a connected app as
 
 `GET /v1/auth/config` says whether the check is on. Turnstile's test keys do not work here: they answer for the host `example.com` and without an action. Try it with the real keys.
 
-## Give Claude the last word
+## Give a frontier model the last word
 
-AI translation works without this: Gemma on Workers AI writes a draft and looks at it again. With an AI Gateway, Claude Sonnet 5.6 does the second look instead. You need no account with Anthropic, since Cloudflare bills it from credits that you load first.
+AI translation works without this: Gemma on Workers AI writes a draft and looks at it again. With an AI Gateway, a frontier model from Anthropic, OpenAI or Google does the second look instead. You need no account with any of them, since Cloudflare bills them from credits that you load first.
 
 1. In the Cloudflare dashboard, open AI, AI Gateway and create a gateway, for example `default`.
-2. In its settings, turn on Zero Data Retention, turn off the logs and leave caching off. The privacy page of your instance says that nobody keeps the texts, and otherwise that is not true.
+2. In its settings, turn on Zero Data Retention, turn off the logs and leave caching off. The privacy page of your instance says that a cache may hold a text for up to 24 hours and that nothing else is kept, which is true only with these settings.
 3. Under Credits Available, choose Manage and load credits. This takes a credit or debit card that is not prepaid. PayPal, Apple Pay and Google Pay do not work here.
 4. Name the gateway under `vars` in `wrangler.jsonc`, and deploy:
 
@@ -211,9 +211,25 @@ AI translation works without this: Gemma on Workers AI writes a draft and looks 
 "AI_GATEWAY": "default"
 ```
 
-- When the credits run out, translation goes on with Gemma alone, and the Worker's logs say `Claude did not look at …`. AI Gateway can also load credits by itself when few are left.
-- Claude costs [$2 for a million input tokens and $10 for a million output tokens](https://developers.cloudflare.com/ai/models/anthropic/claude-sonnet-5.6/), and Cloudflare adds 5% when you load credits. The [daily limits](#set-the-daily-limits) count it by what it costs. From 80% of a limit on, Gemma works alone. A call holds the most it can cost until it has its answer, 80,000 characters and more, so Claude never gets to work under limits of 100,000 or less.
-- To turn it off, remove the setting and deploy.
+The first model has the last word. Where it fails, refuses or leaves a text out, the next one looks at what is left, and Gemma after the last. So you pay one of them for a text, seldom more. Without another setting they are these three, at the prices of December 2026:
+
+| Model | For a million input tokens | For a million output tokens |
+|---|---|---|
+| [`anthropic/claude-sonnet-5.6`](https://developers.cloudflare.com/ai/models/anthropic/claude-sonnet-5.6/) | $2 | $10 |
+| [`openai/gpt-6.2-sol`](https://developers.cloudflare.com/ai/models/openai/gpt-6.2-sol/) | $2 | $10 |
+| [`google/gemini-4-hydrogen`](https://developers.cloudflare.com/ai/models/google/gemini-4-hydrogen/) | $1.50 | $7.50 |
+
+To choose others, or another order, name them with these two prices from Cloudflare's [list of models](https://developers.cloudflare.com/ai/models/):
+
+```jsonc
+"AI_MODELS": "openai/gpt-6.2-sol 2/10, anthropic/claude-sonnet-5.6 2/10"
+```
+
+- Take only models whose page there says that they support Zero Data Retention, and from OpenAI only GPT-5.6 or later, since locodeck cannot turn off the cache of older ones. A model without a price, or of another maker, is left out, and the Worker's logs say so.
+- The privacy page names the makers of your models, and the [history](/docs/review-and-qa#history) of a text names the model that had the last word.
+- When the credits run out, or a spending cap of the gateway is reached, even one for a single model, translation goes on with Gemma alone, and the logs say which model `did not look at` how many translations. AI Gateway can also load credits by itself when few are left.
+- Cloudflare adds 5% when you load credits. The [daily limits](#set-the-daily-limits) count each model by its price. From 80% of a limit on, Gemma works alone. A call to one of these three holds the most it can cost until it has its answer: about 50,000 characters for one word, and up to 300,000 for many long texts. So under a limit of 100,000 they seldom get to work.
+- To turn them off, remove `AI_GATEWAY` and deploy.
 
 ## Set the daily limits
 
@@ -222,7 +238,7 @@ Cloudflare bills the requests a Worker answers, the rows D1 writes and the AI it
 | Setting | Default | What it caps |
 |---|---|---|
 | `ACCOUNT_MT_DAILY_CHAR_LIMIT` | 3000000 | Characters that AI translates or reads for spelling and grammar in a UTC day for the projects of one account |
-| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of December 2026, with Claude or without. `0` in this or the one above turns both off, with 503 `mt_unavailable`. |
+| `MT_DAILY_CHAR_LIMIT` | 6000000 | The same for the whole instance. All of it costs about $5 at the prices of December 2026, with frontier models or without. `0` in this or the one above turns both off, with 503 `mt_unavailable`. |
 | `ACCOUNT_DAILY_WRITE_LIMIT` | 200000 | Rows that requests for one account write in a UTC day |
 | `DAILY_WRITE_LIMIT` | 1000000 | Rows that all requests write in a UTC day. `0` in this or the one above makes the instance read-only, with 503 `read_only`. |
 | `RESET_EMAIL_DAILY_LIMIT` | 100 | Reset links sent in 24 hours |

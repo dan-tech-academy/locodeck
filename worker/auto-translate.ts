@@ -5,13 +5,14 @@
 import type { Actor } from "./auth.ts";
 import { gather, readFor, type Ready } from "./context/gather.ts";
 import { MACHINE, fillCells, type Language, type Project } from "./core.ts";
+import { frontierModels } from "./frontier.ts";
 import { mtAllowance, mtChars, mtLeft, reserveMt, spendMt } from "./limits.ts";
 import { approvedFor, storeFills, type Fill, type Gap as GapIn, type Source as Text } from "./memory/fill.ts";
 import type { MemoryScope } from "./memory/find.ts";
 import { memoryScope } from "./memory/scope.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { billingEnabled, countWords, creditsLeft, getAccountPlan, refundCredits, reserveCredits, wordsLimitAborted, type CreditReservation } from "./plans.ts";
-import { BACKGROUND_CALL_SECONDS, CLAUDE_AT_ONCE, inTime, translateTexts, type LookTurn, type Translated } from "./translate.ts";
+import { BACKGROUND_CALL_SECONDS, FRONTIER_AT_ONCE, inTime, translateTexts, type LookTurn, type Translated, type TranslationAi } from "./translate.ts";
 import type { Bindings } from "./types.ts";
 import { fireWebhookEvents } from "./webhooks.ts";
 
@@ -121,8 +122,8 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
     let wordsUsed = account?.words_used ?? 0;
     let stopped = false;
 
-    // Claude waits for the drafts of all languages, and leaves a connection free, as it does within one language
-    const lanes = new Lanes(LANGUAGES_AT_ONCE, env.AI_GATEWAY ? CLAUDE_AT_ONCE : undefined);
+    // the frontier models wait for the drafts of all languages, and leave a connection free, as within one language
+    const lanes = new Lanes(LANGUAGES_AT_ONCE, frontierModels(env).length ? FRONTIER_AT_ONCE : undefined);
     const passed = () => Date.now() - start;
 
     // The translations of a language, with an empty text where there is none. `drafted` ends its turn: the look at
@@ -142,7 +143,8 @@ export async function autoTranslate(ctx: ExecutionContext, env: Bindings, projec
           lanes.give(true);
         }
       };
-      return spendMt(env, reservation, (ai) => inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS, inTurn), GIVE_UP_MS - passed()));
+      const ask = (ai: TranslationAi) => inTime(translateTexts(ai, jobs, context, BACKGROUND_CALL_SECONDS, inTurn), GIVE_UP_MS - passed());
+      return spendMt(env, reservation, ask, (work) => ctx.waitUntil(work));
     };
 
     // Stores the translations that fit the words limit, and returns the strings that got theirs.

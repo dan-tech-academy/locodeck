@@ -23,7 +23,7 @@ The command, the tool and the API fill one namespace at a time, and the dashboar
 
 A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Read it before you ship it. To take a whole run back within 24 hours, use [undo](/docs/bulk-actions#take-it-back).
 
-The built-in AI runs at Cloudflare and does not see your code. Its model can change over time, so the [history](/docs/review-and-qa#history) of a text names the one that wrote it. To work with a frontier model from Anthropic, OpenAI or Google, connect your agent to the [MCP server](/docs/mcp). On an instance of your own, [a model from Anthropic can have the last word](/docs/self-hosting#give-claude-the-last-word) on what the built-in AI wrote.
+The built-in AI runs at Cloudflare and does not see your code. Its model can change over time, so the [history](/docs/review-and-qa#history) of a text names the one that wrote it. To work with a frontier model from Anthropic, OpenAI or Google, connect your agent to the [MCP server](/docs/mcp). On an instance of your own, [one of these models can have the last word](/docs/self-hosting#give-a-frontier-model-the-last-word) on what the built-in AI wrote.
 
 - A plural gets a sentence for every form the language has, so an English text with `one` and `other` comes back in Polish with `few` and `many` too.
 - An answer that lost a placeholder, a tag or a plural form is asked for once more. If it is still wrong, nothing is stored and the text stays missing.

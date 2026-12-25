@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { requireScope } from "../auth.ts";
 import type { Actor } from "../auth.ts";
 import {
@@ -46,9 +46,9 @@ import { approvedFor } from "../memory/fill.ts";
 import { memoryScope } from "../memory/scope.ts";
 import { openOperation, operationError, recordTexts } from "../operations.ts";
 import { inList, sql, type Sql } from "../sql.ts";
-import { translateTexts, type Translated } from "../translate.ts";
+import { translateTexts, type Translated, type TranslationAi } from "../translate.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, json, jsonObject, reqString, optBoolean, optString, checkKey, toItsEnd } from "../util.ts";
+import { err, json, jsonObject, reqString, optBoolean, optString, checkKey, inBackground, toItsEnd } from "../util.ts";
 
 export const transferRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -454,15 +454,17 @@ const PICTURE_SECONDS = 8;
 // `prepare` gathered for them. Their characters, `chars` in all, are taken from today's limits before that, since
 // new pictures take some as well and must not leave too few for the texts. When the model fails, the call ends
 // with 502, which names the first string so that a client can pass it over: one alone can be too much for it.
-async function translated(env: Bindings, project: Project, chars: number, prepare: () => Promise<Ready>): Promise<Ready & { translations: Translated[] }> {
+async function translated(c: Context<{ Bindings: Bindings; Variables: Variables }>, project: Project, chars: number, prepare: () => Promise<Ready>): Promise<Ready & { translations: Translated[] }> {
+  const { env } = c;
   const reservation = await reserveMt(env, project.owner_id, chars);
   if (!reservation) throw mtQuotaExceeded(await mtAllowance(env, project.owner_id));
   let ready: Ready | null = null;
   try {
-    return await spendMt(env, reservation, async (ai) => {
+    const translate = async (ai: TranslationAi) => {
       ready = await prepare();
       return { ...ready, translations: await translateTexts(ai, ready.jobs, ready.context) };
-    });
+    };
+    return await spendMt(env, reservation, translate, (work) => inBackground(c, work));
   } catch (e) {
     if (!ready) throw e;
     const reason = e instanceof Error ? e.message : String(e);
@@ -617,7 +619,7 @@ transferRoutes.post("/:slug/translate", async (c) => {
       const [ready] = await gather(c.env, project, base, scope, [{ language: target, strings }], { seconds: PICTURE_SECONDS, chars: left - batchChars });
       return ready;
     };
-    const answer = batch.length ? await translated(c.env, project, batchChars, prepare).catch((e: unknown) => withoutAi(e)) : null;
+    const answer = batch.length ? await translated(c, project, batchChars, prepare).catch((e: unknown) => withoutAi(e)) : null;
     for (const [i, r] of batch.entries()) if (!answer?.translations[i]?.text) failures.push(r.key);
     if (batch.length) await chargeWork(c, workUnits.machineTranslated(batch.length));
     if (fills.length) await chargeWork(c, workUnits.imported(fills.length));

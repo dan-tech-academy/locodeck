@@ -1788,7 +1788,7 @@ test("sign-in settings: no browser check unless the instance turns Turnstile on,
   const config = await api("/v1/auth/config");
   assert.equal(config.status, 200);
   const { providers, ...rest } = config.body;
-  assert.deepEqual(rest, { turnstile_site_key: null, billing: false, password_reset: true, email_code: true, claude: false, site: null });
+  assert.deepEqual(rest, { turnstile_site_key: null, billing: false, password_reset: true, email_code: true, ai_makers: [], site: null });
   assert.deepEqual(providers.map((p) => p.id), ["google", "github"]);
   // without Turnstile, a token sent anyway is ignored
   const signup = await api("/v1/auth/signup", {

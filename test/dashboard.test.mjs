@@ -1518,14 +1518,21 @@ test("Privacy says what is kept of comments, for how long, and how to stop the e
   assert.doesNotMatch(String(privacy(site, { email_code: false, providers: [] })), /by email too/);
 });
 
-test("Privacy names Anthropic only where Claude reads what AI translates", async () => {
+test("Privacy names the makers whose models read what AI translates, and no others", async () => {
   const { privacy } = await import("../public/js/views/legal.js");
   const site = { operator: "Ana Example", contact: "ana@example.com", country: "Portugal" };
-  const [without, withClaude] = [false, true].map((claude) => String(privacy(site, { email_code: false, providers: [], claude })));
-  assert.doesNotMatch(without, /Anthropic|Claude/);
+  const [without, one, all] = [[], ["openai"], ["google", "anthropic", "openai"]].map((ai_makers) => String(privacy(site, { email_code: false, providers: [], ai_makers })));
+  const viewers = (html) => [...html.matchAll(/data-viewer="(\w+)"/g)].map(([, id]) => id).join(" ");
+  assert.equal(viewers(without), "loco team cf polar rest");
+  assert.equal(viewers(one), "loco team cf openai polar rest");
+  assert.equal(viewers(all), "loco team cf anthropic openai google polar rest");
+  assert.doesNotMatch(without, /Anthropic|OpenAI|Google/);
   assert.match(without, /The model runs at Cloudflare, which trains no AI on them/);
-  assert.match(withClaude, /data-viewer="claude"[^>]*>Anthropic</);
-  assert.match(withClaude, /Claude, at Anthropic, reads all of this but the pictures, of which it gets a short description/);
+  assert.match(one, /A model of OpenAI reads all of this but the pictures, of which it gets a short description/);
+  assert.match(all, /A model of Anthropic, OpenAI or Google reads all of this/);
+  // Google turns its cache off for a whole account at most, not for a request
+  assert.match(all, /A cache may hold it for up to 24 hours/);
+  assert.doesNotMatch(without, /cache/);
 });
 
 test("every view loads in Node and has an entry point", async () => {

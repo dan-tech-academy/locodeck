@@ -18,7 +18,7 @@ import { DELIVERIES_MAX, DELIVERY_FORMATS } from "./routes/deliveries.ts";
 import { GLOSSARY_MAX_CHANGES, GLOSSARY_MAX_ENTRIES, NOTE_MAX_LENGTH, TERM_MAX_LENGTH } from "./routes/glossary.ts";
 import { ABOUT_MAX_LENGTH } from "./routes/projects.ts";
 import { SITES_MAX } from "./routes/sites.ts";
-import { CLAUDE, MODEL } from "./translate.ts";
+import { MODEL } from "./translate.ts";
 import { VERSION } from "./util.ts";
 
 type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
@@ -842,7 +842,7 @@ const schemas: Record<SchemaName, JsonObject> = {
   },
   AuthConfig: {
     type: "object",
-    required: ["turnstile_site_key", "billing", "password_reset", "email_code", "providers", "claude", "site"],
+    required: ["turnstile_site_key", "billing", "password_reset", "email_code", "providers", "ai_makers", "site"],
     properties: {
       turnstile_site_key: {
         type: ["string", "null"],
@@ -886,9 +886,10 @@ const schemas: Record<SchemaName, JsonObject> = {
           },
         },
       },
-      claude: {
-        type: "boolean",
-        description: "Whether Claude, from Anthropic, has the last word on AI translations. When false, a model at Cloudflare does all of it.",
+      ai_makers: {
+        ...arrayOf({ type: "string", enum: ["anthropic", "openai", "google"] }),
+        description:
+          "Whose models have the last word on AI translations, and so may read the texts: the first one's, and the next one's where it gives no answer. When empty, a model at Cloudflare does all of it.",
       },
       site: {
         ...nullable({
@@ -4933,7 +4934,7 @@ const paths: JsonObject = {
       description: text(
         "Tells the pages before sign-in whether this instance asks for a Cloudflare Turnstile browser check at",
         "sign-up, and with which site key, whether it sells plans (billing), whether it can email a password reset",
-        "link and a login code, which providers people can sign in with, whether AI translation asks Claude, and who",
+        "link and a login code, which providers people can sign in with, whose models AI translation asks, and who",
         "runs it. No side effects.",
       ),
       access: PUBLIC,
@@ -4951,7 +4952,7 @@ const paths: JsonObject = {
                 "https://github.com/login/oauth/authorize?client_id=Iv1.example&redirect_uri=https%3A%2F%2Flocodeck.example.com%2Fv1%2Fauth%2Fproviders%2Fgithub%2Fcallback&response_type=code&scope=user%3Aemail&prompt=select_account",
             },
           ],
-          claude: true,
+          ai_makers: ["anthropic", "openai", "google"],
           site: null,
         }),
       },
@@ -6765,7 +6766,7 @@ const paths: JsonObject = {
               actor_type: "machine",
               actor_name: null,
               user: null,
-              context: { model: CLAUDE, pictures: 1, near: ["home.start"], earlier: false, memory: 2, note: true, about: true, description: true, terms: 1 },
+              context: { model: MODEL, pictures: 1, near: ["home.start"], earlier: false, memory: 2, note: true, about: true, description: true, terms: 1 },
               created_at: T2,
             },
           ],
@@ -7098,8 +7099,9 @@ const paths: JsonObject = {
       summary: "Machine translate missing translations",
       description: text(
         `Fills translations of the target language from the base language with Workers AI (${MODEL}).`,
-        `Where the instance has an AI Gateway for it, ${CLAUDE} looks at each of them after that, as long as there is time`,
-        "and not too much of the daily limit is used. The history of a translation names the model that had the last word.",
+        "Where the instance has an AI Gateway for it, a frontier model of Anthropic, OpenAI or Google looks at each of",
+        "them after that, as long as there is time and not too much of the daily limit is used. The history of a",
+        "translation names the model that had the last word.",
         "Where the project has memory_fill on, an empty translation first gets what people approved for the same base",
         "text before, without credits (from_memory), and AI writes the others.",
         "The model reads each key's description, the screenshots of the key, the texts near it, what the memory has for",

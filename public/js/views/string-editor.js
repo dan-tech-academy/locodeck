@@ -24,8 +24,13 @@ const asTyped = (text) => (text || "").replace(/\r\n?/g, "\n");
 
 // ---------- history ----------
 
-// What people call the models that have the last word on a text.
-const MODELS = { "anthropic/claude-sonnet-5.6": "Claude Sonnet 5.6", "@cf/google/gemma-4-26b-a4b-it": "Gemma 4" };
+// What people call the model that had the last word on a text. An instance chooses its models (worker/frontier.ts),
+// so the name comes from the id: "openai/gpt-6.2-sol" is GPT-6.2 Sol.
+function modelName(id = "") {
+  if (id === "@cf/google/gemma-4-26b-a4b-it") return "Gemma 4";
+  const [, name] = /^(?:anthropic|openai|google)\/([\w.-]+)$/.exec(id ?? "") ?? [];
+  return name && name.split("-").map((word) => word[0]?.toUpperCase() + word.slice(1)).join(" ").replace(/^Gpt /, "GPT-");
+}
 
 // Who made a change. An app names itself when it registers, so its name is unverified and never
 // stands alone.
@@ -35,7 +40,10 @@ function whoMade(h, me) {
     const name = String(h.actor_name ?? "").trim();
     return name ? `${name} (connected app)` : "Connected app";
   }
-  if (h.actor_type === "machine") return MODELS[h.context?.model] ? `AI (${MODELS[h.context.model]})` : "AI";
+  if (h.actor_type === "machine") {
+    const name = modelName(h.context?.model);
+    return name ? `AI (${name})` : "AI";
+  }
   return { memory: "Memory", api_key: "API key" }[h.actor_type] || "Unknown";
 }
 
