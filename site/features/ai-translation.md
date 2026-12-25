@@ -37,7 +37,7 @@ locodeck pull --lang ja
 | What you say about your app | Bus tickets for commuters. Friendly, short sentences. |
 | Its words in [your glossary](/docs/glossary) | Night Pass is never translated |
 
-The history of a text says which of these were read for it. The model is Gemma 4 26B, an open model from Google that runs on Cloudflare Workers AI.
+The history of a text says which of these were read for it, and which model wrote it.
 
 ## What comes back
 
@@ -53,9 +53,9 @@ In locodeck's own trial on 24 December 2026, with 40 short app texts in 8 langua
 - Your code, and screens that nobody added a screenshot of.
 - Whether it kept to your glossary. Before a text is stored, only a word that is never translated is checked. [The checks](/features/qa-checks) report the others.
 
-## When it has to know more
+## Bring a frontier model
 
-Connect an AI agent to [the MCP server](/features/mcp-server). It can look at your code and read all the translations you have, and it uses no AI credits. Read those texts too.
+Connect an agent with a frontier model from Anthropic, OpenAI or Google to [the MCP server](/features/mcp-server). It can look at your code and read all the translations you have, and it uses no AI credits. Read those texts too.
 
 ## What it costs
 
@@ -83,6 +83,6 @@ Yes, with `locodeck settings --auto-mt on`. It covers English texts saved in the
 
 No. Fill and `locodeck translate` skip every string that has a text.
 
-### Can I use Claude or ChatGPT instead?
+### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. Connect either one to [the MCP server](/features/mcp-server): it reads your code and your strings, writes the translations and uses no AI credits. The Fill button uses the built-in model.
+Yes. Connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server): it reads your code and your strings, writes the translations and uses no AI credits. The Fill button uses the built-in AI.

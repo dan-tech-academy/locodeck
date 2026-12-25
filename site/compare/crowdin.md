@@ -53,7 +53,7 @@ The whole code is open under MIT and runs on your own Cloudflare account.
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Every plan |
 | Glossary | Every plan | Every plan |
 | MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
-| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
+| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
 | [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages; $9 a person, whatever the right | Managers are extra on Pro, 5 included on Team |
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.crowdin.com/) |
@@ -94,9 +94,9 @@ Yes, for 100,000 words and up to 9 people, and up to 11 if you have 6 languages 
 
 Both have it, at different prices: locodeck on every plan, the free one too, and Crowdin from its Team plan at $450 a month billed yearly.
 
-### Can I use Claude or GPT with locodeck?
+### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. Connect Claude, ChatGPT or Cursor to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
+Yes. Connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
 
 ### Can an open source project use locodeck for free?
 

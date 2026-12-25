@@ -48,7 +48,7 @@ Take the code into whatever you build. Weblate is under the GPL, version 3 or la
 | 5 people, 100,000 words | $45 a month on Plus | €70 a month for up to 40,000 strings |
 | Free plan | 20,000 words for one person, every feature | 14-day trial; free for public open source projects, on request |
 | In-context editing | Every plan | None found in its docs; screenshots and nearby strings show context |
-| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
+| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
 | MCP server | 37 tools, sign in or use a key | None found in its docs; a community project has one |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Many, for each format, with some automatic fixes |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |

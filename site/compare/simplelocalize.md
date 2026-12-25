@@ -52,7 +52,7 @@ Bulk actions have an undo for 24 hours, and deleted strings wait 30 days in the 
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Team |
 | In-context editing | [React package](/docs/react) or a script, in any browser | Chrome extension; an older script still works |
 | MCP server | 37 tools, sign in or use a key | Every plan, sign in or use a key |
-| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
+| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
 | Open source | All of it, under MIT | Tools such as the CLI and the MCP server |
 | Self-hosting | On your Cloudflare account, for any number of people | None found in its docs |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://simplelocalize.statuspage.io/) |
@@ -90,6 +90,6 @@ With many short texts in 2 or 3 languages, yes: 100,000 words in 2 languages, at
 
 Tools such as its CLI and its MCP server are, and the platform is not. locodeck is open source as a whole, under MIT, and you can host it yourself.
 
-### Can I use Claude or GPT with locodeck?
+### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. Connect Claude, ChatGPT or Cursor to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
+Yes. Connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
