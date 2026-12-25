@@ -1,6 +1,6 @@
 # 0.13.0: a stronger model for AI translation
 
-Status: in progress with Claude Sonnet 5.6, which the owner chose on 2026-12-25 because Opus costs too much. Part of [plan.md](plan.md), point 2.
+Status: merged to main on 2026-12-25 at the owner's word, not released. The model is Claude Sonnet 5.6, which the owner chose because Opus costs too much. Part of [plan.md](plan.md), point 2.
 
 On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account has none, so none of them could be called.
 
@@ -41,6 +41,8 @@ Cost of the second look for 1,000 words, reckoned from the tokens of the live ve
 
 The code, the tests and the docs are written. Two isolated reviews found defects, which are fixed: the worst lost translations when Claude was slow, let calls at the same time pass the daily limit, and took an answer that nobody could read for a yes to every draft. In the simulations of the second review as many texts are lost with a slow Claude as without Claude. No call to Claude has gone through yet: the account has no credits, and each one ends with 402. So nothing here says how good, how fast or how dear the real thing is.
 
+main is ahead of locodeck.app, which stays at 0.12.0: the versions are not raised, nothing is deployed and `AI_GATEWAY` is not set there. The pages below `site/` already say that Claude has the last word, so main is not to be deployed to locodeck.app before that is true, not even for a small fix: take such a fix from 0.12.0 (`55a3440`). The fixes of the second review have the whole suite behind them, but no review of their own yet.
+
 ## Before the release
 
 1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.
@@ -48,7 +50,8 @@ The code, the tests and the docs are written. Two isolated reviews found defects
 3. Measure on the open sets: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost.
 4. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
 5. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
-6. The versions, the whole suite, an isolated review, and the rest of a release.
+6. README.md: say that Claude has the last word on locodeck.app too. It names only instances of one's own until then.
+7. The versions, the whole suite, an isolated review from `55a3440` on, and the rest of a release.
 
 ## Open, for the owner
 
