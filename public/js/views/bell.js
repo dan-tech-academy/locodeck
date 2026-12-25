@@ -58,9 +58,17 @@ let renew = () => {};
 /** What the bell tells has changed, by a setting for example. */
 export const renewBell = () => renew();
 
+/** Somebody saw these comments elsewhere than at the bell, which has nothing new to tell of them then. */
+export async function readComments(ids) {
+  await api("/v1/notifications/read", { method: "POST", body: { ids } });
+  renew();
+}
+
 export function createBell() {
   const btn = el(html`<button type="button" class="rail__bell" aria-haspopup="dialog" aria-expanded="false" data-tip="Notifications"><span class="rail__pip">${icon("bell")}</span><b class="num" hidden></b></button>`);
   let unread = 0;
+  // whether that is what the server said, and not only where it begins
+  let known = false;
   let lines = [];
   let cursor = null;
   // when the number was asked for, and by whom
@@ -79,8 +87,8 @@ export function createBell() {
     btn.setAttribute("aria-label", unread ? `Notifications, ${fmtNumber(unread)} unread` : "Notifications");
   };
   const learn = (n) => {
-    const more = n - unread;
-    unread = n;
+    const more = known ? n - unread : 0;
+    [unread, known] = [n, true];
     paintNumber();
     return more;
   };
@@ -91,7 +99,7 @@ export function createBell() {
     timer = setTimeout(ask, Math.max(0, askedAt + EVERY - Date.now()));
   };
   async function ask() {
-    const [then, first] = [marks, !askedAt];
+    const then = marks;
     askedAt = Date.now();
     askedBy = getToken();
     schedule();
@@ -99,7 +107,7 @@ export function createBell() {
       const res = await api("/v1/notifications?unread=1&limit=1");
       if (!running || then !== marks || askedBy !== getToken()) return;
       const more = learn(res.unread);
-      if (more > 0 && !first) announce(plural(more, "new notification"));
+      if (more > 0) announce(plural(more, "new notification"));
     } catch {
       // without the number the bell still opens, and the next time asks again
     }
@@ -145,10 +153,13 @@ export function createBell() {
       }
     }
   };
-  // Marks these lines, or all there are when none are given. It is said at once and put right when it did not work.
+  // Marks these lines, or everything up to the newest line of the list when none are given: what came after that
+  // nobody has seen. It is said at once and put right when it did not work.
   const read = async (some = null) => {
     const fresh = (some || lines).filter((line) => !line.read_at);
     if (some && !fresh.length) return;
+    // texts that wait have no time
+    const until = some ? "" : lines.map((line) => line.created_at || "").reduce((a, b) => (a > b ? a : b), "");
     marks += 1;
     const now = new Date().toISOString();
     for (const line of fresh) line.read_at = now;
@@ -156,8 +167,11 @@ export function createBell() {
     paintNumber();
     if (surface) paint();
     try {
-      await api("/v1/notifications/read", { method: "POST", body: some ? { ids: fresh.map((line) => line.id) } : { all: true } });
+      await api("/v1/notifications/read", { method: "POST", body: until ? { all: true, until } : { ids: fresh.map((line) => line.id) } });
       marks += 1;
+      if (some) return;
+      await ask();
+      if (unread && surface) await load().catch(() => {});
     } catch (err) {
       for (const line of fresh) line.read_at = null;
       toastError(err, "Didn’t mark as read");
@@ -225,6 +239,8 @@ export function createBell() {
   btn.addEventListener("click", () => (surface ? surface.close() : openList()));
   paintNumber();
   renew = () => {
+    // an answer that is still on its way is from before
+    marks += 1;
     if (running) ask();
   };
 
@@ -237,6 +253,7 @@ export function createBell() {
         askedAt = 0;
         lines = [];
         learn(0);
+        known = false;
       }
       schedule();
     },

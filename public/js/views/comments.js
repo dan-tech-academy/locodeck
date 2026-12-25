@@ -5,11 +5,12 @@
 import { api, enc, projectPath } from "../api.js";
 import { may, mayWrite } from "../rights.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
-import { el, fold, html, modKey, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
+import { debounce, el, fold, html, modKey, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langShape, personShape } from "../ui/look.js";
 import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
+import { readComments, renewBell } from "./bell.js";
 import { composing, langName } from "./shared.js";
 import { byWhom } from "./undo.js";
 
@@ -17,8 +18,11 @@ import { byWhom } from "./undo.js";
 const MOST_LETTERS = 5000;
 // people offered at a time
 const OFFERED = 8;
-// how many times the list is asked for more to find the one thread that a link names
+// how many times the list is asked for more to find the one thread that a link names, or that an answer was begun in
 const LOOKED_FOR = 20;
+// how long a comment is on the screen until it counts as read, and how much of its edges lies under the bars
+const READ_AFTER = 600;
+const EDGE = 80;
 
 // ---------- the text of a comment ----------
 
@@ -298,6 +302,19 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
       area.focus({ preventScroll: true });
       area.setSelectionRange(area.value.length, area.value.length);
     },
+    // Takes in what was typed elsewhere, behind what stands here. False while a comment is on its way.
+    add(comment) {
+      if (busy) return false;
+      const lead = area.value.trim() ? `${area.value}\n\n` : "";
+      const [from, to] = [area.selectionStart, area.selectionEnd];
+      names = [...(lead ? names : []), ...comment.names.map((n) => ({ ...n, start: n.start + lead.length, end: n.end + lead.length }))];
+      before = lead + comment.text;
+      area.value = before;
+      area.setSelectionRange(from, to);
+      keep();
+      sync();
+      return true;
+    },
     // Drops a change that is not wanted any more; false when there is none to drop.
     cancel() {
       if (!onCancel || busy) return Boolean(onCancel);
@@ -344,6 +361,49 @@ export function projectTalk({ slug, project, signal, onCount }) {
   // whoever opens threads hears of it, and nobody else has to
   ready.catch(() => {});
 
+  // What somebody else wrote is read once it was on the screen for a moment, and the bell and the emails need not
+  // tell of it any more. A comment that was changed since is another one, as it can name somebody new.
+  const versionOf = (comment) => `${comment.id} ${comment.edited_at || ""}`;
+  const wasRead = new Set();
+  const unread = new Map();
+  const inSight = new Set();
+  const markRead = (comments) => {
+    const fresh = comments.filter((comment) => !comment.yours && !wasRead.has(versionOf(comment)));
+    if (!fresh.length) return;
+    for (const comment of fresh) wasRead.add(versionOf(comment));
+    // one that fails is marked the next time that its cell is opened
+    readComments(fresh.map((comment) => comment.id)).catch(() => fresh.forEach((comment) => wasRead.delete(versionOf(comment))));
+  };
+  const readInSight = debounce(() => {
+    const lines = [...inSight].filter((line) => unread.has(line));
+    markRead(lines.map((line) => unread.get(line)));
+    for (const line of lines) {
+      unread.delete(line);
+      sight.unobserve(line);
+    }
+    inSight.clear();
+  }, READ_AFTER);
+  const sight = new IntersectionObserver(
+    (seen) => {
+      for (const { target, isIntersecting } of seen) inSight[isIntersecting ? "add" : "delete"](target);
+      readInSight();
+    },
+    { rootMargin: `-${EDGE}px 0px` },
+  );
+  const watch = (line, comment) => {
+    if (comment.yours || wasRead.has(versionOf(comment))) return;
+    unread.set(line, comment);
+    sight.observe(line);
+  };
+  signal.addEventListener(
+    "abort",
+    () => {
+      readInSight.cancel();
+      sight.disconnect();
+    },
+    { once: true },
+  );
+
   let asked = null;
   const people = () =>
     (asked ??= api(projectPath(slug, "/members"), { signal })
@@ -353,8 +413,16 @@ export function projectTalk({ slug, project, signal, onCount }) {
         throw err;
       }));
 
-  // the languages whose threads a cell shows, its own first; "" is the string as a whole
-  const aboutOf = (tag) => (tag === base ? ["", tag] : [tag, ""]);
+  // The languages whose threads a cell shows, its own first; "" is the string as a whole. What is about the source
+  // text concerns every language, and counts as about the string.
+  const aboutOf = (tag) => (tag === base ? ["", base] : [tag, "", base]);
+  const countedAs = (language) => (!language || language === base ? "" : language);
+  /** How many threads are open in each language, from what the server says of a string. */
+  const counts = (comments) => {
+    if (!comments) return comments;
+    const { [base]: onSource = 0, "": onAll = 0, ...others } = comments;
+    return { ...others, "": onAll + onSource };
+  };
   const placeOf = (row, tag) => `${row.key_id}/${tag === base ? "" : tag}`;
   const keptAt = (id, place) => ({
     get: () => begun.get(id),
@@ -372,7 +440,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
   const at = (row, tag) => {
     places ??= new Set(Object.values(begun?.all() || {}).map((comment) => comment.place));
     if (!begun) places = null;
-    return { open: tag === base ? countOf(row, "") + countOf(row, base) : countOf(row, tag), begun: Boolean(places?.has(placeOf(row, tag))) };
+    return { open: countOf(row, countedAs(tag)), begun: Boolean(places?.has(placeOf(row, tag))) };
   };
 
   /** The threads of an open cell. `thread` is the one that a link named. */
@@ -398,10 +466,11 @@ export function projectTalk({ slug, project, signal, onCount }) {
     let field = null;
     let loading = null;
 
-    const openHere = () => about.reduce((n, language) => n + countOf(row, language), 0);
-    const move = (language, by) => {
+    const counted = [...new Set(about.map(countedAs))];
+    const openHere = () => counted.reduce((n, as) => n + countOf(row, as), 0);
+    const move = (as, by) => {
       if (!by) return;
-      row.comments = { ...row.comments, [language ?? ""]: Math.max(0, countOf(row, language ?? "") + by) };
+      row.comments = { ...row.comments, [as]: Math.max(0, countOf(row, as) + by) };
       onCount(row);
     };
     const paintFlip = () => {
@@ -431,7 +500,11 @@ export function projectTalk({ slug, project, signal, onCount }) {
         sends: "Send",
         kept: keptAt(data.id, place),
         people,
-        onSend: async ({ text, mentions }) => took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }), "Answer sent"),
+        onSend: async ({ text, mentions }) => {
+          took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }).catch(comesBack), "Answer sent");
+          // whoever answers has read the thread, which the server knows by itself
+          renewBell();
+        },
       });
       node.querySelector("[data-answer]").replaceWith(answer.el);
 
@@ -462,7 +535,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
           people,
           was: { text: comment.text, names: comment.mentions.filter((m) => m.user_id).map((m) => ({ id: m.user_id, name: m.name, start: m.start, end: m.end })) },
           onSend: async ({ text, mentions }) => {
-            const res = await api(projectPath(slug, `/comments/${enc(comment.id)}`), { method: "PATCH", body: { text, mentions } });
+            const res = await api(projectPath(slug, `/comments/${enc(comment.id)}`), { method: "PATCH", body: { text, mentions } }).catch(comesBack);
             // before the answer is drawn, which leaves alone what is being changed
             kept.drop();
             over();
@@ -499,6 +572,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
           }
           item.comment = comment;
           paintComment(item);
+          watch(item.line, comment);
           if (!item.field && comment.yours && comment.text && begun.get(`${comment.id}/edit`)) edit(item);
           return item.line;
         });
@@ -571,8 +645,8 @@ export function projectTalk({ slug, project, signal, onCount }) {
       if (!res.thread) {
         const held = before.el.contains(document.activeElement);
         threads.delete(was.id);
-        begun.drop(was.id);
-        places = null;
+        const left = begun.get(was.id);
+        if (left) toField([[was.id, left]]);
         paint();
         if (held) field.focus();
       } else {
@@ -580,7 +654,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
         else threads.set(res.thread.id, threadView(res.thread));
         paint();
       }
-      move(was.language, isOpen(res.thread) - wasOpen);
+      move(countedAs(was.language), isOpen(res.thread) - wasOpen);
       paintFlip();
       announce([says, saysNobody(res.not_found)].filter(Boolean).join(". "));
     };
@@ -616,10 +690,11 @@ export function projectTalk({ slug, project, signal, onCount }) {
         else threads.set(thread.id, threadView(thread));
       }
       next.set(language, to);
-      if (to) return;
-      // the list is known to its end, and with it how many are open now
-      const open = [...threads.values()].filter((t) => (t.data.language ?? "") === language && isOpen(t.data)).length;
-      move(language, open - countOf(row, language));
+      const as = countedAs(language);
+      if (about.some((other) => countedAs(other) === as && next.get(other) !== null)) return;
+      // the threads that count here are known to the last, and with them how many are open now
+      const open = [...threads.values()].filter((t) => countedAs(t.data.language) === as && isOpen(t.data)).length;
+      move(as, open - countOf(row, as));
     };
     const readMore = () => Promise.all(about.filter((language) => next.get(language) !== null).map(read));
     const load = async () => {
@@ -641,15 +716,26 @@ export function projectTalk({ slug, project, signal, onCount }) {
           $("[data-new]").replaceWith(field.el);
         }
         await readMore();
-        for (let i = 0; wanted && !threads.has(wanted) && isMore() && i < LOOKED_FOR; i++) await readMore();
+        for (let i = 0; ((wanted && !threads.has(wanted)) || strays().length) && isMore() && i < LOOKED_FOR; i++) await readMore();
       } catch (err) {
         if (signal.aborted) return;
         setHtml(state, html`${errorBox({ box: true, err })}<button type="button" class="btn btn--text btn--sm threads__more" data-talk="again">${icon("refresh-cw")}<span>Try again</span></button>`);
         return;
       }
       setHtml(state, "");
+      if (!isMore()) toField(strays());
       paint();
       paintFlip();
+    };
+    // What was typed here into a thread or a comment that is not there any more.
+    const strays = () => {
+      const isThere = (id) => (id.endsWith("/edit") ? [...threads.values()].some((t) => t.data.comments.some((c) => `${c.id}/edit` === id && c.yours && c.text)) : threads.has(id));
+      return Object.entries(begun.all()).filter(([id, comment]) => comment.place === place && id !== place && !isThere(id));
+    };
+    // It waits in the field for a new comment then, to be sent or cleared there.
+    const toField = (left) => {
+      for (const [id, comment] of left) if (field.add(comment)) begun.drop(id);
+      places = null;
     };
     // Somebody else changed what is shown: it is asked for from the start.
     const again = () => {
@@ -657,6 +743,20 @@ export function projectTalk({ slug, project, signal, onCount }) {
       for (const language of about) next.set(language, "");
       loading = load();
       return loading;
+    };
+
+    // A comment went before what was typed about it was sent: that goes to the field, and the keyboard with it.
+    const comesBack = async (err) => {
+      if (err?.status !== 404 || !panel.isConnected) throw err;
+      const held = panel.contains(document.activeElement);
+      hold(panel);
+      await again();
+      if (held && panel.contains(document.activeElement)) {
+        field.focus();
+        const { top, bottom } = field.el.getBoundingClientRect();
+        if (top < EDGE || bottom > innerHeight - EDGE) field.el.scrollIntoView({ block: "center" });
+      }
+      throw err;
     };
 
     const show = (on) => {
@@ -681,7 +781,10 @@ export function projectTalk({ slug, project, signal, onCount }) {
       } else if (btn.dataset.talk === "older") {
         hold(panel);
         setBusy(btn, true);
-        await readMore().catch((err) => signal.aborted || toastError(err, "Didn’t load"));
+        await readMore().then(
+          () => isMore() || toField(strays()),
+          (err) => signal.aborted || toastError(err, "Didn’t load"),
+        );
         setBusy(btn, false);
         paint();
         paintFlip();
@@ -715,6 +818,8 @@ export function projectTalk({ slug, project, signal, onCount }) {
           if (!isOpen(thread.data)) unfold(true);
           thread.el.focus({ preventScroll: true });
           thread.el.scrollIntoView({ block: "center" });
+          // also what does not fit on the screen
+          markRead(thread.data.comments);
         } else if (field) {
           if (wanted) toast("This comment is gone", { type: "info" });
           else if (!threads.size) field.focus();
@@ -724,5 +829,5 @@ export function projectTalk({ slug, project, signal, onCount }) {
     };
   };
 
-  return { at, cell };
+  return { at, cell, counts };
 }

@@ -401,7 +401,7 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     .bind(project.id)
     .first<{ id: string }>();
   const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, k.max_length, ${TAGS_COLUMN} AS tags,
-      t.text, t.state, t.mt, t.updated_at${commentsColumn(a, lang.id)}${baseLang ? sql`, bt.text AS base_text` : sql``}
+      t.text, t.state, t.mt, t.updated_at${commentsColumn(a, baseLang ? [lang.id, baseLang.id] : [lang.id])}${baseLang ? sql`, bt.text AS base_text` : sql``}
     FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ${lang.id}
     ${baseLang ? sql`LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${baseLang.id}` : sql``}
     WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
@@ -460,7 +460,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     )
     .reduce((all, column) => sql`${all}${column}`);
   const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, k.max_length, ${TAGS_COLUMN} AS tags,
-      (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${commentsByLanguage(a)}${columns}
+      (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${commentsByLanguage(a, languages)}${columns}
     FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
     .on(c.env.DB)
     .all<{

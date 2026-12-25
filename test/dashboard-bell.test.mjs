@@ -111,6 +111,97 @@ test("one line or all of them are marked as read, and a mark that fails comes of
   await s.close();
 });
 
+test("all as read is what the list shows: what came meanwhile stays unread and comes into the list", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { world, linh, name } = await told();
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  await number(s, 3);
+  await bell(s).click();
+  await line(s, "named you").waitFor();
+  await say(world, world.owner, { namespace: "default", key: "home.buy", language: "vi", text: `@${name} urgent`, mentions: [linh.id] });
+  await s.page.getByRole("button", { name: "Mark all as read" }).click();
+  await line(s, "urgent").waitFor();
+  assert.equal(await number(s, 1), "Notifications, 1 unread");
+  assert.deepEqual(await s.page.locator(".news").evaluateAll((all) => all.map((n) => n.classList.contains("is-new"))), [false, true, false, false]);
+  assert.deepEqual((await inbox(linh)).data.filter((n) => !n.read_at).map((n) => n.text), [`@${name} urgent`]);
+  await s.page.getByRole("button", { name: "Mark all as read" }).click();
+  assert.equal(await number(s, 0), "Notifications");
+  assert.equal((await until(() => inbox(linh), (r) => r.unread === 0)).unread, 0);
+  await s.close();
+});
+
+test("a list with nothing but texts that wait is marked as read too", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  await number(s, 1);
+  await bell(s).click();
+  await line(s, "to translate").waitFor();
+  await s.page.getByRole("button", { name: "Mark all as read" }).click();
+  assert.equal(await number(s, 0), "Notifications");
+  assert.equal((await until(() => inbox(linh), (r) => r.unread === 0)).unread, 0);
+  await s.close();
+});
+
+test("a comment that somebody has on the screen, or answers, is read, and the bell follows", { skip: SKIP, timeout: 90_000 }, async () => {
+  const { world, linh, name } = await told();
+  // a thread that is too long for the screen, and one that is resolved and folded away
+  const { id: long } = await say(world, world.owner, { namespace: "default", key: "trip.late", language: "vi", text: `@${name} start`, mentions: [linh.id] });
+  for (let i = 0; i < 12; i++) await say(world, world.owner, { thread: long, text: `@${name} ${"and so on. ".repeat(30)}${i}`, mentions: [linh.id] });
+  const { id: settled } = await say(world, world.owner, { namespace: "default", key: "home.seat", language: "vi", text: `@${name} settled`, mentions: [linh.id] });
+  await world.project.ok("PATCH", `/comments/${settled}`, { resolved: true });
+  const left = async () => (await inbox(linh)).data.filter((n) => !n.read_at && n.kind !== "strings").map((n) => n.text);
+  assert.equal((await left()).length, 16);
+
+  // the cell of a string with an answer, which is on the screen at once
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  await number(s, 17);
+  const box = s.page.locator(".cell--open");
+  const look = (key) => s.row(key).locator('[data-nav="vi"]').click();
+  await look("home.buy");
+  assert.equal(await number(s, 16), "Notifications, 16 unread");
+  assert.ok(!(await left()).includes("A button"));
+  const marked = () => s.asked.filter((a) => a === "POST /notifications/read").length;
+  assert.equal(marked(), 1);
+
+  // what is resolved is read once it is unfolded
+  await box.locator('[data-do="close"]').click();
+  await look("home.seat");
+  await box.getByText("1 resolved").waitFor();
+  assert.equal(await number(s, 15), "Notifications, 15 unread", "what is about the whole string is on the screen");
+  await s.page.waitForTimeout(1000);
+  assert.ok((await left()).includes(`@${name} settled`));
+  await box.getByText("1 resolved").click();
+  await box.locator("[data-settled] .thread").evaluate((thread) => thread.scrollIntoView({ block: "center" }));
+  assert.equal(await number(s, 14), "Notifications, 14 unread");
+
+  // of a long thread that part which was on the screen, and the rest with an answer
+  await box.locator('[data-do="close"]').click();
+  await look("trip.late");
+  await box.locator(".said").nth(12).waitFor();
+  const some = await until(left, (texts) => texts.length < 13);
+  assert.ok(some.length > 0 && some.length < 13, `${some.length} are left`);
+  assert.ok(some.some((text) => text.endsWith("11")), "the end is not on the screen yet");
+  // without a look at the rest: the server knows by the answer
+  await box.locator(".thread .say textarea").evaluate((area) => {
+    area.focus({ preventScroll: true });
+    area.value = "Fine";
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await s.page.keyboard.press("Control+Enter");
+  assert.equal(await number(s, 1), "Notifications, 1 unread");
+  assert.deepEqual(await left(), []);
+  await s.close();
+
+  // the same thread by its link
+  const { id: one } = await say(world, world.owner, { thread: long, text: `@${name} last`, mentions: [linh.id] });
+  assert.ok(one);
+  const t = await open(linh, world.slug, `/translations?q=trip.late&open=default&langs=vi&thread=${long}`, { width: 390, height: 700, touch: true });
+  await t.page.locator(".thread:focus").waitFor();
+  assert.equal(await number(t, 1), "Notifications, 1 unread");
+  assert.deepEqual(await until(left, (texts) => !texts.length), []);
+  await t.close();
+});
+
 test("older lines come on asking, and a list that did not load is asked for again", { skip: SKIP, timeout: 60_000 }, async () => {
   const { world, linh } = await told();
   let broken = true;

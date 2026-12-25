@@ -127,6 +127,25 @@ test("the list: by string, namespace, language and state, a page at a time", asy
   }
 });
 
+test("a thread is found by any comment in it, wherever its string is by now", async () => {
+  const q = await newProject(owner, "comments-moved");
+  await q.write({ "default/home": { en: "Home" } });
+  const { id } = await q.ok("POST", "/comments", { key: "home", language: "vi", text: "first" });
+  const answer = await q.ok("POST", "/comments", { thread: id, text: "second" });
+  await q.ok("POST", "/comments", { key: "home", text: "another" });
+  const find = async (query) => (await q.ok("GET", `/comments?thread=${query}`)).data.map((t) => [t.id, t.namespace, t.key, t.comments.length]);
+  assert.deepEqual([await find(id), await find(answer.id)], [[[id, "default", "home", 2]], [[id, "default", "home", 2]]]);
+  await q.ok("PATCH", "/keys/home", { key: "start" });
+  assert.deepEqual(await find(id), [[id, "default", "start", 2]]);
+  await q.ok("PATCH", "/keys/start", { namespace: "web" });
+  assert.deepEqual(await find(id), [[id, "web", "start", 2]]);
+  // with the other filters it is one more, and what is not there is no error
+  assert.deepEqual([await find(`${id}&state=resolved`), await find(`${id}&language=`), await find("none")], [[], [], []]);
+  assert.deepEqual((await p.ok("GET", `/comments?thread=${id}`)).data, [], "a thread of another project");
+  await q.ok("DELETE", "/keys/start?namespace=web");
+  assert.deepEqual(await find(id), [], "its string is in the trash");
+});
+
 test("a request that says too little, too much or something unknown is refused and writes nothing", async () => {
   const { id } = await comment({ key: "title", text: "First" });
   const answer = await p.ok("POST", "/comments", { thread: id, text: "Second" });
@@ -395,6 +414,27 @@ test("the lists of strings count the open threads, and find the strings that hav
   assert.deepEqual(await filtered("/keys?comments=open"), ["a", "c"]);
 });
 
+test("a thread about the base text counts with those about the string as a whole where that language is not asked for", async () => {
+  const q = await newProject(owner, "comments-base", ["vi", "ja"]);
+  await q.write(Object.fromEntries(["home", "pay", "quiet"].map((key) => [`default/${key}`, { en: `Text ${key}` }])));
+  for (const [key, language] of [["home"], ["home", "en"], ["pay", "en"], ["pay", "vi"]]) await q.ok("POST", "/comments", { key, language, text: "x" });
+  const lan = await join(owner, q, "Lan", "translate", ["vi"]);
+  const list = async (path) => Object.fromEntries((await q.ok("GET", path, undefined, lan.token)).data.map((k) => [k.key, k.comments]));
+  assert.deepEqual(await list("/translations/matrix?languages=vi"), { home: { "": 2, vi: 0 }, pay: { "": 1, vi: 1 }, quiet: { "": 0, vi: 0 } });
+  assert.deepEqual(await list("/translations/matrix?languages=vi,en"), { home: { "": 1, vi: 0, en: 1 }, pay: { "": 0, vi: 1, en: 1 }, quiet: { "": 0, vi: 0, en: 0 } });
+  assert.deepEqual(await list("/translations?language=ja"), { home: 2, pay: 1, quiet: 0 });
+  assert.deepEqual(await list("/translations?language=en"), { home: 2, pay: 1, quiet: 0 });
+  assert.deepEqual(await list("/keys"), { home: 2, pay: 2, quiet: 0 });
+  // what the lists count, the filter finds, wherever it is taken
+  for (const path of ["/translations/matrix?languages=ja", "/translations?language=ja", "/qa?language=ja", "/keys?limit=9"]) {
+    assert.deepEqual(names((await q.ok("GET", `${path}&comments=open`, undefined, lan.token)).data), ["home", "pay"], path);
+  }
+  const { matched } = await q.ok("POST", "/bulk", { action: "clear", languages: ["ja"], dry_run: true, filter: { comments: "open" } });
+  assert.equal(matched, 2);
+  // the threads themselves are still about the language they were begun in
+  assert.deepEqual((await q.ok("GET", "/comments?language=")).data.map((t) => t.key), ["home"]);
+});
+
 test("the trash takes the comments out of sight, and restoring and undoing bring them back", async () => {
   const q = await newProject(owner, "comments-trash");
   await q.write({ "default/a": { en: "A" }, "default/b": { en: "B" } });
@@ -555,6 +595,66 @@ test("people appear under the name they have now, on one line", { skip: NO_SQLIT
   // what the text says is stored without the names, with where they go
   const stored = db.sqlite.prepare("SELECT text, mentions FROM comments WHERE id = ?").get(id);
   assert.deepEqual([stored.text, JSON.parse(stored.mentions)], ["@ and @, look", [["user-2", 1], ["user-1", 7]]]);
+});
+
+test("the person who was picked is named, also where somebody else's name goes on with the next word", { skip: NO_SQLITE }, async () => {
+  const { comments } = await routes();
+  const db = stocked();
+  db.sqlite.exec(`
+    UPDATE users SET name = 'Ann' WHERE id = 'user-2';
+    INSERT INTO users (id, email, name, password_hash) VALUES ('user-3', 'three@example.com', 'Ann Lee', 'x');
+    INSERT INTO team_members (owner_id, user_id, seat_order) VALUES ('user-1', 'user-3', 2);
+    INSERT INTO project_members (project_id, user_id, permission) VALUES ('project-1', 'user-3', 'view');`);
+  const [ann, annLee] = ["user-2", "user-3"];
+  const named = async (text, mentions) => {
+    const res = await run(comments, db, "POST", "/comments", { key: "a", text, mentions });
+    const [said] = res.body.thread.comments;
+    assert.equal(said.text, text);
+    return said.mentions.map((m) => [m.user_id, said.text.slice(m.start, m.end)]);
+  };
+  assert.deepEqual(await named("@Ann Lee said so", [ann]), [[ann, "@Ann"]]);
+  assert.deepEqual(await named("@Ann Lee said so"), [[annLee, "@Ann Lee"]]);
+  assert.deepEqual(await named("@Ann Lee said so", [annLee]), [[annLee, "@Ann Lee"]]);
+  // whoever was picked is where their name stands alone, and the longer one is somebody typed by hand
+  assert.deepEqual(await named("@Ann Lee and @Ann", [ann]), [[annLee, "@Ann Lee"], [ann, "@Ann"]]);
+  assert.deepEqual(await named("@Ann, ask @Ann Lee", [ann, annLee]), [[ann, "@Ann"], [annLee, "@Ann Lee"]]);
+  assert.deepEqual(await named("a@Ann Lee or @Ann Lee", [ann]), [[ann, "@Ann"]]);
+  // a change without mentions says it all by the text
+  const { id } = (await run(comments, db, "POST", "/comments", { key: "a", text: "@Ann, look" })).body;
+  const changed = await run(comments, db, "PATCH", `/comments/${id}`, { text: "@Ann Lee, look" });
+  assert.deepEqual(changed.body.thread.comments[0].mentions.map((m) => m.user_id), [annLee]);
+});
+
+test("a comment that is changed still names whoever left the project", { skip: NO_SQLITE }, async () => {
+  const { comments } = await routes();
+  const db = stocked();
+  db.sqlite.exec(`
+    INSERT INTO users (id, email, name, password_hash) VALUES ('user-3', 'three@example.com', 'Tom', 'x');
+    INSERT INTO team_members (owner_id, user_id, seat_order) VALUES ('user-1', 'user-3', 2);
+    INSERT INTO project_members (project_id, user_id, permission) VALUES ('project-1', 'user-3', 'view');`);
+  const { id } = (await run(comments, db, "POST", "/comments", { key: "a", text: "@Two and @Tom, what is it" })).body;
+  db.sqlite.exec("DELETE FROM project_members");
+  // what is stored, with the names in it as they would be if everybody was back
+  const change = async (text, body = {}) => {
+    const res = await run(comments, db, "PATCH", `/comments/${id}`, { text, ...body });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.thread.comments[0].text, text);
+    const row = db.sqlite.prepare("SELECT text, mentions FROM comments WHERE id = ?").get(id);
+    const at = JSON.parse(row.mentions);
+    const names = { "user-1": "Core", "user-2": "Two", "user-3": "Tom" };
+    return [at.reduceRight((all, [who, i]) => all.slice(0, i) + names[who] + all.slice(i), row.text), res.body.not_found];
+  };
+  assert.deepEqual(await change("@Former member and @Former member, what is it?"), ["@Two and @Tom, what is it?", []]);
+  // the dashboard names those that it knows, and these are not among them
+  assert.deepEqual(await change("Hello @Former member and @Former member, what is it?", { mentions: [] }), ["Hello @Two and @Tom, what is it?", []]);
+  // on both sides of them, and between them
+  assert.deepEqual(await change("Hi @Former member or @Former member, what is this?"), ["Hi @Two or @Tom, what is this?", []]);
+  // a new name beside them, and one that goes takes nobody else along
+  assert.deepEqual(await change("Hi @Core, @Former member or @Former member, what is this?"), ["Hi @Core, @Two or @Tom, what is this?", []]);
+  assert.deepEqual(await change("Hi @Core, or @Former member, what is this?"), ["Hi @Core, or @Tom, what is this?", []]);
+  // the words alone are nobody's
+  assert.deepEqual(await change("Hi @Core, or @Former member, what is this? @Former member"), ["Hi @Core, or @Tom, what is this? @Former member", ["@Former"]]);
+  assert.deepEqual(await change("Hi @Core, or @Former members, what is this?"), ["Hi @Core, or @Former members, what is this?", ["@Former"]]);
 });
 
 test("a page of long threads ends before it grows too big, and misses none", { skip: NO_SQLITE }, async () => {

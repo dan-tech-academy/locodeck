@@ -1963,7 +1963,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "language; null when the base text does not exist.",
         ),
       },
-      comments: { ...COUNT, description: `${OPEN_THREADS} on the key about this language or about it as a whole. Not there for a project API key that only reads.` },
+      comments: { ...COUNT, description: `${OPEN_THREADS} on the key about this language, about the base language or about it as a whole. Not there for a project API key that only reads.` },
       issues: ISSUES,
     },
   },
@@ -2004,7 +2004,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       },
       comments: {
         type: "object",
-        description: `${OPEN_THREADS} on the key: by the tag of each requested language, and under an empty name those about the key as a whole. Not there for a project API key that only reads.`,
+        description: `${OPEN_THREADS} on the key: by the tag of each requested language, and under an empty name those about the key as a whole, with those about the base language when that is not requested. Not there for a project API key that only reads.`,
         additionalProperties: COUNT,
       },
       issues: {
@@ -3166,6 +3166,10 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       ids: { ...arrayOf({ type: "string" }), maxItems: 500, description: "The id of each. One that is not there is passed over." },
       all: OK_TRUE,
+      until: {
+        ...TIMESTAMP,
+        description: "With all: only what came up to this time, in UTC or with an offset. Texts that wait have no time and are read either way. They are new again once there are more.",
+      },
     },
   },
   NotificationSettings: {
@@ -3941,8 +3945,8 @@ const parameters: Record<ParameterName, JsonObject> = {
     in: "query",
     required: false,
     description: text(
-      "open keeps only keys with an open thread of comments: about one of the languages that the request is for, or about",
-      "the key as a whole. A request without a language looks at all of them. A project API key that only reads gets 403.",
+      "open keeps only keys with an open thread of comments: about one of the languages that the request is for, about the base",
+      "language, or about the key as a whole. A request without a language looks at all of them. A project API key that only reads gets 403.",
     ),
     schema: { type: "string", enum: ["open"] },
   },
@@ -7021,6 +7025,14 @@ const paths: JsonObject = {
           example: "vi",
         },
         { name: "state", in: "query", required: false, description: "Only threads that are open, or that were closed.", schema: { type: "string", enum: ["open", "resolved"] } },
+        {
+          name: "thread",
+          in: "query",
+          required: false,
+          description: "Only the thread that has the comment with this id, whatever its key is called by now. The page is empty when it is gone or its key is in the trash.",
+          schema: { type: "string" },
+          example: COMMENT_ID,
+        },
         LIMIT_100,
         parameterRef("Cursor"),
       ],
@@ -7571,11 +7583,17 @@ const paths: JsonObject = {
       operationId: "markNotificationsRead",
       tag: "Notifications",
       summary: "Mark notifications as read",
-      description: "Marks those with these ids as read, or all of them. An app connected through OAuth needs the scopes read and write. Idempotent.",
+      description: text(
+        "Marks those with these ids as read, or all that GET /v1/notifications lists now. With until, what came after that time",
+        "stays unread: send the created_at of the newest one that was shown, so that nobody misses what came meanwhile. No email",
+        "goes out any more about a comment that was read. An answer marks what the caller was told of its thread as read by itself. An",
+        "app connected through OAuth needs the scopes read and write. Idempotent.",
+      ),
       access: USER_ONLY,
       requestBody: jsonBodyExamples("NotificationsReadRequest", {
         one: { summary: "One of them", value: { ids: [COMMENT_ID] } },
         all: { summary: "All of them", value: { all: true } },
+        shown: { summary: "All that were shown", value: { all: true, until: T1 } },
       }),
       errors: [400, 403],
       responses: OK_RESPONSE,

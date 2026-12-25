@@ -248,8 +248,8 @@ test("an email within a minute, one for all that came meanwhile, and a link that
   await proveAddress(zoe);
   assert.equal((await settings(zoe)).body.email_status, "on");
   const began = Date.now();
-  const { id } = await q.ok("POST", "/comments", { key: "checkout title", language: "vi", text: "@Zoe @Uma <b>look</b> at https://evil.example.com" });
-  await q.ok("POST", "/comments", { thread: id, text: "Fine" }, zoe.token);
+  const { id } = await q.ok("POST", "/comments", { key: "checkout title", language: "vi", text: "Is it fine?" }, zoe.token);
+  await q.ok("POST", "/comments", { thread: id, text: "@Zoe @Uma <b>look</b> at https://evil.example.com" });
   await q.ok("POST", "/comments", { thread: id, text: "Thanks\nfor that" });
   // the first email is the code
   while (emailsTo(zoe.email).length < 2 && Date.now() - began < 60_000) await delay(500);
@@ -532,14 +532,34 @@ test("emails: the limits of the instance, of a person and of whoever writes; the
   await full.later();
   assert.deepEqual([full.sent.map((m) => m.to), await unread(full, "user-2")], [["user-3@example.com"], 1]);
 
-  // what one account writes reaches 150 people a day by email, passed by one comment at most
+  // what one account writes reaches 150 people a day by email, and the comment that passes that has the rest of them
   const crowd = stocked(21);
   const text = Array.from({ length: 20 }, (_, i) => `@User${i + 2}`).join(" ");
   for (let i = 0; i < 10; i++) await crowd.write("user-1", { key: "a", text });
-  assert.deepEqual([crowd.due(), crowd.used("emailed:user:user-1")], [160, 160]);
+  assert.deepEqual([crowd.due(), crowd.used("emailed:user:user-1")], [150, 150]);
   // somebody else's still go out
   await crowd.write("user-3", { key: "a", text: "@User2" });
-  assert.deepEqual([crowd.due(), await unread(crowd, "user-2")], [161, 11]);
+  assert.deepEqual([crowd.due(), await unread(crowd, "user-2")], [151, 11]);
+});
+
+test("emails: of a comment that concerns more people than are left of the day, those who are named get one", { skip: NO_SQLITE }, async () => {
+  const { db, run, write, bell, later, sent, used } = stocked(12);
+  const thread = await write("user-12", { key: "a", text: "first" });
+  for (let i = 2; i <= 9; i++) await write(`user-${i}`, { thread, text: "me too" });
+  await later();
+  sent.length = 0;
+  run("INSERT INTO usage_daily (day, metric, used) VALUES (?, 'emailed:user:user-1', 147)", new Date().toISOString().slice(0, 10));
+  // two are named, and nine more wrote in the thread
+  await write("user-1", { thread, text: "@User10 @User11 look" });
+  assert.equal(used("emailed:user:user-1"), 150);
+  assert.equal(await later(), 3);
+  const to = sent.map((m) => m.to);
+  assert.ok(to.includes("user-10@example.com") && to.includes("user-11@example.com"), to.join());
+  // everybody has it at the bell
+  const [{ n }] = db.sqlite.prepare("SELECT COUNT(*) AS n FROM notifications WHERE comment_id = (SELECT id FROM comments WHERE text LIKE '%look')").all();
+  assert.equal(n, 11);
+  await write("user-1", { thread, text: "@User10 again" });
+  assert.deepEqual([await later(), used("emailed:user:user-1"), (await bell("user-10", "GET", "?unread=1")).body.data.filter((line) => line.kind === "mention").length], [0, 150, 2]);
 });
 
 test("emails: more people than one round sends to all get theirs in one run", { skip: NO_SQLITE }, async () => {
@@ -577,6 +597,29 @@ test("the count of texts that wait is kept for a big project, and right again af
   assert.deepEqual(await lines(), [["translate", 2099]]);
 });
 
+test("somebody with many small projects has them counted each time, and only a big one is kept", { skip: NO_SQLITE }, async () => {
+  const { waitingTexts } = await import("../worker/waiting.ts");
+  const { db, run } = stocked();
+  const key = db.sqlite.prepare("INSERT INTO keys (id, project_id, namespace, key) VALUES (?, ?, 'default', ?)");
+  const ids = ["project-1"];
+  for (let i = 2; i <= 61; i++) {
+    ids.push(`project-${i}`);
+    run("INSERT INTO projects (id, slug, name, owner_id) VALUES (?, ?, ?, 'user-1')", `project-${i}`, `small-${i}`, `Small ${i}`);
+    run("INSERT INTO languages (id, project_id, tag, name) VALUES (?, ?, 'vi', 'Vietnamese')", `vi-${i}`, `project-${i}`);
+    for (let j = 0; j < 100; j++) key.run(`k${i}-${j}`, `project-${i}`, `k${j}`);
+  }
+  const kept = () => db.sqlite.prepare("SELECT project_id FROM waiting_texts").all().map((row) => row.project_id);
+  const missing = async () => (await waitingTexts(db, ids)).get("project-61")[0].translate;
+  assert.deepEqual([await missing(), kept()], [100, []], "6,001 strings in all, and none of the projects is big");
+  for (let j = 0; j < 5000; j++) key.run(`big-${j}`, "project-1", `big-${j}`);
+  assert.deepEqual([await missing(), kept()], [100, ["project-1"]]);
+  const seconds = (Date.parse(db.sqlite.prepare("SELECT fresh_until FROM waiting_texts").get().fresh_until) - Date.now()) / 1000;
+  assert.ok(seconds > 13 && seconds <= 15.1, `its own 5,001 rows are kept for 15 seconds, not ${seconds}`);
+  // a small one is right at once
+  run("DELETE FROM keys WHERE id = 'k61-0'");
+  assert.equal(await missing(), 99);
+});
+
 test("a connected app reads the bell and marks it as read within its scopes, and changes no settings", { skip: NO_SQLITE }, async () => {
   const { write, instance } = stocked();
   await write("user-1", { key: "a", text: "@User2" });
@@ -606,6 +649,29 @@ test("after 90 days a line is gone, read or not", { skip: NO_SQLITE }, async () 
   assert.deepEqual(counts(), [0, 0, 2]);
 });
 
+test("whoever answers has read what they answer: it is news no more, and no email comes of it", { skip: NO_SQLITE }, async () => {
+  const { db, write, bell, later, sent } = stocked();
+  const unread = async (id) => (await bell(id, "GET", "?unread=1")).body.data.filter((n) => n.kind !== "strings").map((n) => n.text);
+  const thread = await write("user-1", { key: "a", text: "@User2 @User3 is this right?" });
+  await write("user-1", { key: "a", text: "@User2 elsewhere" });
+  const answer = await write("user-3", { thread, text: "Ask @User2" });
+  assert.deepEqual(await unread("user-2"), ["Ask @User2", "@User2 elsewhere", "@User2 @User3 is this right?"]);
+  // to an answer in the thread, which is as good as to the thread
+  await write("user-2", { thread: answer, text: "Yes" });
+  assert.deepEqual(await unread("user-2"), ["@User2 elsewhere"], "another thread is not answered by it");
+  // user-3 wrote there before user-2 did
+  assert.deepEqual(await unread("user-3"), ["Yes"]);
+  assert.equal(await later(), 3);
+  const mails = Object.fromEntries(sent.map((m) => [m.to, [...m.text.matchAll(/^> (.*)$/gm)].map(([, text]) => text)]));
+  assert.deepEqual(mails, { "user-2@example.com": ["@User2 elsewhere"], "user-3@example.com": ["Yes"], "core@example.com": ["Ask @User2", "Yes"] });
+
+  // an answer that is not written reads nothing
+  await write("user-1", { thread, text: "@User2 one more" });
+  db.meanwhile((sqlite) => sqlite.exec(`DELETE FROM comments WHERE thread_id = '${thread}' AND text = 'x'; DELETE FROM keys`));
+  await assert.rejects(write("user-2", { thread, text: "late" }));
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM notifications n JOIN comments c ON c.id = n.comment_id WHERE n.user_id = 'user-2' AND n.read_at IS NULL AND c.text LIKE '% one more'").get().n, 1);
+});
+
 test("a comment that comes while somebody reads their bell stays unread", { skip: NO_SQLITE }, async () => {
   const { write, bell } = stocked();
   await write("user-1", { key: "a", text: "@User2 one" });
@@ -614,4 +680,57 @@ test("a comment that comes while somebody reads their bell stays unread", { skip
   await bell("user-2", "POST", "/read", { ids: body.data.map((n) => n.id) });
   const left = (await bell("user-2", "GET", "?unread=1")).body;
   assert.deepEqual([left.unread, left.data.map((n) => n.text)], [1, ["@User2 two"]]);
+});
+
+test("all as read up to a time: what came after it stays unread, and its email goes out", { skip: NO_SQLITE }, async () => {
+  const { db, write, bell, later, sent, run } = stocked();
+  const read = (body) => bell("user-2", "POST", "/read", body);
+  const unread = async () => (await bell("user-2", "GET", "?unread=1")).body.data.map((n) => n.text ?? n.kind);
+  const one = await write("user-1", { key: "a", text: "@User2 one" });
+  const { body } = await bell("user-2", "GET", "");
+  const { created_at: until } = body.data.find((n) => n.id === one);
+  const two = await write("user-1", { key: "a", text: "@User2 two" });
+  run("UPDATE notifications SET created_at = ? WHERE comment_id = ?", new Date(Date.parse(until) + 1).toISOString(), two);
+  assert.deepEqual((await read({ all: true, until })).body, { ok: true });
+  assert.deepEqual(await unread(), ["@User2 two"], "the texts that wait are read too");
+  await later();
+  assert.deepEqual(sent.map((m) => /> (.*)/.exec(m.text)[1]), ["@User2 two"]);
+
+  // the same moment said in another way, and an invite, which has a time as well
+  run("UPDATE notifications SET read_at = NULL");
+  run("INSERT INTO users (id, email, name, password_hash) VALUES ('user-9', 'user-9@example.com', 'User9', 'x')");
+  run("INSERT INTO team_invites (id, owner_id, email, token, created_at) VALUES ('i', 'user-9', 'user-2@example.com', 't', ?)", new Date(Date.parse(until) + 1).toISOString());
+  await read({ all: true, until: `${new Date(Date.parse(until) + 7 * 3_600_000).toISOString().slice(0, -1)}+07:00` });
+  assert.deepEqual(await unread(), ["invite", "@User2 two"]);
+  await read({ all: true });
+  assert.deepEqual(await unread(), [], "without a time it is all there is");
+
+  for (const wrong of [{ all: true, until: "yesterday" }, { all: true, until: "2026-12-24" }, { all: true, until: 5 }, { all: true, until: "2026-13-45T00:00:00Z" }, { ids: [one], until }, { until }]) {
+    const res = await read(wrong);
+    assert.deepEqual(problem(res), [400, "validation"], JSON.stringify(wrong));
+  }
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM notifications WHERE read_at IS NULL").get().n, 0);
+});
+
+test("all as read is what the person can see: not a project that is off, nor one out of reach, nor a string in the trash", { skip: NO_SQLITE }, async () => {
+  const { write, bell, db } = stocked();
+  const read = (vars) => bell("user-2", "POST", "/read", { all: true }, { vars });
+  const left = async () => (await bell("user-2", "GET", "?unread=1")).body.data.map((n) => n.text ?? n.kind);
+  await write("user-1", { key: "a", text: "@User2" });
+  // a string in the trash is out of `keys`
+  const away = {
+    off: ["INSERT INTO notification_mutes VALUES ('user-2', 'project-1')", "DELETE FROM notification_mutes"],
+    "in the trash": ["UPDATE keys SET id = 'elsewhere'", "UPDATE keys SET id = 'key-a'"],
+    "out of the project": ["CREATE TEMP TABLE was AS SELECT * FROM project_members; DELETE FROM project_members", "INSERT INTO project_members SELECT * FROM was"],
+  };
+  for (const [what, [go, back]] of Object.entries(away)) {
+    db.sqlite.exec(go);
+    assert.equal((await read()).status, 200);
+    db.sqlite.exec(back);
+    assert.ok((await left()).includes("@User2"), what);
+  }
+  assert.equal((await read(BILLING)).status, 200);
+  assert.ok((await left()).includes("@User2"), "a seat that is paused");
+  await read();
+  assert.deepEqual(await left(), []);
 });

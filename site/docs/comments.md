@@ -65,7 +65,7 @@ locodeck qa --lang vi --comments
 locodeck bulk tag question --comments
 ```
 
-Each looks only at strings with an open thread. With `--lang`, that is a thread about this language or about the string as a whole. In the API, `comments=open` does it in the lists, the checks and the exports, and `"comments": "open"` in the filter of a [bulk action](/docs/bulk-actions#change-many-strings).
+Each looks only at strings with an open thread. With `--lang`, that is a thread about this language, about the base language or about the string as a whole. In the API, `comments=open` does it in the lists, the checks and the exports, and `"comments": "open"` in the filter of a [bulk action](/docs/bulk-actions#change-many-strings).
 
 ## What you hear of
 
@@ -81,10 +81,14 @@ The bell in the dashboard and `locodeck inbox` show what is new in all your proj
 
 You hear nothing of what you did yourself. What is about comments goes after 90 days.
 
+A line is read when you open it, when its comment is on your screen in the dashboard, or when you answer in the thread.
+
 ```bash
 locodeck inbox
 locodeck inbox read --all
 ```
+
+`--all` marks what `locodeck inbox` showed you last, and the button in the dashboard marks what its list shows. A comment that came after that stays unread.
 
 ## Emails
 

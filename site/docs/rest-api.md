@@ -182,7 +182,7 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 
 In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translation. A text that did not change keeps its state, and a changed one goes back to `translated`.
 
-`comments` is the number of open [threads](#comments-and-notifications) on each row. In the matrix it is an object with a number for each language, and under `""` for the string as a whole. `comments=open` keeps the strings that have one, about a language you ask for or as a whole. The checks and both exports take it too.
+`comments` is the number of open [threads](#comments-and-notifications) on each row. In the matrix it is an object with a number for each language, and under `""` for the string as a whole. Threads about the base language count there too when you do not ask for that language. `comments=open` keeps the strings that have a thread about a language you ask for, about the base language or about the string as a whole. The checks and both exports take it too.
 
 ## Checks and memory
 
@@ -280,12 +280,12 @@ The POST export takes every format, and `keys` picks the strings by name. `data`
 
 | Method | Path | What it does |
 |---|---|---|
-| GET | `/v1/projects/:slug/comments` | Threads of [comments](/docs/comments), newest first, filtered by `key`, `namespace`, `language` and `state`, which is `open` or `resolved`. An empty `language=` finds those about a string as a whole. |
+| GET | `/v1/projects/:slug/comments` | Threads of [comments](/docs/comments), newest first, filtered by `key`, `namespace`, `language`, `thread` and `state`, which is `open` or `resolved`. An empty `language=` finds those about a string as a whole. `thread=` with the ID of a comment finds its thread, also after the string was renamed or moved. |
 | POST | `/v1/projects/:slug/comments` | Begin a thread: `{key, text, namespace?, language?, mentions?}`, or answer in one: `{thread, text, mentions?}`. The answer is `{id, thread, not_found}`. |
 | PATCH | `/v1/projects/:slug/comments/:id` | Change your comment with `{text, mentions?}`, or close its thread with `{resolved: true}` and open it again with `false` |
 | DELETE | `/v1/projects/:slug/comments/:id` | Delete a comment. `thread` is what is left, or null. |
 | GET | `/v1/notifications` | What is new for you in all your projects: `{data, unread, next_cursor}`. `unread=1` leaves out what you have read. |
-| POST | `/v1/notifications/read` | Mark as read: `{ids}` or `{all: true}` |
+| POST | `/v1/notifications/read` | Mark as read: `{ids}` or `{all: true, until?}`. With `until`, what came after that time stays unread. |
 | GET, PATCH | `/v1/notifications/settings` | Which emails you get, and which projects you hear of: `{email: {mention, reply}, projects: {"my-app": "none"}}`. `email_status` says whether they reach you. |
 | GET, POST | `/v1/notifications/unsubscribe?t=` | The page behind the link in an email, and turning these emails off. They need no token. |
 
@@ -301,6 +301,7 @@ curl -X POST "$API/comments" -H "Authorization: Bearer $KEY" \
 - Writing takes the scopes `read` and `write`. A project API key names nobody, so with one the text above stays as it is and `@Ana` is in `not_found`. Use a personal token to name people.
 - To close a thread, send the ID of its first comment, which is the ID of the thread. For an answer you get a 400 with the right one in `details.thread`.
 - Notifications belong to a person, so they take a personal token.
+- When your program marks all as read, send the `created_at` of the newest one it showed as `until`. Otherwise it also marks a comment that came meanwhile, and no email goes out about it.
 
 ## Screenshots
 

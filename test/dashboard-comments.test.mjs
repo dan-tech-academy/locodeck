@@ -8,7 +8,7 @@ import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.document ??= {};
 const { commentText, moveNames, nameBefore, peopleFor, saysNobody } = await import("../public/js/views/comments.js");
-const { begunComments } = await import("../public/js/session.js");
+const { begunComments, clearSession, getMe } = await import("../public/js/session.js");
 
 // ---------- the pure parts ----------
 
@@ -70,6 +70,44 @@ test("a comment that was not sent is kept for the person who typed it", (t) => {
   };
   ana.keep("x", { text: "again" });
   assert.equal(ana.get("x").text, "again");
+});
+
+test("what somebody typed leaves the browser with the next person who signs in, and stays for its writer", async (t) => {
+  const store = new Map();
+  const real = globalThis.fetch;
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  globalThis.sessionStorage = { removeItem() {} };
+  t.after(() => {
+    globalThis.fetch = real;
+    delete globalThis.localStorage;
+    delete globalThis.sessionStorage;
+  });
+  const signIn = (id) => {
+    clearSession();
+    globalThis.fetch = async () => Response.json({ user: { id } });
+    return getMe();
+  };
+  begunComments("ana").keep("x", { text: "Secret" });
+  await signIn("ana");
+  assert.equal(begunComments("ana").get("x").text, "Secret", "a session that ended loses nothing");
+  // the answer to an earlier session comes last
+  let answer;
+  clearSession();
+  globalThis.fetch = () => new Promise((ok) => (answer = ok));
+  const late = getMe();
+  await signIn("ana");
+  answer(Response.json({ user: { id: "bo" } }));
+  await late;
+  assert.equal(begunComments("ana").get("x").text, "Secret");
+  await signIn("bo");
+  assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
+  // also where the browser had no room to store it
+  globalThis.localStorage.setItem = () => {
+    throw new Error("full");
+  };
+  begunComments("bo").keep("y", { text: "Secret" });
+  await signIn("ana");
+  assert.equal(begunComments("bo").get("y"), null);
 });
 
 // ---------- in a browser ----------
@@ -379,6 +417,124 @@ test("a link leads to its thread, whether it is open, resolved, in a language th
   const t = await open(world.owner, world.slug, linkOf("home.buy", whole));
   await t.message("This string is gone");
   await t.close();
+});
+
+test("a link in an email leads to its thread also after the string was renamed or moved", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const { id: vi } = await say(world, world.owner, { key: "home.buy", language: "vi", text: "In Vietnamese" });
+  const { id: whole } = await say(world, world.owner, { key: "home.seat", text: "On all of it" });
+  await world.project.ok("PATCH", "/keys/home.buy", { key: "shop.pay" });
+  await world.project.ok("PATCH", "/keys/home.seat", { namespace: "shop" });
+  // another string has the name now
+  await world.write({ "home.seat": { en: "Bench" } });
+  const look = async (path) => {
+    const s = await open(world.owner, world.slug, path);
+    await s.page.locator(".thread:focus").waitFor();
+    const seen = [await s.page.locator(".cell--open").getAttribute("aria-label"), await s.page.locator(".thread:focus .said__text").innerText(), await s.page.locator(".search input").inputValue(), await s.page.locator(".srow[data-id]").count()];
+    await s.close();
+    return seen;
+  };
+  assert.deepEqual(await look(linkOf("home.buy", vi, "vi")), ["Vietnamese, shop.pay", "In Vietnamese", "shop.pay", 1]);
+  await world.project.ok("DELETE", "/keys/home.seat?namespace=default");
+  assert.deepEqual(await look(linkOf("home.seat", whole)), ["English, home.seat", "On all of it", "home.seat", 1]);
+});
+
+test("what was typed into a thread that is gone waits in the field for a new comment", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  const { id: thread } = await say(world, world.owner, { key: "home.buy", language: "vi", text: "First" });
+  const { id: mine } = await say(world, linh, { thread, text: "Mine" });
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  const box = s.page.locator(".cell--open");
+  const kept = () => s.page.evaluate(() => Object.values(JSON.parse(localStorage.getItem("locodeck_comments"))?.items ?? {}).map((c) => c.text));
+  const fresh = box.locator(".threads > .say textarea");
+  const leave = async () => {
+    await box.locator('[data-do="close"]').click();
+    await box.waitFor({ state: "detached" });
+  };
+  await cellOf(s, "home.buy", "vi").click();
+  await box.locator(".said").nth(1).waitFor();
+  await box.locator('[data-talk="edit"]').click();
+  await box.locator(".said .say textarea").fill("Mine, but better");
+  await box.locator(".thread > .thread__end .say textarea").fill("an answer");
+  await leave();
+
+  // the comment that was being changed goes, and its thread stays
+  await world.project.ok("DELETE", `/comments/${mine}`);
+  await cellOf(s, "home.buy", "vi").click();
+  await until(() => fresh.inputValue(), Boolean);
+  assert.equal(await fresh.inputValue(), "Mine, but better");
+  assert.equal(await box.locator(".thread > .thread__end .say textarea").inputValue(), "an answer", "its thread is there");
+  await leave();
+  // now the thread as well, and what is typed already stands first
+  await world.project.ok("DELETE", `/comments/${thread}`);
+  await cellOf(s, "home.buy", "vi").click();
+  await until(() => fresh.inputValue(), (text) => /an answer/.test(text));
+  assert.equal(await fresh.inputValue(), "Mine, but better\n\nan answer");
+  assert.deepEqual(await kept(), ["Mine, but better\n\nan answer"]);
+  await fresh.press("Control+Enter");
+  await box.locator(".thread").waitFor();
+  assert.deepEqual(await kept(), []);
+  await leave();
+  assert.match(await cellOf(s, "home.buy", "vi").innerText(), /1 open thread:/, "nothing is left that was not sent");
+
+  // it goes while somebody writes in it: the text and the keyboard come to the field
+  await cellOf(s, "home.buy", "vi").click();
+  const answer = box.locator(".thread .say textarea");
+  await answer.fill("too late");
+  const [{ id: second }] = await threads(world, "home.buy");
+  await world.project.ok("DELETE", `/comments/${second}`);
+  await answer.press("Control+Enter");
+  assert.match(await s.message("Comment not sent"), /not found/);
+  assert.deepEqual([await fresh.inputValue(), await box.locator(".thread").count()], ["too late", 0]);
+  assert.equal(await fresh.evaluate((f) => f === document.activeElement), true);
+  // once it is cleared, nothing is left either
+  await fresh.fill("");
+  await leave();
+  assert.equal(await cellOf(s, "home.buy", "vi").locator(".talks").count(), 0);
+
+  // one's own thread goes with an answer typed in it
+  const { id: own } = await say(world, linh, { key: "home.seat", language: "vi", text: "Mine alone" });
+  await s.page.reload();
+  await cellOf(s, "home.seat", "vi").click();
+  await box.locator(".thread .say textarea").fill("and more");
+  assert.ok(own);
+  const trash = box.locator('[data-talk="delete"]');
+  await trash.click();
+  await s.page.waitForTimeout(400);
+  await trash.click();
+  await box.locator(".thread").waitFor({ state: "detached" });
+  assert.equal(await fresh.inputValue(), "and more");
+  assert.equal(await fresh.evaluate((f) => f === document.activeElement), true);
+  await s.close();
+});
+
+test("whoever only translates sees what is asked about the source text, in every cell and in the filter", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  await say(world, world.owner, { key: "home.buy", language: "en", text: "On the source text" });
+  await say(world, world.owner, { key: "home.buy", text: "On all of it" });
+  await say(world, world.owner, { key: "home.seat", language: "en", text: "Only on the source text" });
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  const mark = s.row("home.buy").locator('[data-nav="talk"]');
+  assert.equal(await mark.getAttribute("aria-label"), "home.buy: 2 open threads");
+  await s.page.locator('[data-filter="talk"]').click();
+  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 2);
+  await cellOf(s, "home.buy", "vi").click();
+  const box = s.page.locator(".cell--open");
+  await box.locator(".thread").nth(1).waitFor();
+  assert.deepEqual((await box.locator(".thread__on").allInnerTexts()).map((text) => text.trim()), ["Whole string", "EN\nEnglish"]);
+  assert.equal(await box.locator(".threads__flip").getAttribute("aria-label"), "Comments, 2 open");
+  // resolved in one place, it is one less everywhere
+  const { data } = await world.project.ok("GET", "/comments?key=home.buy&language=en");
+  await world.project.ok("PATCH", `/comments/${data[0].id}`, { resolved: true });
+  await box.locator('[data-do="close"]').click();
+  await mark.click();
+  await box.getByText("1 resolved").waitFor();
+  assert.equal(await box.locator(".threads__flip").getAttribute("aria-label"), "Comments, 1 open");
+  await box.locator('[data-do="close"]').click();
+  assert.equal(await mark.getAttribute("aria-label"), "home.buy: 1 open thread");
+  await s.close();
 });
 
 test("comments have room on every screen, and a finger finds what to press", { skip: SKIP, timeout: 90_000 }, async () => {
