@@ -23,19 +23,10 @@ The command, the tool and the API fill one namespace at a time, and the dashboar
 
 A text from AI has the state `translated` and the mark `machine`, or `mt: 1` in the API, so it waits under Review until someone [approves it](/docs/review-and-qa). Read it before you ship it. To take a whole run back within 24 hours, use [undo](/docs/bulk-actions#take-it-back).
 
-Two models work on a text. Gemma 4, `@cf/google/gemma-4-26b-a4b-it` on Cloudflare Workers AI, writes a draft, and Claude Sonnet 5.6 from Anthropic has the last word. Neither sees your code. Gemma works alone when:
-
-- Claude cannot be reached, has no answer in time or declines the text
-- so many texts or languages are translated at once that no time is left for a second look
-- your account or the instance has used 80% of its [daily limit](/docs/plans-and-limits#rate-limits)
-- it is an instance of your own without [a gateway to Claude](/docs/self-hosting#give-claude-the-last-word)
-
-The [history](/docs/review-and-qa#history) of a text names the model that had the last word.
-
-The rules are the same for both:
+The model is Gemma 4, `@cf/google/gemma-4-26b-a4b-it`, on Cloudflare Workers AI. It does not see your code. On an instance of your own, [Claude Sonnet 5.6 can have the last word](/docs/self-hosting#give-claude-the-last-word) on what it wrote. The [history](/docs/review-and-qa#history) of a text names the model.
 
 - A plural gets a sentence for every form the language has, so an English text with `one` and `other` comes back in Polish with `few` and `many` too.
-- A draft that lost a placeholder, a tag or a plural form is asked for once more. If it is still wrong, nothing is stored and the text stays missing. When the second look makes such a mistake, the draft stays.
+- An answer that lost a placeholder, a tag or a plural form is asked for once more. If it is still wrong, nothing is stored and the text stays missing.
 - With `%d` and `%s` in one text, the values print in the order of the text, and some languages need another one. Number them, as in `%1$d` and `%2$s`, and each language can move them.
 - Each language speaks to people in one way, such as "vous" in French.
 - Brazilian Portuguese (`pt-BR`) and European Portuguese (`pt-PT`) are asked for as what they are, and so is every other region.
@@ -52,7 +43,7 @@ With each text, the model gets what your project knows about it. There is nothin
 | The memory | The two closest approved translations of the same text or of similar ones. Not for one short word, which can mean something else in another place. |
 | Your words | The key, its description, the glossary, the note of the language and what the project says about its app |
 
-The draft comes from the text and your words. The second look has all of this. Claude looks at every draft, and Gemma at those that have more to read than the draft had. The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
+AI writes a draft first and then looks at it again with all of this. The [history](/docs/review-and-qa#history) of a text says what was read for it. A picture costs no credits. One call does not get to everything:
 
 - The second look has to be done within the time of the call. When the model is slow, some drafts stay as they are.
 - Looking at a new picture takes about two seconds, so a call looks at about 18 of them. It translates the other strings without theirs.

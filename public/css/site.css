@@ -25,6 +25,8 @@
 /* ---------- cards that lead on, and questions ---------- */
 
 .onward { display: grid; grid-template-columns: minmax(0, 1fr); gap: 36px; }
+.every { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 32px; }
+.every .chip { min-height: 52px; padding-inline: 20px 24px; border-radius: 26px; font-size: 1.125rem; }
 .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .cards--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .card { display: flex; flex-direction: column; justify-content: space-between; gap: 36px; min-width: 0; padding: 24px; border-radius: 36px; background: var(--l-bg); color: var(--l-on); transition: background-color 0.2s var(--fade), border-radius 0.35s var(--spring-fast); }
@@ -429,7 +431,8 @@
 }
 
 @media (max-width: 599px) {
-  .onward { gap: 24px; }
+  .onward, .every { gap: 24px; }
+  .every .chip { min-height: 44px; padding-inline: 14px 18px; font-size: 1rem; }
   .cards, .cards--3 { gap: 8px; }
   .card { gap: 24px; padding: 18px; border-radius: 28px; }
   .card > .shape { --size: 52px; }

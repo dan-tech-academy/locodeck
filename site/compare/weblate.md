@@ -1,53 +1,71 @@
 ---
-title: Weblate alternative for app teams: locodeck vs Weblate
-description: Both are free to host yourself. Weblate works inside your Git repository and has unlimited translators. locodeck has an MCP server and in-context editing.
-heading: locodeck or Weblate?
+title: Weblate alternative with no server to look after
+description: locodeck adds in-context editing, an MCP server and built-in AI to open source translation, and runs on Cloudflare without a server that you have to update.
+heading: No server to look after.
 label: locodeck vs Weblate
-summary: Two open source tools, two ways of working.
-updated: 2026-12-24
+summary: Edit in the app, with AI already in.
+updated: 2026-12-25
 rival: Weblate
 checked: 2026-12-23
-next: /docs/self-hosting, /docs/github-actions, /compare/tolgee
+cost: 5 people, 100,000 words, a month
+ours: $45
+theirs: €70
+next: /docs/self-hosting, /docs/quick-start, /docs/github-actions
 ---
 
-Pick Weblate when translations should live in Git and many people, volunteers perhaps, translate them. Pick locodeck when a small team wants to edit texts inside the running app, connect AI agents, and host it without a server to look after.
+locodeck is the open source alternative to Weblate for app teams. You change a text where it stands in your app, AI writes the first draft without an account anywhere else, and your own copy runs on Cloudflare, with no server to update.
 
-## Pick locodeck for
+## Why locodeck
 
-- In-context editing: Alt and click a text in your app to change it
-- An MCP server, so an AI agent can read and write translations
-- AI translation that works without an account at another service
-- Self-hosting on Cloudflare, with no server to update
+### Change a text where it stands
 
-## Pick Weblate for
+Hold Alt, press a text in your running app and type. Weblate's docs name no such editing, only screenshots and nearby strings.
 
-- Commits straight to your Git repository
-- Any number of translators at one price
-- A long list of quality checks, made for each file format
-- Backups of a single project that you can put back
-- More file formats, such as Qt, TOML and Fluent
-- Free hosting for public open source projects, on request
+### AI is already in
+
+Press Fill, and every gap has a draft that knows your screenshots, notes and glossary. For Weblate you bring an account at OpenAI, Anthropic, DeepL or another service.
+
+### Your agent can do the work
+
+37 MCP tools let Claude, ChatGPT or Cursor add a language, fill it and run the checks. Weblate's docs name no MCP server.
+
+### Nothing to patch at night
+
+Your own copy is one Cloudflare Worker with its database. No machine, no Docker, no upgrades of an operating system.
+
+### Live without a release
+
+Your app can read its strings from a public address, where a change arrives within a minute and 50 versions wait to be brought back.
+
+### MIT
+
+Take the code into whatever you build. Weblate is under the GPL, version 3 or later.
+
+## Side by side
 
 | | locodeck | Weblate |
 |---|---|---|
 | 5 people, 100,000 words | $45 a month on Plus | €70 a month for up to 40,000 strings |
-| 20 people, 100,000 words | $180 a month on Plus | €70 a month, the same plan |
-| What counts | Words in every language, and people | Strings in every language, source included |
+| Free plan | 20,000 words, every feature | 14-day trial; free for public open source projects, on request |
+| In-context editing | Every plan | None found in its docs; screenshots and nearby strings show context |
+| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
+| MCP server | 37 tools, sign in or use a key | None found in its docs; a community project has one |
+| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Many, for each format, with some automatic fixes |
+| [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
+| Glossary | Every plan | Yes |
+| Git | A CLI and a [GitHub Actions workflow](/docs/github-actions) that opens pull requests, so you see every change first | Commits to your repository |
 | License | MIT | GPLv3 or later |
 | Self-hosting | Free, on your Cloudflare account | Free, on your own server; support is optional |
-| AI translation | Built in: Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
-| MCP server | 37 tools | None found in its docs; a community project has one |
-| In-context editing | Yes | None found in its docs; screenshots and nearby strings show context |
-| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Many more, for each format, with some automatic fixes |
-| Glossary | Every plan, up to 500 words | Yes |
-| [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
-| Git | A CLI and a GitHub Actions workflow that opens pull requests | Built in |
-| Support | Email on every plan, within 2 working days; no SLA | Priority email on Hosted Weblate; paid plans for your own server |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.weblate.org/) |
-| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | Automatic on Hosted Weblate; one project can be saved and put back |
-| Single sign-on | No | On dedicated or self-hosted instances |
 
-The Weblate price takes 5 words for each string: 100,000 words are then 20,000 strings, more than the €47 plan holds. Its yearly price is €700, before VAT. locodeck costs $378 or $1,512 by the year.
+The Weblate price takes 5 words for each string: 100,000 words are then 20,000 strings, more than the €47 plan holds. Prices are before VAT. By the year, Weblate costs €700, and locodeck $378 for 5 people.
+
+## When Weblate fits better
+
+- A large or volunteer team: one price covers any number of translators
+- Translations have to be committed straight to Git
+- Your files are Qt, TOML or Fluent
+- You need single sign-on, or a server of your own without Cloudflare
 
 ## Moving from Weblate
 
@@ -63,17 +81,18 @@ Weblate commits translations to your repository, so the newest files are already
 - [Glossary](https://docs.weblate.org/en/latest/user/glossary.html) and [translation memory](https://docs.weblate.org/en/latest/admin/memory.html)
 - [License](https://docs.weblate.org/en/latest/contributing/license.html)
 - Read on 24 December 2026: support on the pricing page, [status page](https://status.weblate.org/), [backups](https://docs.weblate.org/en/latest/admin/backup.html)
+- Read again on 25 December 2026: the prices
 
 ## Questions
 
 ### Which one is easier to host?
 
-locodeck runs on Cloudflare's services, so there is no server to keep up to date, and Cloudflare bills what you use. Weblate runs on your own server, for example with Docker, and depends on no single cloud.
+locodeck. It runs on Cloudflare's services, so there is no server to keep up to date, and Cloudflare bills what you use. Weblate runs on a server of yours, for example with Docker.
 
-### Is Weblate free?
+### Does locodeck work with Git?
 
-Yes, when you host it yourself, and public open source projects can apply for free hosting. Other hosted plans start at €47 a month or €470 a year, before VAT.
+Yes. A GitHub Actions workflow pulls the translations and opens a pull request, so nothing reaches your code unread. With `locodeck qa` in the same run, a lost placeholder stops the build.
 
-### Does locodeck commit to Git?
+### Is locodeck free like Weblate?
 
-Not by itself: a GitHub Actions workflow pulls the translations and opens a pull request. Weblate has Git built in.
+Yes, when you host it yourself, and the hosted version has a free plan for any kind of project: 20,000 words for one person, with every feature.

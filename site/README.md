@@ -35,7 +35,7 @@ next: /docs/mobile-files, /features/cli, /blog/android-plurals-strings-xml
 - `summary`: one line on a card, at most 60 characters.
 - `updated`: the day the content last changed, as YYYY-MM-DD.
 - `next`: two or three addresses of pages here that a reader wants after this one. Not in an `index.md`.
-- `compare/` pages also have `rival: Tolgee` and `checked: 2026-12-23`, the day every fact about the rival was read at its source.
+- `compare/` pages also have `rival: Tolgee` and `checked: 2026-12-23`, the day every fact about the rival was read at its source. `cost`, `ours` and `theirs` are the two prices beside the heading, for the same team and the same words.
 - `blog/` pages also have `published: 2026-12-23`.
 - `features/` pages also have `art:`, the picture beside the heading: `terminal`, `agent`, `rows`, `fill`, `catch`, `edit` or `code`. With `code` it is the first code block of the page.
 
@@ -55,7 +55,7 @@ italics, nested lists or `#` headings. The tests refuse them.
 - What only the instance knows comes from its settings, and is never written here: `{{SITE_CONTACT}}` is the address for help and `{{SITE_STATUS_URL}}` the status page, both as links. Text between `{{#SITE_CONTACT}}` and `{{/SITE_CONTACT}}` shows only where the setting is there, and between `{{^SITE_CONTACT}}` and `{{/SITE_CONTACT}}` only where it is not. Always write both. `docs/support.md` does.
 - `formats/` pages start with one code block right after the lead: a short sample of the file, at most nine lines of at most 46 characters.
 - `formats/`, `features/` and `compare/` pages end with `## Questions`, three to five `###` questions as a person would type them, each answered in one or two sentences that make sense alone.
-- `compare/` pages have `## Pick locodeck for` and `## Pick <rival> for`, each one list of three to five short lines, then one table with the columns empty, locodeck and the rival, then `## Sources` with a list of links before the questions.
+- `compare/` pages are there to win the reader for locodeck, with facts. `## Why locodeck` comes first: six reasons, each a `###` heading that says what you get and one or two sentences with the figure. Then `## Side by side`, one table with the columns empty, locodeck and the rival, what decides on top. Then `## When <rival> fits better`, two to four short lines, so nobody signs up for the wrong tool. Then moving over, and `## Sources` with a list of links before the questions.
 
 ## How it reads
 
@@ -63,5 +63,5 @@ italics, nested lists or `#` headings. The tests refuse them.
 - No over-explaining: when a sample or a command shows it, do not say it again in words.
 - No em dashes, no exclamation marks, no words such as seamless, powerful, effortless, robust, unlock or supercharge.
 - The name is written locodeck, in lower case, also at the start of a sentence.
-- Every claim about locodeck is true of the code in this repository. Every claim about another product has its source on the page.
+- Every claim about locodeck is true of the code in this repository. Every claim about another product has its source on the page. Whose AI translates better was never measured, so no page says it.
 - Numbers, limits and prices as they are: Free 20,000 words, Plus $9 and Pro $29 a month for one person.

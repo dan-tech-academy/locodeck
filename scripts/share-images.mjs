@@ -35,8 +35,6 @@ const APP = {
   "/privacy": { palette: "sky", label: "Privacy", heading: "Who sees what?", shapes: [at("clover", 430, 30, 100, { icon: "eye-off" })] },
 };
 
-const monthOf = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
-
 // What stands on each image, by the address of the image without its ending.
 export function cards() {
   const site = library((file) => readFileSync(new URL(`site/${file}`, ROOT), "utf8"));
@@ -45,11 +43,11 @@ export function cards() {
     const { shape, icon, mark } = page.look;
     const shapes =
       page.kind === "compare"
-        ? [at("gem", 310, 168, 60, { mark: "or" }), at("cookie6", 260, 4, 312, { mark: "?", strong: true })]
+        ? [at("gem", 288, 172, 46, { mark: page.hub ? "$0" : page.meta.ours }), at("cookie6", 260, 4, 312, { icon: "check", strong: true })]
         : [at(shape, 430, -10, 100, { icon, mark })];
-    // a comparison names its rival in the heading, and says when it was checked
-    const about = page.kind === "compare" ? monthOf(page.meta.checked) : page.label;
-    return [page.path, { palette, label: page.hub ? name : `${name}, ${about}`, heading: page.heading, shapes }];
+    // the label of a comparison names both, as in "locodeck vs Tolgee"
+    const label = page.hub ? name : page.kind === "compare" ? page.label : `${name}, ${page.label}`;
+    return [page.path, { palette, label, heading: page.heading, shapes }];
   });
   return { ...APP, ...Object.fromEntries(written) };
 }

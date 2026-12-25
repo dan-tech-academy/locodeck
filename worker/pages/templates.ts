@@ -1,5 +1,5 @@
 // How a page of site/ looks. Each kind has a layout and a color: a format or a feature opens with its
-// sample or its picture, a comparison with who should pick what, a docs page stands beside the menu, and
+// sample or its picture, a comparison with both prices and the reasons, a docs page stands beside the menu, and
 // a guide reads as one column.
 import { html, raw, esc } from "../../public/js/ui/dom.js";
 import { icon } from "../../public/js/ui/icons.js";
@@ -62,7 +62,7 @@ function block(b: Block, { ticks = false } = {}): Markup {
       return html`<ol class="steps"${b.start > 1 ? raw(` start="${b.start}" style="--from:${b.start - 1}"`) : ""}>${items}</ol>`;
     }
     case "table":
-      return html`${raw(b.head.length > 4 ? `<div class="vs vs--many" tabindex="0">` : `<div class="vs">`)}<table style="--cols:${b.head.length - 1}"><thead><tr>${b.head.map((cell) => (cell ? html`<th scope="col">${inline(cell)}</th>` : html`<td></td>`))}</tr></thead>
+      return html`${raw(`<div class="vs${b.head[1] === "locodeck" ? " vs--ours" : ""}${b.head.length > 4 ? ` vs--many" tabindex="0` : ""}">`)}<table style="--cols:${b.head.length - 1}"><thead><tr>${b.head.map((cell) => (cell ? html`<th scope="col">${inline(cell)}</th>` : html`<td></td>`))}</tr></thead>
         <tbody>${b.rows.map((row) => html`<tr>${row.map((cell, i) => (i ? html`<td>${inline(cell)}</td>` : html`<th scope="row">${inline(cell)}</th>`))}</tr>`)}</tbody></table></div>`;
   }
 }
@@ -121,10 +121,13 @@ const ART: Record<string, () => Markup> = {
 // ---------- layouts ----------
 
 function hubPage(page: Page, library: Library): Markup {
-  return html`<section class="page__head"><h1 class="t-hero">${page.heading}</h1><p class="lead">${inline(page.lead)}</p></section>
-    <section class="cards" aria-label="${page.label}">${library.of(page.kind).map(cardOf)}</section>
+  const compare = page.kind === "compare";
+  const cards = html`<section class="cards${compare ? " cards--3" : ""}" aria-label="${page.label}">${library.of(page.kind).map(cardOf)}</section>`;
+  return html`<section class="page__head"><h1 class="t-hero">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>${compare ? html`<a class="btn btn--primary btn--lg" href="/#/signup">Start free</a>` : ""}</section>
+    ${compare ? "" : cards}
     ${page.intro.length ? html`<section class="tile part">${blocks(page.intro, { ticks: true })}</section>` : ""}
     ${sectionTiles(page.sections)}
+    ${compare ? html`${cards}${closing()}` : ""}
     ${questionSection(page)}`;
 }
 
@@ -150,19 +153,38 @@ function showPage(page: Page, library: Library): Markup {
     ${nextSection(page, library)}`;
 }
 
+// The two prices as bars, as long as each is high. The short one still has room for its words.
+function priceBars({ meta }: Page): Markup {
+  const figure = (price: string) => Number(price.replace(/[^\d.]/g, ""));
+  const most = Math.max(figure(meta.ours), figure(meta.theirs));
+  const bar = (name: string, price: string, cls = "") => html`<div class="bar${cls}" style="--part:${Math.round((figure(price) / most) * 100)}"><dt>${name}</dt><dd class="num">${price}</dd></div>`;
+  return html`<div class="stage bars"><p class="t-sub">${meta.cost}</p><dl>${bar("locodeck", meta.ours, " is-ours")}${bar(meta.rival, meta.theirs)}</dl></div>`;
+}
+
+const REASON_COLORS = ["mint", "sky", "amber", "pink", "lime", "peri"];
+// Each reason has a heading of its own and stands on a tile.
+function reasonTiles({ id, title, blocks: list }: Section): Markup {
+  const reasons: Block[][] = [];
+  for (const b of list) b.type === "heading" ? reasons.push([b]) : reasons.at(-1)!.push(b);
+  return html`<section class="reasons" aria-labelledby="${id}"><h2 class="t-display" id="${id}">${inline(title)}</h2>${reasons.map((reason, i) => html`<div class="tile tile--lang l-${REASON_COLORS[i % REASON_COLORS.length]} part">${blocks(reason)}</div>`)}</section>`;
+}
+
+const closing = () =>
+  html`<section class="tile close"><h2 class="t-hero">20,000 words free.</h2><div class="row"><a class="btn btn--block btn--xl" href="/#/signup"><span>Start free</span>${icon("arrow-right")}</a><a class="btn btn--text btn--lg" href="/docs/self-hosting">Host it yourself</a></div></section>`;
+
 function comparePage(page: Page, library: Library): Markup {
-  const picks = page.sections.filter((s) => s.title.startsWith("Pick "));
-  const sources = page.sections.find((s) => s.title === "Sources");
-  // what follows a list of reasons without a heading of its own, such as the table
-  const loose = picks.flatMap((s) => s.blocks.filter((b) => b.type !== "list"));
-  const rest = page.sections.filter((s) => !picks.includes(s) && s !== sources);
-  return html`<section class="page__head">${crumbs(page)}<h1 class="t-hero">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>
-      <div class="row"><a class="btn btn--primary btn--lg" href="/#/signup">Start free</a><span class="t-sub muted">Checked ${dayOf(page.meta.checked)}</span></div></section>
-    <div class="duo">${picks.map((s, i) => html`<section class="tile tile--lang l-${i ? "amber" : "peri"} part"><h2 class="t-head" id="${s.id}">${inline(s.title)}</h2>${blocks(s.blocks.filter((b) => b.type === "list"), { ticks: true })}</section>`)}</div>
-    ${page.intro.length + loose.length ? html`<section class="tile part">${blocks([...page.intro, ...loose])}</section>` : ""}
-    ${sectionTiles(rest)}
-    ${sources ? html`<section class="tile part sources"><h2 class="t-title" id="${sources.id}">Sources</h2>${blocks(sources.blocks)}</section>` : ""}
+  const [reasons, ...others] = page.sections;
+  const sources = others.find((s) => s.title === "Sources");
+  return html`<section class="hero split l-${KINDS.compare.palette}">
+      <div class="split__say">${crumbs(page)}<h1 class="t-display">${page.heading}</h1><p class="lead">${inline(page.lead)}</p>
+        <div class="row"><a class="btn btn--lang btn--lg" href="/#/signup">Start free</a><span class="t-sub">Checked ${dayOf(page.meta.checked)}</span></div></div>
+      ${priceBars(page)}
+    </section>
+    ${reasonTiles(reasons)}
+    ${sectionTiles(others.filter((s) => s !== sources))}
     ${questionSection(page)}
+    ${closing()}
+    ${sources ? html`<section class="tile part sources"><h2 class="t-title" id="${sources.id}">Sources</h2>${blocks(sources.blocks)}</section>` : ""}
     ${nextSection(page, library)}`;
 }
 
