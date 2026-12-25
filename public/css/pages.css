@@ -35,9 +35,22 @@ html { scroll-padding-top: 24px; }
 .edits__field { display: grid; gap: 2px; padding: 12px 20px; border-radius: 22px; background: var(--ink-fill); font-size: 1.125rem; font-weight: 600; }
 .edits__field small { color: var(--ink-variant); font-size: 0.8125rem; }
 
+/* ---------- a comparison: what both cost, and the reasons ---------- */
+
+.bars { align-content: space-between; gap: 28px; }
+.bars dl { display: grid; gap: 12px; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; width: calc(var(--part) * 1%); min-width: fit-content; min-height: 112px; padding: 16px 32px; border-radius: 56px; background: var(--fill); font-size: 1.25rem; font-weight: 700; }
+.bar dd { font-size: 2.5rem; font-weight: 800; letter-spacing: -0.04em; line-height: 1; white-space: nowrap; }
+.bar.is-ours { background: var(--l-strong); color: var(--l-on-strong); }
+
+.reasons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--gap); }
+.reasons > h2 { grid-column: 1 / -1; padding: 32px 32px 12px; }
+.reasons > .part { gap: 14px; }
+.reasons .t-title { font-size: 1.625rem; line-height: 1.15; }
+
 /* ---------- sections ---------- */
 
-.tiles, .duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
+.tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
 .tiles > .is-row { grid-column: 1 / -1; }
 
 .part, .prose { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 22px; font-size: 1.125rem; font-weight: 480; line-height: 1.6; }
@@ -76,6 +89,9 @@ html { scroll-padding-top: 24px; }
 .vs :is(th, td):first-child { padding-inline-start: 24px; border-radius: 22px 0 0 22px; }
 .vs :is(th, td):last-child { padding-inline-end: 24px; border-radius: 0 22px 22px 0; }
 .vs thead th { padding-block: 4px; }
+/* the column of locodeck, beside a rival */
+.vs--ours tbody td:nth-child(2) { font-weight: 700; color: var(--primary); }
+.vs--ours thead th:nth-child(2) { color: var(--primary); }
 
 /* ---------- docs ---------- */
 
@@ -102,11 +118,13 @@ html { scroll-padding-top: 24px; }
 
 @media (max-width: 920px) {
   .page__head { gap: 18px; padding: 20px 14px 14px; }
-  .split, .tiles, .duo, .docs { grid-template-columns: minmax(0, 1fr); }
+  .split, .tiles, .reasons, .docs { grid-template-columns: minmax(0, 1fr); }
   .split { gap: 32px; padding: 32px var(--pad) var(--pad); }
   .split > .codebox { padding: 24px; }
   .site .codebox { font-size: 0.8125rem; }
   .split > .stage { min-height: 0; padding-block: 28px; }
+  .bar { min-height: 92px; padding-inline: 26px; font-size: 1.125rem; }
+  .bar dd { font-size: 1.875rem; }
   .lead { font-size: 1.25rem; }
   .part, .prose { gap: 18px; font-size: 1.0625rem; }
   /* the menu follows the page it belongs to */

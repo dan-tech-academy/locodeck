@@ -41,7 +41,7 @@ Cost of the second look for 1,000 words, reckoned from the tokens of the live ve
 
 The code, the tests and the docs are written. Two isolated reviews found defects, which are fixed: the worst lost translations when Claude was slow, let calls at the same time pass the daily limit, and took an answer that nobody could read for a yes to every draft. In the simulations of the second review as many texts are lost with a slow Claude as without Claude. No call to Claude has gone through yet: the account has no credits, and each one ends with 402. So nothing here says how good, how fast or how dear the real thing is.
 
-main is ahead of locodeck.app, which stays at 0.12.0: the versions are not raised, nothing is deployed and `AI_GATEWAY` is not set there. The pages below `site/` already say that Claude has the last word, so main is not to be deployed to locodeck.app before that is true, not even for a small fix: take such a fix from 0.12.0 (`55a3440`). The fixes of the second review have the whole suite behind them, but no review of their own yet.
+The comparison pages were rewritten on 2026-12-25 to win readers for locodeck, and on that occasion every page below `site/` went back to what locodeck.app does: Gemma translates, and Claude is an option of an instance with a gateway. So main can be deployed. The versions stay at 0.12.0 and `AI_GATEWAY` is not set. A third isolated review ran the code of `55a3440` and `368065a` side by side without the setting: the same daily counts over 4,000 reservations, and the same texts in 596 of 600 runs. The four others were runs of 100 texts with a model that nearly always fails, and lost fewer texts than before.
 
 ## Before the release
 
@@ -51,7 +51,9 @@ main is ahead of locodeck.app, which stays at 0.12.0: the versions are not raise
 4. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
 5. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
 6. README.md: say that Claude has the last word on locodeck.app too. It names only instances of one's own until then.
-7. The versions, the whole suite, an isolated review from `55a3440` on, and the rest of a release.
+7. The pages below `site/`: say again that Claude has the last word, on /features/ai-translation, /docs/ai-translation, /docs/plans-and-limits and in the AI rows below /compare. The words are in `368065a`.
+8. Two defects that only an instance with `AI_GATEWAY` has. A call to Claude that comes too late is not handed to `waitUntil`, so when the Worker ends first, the most it can cost stays counted: about 28 such calls end Claude for an account for the day. And a call that throws counts as free, also when the gateway drops the connection after Anthropic has done the work.
+9. The versions, the whole suite, an isolated review from `55a3440` on, and the rest of a release.
 
 ## Open, for the owner
 

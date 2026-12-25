@@ -5,7 +5,7 @@ heading: Give the translator your source code.
 label: MCP for localization
 summary: Why an agent with context translates better.
 published: 2026-12-23
-updated: 2026-12-24
+updated: 2026-12-25
 next: /docs/mcp, /features/mcp-server, /blog/translate-flutter-app-claude-code
 ---
 
@@ -111,7 +111,7 @@ The last sentence is the useful one. It gives you ten strings to read, not three
 
 ## Other servers
 
-If your strings already live in one of these, start there:
+locodeck's server has 37 tools and comes with every plan, the free one too. These have one as well, and [the comparison](/compare) shows what each costs:
 
 - [Tolgee](https://docs.tolgee.io/platform/integrations/mcp_server/about) has a server in its cloud and in every instance you host yourself. It covers keys, translations, languages, tags, namespaces and branches.
 - [Crowdin](https://support.crowdin.com/developer/crowdin-mcp-server/) hosts one that a header can make read-only.

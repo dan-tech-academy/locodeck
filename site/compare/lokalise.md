@@ -1,57 +1,75 @@
 ---
-title: Lokalise alternative for small teams: locodeck vs Lokalise
-description: Lokalise starts at $149 a month, billed yearly, and counts words processed. locodeck costs $9 a person and counts words stored. Prices and limits compared.
-heading: locodeck or Lokalise?
+title: Lokalise alternative for app teams, free to start
+description: 5 people with 100,000 words pay $45 a month on locodeck and $379 on Lokalise, billed yearly. In-context editing, glossary and memory are on every plan.
+heading: A free plan, not a free trial.
 label: locodeck vs Lokalise
-summary: Small and plain, or a full localization suite.
-updated: 2026-12-24
+summary: $9 a person, and a free plan that stays free.
+updated: 2026-12-25
 rival: Lokalise
 checked: 2026-12-23
-next: /pricing, /docs/mcp, /compare/crowdin
+cost: 5 people, 100,000 words, a month
+ours: $45
+theirs: $379
+next: /pricing, /docs/quick-start, /docs/mcp
 ---
 
-Pick Lokalise when localization is a job of its own in your company, with tasks, translators, design tools and a security review. Pick locodeck when a few people translate an app and want a small bill.
+locodeck is the open source alternative to Lokalise for app teams. Five people with 100,000 words pay $45 a month, against $379 on Lokalise's Growth plan, billed yearly. And you start on a free plan that stays free.
 
-## Pick locodeck for
+## Why locodeck
 
-- A small team: 5 people and 100,000 words cost $45 a month
-- A free plan for one person that stays free, with every feature
-- In-context editing and screenshots on every plan
-- Self-hosting under MIT, which Lokalise does not offer
+### About an eighth of the price
 
-## Pick Lokalise for
+$45 a month against $379 for 5 people and 100,000 words. For 20 people it is $180, still less than half.
 
-- AI translation that picks between GPT, Claude and Gemini
-- Unlimited translators, reviewers and stored words on every paid plan
-- Tasks, and branching from Advanced
-- Support around the clock, and snapshots that bring back one project
-- Figma, GitHub, GitLab, Jira and other integrations
-- SOC 2 Type II, ISO 27001 and ISO 27017
+### Edit as often as you like
+
+locodeck counts the words you store. Lokalise counts the words you process: first imports, first translations and every change to a base text use up the year's allowance.
+
+### Every feature from the first day
+
+In-context editing, the glossary and the translation memory are on every plan. In Lokalise they start with Growth.
+
+### Free for as long as you want
+
+20,000 words for one person, with every feature and no card. Lokalise has a 14-day trial.
+
+### Your agent signs in and starts
+
+37 MCP tools let Claude, ChatGPT or Cursor add a language, fill it and run the checks.
+
+### Yours, if you want it
+
+The whole code is open under MIT and runs on your own Cloudflare account. Lokalise has no version to host yourself.
+
+## Side by side
 
 | | locodeck | Lokalise |
 |---|---|---|
 | 5 people, 100,000 words | $45 a month on Plus | $379 a month on Growth, billed yearly |
 | 20 people, 100,000 words | $180 a month on Plus | The same, with up to 10 managers or developers |
-| Free plan | 20,000 words, 1 person | 14-day trial |
-| What counts | Words stored, in every language | Words processed: first imports, translations and updates |
-| People | $9 each | Translators free; 5 other seats on Explorer, 10 on Growth |
-| AI translation | Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | GPT, Claude and Gemini with context; Google and DeepL |
-| MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
+| Free plan | 20,000 words for one person, every feature | 14-day trial |
+| What counts | Words stored, in every language | Words processed: first imports, first translations, changes to base texts |
 | In-context editing | Every plan | From Growth |
-| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Placeholders, HTML, links, numbers, spelling and grammar |
-| Glossary | Every plan, up to 500 words | From Growth |
+| Glossary | Every plan | From Growth |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Growth |
+| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Placeholders, HTML, links, numbers, spelling and grammar |
+| MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
+| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | GPT, Claude and Gemini with context; Google and DeepL |
 | Self-hosting | MIT, on your Cloudflare account | Not supported |
-| Support | Email on every plan, within 2 working days; no SLA | 24/7 on every paid plan, priority on Enterprise |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.lokalise.com/) |
-| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | Snapshots of a project, by hand or, from Advanced, every day |
-| Compliance | No certificates, no single sign-on | SOC 2 Type II, ISO 27001; SAML on Enterprise |
 
-Why Growth: Explorer costs $149 a month, billed yearly, with 60,000 processed words a year. Importing 100,000 words counts as processing them. Growth holds 225,000 and comes to $4,548 a year. locodeck costs $378 or $1,512 by the year.
+Why Growth: Explorer costs $149 a month, billed yearly, with 60,000 processed words a year, and importing 100,000 words counts as processing them. Growth holds 225,000 and comes to $4,548 a year. Once the words are in, Explorer is enough for a year with fewer than 60,000 processed words, without in-context editing, glossary and memory. locodeck costs $378 a year for 5 people and $1,512 for 20.
+
+## When Lokalise fits better
+
+- Dozens of translators and reviewers, who are free on its paid plans
+- You need tasks, branching, or plugins for Figma and Jira
+- You need support around the clock, SOC 2 or single sign-on
+- The built-in AI has to be GPT, Claude or Gemini
 
 ## Moving from Lokalise
 
-Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings` or ARB. Downloads use no processed words. locodeck [reads all of these](/docs/file-formats). Import the base language first. The glossary is not in these files, so [add its words again](/docs/glossary). If you can export its memory as a TMX file, [import that too](/docs/translation-memory#bring-a-tmx-file). Tasks stay behind.
+Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings` or ARB. Downloads use no processed words. locodeck [reads all of these](/docs/file-formats). Import the base language first. If you can export its memory as a TMX file, [bring that too](/docs/translation-memory#bring-a-tmx-file). The words of the glossary are [added once by hand](/docs/glossary).
 
 ## Sources
 
@@ -68,12 +86,12 @@ Download your files from Lokalise as JSON, Android XML, `.strings`, `.xcstrings`
 
 ### Is there a free Lokalise alternative?
 
-locodeck has a free plan for one person: 20,000 words, 1,000 AI credits to start with and 100 a month. It is also free to host yourself. Lokalise has a 14-day trial and is free for open source non-profit projects.
+Yes, locodeck. Its free plan has every feature for one person, with 20,000 words, 1,000 AI credits to start with and 100 a month. It is also free to host yourself. Lokalise has a 14-day trial and is free for open source non-profit projects.
 
 ### What are processed words in Lokalise?
 
-Words that are imported for the first time, translated or updated, while words that only sit in a project are not counted. locodeck counts the opposite: what you store, not what you do with it.
+Words that are imported or translated for the first time, and changes to a base text. locodeck counts only what you store, so rewriting a base text ten times costs nothing.
 
-### Is locodeck's AI translation as good as Lokalise's?
+### Can I use Claude or GPT with locodeck?
 
-That was not measured. locodeck uses Claude Sonnet 5.6 on a draft of Gemma 4, while Lokalise's Pro AI picks between GPT, Claude and Gemini. Both read your glossary and key descriptions.
+Yes. Connect Claude, ChatGPT or Cursor to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.

@@ -24,7 +24,7 @@ Open source translation management for apps. Bring the string files you have, le
 - Questions: [comments on a string](https://locodeck.app/docs/comments) that name whoever knows the answer, who hears of it at the bell and by email
 - People: [teams](https://locodeck.app/docs/teams) where you say what each person can do and in which languages, scoped API keys, and sign-in with a password, a code by email, Google or GitHub
 
-How it stands next to [Tolgee, Localize, Lokalise, Crowdin, Weblate and SimpleLocalize](https://locodeck.app/compare), and where it falls short of them.
+Every feature is on every plan, the free one too. [locodeck next to Tolgee, Lokalise, Crowdin, Weblate, SimpleLocalize and Localize](https://locodeck.app/compare) shows what 5 people pay, and what the others keep for a bigger plan.
 
 ## Start
 

@@ -37,7 +37,7 @@ locodeck pull --lang ja
 | What you say about your app | Bus tickets for commuters. Friendly, short sentences. |
 | Its words in [your glossary](/docs/glossary) | Night Pass is never translated |
 
-Two models work on it. Gemma 4, an open model from Google, looks at your screenshots and writes a draft. Claude Sonnet 5.6 from Anthropic has the last word. The history of a text says which of these were read for it.
+The history of a text says which of these were read for it. The model is Gemma 4 26B, an open model from Google that runs on Cloudflare Workers AI.
 
 ## What comes back
 
@@ -67,7 +67,7 @@ One AI credit is one source word in one language. "Next bus" into five languages
 | Plus, $9 | 1,000 |
 | Pro, $29 | 10,000 |
 
-The hosted instance also has a [daily limit](/docs/plans-and-limits#rate-limits) for each account. When most of it is used, Gemma translates without Claude, enough for 40,000 to 100,000 words more. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
+The hosted instance also has a [daily limit](/docs/plans-and-limits#rate-limits) of 3,000,000 characters for each account, about 500,000 words, or 200,000 in short texts that it looks at twice. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
 
 ## Questions
 
@@ -85,4 +85,4 @@ No. Fill and `locodeck translate` skip every string that has a text.
 
 ### Can I use Claude or ChatGPT instead?
 
-Yes, as an agent over MCP. The Fill button always uses the built-in model.
+Yes. Connect either one to [the MCP server](/features/mcp-server): it reads your code and your strings, writes the translations and uses no AI credits. The Fill button uses the built-in model.

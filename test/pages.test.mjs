@@ -66,7 +66,10 @@ test("the pages keep to the way they are written", () => {
     if (["formats", "features", "compare"].includes(page.kind) && !page.hub) assert.ok(page.questions.length >= 3, `${page.path} answers three questions or more`);
     if (page.kind === "compare" && !page.hub) {
       const titles = page.sections.map((s) => s.title);
-      assert.deepEqual(titles.slice(0, 2), ["Pick locodeck for", `Pick ${page.meta.rival} for`], page.path);
+      assert.deepEqual(titles.slice(0, 3), ["Why locodeck", "Side by side", `When ${page.meta.rival} fits better`], page.path);
+      for (const name of ["cost", "ours", "theirs"]) assert.ok(page.meta[name], `${page.path}: ${name}`);
+      const table = page.sections[1].blocks.find((b) => b.type === "table");
+      assert.ok(table.rows.some(([, ours, theirs]) => ours.includes(page.meta.ours) && theirs.includes(page.meta.theirs)), `${page.path}: the prices beside the heading stand in the table`);
       assert.ok(titles.includes("Sources"), `${page.path} names its sources`);
     }
   }

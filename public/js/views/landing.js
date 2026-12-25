@@ -112,12 +112,15 @@ const DOORS = [
   ["/features/review", "Review", "Approve, reject, history", "coral", "cookie4", "check-double"],
 ];
 
+// What no plan leaves out.
+const EVERYWHERE = ["AI translation", "QA checks", "Translation memory", "Glossary", "In-context editing", "Screenshots", "Delivery within a minute", "MCP server", "CLI and API", "Webhooks", "Undo and trash"];
+
 export const HOME_FAQ = [
   { question: "Is locodeck open source?", answer: "Yes, under the MIT license. The hosted version and the one you run yourself on Cloudflare are the same code." },
   { question: "Does it work with Claude Code and Cursor?", answer: "Yes. locodeck is a remote MCP server. Add its address, sign in, and your agent reads, writes and checks translations." },
   { question: "What does it cost?", answer: "Free for one person up to 20,000 words, with every feature. Plus is $9 a month for 100,000 words, and Pro is $29 a month without a word limit." },
   { question: "Which files can it read?", answer: "19 formats: JSON, i18next, YAML, Rails, Java .properties, .NET .resx, CSV, Excel, PO, XLIFF, and the files of Android, iOS, Flutter and Compose apps. It writes them back too." },
-  { question: "How is it different from Tolgee?", answer: "locodeck's plans differ in words, AI credits, people and API keys, not in features. On each of them a changed text is in your app within a minute. Tolgee has AI from Claude and GPT, branching, and SDKs for more frameworks and for phone apps." },
+  { question: "How is it different from Tolgee?", answer: "Every feature is on every plan, the free one too: QA checks, a translation memory over all your projects, and changes that reach your app within a minute. Five people with 100,000 words pay $45 a month, against $119 on Tolgee's Translate plan in December 2026." },
 ];
 
 const group = (label, attr, items, chosen, size = "") =>
@@ -202,6 +205,11 @@ export function landingPage(site) {
 
     <section class="tile onward"><h2 class="t-display">Built for your files.</h2>
       <div class="cards">${DOORS.map(([href, label, text, palette, shape, glyph]) => card({ href, label, text, look: { palette, shape, icon: glyph } }))}</div>
+    </section>
+
+    <section class="tile every"><h2 class="t-display">Every feature. Every plan.</h2>
+      <div class="chips">${EVERYWHERE.map((name) => html`<span class="chip">${icon("check")}${name}</span>`)}</div>
+      <a class="btn btn--primary btn--lg" href="/compare"><span>Compare with other tools</span>${icon("arrow-right")}</a>
     </section>
 
     ${faqSection("Good to know.", HOME_FAQ, { big: true })}

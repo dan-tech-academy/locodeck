@@ -1,55 +1,75 @@
 ---
-title: Crowdin alternative for small teams: locodeck vs Crowdin
-description: Crowdin has 700+ apps, free translators and a marketplace of agencies. locodeck costs $9 a person with in-context editing included. Prices compared.
-heading: locodeck or Crowdin?
+title: Crowdin alternative with in-context editing on every plan
+description: In-context editing and webhooks start at $450 a month in Crowdin and at $0 in locodeck. 5 people with 100,000 words pay $45 a month instead of $89.
+heading: Edit in your app, from $0.
 label: locodeck vs Crowdin
-summary: A small tool or a platform with 700+ apps.
-updated: 2026-12-24
+summary: Everything on, without the Team plan.
+updated: 2026-12-25
 rival: Crowdin
 checked: 2026-12-23
-next: /pricing, /docs/github-actions, /compare/weblate
+cost: 5 people, 100,000 words, a month
+ours: $45
+theirs: $89
+next: /pricing, /docs/quick-start, /docs/github-actions
 ---
 
-Pick Crowdin when many translators, a community or outside agencies work on your texts, or when you need its integrations. Pick locodeck when fewer than 10 people translate an app and want in-context editing and webhooks without a yearly contract.
+locodeck is the open source alternative to Crowdin for small app teams. Five people with 100,000 words pay $45 a month, about half of what Crowdin Pro costs. That includes in-context editing and webhooks, which Crowdin sells from $450 a month.
 
-## Pick locodeck for
+## Why locodeck
 
-- A small team: at 100,000 words it costs less than Crowdin Pro up to 9 people
-- In-context editing and webhooks on every plan; in Crowdin they start with Team
-- Self-hosting under MIT
+### In-context editing, included
 
-## Pick Crowdin for
+Hold Alt, press a text in your app and change it there, on every plan. In Crowdin that starts with Team, $450 a month billed yearly.
 
-- Unlimited translators on every paid plan, and a free license for open source projects
-- AI translation with models you choose
-- More than 700 apps and integrations, and a marketplace of translation agencies
+### About half the price
+
+$45 a month against $89 for 5 people and 100,000 words, and $108 from 6 languages.
+
+### Webhooks on the free plan
+
+Your build hears of every change from the first day. In Crowdin webhooks start with Team too.
+
+### Pay by the month
+
+Every plan can be paid by the month and ended any time. Crowdin sells Team by the year only, for $5,400.
+
+### Small on purpose
+
+Projects, languages, strings. Type a line and see it in every language, or run `locodeck push` and `locodeck pull`.
+
+### Yours, if you want it
+
+The whole code is open under MIT and runs on your own Cloudflare account.
+
+## Side by side
 
 | | locodeck | Crowdin |
 |---|---|---|
-| Free plan | 20,000 words, 1 person | 40,000 words, 1 private project |
 | 5 people, 100,000 words | $45 a month on Plus | $89 a month on Pro, $108 from 6 languages |
-| 20 people, 100,000 words | $180 a month on Plus | The same $89 or $108 a month |
-| What counts | Words in every language, base included | Source words times target languages |
-| People | $9 each, whatever [they may do](/docs/teams#what-members-can-do) | Translators free; managers are extra on Pro, 5 included on Team |
-| AI translation | Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
-| MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
+| Free plan | 20,000 words for one person, every feature | 40,000 words, 1 private project |
 | In-context editing | Every plan | From Team, $450 a month billed yearly |
-| QA checks | Every plan | Every plan; custom checks from Team |
-| Glossary | Every plan, up to 500 words | Every plan |
+| [Webhooks](/docs/webhooks) | Every plan | From Team |
+| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Every plan; custom checks from Team |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Every plan |
+| Glossary | Every plan | Every plan |
+| MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
+| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | OpenAI, Anthropic, Gemini and others, by your key or Crowdin's |
+| [Rights](/docs/teams#what-members-can-do) | Five, three of them for chosen languages; $9 a person, whatever the right | Managers are extra on Pro, 5 included on Team |
 | Self-hosting | MIT, on your Cloudflare account | None found in its docs |
-| Support | Email on every plan, within 2 working days; no SLA | Community on Free, email on Pro, chat from Team, a custom SLA on Business |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.crowdin.com/) |
-| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | Named on its security page, without details |
-| Compliance | No certificates, no single sign-on | ISO/IEC 27001 and HIPAA; SAML on Business |
 
-The 100,000 words include the base language, as locodeck counts. Crowdin leaves it out: in up to 5 languages, the base one included, that is 80,000 words at most, which Pro holds for $89. With more languages it takes the step to 100,000.
+The 100,000 words include the base language, as locodeck counts. Crowdin leaves it out: in up to 5 languages, the base one included, that is 80,000 words at most, which Pro holds for $89. With more languages it takes the step to 100,000. By the year, locodeck costs $378 for 5 people and Crowdin Pro $900.
 
-By the year, locodeck costs $378 for 5 people and $1,512 for 20. Crowdin Pro costs $900, or $1,090 from 6 languages.
+## When Crowdin fits better
+
+- 10 people or more, most of them translators, who are free on its paid plans
+- A community translates your open source project, for which Crowdin gives a free license on request
+- You need one of its more than 700 apps, or single sign-on
+- The built-in AI has to be a model you choose
 
 ## Moving from Crowdin
 
-Crowdin gives translations back in the format of the source files, so what you download is what your app already reads. Build and download the project as a ZIP, then import the base language and the others into locodeck in one of [its formats](/docs/file-formats). The glossary is not in this ZIP, so [add its words again](/docs/glossary). If you can export its memory as a TMX file, [import that too](/docs/translation-memory#bring-a-tmx-file).
+Crowdin gives translations back in the format of the source files, so what you download is what your app already reads. Build and download the project as a ZIP, then import the base language and the others into locodeck in one of [its formats](/docs/file-formats). If you can export its memory as a TMX file, [bring that too](/docs/translation-memory#bring-a-tmx-file). The words of the glossary are [added once by hand](/docs/glossary).
 
 ## Sources
 
@@ -62,17 +82,22 @@ Crowdin gives translations back in the format of the source files, so what you d
 - [Formats](https://support.crowdin.com/supported-formats/) and [downloads](https://support.crowdin.com/downloading-translations/)
 - [Security](https://crowdin.com/security)
 - Read on 24 December 2026: support on the pricing page, [status page](https://status.crowdin.com/), backups on the security page
+- Read again on 25 December 2026: the prices
 
 ## Questions
 
 ### Is locodeck cheaper than Crowdin?
 
-For 100,000 words paid by the month, yes up to 9 people, and up to 11 if you have 6 languages or more, the base one included. For larger teams Crowdin Pro costs the same or less, because translators are free.
+Yes, for 100,000 words and up to 9 people, and up to 11 if you have 6 languages or more. For larger teams Crowdin Pro costs the same or less, because translators are free.
 
-### Can an open source project use either for free?
+### Which one has in-context editing for a small team?
 
-Yes. Crowdin gives open source projects a free license on request, if they have no commercial product, and locodeck is free to host yourself.
+Both have it, at different prices: locodeck on every plan, the free one too, and Crowdin from its Team plan at $450 a month billed yearly.
 
-### Does locodeck have a translation memory?
+### Can I use Claude or GPT with locodeck?
 
-Yes, on every plan. A text you approved fills the same text in your other projects, and a TMX file brings the memory of another tool. Crowdin has one on every plan too.
+Yes. Connect Claude, ChatGPT or Cursor to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
+
+### Can an open source project use locodeck for free?
+
+Yes: host it yourself under MIT, with nothing to apply for. The hosted free plan holds 20,000 words for one person.

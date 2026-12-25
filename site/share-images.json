@@ -638,153 +638,153 @@
  "/compare": {
   "palette": "amber",
   "label": "Compare",
-  "heading": "Which one fits you?",
+  "heading": "Every feature. On every plan.",
   "shapes": [
    {
     "shape": "gem",
-    "size": 310,
-    "right": 168,
-    "top": 60,
-    "mark": "or"
+    "size": 288,
+    "right": 172,
+    "top": 46,
+    "mark": "$0"
    },
    {
     "shape": "cookie6",
     "size": 260,
     "right": 4,
     "top": 312,
-    "mark": "?",
+    "icon": "check",
     "strong": true
    }
   ]
  },
  "/compare/tolgee": {
   "palette": "amber",
-  "label": "Compare, December 2026",
-  "heading": "locodeck or Tolgee?",
+  "label": "locodeck vs Tolgee",
+  "heading": "Every feature, for less than half.",
   "shapes": [
    {
     "shape": "gem",
-    "size": 310,
-    "right": 168,
-    "top": 60,
-    "mark": "or"
+    "size": 288,
+    "right": 172,
+    "top": 46,
+    "mark": "$45"
    },
    {
     "shape": "cookie6",
     "size": 260,
     "right": 4,
     "top": 312,
-    "mark": "?",
+    "icon": "check",
     "strong": true
    }
   ]
  },
  "/compare/localize": {
   "palette": "amber",
-  "label": "Compare, December 2026",
-  "heading": "locodeck or Localize?",
+  "label": "locodeck vs Localize",
+  "heading": "Prices you can read, from $0.",
   "shapes": [
    {
     "shape": "gem",
-    "size": 310,
-    "right": 168,
-    "top": 60,
-    "mark": "or"
+    "size": 288,
+    "right": 172,
+    "top": 46,
+    "mark": "$378"
    },
    {
     "shape": "cookie6",
     "size": 260,
     "right": 4,
     "top": 312,
-    "mark": "?",
+    "icon": "check",
     "strong": true
    }
   ]
  },
  "/compare/lokalise": {
   "palette": "amber",
-  "label": "Compare, December 2026",
-  "heading": "locodeck or Lokalise?",
+  "label": "locodeck vs Lokalise",
+  "heading": "A free plan, not a free trial.",
   "shapes": [
    {
     "shape": "gem",
-    "size": 310,
-    "right": 168,
-    "top": 60,
-    "mark": "or"
+    "size": 288,
+    "right": 172,
+    "top": 46,
+    "mark": "$45"
    },
    {
     "shape": "cookie6",
     "size": 260,
     "right": 4,
     "top": 312,
-    "mark": "?",
+    "icon": "check",
     "strong": true
    }
   ]
  },
  "/compare/crowdin": {
   "palette": "amber",
-  "label": "Compare, December 2026",
-  "heading": "locodeck or Crowdin?",
+  "label": "locodeck vs Crowdin",
+  "heading": "Edit in your app, from $0.",
   "shapes": [
    {
     "shape": "gem",
-    "size": 310,
-    "right": 168,
-    "top": 60,
-    "mark": "or"
+    "size": 288,
+    "right": 172,
+    "top": 46,
+    "mark": "$45"
    },
    {
     "shape": "cookie6",
     "size": 260,
     "right": 4,
     "top": 312,
-    "mark": "?",
+    "icon": "check",
     "strong": true
    }
   ]
  },
  "/compare/weblate": {
   "palette": "amber",
-  "label": "Compare, December 2026",
-  "heading": "locodeck or Weblate?",
+  "label": "locodeck vs Weblate",
+  "heading": "In-context editing and AI, built in.",
   "shapes": [
    {
     "shape": "gem",
-    "size": 310,
-    "right": 168,
-    "top": 60,
-    "mark": "or"
+    "size": 288,
+    "right": 172,
+    "top": 46,
+    "mark": "$45"
    },
    {
     "shape": "cookie6",
     "size": 260,
     "right": 4,
     "top": 312,
-    "mark": "?",
+    "icon": "check",
     "strong": true
    }
   ]
  },
  "/compare/simplelocalize": {
   "palette": "amber",
-  "label": "Compare, December 2026",
-  "heading": "locodeck or SimpleLocalize?",
+  "label": "locodeck vs SimpleLocalize",
+  "heading": "Open source, and nothing held back.",
   "shapes": [
    {
     "shape": "gem",
-    "size": 310,
-    "right": 168,
-    "top": 60,
-    "mark": "or"
+    "size": 288,
+    "right": 172,
+    "top": 46,
+    "mark": "$45"
    },
    {
     "shape": "cookie6",
     "size": 260,
     "right": 4,
     "top": 312,
-    "mark": "?",
+    "icon": "check",
     "strong": true
    }
   ]

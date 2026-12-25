@@ -1,53 +1,73 @@
 ---
-title: Localize alternative for app strings: locodeck vs Localize
-description: Localize translates whole websites with a script, from $25,000 a year. locodeck translates the string files of an app from $9 a month. What each one is for.
-heading: locodeck or Localize?
+title: Localize alternative for app strings, from $0
+description: locodeck translates the string files of your app for $0, $9 or $29 a month. The only price that Localize publishes is $25,000 a year. Compare the two.
+heading: Prices you can read, from $0.
 label: locodeck vs Localize
-summary: String files or a script on your site.
+summary: Your own string files, for $9 a month.
 updated: 2026-12-25
 rival: Localize
 checked: 2026-12-23
-next: /pricing, /docs/quick-start, /compare/simplelocalize
+cost: A year for 5 people on Plus, and a custom plan
+ours: $378
+theirs: from $25,000
+next: /pricing, /docs/quick-start, /docs/react
 ---
 
-Pick Localize (localizejs.com) when you want a whole website or web app translated by adding a script, with onboarding, compliance papers and a budget from $25,000 a year. Pick locodeck when the texts of your app already live in string files and a small team wants to translate them.
+locodeck is the open source alternative to Localize (localizejs.com) for the texts of an app. You start today for $0, and five people with 100,000 words pay $378 a year. The only price that Localize publishes is for custom plans, from $25,000 a year.
 
-## Pick locodeck for
+## Why locodeck
 
-- An app with string files: JSON, Android, iOS, Flutter, PO, XLIFF or CSV
-- A price you can read and pay today, from $0
-- An AI agent that works on your translations through MCP
-- Self-hosting under MIT
+### You see the price before you sign up
 
-## Pick Localize for
+$0, $9 or $29 a month, and $9 for each person you invite. Localize's pricing page names one figure: custom plans start at $25,000 a year.
 
-- A website without string files: its script finds the texts and swaps in translations
-- Translated page titles, meta descriptions and hreflang tags for search engines
-- AI translation with Claude, GPT and DeepL engines, and professional translators you can order
-- SOC 2 Type II, HIPAA, SAML sign-on and a customer success manager
+### Visitors cost nothing extra
+
+locodeck counts words and people. A quote of Localize depends on page views too, and on languages and projects.
+
+### Your files stay yours
+
+`locodeck pull` changes your own files in place, in 19 formats, so key names, comments and order stay. Localize knows a text by its source sentence and an ID of its own.
+
+### Your agent signs in and starts
+
+37 MCP tools let Claude, ChatGPT or Cursor add a language, fill it and run the checks. Localize's docs name no MCP server.
+
+### Fix a text on the live site
+
+With [React](/docs/react#change-a-text-on-the-page), hold Alt, press the text and sign in. The change is live within a minute.
+
+### Yours, if you want it
+
+The whole code is open under MIT and runs on your own Cloudflare account. Localize runs in its own cloud.
+
+## Side by side
 
 | | locodeck | Localize |
 |---|---|---|
-| 5 people, 100,000 words | $45 a month or $378 a year on Plus | From $25,000 a year, by quote |
-| 20 people, 100,000 words | $180 a month or $1,512 a year on Plus | From $25,000 a year, by quote |
-| What counts | Words stored and people | Content volume, page views, languages, projects and more |
-| How texts get in | String files, CLI, API or typing | A script on your pages, files, CLI or API |
-| AI translation | Claude Sonnet 5.6 on a draft of Gemma 4, with your screenshots, the key, its description, nearby keys, your notes and your glossary | Claude, GPT and DeepL, with a quality score |
-| Human translators | No | Yes, billed separately |
-| MCP server | 37 tools | None found in its docs |
+| 5 people, 100,000 words | $45 a month or $378 a year on Plus | Custom plans from $25,000 a year, by quote |
+| 20 people, 100,000 words | $180 a month or $1,512 a year on Plus | Custom plans from $25,000 a year, by quote |
+| What counts | Words stored, and people | Content volume, page views, languages, projects and more |
+| How texts get in | [19 file formats](/docs/file-formats), CLI, API, an agent or typing | A script on your pages, files, CLI or API |
+| MCP server | 37 tools, sign in or use a key | None found in its docs |
 | In-context editing | On your live site with [the React package](/docs/react), or on texts you mark with `data-lk` | On-Page Editor on your live site |
-| QA | 27 kinds of checks, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | A Translation QA step before publishing |
-| Glossary | Every plan, up to 500 words | Yes |
+| QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | A Translation QA step before publishing |
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | Yes |
+| Glossary | Every plan | Yes |
+| AI translation | Built in on every plan: Gemma 4 with your screenshots, descriptions, nearby keys, notes and glossary | Claude, GPT and DeepL, with a quality score |
 | Self-hosting | MIT, on your Cloudflare account | Cloud-based |
-| Support | Email on every plan, within 2 working days; no SLA | Email for everyone; chat, priority and screen sharing on Advanced Platform |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://localizestatus.com/) |
-| [Backups](/docs/support#what-the-backups-can-bring-back) | Any minute of the last 30 days, for the whole database and not one project | None found in its docs; a history of each translation |
-| Compliance | No certificates, no single sign-on | SOC 2 Type II, HIPAA, SAML single sign-on |
+
+## When Localize fits better
+
+- A website without string files: its script finds the texts by itself
+- You need translated page titles and hreflang tags for search engines
+- You want to order human translators in the same place
+- You need SOC 2, HIPAA or SAML sign-on
 
 ## Moving from Localize
 
-This is more than an export. Localize knows a text by its source sentence and an internal ID, so its files hold no key names of yours. Its PO files import into locodeck with the source sentence as the key, the gettext way. For readable keys, move the texts into your app's own string files first, then [push those](/docs/cli).
+Localize knows a text by its source sentence and an internal ID, so its files hold no key names of yours. Its PO files import into locodeck with the source sentence as the key, the gettext way. For readable keys, move the texts into your app's own string files first, then [push those](/docs/cli).
 
 ## Sources
 
@@ -59,16 +79,17 @@ This is more than an export. Localize knows a text by its source sentence and an
 - [Security and compliance](https://localizejs.com/features/security-compliance)
 - [Import and export](https://developers.localizejs.com/docs/import-export-for-web), [PO files](https://developers.localizejs.com/docs/po-import-export) and [CLI](https://developers.localizejs.com/docs/localize-cli)
 - Read on 24 December 2026: support on the pricing page, [status page](https://localizestatus.com/), [translation history](https://help.localizejs.com/docs/translation-history)
+- Read again on 25 December 2026: the prices
 
 ## Questions
 
 ### What does Localize cost?
 
-Its pricing page says custom plans start at $25,000 a year. The quote depends on content volume, page views, languages, projects and how much review you need.
+Its pricing page says custom plans start at $25,000 a year. The quote depends on content volume, page views, languages, projects and how much review you need. locodeck is $0, $9 or $29 a month, with $9 for each person you invite.
 
-### Can locodeck translate my website with one script?
+### Can locodeck translate my website?
 
-No. locodeck's script works on texts you marked with a key, while Localize finds the texts of a page by itself.
+Yes, when its texts have keys: in string files, with the React package, or marked with `data-lk` in the page. Localize finds the texts of a page by itself.
 
 ### Does Localize have an MCP server?
 
