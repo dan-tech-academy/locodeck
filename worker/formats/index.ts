@@ -4,7 +4,7 @@ import { validateIcu } from "../icu.ts";
 import { hasOneLanguage, readMobileFile, writeMobileFile } from "../mobile/index.ts";
 import { readCompose, writeCompose } from "../mobile/compose.ts";
 import type { MobileFormat } from "../mobile/index.ts";
-import { refusal } from "../mobile/shared.ts";
+import { hasCases, refusal } from "../mobile/shared.ts";
 import type { FileStrings, LeftOut, Strings, WrittenFile } from "../mobile/shared.ts";
 import { member, readJson } from "../mobile/json-text.ts";
 import { ApiError, checkKey, err } from "../util.ts";
@@ -335,6 +335,18 @@ export function fileFormat(id: string): FileFormat {
   if (!format) throw err(400, "validation", `format must be one of: ${FORMAT_IDS.join(", ")}`, { field: "format" });
   return format;
 }
+
+// ---------- the base texts, in a new file of another language ----------
+
+// These files have the base text of a string beside its translation. In gettext only a plural has it.
+const BESIDE: ReadonlyMap<FormatId, (text: string) => boolean> = new Map([["xliff", () => true], ["apple-xliff", () => true], ["po", hasCases]]);
+// Here the base text only says how the app asks for the string, such as with a number or without.
+const ASKED: ReadonlySet<FormatId> = new Set(["i18next", "rails-yaml", "android-xml", "compose-xml", "ios-stringsdict"]);
+
+/** Whether the writer needs the base texts. The others write the same file without them. */
+export const needsBaseTexts = ({ id }: FileFormat): boolean => BESIDE.has(id) || ASKED.has(id);
+/** Whether whoever opens the file sees this base text in it. */
+export const showsBaseText = ({ id }: FileFormat, text: string): boolean => BESIDE.get(id)?.(text) ?? false;
 
 // ---------- texts that read otherwise and say the same ----------
 

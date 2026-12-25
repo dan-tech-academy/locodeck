@@ -1,6 +1,8 @@
 // The address of a delivery: GET /p/<key>/vi.json. It reads storage and nothing else, so that it answers when
 // the database does not. Two Workers serve it: an instance itself (worker/index.ts), and the small one in cdn/,
 // which has an address of its own and goes on when the instance is down.
+import { limitedAddress } from "../client-address.ts";
+import { sha256hex } from "../util.ts";
 
 /** What stands at an address, in storage under liveObject(key). */
 export type Live = {
@@ -78,7 +80,7 @@ export async function serveDelivery(request: Request, serving: Serving): Promise
   if (request.method !== "GET" && request.method !== "HEAD") return refuse(405, "method_not_allowed", "Only GET and HEAD", { allow: "GET, HEAD, OPTIONS" });
   const [, key, path] = /^\/p\/([A-Za-z0-9_-]{22})\/(.+)$/.exec(new URL(request.url).pathname) ?? [];
   if (!key || !serving.storage) return notFound();
-  const client = request.headers.get("cf-connecting-ip");
+  const client = limitedAddress(request.headers);
   if (client && serving.limiter && !(await serving.limiter.limit({ key: client }).catch(() => ({ success: true }))).success) {
     return refuse(429, "rate_limited", "Too many requests from this address", { "retry-after": "10", "cache-control": "no-store" });
   }
@@ -95,17 +97,14 @@ export async function serveDelivery(request: Request, serving: Serving): Promise
   const isIndex = name === "index.json";
   if (!isIndex && !Object.hasOwn(live.files, name)) return notFound();
 
-  const tag = isIndex ? `"v${live.version}"` : `"${live.files[name].slice(0, 32)}"`;
+  const { version, published_at, languages, files } = live;
+  const index = isIndex ? JSON.stringify({ version, published_at, languages, files }) : null;
+  // Of what is in it, as a number can come twice: a publishing that failed at its end leaves the one it had for the next.
+  const tag = `"${(index === null ? files[name] : await sha256hex(index)).slice(0, 32)}"`;
   const headers = { ...(isIndex ? asJson : { ...HEADERS, "content-type": live.content_type }), etag: tag };
   if (hasTag(request.headers.get("if-none-match"), tag)) return new Response(null, { status: 304, headers });
-  let body: string | null;
-  if (isIndex) {
-    const { version, published_at, languages, files } = live;
-    body = JSON.stringify({ version, published_at, languages, files });
-  } else {
-    body = await kept(serving, fileObject(live.delivery, live.files[name]), 30 * 86_400);
-    // it was live ten seconds ago, and went since
-    if (body === null) return notFound();
-  }
+  const body = index ?? (await kept(serving, fileObject(live.delivery, files[name]), 30 * 86_400));
+  // it was live ten seconds ago, and went since
+  if (body === null) return notFound();
   return new Response(request.method === "HEAD" ? null : body, { headers });
 }

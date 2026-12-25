@@ -90,7 +90,7 @@ Think of a page that wants to use the person's sign-in. It can open `/edit`, sen
 - `index.json` with the files by their names. The page reads it when somebody edits, to find the strings of namespaces that only a server used:
 
   ```json
-  { "version": 12, "time": "2026-12-24T13:00:00Z", "languages": ["en", "vi"], "files": { "vi.json": "<hash>", "checkout/vi.json": "<hash>" } }
+  { "version": 12, "published_at": "2026-12-24T13:00:00Z", "languages": ["en", "vi"], "files": { "vi.json": "<hash>", "checkout/vi.json": "<hash>" } }
   ```
 
 - A new text may take a moment to get there. The page that it was changed on shows it meanwhile.

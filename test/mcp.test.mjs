@@ -375,7 +375,6 @@ test("a project API key implies its project and only sees tools its scopes allow
     "get_glossary",
     "get_project",
     "get_translation_history",
-    "list_deliveries",
     "list_projects",
     "list_tags",
     "list_translations",

@@ -143,6 +143,29 @@ test("the site hears nothing of a text that is not public yet", { skip: SKIP }, 
   await owner.close();
 });
 
+test("a text whose approval failed is approved with the next press", { skip: SKIP }, async () => {
+  const w = await newSite({ pay: { en: "Pay", vi: "Trả" } }, { state: "reviewed" });
+  const it = await pressOn(w.owner, w.slug, press(w.delivery.url, ["pay"]));
+  await it.area.waitFor();
+  const calls = [];
+  it.win.on("request", (request) => calls.push(`${request.method()} ${new URL(request.url()).pathname.split("/").slice(4).join("/")}`));
+  await it.win.route("**/translations/review", (route) => route.fulfill({ status: 503, contentType: "application/json", body: '{"error":{"code":"database_unavailable","message":"Try again in a minute"}}' }));
+  const save = it.win.getByRole("button", { name: "Save and approve" });
+  await it.settle();
+  await it.area.fill("Thanh toán");
+  await save.click();
+  await it.win.locator(".oops").getByText("Try again in a minute").waitFor();
+  assert.equal((await w.texts("vi")).pay, "Thanh toán");
+  assert.deepEqual([await save.isEnabled(), await it.changes()], [true, []]);
+  await it.win.unroute("**/translations/review");
+  await save.click();
+  await it.after.getByText("On the site within a minute").waitFor();
+  assert.deepEqual((await it.changes()).map(({ text }) => text), ["Thanh toán"]);
+  assert.equal(await save.isDisabled(), true);
+  assert.deepEqual(calls.filter((call) => /^(PUT|POST) translations/.test(call)), ["PUT translations", "POST translations/review", "POST translations/review"]);
+  await it.close();
+});
+
 test("a stranger, a wrong message and a string that is gone", { skip: SKIP }, async () => {
   const w = await newSite({ pay: { en: "Pay", vi: "Trả" } });
   const stranger = await newWorld(null, { name: "stranger" });

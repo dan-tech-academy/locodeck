@@ -29,7 +29,7 @@ Without a flag, a delivery has every text of the project as JSON, also those of 
 | `--lang vi,ja` | `languages` | Only these languages |
 | `--namespace web` | `namespaces` | Only these namespaces |
 | `--tag "release-*,-draft"` | `tag` | Only the keys a [tag filter](/docs/bulk-actions#tags) finds |
-| `--state reviewed` | `state` | Only texts that somebody approved. It goes for the base language too, so approve its texts as well, or its file stays nearly empty. |
+| `--state reviewed` | `state` | Only texts that somebody approved. It goes for the base language too, so approve its texts as well, or its file stays nearly empty. XLIFF then leaves out each translation whose [base text](#formats) nobody approved. |
 | `--manual` | `automatic: false` | Publishes only when you say so |
 
 `locodeck delivery set Website` takes the same flags later, and `all` takes a limit away, as in `--lang all`. A project can have several deliveries, such as one for the website and one for the Android app.
@@ -96,11 +96,11 @@ locodeck delivery back 11
 locodeck delivery publish
 ```
 
-`back` changes what the address shows and nothing in your project. The delivery stays at that version, whatever changes, until you publish.
+`back` changes what the address shows and nothing in your project. The delivery stays at an older version, whatever changes, until you publish. Going back to the newest version ends that too: from then on changes go out by themselves again.
 
-You can go back to the last 50 versions, for 90 days. The one at the address stays in any case.
+You can go back to the last 50 versions, each for 90 days after the next one took its place. The one at the address stays in any case.
 
-A change that would leave a delivery without any text is not published by itself, such as when somebody takes the tag off every key. The last version stays, and `locodeck delivery` says why. If you mean it, publish it yourself.
+A change that would leave a delivery without any text is not published by itself, such as when somebody takes the tag off every key, or when `set --tag` names one that no key has. The last version stays, and `locodeck delivery` says why. If you mean it, publish it yourself.
 
 ## End an address
 
@@ -133,7 +133,9 @@ Both ask first. The old address is gone within a minute and does not come back, 
 
 These hold one language in a file. Those that hold all of them in one, `csv`, `xlsx` and `xcstrings`, are not for an address.
 
-A text that the format cannot hold is left out, such as one with two plurals in an Android file. `locodeck delivery` counts these texts and names the first 20 with the reason.
+XLIFF has the text of the base language beside each translation, also when `--lang` leaves the base language out. PO has it for plurals. So with `--state reviewed`, a translation whose base text nobody approved is left out of such a file.
+
+A text that the format cannot hold is left out as well, such as one with two plurals in an Android file. `locodeck delivery` counts all of these texts and names the first 20 with the reason.
 
 ## Limits
 
@@ -141,7 +143,7 @@ A text that the format cannot hold is left out, such as one with two plurals in 
 |---|---|
 | Deliveries in a project | 10 |
 | Size of a version | 25 MB and 2,000 files |
-| Versions to go back to | 50, for 90 days |
+| Versions to go back to | 50, each for 90 days after it was replaced |
 | Requests to the addresses | 300 in 10 seconds from one network address, and 429 after that |
 
 They are the same on every plan. The files at an address cost no words and no credits.

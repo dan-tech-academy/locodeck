@@ -3,15 +3,20 @@
 // Whoever writes a string marks the deliveries of the project (watch.ts), which counts up `changes`. Then one
 // request or job claims the delivery, so that no two of them publish it at once, builds the files, and says
 // which of the changes they have. Files stand under their hash, so what did not change is stored once.
+//
+// Cloudflare ends an invocation after 10,000 calls to storage and the database, and after 1,000 on its free plan,
+// which is less than the files of a large delivery. So what went up is noted along the way, and the next attempt
+// goes on from there.
 
 import type { HistoryActor } from "../core.ts";
 import { keysWhere, parseStates, type State } from "../filters.ts";
-import { fileFormat, type FormatId, type LeftOut, type ProjectString } from "../formats/index.ts";
+import { fileFormat, needsBaseTexts, showsBaseText, type FormatId, type LeftOut, type ProjectString } from "../formats/index.ts";
 import { foldAscii, parseTagFilter } from "../key-tags.ts";
 import { addToday, today } from "../limits.ts";
 import { inList, sql, type Sql } from "../sql.ts";
 import type { Bindings } from "../types.ts";
 import { err, isoAt, nowIso, sha256hex } from "../util.ts";
+import { fireWebhooks, type ExecutionCtxLike } from "../webhooks.ts";
 import { fileObject, liveObject, versionObject, type Live } from "./serve.ts";
 
 export type Delivery = {
@@ -33,6 +38,7 @@ export type Delivery = {
   missing: string;
   missing_strings: number;
   claimed_until: string | null;
+  tried_at: string | null;
   error: string | null;
   created_at: string;
   created_by: string | null;
@@ -46,8 +52,15 @@ const MAX_FILES = 2_000;
 const CLAIM_MS = 90_000;
 const RETRY_MS = 60_000;
 const DELIVERIES_A_RUN = 20;
-// Uploads at the same time
+// How often one request or job looks again for changes that came while it published
+const ROUNDS = 3;
+// After this time a request or a job begins no other delivery: Cloudflare ends the work behind an answer after 30 seconds
+const BEGIN_MS = 20_000;
+// Uploads at the same time, and how many are noted at once
 const UPLOADS = 6;
+const NOTED_AT_ONCE = 50;
+// Strings that a delivery names of those it leaves out
+const MISSING_NAMED = 20;
 // Rows that deliveries of one account may read in a day before they go out every 15 minutes only
 export const ROWS_A_DAY = 50_000_000;
 const SLOW_MS = 15 * 60_000;
@@ -68,19 +81,22 @@ export async function claim(db: D1Database, id: string, now = Date.now()): Promi
 
 const changedMeanwhile = () => err(409, "conflict", "This delivery changed while it was published");
 
+/** The condition that the caller still has the delivery. */
+const isMine = ({ id, claimed_until }: Delivery): Sql => sql`EXISTS (SELECT 1 FROM deliveries WHERE id = ${id} AND claimed_until = ${claimed_until})`;
+
 /**
- * Right before the address is written: whoever took longer than the claim holds stops here, as the one who took
- * the delivery over has shown something newer since.
+ * Holds the claim for longer, with `more` in the same batch. Whoever took longer than the claim stops here, as the
+ * one who took the delivery over has shown something newer.
  */
-async function renew(db: D1Database, delivery: Delivery): Promise<void> {
+async function hold(db: D1Database, delivery: Delivery, more: D1PreparedStatement[] = []): Promise<void> {
   const until = isoAt(Date.now() + CLAIM_MS);
-  const { meta } = await sql`UPDATE deliveries SET claimed_until = ${until} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until}`.on(db).run();
+  const [{ meta }] = await db.batch([sql`UPDATE deliveries SET claimed_until = ${until} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until}`.on(db), ...more]);
   if (!meta.changes) throw changedMeanwhile();
   delivery.claimed_until = until;
 }
 
-/** After the address was written for a delivery that is gone by now, or has another address: takes it down again. */
-async function takeBack(db: D1Database, { id, key }: Delivery): Promise<void> {
+/** For a delivery that is gone by now, or has another address: what somebody still wrote for it goes from storage again. */
+async function takeBack(db: D1Database, { id, key }: Pick<Delivery, "id" | "key">): Promise<void> {
   const still = await sql`SELECT key FROM deliveries WHERE id = ${id}`.on(db).first<{ key: string }>();
   if (still?.key === key) return;
   await sql`INSERT INTO deleted_deliveries (key, id) VALUES (${key}, ${still ? null : id}) ON CONFLICT (key) DO UPDATE SET id = excluded.id`.on(db).run();
@@ -103,9 +119,11 @@ export async function withDelivery<T>(db: D1Database, id: string, work: (deliver
 
 // ---------- building ----------
 
-// A string that the format cannot hold, as Android with a name that is none there
+// A string that is not in the file of a language, as Android has no place for its name
 export type Missing = LeftOut & { namespace: string };
-type Built = { files: Map<string, string>; languages: string[]; strings: number; bytes: number; rows: number; missing: Missing[] };
+type Built = { files: Map<string, string>; languages: string[]; strings: number; bytes: number; missing: { count: number; first: Missing[] } };
+// What the database does not know yet: files that are in storage by now, and how many rows were read
+type Done = { files: string[]; rows: number };
 
 const jsonList = (list: string | null): string[] | null => (list === null ? null : (JSON.parse(list) as string[]));
 
@@ -115,85 +133,144 @@ export function stringsOf(delivery: Delivery): Sql {
   return sql`${namespaces ? sql`k.namespace IN ${inList(namespaces)}` : sql`true`} AND ${keysWhere(delivery.project_id, { tag: parseTagFilter(delivery.tag) })}`;
 }
 
+/**
+ * Holds the claim, and writes down what is done, so that the next attempt goes on there and what was read counts
+ * however this one ends.
+ */
+async function note(db: D1Database, delivery: Claimed, done: Done): Promise<void> {
+  const { files, rows } = done;
+  Object.assign(done, { files: [], rows: 0 });
+  try {
+    await hold(db, delivery, [
+      ...(files.length
+        ? [
+            sql`INSERT INTO delivery_files (delivery_id, hash, last) SELECT ${delivery.id}, value, 0 FROM json_each(${JSON.stringify(files)})
+              WHERE EXISTS (SELECT 1 FROM deliveries WHERE id = ${delivery.id}) ON CONFLICT (delivery_id, hash) DO UPDATE SET last = 0 WHERE last < 0`.on(db),
+          ]
+        : []),
+      ...(rows ? [addToday(db, [{ metric: `delivery:${delivery.owner_id}`, limit: Number.MAX_SAFE_INTEGER }], rows)] : []),
+    ]);
+  } catch (e) {
+    // a batch that failed wrote nothing, while one that found the claim gone wrote it all
+    if ((e as { status?: number }).status !== 409) Object.assign(done, { files: [...files, ...done.files], rows: rows + done.rows });
+    throw e;
+  }
+}
+
+// Objects made on this one have nothing but their own fields, whatever a language is called, and cost less
+// memory than those made on null.
+const BARE: object = Object.freeze(Object.create(null));
+
 /** The files that the delivery has now. Those that storage does not have are put there. */
-async function build(db: D1Database, storage: R2Bucket, delivery: Delivery): Promise<Built> {
+async function build(db: D1Database, storage: R2Bucket, delivery: Claimed, done: Done): Promise<Built> {
   const format = fileFormat(delivery.format);
   const chosen = jsonList(delivery.languages);
-  const all = await sql`SELECT id, tag, is_base FROM languages WHERE project_id = ${delivery.project_id} ORDER BY is_base DESC, tag`
-    .on(db)
-    .all<{ id: string; tag: string; is_base: number }>();
-  const base = all.results.find((it) => it.is_base);
-  const languages = all.results.filter(({ id }) => !chosen || chosen.includes(id));
   const namespaces = jsonList(delivery.namespaces);
   const where = stringsOf(delivery);
   const states = parseStates(delivery.state);
+  const [, all, stored, spaces] = (await db.batch(
+    [
+      // before the work, as one that takes its Worker down has to go to the end of the line too
+      sql`UPDATE deliveries SET tried_at = ${nowIso()} WHERE id = ${delivery.id}`,
+      sql`SELECT id, tag, is_base FROM languages WHERE project_id = ${delivery.project_id} ORDER BY is_base DESC, tag`,
+      sql`SELECT hash FROM delivery_files WHERE delivery_id = ${delivery.id} AND (last IS NULL OR last >= 0)`,
+      ...(namespaces ? [] : [sql`SELECT DISTINCT k.namespace FROM keys k WHERE ${where} ORDER BY k.namespace`]),
+    ].map((statement) => statement.on(db)),
+  )) as [D1Result, D1Result<{ id: string; tag: string; is_base: number }>, D1Result<{ hash: string }>, D1Result<{ namespace: string }>?];
+  for (const { meta } of [all, stored, ...(spaces ? [spaces] : [])]) done.rows += meta?.rows_read ?? 0;
+  const base = all.results.find((it) => it.is_base);
+  const languages = all.results.filter(({ id }) => !chosen || chosen.includes(id));
+  const known = new Set(stored.results.map(({ hash }) => hash));
 
   // Every language has the file of every namespace, also an empty one, so that an app never asks for one that is not there
-  const [spaces, stored] = await Promise.all([
-    sql`SELECT DISTINCT k.namespace FROM keys k WHERE ${where} ORDER BY k.namespace`.on(db).all<{ namespace: string }>(),
-    sql`SELECT hash FROM delivery_files WHERE delivery_id = ${delivery.id}`.on(db).all<{ hash: string }>(),
-  ]);
-  const names = spaces.results.length ? spaces.results.map(({ namespace }) => namespace) : (namespaces ?? ["default"]);
+  const names = namespaces ? [...namespaces].sort() : spaces!.results.map(({ namespace }) => namespace);
+  if (!names.length) names.push("default");
   if (languages.length * names.length > MAX_FILES) {
     throw err(400, "too_large", `This delivery would have ${languages.length * names.length} files, and ${MAX_FILES} is the most`);
   }
-  const known = new Set(stored.results.map(({ hash }) => hash));
-  let rows = (spaces.meta?.rows_read ?? 0) + (stored.meta?.rows_read ?? 0);
-
-  type Text = { namespace: string; key: string; text: string; state: State };
-  const textsOf = async (language: string, inStates: State[]) => {
-    const found = await sql`SELECT k.namespace, k.key, t.text, t.state FROM translations t JOIN keys k ON k.id = t.key_id
-      WHERE t.language_id = ${language} AND t.text <> '' AND ${inStates.length ? sql`t.state IN ${inList(inStates)}` : sql`true`} AND ${where} ORDER BY k.key`
-      .on(db)
-      .all<Text>();
-    rows += found.meta?.rows_read ?? 0;
-    return found.results;
-  };
-  // The base text of each string, in any state: XLIFF has it beside the translation, and Android takes no
-  // translation without it.
-  const ofBase = base ? await textsOf(base.id, []) : [];
-  const placeOf = ({ namespace, key }: { namespace: string; key: string }) => JSON.stringify([namespace, key]);
-  const sources = new Map(ofBase.map((it) => [placeOf(it), it.text]));
 
   const files = new Map<string, string>();
-  const missing: Missing[] = [];
+  const missing: Built["missing"] = { count: 0, first: [] };
+  const leave = (it: Missing) => {
+    if (missing.count++ < MISSING_NAMED) missing.first.push(it);
+  };
   let [strings, bytes] = [0, 0];
-  const uploads = new Set<Promise<unknown>>();
-  for (const { id, tag } of languages) {
-    const bySpace = new Map<string, ProjectString[]>(names.map((name) => [name, []]));
-    const found = id === base?.id ? ofBase.filter(({ state }) => states.includes(state)) : await textsOf(id, states);
-    for (const { namespace, key, text } of found) {
-      const source = sources.get(placeOf({ namespace, key }));
-      const texts: Record<string, string> = Object.create(null);
-      if (source !== undefined && base) texts[base.tag] = source;
-      texts[tag] = text;
-      bySpace.get(namespace)?.push({ key, namespace, texts });
-    }
-    for (const [namespace, list] of bySpace) {
+
+  // One that fails tells whoever starts the next. A rejection of its own would find nobody to hear it.
+  const uploads = new Set<Promise<void>>();
+  const failures: unknown[] = [];
+  const upload = async (hash: string, text: string) => {
+    if (uploads.size >= UPLOADS) await Promise.race(uploads);
+    if (failures.length) throw failures[0];
+    if (done.files.length >= NOTED_AT_ONCE) await note(db, delivery, done);
+    known.add(hash);
+    const it: Promise<void> = storage
+      .put(fileObject(delivery.id, hash), text, { httpMetadata: { contentType: format.contentType } })
+      .then(() => void done.files.push(hash), (why) => void failures.push(why))
+      .finally(() => uploads.delete(it));
+    uploads.add(it);
+  };
+
+  // The texts of a language by namespace. Its base text stands beside each where the file needs that, in whatever state.
+  type Text = { namespace: string; key: string; text: string; source?: string | null; source_state?: State };
+  const textsOf = async (language: string): Promise<Map<string, Text[]>> => {
+    const beside = base && language !== base.id && needsBaseTexts(format) ? base.id : null;
+    const found = await sql`SELECT k.namespace, k.key, t.text${beside === null ? sql`` : sql`, b.text AS source, b.state AS source_state`}
+      FROM translations t JOIN keys k ON k.id = t.key_id
+      ${beside === null ? sql`` : sql`LEFT JOIN translations b ON b.key_id = k.id AND b.language_id = ${beside} AND b.text <> ''`}
+      WHERE t.language_id = ${language} AND t.text <> '' AND t.state IN ${inList(states)} AND ${where} ORDER BY k.key`
+      .on(db)
+      .all<Text>();
+    done.rows += found.meta?.rows_read ?? 0;
+    const bySpace = new Map<string, Text[]>(names.map((name) => [name, []]));
+    for (const it of found.results) bySpace.get(it.namespace)?.push(it);
+    return bySpace;
+  };
+
+  // On its own, so that all of a language is out of memory before the next one is read. A Worker has 128 MB.
+  const writeLanguage = async ({ id, tag }: { id: string; tag: string }) => {
+    const bySpace = await textsOf(id);
+    for (const [namespace, texts] of bySpace) {
+      bySpace.delete(namespace);
+      const list: ProjectString[] = [];
+      for (const { key, text, source, source_state } of texts) {
+        if (source && !states.includes(source_state!) && showsBaseText(format, source)) {
+          leave({ namespace, key, language: tag, reason: `needs its text in ${base!.tag} beside it, and that one is ${source_state === "reviewed" ? "" : "not "}approved` });
+          continue;
+        }
+        const its: Record<string, string> = Object.create(BARE);
+        if (source) its[base!.tag] = source;
+        its[tag] = text;
+        list.push({ key, namespace, texts: its });
+      }
       const { data, total, leftOut } = await format.write(null, list, [tag], base?.tag ?? tag);
       const text = data as string;
-      const name = `${namespace === "default" ? "" : `${namespace}/`}${tag}.${format.extension}`;
       const hash = await sha256hex(text);
-      files.set(name, hash);
+      files.set(`${namespace === "default" ? "" : `${namespace}/`}${tag}.${format.extension}`, hash);
       strings += total;
-      for (const it of leftOut) missing.push({ ...it, namespace });
+      for (const it of leftOut) leave({ ...it, namespace });
       bytes += new TextEncoder().encode(text).length;
       if (bytes > MAX_BYTES) throw err(400, "too_large", `This delivery is larger than ${MAX_BYTES / 1e6} MB. Take fewer languages or namespaces, or make two of it`);
-      if (known.has(hash)) continue;
-      known.add(hash);
-      const upload = storage.put(fileObject(delivery.id, hash), text, { httpMetadata: { contentType: format.contentType } }).finally(() => uploads.delete(upload));
-      uploads.add(upload);
-      if (uploads.size >= UPLOADS) await Promise.race(uploads);
+      if (!known.has(hash)) await upload(hash, text);
     }
+  };
+  try {
+    for (const language of languages) await writeLanguage(language);
+  } finally {
+    // Nothing arrives in storage any more once this is over, so what has to go from there can.
+    await Promise.all(uploads);
   }
-  await Promise.all(uploads);
-  return { files, languages: languages.map(({ tag }) => tag), strings, bytes, rows, missing };
+  if (failures.length) throw failures[0];
+  return { files, languages: languages.map(({ tag }) => tag), strings, bytes, missing };
 }
 
 // ---------- publishing ----------
 
 const put = (storage: R2Bucket, name: string, value: unknown) =>
   storage.put(name, JSON.stringify(value), { httpMetadata: { contentType: "application/json; charset=utf-8" } });
+
+const noVersion = (version: number) => err(404, "not_found", `There is no version ${version} any more`);
+const noStorage = () => err(503, "storage_unavailable", "R2 binding is not configured");
 
 export async function versionOf(storage: R2Bucket, delivery: Pick<Delivery, "id">, version: number): Promise<Live | null> {
   const found = version > 0 ? await storage.get(versionObject(delivery.id, version)) : null;
@@ -202,19 +279,32 @@ export async function versionOf(storage: R2Bucket, delivery: Pick<Delivery, "id"
 
 /**
  * Builds a claimed delivery and shows it at its address. Answers the row as it is then. When every file is the
- * one of the newest version there is no new version, and the address goes to that one.
+ * one of the newest version there is no new version, and the address goes to that one. Without `mayBeEmpty`, a
+ * delivery that would lose all of its strings keeps the version it has.
  */
-export async function publish(env: Bindings, delivery: Claimed, by: HistoryActor): Promise<Delivery> {
+export async function publish(env: Bindings, delivery: Claimed, by: HistoryActor, { mayBeEmpty = by !== ITSELF } = {}): Promise<Delivery> {
   const { DB: db, SCREENSHOTS: storage } = env;
-  if (!storage) throw err(503, "storage_unavailable", "R2 binding is not configured");
-  const [built, before] = [await build(db, storage, delivery), await versionOf(storage, delivery, delivery.version)];
+  if (!storage) throw noStorage();
+  const done: Done = { files: [], rows: 0 };
+  try {
+    return await show(db, storage, delivery, by, done, mayBeEmpty);
+  } catch (e) {
+    // What went wrong is worth more than whether this works. A database that is down has the next attempt start over.
+    if (done.files.length || done.rows) await note(db, delivery, done).catch(() => {});
+    await takeBack(db, delivery).catch(() => {});
+    throw e;
+  }
+}
+
+async function show(db: D1Database, storage: R2Bucket, delivery: Claimed, by: HistoryActor, done: Done, mayBeEmpty: boolean): Promise<Delivery> {
+  const [built, before] = [await build(db, storage, delivery, done), await versionOf(storage, delivery, delivery.version)];
   const changed = [...built.files].filter(([name, hash]) => before?.files[name] !== hash).map(([name]) => name);
   const gone = Object.keys(before?.files ?? {}).filter((name) => !built.files.has(name));
   const contentType = fileFormat(delivery.format).contentType;
   const isSame = before !== null && !changed.length && !gone.length && before.content_type === contentType && before.languages.join() === built.languages.join();
 
-  // A tag that is gone, or strings that somebody moved to another namespace: the app would show nothing but keys.
-  if (by === ITSELF && !built.strings && before?.strings) {
+  // A tag that is gone or mistyped, or strings that somebody moved to another namespace: the app would show nothing but keys.
+  if (!mayBeEmpty && !built.strings && before?.strings) {
     throw err(400, "would_be_empty", "It would have no strings any more, so the last version stays. Publish it yourself if that is meant");
   }
 
@@ -223,52 +313,59 @@ export async function publish(env: Bindings, delivery: Claimed, by: HistoryActor
   const live: Live = isSame
     ? before
     : { delivery: delivery.id, version, published_at: now, languages: built.languages, strings: built.strings, content_type: contentType, files: Object.fromEntries([...built.files].sort(([a], [b]) => (a < b ? -1 : 1))) };
-  await renew(db, delivery);
+  const came = [...new Set(changed.map((name) => built.files.get(name)!))];
+  await note(db, delivery, done);
   if (!isSame) await put(storage, versionObject(delivery.id, version), live);
-  if (!isSame || delivery.live !== version) await put(storage, liveObject(delivery.key), live);
+  // Also when it is the same version, since the attempt before may have failed after it wrote another one there.
+  await put(storage, liveObject(delivery.key), live);
 
   const kept = new Set(built.files.values());
   const left = [...new Set(Object.values(before?.files ?? {}))].filter((hash) => !kept.has(hash));
-  const came = [...new Set(changed.map((name) => built.files.get(name)!))];
   const others = [...changed, ...gone].sort();
-  const [row] = await db.batch<Delivery>(
+  const mine = isMine(delivery);
+  const results = await db.batch<Delivery>(
     [
-      sql`UPDATE deliveries SET version = ${version}, live = ${version}, built = ${delivery.changes}, error = NULL, claimed_until = NULL,
-          missing = ${JSON.stringify(built.missing.slice(0, 20))}, missing_strings = ${built.missing.length},
-          published_at = ${isSame && delivery.live === version ? delivery.published_at : now}
-        WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`,
       ...(isSame
         ? []
         : [
             sql`INSERT INTO delivery_versions (delivery_id, number, created_at, files, strings, bytes, changed, changed_files, actor_type, actor_id, actor_name)
               SELECT ${delivery.id}, ${version}, ${now}, ${built.files.size}, ${built.strings}, ${built.bytes}, ${JSON.stringify(others.slice(0, 20))}, ${others.length},
                 ${by.actorType}, ${by.actorId}, ${by.actorName}
-              WHERE EXISTS (SELECT 1 FROM deliveries WHERE id = ${delivery.id})
-              ON CONFLICT (delivery_id, number) DO NOTHING`,
-            sql`UPDATE delivery_files SET last = ${delivery.version} WHERE delivery_id = ${delivery.id} AND hash IN ${inList(left)}`,
-            sql`INSERT INTO delivery_files (delivery_id, hash) SELECT ${delivery.id}, value FROM json_each(${JSON.stringify(came)})
-              WHERE EXISTS (SELECT 1 FROM deliveries WHERE id = ${delivery.id})
-              ON CONFLICT (delivery_id, hash) DO UPDATE SET last = NULL`,
+              WHERE ${mine} ON CONFLICT (delivery_id, number) DO NOTHING`,
+            sql`UPDATE delivery_files SET last = ${delivery.version} WHERE delivery_id = ${delivery.id} AND hash IN ${inList(left)} AND ${mine}`,
+            sql`UPDATE delivery_files SET last = NULL WHERE delivery_id = ${delivery.id} AND hash IN ${inList(came)} AND ${mine}`,
           ]),
-      addToday(db, [{ metric: `delivery:${delivery.owner_id}`, limit: Number.MAX_SAFE_INTEGER }], built.rows),
-    ].map((statement) => ("on" in statement ? statement.on(db) : statement)),
+      // last, since it gives the claim back that the others ask for
+      sql`UPDATE deliveries SET version = ${version}, live = ${version}, built = ${delivery.changes}, error = NULL, claimed_until = NULL,
+          missing = ${JSON.stringify(built.missing.first)}, missing_strings = ${built.missing.count},
+          published_at = ${isSame && delivery.live === version ? delivery.published_at : now}
+        WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`,
+    ].map((statement) => statement.on(db)),
   );
-  const after = row.results[0];
-  if (!after) {
-    await takeBack(db, delivery);
-    throw changedMeanwhile();
-  }
+  const after = results[results.length - 1].results[0];
+  if (!after) throw changedMeanwhile();
   return after;
+}
+
+/**
+ * Has the address of a claimed delivery show the version that the database says it does. It can have another one
+ * when a publishing failed right after it wrote the address.
+ */
+export async function setRight(storage: R2Bucket, delivery: Claimed): Promise<void> {
+  const shown = await storage.get(liveObject(delivery.key));
+  if (((await shown?.json<Live>())?.version ?? 0) === delivery.live) return;
+  const live = await versionOf(storage, delivery, delivery.live);
+  await (live ? put(storage, liveObject(delivery.key), live) : storage.delete(liveObject(delivery.key)));
 }
 
 /** Points the address of a claimed delivery to an older version, where it stays until somebody publishes. */
 export async function bringBack(env: Bindings, delivery: Delivery, version: number): Promise<Delivery> {
   const { DB: db, SCREENSHOTS: storage } = env;
-  if (!storage) throw err(503, "storage_unavailable", "R2 binding is not configured");
+  if (!storage) throw noStorage();
   const kept = await sql`SELECT number FROM delivery_versions WHERE delivery_id = ${delivery.id} AND number = ${version}`.on(db).first();
   const live = kept ? await versionOf(storage, delivery, version) : null;
-  if (!live) throw err(404, "not_found", `There is no version ${version} any more`);
-  await renew(db, delivery);
+  if (!live) throw noVersion(version);
+  await hold(db, delivery);
   await put(storage, liveObject(delivery.key), live);
   const row = await sql`UPDATE deliveries SET live = ${version}, error = NULL, published_at = ${nowIso()} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`.on(db).first<Delivery>();
   if (!row) {
@@ -276,6 +373,30 @@ export async function bringBack(env: Bindings, delivery: Delivery, version: numb
     throw changedMeanwhile();
   }
   return row;
+}
+
+/**
+ * Changes the columns of a claimed delivery as `set` says. With a `key` it goes by another address, which shows what
+ * the old one does before the row names it: when storage fails in between, the app still has the old one.
+ */
+export async function change(env: Bindings, delivery: Delivery, set: Sql, key: string | null): Promise<void> {
+  const { DB: db, SCREENSHOTS: storage } = env;
+  if (!storage) throw noStorage();
+  const live = key === null ? null : await versionOf(storage, delivery, delivery.live);
+  if (key !== null && !live && delivery.live) throw noVersion(delivery.live);
+  try {
+    if (key !== null && live) await put(storage, liveObject(key), live);
+    const results = await db.batch(
+      [
+        ...(key === null ? [] : [sql`INSERT INTO deleted_deliveries (key, id) SELECT ${delivery.key}, NULL WHERE ${isMine(delivery)}`]),
+        sql`UPDATE deliveries SET ${set}${key === null ? sql`` : sql`, key = ${key}, published_at = ${live && nowIso()}`} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until}`,
+      ].map((statement) => statement.on(db)),
+    );
+    if (!results[results.length - 1].meta.changes) throw changedMeanwhile();
+  } catch (e) {
+    if (key !== null) await takeBack(db, { id: delivery.id, key }).catch(() => {});
+    throw e;
+  }
 }
 
 /** For the batch that renames a tag: the deliveries that take their strings by it go on doing so. */
@@ -295,18 +416,20 @@ export async function renameTagInDeliveries(db: D1Database, project: string, fro
 
 // ---------- by itself ----------
 
-/** Publishes a delivery that somebody marked, unless somebody else is at it. */
+/** Publishes a delivery that somebody marked, unless somebody else is at it. Null when its address shows nothing new. */
 async function publishByItself(env: Bindings, id: string): Promise<Delivery | null> {
   const delivery = await claim(env.DB, id);
   if (!delivery) return null;
+  const { version, live } = delivery;
   const release = (built: number, until: string | null, message: string) =>
     sql`UPDATE deliveries SET claimed_until = ${until}, built = ${built}, error = ${message} WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`.on(env.DB).run();
-  if (delivery.live !== delivery.version || !delivery.automatic || delivery.changes <= delivery.built) {
+  if (live !== version || !delivery.automatic || delivery.changes <= delivery.built) {
     await sql`UPDATE deliveries SET claimed_until = NULL WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`.on(env.DB).run();
     return null;
   }
   try {
-    return await publish(env, delivery, ITSELF);
+    const after = await publish(env, delivery, ITSELF);
+    return after.version === version && after.live === live ? null : after;
   } catch (e) {
     const error = e as Error & { status?: number };
     // What the delivery itself is the reason for stays until something changes. Anything else is tried again.
@@ -321,21 +444,29 @@ async function publishByItself(env: Bindings, id: string): Promise<Delivery | nu
 
 /**
  * Publishes the deliveries that have changes and nobody at work on them: of one project, or of all of them for the
- * job of each minute, which finds what a request left behind.
+ * job of each minute, which finds what a request left behind. Whoever writes meanwhile finds a delivery taken and
+ * leaves it, so it looks again when it is through. `since` is when the request or the job began with this, and
+ * webhooks hear of each new version where there is a context to send them in.
  */
-export async function publishDue(env: Bindings, project: string | null, onPublished?: (delivery: Delivery) => void): Promise<void> {
+export async function publishDue(env: Bindings, project: string | null, { ctx, since = Date.now() }: { ctx?: ExecutionCtxLike; since?: number } = {}): Promise<void> {
   if (!env.SCREENSHOTS) return;
-  const now = Date.now();
-  const due = await sql`SELECT d.id FROM deliveries d JOIN projects p ON p.id = d.project_id
-    LEFT JOIN usage_daily u ON u.day = ${today()} AND u.metric = 'delivery:' || p.owner_id
-    WHERE d.automatic = 1 AND d.live = d.version AND d.changes > d.built AND (d.claimed_until IS NULL OR d.claimed_until <= ${isoAt(now)})
-      AND ${project === null ? sql`true` : sql`d.project_id = ${project}`}
-      AND (COALESCE(u.used, 0) < ${ROWS_A_DAY} OR d.published_at IS NULL OR d.published_at <= ${isoAt(now - SLOW_MS)})
-    ORDER BY d.published_at LIMIT ${DELIVERIES_A_RUN}`
-    .on(env.DB)
-    .all<{ id: string }>();
-  for (const { id } of due.results) {
-    const delivery = await publishByItself(env, id);
-    if (delivery) onPublished?.(delivery);
+  let begun = 0;
+  for (let round = 0; round < ROUNDS; round++) {
+    const now = Date.now();
+    // the one that waits the longest first, so that every one has its turn
+    const due = await sql`SELECT d.id, p.slug FROM deliveries d JOIN projects p ON p.id = d.project_id
+      LEFT JOIN usage_daily u ON u.day = ${today()} AND u.metric = 'delivery:' || p.owner_id
+      WHERE d.automatic = 1 AND d.live = d.version AND d.changes > d.built AND (d.claimed_until IS NULL OR d.claimed_until <= ${isoAt(now)})
+        AND ${project === null ? sql`true` : sql`d.project_id = ${project}`}
+        AND (COALESCE(u.used, 0) < ${ROWS_A_DAY} OR d.tried_at IS NULL OR d.tried_at <= ${isoAt(now - SLOW_MS)})
+      ORDER BY d.tried_at LIMIT ${DELIVERIES_A_RUN}`
+      .on(env.DB)
+      .all<{ id: string; slug: string }>();
+    if (!due.results.length) return;
+    for (const { id, slug } of due.results) {
+      if (begun++ && Date.now() - since >= BEGIN_MS) return;
+      const delivery = await publishByItself(env, id);
+      if (delivery && ctx) fireWebhooks(ctx, env, { id: delivery.project_id, slug }, "delivery.published", { id, name: delivery.name, version: delivery.version });
+    }
   }
 }

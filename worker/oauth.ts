@@ -12,7 +12,8 @@
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { activityIsStale, requireSessionUser, resolveActor, type Actor } from "./auth.ts";
-import { limitedAddress, take } from "./limits.ts";
+import { limitedAddress } from "./client-address.ts";
+import { take } from "./limits.ts";
 import type { Bindings, Variables } from "./types.ts";
 import { cleanName, err, json, nowIso, randomToken, sha256hex, uuid } from "./util.ts";
 

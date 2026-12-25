@@ -246,13 +246,15 @@ export default {
   // 30 days. With billing off, the words tasks write nothing but forget the counting pass's place once.
   // Each task runs on its own: one that fails is logged and the others still run. The purchases, which
   // may take many calls when a lot was bought unnoticed, and the counting come last.
-  // And each minute: publishes the changes that a request which ended early left to the deliveries
-  // (worker/delivery/), and takes the addresses down that are gone.
-  async scheduled(controller: ScheduledController, env: Bindings) {
+  // And each minute: takes the addresses of deliveries down that are gone (worker/delivery/), and publishes the
+  // changes that a request which ended early left to the others. That comes last, as a large one can use up the
+  // calls to storage and the database that Cloudflare gives a run.
+  async scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    const since = Date.now();
     const billing = billingEnabled(env);
     const each: [name: string, run: () => Promise<unknown>][] = [
-      ["publishing", () => publishDue(env, null)],
       ["deleted delivery cleanup", () => deleteNotedDeliveries(env)],
+      ["publishing", () => publishDue(env, null, { ctx, since })],
     ];
     const tasks: [name: string, run: () => Promise<unknown>][] = controller.cron === EACH_MINUTE ? each : [
       ["emails about comments", () => sendDueEmails(env)],

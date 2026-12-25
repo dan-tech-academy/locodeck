@@ -1,11 +1,11 @@
 // What goes from storage: versions that are too old to bring back, and deliveries that somebody deleted.
-import { sql, type Sql } from "../sql.ts";
+import { inList, sql, type Sql } from "../sql.ts";
 import type { Bindings } from "../types.ts";
 import { isoAt } from "../util.ts";
-import { claim } from "./publish.ts";
+import { claim, setRight } from "./publish.ts";
 import { fileObject, filesOf, liveObject, versionObject } from "./serve.ts";
 
-// The newest versions that can be brought back, none of them older than this. The live one stays in any case.
+// The newest versions that can be brought back, none of them replaced longer ago than this. The live one stays in any case.
 export const VERSIONS_KEPT = 50;
 export const VERSION_DAYS = 90;
 // What one run does at most
@@ -44,33 +44,52 @@ export async function deleteNotedDeliveries({ DB: db, SCREENSHOTS: storage }: Bi
   }
 }
 
-/** Hourly: takes versions out that are too many or too old, and the files that only they had. */
+/**
+ * Hourly: takes versions out that are too many or too old, the files that only they had, and files that went up for
+ * a version which never came.
+ */
 export async function cleanDeliveries({ DB: db, SCREENSHOTS: storage }: Bindings, now = Date.now()): Promise<void> {
   if (!storage) return;
-  // the oldest version that stays
+  // The oldest version that stays. Its days count from when another one replaced it: the newest version from before
+  // them was still there when they began.
   const floor = sql`MIN(d.live, MAX(d.version - ${VERSIONS_KEPT - 1},
-    COALESCE((SELECT MIN(number) FROM delivery_versions WHERE delivery_id = d.id AND created_at >= ${isoAt(now - VERSION_DAYS * 86_400_000)}), d.version)))`;
-  const { results } = await sql`SELECT d.id, ${floor} AS floor FROM deliveries d
-    WHERE EXISTS (SELECT 1 FROM delivery_versions v WHERE v.delivery_id = d.id AND v.number < ${floor}) LIMIT ${DELIVERIES}`
-    .on(db)
-    .all<{ id: string; floor: number }>();
-  for (const { id, floor } of results) {
+    COALESCE((SELECT MAX(number) FROM delivery_versions WHERE delivery_id = d.id AND created_at < ${isoAt(now - VERSION_DAYS * 86_400_000)}), 0)))`;
+  // Those that are the furthest behind come first, so that every one has its turn.
+  const [old, unused] = (await db.batch(
+    [
+      sql`SELECT d.id, ${floor} AS floor FROM deliveries d
+        WHERE EXISTS (SELECT 1 FROM delivery_versions v WHERE v.delivery_id = d.id AND v.number < ${floor})
+        ORDER BY floor - (SELECT MIN(number) FROM delivery_versions WHERE delivery_id = d.id) DESC LIMIT ${DELIVERIES}`,
+      // the planner would go through all files, as those have the order that DISTINCT asks for
+      sql`SELECT DISTINCT delivery_id AS id FROM delivery_files INDEXED BY idx_delivery_files_unused WHERE last <= 0 LIMIT ${DELIVERIES}`,
+    ].map((statement) => statement.on(db)),
+  )) as [D1Result<{ id: string; floor: number }>, D1Result<{ id: string }>];
+  const floors = new Map([...unused.results.map(({ id }): [string, number] => [id, 0]), ...old.results.map(({ id, floor }): [string, number] => [id, floor])]);
+  for (const [id, floor] of floors) {
     // so that nobody builds on a file that goes, or brings back a version that does
     const delivery = await claim(db, id);
     if (!delivery) continue;
+    await setRight(storage, delivery);
     const oldest = Math.min(floor, delivery.live);
     const versions = await sql`SELECT number FROM delivery_versions WHERE delivery_id = ${id} AND number < ${oldest} ORDER BY number LIMIT ${VERSIONS}`.on(db).all<{ number: number }>();
     const numbers = versions.results.map(({ number }) => number);
     const next = numbers.length < VERSIONS ? oldest : numbers[numbers.length - 1] + 1;
-    const files = await sql`SELECT hash FROM delivery_files WHERE delivery_id = ${id} AND last < ${next} LIMIT ${OBJECTS - VERSIONS}`.on(db).all<{ hash: string }>();
-    const hashes = files.results.map(({ hash }) => hash);
-    // While files are left, the last of their versions stays in the list, so that the next run goes on here.
-    const done = hashes.length < OBJECTS - VERSIONS ? numbers : numbers.slice(0, -1);
-    await storage.delete([...done.map((number) => versionObject(id, number)), ...hashes.map((hash) => fileObject(id, hash))]);
+    // the next one is there when it went up and never came
+    await storage.delete([...numbers, delivery.version + 1].map((number) => versionObject(id, number)));
+    // A version leaves the list before the first of its files goes. Those are marked, so that no new version counts
+    // on them, and the next run goes on where this one ends.
+    const [, , marked] = (await db.batch(
+      [
+        sql`DELETE FROM delivery_versions WHERE delivery_id = ${id} AND number IN ${inList(numbers)}`,
+        sql`UPDATE delivery_files SET last = -1 WHERE delivery_id = ${id} AND last < ${Math.max(next, 1)}`,
+        sql`SELECT hash FROM delivery_files WHERE delivery_id = ${id} AND last = -1 LIMIT ${OBJECTS}`,
+      ].map((statement) => statement.on(db)),
+    )) as [D1Result, D1Result, D1Result<{ hash: string }>];
+    const hashes = marked.results.map(({ hash }) => hash);
+    if (hashes.length) await storage.delete(hashes.map((hash) => fileObject(id, hash)));
     await db.batch(
       [
-        sql`DELETE FROM delivery_versions WHERE delivery_id = ${id} AND number IN (SELECT value FROM json_each(${JSON.stringify(done)}))`,
-        sql`DELETE FROM delivery_files WHERE delivery_id = ${id} AND hash IN (SELECT value FROM json_each(${JSON.stringify(hashes)}))`,
+        sql`DELETE FROM delivery_files WHERE delivery_id = ${id} AND hash IN ${inList(hashes)}`,
         sql`UPDATE deliveries SET claimed_until = NULL WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`,
       ].map((statement) => statement.on(db)),
     );
