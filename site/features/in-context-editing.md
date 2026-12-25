@@ -4,7 +4,7 @@ description: Add one script, hold Alt and click a text on your running web app t
 heading: Alt, click, type.
 label: In-context editing
 summary: Fix a text where you see it.
-updated: 2026-12-24
+updated: 2026-12-25
 next: /docs/in-context-editing, /features/review, /docs/rest-api
 art: edit
 ---

@@ -4,7 +4,7 @@ description: Mark texts with data-lk, add one script, and your page shows its tr
 heading: Click the text. Fix the text.
 label: In-context editing
 summary: Edit translations on your running app.
-updated: 2026-12-24
+updated: 2026-12-25
 next: /docs/react, /features/in-context-editing, /docs/review-and-qa
 ---
 

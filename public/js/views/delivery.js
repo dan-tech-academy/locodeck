@@ -407,7 +407,8 @@ function wireSites(tile, { path, manages, signal, sites }) {
     setHtml(list, sites.length ? html`<ul>${sites.map((site) => siteRow(site, manages))}</ul>` : html`<p class="muted list__none">No site yet.</p>`);
   };
   const put = (site) => {
-    sites = [...sites.filter((it) => it.origin !== site.origin), site];
+    // the same list as the page has, which goes by it whether the sites are shown
+    sites.splice(0, sites.length, ...sites.filter((it) => it.origin !== site.origin), site);
     if (!signal.aborted) paint();
   };
   const add = (origin) => api(path, { method: "POST", body: { origin } });
@@ -465,7 +466,7 @@ function wireSites(tile, { path, manages, signal, sites }) {
       }
     }
     const at = sites.findIndex((it) => it.origin === origin);
-    sites = sites.filter((it) => it.origin !== origin);
+    sites.splice(0, sites.length, ...sites.filter((it) => it.origin !== origin));
     messageBack(`${hostOf(origin)} is off the list`, { failed: `Didn’t come back: ${hostOf(origin)}`, back: async () => put(await add(origin)) });
     if (signal.aborted) return;
     paint();

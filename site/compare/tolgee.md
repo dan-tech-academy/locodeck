@@ -17,7 +17,7 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 - A team of up to 13: at 100,000 words, paid by the month, it costs less than Tolgee
 - QA checks, a translation memory over all your projects and webhooks on every plan, the free one too
 - Texts that reach your app within a minute on every plan, and one press back to an older version
-- Changing a text on your public site, with nothing but your sign-in
+- Changing a text on your public React or Next.js site, with nothing but your sign-in
 - Undo for bulk actions, and 30 days to bring a deleted string back
 - Self-hosting under MIT with no limit on people
 
@@ -40,7 +40,7 @@ Pick locodeck when a few people translate an app and want every feature at a sma
 | [Strings from a CDN](/docs/delivery) | Every plan, up to 10 addresses a project. A change arrives within a minute, and any of the last 50 versions can come back. | One on Free, several from Optimise, also into your own storage on paid plans. A change can take up to 15 minutes. Its docs name no way back to an older version. |
 | [React and Next.js](/docs/react#size) | 6.6 kB, with plurals, dates and rich text | 25.7 kB for the same |
 | Other SDKs | Plain JavaScript | Angular, Vue, Svelte, i18next and plain JavaScript, and iOS and Android with texts from its CDN |
-| [Editing on the page](/docs/in-context-editing) | Also on your public site: hold Alt, press the text and sign in | On your public site with its browser extension, or with its tools for those you let in |
+| [Editing on the page](/docs/in-context-editing) | [With React](/docs/react#change-a-text-on-the-page), also on your public site: hold Alt, press the text and sign in. With the script, where the page has a key that can write | On your public site with its browser extension, or with its tools for those you let in |
 | [Comments](/docs/comments) | On every string, with names and emails; also from the CLI and MCP | On every translation, with names and emails; its MCP tools have none |
 | [Tags](/docs/bulk-actions#tags) | Filter lists and exports, also with `release-*` | The same |
 | [Bulk actions](/docs/bulk-actions#change-many-strings) | Approve, fill, copy, clear, tag, move, delete and export, with undo for 24 hours | The same ones, and more for its memory and tasks. Its docs name no undo. |
