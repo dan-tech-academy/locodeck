@@ -244,6 +244,21 @@ test("csv and xlsx: one file for every language, or the .csv files for each that
   assert.deepEqual((await writer.works("push", "--format", "csv", "--lang", "en,vi")).results.map((r) => r.unchanged), [1, 1]);
 });
 
+test("i18next: files that were pushed as JSON before stay the same with every pull, and take an edit", async () => {
+  const p = await project("cli-i18next-later");
+  const file = (one, other) => `{\n  "files_one": "{{count}} ${one}",\n  "files_other": "{{count}} ${other}",\n  "hi": "Hi"\n}\n`;
+  const app = folder(p, { "locales/en.json": file("file", "files"), "locales/vi.json": '{\n  "files_other": "{{count}} tệp",\n  "hi": "Chào"\n}\n' });
+  await app.works("push", "--format", "json");
+  await app.works("push", "--format", "i18next");
+  assert.deepEqual(Object.keys(await p.texts("en")), ["files", "files_one", "files_other", "hi"]);
+  for (let time = 0; time < 3; time++) await app.works("pull", "--format", "i18next");
+  assert.deepEqual([app.read("locales/en.json"), app.read("locales/vi.json")], [file("file", "files"), '{\n  "files_other": "{{count}} tệp",\n  "hi": "Chào"\n}\n']);
+  assert.match((await app.run("pull", "--format", "i18next")).stdout, /files_one.*form of the plural files/);
+  await p.set("en", { files: "{count, plural, one {{count} file} other {{count} documents}}" });
+  await app.works("pull", "--format", "i18next");
+  assert.equal(app.read("locales/en.json"), file("file", "documents"));
+});
+
 test("i18next: the files of other namespaces, and one file for each language", async () => {
   const p = await project("cli-i18next-names");
   // the name that i18next itself gives a namespace when the app names none

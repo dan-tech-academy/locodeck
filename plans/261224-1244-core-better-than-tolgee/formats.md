@@ -74,6 +74,8 @@ Settled in the review before the release:
 - A message that gettext has no forms for (`select`, `offset`, `=0`) stands in `msgstr` as ICU, as in 0.9.0. The `%d` of a plural is `#` in the project; a number with a name keeps it.
 - An import counts a text as unchanged when the project's own text, written into that file, reads as the same. So a pull and a push without an edit take back no approval, in every format with words of its own for plurals and placeholders.
 - Names that a key had (deleted, deleted for good, renamed, moved) leave the files for 30 days: `trashed_keys` and `former_names` together. A key that can only read gets this as well, since it could read those names while they were in use.
+- A name of that kind leaves a file also where it has no text, or the next push would make the string again.
+- i18next: a plural of the project goes before strings that have the names of its forms, which are left out with that reason. A translation gets every form that its language has, since an app that asks for `files_one` does not take `files_other`. The same goes for Rails.
 - A CSV file is written as the texts are, also where a cell begins with `=`. The page about CSV says so and names Excel workbooks, whose cells are texts.
 
 CLI: `push` and `pull` take every format. Where the files of a format usually are:

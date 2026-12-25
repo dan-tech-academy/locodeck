@@ -31,7 +31,7 @@ export function mergeInto(task: Task, inFile: ReadonlyMap<string, Current>, { se
     const text = textIn(task, key);
     if (text) {
       if (text === now.text || attempt(key, () => set(key, text))) total++;
-    } else if (now.text && !now.why && leavesFile(task, key) && !refusal(key, now.text)) attempt(key, () => remove(key));
+    } else if ((now.text || task.deleted.has(key)) && !now.why && leavesFile(task, key) && !refusal(key, now.text ?? "")) attempt(key, () => remove(key));
   }
   for (const key of task.strings.keys()) {
     const text = textIn(task, key);

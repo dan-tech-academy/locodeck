@@ -155,6 +155,46 @@ test("i18next: a plural is a string of its own, and a name that only looks like 
   assert.equal(less.data, replaced(data, '  "day_ordinal_one": "{{count}}st",\n  "day_ordinal_other": "{{count}}th",\n', ""));
 });
 
+test("i18next and rails-yaml: a translation has every form of its language, also when it is one text", async () => {
+  const en = { files: "{count, plural, one {A file} other {Files}}", nth: "{count, selectordinal, one {#st} other {#th}}" };
+  const names = { de: ["one", "other"], pl: ["one", "few", "many", "other"], vi: ["other"] };
+  for (const [language, forms] of Object.entries(names)) {
+    for (const text of ["Dateien", "{count, plural, other {Dateien}}"]) {
+      const { data, reasons } = await write("i18next", null, { en, [language]: { files: text } }, [language]);
+      assert.deepEqual([JSON.parse(data), reasons], [Object.fromEntries(forms.map((form) => [`files_${form}`, "Dateien"])), {}], language);
+      assert.deepEqual(Object.keys((await read("i18next", data, language)).texts), ["files"], language);
+      const rails = await write("rails-yaml", null, { en: { files: en.files }, [language]: { files: text } }, [language]);
+      assert.equal(rails.data, `${language}:\n  files:\n${forms.map((form) => `    ${form}: "Dateien"\n`).join("")}`);
+    }
+  }
+  // one that is there already gets only what it lacks
+  const old = '{\n  "files_one": "Datei",\n  "files_other": "Alt"\n}\n';
+  assert.equal((await write("i18next", old, { en, de: { files: "Dateien" } }, ["de"])).data, old.replace("Datei", "Dateien").replace("Alt", "Dateien"));
+  assert.deepEqual(JSON.parse((await write("i18next", null, { en, sv: { nth: "{count, selectordinal, other {#.}}" } }, ["sv"])).data), { nth_ordinal_one: "{{count}}.", nth_ordinal_other: "{{count}}." });
+});
+
+test("i18next: a plural and strings with the names of its forms do not get in each other's way", async () => {
+  // as after a push of the file as JSON, and one more as i18next
+  const data = '{\n  "files_one": "{{count}} file",\n  "files_other": "{{count}} files",\n  "hi": "Hi"\n}\n';
+  const en = { files_one: "{{count}} file", files_other: "{{count}} files", hi: "Hi", files: "{count, plural, one {{count} file} other {{count} files}}" };
+  const same = await write("i18next", data, { en });
+  assert.equal(same.data, data);
+  assert.deepEqual(Object.keys(same.reasons), ["files_one", "files_other"]);
+  assert.match(same.reasons.files_one, /^is a string of its own here and a form of the plural files in the file\. Delete one of the two$/);
+  const edited = await write("i18next", data, { en: { ...en, files: en.files.replace("files}", "documents}") } });
+  assert.equal(edited.data, replaced(data, "{{count}} files", "{{count}} documents"));
+  assert.deepEqual(JSON.parse((await write("i18next", null, { en })).data), { hi: "Hi", files_one: "{{count}} file", files_other: "{{count}} files" });
+  // without the plural they are strings like any other
+  const { files, ...others } = en;
+  assert.deepEqual(await write("i18next", data, { en: others }), { data, leftOut: [], total: 3, reasons: {} });
+  // and a text is no plural, whatever its name
+  const plain = await write("i18next", data, { en: { ...others, files: "Files" } });
+  assert.deepEqual([JSON.parse(plain.data), plain.reasons], [{ ...others, files: "Files" }, {}]);
+  // a form that stands alone in the file is there once
+  const alone = await write("i18next", '{"files_one":"mine"}', { en: { files } });
+  assert.deepEqual([alone.data, Object.keys(alone.reasons)], ['{"files_one":"mine"}', ["files"]]);
+});
+
 // ---------- YAML ----------
 
 test("yaml: comments, order and quotes stay, and what is new or gone changes nothing else", async () => {
@@ -481,6 +521,10 @@ test("po: the number of a plural is a # here, and a message that gettext has no 
   assert.deepEqual([theirs.reasons, (await read("po", theirs.data, "vi")).texts], [{}, vi]);
   assert.deepEqual((await read("po", (await write("po", theirs.data, { en: texts, vi: { ...vi, zero: texts.zero } }, ["vi"])).data, "vi")).texts, { ...vi, zero: texts.zero });
   // the number has a name in the code, there are several, or a quote before it would hide it
+  // a msgid_plural that is only a name, as one gets whose string has no text in the base language
+  const nameless = await write("po", null, { en: { cats: "" }, de: { cats: "{count, plural, one {# Katze} other {# Katzen}}" } }, ["de"]);
+  once(nameless.data, 'msgid_plural "cats"\nmsgstr[0] "%d Katze"');
+  assert.equal((await read("po", nameless.data, "de")).texts.cats, "{count, plural, one {# Katze} other {# Katzen}}");
   const kept = async (one, other) => (await read("po", `msgid "k"\nmsgid_plural "${other}"\nmsgstr[0] "${one}"\nmsgstr[1] "${other}"\n`)).texts.k;
   assert.equal(await kept("%(n)d bed", "%(n)d beds"), "{count, plural, one {%(n)d bed} other {%(n)d beds}}");
   assert.equal(await kept("%d bed in %d", "%d beds in %d"), "{count, plural, one {%d bed in %d} other {%d beds in %d}}");
@@ -770,6 +814,9 @@ test("too many strings, cells and forms are refused", async () => {
     await inTime("a wide table", () => assert.rejects(write("csv", `key,en${",".repeat(width)}\n`, strings), (e) => e.status === 413 && /5,000,000 cells/.test(e.message)));
   }
   assert.equal((await write("csv", `key,en${",".repeat(100)}\n`, strings)).total, 2000);
+  // with no file there, the reason is the number of strings and not how the file is written
+  const plurals = { en: Object.fromEntries(many((i) => [`k${i}`, "{count, plural, one {a} other {b}}"], 30_000)) };
+  await assert.rejects(write("rails-yaml", null, plurals), (e) => e.status === 400 && /too many strings for one YAML file/.test(e.message));
   await inTime("a long text", async () => assert.match((await read("i18next", JSON.stringify({ a: fill("{{x}} ") }))).reasons.a, /too long/));
 });
 

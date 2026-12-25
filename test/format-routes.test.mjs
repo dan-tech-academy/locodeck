@@ -286,6 +286,39 @@ test("the name that a string had leaves the files as well: renamed, moved, moved
   // a name that is in use again is a name like any other
   await p.set("en", { a: "Again" });
   assert.equal(await pull({ a: "A", b: "B" }), '{"a":"Again","b":"B","a2":"A"}');
+  // one that comes back from the trash under another name
+  await ok(`${p.at}/keys/b`, { method: "DELETE" });
+  const [{ id }] = (await ok(`${p.at}/trash`)).data;
+  await ok(`${p.at}/trash/restore`, { method: "POST", body: { ids: [id], key: "b2" } });
+  assert.equal(await pull({ a: "Again", b: "B", a2: "A" }), '{"a":"Again","a2":"A","b2":"B"}');
+  // in a file of all namespaces a name goes when no string has it, whatever the export picks
+  await ok(`${p.at}/keys/a`, { method: "PATCH", body: { namespace: "web" } });
+  await ok(`${p.at}/keys/a2`, { method: "PATCH", body: { key: "a3", tags: ["shown"] } });
+  const { data } = await p.write({ language: "en", format: "json", tag: "shown", data: '{"a":"Again","a2":"A"}' });
+  assert.equal(data, '{"a":"Again","a3":"A"}');
+});
+
+test("a name that a string had leaves a file where it has no text too, so that no push makes it again", async () => {
+  const p = await project("format-former-empty", ["vi"]);
+  await p.set("en", { old: "Old", z: "Z" });
+  await ok(`${p.at}/keys/old`, { method: "PATCH", body: { key: "new" } });
+  await p.set("vi", { z: "Dét" });
+  const xliff = (units) => `<xliff version="1.2"><file source-language="en" target-language="vi" original="app"><body>\n${units}</body></file></xliff>\n`;
+  const z = '<trans-unit id="z"><source>Z</source><target>Dét</target></trans-unit>\n';
+  const files = {
+    json: ['{\n  "old": "",\n  "mine": "",\n  "z": "Dét"\n}\n', '{\n  "mine": "",\n  "z": "Dét"\n}\n'],
+    i18next: ['{\n  "old": "",\n  "z": "Dét"\n}\n', '{\n  "z": "Dét"\n}\n'],
+    yaml: ['old: ""\nmine: ""\nz: Dét\n', 'mine: ""\nz: Dét\n'],
+    properties: ["old=\nmine=\nz=Dét\n", "mine=\nz=Dét\n"],
+    po: ['msgid "old"\nmsgstr ""\n\nmsgid "mine"\nmsgstr ""\n\nmsgid "z"\nmsgstr "Dét"\n', 'msgid "mine"\nmsgstr ""\n\nmsgid "z"\nmsgstr "Dét"\n'],
+    xliff: [xliff(`<trans-unit id="old"><source>Old</source></trans-unit>\n${z}`), xliff(z)],
+    csv: ["key,text\nold,\nz,Dét\n", "key,text\nz,Dét\n"],
+  };
+  for (const [format, [data, after]] of Object.entries(files)) {
+    const written = (await p.write({ language: "vi", namespace: "default", format, data })).data;
+    assert.equal(written, after, format);
+    assert.deepEqual((await p.load({ language: "vi", format, data: written, dry_run: true })).new_keys?.filter((key) => key === "old") ?? [], [], format);
+  }
 });
 
 test("a pull and a push with nothing edited between them change no text and take back no approval", async () => {

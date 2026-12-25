@@ -11,7 +11,7 @@ const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const NEEDS_STATE = !STATE && "needs the local test database (run through npm test)";
 const MCP_URL = new URL("/mcp", BASE);
 const PING = { jsonrpc: "2.0", id: 1, method: "ping" };
-const READ_TOOLS = ["export_translations", "get_glossary", "get_project", "get_translation_history", "list_comments", "list_members", "list_notifications", "list_projects", "list_tags", "list_translations", "list_trash", "run_qa", "search_memory"];
+const READ_TOOLS = ["export_translations", "get_glossary", "get_project", "get_translation_history", "list_comments", "list_deliveries", "list_members", "list_notifications", "list_projects", "list_tags", "list_translations", "list_trash", "run_qa", "search_memory"];
 
 async function api(path, { method = "GET", token, body } = {}) {
   const res = await fetch(`${BASE}${path}`, {
@@ -236,7 +236,7 @@ test("the MCP SDK client signs in end to end", async () => {
 
   const client = new Client({ name: "oauth-test", version: "1.0.0" });
   await client.connect(new StreamableHTTPClientTransport(MCP_URL, { authProvider: provider }));
-  assert.equal((await client.listTools()).tools.length, 33);
+  assert.equal((await client.listTools()).tools.length, 37);
   const projects = await client.callTool({ name: "list_projects", arguments: {} });
   assert.ok(!projects.isError);
   assert.ok(projects.structuredContent.data.some((p) => p.slug === "oauth-demo"));

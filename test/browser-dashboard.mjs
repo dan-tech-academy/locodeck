@@ -87,6 +87,8 @@ export async function open(user, slug, path, { width = 1280, height = 900, touch
     },
     focused: () => page.evaluate(() => document.activeElement.getAttribute("aria-label") || document.activeElement.textContent.trim()),
     async close() {
+      // a request that a test answers itself may still be under way
+      await Promise.all(context.pages().map((page) => page.unrouteAll({ behavior: "ignoreErrors" })));
       await context.close();
       assert.deepEqual(errors, []);
     },

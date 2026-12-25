@@ -16,7 +16,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { flattenJson, unflattenJson } from "../worker/formats.ts";
+import { fileFormat } from "../worker/formats/index.ts";
 import { formatIcu, validateIcu } from "../worker/icu.ts";
 import { createFinder, namespacesIn, rewrite } from "../packages/react/src/find.ts";
 import { fill, parse, show } from "../packages/react/src/icu.ts";
@@ -153,11 +153,12 @@ test("a broken message shows its text, and a value that is missing its name", ()
 
 // ---------- strings ----------
 
-test("the strings of a file have the keys that locodeck gives them", () => {
-  const entries = [["nav", "Menu"], ["nav.home", "Home"], ["nav.map.open", "Open"], ["pay", "Pay"], ["__proto__.x", "y"]].map(([key, text]) => ({ key, text }));
-  const nested = JSON.parse(JSON.stringify(unflattenJson(entries)));
-  assert.deepEqual([...flat(nested)].sort(), flattenJson(nested).map(({ key, text }) => [key, text]).sort());
-  assert.deepEqual([...flat(nested)].sort(), entries.map(({ key, text }) => [key, text]).sort());
+test("the strings of a file have the keys that locodeck gives them", async () => {
+  const entries = [["nav", "Menu"], ["nav.home", "Home"], ["nav.map.open", "Open"], ["pay", "Pay"], ["__proto__.x", "y"]];
+  const { data } = await fileFormat("json").write(null, entries.map(([key, en]) => ({ key, texts: { en } })), "en", "en");
+  const read = await fileFormat("json").read(data, "en", "en");
+  assert.deepEqual([...flat(JSON.parse(data))].sort(), read.entries.map(({ key, text }) => [key, text]).sort());
+  assert.deepEqual([...flat(JSON.parse(data))].sort(), entries.sort());
   assert.deepEqual([...flat({ "nav.home": "Home", empty: "" })], [["nav.home", "Home"]]);
 });
 
