@@ -400,7 +400,7 @@ Both need an instance with version 0.6.0 or newer.
 | `comment --reply <id> "Yes"` | Answer in a thread. `--edit <id> "No"` changes a comment of yours. |
 | `comment --resolve <id>` | Close a thread. `--reopen` opens it again, and `--delete` deletes a comment. |
 | `inbox` | List what is new for you in all your projects. `--all` adds what you have read. |
-| `inbox read <id>` | Mark something as read, or everything with `--all` |
+| `inbox read <id>` | Mark something as read, or with `--all` everything that `inbox` showed you last. What came after that stays unread. |
 | `shot home.title --file home.png` | Attach a screenshot to a key |
 | `shots home.title` | List the screenshots of a key |
 | `webhooks list` | List webhooks. `add`, `delete`, `test` and `deliveries` do the rest. |

@@ -15,7 +15,7 @@
 // of a string in the trash, is out of sight and not gone.
 
 import type { Actor } from "./auth.ts";
-import type { NewComment } from "./comments.ts";
+import { COMMENTS, THERE, type NewComment } from "./comments.ts";
 import type { Project } from "./core.ts";
 import { mailer, type Mailer } from "./email.ts";
 import { emailedTotal, notificationEmailLimit, today } from "./limits.ts";
@@ -138,6 +138,7 @@ export function tellAbout(
     const origin = webAddress(env.SITE_URL)?.origin ?? webOrigin(url);
     due = statements.length;
     statements.push(
+      // in the order of the alphabet a mention comes before a reply
       sql`UPDATE notifications SET email_at = ${isoAt(Date.parse(now) + EMAIL_DELAY_MS)}, email_origin = ${origin}
         WHERE comment_id = ${id} AND user_id IN (
           SELECT n.user_id FROM notifications n JOIN users u ON u.id = n.user_id LEFT JOIN notification_settings s ON s.user_id = u.id
@@ -146,7 +147,6 @@ export function tellAbout(
           LIMIT MAX(0, ${limit} - COALESCE((SELECT used FROM usage_daily WHERE day = ${day} AND metric = ${metric}), 0)))`,
       sql`INSERT INTO usage_daily (day, metric, used)
         SELECT ${day}, ${metric}, COUNT(*) FROM notifications
-      // in the order of the alphabet a mention comes before a reply
           WHERE comment_id = ${id} AND created_at = ${now} AND email_at IS NOT NULL GROUP BY comment_id
         ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
     );
@@ -231,6 +231,12 @@ export async function readLines(db: D1Database, userId: string, projects: OpenPr
   }
   return lines;
 }
+
+// Lines about comments `c`, whose strings and languages are joined, that somebody can see now: of the projects
+// they can open and want to hear of, on strings that are there.
+export const heardOf = (userId: string, projects: OpenProject[]): Sql =>
+  sql`FROM notifications n, ${COMMENTS} WHERE c.id = n.comment_id AND n.user_id = ${userId}
+    AND c.project_id IN ${inList(projects.filter((p) => !p.muted).map((p) => p.id))} AND ${THERE}`;
 
 /** Notes that somebody read these lines. */
 export function markLines(userId: string, lines: Line[]): Sql {

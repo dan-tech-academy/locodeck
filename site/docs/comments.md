@@ -86,6 +86,8 @@ locodeck inbox
 locodeck inbox read --all
 ```
 
+`--all` marks what `locodeck inbox` showed you last, and the button in the dashboard marks what its list shows. A comment that came after that stays unread.
+
 ## Emails
 
 When a comment names you or answers you, you also get an email with its text and a link to the string. It comes about 20 seconds later. What else comes in that time is in the same email, and what you have read by then is not.
