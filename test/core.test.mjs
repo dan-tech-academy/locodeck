@@ -1759,7 +1759,7 @@ test("calls to Claude that begin together cannot pass its part of the limits tog
   const refused = [];
   await Promise.all(Array.from({ length: 30 }, async () => {
     const reservation = await reserveMt(env, "one", 10);
-    assert.equal(reservation.claude, true, "the day is as good as unused when they begin");
+    assert.equal(reservation.frontier, true, "the day is as good as unused when they begin");
     await spendMt(env, reservation, (ai) => ai.run("anthropic/claude-sonnet-5.6", { messages: "x".repeat(4000), max_tokens: 2000 }, {}).catch((e) => refused.push(e.message)));
   }));
   // each takes about 27,500 ahead, 1,000 tokens read and at most 2,000 written, and comes to 15,000 in the end
@@ -1767,7 +1767,7 @@ test("calls to Claude that begin together cannot pass its part of the limits tog
   assert.equal((await mtAllowance(env, "one")).used, 2 * 15_000 + 30 * 10);
 });
 
-test("a call to Claude that nobody waits for any more counts, and one that fails costs nothing", { skip: NO_SQLITE }, async () => {
+test("a call to Claude that nobody waits for any more counts, and one that the gateway turned away costs nothing", { skip: NO_SQLITE }, async () => {
   const env = { DB: database(), AI_GATEWAY: "main" };
   const used = async (owner) => (await mtAllowance(env, owner)).used;
   const input = { messages: "x".repeat(4000), max_tokens: 2000 };
@@ -1782,11 +1782,33 @@ test("a call to Claude that nobody waits for any more counts, and one that fails
   assert.equal(await ask("two", "anthropic/claude-sonnet-5.6", async () => { throw new Error("2021: Insufficient balance"); }), 10);
   assert.equal(await ask("three", "@cf/google/gemma-4-26b-a4b-it", never), 10);
   assert.equal(await ask("four", "anthropic/claude-sonnet-5.6", async () => ({ content: [] })), late, "an answer that does not say what it cost");
+  assert.equal(await ask("six", "anthropic/claude-sonnet-5.6", async () => { throw new Error("Network connection lost."); }), late, "the work may have been done");
   // one that comes too late says it all the same
   const slow = async () => (await new Promise((resolve) => setTimeout(resolve, 40)), { usage: { input_tokens: 1000, output_tokens: 100 } });
   assert.equal(await ask("five", "anthropic/claude-sonnet-5.6", slow), late);
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(await used("five"), 10 + (20 * 1000 + 100 * 100) / 8);
+  // a Worker may stop once it has answered, unless it is told of the work
+  const kept = [];
+  env.AI = { run: slow };
+  await spendMt(env, await reserveMt(env, "seven", 10), async (ai) => void ai.run("anthropic/claude-sonnet-5.6", input), (work) => kept.push(work));
+  assert.equal(await used("seven"), late);
+  await Promise.all(kept);
+  assert.deepEqual([kept.length, await used("seven")], [1, await used("five")]);
+});
+
+test("each frontier model counts at its own price, by its own word for what it read and wrote", { skip: NO_SQLITE }, async () => {
+  const env = { DB: database(), AI_GATEWAY: "main" };
+  const cost = async (owner, model, answer) => {
+    env.AI = { run: async () => answer };
+    await spendMt(env, await reserveMt(env, owner, 1), (ai) => ai.run(model, { max_output_tokens: 100 }));
+    return (await mtAllowance(env, owner)).used - 1;
+  };
+  assert.equal(await cost("one", "openai/gpt-6.2-sol", { usage: { input_tokens: 800, output_tokens: 80, total_tokens: 880 } }), (20 * 800 + 100 * 80) / 8);
+  // 60 of the tokens were thought, which Google counts in the total alone
+  assert.equal(await cost("two", "google/gemini-4-hydrogen", { usageMetadata: { promptTokenCount: 800, candidatesTokenCount: 20, totalTokenCount: 880 } }), (15 * 800 + 75 * 80) / 8);
+  env.AI_MODELS = "openai/gpt-6-luna 0.1/0.5";
+  assert.equal(await cost("three", "openai/gpt-6-luna", { usage: { input_tokens: 800, output_tokens: 80 } }), (800 + 5 * 80) / 8);
 });
 
 test("a limit of 0 turns machine translation off, and the error names the setting", { skip: NO_SQLITE }, async () => {

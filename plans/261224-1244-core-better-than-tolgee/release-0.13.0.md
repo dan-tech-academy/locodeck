@@ -1,6 +1,6 @@
 # 0.13.0: a stronger model for AI translation
 
-Status: merged to main on 2026-12-25 at the owner's word, not released. The model is Claude Sonnet 5.6, which the owner chose because Opus costs too much. Part of [plan.md](plan.md), point 2.
+Status: merged to main on 2026-12-25 at the owner's word, not released. The owner chose Claude Sonnet 5.6, because Opus costs too much, and later that day models of all three makers, Anthropic, OpenAI and Google. Part of [plan.md](plan.md), point 2.
 
 On 2026-12-25 the owner allowed a high-end model in place of Gemma. Models of Anthropic, OpenAI and Google run through the same Workers AI binding, with no key of theirs, but only from prepaid credits of AI Gateway. The account has none, so none of them could be called.
 
@@ -31,9 +31,18 @@ The second look of the live version, with the same questions, on the second set 
 3. The setting `AI_GATEWAY` turns Claude on. Without it everything works as in 0.12.0, but for the limit of an account in point 5, so an instance that somebody hosts needs nothing new.
 4. Whatever goes wrong with Claude, an answer that nobody can read included, the draft is there. Gemma then looks at the texts that it looked at before. An error of the gateway, such as credits that ran out, ends the calls to Claude for that language of the request and is written to the logs.
 5. The daily limits count Claude by its price, so 6,000,000 characters still stand for about 5 USD. From 80% of a limit on, Gemma works alone. The limit of an account goes from 600,000 to 3,000,000, since Claude would use up the old one after 1,500 to 3,000 short words. A call to Claude takes the most that it can cost before it begins and gives back the rest at its end, so calls that run together cannot pass the limits together.
-6. Anthropic alone gets the texts. A gateway made since 9 December 2026 may also send them to Google or Amazon, which serve Claude too, so each call names Anthropic. Each call also turns the logs off.
-7. The privacy page names Anthropic where the setting is on, and the history of a text names the model that had the last word. Where an answer of Claude was thrown away, that is Gemma.
+6. Each call names the one company that may run the model, and turns the logs off. Without the name a gateway made since 9 December 2026 may also send the texts to Google or Amazon, which serve Claude too.
+7. The privacy page names the makers whose models are set, and the history of a text names the model that had the last word. Where an answer of Claude was thrown away, that is Gemma.
 8. No text goes without its translation because Claude is slow. Claude begins once all drafts are there, after a save those of all languages, and holds at most five of the six connections of a Worker. The price: in simulation, with 8 seconds for a look, Claude gets to 60 of 100 texts in one call and to all of 50, and to none when a save fills eight languages with forty texts each. How long it really takes decides whether that is enough.
+
+Later on 2026-12-25 the owner chose to connect all three makers, and that models can be swapped at any time:
+
+- The setting `AI_MODELS` is an ordered list of models with their prices. Without it there are three: `anthropic/claude-sonnet-5.6`, `openai/gpt-6.2-sol`, `google/gemini-4-hydrogen`. A model without a price is not asked, since the daily limits would not bound the bill.
+- One model looks at a text, not three: the first of the list, the next where it fails, refuses, is cut off or leaves the text out, and Gemma after the last. A model that failed is not asked again for that language of the request. Without credits none of them is.
+- The order is a guess until it is measured. Only Claude has numbers, from a stand-in.
+- Gemini Helium and Google AI Studio are out: Cloudflare's page of the one has no Zero Data Retention, that of the other no price.
+- OpenAI keeps what its cache holds for up to 24 hours, also with Zero Data Retention. Its cache takes nothing where a request sets `prompt_cache_options.mode` to `explicit` and marks no place, so each request does. Each request also sets `store` to false.
+- Cost: by the prices OpenAI's model costs what Sonnet does and Google's three quarters of it, if they think as much.
 
 Cost of the second look for 1,000 words, reckoned from the tokens of the live version: Sonnet about 0.16 USD without thinking and 0.31 with twice as many tokens for it, Opus 0.33 and 0.62. A pack of credits sells 1,000 words for 0.60 to 1.00 USD. The 1,000 credits of a new account would cost up to 0.31 USD with Sonnet. At 5 USD a day that is 15,000 to 30,000 words a day for the whole service.
 
@@ -46,16 +55,16 @@ The comparison pages were rewritten on 2026-12-25 to win readers for locodeck, a
 ## Before the release
 
 1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.
-2. The gateway `default`: Zero Data Retention on, logs off, and a spend limit of 5 USD a day as a second bound. See that a call which names an unknown provider fails, or the header does not reach the gateway.
-3. Measure on the open sets: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost.
-4. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
-5. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
-6. README.md: say that Claude has the last word on locodeck.app too. It names only instances of one's own until then.
-7. The pages below `site/`: the owner wants no model named, only "frontier models from Anthropic, OpenAI and Google". Today the pages say that of the agents that people connect over MCP. Once Claude is on, they can say of the built-in AI what is then true of it, by maker and not by model.
-8. Two defects that only an instance with `AI_GATEWAY` has. A call to Claude that comes too late is not handed to `waitUntil`, so when the Worker ends first, the most it can cost stays counted: about 28 such calls end Claude for an account for the day. And a call that throws counts as free, also when the gateway drops the connection after Anthropic has done the work.
+2. The gateway `default`: Zero Data Retention on, logs off, and at most 5 USD a day as a second bound, by a policy ("Allow until capped" for Everyone), which has taken the place of the spend limits. A request over it should fail with 2045 as with a spend limit: see that it does. See that a call which names an unknown provider fails, or the header does not reach the gateway.
+3. One call to each of the three, since each format is written from the docs alone: that the answer comes in the form that worker/frontier.ts reads, that the count of tokens is that of the bill, and that OpenAI reports no cached tokens when it is asked the same twice.
+4. Measure each of the three on the open sets, which decides the order: effort `low` against `medium`, how long a call of 12 texts takes (a call has 25 seconds, 13 in the background), and what 1,000 words cost.
+5. Then once on a new set that nobody who worked on the prompts has seen, with judges of more than one family.
+6. Put what was measured into the docs: the trial on /features/ai-translation is that of Gemma, and the limits do not say how many words Claude gets to.
+7. README.md: say that frontier models have the last word on locodeck.app too.
+8. The pages below `site/`: the owner wants no model named, only "frontier models from Anthropic, OpenAI and Google". Today the pages say that of the agents that people connect over MCP. Once Claude is on, they can say of the built-in AI what is then true of it, by maker and not by model.
 9. The versions, the whole suite, an isolated review from `55a3440` on, and the rest of a release.
 
 ## Open, for the owner
 
-- Whether free accounts get Claude too. As written, everybody does.
+- Whether free accounts get the frontier models too. As written, everybody does.
 - Whether 5 USD a day is still the right bound.

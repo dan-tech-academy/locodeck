@@ -3,7 +3,8 @@
 // stand-in plays the model.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CLAUDE, MODEL, TooLate, readsMemory, translateTexts } from "../worker/translate.ts";
+import { frontierModels } from "../worker/frontier.ts";
+import { MODEL, TooLate, readsMemory, translateTexts } from "../worker/translate.ts";
 import { termsIn } from "../public/js/terms.js";
 
 // The model: `answer` gets each entry it is asked about, with how often its text was asked before, and
@@ -33,7 +34,9 @@ function model(answer) {
   };
 }
 
-// The same with a gateway to Claude: `claude` gets each draft that it looks at, and answers as `answer` does, or
+const CLAUDE = "anthropic/claude-sonnet-5.6";
+
+// The same with a gateway to Claude, and to no other frontier model (test/frontier.test.mjs): `claude` gets each draft that it looks at, and answers as `answer` does, or
 // gives an object for what the whole answer has instead, such as another stop_reason.
 function withClaude(answer, claude) {
   const ai = model(answer);
@@ -42,6 +45,7 @@ function withClaude(answer, claude) {
   return Object.assign(ai, {
     asked,
     gateway: "default",
+    frontier: frontierModels({ AI_GATEWAY: "default", AI_MODELS: `${CLAUDE} 2/10` }),
     async run(name, input, options) {
       if (name === MODEL) return gemma(name, input);
       const entries = JSON.parse(input.messages[0].content).texts;
@@ -796,7 +800,7 @@ test("where Claude gives no answer, Gemma looks at what is worth it, and nothing
     assert.deepEqual(said.map(({ read }) => [read.model, read.pictures]), [[MODEL, 0], [MODEL, 1]]);
     assert.equal(ai.asked.length, 1, "it is not asked twice");
   }
-  assert.match(log.mock.calls[0].arguments[0], /Claude did not look at 2 translations: 2021: Insufficient balance/);
+  assert.match(log.mock.calls[0].arguments[0], /anthropic\/claude-sonnet-5\.6 did not look at 2 translations: 2021: Insufficient balance/);
 });
 
 test("without credits Claude is not asked for the rest of the texts, and one that it refuses does not stop it", async (t) => {
@@ -832,7 +836,7 @@ test("a slow Claude keeps no text from being asked for again, and leaves a conne
     // 100 texts are nine calls. The first two fail, so each of their texts goes out alone.
     const jobs = Array.from({ length: 100 }, (_, i) => job(`Hi {name}, seat ${i}`, `seat.${i}`));
     const ai = withClaude(({ text }) => text.replace("Hi", "Chào").replace("seat", "ghế"), () => "");
-    if (!claude) delete ai.gateway;
+    if (!claude) ai.frontier = [];
     const { run } = ai;
     const did = { drafts: 0, open: { [MODEL]: 0, [CLAUDE]: 0 }, most: 0, beside: 0 };
     ai.run = async (name, ...rest) => {
@@ -883,7 +887,7 @@ test("what Claude leaves out goes to Gemma, and its English for a draft in anoth
   const ai = withClaude(({ text, draft }) => (draft ? `Gemma ${text}` : `vi ${text}`), () => ({ content: [{ type: "text", text: JSON.stringify({ translations: answers }) }] }));
   const said = await translateTexts(ai, jobs, CONTEXT);
   assert.deepEqual(said.map(({ text, read }) => [text, read.model]), [["Đặt chỗ", CLAUDE], ["Gemma Charge", MODEL], ["vi Dashboard", MODEL]]);
-  assert.match(log.mock.calls[0].arguments[0], /Claude did not look at 1 translations: it left them out/);
+  assert.match(log.mock.calls[0].arguments[0], /anthropic\/claude-sonnet-5\.6 did not look at 1 translations: it left them out/);
 });
 
 test("the words of a glossary are found as people write them, the longer one first, and never in code", () => {

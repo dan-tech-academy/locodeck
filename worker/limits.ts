@@ -9,7 +9,8 @@
 import type { Context } from "hono";
 import type { Actor } from "./auth.ts";
 import { limitedAddress } from "./client-address.ts";
-import { CLAUDE, TooLate, type TranslationAi } from "./translate.ts";
+import { NoMoney, costsNothing, frontierModels, mostWritten, usageOf, type FrontierModel } from "./frontier.ts";
+import { TooLate, type TranslationAi } from "./translate.ts";
 import type { Bindings, RateLimiter, Variables } from "./types.ts";
 import { ApiError } from "./util.ts";
 
@@ -227,8 +228,8 @@ type Scope = "account" | "instance";
 export type MtQuota = { limit: number; used: number; resets_at: string };
 // `scope` is whose limit it is
 export type MtAllowance = MtQuota & { scope: Scope };
-// `claude` says whether the day has anything left for the dearer model
-export type MtReservation = { day: string; limits: DailyTotal[]; chars: number; claude: boolean };
+// `frontier` says whether the day has anything left for the dearer models
+export type MtReservation = { day: string; limits: DailyTotal[]; chars: number; frontier: boolean };
 
 const mtLimits = (env: Bindings, ownerId: string): { scope: Scope; metric: string; limit: number }[] => [
   { scope: "account", metric: `mt_chars:user:${ownerId}`, limit: dailyLimit(env.ACCOUNT_MT_DAILY_CHAR_LIMIT, DEFAULT_ACCOUNT_MT_DAILY_CHARS) },
@@ -260,11 +261,11 @@ export async function mtAllowance(env: Bindings, ownerId: string, now = new Date
 export async function reserveMt(env: Bindings, ownerId: string, chars: number, now = new Date()): Promise<MtReservation | null> {
   const day = utcDay(now);
   const limits = mtLimits(env, ownerId);
-  if (chars < 1) return { day, limits, chars: 0, claude: false };
+  if (chars < 1) return { day, limits, chars: 0, frontier: false };
   const { results } = await addToday(env.DB, limits, chars, now).all<{ metric: string; used: number }>();
   if (!results.length) return null;
-  const claude = limits.every(({ metric, limit }) => results.find((it) => it.metric === metric)!.used <= limit * CLAUDE_PART);
-  return { day, limits, chars, claude };
+  const frontier = limits.every(({ metric, limit }) => results.find((it) => it.metric === metric)!.used <= limit * FRONTIER_PART);
+  return { day, limits, chars, frontier };
 }
 
 // Changes the count of a day by `chars`: below 0 for what goes back.
@@ -282,60 +283,71 @@ async function correctMt(env: Bindings, { day, limits }: MtReservation, chars: n
 // The model reads more than the text: how to translate, the key and its description, the words of the
 // glossary, and all of it again when an answer was wrong. For ordinary texts that comes to fewer tokens
 // than these for each character. A second look with pictures, near strings and memory takes a short text to about
-// two and a half times as many, and one that Claude looks at to many times more. What costs more counts for as
+// two and a half times as many, and one that a frontier model looks at to many times more. What costs more counts for as
 // many characters as it costs, or the limits would not bound the bill: at these numbers 1,000,000 characters are
 // about $0.80.
 const READ_TOKENS_PER_CHAR = 8;
-// How many tokens that Gemma reads ($0.10 for a million) one token costs as much as.
-const GEMMA_PRICE = { read: 1, written: 3 };
-const CLAUDE_PRICE = { read: 20, written: 100 };
-// Claude has the last word until this part of a daily limit is used. The rest is for Gemma alone, which does with
-// it many times as many texts, so that no text stays missing because the dear model used up the day.
-const CLAUDE_PART = 0.8;
+// What a million tokens cost, in USD, as for a frontier model (worker/frontier.ts)
+type Price = Pick<FrontierModel, "read" | "written">;
+const GEMMA: Price = { read: 0.1, written: 0.3 };
+// The frontier models have the last word until this part of a daily limit is used. The rest is for Gemma alone, which
+// does with it many times as many texts, so that no text stays missing because the dear models used up the day.
+const FRONTIER_PART = 0.8;
 
-type Usage = Partial<Record<"prompt_tokens" | "completion_tokens" | "input_tokens" | "output_tokens", number>>;
 const asChars = (tokens: number): number => Math.ceil(tokens / READ_TOKENS_PER_CHAR);
-// What a call to Claude can come to at most, in characters: all that it may write, most of which it seldom needs.
-function mostOf(input: unknown): number {
-  const { max_tokens } = input as { max_tokens?: number };
-  return asChars((CLAUDE_PRICE.read * JSON.stringify(input).length) / 4 + CLAUDE_PRICE.written * (max_tokens ?? 0));
-}
+// How many tokens that Gemma reads cost as much; whole ones, as prices such as 0.3 are not exact.
+const inGemma = (price: Price, tokens: { read: number; written: number }): number =>
+  Math.round((price.read * tokens.read + price.written * tokens.written) / GEMMA.read);
+// What a call to a frontier model can come to at most, in characters: all that it may write, most of which it seldom
+// needs.
+const mostOf = (price: Price, input: unknown): number => asChars(inGemma(price, { read: JSON.stringify(input).length / 4, written: mostWritten(input) }));
 
 // Asks the model for what the characters are reserved for. They are used once it was asked, whatever it
 // answered. Only when it failed do they go back, and those that `ask` gives back because it did not get to them.
-// A call to Claude takes the most that it can cost before it begins, and gives back the rest at its end. So calls
-// that run at the same time cannot pass the limits together, and one that nobody waits for any more stays counted
-// until it ends: it is paid for all the same.
-export async function spendMt<T>(env: Bindings, reservation: MtReservation, ask: (ai: TranslationAi, giveBack: (chars: number) => void) => Promise<T>): Promise<T> {
+// A call to a frontier model takes the most that it can cost before it begins, and gives back the rest at its end. So
+// calls that run at the same time cannot pass the limits together, and one that nobody waits for any more stays
+// counted until it ends: it is paid for all the same. `keep` lets it end after the request.
+export async function spendMt<T>(
+  env: Bindings,
+  reservation: MtReservation,
+  ask: (ai: TranslationAi, giveBack: (chars: number) => void) => Promise<T>,
+  keep: (work: Promise<unknown>) => void = () => {},
+): Promise<T> {
   let tokens = 0;
-  const call = async (price: typeof GEMMA_PRICE, args: unknown[]): Promise<{ result: unknown; cost?: number }> => {
-    const result = await (env.AI!.run as (...args: unknown[]) => Promise<unknown>).call(env.AI, ...args);
-    const { usage } = (result ?? {}) as { usage?: Usage };
-    const [read, written] = [usage?.prompt_tokens ?? usage?.input_tokens, usage?.completion_tokens ?? usage?.output_tokens];
-    return { result, cost: usage && price.read * (Number(read) || 0) + price.written * (Number(written) || 0) };
-  };
-  const askClaude = async (args: unknown[]): Promise<unknown> => {
-    const most = mostOf(args[1]);
-    const parts = reservation.limits.map(({ metric, limit }) => ({ metric, limit: limit * CLAUDE_PART }));
+  const call = (args: unknown[]) => (env.AI!.run as (...args: unknown[]) => Promise<unknown>).call(env.AI, ...args);
+  const askDearly = async (price: Price, args: unknown[]): Promise<unknown> => {
+    const most = mostOf(price, args[1]);
+    const parts = reservation.limits.map(({ metric, limit }) => ({ metric, limit: limit * FRONTIER_PART }));
     const { results } = await addToday(env.DB, parts, most, new Date(reservation.day)).all();
-    if (!results.length) throw new Error("too little is left of a daily limit");
-    // one that failed costs nothing, and one that does not say what it cost is taken to have cost the most
-    let chars = 0;
+    if (!results.length) throw new NoMoney("too little is left of a daily limit");
+    // one that does not say what it cost is taken to have cost the most
+    let chars = most;
     try {
-      const { result, cost } = await call(CLAUDE_PRICE, args);
-      chars = cost === undefined ? most : asChars(cost);
+      const result = await call(args);
+      const used = usageOf(result);
+      if (used) chars = asChars(inGemma(price, used));
       return result;
+    } catch (e) {
+      if (costsNothing(e)) chars = 0;
+      throw e;
     } finally {
       await correctMt(env, reservation, chars - most);
     }
   };
+  const models = reservation.frontier ? frontierModels(env) : [];
   const run = async (...args: unknown[]): Promise<unknown> => {
-    if (args[0] === CLAUDE) return askClaude(args);
-    const { result, cost } = await call(GEMMA_PRICE, args);
-    tokens += cost ?? 0;
+    const model = models.find(({ id }) => id === args[0]);
+    if (model) {
+      const work = askDearly(model, args);
+      keep(work.catch(() => {}));
+      return work;
+    }
+    const result = await call(args);
+    const used = usageOf(result);
+    if (used) tokens += inGemma(GEMMA, used);
     return result;
   };
-  const ai = { run, gateway: reservation.claude ? env.AI_GATEWAY : undefined } as TranslationAi;
+  const ai = { run, gateway: models.length ? env.AI_GATEWAY : undefined, frontier: models } as TranslationAi;
   let { chars } = reservation;
   try {
     return await ask(ai, (unused) => void (chars -= unused));

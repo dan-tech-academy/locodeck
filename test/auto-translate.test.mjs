@@ -10,7 +10,7 @@ const load = (path) => (NO_SQLITE ? {} : import(path));
 const { autoTranslate, findGaps } = await load("../worker/auto-translate.ts");
 const { getBaseLanguage, getProjectForActor } = await load("../worker/core.ts");
 const { memoryScope } = await load("../worker/memory/scope.ts");
-const { CLAUDE } = await load("../worker/translate.ts");
+const CLAUDE = "anthropic/claude-sonnet-5.6";
 
 const OWNER = { type: "user", userId: "user-1", tokenId: "token-1" };
 const TAGS = "ar bg cs da de el es et fa fi fr he hi hr hu id it ja ko lt lv ms nl nb pl pt ro ru sk sl sv th tr uk vi zh".split(" ");

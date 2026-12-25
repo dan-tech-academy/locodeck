@@ -30,9 +30,12 @@ export type Bindings = {
   DELIVERY_RATE_LIMITER?: RateLimiter;
   // Where those files are served instead of at this instance: the address of the Worker in cdn/
   DELIVERY_URL?: string;
-  // The AI Gateway of this Cloudflare account through which Claude has the last word on translations
-  // (worker/translate.ts). Its credits pay for that. Without one, or without credits, Workers AI does it all.
+  // The AI Gateway of this Cloudflare account through which dearer models have the last word on translations
+  // (worker/frontier.ts). Its credits pay for that. Without one, or without credits, Workers AI does it all.
   AI_GATEWAY?: string;
+  // Which models, in the order they are asked, each with its price in USD for a million tokens read and written:
+  // "anthropic/claude-sonnet-5.6 2/10, openai/gpt-6.2-sol 2/10"
+  AI_MODELS?: string;
   // most characters of source text AI translation may send to the model per UTC day, for the projects
   // of each account and for the instance
   ACCOUNT_MT_DAILY_CHAR_LIMIT?: string | number;
