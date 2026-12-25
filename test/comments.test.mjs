@@ -414,6 +414,27 @@ test("the trash takes the comments out of sight, and restoring and undoing bring
     }
   };
   await hidden();
+test("a thread about the base text counts with those about the string as a whole where that language is not asked for", async () => {
+  const q = await newProject(owner, "comments-base", ["vi", "ja"]);
+  await q.write(Object.fromEntries(["home", "pay", "quiet"].map((key) => [`default/${key}`, { en: `Text ${key}` }])));
+  for (const [key, language] of [["home"], ["home", "en"], ["pay", "en"], ["pay", "vi"]]) await q.ok("POST", "/comments", { key, language, text: "x" });
+  const lan = await join(owner, q, "Lan", "translate", ["vi"]);
+  const list = async (path) => Object.fromEntries((await q.ok("GET", path, undefined, lan.token)).data.map((k) => [k.key, k.comments]));
+  assert.deepEqual(await list("/translations/matrix?languages=vi"), { home: { "": 2, vi: 0 }, pay: { "": 1, vi: 1 }, quiet: { "": 0, vi: 0 } });
+  assert.deepEqual(await list("/translations/matrix?languages=vi,en"), { home: { "": 1, vi: 0, en: 1 }, pay: { "": 0, vi: 1, en: 1 }, quiet: { "": 0, vi: 0, en: 0 } });
+  assert.deepEqual(await list("/translations?language=ja"), { home: 2, pay: 1, quiet: 0 });
+  assert.deepEqual(await list("/translations?language=en"), { home: 2, pay: 1, quiet: 0 });
+  assert.deepEqual(await list("/keys"), { home: 2, pay: 2, quiet: 0 });
+  // what the lists count, the filter finds, wherever it is taken
+  for (const path of ["/translations/matrix?languages=ja", "/translations?language=ja", "/qa?language=ja", "/keys?limit=9"]) {
+    assert.deepEqual(names((await q.ok("GET", `${path}&comments=open`, undefined, lan.token)).data), ["home", "pay"], path);
+  }
+  const { matched } = await q.ok("POST", "/bulk", { action: "clear", languages: ["ja"], dry_run: true, filter: { comments: "open" } });
+  assert.equal(matched, 2);
+  // the threads themselves are still about the language they were begun in
+  assert.deepEqual((await q.ok("GET", "/comments?language=")).data.map((t) => t.key), ["home"]);
+});
+
   // a new string under the name begins without comments
   await q.write({ "default/a": { en: "Another" } });
   assert.deepEqual((await q.ok("GET", "/comments?key=a")).data, []);

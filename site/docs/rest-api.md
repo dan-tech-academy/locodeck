@@ -182,7 +182,7 @@ curl -X PATCH "$API/glossary" -H "Authorization: Bearer $KEY" \
 
 In the answers, `mt` is 1 for a text AI wrote. An empty `text` clears a translation. A text that did not change keeps its state, and a changed one goes back to `translated`.
 
-`comments` is the number of open [threads](#comments-and-notifications) on each row. In the matrix it is an object with a number for each language, and under `""` for the string as a whole. `comments=open` keeps the strings that have one, about a language you ask for or as a whole. The checks and both exports take it too.
+`comments` is the number of open [threads](#comments-and-notifications) on each row. In the matrix it is an object with a number for each language, and under `""` for the string as a whole. Threads about the base language count there too when you do not ask for that language. `comments=open` keeps the strings that have a thread about a language you ask for, about the base language or about the string as a whole. The checks and both exports take it too.
 
 ## Checks and memory
 

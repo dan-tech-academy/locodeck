@@ -9,7 +9,7 @@
 import { isInsider, requireInsider, type Actor } from "./auth.ts";
 import type { HistoryActor } from "./core.ts";
 import { OPEN_THREAD, parseComments } from "./filters.ts";
-import { sql, type Sql } from "./sql.ts";
+import { inList, raw, sql, type Sql } from "./sql.ts";
 
 export const COMMENT_MAX_LENGTH = 5000;
 export const MAX_ANSWERS = 100;
@@ -42,6 +42,9 @@ export const COMMENTS = sql`comments c JOIN keys k ON k.id = c.key_id LEFT JOIN 
 export const THERE = sql`(c.language_id IS NULL OR l.id IS NOT NULL)`;
 
 // ---------- in the lists of strings ----------
+//
+// Threads about the base language count with those about the string as a whole wherever that language was not
+// asked for: whoever translates would not learn otherwise that somebody asked about the text they work from.
 
 /** The filter `comments` of a request. What is asked about strings is for people of the project only. */
 export function commentsFilter(actor: Actor, value: string | null): "open" | null {
@@ -51,19 +54,21 @@ export function commentsFilter(actor: Actor, value: string | null): "open" | nul
 }
 
 /**
- * A column of a list of `keys k`: how many open threads each string has, in the language with this ID and on
- * the string as a whole, or without one in every language. A key that may be public gets no such column.
+ * A column of a list of `keys k`: how many open threads each string has, in the languages with these IDs and on
+ * the string as a whole, or without them in every language. A key that may be public gets no such column.
  */
-export function commentsColumn(actor: Actor, languageId?: string): Sql {
+export function commentsColumn(actor: Actor, languageIds?: string[]): Sql {
   if (!isInsider(actor)) return sql``;
-  const about = languageId === undefined ? sql`true` : sql`(oc.language_id IS NULL OR oc.language_id = ${languageId})`;
+  const about = languageIds ? sql`(oc.language_id IS NULL OR oc.language_id IN ${inList(languageIds)})` : sql`true`;
   return sql`, (SELECT COUNT(*) FROM comments oc WHERE oc.project_id = k.project_id AND oc.key_id = k.id AND ${OPEN_THREAD} AND ${about}) AS comments`;
 }
 
-/** The same for a list with several languages: a JSON object with the count for each ID, and "" for the string as a whole. */
-export function commentsByLanguage(actor: Actor): Sql {
+/** The same for a list with these languages: a JSON object with the count for each ID, and "" for the string as a whole. */
+export function commentsByLanguage(actor: Actor, languages: { is_base: number }[]): Sql {
   if (!isInsider(actor)) return sql``;
-  return sql`, (SELECT json_group_object(oc.about, oc.n) FROM (SELECT COALESCE(oc.language_id, '') AS about, COUNT(*) AS n FROM comments oc
+  const base = raw("(SELECT id FROM languages WHERE project_id = k.project_id AND is_base = 1)");
+  const about = languages.some((l) => l.is_base) ? sql`oc.language_id` : sql`NULLIF(oc.language_id, ${base})`;
+  return sql`, (SELECT json_group_object(oc.about, oc.n) FROM (SELECT COALESCE(${about}, '') AS about, COUNT(*) AS n FROM comments oc
     WHERE oc.project_id = k.project_id AND oc.key_id = k.id AND ${OPEN_THREAD} GROUP BY 1) oc) AS comments`;
 }
 

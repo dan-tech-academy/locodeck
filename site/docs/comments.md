@@ -65,7 +65,7 @@ locodeck qa --lang vi --comments
 locodeck bulk tag question --comments
 ```
 
-Each looks only at strings with an open thread. With `--lang`, that is a thread about this language or about the string as a whole. In the API, `comments=open` does it in the lists, the checks and the exports, and `"comments": "open"` in the filter of a [bulk action](/docs/bulk-actions#change-many-strings).
+Each looks only at strings with an open thread. With `--lang`, that is a thread about this language, about the base language or about the string as a whole. In the API, `comments=open` does it in the lists, the checks and the exports, and `"comments": "open"` in the filter of a [bulk action](/docs/bulk-actions#change-many-strings).
 
 ## What you hear of
 

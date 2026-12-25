@@ -318,7 +318,7 @@ const TAG_FILTER: Schema = {
   maxLength: 4000,
   description: 'Only keys with this tag, or with any of several between commas. "release-*" is every tag that starts so, "-old" leaves out keys with the tag old.',
 };
-const COMMENTS_FILTER: Schema = { type: "string", enum: ["open"], description: "open: only keys with an open thread of comments, in the languages or about the string as a whole (list_comments)." };
+const COMMENTS_FILTER: Schema = { type: "string", enum: ["open"], description: "open: only keys with an open thread of comments, in the languages, or about the base text or the string as a whole (list_comments)." };
 const THREAD: Schema = { type: "string", minLength: 1, maxLength: 100, description: "thread from list_comments or list_notifications." };
 const PERMISSION: Schema = {
   type: "string",
@@ -556,7 +556,7 @@ const TOOLS: Tool[] = [
     name: "list_translations",
     title: "List translations",
     description:
-      "List keys with their base text and translations side by side, 50 per page by default. Filter by namespace, key text, tag, state, open comments, or only keys still missing a translation. comments counts the open threads of a key by language, and those about the string as a whole under an empty name. max_length is the most characters a text of the key may have, null for no limit. Pass next_cursor back as cursor for the next page.",
+      "List keys with their base text and translations side by side, 50 per page by default. Filter by namespace, key text, tag, state, open comments, or only keys still missing a translation. comments counts the open threads of a key by language, and those about the string as a whole under an empty name, with those about the base language if it is not asked for. max_length is the most characters a text of the key may have, null for no limit. Pass next_cursor back as cursor for the next page.",
     scope: "read",
     annotations: read,
     inputSchema: obj({
