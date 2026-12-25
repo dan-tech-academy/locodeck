@@ -1,6 +1,6 @@
 # 0.11.0: strings delivered to the app, the React package, the comparison
 
-Status: built, not released. Part of [plan.md](plan.md). Open: the whole suite, a check in a Next.js app against a real delivery, the review, npm. `packages/react/EDITING.md` is the contract for editing on a page.
+Status: built, not released. Part of [plan.md](plan.md). Open: the whole suite, the review, npm. Checked on 2026-12-25 in an app with Next.js 16.5.3 built for production, against a delivery of a local instance: the texts are in the HTML of the server, a change showed there after 59 seconds without a new build, and a text was changed on the page after a sign-in. `packages/react/EDITING.md` is the contract for editing on a page.
 
 ## Done means
 
