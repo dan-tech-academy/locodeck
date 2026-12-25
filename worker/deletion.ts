@@ -49,12 +49,16 @@ export const noteFormerNames = (names: Sql): Sql =>
   sql`INSERT INTO former_names (project_id, namespace, key, left_at) SELECT * FROM (${names}) WHERE true
     ON CONFLICT (project_id, namespace, key) DO UPDATE SET left_at = excluded.left_at`;
 
-/** The names that strings of a project had in the last 30 days and none has now, with those in the trash. */
-export async function namesOutOfUse(db: D1Database, projectId: string, namespace: string | null): Promise<{ key: string; namespace: string }[]> {
+/**
+ * The names that strings of a project had in the last 30 days and none has now, with those in the trash.
+ * With `inOneFile` the strings of all namespaces share their names, as they do in a file that names no namespace.
+ */
+export async function namesOutOfUse(db: D1Database, projectId: string, namespace: string | null, inOneFile = false): Promise<{ key: string; namespace: string }[]> {
   const where = sql`project_id = ${projectId} AND ${namespace ? sql`namespace = ${namespace}` : sql`true`}`;
-  const { results } = await sql`SELECT n.key, n.namespace FROM
+  const spaces = inOneFile && !namespace ? sql`SELECT DISTINCT namespace FROM keys WHERE project_id = ${projectId}` : null;
+  const { results } = await sql`WITH spaces (name) AS MATERIALIZED (${spaces ?? sql`SELECT NULL`}) SELECT n.key, n.namespace FROM
       (SELECT key, namespace FROM trashed_keys WHERE ${where} UNION SELECT key, namespace FROM former_names WHERE ${where}) n
-    WHERE NOT EXISTS (SELECT 1 FROM keys k WHERE k.project_id = ${projectId} AND k.namespace = n.namespace AND k.key = n.key)`
+    WHERE NOT EXISTS (SELECT 1 FROM spaces s CROSS JOIN keys k ON k.project_id = ${projectId} AND k.namespace = COALESCE(s.name, n.namespace) AND k.key = n.key)`
     .on(db)
     .all<{ key: string; namespace: string }>();
   return results;
@@ -222,6 +226,9 @@ async function bringBack(db: D1Database, account: WordsAccount | null, names: Re
     sql`INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at, seen, seen_at, seen_tries)
       SELECT id, project_id, key_id, filename, content_type, size, created_at, seen, seen_at, seen_tries FROM trashed_screenshots WHERE key_id IN ${keys}`,
     addTags(sql`SELECT t.id AS key_id, g.value AS tag FROM trashed_keys t JOIN json_each(t.tags) g WHERE t.id IN ${keys}`),
+    // one that comes back under another name leaves the one it had
+    noteFormerNames(sql`SELECT t.project_id, t.namespace, t.key, ${nowIso()} FROM keys k JOIN trashed_keys t ON t.id = k.id
+      WHERE k.id IN ${keys} AND (k.namespace <> t.namespace OR k.key <> t.key)`),
     ...forget(keys),
   ];
   try {

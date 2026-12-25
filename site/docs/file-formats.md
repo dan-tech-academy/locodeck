@@ -106,6 +106,8 @@ These are the keys `greeting`, with the text `Hello {name}`, and `cart.item`, wi
 
 On Files and in the API, a `.json` file with `{{name}}` or such plurals counts as i18next by itself. The CLI only says that a file looks like it, until you add `--format i18next`.
 
+If you pushed such a file as JSON before, the project has `item_one` and `item_other` as two strings. The first push as i18next adds the plural `item`, which the file follows from then on. Delete the two old strings.
+
 ## YAML and Rails
 
 ```yaml

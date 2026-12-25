@@ -166,9 +166,12 @@ const NUMBER = /%\(\w+\)[di]|%(?:\d{1,2}\$)?l{0,2}[diu]|\{\w*\}/g;
 const COUNT = "\uE000";
 
 // Whether the number of a plural is the %d in its texts, which every other format can print too. One with
-// a name keeps that, since the code asks for it, and so does a text that prints several numbers.
+// a name keeps that, since the code asks for it, and so does a text that prints several numbers. Where the
+// msgid_plural prints none, as when it is only a name, its translations tell.
 function countsByD(entry: PoEntry, forms: string[]): boolean {
-  if (entry.plural?.text.match(NUMBER)?.join() !== "%d") return false;
+  if (!entry.plural) return false;
+  const printed = entry.plural.text.match(NUMBER) ?? new Set(forms.flatMap((form) => form.match(NUMBER) ?? []));
+  if ([...printed].join() !== "%d") return false;
   // the quote before a number would make it a plain character in ICU
   return [entry.plural.text, ...forms].every((text) => text.split("%d").length <= 2 && !/%%|%\d+\$|'%d|\uE000/.test(text));
 }
@@ -292,7 +295,7 @@ export function writePo(data: string | null, task: Task): WrittenFile {
       readable = false;
     }
     if (!text) {
-      if (!now || !readable || entry.fuzzy || !leavesFile(task, key)) continue;
+      if (!task.deleted.has(key) && (!now || !readable || entry.fuzzy || !leavesFile(task, key))) continue;
       // The entry comes from the code. What the project does not have any more goes as a whole.
       if (strings.has(key)) for (const { start, end } of entry.texts.values()) edits.push({ start, end, text: '""' });
       else {

@@ -121,9 +121,10 @@ async function asStored<T extends { namespace: string; key: string; text: string
   // without a placeholder or a plural there is one way to say it
   const names = hasOwnWords(format) ? entries.filter(({ text }) => /[{%]/.test(text)) : [];
   if (!names.length) return entries;
+  // CROSS JOIN looks each name up; without it SQLite compares every string of the project with every name
   const { results } = await sql`SELECT k.key, t.text FROM json_each(${JSON.stringify(names.map(({ key }) => key))}) j
-      JOIN keys k ON k.project_id = ${project.id} AND k.namespace = ${names[0].namespace} AND k.key = j.value
-      JOIN translations t ON t.key_id = k.id AND t.language_id = ${language.id} AND t.text <> ''`
+      CROSS JOIN keys k ON k.project_id = ${project.id} AND k.namespace = ${names[0].namespace} AND k.key = j.value
+      CROSS JOIN translations t ON t.key_id = k.id AND t.language_id = ${language.id} AND t.text <> ''`
     .on(db)
     .all<{ key: string; text: string }>();
   const inFile = new Map(names.map(({ key, text }) => [key, text]));
@@ -311,7 +312,7 @@ async function exportFile(
   for (const t of texts.results as { key_id: string; tag: string; text: string }[]) strings.get(t.key_id)!.texts[t.tag] = t.text;
   const tags = chosen.map((l) => l.tag);
   const language = typeof languages === "string" ? tags[0] : tags;
-  const deleted = withDeleted ? await namesOutOfUse(db, project.id, namespace) : undefined;
+  const deleted = withDeleted ? await namesOutOfUse(db, project.id, namespace, format.holds === "one") : undefined;
   const file = await format.write(data, [...strings.values()], language, base.tag, { source, namespace: namespace ?? undefined, deleted });
   return { ...file, language: languages && language };
 }

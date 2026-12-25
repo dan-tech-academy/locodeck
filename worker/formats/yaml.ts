@@ -4,8 +4,7 @@ import { Composer, Lexer, Parser, isAlias, isMap, isScalar, isSeq } from "yaml";
 import type { CST, Document, Node, Pair, Scalar, YAMLMap } from "yaml";
 import { applyEdits, invalidFile, newlineOf, removeLines } from "../mobile/shared.ts";
 import type { Edit, FileStrings, WrittenFile } from "../mobile/shared.ts";
-import { err } from "../util.ts";
-import type { ApiError } from "../util.ts";
+import { ApiError, err } from "../util.ts";
 import { goneByGroup, groupBy } from "./json.ts";
 import { changesFor, readNested } from "./nested.ts";
 import type { Changes, Dialect, Fresh, Member, Value } from "./nested.ts";
@@ -26,6 +25,7 @@ export type YamlFormat = keyof typeof DIALECTS;
 // A file with more signs than this, deeper groups or more text behind its aliases is none that people
 // translate, and reading it would take seconds.
 const MAX_TOKENS = 300_000;
+const TOO_LARGE = "data is too large for a YAML file of texts. Split it into several files";
 const MAX_DEPTH = 64;
 const MAX_TEXT = 1_000_000;
 const MAX_LENT_VALUES = 20_000;
@@ -52,7 +52,7 @@ function compose(data: string): Document.Parsed {
   const tokens: CST.Token[] = [];
   let count = 0;
   for (const lexeme of new Lexer().lex(data)) {
-    if (++count > MAX_TOKENS) throw err(400, "validation", "data is too large for a YAML file of texts. Split it into several files");
+    if (++count > MAX_TOKENS) throw err(400, "validation", TOO_LARGE);
     if (lexeme.length > MAX_TEXT) throw err(400, "validation", "data has a text of more than a million characters");
     for (const token of parser.next(lexeme)) tokens.push(token);
     if (parser.stack.length > MAX_DEPTH) throw err(400, "validation", `data has groups more than ${MAX_DEPTH} deep`);
@@ -392,7 +392,8 @@ export function writeYaml(format: YamlFormat, data: string | null, task: Task): 
     now = apply(now, found.tree, found.changes);
     try {
       found = look(now);
-    } catch {
+    } catch (e) {
+      if (e instanceof ApiError && e.message === TOO_LARGE) throw err(400, "validation", "These are too many strings for one YAML file. Export one namespace at a time");
       break;
     }
   }
