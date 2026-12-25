@@ -204,17 +204,22 @@ deliveryRoutes.patch("/:slug/deliveries/:id", async (c) => {
   const body = await jsonObject(c);
   const set = await chosen(db, project, body);
   const newAddress = optBoolean(body, "new_address", false);
-  await withDelivery(db, id, async (delivery) => {
+  const goesOut = await withDelivery(db, id, async (delivery) => {
     const next = { ...delivery, ...set };
-    // everything but the name and whether it goes out by itself makes other files
-    const isOther = (["format", "languages", "namespaces", "tag", "state"] as const).some((column) => next[column] !== delivery[column]);
+    // Everything but the name and whether it goes out by itself makes other files, and what was refused before is
+    // tried again when somebody asks for the same once more.
+    const isOther = (["format", "languages", "namespaces", "tag", "state"] as const).some(
+      (column) => next[column] !== delivery[column] || (delivery.error !== null && set[column] !== undefined),
+    );
     const columns = sql`name = ${next.name}, format = ${next.format}, languages = ${next.languages}, namespaces = ${next.namespaces}, tag = ${next.tag},
-      state = ${next.state}, automatic = ${next.automatic}, changes = changes + ${isOther ? 1 : 0}`;
+      state = ${next.state}, automatic = ${next.automatic}, changes = changes + ${isOther ? 1 : 0}, error = ${isOther ? null : delivery.error}`;
     await change(c.env, delivery, columns, newAddress ? newKey() : null);
+    return isOther || next.automatic > delivery.automatic;
   });
   const row = await deliveryOf(db, project, id);
   if (newAddress) await deleteNotedDeliveries(c.env);
-  if (row.automatic && row.live === row.version && row.changes > row.built) {
+  // strings that wait go out without this request, which would answer for them otherwise
+  if (goesOut && row.automatic && row.live === row.version && row.changes > row.built) {
     // A tag that no key has is mistyped more often than meant. The change stays, and so does the version at the
     // address, until somebody publishes.
     const { strings } = await publishNow(c, project, id, a, { changed: true }).catch((e: unknown) => {

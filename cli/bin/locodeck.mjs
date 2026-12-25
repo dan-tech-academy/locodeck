@@ -216,9 +216,13 @@ function redirectMessage(url, res) {
 }
 
 // An API error as the CLI prints it. A plan limit (402 plan_limit) names where to upgrade the plan or
-// buy AI credits; with --json that address is in the error's details.
+// buy AI credits, and a delivery that has another address but could not be published names that one; with --json
+// the address is in the error's details.
 function apiErrorMessage(res, body, jsonMode) {
   const message = body?.error?.message || `HTTP ${res.status}`;
+  if (!jsonMode && ["would_be_empty", "too_large"].includes(body?.error?.code) && body.error.details?.url) {
+    return `${message.replace(/\.$/, "")}. Its address is ${plainLine(body.error.details.url)} now, and the old one is gone within a minute`;
+  }
   const upgrade = body?.error?.code === "plan_limit" ? body.error.details?.upgrade_url : null;
   return upgrade && !jsonMode ? `${message} (${upgrade})` : message;
 }

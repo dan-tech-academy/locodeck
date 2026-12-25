@@ -117,6 +117,13 @@ test("an address ends only when somebody means it", async () => {
   const moved = told(await me.text("delivery", "set", "Web", "--new-address", "--name", "Shop", "--yes"));
   assert.ok(moved.startsWith("changed Shop: <url>\n") && moved.endsWith("\n  the old address is gone within a minute\n"), moved);
   assert.notEqual((await list(p))[0].url, url);
+  // also when nothing can be published there
+  const refused = await me.fails(1, "delivery", "set", "Shop", "--new-address", "--tag", "nothing", "--yes");
+  assert.equal(refused.code, "would_be_empty");
+  assert.equal((await list(p))[0].url, refused.details.url);
+  const words = await me.run("delivery", "set", "Shop", "--new-address", "--tag", "nothing-*", "--yes");
+  assert.equal(words.status, 1);
+  assert.ok(words.stderr.includes(`Its address is ${(await list(p))[0].url} now, and the old one is gone within a minute`), words.stderr);
   assert.equal(await me.text("delivery", "rm", "Shop", "--yes"), "deleted Shop. Its address is gone within a minute\n");
   assert.deepEqual(await list(p), []);
 });

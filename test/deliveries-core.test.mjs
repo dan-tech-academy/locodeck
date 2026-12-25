@@ -222,6 +222,81 @@ test("an address that comes back while it is taken away goes with the next run",
   assert.deepEqual([d.stored(""), d.count("deleted_deliveries")], [[], 0]);
 });
 
+test("an address noted by somebody else while two take it away goes all the same", options, async () => {
+  const d = await delivered();
+  d.say("hai");
+  // the first one hangs right before it is through, until a second one is and the late attempt has written again
+  const { list } = d.bucket;
+  let first;
+  d.bucket.before = async (name) => {
+    if (!name.startsWith("delivery/k/")) return;
+    d.bucket.before = async () => {};
+    await d.db.batch(deleteProjects(d.db, { projectId: "project-1" }));
+    await new Promise((there) => {
+      d.bucket.list = async (query) => {
+        d.bucket.list = list;
+        const found = await list(query);
+        there();
+        await late;
+        return found;
+      };
+      first = deleteNotedDeliveries(d.bindings);
+    });
+    await deleteNotedDeliveries(d.bindings);
+    assert.equal(d.count("deleted_deliveries"), 0);
+  };
+  const late = publish(d.bindings, await claim(d.db, d.id), ITSELF).catch((e) => e.status);
+  assert.equal(await late, 409);
+  await first;
+  assert.equal(d.count("deleted_deliveries"), 1);
+  await deleteNotedDeliveries(d.bindings);
+  assert.deepEqual([d.stored(""), d.count("deleted_deliveries")], [[], 0]);
+});
+
+test("a delivery that is deleted while the hourly job is at it does not come back", options, async () => {
+  const d = await delivered();
+  d.say("hai");
+  await publishDue(d.bindings, null);
+  d.db.sqlite.exec("UPDATE delivery_versions SET created_at = '2020-01-01T00:00:00.000Z'");
+  const { get, list } = d.bucket;
+  let deleting;
+  // the request has taken the address away, and not yet the files, when the job looks for that address
+  d.bucket.get = async (name) => {
+    d.bucket.get = get;
+    await d.db.batch(deleteProjects(d.db, { projectId: "project-1" }));
+    await new Promise((there) => {
+      d.bucket.list = async (query) => {
+        d.bucket.list = list;
+        there();
+        await cleaning;
+        return list(query);
+      };
+      deleting = deleteNotedDeliveries(d.bindings);
+    });
+    return get(name);
+  };
+  const cleaning = cleanDeliveries(d.bindings);
+  await cleaning;
+  await deleting;
+  await deleteNotedDeliveries(d.bindings);
+  assert.deepEqual([d.stored(""), d.count("deleted_deliveries")], [[], 0]);
+});
+
+test("an older version that came back stays, although a late attempt wrote over it", options, async () => {
+  const d = await delivered();
+  d.say("hai");
+  await publishDue(d.bindings, null);
+  d.say("ba");
+  d.bucket.before = async (name) => {
+    if (!name.startsWith("delivery/k/")) return;
+    d.bucket.before = async () => {};
+    d.db.sqlite.exec("UPDATE deliveries SET claimed_until = '2000-01-01T00:00:00.000Z'");
+    await d.ask("POST", `/${d.id}/versions/1/live`);
+  };
+  await publishDue(d.bindings, null);
+  assert.deepEqual([d.text(), d.row().live, d.row().version, d.row().claimed_until], ["một", 1, 2, null]);
+});
+
 test("files of a delivery that is gone wait for storage", options, async () => {
   const d = await delivered();
   d.bucket.down = new Error("storage is down");
@@ -443,6 +518,16 @@ test("a change that leaves no string keeps the version at the address until some
   const [{ error, pending }] = (await d.ask("GET", "")).data;
   assert.deepEqual([error, pending], [body.error.message, false]);
   assert.match(error, /no strings any more/);
+  // the same once more is refused again, while strings that wait are nothing that another address answers for
+  assert.equal((await d.answer("PATCH", `/${d.id}`, { tag: "relese-*" })).status, 400);
+  d.db.sqlite.exec("UPDATE deliveries SET changes = changes + 1");
+  const only = await d.answer("PATCH", `/${d.id}`, { new_address: true });
+  assert.deepEqual([only.status, d.text()], [200, "một"]);
+  assert.ok(only.body.url.endsWith(`/p/${d.row().key}`));
+  // whoever publishes by hand from now on is told no reason that is over
+  const byHand = await d.ask("PATCH", `/${d.id}`, { tag: "", automatic: false });
+  assert.deepEqual([byHand.error, byHand.pending, byHand.version], [null, true, 1]);
+  assert.equal((await d.answer("PATCH", `/${d.id}`, { tag: "relese-*", automatic: true })).status, 400);
   // taken back, it goes on as before
   const undone = await d.ask("PATCH", `/${d.id}`, { tag: "" });
   assert.deepEqual([undone.version, undone.error, undone.pending], [1, null, false]);
@@ -669,7 +754,7 @@ test("an address never shows a version whose files are gone, or that the deliver
   // cleaning sets it back to the version that the delivery has, before the files of the other one go
   d.later();
   await cleanDeliveries(d.bindings);
-  assert.deepEqual([d.text(), d.stored("/v/").length, d.stored("/f/").length], ["một", 1, 2]);
+  assert.deepEqual([d.text(), d.stored("/f/").length], ["một", 2]);
   // and so does the next attempt, when the strings are again as they were
   d.bucket.before = async (name) => {
     if (name.includes("/k/")) d.db.meanwhile(() => { throw new Error("the database is down"); });

@@ -102,10 +102,32 @@ async function takeBack(db: D1Database, { id, key }: Pick<Delivery, "id" | "key"
   const attempt = async () => {
     const still = await sql`SELECT key FROM deliveries WHERE id = ${id}`.on(db).first<{ key: string }>();
     if (still?.key === key) return;
-    await sql`INSERT INTO deleted_deliveries (key, id) VALUES (${key}, ${still ? null : id}) ON CONFLICT (key) DO UPDATE SET id = excluded.id, noted = noted + 1`.on(db).run();
+    await sql`INSERT INTO deleted_deliveries (key, id) VALUES (${key}, ${still ? null : id}) ON CONFLICT (key) DO UPDATE SET id = excluded.id, noted = excluded.noted`.on(db).run();
   };
   // nobody else knows of it, so it is worth a second try
   await attempt().catch(attempt);
+}
+
+/** Gives a claimed delivery back. */
+async function release(db: D1Database, { id, claimed_until }: Delivery): Promise<void> {
+  await sql`UPDATE deliveries SET claimed_until = NULL WHERE id = ${id} AND claimed_until = ${claimed_until}`.on(db).run();
+}
+
+/**
+ * For whoever lost the claim to somebody else, and may have written over what that one did. The address is put right,
+ * or goes again when the delivery is gone, and the next job puts files there that are missing.
+ */
+export async function lost(db: D1Database, storage: R2Bucket, delivery: Pick<Delivery, "id" | "key">): Promise<void> {
+  const attempts = [
+    () => takeBack(db, delivery),
+    () => sql`UPDATE deliveries SET changes = changes + 1 WHERE id = ${delivery.id}`.on(db).run(),
+    async () => {
+      const now = await claim(db, delivery.id);
+      if (now) await setRight(storage, now).finally(() => release(db, now));
+    },
+  ];
+  // whoever calls has an error of their own to tell
+  for (const attempt of attempts) await attempt().catch(() => {});
 }
 
 /** For what a person asks: waits for whoever is at work on the delivery, and gives it back afterwards. */
@@ -119,7 +141,7 @@ export async function withDelivery<T>(db: D1Database, id: string, work: (deliver
   try {
     return await work(delivery);
   } finally {
-    await sql`UPDATE deliveries SET claimed_until = NULL WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`.on(db).run();
+    await release(db, delivery);
   }
 }
 
@@ -310,9 +332,11 @@ export async function publish(env: Bindings, delivery: Claimed, by: HistoryActor
   } catch (e) {
     // What went wrong is worth more than whether this works. A database that is down has the next attempt start over.
     if (done.files.length || done.unsure.length || done.rows) await note(db, delivery, done).catch(() => {});
-    await takeBack(db, delivery).catch(() => {});
-    // Somebody else took it over, and the address may have what this one wrote after that. The next job puts it right.
-    if ((e as { status?: number }).status === 409) await sql`UPDATE deliveries SET changes = changes + 1 WHERE id = ${delivery.id}`.on(db).run().catch(() => {});
+    const { status } = e as { status?: number };
+    if (status === 409) await lost(db, storage, delivery);
+    else await takeBack(db, delivery).catch(() => {});
+    // No publishing puts the address right as long as this one is refused
+    if (status === 400) await setRight(storage, delivery).then(() => hold(db, delivery)).catch(() => lost(db, storage, delivery));
     throw e;
   }
 }
@@ -386,14 +410,18 @@ export async function bringBack(env: Bindings, delivery: Delivery, version: numb
   const kept = await sql`SELECT number FROM delivery_versions WHERE delivery_id = ${delivery.id} AND number = ${version}`.on(db).first();
   const live = kept ? await versionOf(storage, delivery, version) : null;
   if (!live) throw noVersion(version);
-  await hold(db, delivery);
-  await put(storage, liveObject(delivery.key), live);
-  const row = await sql`UPDATE deliveries SET live = ${version}, error = NULL, published_at = ${nowIso()} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`.on(db).first<Delivery>();
-  if (!row) {
-    await takeBack(db, delivery);
-    throw changedMeanwhile();
+  try {
+    await hold(db, delivery);
+    await put(storage, liveObject(delivery.key), live);
+    const row = await sql`UPDATE deliveries SET live = ${version}, error = NULL, published_at = ${nowIso()} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until} RETURNING *`.on(db).first<Delivery>();
+    if (!row) throw changedMeanwhile();
+    return row;
+  } catch (e) {
+    // the row says what holds, also when only the answer went missing
+    await release(db, delivery).catch(() => {});
+    await lost(db, storage, delivery);
+    throw e;
   }
-  return row;
 }
 
 /**
@@ -448,7 +476,7 @@ async function publishByItself(env: Bindings, id: string): Promise<Delivery | nu
   if (!delivery) return null;
   const { version, live } = delivery;
   if (live !== version || !delivery.automatic || delivery.changes <= delivery.built) {
-    await sql`UPDATE deliveries SET claimed_until = NULL WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`.on(env.DB).run();
+    await release(env.DB, delivery);
     return null;
   }
   try {

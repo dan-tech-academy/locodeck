@@ -2,7 +2,7 @@
 import { inList, sql, type Sql } from "../sql.ts";
 import type { Bindings } from "../types.ts";
 import { isoAt } from "../util.ts";
-import { claim, hold, isMine, setRight, type Claimed } from "./publish.ts";
+import { claim, hold, isMine, lost, setRight, type Claimed } from "./publish.ts";
 import { fileObject, filesOf, liveObject, versionObject } from "./serve.ts";
 
 // The newest versions that can be brought back, none of them replaced longer ago than this. The live one stays in any case.
@@ -17,7 +17,7 @@ const VERSIONS = 200;
 export function forgetDeliveries(where: Sql): Sql[] {
   const ids = sql`(SELECT id FROM deliveries WHERE ${where})`;
   return [
-    sql`INSERT INTO deleted_deliveries (key, id) SELECT key, id FROM deliveries WHERE ${where} ON CONFLICT (key) DO UPDATE SET id = excluded.id, noted = noted + 1`,
+    sql`INSERT INTO deleted_deliveries (key, id) SELECT key, id FROM deliveries WHERE ${where} ON CONFLICT (key) DO UPDATE SET id = excluded.id, noted = excluded.noted`,
     sql`DELETE FROM delivery_versions WHERE delivery_id IN ${ids}`,
     sql`DELETE FROM delivery_files WHERE delivery_id IN ${ids}`,
     sql`DELETE FROM deliveries WHERE ${where}`,
@@ -27,7 +27,7 @@ export function forgetDeliveries(where: Sql): Sql[] {
 /** Takes the noted addresses and files out of storage: in the background of a request that noted some, and with each run of the jobs. */
 export async function deleteNotedDeliveries({ DB: db, SCREENSHOTS: storage }: Bindings): Promise<void> {
   if (!storage) return;
-  const { results } = await sql`SELECT key, id, noted FROM deleted_deliveries ORDER BY id IS NOT NULL LIMIT ${DELIVERIES}`.on(db).all<{ key: string; id: string | null; noted: number }>();
+  const { results } = await sql`SELECT key, id, noted FROM deleted_deliveries ORDER BY id IS NOT NULL LIMIT ${DELIVERIES}`.on(db).all<{ key: string; id: string | null; noted: string }>();
   if (!results.length) return;
   // the addresses first, since those are what people wait for
   await storage.delete(results.map(({ key }) => liveObject(key)));
@@ -75,6 +75,7 @@ export async function cleanDeliveries({ DB: db, SCREENSHOTS: storage }: Bindings
     } catch (e) {
       // somebody else has it by now, and the next run takes what is left
       if ((e as { status?: number }).status !== 409) throw e;
+      await lost(db, storage, delivery);
     }
   }
 }
@@ -87,8 +88,7 @@ async function cleanDelivery(db: D1Database, storage: R2Bucket, delivery: Claime
   const numbers = versions.results.map(({ number }) => number);
   const next = numbers.length < VERSIONS ? oldest : numbers[numbers.length - 1] + 1;
   await hold(db, delivery);
-  // the next one is there when it went up and never came
-  await storage.delete([...numbers, delivery.version + 1].map((number) => versionObject(id, number)));
+  if (numbers.length) await storage.delete(numbers.map((number) => versionObject(id, number)));
   // A version leaves the list before the first of its files goes. Those are marked, so that no new version counts
   // on them, and the next run goes on where this one ends.
   const [, , marked] = (await db.batch(
