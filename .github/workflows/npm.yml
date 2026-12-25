@@ -1,11 +1,14 @@
-# Publishes packages/react as @locodeck/react (https://www.npmjs.com/package/@locodeck/react) when somebody
-# starts it. npm keeps each version as it was, so one that is there already is left alone.
+# Publishes packages/react as @locodeck/react (https://www.npmjs.com/package/@locodeck/react) when its version
+# changes. npm keeps each version as it was, so one that is there already is left alone.
 #
 # Once the package is on npm, this workflow can be its trusted publisher (in the package's settings there), and
 # the secret NPM_TOKEN is not needed any more: npm asks GitHub first and takes the token only without it.
 name: npm
 
 on:
+  push:
+    branches: [main]
+    paths: [packages/react/package.json]
   workflow_dispatch:
 
 permissions:

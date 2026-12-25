@@ -34,12 +34,26 @@ test("the code to copy fits the format, the languages and the namespaces of the 
   const url = "https://cdn.example/p/Ab3";
   const of = (change) => snippetsOf({ url, format: "json", extension: "json", languages: null, namespaces: null, ...change }, project);
 
-  const [plain, more] = of({});
-  assert.deepEqual([plain.id, more], ["fetch", undefined]);
+  const [react, plain] = of({});
+  assert.deepEqual([react.id, plain.id], ["react", "fetch"]);
+  for (const line of ['import { Locodeck, useT } from "@locodeck/react";', "useT()", `from="${url}"`, 'language="vi"', 'fallback="en"']) assert.ok(react.code.includes(line), line);
   assert.ok(plain.code.includes(`"${url}/vi.json"`) && plain.code.includes("answer.json()"));
 
-  // a folder for the namespace
-  const [file] = of({ format: "flat-json", languages: ["ja"], namespaces: ["check out"] });
+  // who hosts it has the texts edited there, and locodeck.app is where the package goes by itself
+  const here = globalThis.location;
+  try {
+    for (const [origin, line] of [["https://locodeck.example", '\n  editing="https://locodeck.example"\n>'], ["https://locodeck.app", '\n  fallback="en"\n>']]) {
+      globalThis.location = { origin, hash: "" };
+      assert.ok(of({})[0].code.includes(line), origin);
+      assert.equal(of({})[0].code.includes("editing"), origin !== "https://locodeck.app");
+    }
+  } finally {
+    globalThis.location = here;
+  }
+
+  // a folder for the namespace, and no language to fall back to that is not there
+  const [own, file] = of({ format: "flat-json", languages: ["ja"], namespaces: ["check out"] });
+  assert.ok(own.code.includes('useT("check out")') && own.code.includes('language="ja"') && !own.code.includes("fallback"));
   assert.ok(file.code.includes(`"${url}/check%20out/ja.json"`));
 
   const [i18next, other] = of({ format: "i18next" });
@@ -103,7 +117,7 @@ test("a project without an address shows what one does, says who can read it, an
   // whoever makes the address knows before that everybody can read it
   const button = s.page.getByRole("button", { name: "Make the address" });
   assert.ok(await s.page.getByText("Everybody who has the address can read these texts.").isVisible());
-  assert.equal(await s.page.locator(".sites").isVisible(), false);
+  assert.equal(await s.page.locator(".sites").isVisible(), false, "sites come with the first address");
   assert.equal(await s.page.getByRole("button", { name: "New" }).isVisible(), false);
   await button.focus();
   await s.page.keyboard.press("Enter");
@@ -123,7 +137,11 @@ test("a project without an address shows what one does, says who can read it, an
 
   // the code to copy has the address in it
   const code = state(s).locator(".delivery__use code");
+  assert.ok((await code.innerText()).includes(`from="${made.url}"`));
+  assert.ok((await code.innerText()).includes(`editing="${await s.page.evaluate(() => location.origin)}"`));
+  await state(s).getByRole("button", { name: "fetch" }).click();
   assert.ok((await code.innerText()).includes(`"${made.url}/ja.json"`));
+  assert.equal(await s.focused(), "fetch", "the keyboard stays where it was");
   await s.close();
 });
 
@@ -510,17 +528,9 @@ test("an address is replaced or deleted only with a second press, which says wha
 test("sites are added, taken off and brought back", { skip: SKIP, timeout: 60_000 }, async () => {
   const world = await newWorld(TEXTS);
   await world.project.ok("POST", "/deliveries", {});
-  const sites = async () => (await world.project.ok("GET", "/sites")).data.map((it) => it.origin);
-  // without a site there is nothing about them
-  const before = await open(world.owner, world.slug, "/delivery");
-  await says(before, "Live");
-  assert.equal(await before.page.locator(".sites").isVisible(), false);
-  await before.close();
-
-  await world.project.ok("POST", "/sites", { origin: "https://old.example" });
   const s = await open(world.owner, world.slug, "/delivery");
   const tile = s.page.getByRole("region", { name: "Sites" });
-  await tile.getByRole("button", { name: "Remove old.example" }).click();
+  const sites = async () => (await world.project.ok("GET", "/sites")).data.map((it) => it.origin);
   await tile.getByText("No site yet.").waitFor();
   assert.match(await tile.locator(".t-sub").innerText(), /hold Alt and press a text to change it/);
   const add = tile.getByRole("button", { name: "Add" });
@@ -572,7 +582,7 @@ test("whoever does not manage the project sees everything and can change nothing
     await s.page.getByRole("button", { name: "Version 1", exact: true }).click();
     await s.page.locator(".past__say").getByText("6 files changed").waitFor();
     const buttons = await s.page.locator(".bar button, .deliveries button").evaluateAll((all) => all.filter((x) => x.getClientRects().length).map((x) => x.getAttribute("aria-label") || x.textContent.trim()));
-    assert.deepEqual(buttons, ["Copy", "Version 1", "Version 2, live", "Copy the code"]);
+    assert.deepEqual(buttons, ["Copy", "Version 1", "Version 2, live", "React", "fetch", "Copy the code"]);
     await s.close();
   }
 });

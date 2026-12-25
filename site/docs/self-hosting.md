@@ -279,6 +279,8 @@ npx wrangler deploy -c cdn/wrangler.jsonc
 
 New and old deliveries show that address from then on. The one at the instance goes on working.
 
+With the [React package](/docs/react), tell your app where texts are edited: `<Locodeck editing="https://<instance>" …>`. The code on the Delivery page has it. Without it, a press on a text opens locodeck.app.
+
 ## Add a status page
 
 The folder `status/` has the status page of the hosted instance: a Worker of its own that tries the website, the API and MCP, the database and AI translation, keeps 90 days and answers programs at `/status.json`. An instance works without it.
