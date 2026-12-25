@@ -54,7 +54,7 @@ The whole code is open under MIT and runs on your own Cloudflare account. Lokali
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Growth |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Placeholders, HTML, links, numbers, spelling and grammar |
 | MCP server | 37 tools, sign in or use a key | Yes, sign in or use a token |
-| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | GPT, Claude and Gemini with context; Google and DeepL |
+| AI translation | Frontier models from Anthropic, OpenAI and Google, built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | GPT, Claude and Gemini with context; Google and DeepL |
 | Self-hosting | MIT, on your Cloudflare account | Not supported |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://status.lokalise.com/) |
 
@@ -65,7 +65,7 @@ Why Growth: Explorer costs $149 a month, billed yearly, with 60,000 processed wo
 - Dozens of translators and reviewers, who are free on its paid plans
 - You need tasks, branching, or plugins for Figma and Jira
 - You need support around the clock, SOC 2 or single sign-on
-- The built-in AI has to be GPT, Claude or Gemini
+- You want Google Translate or DeepL beside AI
 
 ## Moving from Lokalise
 
@@ -94,4 +94,4 @@ Words that are imported or translated for the first time, and changes to a base 
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. Connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
+Yes, on every plan and without a key of your own. One of them has the last word on what Fill writes. You can also connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits.

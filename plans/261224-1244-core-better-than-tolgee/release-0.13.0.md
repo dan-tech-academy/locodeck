@@ -78,6 +78,10 @@ The owner loaded 10 USD. Gemma's drafts were the same for all. The two open sets
 
 The closed set decides, by a rule written down before it was opened: 80 strings, 4 languages, translated once with the default models by the code of this release; three judges, none of them made by the maker of the translations (GLM 5.3, gpt-oss-120b, Gemini 4 Hydrogen), each pair asked twice with the places changed. The new version passes if the mean of the three shares is 70% or more.
 
+The result, run once on 2026-12-25: **68.7%, so the 70% is not reached.** The three judges picked the new version in 65.1% (GLM), 69.4% (gpt-oss) and 71.5% (Gemini) of the 186 pairs that differ, and the old one in 22.3%, 28.0% and 12.0%. The rest was "same". Two pairs have no verdict of Gemini, because the budget of the trial ended. Net, 80, 77 and 110 of the 320 texts got better, and every language gained with every judge. All 320 had their last word from Sonnet, none is empty, the median call took 4.3 seconds, the slowest 7.2, and 1,000 words cost 0.37 USD. Gemma alone had 60.3% on its closed set, with other judges. The set is open from now on.
+
+A text on its own costs more: about 0.003 USD for each language, since the instructions go along with every call. So 1,000 strings of one word, saved one by one, would cost about 3 USD. The daily limits count that too.
+
 ## Before the release
 
 1. Credits, which only the owner can load: the API for it refuses everything but a dashboard session, and PayPal does not work for it. The least is 10 USD.

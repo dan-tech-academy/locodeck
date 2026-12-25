@@ -54,7 +54,7 @@ MIT, on your own Cloudflare account, without a seat limit. Tolgee on your own se
 | [React and Next.js](/docs/react#size) | 6.6 kB | 25.7 kB for the same |
 | [Editing on the page](/docs/in-context-editing) | On your public React site with nothing but your sign-in, or with a script on any page | On your public site with its browser extension, or with its tools for those you let in |
 | MCP server | 37 tools, sign in or use a key | 26 tools, sign in or use a key |
-| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | Claude and GPT models, with descriptions, screenshots and nearby keys |
+| AI translation | Frontier models from Anthropic, OpenAI and Google, built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | Claude and GPT models, with descriptions, screenshots and nearby keys |
 | [Comments](/docs/comments) | On every string, also from the CLI and MCP | On every translation; its MCP tools have none |
 | [Bulk actions](/docs/bulk-actions#change-many-strings) | With undo for 24 hours | Its docs name no undo |
 | [Trash](/docs/bulk-actions#the-trash) | 30 days. A string whose name is taken comes back under another one. | 7 days. Restoring fails while the name is taken. |
@@ -70,7 +70,6 @@ By the year, locodeck costs $378 for 5 people. Tolgee's Translate costs $1,188.
 - 14 people or more: its paid plans have no price for a seat
 - You need branching, or an SDK for Angular, Vue, Svelte, iOS or Android
 - You need an SLA, ISO 27001 or single sign-on
-- The built-in AI has to be Claude or GPT
 
 ## Moving from Tolgee
 
@@ -102,7 +101,7 @@ Only other people. It is for one person, with 20,000 words, one API key for each
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. Connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
+Yes, on every plan and without a key of your own. One of them has the last word on what Fill writes. You can also connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits.
 
 ### Can I host locodeck myself for free?
 

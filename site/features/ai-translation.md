@@ -1,6 +1,6 @@
 ---
 title: AI translation for app strings, ready to review
-description: Fill every missing app string with AI that reads your screenshots, notes and glossary, then approve the drafts. You have 1,000 AI credits to start with.
+description: Fill missing app strings with frontier models from Anthropic, OpenAI and Google that read your screenshots, notes and glossary. 1,000 credits to start.
 heading: Fill the gaps. Then read them.
 label: AI translation
 summary: A first draft for every empty string.
@@ -9,7 +9,7 @@ next: /docs/ai-translation, /features/mcp-server, /features/qa-checks
 art: fill
 ---
 
-AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. It looks at your screenshots, reads what you say about your app and the words of your glossary, and what it writes is a draft for someone to read. A text you approved before is filled from [the memory](/docs/translation-memory) instead, without credits.
+AI translation in locodeck fills every empty string of a language from your base language, with one button or one command. On locodeck.app, a frontier model from Anthropic, OpenAI or Google has the last word on each text, on every plan. It gets what your screenshots show, what you say about your app and the words of your glossary, and what it writes is a draft for someone to read. A text you approved before is filled from [the memory](/docs/translation-memory) instead, without credits.
 
 ## One button, or three lines
 
@@ -46,16 +46,16 @@ The history of a text says which of these were read for it, and which model wrot
 - One way to speak to people in each language, such as "vous" in French, unless your note on the language names another.
 - The language of the region, such as `pt-BR` or `pt-PT`.
 
-In locodeck's own trial on 24 December 2026, with 40 short app texts in 8 languages, the judge, an AI model that did not know which model wrote what, preferred these translations to those of the model used before in 271 of the 280 pairs that differed.
+In locodeck's own trial on 25 December 2026, 80 app texts that nobody had worked with before went into 4 languages, and 186 translations came out different from those of locodeck 0.7.0. Three AI models that did not know which was which preferred the new one in 69% of these pairs on average and the old one in 21%, and saw no difference in the rest.
 
 ## What it does not know
 
 - Your code, and screens that nobody added a screenshot of.
 - Whether it kept to your glossary. Before a text is stored, only a word that is never translated is checked. [The checks](/features/qa-checks) report the others.
 
-## Bring a frontier model
+## Bring your own agent
 
-Connect an agent with a frontier model from Anthropic, OpenAI or Google to [the MCP server](/features/mcp-server). It can look at your code and read all the translations you have, and it uses no AI credits. Read those texts too.
+Connect your agent to [the MCP server](/features/mcp-server). It can look at your code and read all the translations you have, and it uses no AI credits. Read those texts too.
 
 ## What it costs
 
@@ -67,7 +67,7 @@ One AI credit is one source word in one language. "Next bus" into five languages
 | Plus, $9 | 1,000 |
 | Pro, $29 | 10,000 |
 
-The hosted instance also has a [daily limit](/docs/plans-and-limits#rate-limits) of 3,000,000 characters for each account, about 500,000 words, or 200,000 in short texts that it looks at twice. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
+The hosted instance also has a [daily limit](/docs/plans-and-limits#rate-limits) of 3,000,000 characters for each account, and a frontier model has the last word on about 5,000 words of them. After those, the smaller model that writes the drafts goes on alone. Strings that do not fit stay empty, and you can run the command again the next day. [Prices](/pricing) has the credit packs.
 
 ## Questions
 
@@ -85,4 +85,4 @@ No. Fill and `locodeck translate` skip every string that has a text.
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. Connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server): it reads your code and your strings, writes the translations and uses no AI credits. The Fill button uses the built-in AI.
+Yes. They have the last word on what Fill writes on locodeck.app, and you need no key or account with any of them. You can also connect your own agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server): it reads your code too and uses no AI credits.

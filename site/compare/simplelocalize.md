@@ -52,7 +52,7 @@ Bulk actions have an undo for 24 hours, and deleted strings wait 30 days in the 
 | [Translation memory](/docs/translation-memory) | Every plan, over all your projects, with TMX files in and out | From Team |
 | In-context editing | [React package](/docs/react) or a script, in any browser | Chrome extension; an older script still works |
 | MCP server | 37 tools, sign in or use a key | Every plan, sign in or use a key |
-| AI translation | Built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary. Frontier models from Anthropic, OpenAI and Google work on your strings over MCP. | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
+| AI translation | Frontier models from Anthropic, OpenAI and Google, built in on every plan, with your screenshots, descriptions, nearby keys, notes and glossary | Its own AI, OpenAI, Claude, Gemini, DeepL and more, with context |
 | Open source | All of it, under MIT | Tools such as the CLI and the MCP server |
 | Self-hosting | On your Cloudflare account, for any number of people | None found in its docs |
 | [Status page](/docs/support#see-whether-it-is-up) | Checked every minute | [Yes](https://simplelocalize.statuspage.io/) |
@@ -64,7 +64,7 @@ SimpleLocalize counts keys, and locodeck words in every language. The prices tak
 - 4 languages or more, or long texts: a key costs the same in 2 languages or in 20, so 100,000 words in 10 languages cost 5 people $15 a month
 - You want snapshots that bring back one project
 - You need its plugins for Figma, Shopify, VS Code or IntelliJ
-- The built-in AI has to be a model you choose
+- You want to choose the AI model yourself
 
 ## Moving from SimpleLocalize
 
@@ -92,4 +92,4 @@ Tools such as its CLI and its MCP server are, and the platform is not. locodeck 
 
 ### Can I use frontier models from Anthropic, OpenAI or Google?
 
-Yes. Connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits. The Fill button uses the built-in AI, which every plan has.
+Yes, on every plan and without a key of your own. One of them has the last word on what Fill writes. You can also connect your agent, such as Claude, ChatGPT or Gemini CLI, to [the MCP server](/features/mcp-server), and it writes and checks translations without using AI credits.

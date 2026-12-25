@@ -95,6 +95,7 @@ These hold on every plan and protect the instance.
 | Database rows written | 1,000,000 a day | The whole instance |
 | AI translation | 3,000,000 characters of base text a day, about 500,000 words. Each language counts them again. What AI reads for spelling and grammar counts here as well. What AI reads beyond the texts counts where it is much more: a short text that it looks at again with pictures, near strings or the memory comes to about two and a half times its characters. A new picture counts as 150. | The account that owns the project |
 | AI translation | 6,000,000 characters of base text a day | The whole instance |
+| The last word of a [frontier model](/docs/ai-translation#what-you-get) | 80% of the two limits above, where it counts by its price: about 5,000 words a day for an account and 10,000 for the instance, in runs of many texts. After those, the smaller model goes on alone. | The same |
 | Sign-in attempts of any kind, setting a new password, deleting an account | 10 a minute | Your network address |
 | Sign-ups | 5 a minute | Your network address |
 | Login codes asked for | 5 a minute and 20 in 24 hours | Your network address |

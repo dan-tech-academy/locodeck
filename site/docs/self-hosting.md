@@ -95,6 +95,8 @@ Version 0.11.0 brings [deliveries](/docs/delivery). `0022_deliveries.sql` only a
 
 Version 0.12.0 brings the [React package](/docs/react). There is no migration and no new setting.
 
+Version 0.13.0 can [give a frontier model the last word](#give-a-frontier-model-the-last-word) on translations. There is no migration, and nothing changes until you turn that on, but for one default: `ACCOUNT_MT_DAILY_CHAR_LIMIT` goes from 600,000 to 3,000,000.
+
 > Another migration goes after the deploy too. `0013_drop_admin_and_enterprise.sql` removes columns that the code before it reads, so if your instance does not have it yet, deploy first and apply the migrations after.
 
 That migration ended the former Enterprise plan and instance admins. An Enterprise account without a live Polar subscription moved to Free. One with a live subscription moved to Pro, until Polar's next event about it says which plan it is on. Its credits were capped at the new plan's allowance, and credits an admin had granted stayed as purchased credits.
@@ -227,7 +229,9 @@ To choose others, or another order, name them with these two prices from Cloudfl
 
 - Take only models whose page there says that they support Zero Data Retention, and from OpenAI only GPT-5.6 or later, since locodeck cannot turn off the cache of older ones. A model without a price, or of another maker, is left out, and the Worker's logs say so.
 - The privacy page names the makers of your models, and the [history](/docs/review-and-qa#history) of a text names the model that had the last word.
-- When the credits run out, or a spending cap of the gateway is reached, even one for a single model, translation goes on with Gemma alone, and the logs say which model `did not look at` how many translations. AI Gateway can also load credits by itself when few are left.
+- When the credits run out, or a cap of the gateway is reached, even one for a single model, translation goes on with Gemma alone, and the logs say which model `did not look at` how many translations. AI Gateway can also load credits by itself when few are left.
+- In a trial with short texts on 25 December 2026, 1,000 words cost $0.32 to $0.39 with the first of these models, $0.21 with the second and $0.43 with the third. A text that is saved on its own costs about $0.003 for each language, because the instructions go along with every call.
+- To cap what they spend in the gateway too, set a spend limit or a policy there. Translation goes on with Gemma once it is reached.
 - Cloudflare adds 5% when you load credits. The [daily limits](#set-the-daily-limits) count each model by its price. From 80% of a limit on, Gemma works alone. A call to one of these three holds the most it can cost until it has its answer: about 50,000 characters for one word, and up to 300,000 for many long texts. So under a limit of 100,000 they seldom get to work.
 - To turn them off, remove `AI_GATEWAY` and deploy.
 

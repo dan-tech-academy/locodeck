@@ -64,5 +64,5 @@ italics, nested lists or `#` headings. The tests refuse them.
 - No em dashes, no exclamation marks, no words such as seamless, powerful, effortless, robust, unlock or supercharge.
 - The name is written locodeck, in lower case, also at the start of a sentence.
 - Every claim about locodeck is true of the code in this repository. Every claim about another product has its source on the page. Whose AI translates better was never measured, so no page says it.
-- No page names the model of the built-in AI, since it can change: write "built-in AI". "Frontier models from Anthropic, OpenAI and Google" are what an agent brings over MCP, as long as the built-in AI is none of them. Self-hosting names models, because whoever hosts sets and pays for them.
+- No page names a model of the built-in AI, since it can change: write "a frontier model from Anthropic, OpenAI or Google". That is true of locodeck.app, which has them turned on, and not of every instance, so say "on locodeck.app". Self-hosting names models, because whoever hosts sets and pays for them.
 - Numbers, limits and prices as they are: Free 20,000 words, Plus $9 and Pro $29 a month for one person.
