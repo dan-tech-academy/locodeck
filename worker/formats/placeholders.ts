@@ -169,6 +169,8 @@ export const sameText = (notation: Notation | null, a: string, b: string, counte
 // languages only, and there it can mean other numbers too, so elsewhere it is ICU's =0.
 const hasZero = (language: string) => formsOf(language).cardinal.has("zero");
 const isOnlyOne = (language: string) => formsOf(language).cardinal.get("one")?.join() === "1";
+// In Latvian "zero" is also for 10, 11 and 20
+const isOnlyZero = (language: string) => !hasZero(language) || formsOf(language).cardinal.get("zero")!.join() === "0";
 
 export function pluralFrom(notation: Notation, forms: Map<string, string>, language: string, ordinal = false): string {
   const cases = [...forms].map(([name, text]): [string, string] => [name === "zero" && !ordinal && !hasZero(language) ? "=0" : name, toIcu(notation, text, true)]);
@@ -185,7 +187,7 @@ export function pluralTo(notation: Notation, message: string, language: string, 
   const rename = new RegExp(`\\{\\s*${plural.name}\\s*(?=[,}])`, "g");
   for (const [name, form] of plural.forms) {
     if (plural.name !== "count" && /\{\s*count\s*[,}]/.test(message)) throw new Unfit(`counts by ${plural.name} and has a {count} beside it, which ${platform} counts by`);
-    const exact = plural.ordinal ? null : name === "=0" ? "zero" : name === "=1" && isOnlyOne(language) ? "one" : null;
+    const exact = plural.ordinal ? null : name === "=0" && isOnlyZero(language) ? "zero" : name === "=1" && isOnlyOne(language) ? "one" : null;
     if (name.startsWith("=") && !exact) throw new Unfit(`has a case for ${name}, which ${platform} has no place for`);
     // of =1 and one, or =0 and zero, the exact one is what people see
     if (!exact && plural.forms.has({ zero: "=0", one: "=1" }[name] ?? "")) {

@@ -1,6 +1,6 @@
 # The core, better than Tolgee: 0.8.0 to 0.11.0
 
-Status: in progress. 0.8.0 and 0.9.0 are live, 0.10.0 is under review
+Status: in progress. 0.8.0 and 0.9.0 are live, 0.10.0 is being released, 0.11.0 is under review
 
 Objective: ten features that a small app team uses daily, each better than Tolgee's at a point that anybody can check against Tolgee's docs, live on https://locodeck.app in four releases. The preview the owner confirmed is [reports/261224-1225-advise-better-than-tolgee-preview.html](../reports/261224-1225-advise-better-than-tolgee-preview.html).
 

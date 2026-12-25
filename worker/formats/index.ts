@@ -63,6 +63,8 @@ export type WriteOptions = {
   deleted?: Deleted;
 };
 
+export type IsPlural = (key: string) => boolean;
+
 export type FileFormat = {
   id: FormatId;
   // without a dot
@@ -77,8 +79,9 @@ export type FileFormat = {
   contents: ((data: FileData) => Promise<Contents>) | null;
   // The strings of a file in one language. `base` is the project's base language: a file of it can have its
   // texts in another place. What the project cannot take is in `unread` with the reason. The formats that
-  // were here first are read as a whole or not at all: there one broken text refuses the file.
-  read: (data: FileData, language: string, base?: string) => Promise<FileStrings>;
+  // were here first are read as a whole or not at all: there one broken text refuses the file. `isPlural` tells
+  // the plurals of the project where one form alone does not say that it is one (mayBePlurals).
+  read: (data: FileData, language: string, base?: string, isPlural?: IsPlural) => Promise<FileStrings>;
   // `data` is the file that is there, in which only what differs changes, or null for a new one. `strings`
   // are all of the project, also those without a text in these languages, so that a text which is gone from
   // the project goes from the file. `languages` is one tag or a list: a table has a column for each of a
@@ -133,7 +136,7 @@ function namingBroken({ entries, unread, has }: FileStrings): FileStrings {
 // ---------- formats with one language in a file ----------
 
 type OneLanguage = {
-  read: (data: string, language: string, base: string) => FileStrings;
+  read: (data: string, language: string, base: string, isPlural?: IsPlural) => FileStrings;
   write: (data: string | null, task: Task) => WrittenFile;
   // which strings a file of the base language has, where `read` asks more of a file than that
   namesIn?: (data: string) => (key: string) => boolean;
@@ -178,7 +181,7 @@ function oneLanguage(id: FormatId, extension: string, contentType: string, { rea
     binary: false,
     holds: "one",
     contents: null,
-    read: async (data, language, base = language) => read(textOf(data, id), language, base),
+    read: async (data, language, base = language, isPlural) => read(textOf(data, id), language, base, isPlural),
     async write(data, all, languages, base, { source = null, deleted = [] } = {}) {
       const language = onlyOne(id, languages);
       const text = data === null ? null : textOf(data, id);
@@ -279,7 +282,7 @@ const YAML_TYPE = "application/yaml";
 const LIST: FileFormat[] = [
   whole(oneLanguage("json", "json", JSON_TYPE, json("json"))),
   whole(oneLanguage("flat-json", "json", JSON_TYPE, json("flat-json"))),
-  oneLanguage("i18next", "json", JSON_TYPE, { read: readI18next, write: (data, task) => writeJsonFile("i18next", data, task) }),
+  oneLanguage("i18next", "json", JSON_TYPE, { read: (data, language, base, isPlural) => readI18next(data, language, isPlural), write: (data, task) => writeJsonFile("i18next", data, task) }),
   oneLanguage("yaml", "yaml", YAML_TYPE, yaml("yaml")),
   oneLanguage("flat-yaml", "yaml", YAML_TYPE, yaml("flat-yaml")),
   oneLanguage("rails-yaml", "yml", YAML_TYPE, yaml("rails-yaml")),
@@ -342,13 +345,18 @@ export const hasOwnWords = ({ id }: FileFormat): boolean => !AS_THEY_STAND.has(i
 // Of some texts of the project, the keys of those that the file has already, though it reads as another text:
 // {n, plural, other {# files}} comes back as {count, plural, other {# files}}. They are written into the file,
 // and nothing that is read from it may change by that.
-export async function sameInFile(format: FileFormat, data: FileData, { entries }: FileStrings, texts: ReadonlyMap<string, string>, language: string, base: string): Promise<Set<string>> {
+export async function sameInFile(format: FileFormat, data: FileData, { entries }: FileStrings, texts: ReadonlyMap<string, string>, language: string, base: string, isPlural?: IsPlural): Promise<Set<string>> {
   const strings = [...texts].map(([key, text]) => ({ key, texts: { [language]: text } }));
   const written = await format.write(data, strings, language, base);
   const leftOut = new Set(written.leftOut.map(({ key }) => key));
-  const now = new Map((await format.read(written.data, language, base)).entries.map(({ key, text }) => [key, text]));
+  const now = new Map((await format.read(written.data, language, base, isPlural)).entries.map(({ key, text }) => [key, text]));
   return new Set(entries.filter(({ key, text }) => texts.has(key) && !leftOut.has(key) && now.get(key) === text).map(({ key }) => key));
 }
+
+// A file of i18next with files_other alone does not say whether that is the plural files or a string of its own.
+// These are the keys that would be plurals.
+export const mayBePlurals = ({ id }: FileFormat, { entries }: FileStrings): string[] =>
+  id === "i18next" ? entries.flatMap(({ key }) => (key.length > 6 && key.endsWith("_other") ? [key.slice(0, -6)] : [])) : [];
 
 // ---------- base64 ----------
 

@@ -259,6 +259,57 @@ test("i18next: files that were pushed as JSON before stay the same with every pu
   assert.equal(app.read("locales/en.json"), file("file", "documents"));
 });
 
+test("i18next: a translation keeps its texts where only the base language was pushed as i18next, and goes with the old strings", async () => {
+  const p = await project("cli-i18next-half");
+  const file = (one, other, hi) => `{\n  "files_one": "{{count}} ${one}",\n  "files_other": "{{count}} ${other}",\n  "hi": "${hi}"\n}\n`;
+  const app = folder(p, { "locales/en.json": file("file", "files", "Hi"), "locales/vi.json": file("tệp", "tệp", "Chào") });
+  await app.works("push", "--format", "json");
+  await app.works("push", "--format", "i18next", "--lang", "en");
+  await app.works("pull", "--format", "i18next");
+  assert.equal(app.read("locales/vi.json"), file("tệp", "tệp", "Chào"));
+  await app.works("push", "--format", "i18next");
+  for (const key of ["files_one", "files_other"]) await p.remove(key);
+  for (let time = 0; time < 2; time++) await app.works("pull", "--format", "i18next");
+  assert.deepEqual([Object.keys(JSON.parse(app.read("locales/en.json"))), JSON.parse(app.read("locales/vi.json")).files_other], [["files_one", "files_other", "hi"], "{{count}} tệp"]);
+});
+
+test("i18next: one form alone is the plural that the project has", async () => {
+  const p = await project("cli-i18next-alone");
+  const app = folder(p, { "locales/en.json": '{\n  "item_one": "An item",\n  "item_other": "Items",\n  "item_title": "Title"\n}\n', "locales/vi.json": '{\n  "item_other": "Mục",\n  "item_title": "Tiêu đề"\n}\n' });
+  await app.works("push", "--format", "i18next");
+  assert.deepEqual(await p.texts("vi"), { item: "{count, plural, other {Mục}}", item_title: "Tiêu đề" });
+  // and the text that says the same stays as somebody wrote it
+  await p.set("vi", { item: "Mục" });
+  await app.works("pull", "--format", "i18next");
+  const { results } = await app.works("push", "--format", "i18next");
+  assert.deepEqual([results.map((r) => r.created_keys + r.updated), (await p.texts("vi")).item], [[0, 0], "Mục"]);
+  assert.equal(JSON.parse(app.read("locales/vi.json")).item_other, "Mục");
+});
+
+test("i18next: a select and an ordinal are no plural that one form alone could belong to", async () => {
+  const p = await project("cli-i18next-select");
+  const [title, day] = ["{gender, select, male {Mr} other {Mx}}", "{count, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}"];
+  await p.set("en", { title, day });
+  const data = '{\n  "title_male": "Mr",\n  "title_other": "Mx",\n  "day_other": "Another day"\n}\n';
+  const app = folder(p, { "locales/en.json": data });
+  await app.works("push", "--format", "i18next", "--lang", "en");
+  assert.deepEqual(await p.texts("en"), { title, day, title_male: "Mr", title_other: "Mx", day_other: "Another day" });
+});
+
+test("i18next: a pull of a part takes no plural out of the files once the old strings are deleted", async () => {
+  const p = await project("cli-i18next-part");
+  const file = (one, other, hi) => `{\n  "files_one": "{{count}} ${one}",\n  "files_other": "{{count}} ${other}",\n  "hi": "${hi}"\n}\n`;
+  const [en, vi] = [file("file", "files", "Hi"), file("tệp", "tệp", "Chào")];
+  const app = folder(p, { "locales/en.json": en, "locales/vi.json": vi });
+  for (const format of ["json", "i18next"]) await app.works("push", "--format", format);
+  for (const key of ["files_one", "files_other"]) await p.remove(key);
+  await api(`/v1/projects/${p.slug}/keys/hi`, { method: "PATCH", body: { tags: ["app"] } });
+  for (const only of [["--tag", "app"], []]) {
+    await app.works("pull", "--format", "i18next", ...only);
+    assert.deepEqual([app.read("locales/en.json"), app.read("locales/vi.json")], [en, vi]);
+  }
+});
+
 test("i18next: the files of other namespaces, and one file for each language", async () => {
   const p = await project("cli-i18next-names");
   // the name that i18next itself gives a namespace when the app names none

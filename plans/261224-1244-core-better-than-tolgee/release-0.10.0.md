@@ -1,6 +1,6 @@
 # 0.10.0: comments, notifications, every file format
 
-Status: the core of the formats is written ([formats.md](formats.md)), the server of comments and notifications in progress. Part of [plan.md](plan.md).
+Status: finished and reviewed, being released. Part of [plan.md](plan.md), with the formats in [formats.md](formats.md).
 
 ## Done means
 

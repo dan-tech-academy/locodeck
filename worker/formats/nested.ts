@@ -60,9 +60,16 @@ const ORDINAL_END = "_ordinal";
 const MAX_TEXT = 200_000;
 const AGAIN = "is in the file more than once, and the last one counts";
 
-// `isKey` tells which keys the project has, and `stems` how the names of the forms of its plurals begin. A
-// plural and a string whose name ends in _other look alike, and there they settle which one this is.
-function stringsOf(root: Value, dialect: Dialect, language: string, isKey: (key: string) => boolean = () => false, stems: ReadonlyMap<string, string> = new Map()): Strings {
+// What the project says of its strings. A plural and strings with the names of its forms look alike, files_other
+// or other in the group files, and this settles which one stands there.
+type Known = {
+  isKey: (key: string) => boolean;
+  // the plurals with a text in the language, by how the names of their forms begin
+  stems: ReadonlyMap<string, string>;
+};
+const NOTHING: Known = { isKey: () => false, stems: new Map() };
+
+function stringsOf(root: Value, dialect: Dialect, language: string, { isKey, stems }: Known = NOTHING): Strings {
   const { notation } = dialect;
   const units = new Map<string, Unit>();
   const reasons = new Map<string, string>();
@@ -103,14 +110,25 @@ function stringsOf(root: Value, dialect: Dialect, language: string, isKey: (key:
       found.get(base)!.set(category, { value: member.value, member });
     }
     const all = new Map<string, { key: string; kind: Unit["kind"]; parts: Map<string, Part> }>();
+    let sorted: string[] | undefined;
+    // Whether another name than `base`_other begins like it. In order they stand together.
+    const hasBeside = (base: string): boolean => {
+      sorted ??= [...names.keys()].sort();
+      let [low, high] = [0, sorted.length];
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (sorted[middle] < `${base}_`) low = middle + 1;
+        else high = middle;
+      }
+      return sorted.slice(low, low + 2).some((name) => name.startsWith(`${base}_`) && name !== `${base}_other`);
+    };
     const isPlural = (base: string, parts: Map<string, Part>): boolean => {
       const other = parts.get("other")?.value.text;
       if (other === undefined || [...parts.values()].some((part) => part.value.text === undefined)) return false;
       if (isKey(`${prefix}${base}_other`) && !stems.has(prefix + base)) return false;
       if (parts.size > 1 || base.endsWith(ORDINAL_END) || isKey(prefix + base) || /\{\{-?\s*count\b/.test(other)) return true;
       // Alone it is a plural in a language with one form, unless it is the last of a row: reason_spam, reason_other
-      const beside = [...names.keys()].some((name) => name.startsWith(`${base}_`) && name !== `${base}_other`);
-      return !beside && [...formsOf(language).cardinal.keys()].join() === "other";
+      return [...formsOf(language).cardinal.keys()].join() === "other" && !hasBeside(base);
     };
     const taken = (name: string) => names.get(name)?.value.text !== undefined;
     for (const [base, parts] of found) {
@@ -132,7 +150,7 @@ function stringsOf(root: Value, dialect: Dialect, language: string, isKey: (key:
   const isPluralGroup = (key: string, members: Member[]) =>
     members.some((m) => m.name === "other") &&
     members.every((m) => QUANTITIES.includes(m.name) && m.value.text !== undefined) &&
-    !(isKey(`${key}.other`) && !isKey(key));
+    !(isKey(`${key}.other`) && !stems.has(key));
 
   const visit = (value: Value, key: string, member: Member | null, group: Value, inList: boolean) => {
     known.add(key);
@@ -164,8 +182,9 @@ function stringsOf(root: Value, dialect: Dialect, language: string, isKey: (key:
   return { units, reasons, known, places };
 }
 
-export function readNested(root: Value, dialect: Dialect, language: string): FileStrings {
-  const { units, reasons, known } = stringsOf(root, dialect, language);
+/** `isPlural` tells the plurals of the project: files_other alone is one of them, or a string of its own. */
+export function readNested(root: Value, dialect: Dialect, language: string, isPlural = NOTHING.isKey): FileStrings {
+  const { units, reasons, known } = stringsOf(root, dialect, language, { ...NOTHING, isKey: isPlural });
   return {
     entries: [...units.values()].map(({ key, text }) => ({ key, text })),
     unread: [...reasons].map(([key, reason]) => ({ key, reason })),
@@ -187,15 +206,18 @@ function allForms(forms: ReadonlyMap<string, string>, language: string, ordinal:
 // How the names of the forms begin, up to _one and _other
 const stemOf = (key: string, ordinal: boolean) => (ordinal && !key.endsWith(ORDINAL_END) ? key + ORDINAL_END : key);
 
-// The plurals of the project by their stems. One that the file has no place for is none here.
-function stemsOf(notation: Notation, { strings, language, base }: Task): Map<string, string> {
+// The plurals that the file is to have, by their stems: without a text in its language there is none, and what
+// stands under the names of the forms belongs to other strings. One that the file has no place for is none here.
+function stemsOf({ notation, plurals }: Dialect, { strings, language, base }: Task): Map<string, string> {
   const stems = new Map<string, string>();
+  if (!notation || !plurals) return stems;
+  const byName = plurals === "names";
   for (const [key, texts] of strings) {
     const [text, source] = [texts[language] ?? "", texts[base] ?? ""];
-    if (!hasCases(source || text)) continue;
+    if (!text || !hasCases(source || text)) continue;
     try {
-      const plural = pluralTo(notation, text, language, true) ?? pluralTo(notation, source, base, true);
-      if (plural) stems.set(stemOf(key, plural.ordinal), key);
+      const plural = pluralTo(notation, text, language, byName) ?? pluralTo(notation, source, base, byName);
+      if (plural) stems.set(byName ? stemOf(key, plural.ordinal) : key, key);
     } catch (e) {
       reasonOf(e);
     }
@@ -213,8 +235,9 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
   if (dialect.flat && root.members!.some((m) => m.value.members?.length)) {
     throw err(400, "validation", "data has groups of strings, and this format has none. Name the format that has them, or take the file away to begin a new one");
   }
-  const stems = notation && dialect.plurals === "names" ? stemsOf(notation, task) : new Map<string, string>();
-  const { units, reasons, known, places } = stringsOf(root, dialect, language, (key) => strings.has(key), stems);
+  const stems = stemsOf(dialect, task);
+  const isKey = (key: string) => strings.has(key);
+  const { units, reasons, known, places } = stringsOf(root, dialect, language, { isKey, stems });
   const changes: Changes = { texts: new Map(), gone: new Set(), added: [], appended: [] };
   const leftOut: LeftOut[] = [];
   const leave = (key: string, reason: string) => leftOut.push({ key, language, reason });
@@ -303,7 +326,8 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
     if (!byName.has(group)) byName.set(group, new Map((group.members ?? []).map((m) => [m.name, m])));
     return byName.get(group)!;
   };
-  const isGroup = (value: Value) => value.members !== undefined || value.empty === true;
+  // an empty place that got a text is none any more
+  const isGroup = (value: Value) => value.members !== undefined || (value.empty === true && !changes.texts.has(value));
   // The group or list of the file that a key belongs into, and what is left of the key there
   const placeOf = (key: string): { at: Value; rest: string } => {
     let at = root;
@@ -341,8 +365,8 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
     const text = textIn(task, key);
     if (!text || units.has(key)) continue;
     try {
-      const plural = stems.get(PLURAL_NAME.exec(key)?.[1] ?? "");
-      if (plural !== undefined) throw new Unfit(`is a string of its own here and a form of the plural ${plural} in the file. Delete one of the two`);
+      const plural = dialect.plurals === "names" ? stems.get(PLURAL_NAME.exec(key)?.[1] ?? "") : undefined;
+      if (plural !== undefined) throw new Unfit(`is a string of its own here and has the name of a form of the plural ${plural}. Delete one of the two`);
       const inFile = places.get(key);
       if (known.has(key) && !(inFile?.empty && !inFile.shared && !reasons.get(key)?.startsWith(AGAIN))) throw new Unfit(reasons.get(key) ?? "is a group of other strings in the file");
       const list = [...key.matchAll(INDEX)].map((m) => key.slice(0, m.index)).find((name) => lists.get(name)?.missing !== undefined);
@@ -357,9 +381,12 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
       if (own && source && !hasCases(source)) throw new Unfit(`is a plural, and one text in ${base}`);
       const counted = own || (notation && hasCases(source) ? pluralTo(notation, source, base, dialect.plurals === "names") : null);
       let forms: Map<string, string> | null = null;
+      // the names that count as its forms when the file is read again, also those that the language has no use for
+      let formNames: string[] = [];
       if (counted) {
         const all = allForms(own ? own.forms : new Map([["other", notation!.write(text, true)]]), language, counted.ordinal);
         const stem = `${stemOf(key, counted.ordinal).slice(key.length)}_`;
+        if (dialect.plurals === "names") formNames = QUANTITIES.map((name) => stem + name);
         if (dialect.plurals === "names" && key.endsWith("]") && lists.has(key.slice(0, key.lastIndexOf("[")))) throw new Unfit(`is a plural in a list, which ${platform} has no place for`);
         if (dialect.plurals === "group" && groups.has(key)) throw new Unfit(`is a plural and the beginning of other keys, which ${platform} has no place for`);
         forms = new Map(inOrder(all.keys()).map((name) => [dialect.plurals === "group" ? name : stem + name, all.get(name)!]));
@@ -367,7 +394,7 @@ export function changesFor(root: Value, dialect: Dialect, task: Task): { changes
       if (inFile?.empty && !forms) changes.texts.set(inFile, written(text));
       else {
         const { at, rest } = inFile?.empty && dialect.plurals === "group" ? { at: inFile, rest: "" } : placeOf(key);
-        const held = [...(dialect.plurals === "names" && forms ? forms.keys() : [])].map((name) => namesOf(at).get(rest + name)).find((member) => member && !changes.gone.has(member));
+        const held = formNames.map((name) => namesOf(at).get(rest + name)).find((member) => member && !changes.gone.has(member));
         if (held) throw new Unfit(`is a plural, and its form ${held.name} is a string of its own in the file`);
         const entry = { key, rest, text: forms ? "" : written(text), forms };
         if (!fresh.has(at)) fresh.set(at, []);
@@ -472,7 +499,7 @@ function pathOf(rest: string, kindOf: (name: string, isFirst: boolean) => "text"
 // The groups and lists for the keys that are new to one group of a file
 function grow(entries: Entry[], inGroup: boolean, kindOf: (name: string) => "text" | "list" | "group"): [string, Fresh][] {
   const root: Branch = { list: false, inner: new Map() };
-  const texts = new Set(entries.map((entry) => entry.rest));
+  const texts = new Set(entries.flatMap(({ rest, forms }) => [rest, ...(forms && !inGroup ? [...forms.keys()].map((name) => rest + name) : [])]));
   for (const { rest, text, forms } of entries) {
     // only the names of the group itself can be taken by what the file has
     const path = pathOf(rest, (name, isFirst) => (texts.has(name) ? "text" : isFirst || kindOf(name) === "list" ? kindOf(name) : "group"));

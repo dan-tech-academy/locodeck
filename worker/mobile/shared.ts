@@ -156,4 +156,14 @@ export function pluralOf(text: string, count: string, platform: string, { ordina
   return { name, ordinal: kind === "selectordinal", forms };
 }
 
+/** Whether a text is a plural by number, and not an ordinal or a select. */
+export function isPluralText(text: string): boolean {
+  try {
+    return pluralOf(text, "#", "an app", { exact: true }) !== null;
+  } catch (e) {
+    reasonOf(e);
+    return false;
+  }
+}
+
 export const pluralForms = (text: string, count: string, platform: string): Map<string, string> | null => pluralOf(text, count, platform)?.forms ?? null;
