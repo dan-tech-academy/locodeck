@@ -201,20 +201,6 @@
    }
   ]
  },
- "/docs/react": {
-  "palette": "sky",
-  "label": "Docs, React and Next.js",
-  "heading": "Your live site is the editor.",
-  "shapes": [
-   {
-    "shape": "gem",
-    "size": 430,
-    "right": -10,
-    "top": 100,
-    "icon": "plug"
-   }
-  ]
- },
  "/docs/rest-api": {
   "palette": "sky",
   "label": "Docs, REST API",

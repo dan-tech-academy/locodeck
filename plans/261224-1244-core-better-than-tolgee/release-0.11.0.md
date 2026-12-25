@@ -1,6 +1,10 @@
 # 0.11.0: strings delivered to the app, the React package, the comparison
 
-Status: built, not released. Part of [plan.md](plan.md). Open: the whole suite, the review, npm. Checked on 2026-12-25 in an app with Next.js 16.5.3 built for production, against a delivery of a local instance: the texts are in the HTML of the server, a change showed there after 59 seconds without a new build, and a text was changed on the page after a sign-in. `packages/react/EDITING.md` is the contract for editing on a page.
+Status: the delivery is being released as 0.11.0. The React package waits for npm and goes out as 0.12.0. Part of [plan.md](plan.md).
+
+The package, its page in the docs, its lines in the comparison and its code on the Delivery page are done and reviewed. They were taken out in one commit, "hold back the React package until it is on npm", since nobody can install it yet: the organization `@locodeck` and its token come from the owner. Then: run the workflow `npm`, revert that commit, release. What a site needs for editing in place (`/sites`, `/edit`) is in 0.11.0 already, and the Delivery page shows sites only where one is on the list.
+
+Checked on 2026-12-25 in an app with Next.js 16.5.3 built for production, against a delivery of a local instance: the texts are in the HTML of the server, a change showed there after 59 seconds without a new build, and a text was changed on the page after a sign-in. `packages/react/EDITING.md` is the contract for editing on a page.
 
 ## Done means
 

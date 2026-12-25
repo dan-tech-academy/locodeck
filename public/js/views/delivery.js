@@ -4,7 +4,6 @@
 import { api, enc, projectPath } from "../api.js";
 import { may } from "../rights.js";
 import { baseLanguage } from "../session.js";
-import { origin } from "../snippets.js";
 import { el, fmtBytes, fmtDay, fmtNumber, fmtRelative, hostOf, html, nextId, plural, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel, wave } from "../ui/look.js";
@@ -21,8 +20,6 @@ import { byWhom, messageBack } from "./undo.js";
 const SHOWN_LANGUAGES = 12;
 const SHOWN_VERSIONS = 10;
 const PUBLIC = "Everybody who has the address can read these texts.";
-// where @locodeck/react opens a text, unless its code names another instance
-const HOSTED = "https://locodeck.app";
 // what the first address is called
 const FIRST_NAME = "Website";
 
@@ -54,23 +51,6 @@ export function snippetsOf(delivery, project) {
     name: "fetch",
     code: `const answer = await fetch(\n  "${folder}${enc(language)}.${delivery.extension}",\n);\nconst texts = await answer.${isJson ? "json" : "text"}();`,
   };
-  const react = {
-    id: "react",
-    name: "React",
-    code: `import { Locodeck, useT } from "@locodeck/react";
-
-function Pay() {
-  const t = useT(${namespace ? JSON.stringify(namespace) : ""});
-  return <button>{t("pay_button")}</button>;
-}
-
-<Locodeck
-  from="${delivery.url}"
-  language="${language}"${fallback ? `\n  fallback="${fallback}"` : ""}${origin() === HOSTED ? "" : `\n  editing="${origin()}"`}
->
-  <Pay />
-</Locodeck>`,
-  };
   const i18next = {
     id: "i18next",
     name: "i18next",
@@ -85,7 +65,7 @@ i18next.use(HttpBackend).init({
 });`,
   };
   if (delivery.format === "i18next") return [i18next, plain];
-  return isJson ? [react, plain] : [plain];
+  return [plain];
 }
 
 /** The address of a site as somebody types it. Without a scheme it gets the one that goes with it. */
@@ -574,8 +554,8 @@ export async function render(ctx) {
     }
     list.hidden = !next.length;
     if (opener) opener.hidden = !next.length;
-    // what the sites are for begins with an address
-    $(".sites").hidden = !next.length && !sites.length;
+    // what they are for needs a package that is not on npm yet, so whoever has none is not asked for one
+    $(".sites").hidden = !sites.length;
     const first = $("[data-first]");
     if (next.length) first.replaceChildren();
     else if (!first.firstElementChild) {
