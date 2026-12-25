@@ -3,6 +3,7 @@
 
 import { Hono } from "hono";
 import { requireScope, type Actor } from "../auth.ts";
+import { commentsFilter } from "../comments.ts";
 import { getBaseLanguage, getKey, getLanguage, getProjectForActor, type Language } from "../core.ts";
 import { after, findNames, keysWhere, namesField } from "../filters.ts";
 import { Checker, codeField, keptDetail, type Listed, type Stored } from "../findings.ts";
@@ -69,6 +70,8 @@ qaRoutes.get("/:slug/qa", async (c) => {
   const where = keysWhere(project.id, {
     namespace: url.searchParams.get("namespace"),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
+    languages: [target.id],
   });
   // a gap is a finding too, and a language with many of them would leave no room for the others
   const there = url.searchParams.get("missing") === "0" ? sql`tt.text <> ''` : sql`true`;
@@ -271,6 +274,8 @@ qaRoutes.post("/:slug/qa/read", async (c) => {
   const where = keysWhere(project.id, {
     namespace: optString(body, "namespace", 200) || null,
     tag: parseTagFilter(optString(body, "tag")),
+    comments: commentsFilter(a, optString(body, "comments", 20)),
+    languages: [language.id],
     ids: names ? (await findNames(db, project.id, names)).ids : undefined,
   });
   // what all of it would cost, whatever fits into one request

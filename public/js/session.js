@@ -5,6 +5,9 @@ import { api, getToken, setToken, projectPath, ApiError } from "./api.js";
 const LAST_PROJECT_KEY = "locodeck_last_project";
 const SHOWN_KEY = "locodeck_shown_languages";
 const PAYING_KEY = "locodeck_paying";
+const COMMENTS_KEY = "locodeck_comments";
+// more comments than this nobody has begun and means to send
+const MOST_COMMENTS = 50;
 const PROJECT_TTL = 30_000;
 
 let mePromise = null;
@@ -26,12 +29,17 @@ function emit() {
 
 export function getMe() {
   if (!mePromise) {
-    mePromise = api("/v1/me")
-      .then((r) => r.user)
+    const request = api("/v1/me")
+      .then(({ user }) => {
+        // somebody can have signed in since this was asked
+        if (mePromise === request) forgetCommentsOfOthers(user.id);
+        return user;
+      })
       .catch((e) => {
         mePromise = null;
         throw e;
       });
+    mePromise = request;
   }
   return mePromise;
 }
@@ -193,6 +201,50 @@ export function setShownLanguages(slug, tags) {
   localStorage.setItem(SHOWN_KEY, JSON.stringify({ ...shownByProject(), [slug]: tags }));
 }
 
+// Comments that were typed and not sent, by an id of the place where each was typed. They stay in the browser
+// for the person who typed them, so neither another page, a closed tab nor a session that ends loses one. With
+// the next person who signs in here they are gone, since whoever has the browser can read what it stores.
+let unkept = null;
+function forgetCommentsOfOthers(userId) {
+  if (unkept?.user !== userId) unkept = null;
+  try {
+    if (JSON.parse(localStorage.getItem(COMMENTS_KEY))?.user === userId) return;
+  } catch {
+    // nobody can read it any more
+  }
+  localStorage.removeItem(COMMENTS_KEY);
+}
+export function begunComments(userId) {
+  const all = () => {
+    if (unkept) return unkept.user === userId ? unkept.items : {};
+    try {
+      const kept = JSON.parse(localStorage.getItem(COMMENTS_KEY));
+      return kept?.user === userId ? kept.items : {};
+    } catch {
+      return {};
+    }
+  };
+  const put = (items) => {
+    const newest = Object.fromEntries(Object.entries(items).sort(([, a], [, b]) => b.at - a.at).slice(0, MOST_COMMENTS));
+    try {
+      localStorage.setItem(COMMENTS_KEY, JSON.stringify({ user: userId, items: newest }));
+      unkept = null;
+    } catch {
+      // without room in the browser they last as long as the page
+      unkept = { user: userId, items: newest };
+    }
+  };
+  return {
+    all,
+    get: (id) => all()[id] ?? null,
+    keep: (id, comment) => put({ ...all(), [id]: { ...comment, at: Date.now() } }),
+    drop(id) {
+      const { [id]: gone, ...others } = all();
+      if (gone) put(others);
+    },
+  };
+}
+
 // Texts that were typed and could not be stored before their page was left. `place` is who typed one, the
 // project, the string and the language, so nobody else who signs in here comes upon it. Each is kept as
 // { text, over }, with the stored text it was typed over: by the next visit that can be another one.
@@ -204,9 +256,11 @@ export const dropText = (place) => unsaved.delete(JSON.stringify(place));
 
 // What this browser knows of someone's projects, which the next person to sign in here has no use for.
 export function forgetPlaces() {
+  unkept = null;
   unsaved.clear();
   localStorage.removeItem(LAST_PROJECT_KEY);
   localStorage.removeItem(SHOWN_KEY);
+  localStorage.removeItem(COMMENTS_KEY);
 }
 
 // Signs in here with a new token. The one this browser had ends, since nobody holds it any more.

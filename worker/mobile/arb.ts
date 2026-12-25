@@ -4,7 +4,7 @@ import { extractPluralBlocks } from "../icu.ts";
 import { err } from "../util.ts";
 import { editMembers, jsonStyle, member, readJson } from "./json-text.ts";
 import type { JsonMember, JsonStyle, JsonTree } from "./json-text.ts";
-import { Unfit, applyEdits, reasonOf, refusal } from "./shared.ts";
+import { Unfit, applyEdits, asDescription, reasonOf, refusal } from "./shared.ts";
 import type { Edit, FileStrings, IsGone, LeftOut, Strings, Unread, WrittenFile } from "./shared.ts";
 
 // Flutter prints a # as it is and the count with {count}; here # prints the count and '#' a #.
@@ -49,21 +49,13 @@ function textOf(m: JsonMember): string {
   return fromFlutter(m.value.text);
 }
 
-// What the file says about a string, cut to what the description of a key may hold
-const MAX_DESCRIPTION = 1000;
-function descriptionOf(about: JsonMember | undefined): string {
-  const text = member(about?.value, "description")?.text?.trim() ?? "";
-  // no half of a pair is left at the end
-  return text.length > MAX_DESCRIPTION ? `${text.slice(0, MAX_DESCRIPTION - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : text;
-}
-
 export function readArb(data: string): FileStrings {
   const { strings, about } = readFile(data);
   const entries: FileStrings["entries"] = [];
   const unread: Unread[] = [];
   for (const m of strings.values()) {
     try {
-      const description = descriptionOf(about.get(`@${m.key}`));
+      const description = asDescription(member(about.get(`@${m.key}`)?.value, "description")?.text);
       entries.push({ key: m.key, text: textOf(m), ...(description ? { description } : {}) });
     } catch (e) {
       unread.push({ key: m.key, reason: reasonOf(e) });

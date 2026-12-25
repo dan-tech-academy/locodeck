@@ -1,0 +1,6 @@
+# flat, every key on its line
+title: Garden diary
+nav.home: Home
+nav.beds: "Beds: all of them"
+plants.count: '{count, plural, one {# plant} other {# plants}}'
+rtl: مرحبا {name}

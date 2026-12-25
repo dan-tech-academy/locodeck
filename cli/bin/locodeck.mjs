@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // locodeck CLI — zero-dependency, agent-friendly: all commands support --json, and a question comes on a
 // terminal alone, before something takes away what the app shows, spends credits or cannot be undone
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, chmodSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, basename, dirname, extname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-const VERSION = "0.9.0";
+const VERSION = "0.10.0";
 // The Worker rewrites this line when it serves the CLI, so a downloaded copy defaults to its instance.
 const DEFAULT_BASE_URL = "https://locodeck.app";
 const CONFIG_DIR = join(homedir(), ".locodeck");
@@ -18,7 +19,7 @@ const MCP_REQUEST_TIMEOUT_MS = 300_000;
 // ---------- arg parsing ----------
 
 // switches never take the next word as their value: `languages add --base vi` adds vi
-const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes", "ignored", "spelling", "fix", "undo"]);
+const BOOLEAN_FLAGS = new Set(["json", "base", "help", "version", "wait", "replace", "missing", "prune", "dry-run", "force", "keep", "all", "only-missing", "yes", "ignored", "spelling", "fix", "undo", "comments"]);
 
 // flags whose value can be several, with commas between
 const LIST_FLAGS = ["tag", "lang", "keys", "state", "events", "code", "checks"];
@@ -54,7 +55,7 @@ function parseArgs(argv) {
 // Of a flag that comes twice the last value counts, so that a script can be called with another one. Where that
 // would take strings the other value leaves out, neither can be passed over: `--tag old --tag=-keep` is not
 // every string without the tag keep.
-const CHANGES_MANY = ["bulk", "trash", "undo", "members", "invite"];
+const CHANGES_MANY = ["bulk", "trash", "undo", "members", "invite", "comment"];
 function refuseTwice(twice, cmd, jsonMode) {
   const found = twice.find(([name]) => LIST_FLAGS.includes(name) || CHANGES_MANY.includes(cmd));
   if (!found) return;
@@ -106,6 +107,10 @@ const out = (data, jsonMode) => {
 
 // a text in a cell of a table
 const shortText = (text) => ((text = (text ?? "").replace(/\s+/g, " ")).length > 40 ? `${text.slice(0, 39)}…` : text);
+
+// What somebody else wrote, for a terminal: without the characters that would steer it.
+const plain = (text) => String(text ?? "").replace(/[^\P{Cc}\n\t]/gu, "");
+const plainLine = (text) => plain(text).replace(/\s+/g, " ").trim();
 
 function printTable(rows, columns) {
   if (rows.length === 0) {
@@ -350,7 +355,7 @@ function resolveAuth(flags, { user = false } = {}) {
       code: "unauthorized",
     });
   }
-  die("not authenticated: run `locodeck login` or set LOCODECK_API_KEY", 1, jsonMode, { code: "unauthorized" });
+  die(`not authenticated: run \`locodeck login\` or ${user ? "pass --token with a personal access token" : "set LOCODECK_API_KEY"}`, 1, jsonMode, { code: "unauthorized" });
 }
 
 function credentialInstance(candidates, jsonMode) {
@@ -369,31 +374,81 @@ function resolveProject(flags, jsonMode) {
 
 // ---------- file format helpers ----------
 
+// The formats that share an extension stand together, the plain one of it first.
 const EXTENSION_FORMATS = {
-  csv: "csv",
-  po: "po",
-  pot: "po",
-  xlf: "xliff",
-  xliff: "xliff",
-  xml: "android-xml",
-  strings: "ios-strings",
-  xcstrings: "xcstrings",
-  arb: "arb",
+  json: ["json", "flat-json", "i18next"],
+  yaml: ["yaml", "flat-yaml", "rails-yaml"],
+  yml: ["yaml", "flat-yaml", "rails-yaml"],
+  csv: ["csv"],
+  xlsx: ["xlsx"],
+  po: ["po"],
+  pot: ["po"],
+  xlf: ["xliff", "apple-xliff"],
+  xliff: ["xliff", "apple-xliff"],
+  xml: ["android-xml", "compose-xml", "xliff", "apple-xliff"],
+  properties: ["properties"],
+  resx: ["resx"],
+  strings: ["ios-strings"],
+  stringsdict: ["ios-stringsdict"],
+  xcstrings: ["xcstrings"],
+  arb: ["arb"],
 };
+const extensionOf = (file) => extname(file).slice(1).toLowerCase();
+const formatsOf = (file) => (Object.hasOwn(EXTENSION_FORMATS, extensionOf(file)) ? EXTENSION_FORMATS[extensionOf(file)] : []);
 
-// A file's format: --format when given, or else its extension. A .json file follows the linked
-// format when that is json or flat-json, as the extension cannot tell nested JSON from flat.
+// A file's format: --format when given, or else its extension. Where several formats share that, the
+// linked one counts when it is among them, and then what is in the file.
 function fileFormat(file, explicit, linked) {
   if (explicit) return explicit;
-  const ext = extname(file).slice(1).toLowerCase();
-  if (ext === "json") return linked === "flat-json" ? "flat-json" : "json";
-  if (ext === "xml" && linked === "xliff") return "xliff";
-  return EXTENSION_FORMATS[ext] || linked || null;
+  const formats = formatsOf(file);
+  if (!formats.length || formats.includes(linked)) return linked || null;
+  if (formats.length === 1) return formats[0];
+  const text = textOf(file);
+  return { yaml: yamlFormat, xliff: xliffFormat, "android-xml": xmlFormat }[formats[0]]?.(text, file) ?? formats[0];
+}
+
+// A name at the start of a line, and what follows it there
+const YAML_ROOT = /^(["']?)([^\s"'#%][^"':\n]{0,200})\1[ \t]{0,20}:(?=\s|$)([^\n]*)$/gm;
+const yamlRoots = (text) =>
+  [...text.replace(/^\uFEFF/, "").matchAll(YAML_ROOT)].map(([, , name, value]) => ({ name, isGroup: /^(?:&\S+\s*)?(?:#.*)?$/.test(value.trim()) }));
+
+// In a file of Rails, the names at the start of a line are languages with a group each.
+function yamlFormat(text) {
+  const roots = yamlRoots(text);
+  if (roots.length && roots.every(({ name, isGroup }) => isGroup && isLanguage(name))) return "rails-yaml";
+  return roots.some(({ name }) => name.includes(".")) && !roots.some(({ isGroup }) => isGroup) ? "flat-yaml" : "yaml";
+}
+
+// What Xcode writes: its name as the tool, the units of plurals, and the files that it takes texts from
+const XCODE = /\btool-id\s*=\s*["']com\.apple\.|\bid\s*=\s*"[^"]*(?:\|==\||:dict\/:string")|\boriginal\s*=\s*"[^"]*\.(?:strings|stringsdict|xcstrings|storyboard|xib|plist)"/;
+const xliffFormat = (text) => (XCODE.test(text) ? "apple-xliff" : "xliff");
+
+function xmlFormat(text, file) {
+  if (/<(?:[\w-]+:)?xliff[\s>]/.test(text.slice(0, 5000))) return xliffFormat(text);
+  if (/[/\\]composeResources[/\\]/.test(resolve(file))) return "compose-xml";
+  // Android takes no ' in a text that is neither escaped nor in quotes. In Compose it is a character like others.
+  const texts = [...text.matchAll(/<(?:string|item)\b[^<>]*>([^<]*)</g)].map(([, content]) => content.replace(/"[^"]*"/g, ""));
+  return texts.some((content) => /(?<!\\)'/.test(content)) ? "compose-xml" : "android-xml";
+}
+
+// {{name}} and the ends of its plurals, which JSON does not tell from other texts and keys
+function looksLikeI18next(data) {
+  const rest = [data];
+  while (rest.length) {
+    const group = rest.pop();
+    for (const [name, value] of Object.entries(group)) {
+      if (value !== null && typeof value === "object") rest.push(value);
+      else if (typeof value === "string" && (/^[^{]*\{\{[^{}]+\}\}/.test(value) || (name.endsWith("_other") && `${name.slice(0, -"other".length)}one` in group))) return true;
+    }
+  }
+  return false;
 }
 
 function readEntries(file, format, jsonMode) {
   if (!format) die(`cannot detect the format of ${file} (use --format)`, 2, jsonMode);
-  const content = (APP_FILES[format] ? readAppFile(file, jsonMode) : readText(file)).text;
+  // a workbook is no text: it goes up as base64
+  if (format === "xlsx") return { format, data: readFileSync(file).toString("base64") };
+  const content = readAppFile(file, jsonMode).text;
   if (format !== "json" && format !== "flat-json") return { format, data: content };
   try {
     return { format, data: JSON.parse(content) };
@@ -420,12 +475,39 @@ function readAppFile(file, jsonMode) {
   return read;
 }
 
-function langFromFilename(file) {
-  const m = basename(file).match(/^([a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*)\.[a-z]+$/);
-  return m ? m[1] : null;
+// The file that a pull hands over and what comes back for it, as they stand in JSON.
+function fileThere(file, format, jsonMode) {
+  if (!existsSync(file)) return null;
+  if (format !== "xlsx") return readAppFile(file, jsonMode);
+  const text = readFileSync(file).toString("base64");
+  return { text, encode: (data) => Buffer.from(data, "base64") };
 }
 
-// ---------- the files of phone apps ----------
+const languageNames = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
+
+// Whether a part of a name is a language: messages_vi and values-pt-rBR have one there, and application_dev and
+// nav/ do not. Three letters are more often a word, so they count where they name a language.
+function isLanguage(part) {
+  if (!/^[a-z]{2,3}(?:[-_][a-z]{4})?(?:[-_](?:[a-z]{2}|\d{3}))?$/i.test(part)) return false;
+  try {
+    return languageNames.of(part.replace(/_/g, "-")) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+// The language of a file that has only that for a name, vi.json or pt_BR.po. The end of another name is none:
+// product-id.json is about a product, and not Indonesian.
+function langFromFilename(file) {
+  const name = /^(.+)\.[a-z]+$/i.exec(basename(file))?.[1] ?? "";
+  return /^[a-z]{2,3}(-[a-z\d]{2,8})*$/i.test(name) || (name.includes("_") && isLanguage(name)) ? name : null;
+}
+
+// got-it.json and new.json have the form of a tag too, and there is a language with the code `new`. Such a name
+// counts where the project has that language, or where it is written as most are: vi, pt-BR, zh-Hant.
+const isWrittenAsLanguage = (name) => isLanguage(name) && /^[a-z]{2}(?:[-_][A-Z][a-z]{3})?(?:[-_](?:[A-Z]{2}|\d{3}))?$/.test(name);
+
+// ---------- where each format has its files ----------
 
 const namesIn = (dir) => (existsSync(dir) ? readdirSync(dir).sort() : []);
 const folderOf = (file) => basename(dirname(resolve(file)));
@@ -449,9 +531,9 @@ function androidLanguage(folder) {
   return tag && TAG.test(tag) ? canonicalTag(tag) : null;
 }
 
-function androidFolder(tag) {
+function androidFolder(tag, oldCodes = { he: "iw", id: "in", yi: "ji" }) {
   const [language, ...rest] = tag.split("-");
-  const code = { he: "iw", id: "in", yi: "ji" }[language] ?? language;
+  const code = oldCodes[language] ?? language;
   if (!rest.length) return `values-${code}`;
   if (rest.length === 1 && /^[a-z]{2}$/i.test(rest[0])) return `values-${code}-r${rest[0].toUpperCase()}`;
   return `values-b+${[code, ...rest].join("+")}`;
@@ -461,10 +543,9 @@ function androidFolder(tag) {
 // name that is one, as in Flutter.
 function arbName(file) {
   const name = basename(file, ".arb");
-  const languages = new Intl.DisplayNames(["en"], { type: "language", fallback: "none" });
   for (let at = 0; ; at = name.indexOf("_", at) + 1) {
     const tag = name.slice(at);
-    if (/^[a-z]{2,3}(_[A-Za-z]{4})?(_([A-Za-z]{2}|\d{3}))?$/.test(tag) && languages.of(tag.split("_")[0])) return { prefix: name.slice(0, at), tag };
+    if (/^[a-z]{2,3}(_[A-Za-z]{4})?(_([A-Za-z]{2}|\d{3}))?$/.test(tag) && languageNames.of(tag.split("_")[0])) return { prefix: name.slice(0, at), tag };
     if (!tag.includes("_")) return null;
   }
 }
@@ -476,29 +557,95 @@ function jsonOf(text) {
     return null; // the instance says what is wrong with it
   }
 }
-const parsedFile = (file) => jsonOf(readText(file).text);
+const textOf = (file) => (existsSync(file) ? readText(file).text : "");
+const parsedFile = (file) => jsonOf(textOf(file));
 
-// Where Android Studio, Xcode and Flutter keep each language. `dir` is where a project usually has
-// them, `files` lists those under it, `languages` tells which ones a file holds (null for the base
-// language, which Android does not name), and `path` is where a new one goes.
-const APP_FILES = {
-  "android-xml": {
-    dir: "app/src/main/res",
-    example: "values/strings.xml",
-    files: (dir) => namesIn(dir).map((name) => join(dir, name, "strings.xml")),
-    languages: (file) => (folderOf(file) === "values" ? [null] : [androidLanguage(folderOf(file))].filter(Boolean)),
-    path: (dir, tag, isBase) => join(dir, isBase ? "values" : androidFolder(tag), "strings.xml"),
+// The first versions that read the files of phone apps, and those of the formats that came last.
+const APP_FILES_VERSION = "0.3.0";
+const FORMATS_VERSION = "0.10.0";
+
+// <lang>.<extension> in one folder. A new file has the extension of those that are there.
+const byLanguage = (dir, [extension, ...others], more) => ({
+  dir,
+  example: `en${extension}`,
+  files: (dir) => namesIn(dir).filter((name) => [extension, ...others].includes(extname(name).toLowerCase()) && langFromFilename(name)).map((name) => join(dir, name)),
+  languages: (file) => [langFromFilename(file)].filter(Boolean),
+  path(dir, tag) {
+    const [there] = this.files(dir);
+    return join(dir, `${tag}${there ? extname(there) : extension}`);
   },
-  "ios-strings": {
-    dir: ".",
-    example: "en.lproj/Localizable.strings",
-    files: (dir) => namesIn(dir).map((name) => join(dir, name, "Localizable.strings")),
-    languages: (file) => [/^(.+)\.lproj$/.exec(folderOf(file))?.[1] ?? ""].filter((tag) => TAG.test(tag)),
-    path: (dir, tag) => join(dir, `${tag}.lproj`, "Localizable.strings"),
-  },
+  ...more,
+});
+
+// values/strings.xml for the base language, which has no language in its name, and values-<lang>/strings.xml
+const resourceFolders = (since, dir, folder) => ({
+  since,
+  dir,
+  example: "values/strings.xml",
+  files: (dir) => namesIn(dir).map((name) => join(dir, name, "strings.xml")),
+  languages: (file) => (folderOf(file) === "values" ? [null] : [androidLanguage(folderOf(file))].filter(Boolean)),
+  path: (dir, tag, isBase) => join(dir, isBase ? "values" : folder(tag), "strings.xml"),
+});
+
+const languageFolders = (since, name) => ({
+  since,
+  dir: ".",
+  example: `en.lproj/${name}`,
+  files: (dir) => namesIn(dir).map((folder) => join(dir, folder, name)),
+  languages: (file) => [/^(.+)\.lproj$/.exec(folderOf(file))?.[1] ?? ""].filter((tag) => TAG.test(tag)),
+  path: (dir, tag) => join(dir, `${tag}.lproj`, name),
+});
+
+// Files that share a name and have the language after it, none for the base language: messages.properties and
+// messages_vi.properties, or Strings.resx and Strings.vi.resx. Another name than the usual one counts in a
+// folder where it is the only one with a language, so application.properties is no file of texts.
+function bundles(dir, usual, sign, extension) {
+  const parse = (file) => {
+    const name = basename(file, extension);
+    for (let at = name.indexOf(sign); at > 0; at = name.indexOf(sign, at + 1)) if (isLanguage(name.slice(at + 1))) return { name: name.slice(0, at), tag: name.slice(at + 1) };
+    return { name, tag: null };
+  };
+  const all = (dir) => namesIn(dir).filter((name) => name.endsWith(extension)).map((name) => ({ file: join(dir, name), ...parse(name) }));
+  const nameIn = (dir) => {
+    const there = all(dir);
+    const names = new Set(there.filter(({ tag }) => tag).map(({ name }) => name));
+    return names.size === 1 && !there.some(({ name }) => name === usual) ? [...names][0] : usual;
+  };
+  return {
+    since: FORMATS_VERSION,
+    dir,
+    example: usual + extension,
+    files: (dir) => all(dir).filter(({ name }) => name === nameIn(dir)).map(({ file }) => file),
+    languages(file) {
+      const { name, tag } = parse(file);
+      // user_id.properties alone may as well be a file about the IDs of users
+      const known = tag === null || name === usual || all(dirname(file)).filter((other) => other.name === name).length > 1;
+      return known ? [tag] : [];
+    },
+    path: (dir, tag, isBase) => join(dir, `${nameIn(dir)}${isBase ? "" : sign + (sign === "_" ? tag.replace(/-/g, "_") : tag)}${extension}`),
+  };
+}
+
+// One file for every language. Which ones it has is for the instance to read.
+const oneTable = (name) => ({ since: FORMATS_VERSION, dir: "locales", example: name, holdsAll: true, files: (dir) => [join(dir, name)], path: (dir) => join(dir, name) });
+
+// Where the tools of each format keep each language. `since` is the first version of an instance that reads
+// it, when that is not every one. `dir` is where a project usually has the files, or the first of several
+// places. `files` lists those under it, `languages` tells which ones a file holds (null for the base language,
+// where its file does not name it), and `path` is where a new one goes.
+const LAYOUTS = {
+  json: byLanguage("locales", [".json"]),
+  "flat-json": byLanguage("locales", [".json"]),
+  csv: byLanguage("locales", [".csv"]),
+  po: byLanguage("locales", [".po"]),
+  xliff: byLanguage("locales", [".xlf", ".xliff"]),
+  "android-xml": resourceFolders(APP_FILES_VERSION, "app/src/main/res", androidFolder),
+  "ios-strings": languageFolders(APP_FILES_VERSION, "Localizable.strings"),
   xcstrings: {
+    since: APP_FILES_VERSION,
     dir: ".",
     example: "Localizable.xcstrings",
+    holdsAll: true,
     files: (dir) => [join(dir, "Localizable.xcstrings")],
     languages(file) {
       const { sourceLanguage, strings } = parsedFile(file) ?? {};
@@ -508,6 +655,7 @@ const APP_FILES = {
     path: (dir) => join(dir, "Localizable.xcstrings"),
   },
   arb: {
+    since: APP_FILES_VERSION,
     dir: "lib/l10n",
     example: "app_en.arb",
     files: (dir) => namesIn(dir).filter((name) => name.endsWith(".arb")).map((name) => join(dir, name)),
@@ -517,42 +665,104 @@ const APP_FILES = {
       return join(dir, `${named ? named.prefix : "app_"}${tag.replace(/-/g, "_")}.arb`);
     },
   },
+  i18next: {
+    since: FORMATS_VERSION,
+    dir: ["public/locales", "locales"],
+    example: (namespace) => `en/${namespace}.json`,
+    // a folder for each language with a file for each namespace, or one file for each language
+    flat: (dir) => LAYOUTS.json.files(dir).filter((file) => isLanguage(langFromFilename(file))),
+    files(dir, namespace) {
+      const flat = this.flat(dir);
+      return flat.length ? flat : namesIn(dir).filter(isLanguage).map((folder) => join(dir, folder, this.name(dir, namespace)));
+    },
+    // the name i18next itself gives the namespace when an app names none
+    name(dir, namespace) {
+      const isThere = (name) => namesIn(dir).some((folder) => isLanguage(folder) && existsSync(join(dir, folder, name)));
+      return namespace === "default" && !isThere("default.json") && isThere("translation.json") ? "translation.json" : `${namespace}.json`;
+    },
+    languages(file, namespace) {
+      const own = langFromFilename(file);
+      return [own && own !== namespace ? own : isLanguage(folderOf(file)) ? folderOf(file) : own].filter(Boolean);
+    },
+    path(dir, tag, isBase, namespace) {
+      return this.flat(dir).length ? join(dir, `${tag}.json`) : join(dir, tag, this.name(dir, namespace));
+    },
+  },
+  yaml: byLanguage("locales", [".yaml", ".yml"], { since: FORMATS_VERSION }),
+  "flat-yaml": byLanguage("locales", [".yaml", ".yml"], { since: FORMATS_VERSION }),
+  "rails-yaml": byLanguage("config/locales", [".yml", ".yaml"], {
+    since: FORMATS_VERSION,
+    // devise.vi.yml has its language inside
+    languages: (file) => [langFromFilename(file) ?? yamlRoots(textOf(file))[0]?.name ?? ""].filter((tag) => TAG.test(tag)),
+  }),
+  properties: bundles("src/main/resources", "messages", "_", ".properties"),
+  resx: bundles("Resources", "Strings", ".", ".resx"),
+  xlsx: oneTable("translations.xlsx"),
+  "ios-stringsdict": languageFolders(FORMATS_VERSION, "Localizable.stringsdict"),
+  "compose-xml": resourceFolders(FORMATS_VERSION, "composeApp/src/commonMain/composeResources", (tag) => androidFolder(tag, {})),
+  "apple-xliff": {
+    since: FORMATS_VERSION,
+    dir: ".",
+    example: "en.xcloc/Localized Contents/en.xliff",
+    // what Xcode exports is a folder for each language, and older versions wrote the file alone
+    files(dir) {
+      const folders = namesIn(dir).filter((name) => name.endsWith(".xcloc") && TAG.test(basename(name, ".xcloc")));
+      const files = folders.map((name) => join(dir, name, "Localized Contents", `${basename(name, ".xcloc")}.xliff`)).filter((file) => existsSync(file));
+      const exported = new Set(files.map((file) => basename(file)));
+      return [...files, ...namesIn(dir).filter((name) => name.endsWith(".xliff") && langFromFilename(name) && !exported.has(name)).map((name) => join(dir, name))];
+    },
+    languages: (file) => [langFromFilename(file) ?? /\btarget-language\s*=\s*["']([^"']+)["']/.exec(textOf(file))?.[1] ?? ""].filter((tag) => TAG.test(tag)),
+    path: (dir, tag) => join(dir, `${tag}.xliff`),
+  },
 };
+const CSV_TABLE = oneTable("translations.csv");
+const exampleOf = ({ example }, namespace) => (typeof example === "function" ? example(namespace) : example);
+
+function checkFormat(format, jsonMode) {
+  if (!Object.hasOwn(LAYOUTS, format)) die(`unknown format '${format}' (${Object.keys(LAYOUTS).join(", ")})`, 2, jsonMode);
+}
 
 // One entry for each language in these files of an app. A language the project has is named as the
 // project names it.
-function appFiles(format, files, langs, jsonMode) {
+function appFiles(layout, files, namespace, langs, jsonMode) {
   const base = langs?.find((l) => l.is_base)?.tag;
-  const found = files.flatMap((file) => APP_FILES[format].languages(file).map((tag) => ({ file, tag })));
-  if (found.some((f) => f.tag === null) && !base) {
-    die("values/strings.xml holds the base language, which this key cannot look up: it needs the read scope", 1, jsonMode, { code: "forbidden" });
+  const found = files.flatMap((file) => layout.languages(file, namespace).map((tag) => ({ file, tag })));
+  const unnamed = found.findIndex((f) => f.tag === null);
+  if (unnamed >= 0 && !base) {
+    die(`${found[unnamed].file} holds the base language, which this key cannot look up: it needs the read scope`, 1, jsonMode, { code: "forbidden" });
   }
-  const list = found.map(({ file, tag }) => ({
-    file,
-    lang: tag === null ? base : langs?.find((l) => sameLanguage(l.tag, tag))?.tag ?? canonicalTag(tag),
-  }));
+  const list = found.map(({ file, tag }) => ({ file, lang: tag === null ? base : projectTag(tag, langs) }));
+  const named = unnamed < 0 ? undefined : list.find((f, i) => i !== unnamed && f.lang === base);
+  if (!named) return list;
+  const [plain, own] = [list[unnamed].file, named.file];
+  // Java and .NET take the file without a language for whatever no other file has, next to one of the base language.
+  if (folderOf(plain) !== "values") {
+    process.stderr.write(`note: ${plain} is left alone, as ${own} has ${base}, the base language of the project\n`);
+    return list.filter((f, i) => i !== unnamed);
+  }
   // values has no language in its name. With a folder for the base language next to it, it is most
   // likely in another one, whose texts would go in as those of the base language.
-  const unnamed = found.findIndex((f) => f.tag === null);
-  const named = unnamed < 0 ? undefined : list.find((f, i) => i !== unnamed && f.lang === base);
-  if (named) {
-    const [plain, own] = [files.find((file) => folderOf(file) === "values"), named.file];
-    die(
-      `${plain} and ${own} would both be ${base}, the base language of the project. If values is in another language, make that one the base: locodeck languages add <tag> --base. If not, remove ${own}`,
-      1,
-      jsonMode,
-      { code: "ambiguous_language" },
-    );
-  }
-  return list;
+  die(
+    `${plain} and ${own} would both be ${base}, the base language of the project. If values is in another language, make that one the base: locodeck languages add <tag> --base. If not, remove ${own}`,
+    1,
+    jsonMode,
+    { code: "ambiguous_language" },
+  );
+}
+const projectTag = (tag, langs) => langs?.find((l) => sameLanguage(l.tag, tag))?.tag ?? canonicalTag(tag);
+
+// The place where a format has its files: the first of its places that has some.
+function defaultDir(format, namespace) {
+  const layout = LAYOUTS[format];
+  const places = [layout.dir].flat();
+  return places.find((place) => layout.files(place, namespace).some((file) => existsSync(file))) ?? places[0];
 }
 
-const defaultDir = (format) => APP_FILES[format]?.dir ?? "locales";
-
-// The folder of a link is where the files of its format are. Those of phone apps have their own places.
-function filesDir(format, flags, link) {
-  const elsewhere = link.format !== format && (APP_FILES[format] || APP_FILES[link.format]);
-  return flags.dir || (!elsewhere && link.dir) || defaultDir(format);
+// The folder of a link is where the files of its format are. Those that are not in `locales` have their own places.
+function filesDir(format, flags, link, namespace) {
+  const linked = link.format || "json";
+  const elsewhere = linked !== format && [linked, format].some((id) => LAYOUTS[id]?.dir !== "locales");
+  return flags.dir || (!elsewhere && link.dir) || defaultDir(format, namespace);
 }
 
 // ---------- files with more strings than one import takes ----------
@@ -561,7 +771,10 @@ function filesDir(format, flags, link) {
 // up in parts.
 const IMPORT_MAX = 2000;
 
-// How the files of each format come apart. `strings` lists what is a string in the file by `key`, with
+// From FORMATS_VERSION on an instance takes the parts out of a file itself, by an offset. The formats that
+// older ones read come apart here, so that such a file goes up to them too.
+//
+// How the files of each of these formats come apart. `strings` lists what is a string in the file by `key`, with
 // `entries` where one makes several strings of the project, and `part` gives the file with only the
 // strings whose key `here` takes. The keys only sort the strings into parts: what they and their texts
 // mean is for the instance to read.
@@ -742,11 +955,16 @@ function importParts(format, data) {
   return Array.from({ length: last + 1 }, (_, n) => file.part((key) => (partOf.get(key) ?? 0) === n));
 }
 
+// Whether a CSV file has more than the columns key and text, which are all that an older instance reads.
+const isTable = (csv) => csv.trim() !== "" && !/^\s*"?key"?\s*,\s*"?text"?\s*(?:[,\n]|$)/.test(csv);
+
 // The answers to the parts of a file, as one import of the whole file would answer.
-function wholeAnswer([first, ...others]) {
+function wholeAnswer([{ next_offset, ...first }, ...others]) {
   if (!others.length) return first;
   const all = { ...first };
-  for (const answer of others) {
+  for (const { next_offset: more, ...answer } of others) {
+    // where the instance takes the parts, each answer has the number of the whole file
+    if (next_offset) delete answer.total_entries;
     for (const [name, value] of Object.entries(answer)) if (typeof value === "number") all[name] = (all[name] ?? 0) + value;
     if (answer.new_keys) all.new_keys = [...all.new_keys, ...answer.new_keys];
     if (answer.absent_keys) {
@@ -1157,14 +1375,18 @@ commands.init = async ({ flags, jsonMode }) => {
   const project = flags.project;
   if (!project) die("usage: locodeck init --project <slug>", 2, jsonMode);
   const format = flags.format || "json";
+  checkFormat(format, jsonMode);
   const { token, baseUrl } = resolveAuth(flags);
   await call("GET", `/v1/projects/${encodeURIComponent(project)}`, { token, baseUrl, jsonMode });
+  const { since } = LAYOUTS[format];
+  if (since) await requireInstanceVersion(since, `init with --format ${format}`, { baseUrl, jsonMode });
+  const namespace = flags.namespace || "default";
   const link = {
     project,
     base_url: baseUrl,
-    namespace: flags.namespace || "default",
+    namespace,
     format,
-    dir: flags.dir || defaultDir(format),
+    dir: flags.dir || defaultDir(format, namespace),
   };
   writeFileSync(LINK_FILE, JSON.stringify(link, null, 2) + "\n");
   if (!jsonMode) process.stdout.write(`linked ${process.cwd()} to project '${project}' (${LINK_FILE})\n`);
@@ -1251,19 +1473,28 @@ commands.pull = async ({ flags, jsonMode }) => {
   const { token, baseUrl } = resolveAuth(flags);
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
-  const format = flags.file ? fileFormat(flags.file, flags.format, link.format) : flags.format || link.format || "json";
+  const instance = { baseUrl, jsonMode };
+  const format = flags.file ? await formatFor(instance, flags.file, flags.format, link.format) : flags.format || link.format || "json";
   if (!format) die(`cannot detect the format of ${flags.file} (use --format)`, 2, jsonMode);
-  const dir = filesDir(format, flags, link);
+  checkFormat(format, jsonMode);
   const namespace = flags.namespace || link.namespace || "default";
+  const dir = filesDir(format, flags, link, namespace);
   // an older instance would pass these over, and everything would be written
   const only = Object.fromEntries(["tag", "state"].filter((name) => flags[name] !== undefined).map((name) => [name, flags[name]]));
-  if (Object.keys(only).length) await requireInstanceVersion(TAGS_VERSION, "pull with --tag or --state", { baseUrl, jsonMode });
+  if (Object.keys(only).length) await requireInstanceVersion(TAGS_VERSION, "pull with --tag or --state", instance);
+  const { since } = LAYOUTS[format];
+  if (since) await requireInstanceVersion(since, `pull with --format ${format}`, instance);
   if (only.tag !== undefined) {
     // a tag that no string has would empty the files
     await requireStrings({ tag: only.tag, namespace }, ": no file was written", { token, baseUrl, project, jsonMode });
   }
-  if (APP_FILES[format]) return pullApp({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode });
+  const pullFiles = since || isFrom(await instanceVersion(instance), FORMATS_VERSION) ? pullInto : pullAnew;
+  return pullFiles({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode });
+};
 
+// Writes the files of the formats that every instance knows from nothing, for one that cannot write into the
+// files that are there.
+async function pullAnew({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode }) {
   const ext = format === "json" || format === "flat-json" ? "json" : format === "xliff" ? "xlf" : format;
   const fileOf = (lang) => flags.file || join(dir, `${lang}.${ext}`);
   let languages;
@@ -1300,7 +1531,7 @@ commands.pull = async ({ flags, jsonMode }) => {
   }
   if (!jsonMode) for (const w of written) process.stdout.write(`wrote ${w.file} (${w.bytes} bytes)\n`);
   out({ project, written, ...leftAlone(spared, spared && fileOf(spared), jsonMode) }, jsonMode);
-};
+}
 
 // Hardly a text of the base language is ever approved, so with --state its file would lose most of what the
 // others are translated from. It is left alone unless --lang names the language.
@@ -1311,46 +1542,51 @@ function leftAlone(language, file, jsonMode) {
   return { skipped: [{ language, file, reason: "base_language" }] };
 }
 
-// Writes the project's texts into the files the app has, so that comments, order and everything that
-// is no translation stay. A language without a file gets one once it has a text.
-async function pullApp({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode }) {
-  await requireInstanceVersion(APP_FILES_VERSION, `pull with --format ${format}`, { baseUrl, jsonMode });
+// Writes the project's texts into the files that are there, so that comments, order and everything that
+// is no translation stay. A language without a file gets one, for most formats once it has a text.
+async function pullInto({ flags, only, format, dir, namespace, project, token, baseUrl, jsonMode }) {
   const api = `/v1/projects/${encodeURIComponent(project)}`;
-  const app = APP_FILES[format];
   const langs = (await call("GET", `${api}/languages`, { token, baseUrl, jsonMode })).data;
   const wanted = flags.lang ? String(flags.lang).split(",").map((tag) => langs.find((l) => sameLanguage(l.tag, tag))?.tag ?? tag) : null;
+  let layout = LAYOUTS[format];
+  if (format === "csv") {
+    // One file for each language where there are such files or one is named, else one with a column for each.
+    const single = flags.file ? langFromFilename(flags.file) || wanted?.length === 1 : layout.files(dir).length && !existsSync(CSV_TABLE.path(dir));
+    if (!single) layout = CSV_TABLE;
+  }
 
   // The file of the base language goes along with the others: a translation leaves its file when the
   // string is gone from there and from the project, not when the project could not take it.
   let source = null;
   const base = langs.find((l) => l.is_base)?.tag;
   let targets;
-  if (format === "xcstrings") {
-    // one file for every language, asked for at once unless some are named
-    targets = (wanted ?? [null]).map((lang) => ({ lang, file: flags.file || app.path(dir) }));
+  if (layout.holdsAll) {
+    const file = flags.file || layout.path(dir);
+    // asked for at once unless some languages are named, which older instances write into a catalog one by one
+    targets = format === "xcstrings" ? (wanted ?? [null]).map((lang) => ({ lang, file })) : [{ lang: wanted, file }];
   } else if (flags.file) {
-    const [found] = wanted ? wanted.map((lang) => ({ lang })) : appFiles(format, [flags.file], langs, jsonMode);
+    const [found] = wanted ? wanted.map((lang) => ({ lang })) : appFiles(layout, [flags.file], namespace, langs, jsonMode);
     if (!found) die(`cannot tell the language of ${flags.file}; pass --lang`, 2, jsonMode);
     if (wanted?.length > 1) die("--file takes a single language", 2, jsonMode);
     targets = [{ lang: found.lang, file: flags.file }];
   } else {
-    const there = appFiles(format, app.files(dir).filter((file) => existsSync(file)), langs, jsonMode);
+    const there = appFiles(layout, layout.files(dir, namespace).filter((file) => existsSync(file)), namespace, langs, jsonMode);
     const origin = there.find((f) => f.lang === base);
     // With --tag the project answers with some of its strings, and one it left out would pass for gone: then no
     // string leaves a file. With --state it names all of them, and a text in another state leaves its file.
     if (origin && !Object.keys(only).length) source = readAppFile(origin.file, jsonMode).text;
     targets = (wanted ?? langs.map((l) => l.tag)).map((lang) => ({
       lang,
-      file: there.find((f) => f.lang === lang)?.file ?? app.path(dir, lang, langs.some((l) => l.is_base && l.tag === lang)),
+      file: there.find((f) => f.lang === lang)?.file ?? layout.path(dir, lang, lang === base, namespace),
     }));
   }
-  // a String Catalog is one file for all languages, and the instance leaves the base texts in it alone
-  const spared = sparesBase(flags) && format !== "xcstrings" ? targets.find(({ lang }) => lang === base) : null;
+  // a file for all languages has the base texts whatever their state
+  const spared = sparesBase(flags) && !layout.holdsAll ? targets.find(({ lang }) => lang === base) : null;
   targets = targets.filter((target) => target !== spared);
 
   const written = [];
   for (const { lang, file } of targets) {
-    const now = existsSync(file) ? readAppFile(file, jsonMode) : null;
+    const now = fileThere(file, format, jsonMode);
     const res = await call("POST", `${api}/export`, {
       token,
       baseUrl,
@@ -1365,14 +1601,15 @@ async function pullApp({ flags, only, format, dir, namespace, project, token, ba
         ...(now && source !== null && lang !== base ? { source } : {}),
       },
     });
-    if (!now && !res.total_entries) {
+    // JSON and the like always got a file for each language, which the code that loads them may count on
+    if (!now && !res.total_entries && layout.since) {
       if (!jsonMode) {
         process.stdout.write(`${lang ?? project}: no texts for ${file} yet\n`);
         printLeftOut(res.left_out);
       }
       continue;
     }
-    const bytes = now ? now.encode(res.data) : Buffer.from(res.data);
+    const bytes = now ? now.encode(res.data) : Buffer.from(res.data, res.encoding === "base64" ? "base64" : "utf8");
     const changed = now?.text !== res.data;
     if (changed) {
       mkdirSync(dirname(file), { recursive: true });
@@ -1401,15 +1638,15 @@ async function listLanguages(project, { token, baseUrl, jsonMode }) {
 // What a push keeps, deletes or only shows.
 const PUSH_SWITCHES = ["missing", "prune", "dry-run", "force"];
 const PUSH_FLAGS = [...PUSH_SWITCHES, "file", "lang", "dir", "format", "namespace", "tag", ...GLOBAL_FLAGS];
-// The first version whose import knows these switches, the first one that reads the files of phone
-// apps, the first one with a glossary and a text about the app, the first one with tags, actions on many
-// strings, the trash and rights, the first one with the translation memory, notes of languages and checks that
-// are errors or warnings, and the keys one request deletes at most.
+// The first version whose import knows these switches, the first one with a glossary and a text about the
+// app, the first one with tags, actions on many strings, the trash and rights, the first one with the
+// translation memory, notes of languages and checks that are errors or warnings, the first one with comments
+// and an inbox, and the keys one request deletes at most.
 const SAFE_PUSH_VERSION = "0.3.0";
-const APP_FILES_VERSION = "0.3.0";
 const GLOSSARY_VERSION = "0.6.0";
 const TAGS_VERSION = "0.8.0";
 const MEMORY_VERSION = "0.9.0";
+const COMMENTS_VERSION = "0.10.0";
 const DELETE_KEYS_MAX = 500;
 
 // Where a mistyped flag would do more than was meant, it stops the command instead of being passed over.
@@ -1421,12 +1658,22 @@ function onlyFlags(command, flags, known, jsonMode) {
 // An instance ignores request fields it does not know, so an older one would overwrite what a switch
 // is there to keep: it is asked for its version before anything is sent.
 const isFrom = (running, version) => running.localeCompare(version, "en", { numeric: true }) >= 0;
-async function requireInstanceVersion(version, what, { baseUrl, jsonMode }) {
-  const running = String((await call("GET", "/v1/health", { baseUrl, jsonMode }))?.version ?? "");
+const instanceVersion = async (instance) => (instance.running ||= String((await call("GET", "/v1/health", { baseUrl: instance.baseUrl, jsonMode: instance.jsonMode }))?.version ?? ""));
+async function requireInstanceVersion(version, what, instance) {
+  const running = await instanceVersion(instance);
+  const { baseUrl, jsonMode } = instance;
   if (isFrom(running, version)) return running;
   die(`${what} needs locodeck ${version} or newer, and ${baseUrl} runs ${running || "an older version"}: update the instance first`, 1, jsonMode, {
     code: "instance_outdated",
   });
+}
+
+// The format of a file for this instance. What only the content of the file told, an older one takes for what
+// it knows with this extension.
+async function formatFor(instance, file, explicit, linked) {
+  const format = fileFormat(file, explicit, linked);
+  const older = explicit || format === linked ? null : { "apple-xliff": "xliff", "compose-xml": "android-xml" }[format];
+  return older && !isFrom(await instanceVersion(instance), FORMATS_VERSION) ? older : format;
 }
 
 const count = (n, noun, nouns = `${noun}s`) => `${n} ${n === 1 ? noun : nouns}`;
@@ -1444,37 +1691,40 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   const link = loadLink() || {};
   const project = resolveProject(flags, jsonMode);
   const linkedFormat = link.format || "json";
-  const format = flags.file ? fileFormat(flags.file, flags.format, linkedFormat) : flags.format || linkedFormat;
-  const app = APP_FILES[format];
-  const dir = filesDir(format, flags, link);
+  if (flags.file && !existsSync(flags.file)) die(`file '${flags.file}' does not exist`, 2, jsonMode);
+  const instance = { baseUrl, jsonMode };
+  const format = flags.file ? await formatFor(instance, flags.file, flags.format, linkedFormat) : flags.format || linkedFormat;
+  checkFormat(format, jsonMode);
   const namespace = flags.namespace || link.namespace || "default";
+  const dir = filesDir(format, flags, link, namespace);
+  const only = flags.lang ? String(flags.lang).split(",") : null;
+  let layout = LAYOUTS[format];
+  if (format === "csv" && (flags.file ? !only && !langFromFilename(flags.file) : existsSync(CSV_TABLE.path(dir)))) layout = CSV_TABLE;
 
   let files = [];
-  const appPaths = !app ? [] : flags.file ? [flags.file] : app.files(dir).filter((file) => existsSync(file));
-  if (app) {
-    if (flags.file && !existsSync(flags.file)) die(`file '${flags.file}' does not exist`, 2, jsonMode);
-    if (!appPaths.length) {
-      die(`no files found: ${format} reads ${join(dir, app.example)}. Name another place with --dir, or a file with --file and --lang`, 2, jsonMode);
+  let paths = [];
+  if (layout.since) {
+    paths = flags.file ? [flags.file] : layout.files(dir, namespace).filter((file) => existsSync(file));
+    if (!paths.length) {
+      die(`no files found: ${format} reads ${join(dir, exampleOf(layout, namespace))}. Name another place with --dir, or a file with --file and --lang`, 2, jsonMode);
     }
   } else if (flags.file) {
-    const lang = flags.lang || langFromFilename(flags.file);
-    if (!lang) die("cannot detect language from filename; pass --lang", 2, jsonMode);
-    files.push({ file: flags.file, lang });
+    if (only?.length > 1 && format !== "csv") die("--file takes a single language", 2, jsonMode);
+    files = (only ?? [langFromFilename(flags.file)]).map((lang) => ({ file: flags.file, lang }));
+    if (!files[0].lang) die("cannot detect language from filename; pass --lang", 2, jsonMode);
   } else {
     if (!existsSync(dir)) die(`directory '${dir}' does not exist`, 2, jsonMode);
-    for (const f of readdirSync(dir)) {
-      const lang = langFromFilename(f);
-      if (lang) files.push({ file: join(dir, f), lang });
-    }
+    const names = readdirSync(dir).filter(langFromFilename);
+    const ofFormat = flags.format ? names.filter((name) => formatsOf(name).includes(format)) : [];
+    files = (ofFormat.length ? ofFormat : names).map((name) => ({ file: join(dir, name), lang: langFromFilename(name) }));
     if (files.length === 0) die(`no locale files found in '${dir}'`, 2, jsonMode);
   }
 
   const api = `/v1/projects/${encodeURIComponent(project)}`;
   const tags = flags.tag === undefined ? null : listed(flags.tag);
-  let running = "";
-  if (tags) running = await requireInstanceVersion(TAGS_VERSION, "push with --tag", { baseUrl, jsonMode });
-  else if (careful) running = await requireInstanceVersion(SAFE_PUSH_VERSION, "push with --missing, --prune or --dry-run", { baseUrl, jsonMode });
-  else if (app) await requireInstanceVersion(APP_FILES_VERSION, `push with --format ${format}`, { baseUrl, jsonMode });
+  if (tags) await requireInstanceVersion(TAGS_VERSION, "push with --tag", instance);
+  else if (careful) await requireInstanceVersion(SAFE_PUSH_VERSION, "push with --missing, --prune or --dry-run", instance);
+  if (layout.since) await requireInstanceVersion(layout.since, `push with --format ${format}`, instance);
 
   // Every language is checked before anything is written, so a missing one stops the push with
   // the command that adds it, and the base language goes first. Listing languages needs the read
@@ -1484,11 +1734,39 @@ commands.push = async ({ flags, positional, jsonMode }) => {
     ? (await call("GET", `${api}/languages`, { token, baseUrl, jsonMode })).data
     : await listLanguages(project, { token, baseUrl, jsonMode });
   const base = langs?.find((l) => l.is_base)?.tag;
-  if (app) {
-    const only = flags.lang && String(flags.lang).split(",");
-    files = only && flags.file ? only.map((lang) => ({ file: flags.file, lang })) : appFiles(format, appPaths, langs, jsonMode);
-    if (only && !flags.file) files = files.filter((f) => only.some((tag) => sameLanguage(tag, f.lang)));
-    if (!files.length) die(`no language found in ${appPaths.join(", ")}${only ? ` for ${only.join(", ")}` : "; pass --lang"}`, 2, jsonMode);
+  const isOnly = ({ lang }) => !only || only.some((tag) => sameLanguage(tag, lang));
+  if (!layout.since) {
+    files = files.map((f) => ({ ...f, lang: langs?.find((l) => sameLanguage(l.tag, f.lang))?.tag ?? (f.lang.includes("_") ? canonicalTag(f.lang) : f.lang) }));
+    if (!flags.file) files = files.filter(isOnly);
+    if (!files.length) die(`no file for ${only.join(", ")} in '${dir}'`, 2, jsonMode);
+  } else if (only && (flags.file || !layout.languages)) {
+    files = only.flatMap((tag) => paths.map((file) => ({ file, lang: projectTag(tag, langs) })));
+  } else if (!layout.languages) {
+    // the instance reads which languages a table has
+    const [file] = paths;
+    if (!langs) die(`which languages ${file} has is for a key that may read the project: name them with --lang`, 1, jsonMode, { code: "forbidden" });
+    const { data } = readEntries(file, format, jsonMode);
+    const { file_languages: found } = await call("POST", `${api}/import`, { token, baseUrl, jsonMode, about: file, body: { format, data, dry_run: true } });
+    if (!found.length) die(`${file} names no language in its first row; pass --lang`, 2, jsonMode);
+    files = found.map(({ tag, language }) => ({ file, lang: language ?? canonicalTag(tag) }));
+  } else {
+    files = appFiles(layout, paths, namespace, langs, jsonMode).filter(isOnly);
+    if (!files.length) die(`no language found in ${paths.join(", ")}${only ? ` for ${only.join(", ")}` : "; pass --lang"}`, 2, jsonMode);
+  }
+  if (langs && !(flags.file && only)) {
+    const passed = files.filter(({ file, lang }) => {
+      const name = langFromFilename(file);
+      if (!name || langs.some((l) => l.tag === lang)) return false;
+      // earlier versions passed over pt_BR.json, so it stops no push that went through
+      return !isWrittenAsLanguage(name) || (!flags.file && !layout.since && name.includes("_"));
+    });
+    if (passed.length && flags.file) die("cannot detect language from filename; pass --lang", 2, jsonMode);
+    for (const { file, lang } of passed) {
+      const add = isWrittenAsLanguage(langFromFilename(file)) ? `. Add it with: locodeck languages add ${lang}` : "";
+      process.stderr.write(`note: ${file} is left alone, as '${project}' has no language ${lang}${add}\n`);
+    }
+    files = files.filter((f) => !passed.includes(f));
+    if (!files.length) die(`no locale files found in '${dir}'`, 2, jsonMode);
   }
   if (langs) {
     const known = new Set(langs.map((l) => l.tag));
@@ -1505,31 +1783,48 @@ commands.push = async ({ flags, positional, jsonMode }) => {
   }
 
   // all files are read first, so one that cannot be parsed stops the push before it wrote anything
-  files = files.map((f) => {
-    const { format: as, data } = readEntries(f.file, app ? format : fileFormat(f.file, flags.format, linkedFormat), jsonMode);
-    return { ...f, format: as, parts: importParts(as, data) };
-  });
-  for (const [file, parts] of new Map(files.map((f) => [f.file, f.parts.length]))) {
-    if (parts > 1) process.stderr.write(`note: ${file} has more than ${IMPORT_MAX} strings, so it goes up in ${parts} parts\n`);
+  const contents = new Map();
+  for (const { file } of files) {
+    if (contents.has(file)) continue;
+    const { format: as, data } = readEntries(file, layout.since || flags.file ? format : await formatFor(instance, file, flags.format, linkedFormat), jsonMode);
+    // `parts` is null where the instance takes them out of the file
+    const isNew = LAYOUTS[as]?.since === FORMATS_VERSION || (as === "csv" && isTable(data));
+    if (isNew) await requireInstanceVersion(FORMATS_VERSION, as === "csv" ? `a CSV file with other columns than key,text (${file})` : `push of ${file} as ${as}`, instance);
+    contents.set(file, { format: as, data, parts: isNew ? null : importParts(as, data) });
+    if (!flags.format && isBranch(data) && looksLikeI18next(data)) {
+      process.stderr.write(`note: ${file} looks like a file of i18next. As JSON its plurals and {{placeholders}} are texts like any other: to have them checked and translated as such, use --format i18next\n`);
+    }
   }
-  const send = async (f, options) => {
+  files = files.map((f) => ({ ...f, ...contents.get(f.file) }));
+  const large = new Set();
+  const sayLarge = (file, parts) => {
+    if (parts > 1 && !large.has(file)) process.stderr.write(`note: ${file} has more than ${IMPORT_MAX} strings, so it goes up in ${parts} parts\n`);
+    large.add(file);
+  };
+  for (const { file, parts } of files) if (parts) sayLarge(file, parts.length);
+  const send = async ({ file, lang, format, data, parts }, options) => {
     const answers = [];
-    for (const data of f.parts) {
+    // the next part, or the string that it starts at
+    let next = 0;
+    while (next !== null) {
       const sent = answers.length;
-      const strings = answers.reduce((n, answer) => n + answer.total_entries, 0);
+      const strings = parts ? answers.reduce((n, answer) => n + answer.total_entries, 0) : next;
+      const all = parts ? parts.length : Math.ceil((answers[0]?.total_entries ?? 0) / IMPORT_MAX);
       const after =
-        `${sent} of the ${f.parts.length} parts of ${f.file} ${sent === 1 ? "is" : "are"} in, with ${count(strings, "string")}. ` +
+        `${sent} of the ${all} parts of ${file} ${sent === 1 ? "is" : "are"} in, with ${count(strings, "string")}. ` +
         "Once that is solved, run the same push again for the rest: what is in stays as it is";
-      answers.push(
-        await call("POST", `${api}/import`, {
-          token,
-          baseUrl,
-          jsonMode,
-          about: f.file,
-          after: sent && !options.dry_run ? after : undefined,
-          body: { language: f.lang, format: f.format, namespace, data, ...(tags ? { tags } : {}), ...options },
-        }),
-      );
+      const answer = await call("POST", `${api}/import`, {
+        token,
+        baseUrl,
+        jsonMode,
+        about: file,
+        after: sent && !options.dry_run ? after : undefined,
+        body: { language: lang, format, namespace, ...(parts ? { data: parts[next] } : { data, offset: next }), ...(tags ? { tags } : {}), ...options },
+      });
+      answers.push(answer);
+      if (parts) next = sent + 1 < parts.length ? sent + 1 : null;
+      else next = answer.next_offset;
+      if (!parts) sayLarge(file, Math.ceil(answer.total_entries / IMPORT_MAX));
     }
     return wholeAnswer(answers);
   };
@@ -1578,6 +1873,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
       }
       delete res.new_keys;
       delete res.absent_keys;
+      delete res.file_languages;
     }
     results.push({ language: f.lang, file: f.file, ...res });
     if (!jsonMode) {
@@ -1591,7 +1887,7 @@ commands.push = async ({ flags, positional, jsonMode }) => {
 
   // from TAGS_VERSION on they go to the trash, however many there are in one operation to undo
   let operation = null;
-  const inTrash = isFrom(running, TAGS_VERSION);
+  const inTrash = prune && isFrom(await instanceVersion(instance), TAGS_VERSION);
   if (prune && !dryRun) {
     const names = chunksOf(pruned, DELETE_KEYS_MAX);
     pruned = [];
@@ -1639,12 +1935,14 @@ async function requireStrings({ tag, namespace }, after, options) {
   die(`no string in ${namespace ? `'${namespace}' of ` : ""}project '${options.project}' fits --tag ${tag}${after}`, 1, options.jsonMode, { code: "not_found" });
 }
 
-// An older instance would pass over --tag, and answer with everything.
-async function tagFilter(command, flags, { baseUrl, jsonMode }) {
+// An older instance would pass over --tag and --comments, and answer with everything.
+async function listFilter(command, flags, { baseUrl, jsonMode }) {
   needValues(flags, ["tag"], jsonMode);
-  if (flags.tag === undefined) return {};
-  await requireInstanceVersion(TAGS_VERSION, `${command} --tag`, { baseUrl, jsonMode });
-  return { tag: flags.tag };
+  switchesOnly(flags, ["comments"], jsonMode);
+  const { tag, comments } = flags;
+  if (comments) await requireInstanceVersion(COMMENTS_VERSION, `${command} --comments`, { baseUrl, jsonMode });
+  else if (tag !== undefined) await requireInstanceVersion(TAGS_VERSION, `${command} --tag`, { baseUrl, jsonMode });
+  return { ...(tag === undefined ? {} : { tag }), ...(comments ? { comments: "open" } : {}) };
 }
 
 commands.keys = async ({ flags, jsonMode }) => {
@@ -1652,7 +1950,7 @@ commands.keys = async ({ flags, jsonMode }) => {
   const project = resolveProject(flags, jsonMode);
   const link = loadLink() || {};
   const namespace = flags.namespace || link.namespace;
-  const only = await tagFilter("keys", flags, { baseUrl, jsonMode });
+  const only = await listFilter("keys", flags, { baseUrl, jsonMode });
   let cursor = null;
   const all = [];
   do {
@@ -1666,7 +1964,7 @@ commands.keys = async ({ flags, jsonMode }) => {
     cursor = res.next_cursor;
   } while (cursor);
   if (jsonMode) return out({ data: all }, jsonMode);
-  printTable(all, ["namespace", "key", "description"]);
+  printTable(all, ["namespace", "key", "description", ...(only.comments ? ["comments"] : [])]);
 };
 
 commands.stats = async ({ flags, jsonMode }) => {
@@ -2100,12 +2398,12 @@ function chunksOf(list, size) {
   return Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size));
 }
 
-// Every row of a list that comes in pages.
-async function allRows(path, options) {
+// Every row of a list that comes in pages, of `size` rows at most.
+async function allRows(path, options, size = 200) {
   const rows = [];
   let cursor = null;
   do {
-    const page = await call("GET", `${path}${path.includes("?") ? "&" : "?"}limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, options);
+    const page = await call("GET", `${path}${path.includes("?") ? "&" : "?"}limit=${size}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, options);
     rows.push(...page.data);
     cursor = page.next_cursor;
   } while (cursor);
@@ -2151,12 +2449,12 @@ const BULK_ACTIONS = {
   move: { done: "moved", value: "namespace", asks: true },
   delete: { done: "deleted", asks: true },
 };
-const BULK_FILTERS = ["namespace", "tag", "state", "search", "missing"];
-const BULK_SWITCHES = ["missing", "all", "only-missing", "dry-run", "yes"];
+const BULK_FILTERS = ["namespace", "tag", "state", "search", "missing", "comments"];
+const BULK_SWITCHES = ["missing", "comments", "all", "only-missing", "dry-run", "yes"];
 const BULK_FLAGS = [...BULK_SWITCHES, ...BULK_FILTERS, "keys", "lang", "code", ...GLOBAL_FLAGS];
 const BULK_USAGE =
   "usage: locodeck bulk approve|unapprove|clear|fill --lang <tags> <which strings>, bulk copy <from> [--only-missing] --lang <tags> <which strings>, bulk fix --code <checks> --lang <tags> <which strings>, " +
-  "or bulk tag <tags>|untag <tags>|move <namespace>|delete <which strings>. Which strings: --keys <names>, --namespace, --tag, --state, --missing, --search, or --all";
+  "or bulk tag <tags>|untag <tags>|move <namespace>|delete <which strings>. Which strings: --keys <names>, --namespace, --tag, --state, --missing, --search, --comments, or --all";
 const SKIPPED_BECAUSE = {
   not_found: "there is no such string",
   name_taken: "its name is taken there",
@@ -2183,10 +2481,10 @@ function chosenStrings(flags, jsonMode) {
     return { filter: {} };
   }
   if (!used.length) {
-    die("which strings? Name them with --keys, pick them with --namespace, --tag, --state, --missing or --search, or pass --all for every string of the project", 2, jsonMode);
+    die("which strings? Name them with --keys, pick them with --namespace, --tag, --state, --missing, --search or --comments, or pass --all for every string of the project", 2, jsonMode);
   }
   const { namespace = linked, tag, state, search, missing } = flags;
-  return { filter: { namespace, tag, state, search, missing } };
+  return { filter: { namespace, tag, state, search, missing, comments: flags.comments ? "open" : undefined } };
 }
 
 const undoWith = (operation) => `locodeck undo ${operation}`;
@@ -2237,8 +2535,8 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
     die(action === "fix" ? "bulk fix needs --code, the checks whose findings it puts right. `locodeck qa` lists what they find" : "--code goes with bulk fix", 2, jsonMode);
   }
   const strings = chosenStrings(flags, jsonMode);
-  if (languages && !kind.texts && !["state", "missing", "search"].some((name) => flags[name] !== undefined)) {
-    die(`bulk ${action} changes whole strings, in every language: leave out --lang. It only says where --state, --missing and --search look`, 2, jsonMode);
+  if (languages && !kind.texts && !["state", "missing", "search", "comments"].some((name) => flags[name] !== undefined)) {
+    die(`bulk ${action} changes whole strings, in every language: leave out --lang. It only says where --state, --missing, --search and --comments look`, 2, jsonMode);
   }
   const dryRun = !!flags["dry-run"];
   const asks = kind.asks && !flags["only-missing"];
@@ -2246,7 +2544,8 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
   const auth = resolveAuth(flags);
   const { baseUrl } = auth;
   const project = resolveProject(flags, jsonMode);
-  await requireInstanceVersion(action === "fix" ? MEMORY_VERSION : TAGS_VERSION, action === "fix" ? "bulk fix" : "bulk", { baseUrl, jsonMode });
+  if (flags.comments) await requireInstanceVersion(COMMENTS_VERSION, "bulk --comments", { baseUrl, jsonMode });
+  else await requireInstanceVersion(action === "fix" ? MEMORY_VERSION : TAGS_VERSION, action === "fix" ? "bulk fix" : "bulk", { baseUrl, jsonMode });
   const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, baseUrl, project, jsonMode };
 
   // one that names strings which are not there did not do what it was asked to
@@ -2268,7 +2567,7 @@ commands.bulk = async ({ flags, positional, jsonMode }) => {
       ...(flags["only-missing"] ? { only_missing: true } : {}),
       ...(action === "fix" ? { codes: listed(flags.code) } : {}),
     };
-    // for an action on whole strings, --lang says where --state, --missing and --search look
+    // for an action on whole strings, --lang says where --state, --missing, --search and --comments look
     if (strings.filter && languages && !kind.texts) strings.filter.languages = languages;
     let total;
     if (asks && !dryRun && (strings.keys || !flags.yes)) {
@@ -2345,8 +2644,8 @@ async function changeStrings(body, { keys, filter }, { api, auth, baseUrl, jsonM
 // that lack a text are looked up first. Those without a text in the base language have nothing to translate.
 async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, baseUrl, project, jsonMode }) {
   const named = keys && new Set(keys.map(({ key }) => key));
-  const { namespace, tag, state, search } = filter ?? keys[0];
-  const wanted = Object.entries({ namespace, tag, state, search }).filter(([, text]) => text !== undefined);
+  const { namespace, tag, state, search, comments } = filter ?? keys[0];
+  const wanted = Object.entries({ namespace, tag, state, search, comments }).filter(([, text]) => text !== undefined);
   const jobs = [];
   const found = new Set();
   const there = new Set();
@@ -2409,9 +2708,9 @@ async function fillStrings({ keys, filter }, languages, dryRun, { api, auth, bas
 // ---------- the checks ----------
 
 const QA_USAGE =
-  "usage: locodeck qa [--lang <tags>] [--namespace ns] [--tag <tags>] [--ignored] [--fail-on error|warning|never] [--spelling [--yes]] [--fix [--code <checks>]], " +
+  "usage: locodeck qa [--lang <tags>] [--namespace ns] [--tag <tags>] [--comments] [--ignored] [--fail-on error|warning|never] [--spelling [--yes]] [--fix [--code <checks>]], " +
   'or locodeck qa ignore <key> --lang <tag> --code <check> [--detail "<what it says>"] [--namespace ns] [--undo]';
-const QA_SWITCHES = ["ignored", "spelling", "fix", "yes"];
+const QA_SWITCHES = ["ignored", "spelling", "fix", "yes", "comments"];
 const QA_FLAGS = [...QA_SWITCHES, "lang", "namespace", "tag", "code", "fail-on", ...GLOBAL_FLAGS];
 // which findings end the command with 1
 const FAIL_ON = { error: ["error"], warning: ["error", "warning"], never: [] };
@@ -2438,7 +2737,7 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
   const to = { api: `/v1/projects/${encodeURIComponent(project)}`, auth, token, baseUrl, project, jsonMode };
   if (fresh || !named) await requireInstanceVersion(MEMORY_VERSION, fresh ? `qa --${fresh}` : "qa without --lang", to);
   const namespace = flags.namespace || loadLink()?.namespace;
-  const where = { ...(namespace ? { namespace } : {}), ...(await tagFilter("qa", flags, to)) };
+  const where = { ...(namespace ? { namespace } : {}), ...(await listFilter("qa", flags, to)) };
   if (where.tag !== undefined) await requireStrings(where, "", to);
   const codes = flags.code === undefined ? null : listed(flags.code);
   if (codes) await requireChecks(codes, to);
@@ -2491,7 +2790,7 @@ commands.qa = async ({ flags, positional, jsonMode }) => {
   }
   if (!issues.length) {
     process.stdout.write(`no issues for ${inWords(report.languages)}\n`);
-    if (namespace && !report.data.length && !(await hasStrings(where, to))) process.stderr.write(`note: '${namespace}' of project '${project}' has no strings\n`);
+    if (namespace && !report.data.length && !(await hasStrings({ namespace }, to))) process.stderr.write(`note: '${namespace}' of project '${project}' has no strings\n`);
   } else if (!untold) {
     const certain = issues.filter((issue) => issue.fix !== undefined).length;
     // the same part of the project that was looked at, and no more
@@ -3034,6 +3333,230 @@ commands.invite = async ({ flags, positional, jsonMode }) => {
   out(res, jsonMode);
 };
 
+// ---------- comments and the inbox ----------
+
+const COMMENTS_USAGE = "usage: locodeck comments [key] [--lang <tag>] [--all] [--namespace ns]";
+const COMMENT_USAGE =
+  'usage: locodeck comment <key> "<text>" [--lang <tag>] [--namespace ns], comment --reply <id> "<text>", comment --edit <id> "<text>", ' +
+  "or comment --resolve <id>, --reopen <id> or --delete <id>. Put quotes around the text";
+// What `comment` does with one that is there, by its ID, and whether that takes a text.
+const COMMENT_ACTIONS = { reply: true, edit: true, resolve: false, reopen: false, delete: false };
+
+// Comments are what people say, so the login on this machine speaks, also where a key is saved for the project:
+// a key names nobody and is told no names. The key does where there is no login, or one that cannot open the
+// project. One that was given for this run is not swapped.
+async function speaker(what, flags, jsonMode) {
+  const auth = resolveAuth(flags);
+  const { baseUrl } = auth;
+  const api = `/v1/projects/${encodeURIComponent(resolveProject(flags, jsonMode))}`;
+  await requireInstanceVersion(COMMENTS_VERSION, what, { baseUrl, jsonMode });
+  const opens = auth.login && (await call("GET", api, { token: auth.login, baseUrl, jsonMode, allow: [401, 403, 404] }));
+  return { api, token: opens ? auth.login : auth.token, baseUrl, jsonMode };
+}
+const isProjectKey = (token) => token.startsWith("ldk_prj_");
+
+const minuteOf = (time) => `${time.slice(0, 16).replace("T", " ")} UTC`;
+// A name is null where a project key asks, which is told none.
+const whoIs = ({ type, name }) => (name ? plainLine(name) : ({ user: "someone", api_key: "an API key" }[type] ?? plainLine(type)));
+const stringOf = ({ key, namespace, language }) => `${plainLine(key)}${namespace === "default" ? "" : ` (${plainLine(namespace)})`}${language ? ` [${language}]` : ""}`;
+const indented = (text) => plain(text).split("\n").map((line) => `    ${line}`.trimEnd() + "\n").join("");
+
+commands.comments = async ({ flags, positional, jsonMode }) => {
+  onlyFlags("comments", flags, ["lang", "namespace", "all", ...GLOBAL_FLAGS], jsonMode);
+  switchesOnly(flags, ["all"], jsonMode);
+  needValues(flags, ["lang", "namespace"], jsonMode);
+  const [key, ...rest] = positional;
+  if (rest.length || key === "") die(COMMENTS_USAGE, 2, jsonMode);
+  if (listed(flags.lang ?? "").length > 1) die("comments takes one language", 2, jsonMode);
+  const to = await speaker("comments", flags, jsonMode);
+  const namespace = flags.namespace || loadLink()?.namespace || undefined;
+  const query = Object.entries({ key, namespace, language: flags.lang, state: flags.all ? undefined : "open" }).filter(([, value]) => value !== undefined);
+  const data = await allRows(`${to.api}/comments?${new URLSearchParams(query)}`, to, 100);
+  if (jsonMode) return out({ data }, jsonMode);
+  for (const thread of data) {
+    const { resolved_at: at, resolved_by: by } = thread;
+    process.stdout.write(`${stringOf(thread)}${at ? `, resolved by ${whoIs(by)}, ${minuteOf(at)}` : ""}\n`);
+    for (const { id, by, yours, text, created_at, edited_at } of thread.comments) {
+      process.stdout.write(`  ${yours ? "you" : whoIs(by)}, ${minuteOf(created_at)}${edited_at ? ", edited" : ""}: ${id}\n${indented(text || "(deleted)")}`);
+    }
+  }
+  const open = data.filter((thread) => !thread.resolved_at).length;
+  if (!data.length) process.stdout.write(flags.all ? "no comments\n" : "no open comments. --all shows resolved ones too\n");
+  else process.stdout.write(`${flags.all ? `${count(data.length, "thread")}, ${open} open` : count(open, "open thread")}\n`);
+};
+
+commands.comment = async ({ flags, positional, jsonMode }) => {
+  const actions = Object.keys(COMMENT_ACTIONS);
+  onlyFlags("comment", flags, ["lang", "namespace", "mention", ...actions, ...GLOBAL_FLAGS], jsonMode);
+  needValues(flags, ["lang", "namespace", "mention", ...actions], jsonMode);
+  const [action, another] = actions.filter((name) => flags[name] !== undefined);
+  if (another) die(`--${action} and --${another} do not go together`, 2, jsonMode);
+  const place = ["lang", "namespace"].find((name) => flags[name] !== undefined);
+  if (action && place) die(`--${place} goes with a new comment: --${action} takes the string from the thread`, 2, jsonMode);
+  const takesText = !action || COMMENT_ACTIONS[action];
+  if (!takesText && flags.mention !== undefined) die(`--mention goes with a text, and --${action} takes none`, 2, jsonMode);
+  if (positional.length !== (action ? 0 : 1) + (takesText ? 1 : 0) || (!action && !positional[0])) die(COMMENT_USAGE, 2, jsonMode);
+  if (listed(flags.lang ?? "").length > 1) die("a comment is about one language, or without --lang about the string as a whole", 2, jsonMode);
+  const text = takesText ? positional.at(-1) : undefined;
+  if (takesText && !text.trim()) die("which text? It is empty", 2, jsonMode);
+
+  const to = await speaker("comment", flags, jsonMode);
+  const said = { text, ...(flags.mention === undefined ? {} : { mentions: listed(flags.mention) }) };
+  let res;
+  if (!action) {
+    const [key] = positional;
+    const namespace = flags.namespace || loadLink()?.namespace || "default";
+    res = await call("POST", `${to.api}/comments`, { ...to, body: { namespace, key, language: flags.lang, ...said } });
+  } else if (action === "reply") {
+    res = await call("POST", `${to.api}/comments`, { ...to, body: { thread: flags.reply, ...said } });
+  } else if (action === "edit") {
+    res = await call("PATCH", `${to.api}/comments/${encodeURIComponent(flags.edit)}`, { ...to, body: said });
+  } else if (action === "delete") {
+    res = await call("DELETE", `${to.api}/comments/${encodeURIComponent(flags.delete)}`, to);
+  } else {
+    res = await setResolved(flags[action], action === "resolve", to);
+  }
+  if (jsonMode) return out(res, jsonMode);
+  // it is null when the string or the thread went meanwhile, or with the comment
+  const on = res.thread ? ` on ${stringOf(res.thread)}` : "";
+  const done = {
+    reply: `answered${on}: ${res.id}`,
+    edit: `changed your comment${on}`,
+    resolve: `resolved the thread${on}`,
+    reopen: `the thread${on} is open again`,
+    delete: res.thread ? `deleted the comment${on}. The rest of the thread stays` : "deleted the comment and its thread",
+  };
+  process.stdout.write(`${action ? done[action] : `commented${on}: ${res.id}`}\n`);
+  if (res.not_found?.length) await tellNotFound(res, to);
+};
+
+// Closes a thread or opens it again. The inbox and `comments` name every comment by its ID, and that of an answer
+// is good for its thread too: the instance refuses it with the ID of the first comment.
+async function setResolved(id, resolved, { api, token, baseUrl, jsonMode }) {
+  const send = (one, allow) =>
+    request(
+      `${baseUrl}${api}/comments/${encodeURIComponent(one)}`,
+      { method: "PATCH", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ resolved }) },
+      { baseUrl, jsonMode, allow },
+    );
+  const first = await send(id, [400]);
+  const body = await first.json().catch(() => null);
+  if (first.ok) return body;
+  const thread = body?.error?.details?.thread;
+  if (!thread) die(apiErrorMessage(first, body, jsonMode), 1, jsonMode, { code: body?.error?.code || "http", details: body?.error?.details });
+  return (await send(thread, [])).json();
+}
+
+// Says which names in a comment reached nobody, and for one that several people have, how to say who is meant.
+async function tellNotFound({ id, not_found: names }, to) {
+  const note = (text) => process.stderr.write(`note: ${text}\n`);
+  if (isProjectKey(to.token)) return note(`a project API key names nobody, so ${words(names.map(plainLine), "and")} stayed text. Sign in with \`locodeck login\` to name people`);
+  const people = (await call("GET", `${to.api}/members`, { ...to, allow: [403, 404] }))?.data ?? [];
+  const same = (a, b) => plainLine(a).normalize("NFC").toLowerCase() === plainLine(b).normalize("NFC").toLowerCase();
+  const nobody = [];
+  for (const name of names) {
+    const called = people.filter((person) => same(person.name, name.slice(1)));
+    if (called.length < 2) {
+      nobody.push(plainLine(name));
+      continue;
+    }
+    // only the owner is told the addresses
+    const which = called.map((person) => `  ${person.user_id}  ${plainLine(person.email ?? (person.role === "owner" ? "the owner" : `can ${person.permission}${inLanguages(person)}`))}\n`).join("");
+    note(`${called.length} people are called ${plainLine(name.slice(1))}, so none of them was told. Say who, with their ID:\n${which}  locodeck comment --edit ${id} "<the text>" --mention <id>`);
+  }
+  if (!nobody.length) return;
+  const byAddress = nobody.some((name) => name.indexOf("@", 1) > 0) ? ". Only the owner of a project can name others by their email" : "";
+  note(`not found among the people of the project, so not told: ${nobody.join(", ")}${byAddress}`);
+}
+
+const INBOX_USAGE = "usage: locodeck inbox [--all], or locodeck inbox read <id>... | --all";
+
+// The time of the newest line that `inbox` showed last, for each instance and login on this machine. What came
+// after it nobody has seen, so `inbox read --all` leaves it unread. A line about texts that wait has no time.
+const INBOX_FILE = join(CONFIG_DIR, "inbox.json");
+const INBOXES_KEPT = 10;
+const newestOf = (lines) => lines.map((line) => line.created_at ?? "").reduce((a, b) => (a > b ? a : b), new Date(0).toISOString());
+const inboxOf = ({ baseUrl, token }) => createHash("sha256").update(`${baseUrl} ${token}`).digest("hex").slice(0, 16);
+function inboxesShown() {
+  try {
+    return Object.entries(JSON.parse(readFileSync(INBOX_FILE, "utf8")));
+  } catch {
+    return [];
+  }
+}
+function keepShown(to, lines) {
+  const others = inboxesShown().filter(([of]) => of !== inboxOf(to));
+  try {
+    mkdirSync(CONFIG_DIR, { recursive: true });
+    writeFileSync(INBOX_FILE, JSON.stringify(Object.fromEntries([...others.slice(1 - INBOXES_KEPT), [inboxOf(to), newestOf(lines)]]), null, 2) + "\n");
+  } catch {
+    // where nothing can be written, `inbox read --all` takes what there is when it runs
+  }
+}
+
+commands.inbox = async ({ flags, positional, jsonMode }) => {
+  // it goes over every project of the person: --project would promise less
+  onlyFlags("inbox", flags, ["all", ...GLOBAL_FLAGS.filter((name) => name !== "project")], jsonMode);
+  switchesOnly(flags, ["all"], jsonMode);
+  const [sub, ...wanted] = positional;
+  if ((sub !== undefined && sub !== "read") || (sub === "read" && !wanted.length === !flags.all) || wanted.includes("")) die(INBOX_USAGE, 2, jsonMode);
+  const { token, baseUrl } = resolveAuth(flags, { user: true });
+  if (isProjectKey(token)) {
+    const without = flags["api-key"] ? "leave out --api-key" : "unset LOCODECK_API_KEY";
+    die(`the inbox is a person's, and a project API key has none: ${without}, and sign in with \`locodeck login\` or pass --token with a personal access token`, 1, jsonMode, { code: "forbidden" });
+  }
+  const to = { token, baseUrl, jsonMode };
+  await requireInstanceVersion(COMMENTS_VERSION, "inbox", to);
+  const lines = async (query) => {
+    const all = [];
+    let res;
+    do {
+      res = await call("GET", `/v1/notifications?${new URLSearchParams({ limit: "100", ...query, ...(res ? { cursor: res.next_cursor } : {}) })}`, to);
+      all.push(...res.data);
+    } while (res.next_cursor);
+    return { data: all, unread: res.unread };
+  };
+
+  if (sub === "read") {
+    const ids = [...new Set(wanted)];
+    const { data } = await lines({ unread: "1" });
+    const missing = ids.filter((id) => !data.some((line) => line.id === id));
+    if (missing.length && missing.length === ids.length) die(`not among what you have not read: ${ids.join(", ")}`, 1, jsonMode, { code: "not_found" });
+    const until = Object.fromEntries(inboxesShown())[inboxOf(to)] ?? newestOf(data);
+    const newer = flags.all ? data.filter((line) => line.created_at > until).length : 0;
+    const read = flags.all ? data.length - newer : ids.length - missing.length;
+    for (const body of flags.all ? [{ all: true, until }] : chunksOf(ids, BULK_KEYS_MAX).map((ids) => ({ ids }))) await call("POST", "/v1/notifications/read", { ...to, body });
+    if (!jsonMode) {
+      process.stdout.write(`${read} marked as read\n`);
+      if (missing.length) process.stderr.write(`note: not among what you have not read: ${missing.join(", ")}\n`);
+      if (newer) process.stderr.write(`note: ${newer} came after you last looked, and stayed unread. \`locodeck inbox\` shows what is new\n`);
+    }
+    return out({ read, missing, ...(newer ? { newer } : {}) }, jsonMode);
+  }
+
+  const { data, unread } = await lines(flags.all ? {} : { unread: "1" });
+  keepShown(to, data);
+  if (jsonMode) return out({ data, unread }, jsonMode);
+  for (const line of data) process.stdout.write(inboxLine(line, baseUrl));
+  if (!data.length) process.stdout.write(flags.all ? "nothing here\n" : "nothing new\n");
+  else process.stdout.write(`${unread} unread${unread ? ". `locodeck inbox read <id>` marks one as read, and `locodeck inbox read --all` every one" : ""}\n`);
+};
+
+const projectIn = ({ slug, name }) => (plainLine(name) === slug ? slug : `${plainLine(name)} (${slug})`);
+const TOLD = { mention: "named you", reply: "answered", comment: "began a thread" };
+
+function inboxLine(line, baseUrl) {
+  const seen = line.read_at ? ", read" : "";
+  if (line.kind === "strings") {
+    const { waiting, count: n, languages } = line;
+    const each = languages.length > 1 ? `, ${words(languages.map((l) => `${l.count} in ${l.language}`), "and")}` : ` in ${languages[0]?.language}`;
+    return `${projectIn(line.project)}: ${count(n, "text")} to ${waiting === "review" ? "approve" : "translate"}${each}${seen}: ${line.id}\n`;
+  }
+  const when = `, ${minuteOf(line.created_at)}${seen}: ${line.id}\n`;
+  if (line.kind === "invite") return `${whoIs(line.by)} invited you to ${words(line.projects.map(projectIn), "and")}${when}    answer in the browser: ${baseUrl}/#/invites\n`;
+  return `${whoIs(line.by)} ${TOLD[line.kind]} on ${stringOf(line)} in ${projectIn(line.project)}${when}${indented(line.text)}`;
+}
+
 // ---------- mcp: stdio bridge to the instance's remote MCP endpoint ----------
 
 // For agents that launch MCP servers as local commands (Claude Desktop, Cursor, Windsurf, ...).
@@ -3251,11 +3774,12 @@ commands:
     --prune [--force]                                delete the keys the base language's file no longer has
     --tag <tags>                                     tag the strings that the push creates
     --dry-run                                        show what a push would do and change nothing
-  keys [--q text] [--namespace ns] [--tag <tags>]    list keys
+  keys [--q text] [--namespace ns] [--tag <tags>]    list keys; --comments: only those with an open thread
   stats                                              per-language completion
   translate --lang vi                                machine-translate missing keys, and name those that fail
   qa [--lang vi,de] [--tag <tags>] [--ignored]       check every string, in every language unless --lang names some
     --fail-on error|warning|never                    what ends it with exit code 1: errors, unless this says otherwise
+    --comments                                       only strings with an open thread
     --spelling [--yes]                               AI reads the texts for spelling and grammar first, for credits: it says how many
     --fix [--code <checks>]                          put right what has one right answer
   qa ignore <key> --lang vi --code <check> [--undo]  put one finding out of sight, or bring it back
@@ -3282,7 +3806,7 @@ commands:
     fill --lang vi,ja                                  translate empty texts with AI
     fix --code <checks> --lang vi,ja                   put right what these checks find, where there is one right answer
     tag <tags> | untag <tags> | move <namespace> | delete
-    which strings: --keys a,b | --all | any of --namespace n --tag release-* --state translated --missing --search text
+    which strings: --keys a,b | --all | any of --namespace n --tag release-* --state translated --missing --search text --comments
     clear, move, delete and a copy over texts ask first when they do not go by --keys; without a terminal they take --yes
   undo [operation]                                   take back the last bulk action, or the one named, for 24 hours
   trash                                              list deleted strings, which stay for 30 days
@@ -3291,6 +3815,13 @@ commands:
   members set <email> --can translate [--lang vi]    say what somebody can do: view, translate, review, edit or manage;
                                                      --lang all is every language
   invite <email> --can translate [--lang vi]         make a link that invites somebody to the project
+  comments [key] [--lang vi] [--all]                 what people ask about the strings: open threads, or resolved ones too
+  comment <key> "text" [--lang vi]                   ask about a string, in one language or as a whole; @Name tells somebody
+  comment --reply <id> "text" | --edit <id> "text"   answer, or change what you wrote
+  comment --resolve <id> | --reopen <id> | --delete <id>
+                                                     close a thread, open it again, or delete a comment
+  inbox [--all]                                      what is new for you: comments, strings that wait, invites
+  inbox read <id>... | --all                         mark it as read, --all: what \`inbox\` showed last
   shot <key> --file image.png                        attach a screenshot to a key
   shots <key>                                        list screenshots of a key
   webhooks list|add|delete|test|deliveries           manage project webhooks
@@ -3303,12 +3834,20 @@ global flags:
   --project <slug>       or LOCODECK_PROJECT or .locodeck.json
 
 file formats (--format, --dir):
-  json, flat-json, csv, po, xliff   <lang>.<ext> in locales
+  json, flat-json, po, xliff        <lang>.<ext> in locales
+  yaml, flat-yaml                   <lang>.yaml or .yml in locales
+  csv, xlsx                         translations.csv or .xlsx in locales, one file for every language; or <lang>.csv
+  i18next                           <lang>/<namespace>.json in public/locales, or <lang>.json in locales
+  rails-yaml                        <lang>.yml in config/locales
+  properties                        messages.properties (base language), messages_<lang>.properties in src/main/resources
+  resx                              Strings.resx (base language), Strings.<lang>.resx in Resources
   android-xml                       values/strings.xml (base language), values-<lang>/strings.xml in app/src/main/res
-  ios-strings                       <lang>.lproj/Localizable.strings
+  compose-xml                       the same in composeApp/src/commonMain/composeResources
+  ios-strings, ios-stringsdict      <lang>.lproj/Localizable.strings or .stringsdict
   xcstrings                         Localizable.xcstrings, one file for every language
+  apple-xliff                       <lang>.xcloc/Localized Contents/<lang>.xliff, or <lang>.xliff
   arb                               app_<lang>.arb in lib/l10n
-  pull changes only the translations in the files of phone apps; comments, order and the rest stay
+  pull changes only the texts that differ in a file that is there; comments, order and the rest stay
 
 exit codes: 0 ok, 1 error (details on stderr / error envelope with --json) or an error that qa found, 2 usage
 `;
@@ -3319,6 +3858,7 @@ const VALUE_FLAGS = [
   "api-key", "token", "base-url", "project", "email", "password", "file", "lang", "format", "dir",
   "namespace", "q", "text", "state", "url", "events", "secret", "action", "name", "about", "note",
   "tag", "keys", "search", "can", "as", "code", "fail-on", "detail", "checks", "source", "out",
+  "reply", "edit", "resolve", "reopen", "delete", "mention",
 ];
 
 async function main() {

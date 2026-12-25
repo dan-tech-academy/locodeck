@@ -4,7 +4,7 @@ description: Push Localizable.strings from en.lproj, translate it by hand, with 
 heading: Localizable.strings, quotes and all.
 label: iOS .strings
 summary: One .lproj folder per language.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/mobile-files, /formats/xcstrings, /features/qa-checks
 ---
 
@@ -61,7 +61,7 @@ locodeck push --file MyApp/en.lproj/InfoPlist.strings \
 
 ### How do I translate a .stringsdict file?
 
-Not with locodeck. Move its plurals to a [string catalog](/formats/xcstrings), which locodeck reads and writes with every plural form.
+Push it with [`--format ios-stringsdict`](/docs/file-formats#ios-stringsdict). Its plurals become ICU messages in locodeck, and every form that a language needs is in the file you pull.
 
 ### Can the key be the English sentence?
 

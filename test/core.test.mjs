@@ -267,6 +267,26 @@ const cell = (key, language, text) => ({
   mt: 0,
 });
 
+test("an import looks up the strings of its file, not every string of the project", { skip: NO_SQLITE }, async () => {
+  const { transferRoutes } = await import("../worker/routes/transfer.ts");
+  const db = database();
+  const asked = new Set();
+  const recording = { ...db, prepare: (text) => (asked.add(text), db.prepare(text)) };
+  const po = (n) => Array.from({ length: n }, (_, i) => `msgid "s${i}"\nmsgstr "%d of {name}"\n`).join("\n");
+  for (let time = 0; time < 2; time++) {
+    const { status, body } = await inProject(transferRoutes, recording, null, "POST", "/import", { language: "en", format: "po", data: po(5) });
+    assert.equal(status, 200, JSON.stringify(body));
+  }
+  const inFile = [...asked].filter((text) => /json_each\(.*\bJOIN keys k ON k\.project_id/s.test(text));
+  assert.ok(inFile.length >= 2);
+  for (const text of inFile) {
+    const plan = db.sqlite.prepare(`EXPLAIN QUERY PLAN ${text}`).all(...Array(text.split("?").length - 1).fill("[]")).map((row) => row.detail);
+    const at = (what) => plan.findIndex((detail) => what.test(detail));
+    assert.ok(at(/^SCAN j\b/) >= 0 && at(/^SCAN j\b/) < at(/^SEARCH k\b/), `${text}\n${plan.join("\n")}`);
+    assert.match(plan.join(), /SEARCH k USING (?:COVERING )?INDEX \S+ \(project_id=\? AND namespace=\? AND key=\?\)/);
+  }
+});
+
 test("words are counted with the language's word boundaries", () => {
   assert.equal(countWords("Find your bus!", "en"), 3);
   assert.equal(countWords("", "en"), 0);

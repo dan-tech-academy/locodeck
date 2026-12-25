@@ -1,0 +1,20 @@
+{
+  "title": "Garden diary",
+  "hello": "Good morning, {{name}}!",
+  "raw": "Notes: {{- html}}",
+  "area": "{{size, number}} square metres, 100% yours",
+  "plant_one": "{{count}} plant",
+  "plant_other": "{{count}} plants",
+  "place_ordinal_one": "{{count}}st place",
+  "place_ordinal_two": "{{count}}nd place",
+  "place_ordinal_few": "{{count}}rd place",
+  "place_ordinal_other": "{{count}}th place",
+  "friend_male": "A gardener and his {{tool}}",
+  "friend_female": "A gardener and her {{tool}}",
+  "tips": ["Water early", "Don't cut {{what}} in frost", "Rest"],
+  "link": "Read $t(title) again",
+  "beds": { "empty": "Nothing grows here", "new": "New bed" },
+  "version": 3,
+  "beta": true,
+  "quoted": "Say \"hello\" \u2013 or it's quiet"
+}

@@ -1,6 +1,6 @@
 {
   "name": "locodeck",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Self-hosted translation management system on Cloudflare Workers + D1",
   "scripts": {
     "test": "node test/run.mjs",
@@ -13,7 +13,8 @@
   "license": "MIT",
   "type": "module",
   "dependencies": {
-    "hono": "^4.13.23"
+    "hono": "^4.13.23",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

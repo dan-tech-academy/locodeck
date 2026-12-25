@@ -5,7 +5,7 @@
 import { Hono } from "hono";
 import { hasScope, requireInsider, requireScope, type Actor } from "../auth.ts";
 import { actorLabel, actorView, getBaseLanguage, getLanguage, getLanguages, getProjectForActor, type Language, type Project } from "../core.ts";
-import { after, checkSearch, findNames, keysWhere, namesField, parseStates, type KeyFilter } from "../filters.ts";
+import { after, checkSearch, findNames, keysWhere, namesField, parseComments, parseStates, type KeyFilter } from "../filters.ts";
 import { codeField, fixedTexts } from "../findings.ts";
 import { checkTagRoom, parseTagFilter, tagPatternsField, tagsField } from "../key-tags.ts";
 import { chargeWork, workUnits } from "../limits.ts";
@@ -124,7 +124,7 @@ async function readRequest(db: D1Database, project: Project, action: TextAction 
   return { action, languages: null };
 }
 
-const FILTER_FIELDS = ["namespace", "q", "search", "tag", "state", "missing", "languages"];
+const FILTER_FIELDS = ["namespace", "q", "search", "tag", "state", "missing", "comments", "languages"];
 
 // The filter of the lists (GET /translations/matrix), as JSON. A field that is not known, or that says
 // nothing, is refused: passed over, it would mean more strings than the caller wanted, and often every one.
@@ -145,15 +145,16 @@ async function readFilter(db: D1Database, project: Project, raw: unknown, langua
     tag: parseTagFilter(optString(filter, "tag")),
     states: parseStates(optString(filter, "state", 100)),
     missing: optBoolean(filter, "missing", false),
+    comments: parseComments(optString(filter, "comments", 20)),
   };
-  const says = { namespace: read.namespace, q: read.q?.trim(), search: read.search?.trim(), tag: read.tag, state: read.states?.length };
+  const says = { namespace: read.namespace, q: read.q?.trim(), search: read.search?.trim(), tag: read.tag, state: read.states?.length, comments: read.comments };
   const empty = Object.entries(says).find(([field, value]) => Object.hasOwn(filter, field) && !value);
   if (empty) {
     throw err(400, "validation", `filter.${empty[0]} is empty. Leave it out to look at strings whatever theirs is; {} means every string`, { field: `filter.${empty[0]}` });
   }
-  const looksAtTexts = Boolean(read.search || read.states?.length || read.missing);
+  const looksAtTexts = Boolean(read.search || read.states?.length || read.missing || read.comments);
   if (filter.languages != null && !looksAtTexts) {
-    throw err(400, "validation", "filter.languages says where state, missing and search look, and none of them is there. Alone it would mean every string", { field: "filter.languages" });
+    throw err(400, "validation", "filter.languages says where state, missing, comments and search look, and none of them is there. Alone it would mean every string", { field: "filter.languages" });
   }
   if (Object.keys(filter).length && !looksAtTexts && !read.namespace && !read.q && !read.tag) {
     throw err(400, "validation", "This filter leaves nothing out. Send {} to mean every string", { field: "filter" });

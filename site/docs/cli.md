@@ -1,6 +1,6 @@
 ---
 title: Translation CLI: push and pull locale files
-description: Install one command, link a folder, then push and pull JSON, PO, CSV, XLIFF and app files. It prints JSON on request and runs the same in CI.
+description: Install one command, link a folder, then push and pull JSON, YAML, PO, Excel and app files. It prints JSON on request and runs the same in CI.
 heading: Push. Pull. Done.
 label: CLI
 summary: Every command, flag and exit code.
@@ -111,16 +111,31 @@ If an account was made without proof of its address, the first code stops with `
 
 | Flag | What it sets | Without it |
 |---|---|---|
-| `--format` | The format of the files, one of the nine in [file formats](/docs/file-formats) | `json` |
-| `--dir` | The folder of the files | `locales`, or the usual folder of an app format |
+| `--format` | The format of the files, one of those in [file formats](/docs/file-formats) | `json` |
+| `--dir` | The folder of the files | The [usual folder](#where-the-files-are) of the format |
 | `--namespace` | The namespace the files belong to | `default` |
 | `--base-url` | The instance | the one your login or key belongs to |
 
-Files are named by language: `locales/en.json`, `locales/vi.json`, or `.csv`, `.po` and `.xlf`. Android, iOS and Flutter apps keep their own names, as [mobile files](/docs/mobile-files) shows.
+### Where the files are
+
+| `--format` | Files | Folder, unless `--dir` names another |
+|---|---|---|
+| `json`, `flat-json`, `po`, `xliff` | `vi.json`, `vi.po` or `vi.xlf` | `locales` |
+| `yaml`, `flat-yaml` | `vi.yaml`, or `.yml` where your files end so | `locales` |
+| `csv`, `xlsx` | `translations.csv` or `translations.xlsx` with every language. Where there is a `vi.csv`, CSV has a file for each. | `locales` |
+| `i18next` | `vi/common.json`, where `common` is the namespace. Where there is a `vi.json`, one file for each language. | `public/locales` or `locales` |
+| `rails-yaml` | `vi.yml` | `config/locales` |
+| `properties` | `messages.properties` is the base language, `messages_vi.properties` another | `src/main/resources` |
+| `resx` | `Strings.resx` is the base language, `Strings.vi.resx` another | `Resources` |
+| `compose-xml` | `values/strings.xml` is the base language, `values-vi/strings.xml` another | `composeApp/src/commonMain/composeResources` |
+| `ios-stringsdict` | `vi.lproj/Localizable.stringsdict` | the current one |
+| `apple-xliff` | `vi.xcloc/Localized Contents/vi.xliff` or `vi.xliff` | the current one |
+
+[Mobile files](/docs/mobile-files) has the places of `android-xml`, `ios-strings`, `xcstrings` and `arb`.
 
 ## Push
 
-`locodeck push` sends every file in the folder. Pushing the same files again changes nothing and reports them as `unchanged`. If a file is in a language the project lacks, the push stops before anything is written.
+`locodeck push` sends every file in the folder, and with `--lang en` the one of that language alone. Pushing the same files again changes nothing and reports them as `unchanged`. If a file is in a language the project lacks, the push stops before anything is written. A name that only looks like a language, such as `got-it.json`, is left alone with a note.
 
 ```bash
 # every file of the linked folder
@@ -129,8 +144,9 @@ locodeck push
 # one file, in a namespace of its own
 locodeck push --file public/locales/en/common.json --lang en --namespace common
 
-# another format than the linked one: the extension tells, or --format
+# another format than the linked one: the file tells, or --format
 locodeck push --file po/vi.po --lang vi
+locodeck push --file web/en.json --lang en --format i18next
 
 # write only what the project lacks
 locodeck push --missing
@@ -150,7 +166,7 @@ When more than half of the keys would go, `--prune` writes nothing and stops wit
 
 `--tag release-2` puts [tags](/docs/bulk-actions#tags) on the keys that the push creates. Keys that are there keep theirs.
 
-These switches need an instance with version 0.3.0 or newer, and `--tag` one with 0.8.0. The CLI checks that before it sends anything.
+These switches need an instance with version 0.3.0 or newer, `--tag` one with 0.8.0, and the [formats of 0.10.0](/docs/file-formats#all-formats) one with 0.10.0. The CLI checks that before it sends anything.
 
 ### Large files
 
@@ -160,7 +176,12 @@ If a part fails, such as one with a bad entry, the parts before it stay in. The 
 
 ## Pull
 
-`locodeck pull` writes every language of the project, the base language included. JSON, CSV, PO and XLIFF files come with their keys sorted by name. Files of an [Android, iOS or Flutter app](/docs/mobile-files) keep their order.
+`locodeck pull` writes every language of the project, the base language included. In a file that is there, only the texts that differ change: comments, order and spacing stay. A new file has its keys sorted by name.
+
+- A key that you delete in the project leaves every file with your next `pull`, and so does the old name of a key that you rename or move to another namespace. locodeck remembers these names for 30 days. Files of phone apps keep it in the base language, because an app whose code names a string does not build without it.
+- Every other string of the base language's file stays, such as one that nobody has pushed yet.
+- A translation leaves its file when its key is gone from both the project and the base language's file, or when the project has the key without that translation.
+- What a file has no place for is printed with the reason, and is under `left_out` with `--json`.
 
 ```bash
 # two languages only
@@ -174,9 +195,11 @@ locodeck pull --lang vi --state reviewed
 locodeck pull --lang vi --tag release-2
 ```
 
-With `--state` or `--tag`, JSON, CSV, PO and XLIFF files hold only what fits. In the files of phone apps, strings without the tag stay as they are, and a translation in another state is taken out. When no string has the tag, `pull` writes nothing and ends with exit code 1.
+With `--tag`, strings without the tag stay as they are in a file that is there, and a new file holds only those that have it. With `--state`, a translation in another state is taken out. When no string has the tag, `pull` writes nothing and ends with exit code 1.
 
-`--state` without `--lang` leaves the file of the base language alone, because its texts are rarely approved and would drop out of it. The CLI says so, and lists the file under `skipped` with `--json`. To write it anyway, name the language with `--lang`. A String Catalog has every language in one file and is written.
+`--state` without `--lang` leaves the file of the base language alone, because its texts are rarely approved and would drop out of it. The CLI says so, and lists the file under `skipped` with `--json`. To write it anyway, name the language with `--lang`. A file with every language in it, such as a String Catalog or a workbook, is written.
+
+> Before version 0.10.0, `pull` wrote JSON, CSV, PO and XLIFF files anew, with their keys sorted and only those of the project. An older instance still gives them that way.
 
 ## Translate and check
 
@@ -287,6 +310,28 @@ locodeck members set ana@example.com --can review --lang vi,ja
 
 `--lang all` stands for every language. An invite without `--lang` means the same. For someone who works in some languages only, `members set` wants to know: without `--lang` it changes nothing and names the languages they have.
 
+## Comments and inbox
+
+Ask about a string, in one language or as a whole. `@` and a name [tells somebody in the project](/docs/comments#name-somebody).
+
+```bash
+# the open threads of the project, or of one string
+locodeck comments
+locodeck comments home.title --lang vi
+
+# ask, answer, close
+locodeck comment home.title "@Ana, is this a heading?" --lang vi
+locodeck comment --reply <id> "Yes, the only one on the page."
+locodeck comment --resolve <id>
+
+# what is new for you in all your projects
+locodeck inbox
+```
+
+`comments` shows the ID that the other commands take, for each comment. Where the folder is linked to a namespace, both look there, and `--namespace` names another one. Names that reached nobody are listed after the comment is written. If two people have one name, you get their IDs, and `--mention` with one of them says who is meant.
+
+`keys`, `qa` and `bulk` take `--comments` for the strings with an open thread. All of this needs an instance with version 0.10.0 or newer.
+
 ## Glossary
 
 Terms that have one translation everywhere, or none at all, belong in the project's glossary. AI translation follows it.
@@ -325,10 +370,10 @@ Both need an instance with version 0.6.0 or newer.
 | `languages add en --base` | Add a language if needed and make it the base. `--name` gives one language a name. |
 | `languages note vi "Say bạn"` | Say what a translator into this language has to know, up to 500 characters. Without a text it shows the note, and an empty one takes it away. |
 | `push`, `pull` | Send files, write files |
-| `keys --q home` | List keys. `--namespace` shows one namespace, and `--tag` those a [tag filter](/docs/bulk-actions#tags) finds. |
+| `keys --q home` | List keys. `--namespace` shows one namespace, `--tag` those a [tag filter](/docs/bulk-actions#tags) finds, and `--comments` those with an open thread. |
 | `stats` | Progress of every language |
 | `translate --lang vi` | Fill missing translations with AI |
-| `qa` | [Check every text](#checks). `--lang` and `--tag` look at a part, `--fail-on` says what ends it with 1, and `--ignored` lists the ignored findings too. |
+| `qa` | [Check every text](#checks). `--lang`, `--tag` and `--comments` look at a part, `--fail-on` says what ends it with 1, and `--ignored` lists the ignored findings too. |
 | `qa --fix` | Put right what has one right answer. `--code` does it for some checks only. |
 | `qa --spelling` | Have AI read the texts first, for credits |
 | `qa ignore home.title --lang vi --code missing_number` | Ignore a finding. `--undo` brings it back. |
@@ -350,6 +395,12 @@ Both need an instance with version 0.6.0 or newer.
 | `trash` | List deleted strings. `trash restore home.title` brings one back, and `--as home.name` gives it another name. |
 | `members` | List the people of the project. `members set ana@example.com --can review` changes what someone can do. |
 | `invite ana@example.com --can translate` | Make a link that invites someone to the project |
+| `comments home.title --lang vi` | List the open threads of [comments](#comments-and-inbox) on a string, or without a key in the project. `--all` adds the closed ones. |
+| `comment home.title "Is this a verb?"` | Ask about a string. `--lang` makes it about one language. |
+| `comment --reply <id> "Yes"` | Answer in a thread. `--edit <id> "No"` changes a comment of yours. |
+| `comment --resolve <id>` | Close a thread. `--reopen` opens it again, and `--delete` deletes a comment. |
+| `inbox` | List what is new for you in all your projects. `--all` adds what you have read. |
+| `inbox read <id>` | Mark something as read, or with `--all` everything that `inbox` showed you last. What came after that stays unread. |
 | `shot home.title --file home.png` | Attach a screenshot to a key |
 | `shots home.title` | List the screenshots of a key |
 | `webhooks list` | List webhooks. `add`, `delete`, `test` and `deliveries` do the rest. |
@@ -370,7 +421,7 @@ These work with every command.
 | `--base-url` | `LOCODECK_BASE_URL` | The instance |
 | `--json` | none | Print the result as JSON |
 
-Several tags, languages, keys, checks or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members` and `invite`, which stop there too.
+Several tags, languages, keys, checks or states go into one value with commas between, such as `--tag old,-keep`. When one of these flags comes twice with different values, the command stops. Of any other flag the last value counts, except in `bulk`, `trash`, `undo`, `members`, `invite` and `comment`, which stop there too.
 
 ## Which credential is used
 
@@ -381,7 +432,7 @@ The CLI takes the first of these it finds:
 3. A key saved for this project on this instance.
 4. The saved login.
 
-`projects`, `settings`, `members`, `invite` and the `memory` commands for files act for your account, so they use the login even where a project key is saved. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
+`projects`, `settings`, `members`, `invite`, `inbox` and the `memory` commands for files act for your account, so they use the login even where a project key is saved. So do `comments` and `comment` where your login opens the project, because a key has no name and names nobody. `translate`, `undo` and `trash` use it when the saved key may not do what they need. A key or token you pass is never replaced by the login.
 
 ## Which instance it goes to
 

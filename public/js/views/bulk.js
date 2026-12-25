@@ -5,7 +5,7 @@ import { api, projectPath } from "../api.js";
 import { creditsLeft } from "../plans.js";
 import { isMemberProject } from "../team.js";
 import { may, writable } from "../rights.js";
-import { debounce, downloadText, el, fmtNumber, html, plural } from "../ui/dom.js";
+import { debounce, downloadText, el, fmtNumber, html, plural, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -13,7 +13,7 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, errorBox, showErrorBox, switchButton } from "../ui/widgets.js";
 import { chosenBar } from "./choose.js";
 import { CHECKS, checkName } from "./findings.js";
-import { FORMATS, OUT_STATES, everyLanguage, exportName } from "./io.js";
+import { OUT_STATES, exportData, exportName, formatOf, formatPicker, wireFormatPicker } from "./formats.js";
 import { langName, patiently, saysFilled } from "./shared.js";
 import { tagField } from "./tags.js";
 import { KEPT_DAYS, daysLeft, outcome } from "./undo.js";
@@ -339,24 +339,25 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     await over("translate", sum, { detail: saysFilled(sum.changed, remembered, failed) });
   };
 
-  const save = async ({ format, language, state }) => {
+  // `languages` is one, or several where the format has a place for them
+  const save = async ({ format, languages, state }) => {
     if (busy()) return;
     const names = [];
     // what is chosen now, whatever is pressed while it runs
     const { size, everything } = choice;
     try {
       const done = await bar.run({ say: "Exporting", total: size }, async ({ going, step, wait }) => {
-        const { namespace, tag, ...others } = everything ? list.filter() : {};
-        // the export knows a namespace and tags; what else the filter holds to has to be named
+        const { namespace, tag, comments, ...others } = everything ? list.filter() : {};
+        // the export knows a namespace, tags and open threads; what else the filter holds to has to be named
         const whole = everything && !Object.keys(others).length;
-        const files = whole ? [{ namespace, tag }] : chunks(((await strings({ going, wait })) || []).map(nameOf), MOST_EXPORTED).map((keys) => ({ keys }));
+        const files = whole ? [{ namespace, tag, comments }] : chunks(((await strings({ going, wait })) || []).map(nameOf), MOST_EXPORTED).map((keys) => ({ keys }));
         let n = 0;
         for (const [i, part] of files.entries()) {
-          const body = { format, ...(everyLanguage(format) ? {} : { language }), ...(state ? { state } : {}), ...part };
+          const body = { format, language: languages.length === 1 ? languages[0] : languages, ...(state ? { state } : {}), ...part };
           const res = await patiently(() => api(projectPath(slug, "/export"), { method: "POST", body, signal }), { going, onWait: wait });
           if (!res) return false;
-          const name = exportName({ format, tag: language, namespace, part: files.length > 1 ? i + 1 : 0 });
-          downloadText(res.data, name);
+          const name = exportName({ format, tag: languages.length === 1 ? languages[0] : "", base: base.tag, namespace, part: files.length > 1 ? i + 1 : 0 });
+          downloadText(exportData(res), name);
           names.push(name);
           n += part.keys ? part.keys.length : size;
           step(n);
@@ -639,11 +640,16 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     },
     export() {
       const languages = list.languages();
-      const chosen = { format: "json", language: list.shown()[0] || base.tag, state: "" };
+      const chosen = { format: "json", state: "" };
+      // the languages on the page go together where a file has a place for them
+      const one = [list.shown()[0] || base.tag];
+      let some = [...new Set([base.tag, ...list.shown()])];
+      const many = () => Boolean(formatOf(chosen.format).many);
+      const held = () => (many() ? some : one);
       const form = shell(
         "Export",
-        html`<div class="chips" role="group" aria-label="Format" data-formats>${FORMATS.map((f) => html`<button type="button" class="chip chip--tap" data-format="${f.id}" aria-pressed="${String(f.id === chosen.format)}">${f.name}</button>`)}</div>
-          <div data-lang>${deck(languages, [chosen.language], "Language")}</div>
+        html`${formatPicker(chosen.format)}
+          <div data-lang>${deck(languages, held(), "Language")}</div>
           <div class="group" role="group" aria-label="Texts">${OUT_STATES.map((s) => html`<button type="button" class="btn" data-state="${s.id}" aria-pressed="${String(!s.id)}">${icon(s.icon)}<span>${s.name}</span></button>`)}</div>`,
         loud("Export", "download"),
       );
@@ -651,12 +657,22 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
       form.addEventListener("click", (e) => {
         const btn = e.target.closest("button[aria-pressed]");
         if (!btn) return;
-        const { format, tag, state } = btn.dataset;
-        if (format) chosen.format = format;
-        else if (tag) chosen.language = tag;
-        else chosen.state = state;
+        const { tag, state } = btn.dataset;
+        if (tag && many()) {
+          const left = some.includes(tag) ? some.filter((t) => t !== tag) : languages.map((l) => l.tag).filter((t) => t === tag || some.includes(t));
+          // a file has one language at least
+          if (left.length) some = left;
+          btn.setAttribute("aria-pressed", String(some.includes(tag)));
+          return;
+        }
+        if (tag) one[0] = tag;
+        else if (state !== undefined) chosen.state = state;
+        else return;
         pressOnly(btn.parentElement, btn);
-        form.querySelector("[data-lang]").hidden = everyLanguage(chosen.format);
+      });
+      wireFormatPicker(form.querySelector("[data-formats]"), (format) => {
+        chosen.format = format;
+        setHtml(form.querySelector("[data-lang]"), deck(languages, held(), many() ? "Languages" : "Language"));
       });
       const count = async (away) => {
         const total = choice.everything ? await howMany(away) : choice.size;
@@ -664,7 +680,7 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
         correct(total);
         tell(yes, total);
       };
-      return { form, count, go: () => save(chosen) };
+      return { form, count, go: () => save({ ...chosen, languages: held() }) };
     },
   };
 

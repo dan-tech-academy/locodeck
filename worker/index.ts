@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { deleteAccountHandler, pruneDeletedAccounts } from "./account.ts";
-import { deleteNotedImages, purgeTrash } from "./deletion.ts";
+import { deleteNotedImages, forgetFormerNames, purgeTrash } from "./deletion.ts";
 import { internalActors, pausedKeyError, resolveActor } from "./auth.ts";
 import { authRoutes, meHandler } from "./routes/auth.ts";
 import { projectRoutes } from "./routes/projects.ts";
@@ -14,6 +14,10 @@ import { memoryRoutes, projectMemoryRoutes } from "./routes/memory.ts";
 import { tagRoutes } from "./routes/tags.ts";
 import { bulkRoutes } from "./routes/bulk.ts";
 import { trashRoutes } from "./routes/trash.ts";
+import { commentRoutes } from "./routes/comments.ts";
+import { notificationRoutes } from "./routes/notifications.ts";
+import { sendDueEmails } from "./notification-emails.ts";
+import { pruneNotifications } from "./notifications.ts";
 import { pruneOperations } from "./operations.ts";
 import { webhookRoutes } from "./webhooks.ts";
 import { billingRoutes, findUnreportedPacks, findUnreportedPlans, followOverdueSubscriptions, settleSeatHolds } from "./billing.ts";
@@ -157,11 +161,13 @@ app.route("/v1/projects", screenshotRoutes);
 app.route("/v1/projects", tagRoutes);
 app.route("/v1/projects", bulkRoutes);
 app.route("/v1/projects", trashRoutes);
+app.route("/v1/projects", commentRoutes);
 app.route("/v1/projects", webhookRoutes);
 app.route("/v1/projects", projectMemberRoutes);
 app.route("/v1/memory", memoryRoutes);
 app.route("/v1/team", teamRoutes);
 app.route("/v1/invites", inviteRoutes);
+app.route("/v1/notifications", notificationRoutes);
 app.route("/v1/billing", billingRoutes);
 
 app.all("/v1/*", (c) => json({ error: { code: "not_found", message: "Unknown endpoint" } }, 404));
@@ -202,8 +208,10 @@ export default {
   // grants with nothing left and clients nobody uses, expired sign-in requests, password reset links and
   // login codes older than a day, strings that were in the trash for 30 days and the images of deleted
   // screenshots that storage still has (worker/deletion.ts), what is kept for a day to take actions on many
-  // strings back (worker/operations.ts), and daily usage totals and the ids of deleted accounts older than
-  // 30 days; while billing is on, counts the words of translations stored without them, a chunk at a time,
+  // strings back (worker/operations.ts), notifications older than 90 days (worker/notifications.ts), and
+  // daily usage totals and the ids of deleted accounts older than 30 days; sends the emails about comments
+  // that no request could send (worker/notification-emails.ts); while billing is on, counts the words of
+  // translations stored without them, a chunk at a time,
   // recounts every account's words (worker/plans.ts), settles seat decreases whose answer from Polar was lost, reads the
   // subscriptions whose renewal or end Polar never reported, and finds the plans and credit packs whose
   // purchase it never reported (worker/billing.ts); and forgets billing webhook deliveries older than
@@ -213,14 +221,17 @@ export default {
   async scheduled(_controller: ScheduledController, env: Bindings) {
     const billing = billingEnabled(env);
     const tasks: [name: string, run: () => Promise<unknown>][] = [
+      ["emails about comments", () => sendDueEmails(env)],
       ["OAuth cleanup", () => cleanupOAuth(env.DB)],
       ["sign-in request cleanup", () => cleanupDeviceLogins(env.DB)],
       ["password reset cleanup", () => cleanupPasswordResets(env.DB)],
       ["login code cleanup", () => cleanupLoginCodes(env.DB)],
       ["deleted account pruning", () => pruneDeletedAccounts(env.DB)],
       ["operation pruning", () => pruneOperations(env.DB)],
+      ["notification pruning", () => pruneNotifications(env.DB)],
       // the trash first, which notes the images of its strings
       ["trash cleanup", () => purgeTrash(env.DB)],
+      ["former name cleanup", () => forgetFormerNames(env.DB)],
       ["deleted image cleanup", () => deleteNotedImages(env)],
       ["usage pruning", () => pruneUsage(env.DB)],
       ["seat hold settling", () => settleSeatHolds(env)],

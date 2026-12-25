@@ -204,7 +204,7 @@
  "/docs/file-formats": {
   "palette": "sky",
   "label": "Docs, File formats",
-  "heading": "Nine formats, in and out.",
+  "heading": "Nineteen formats, in and out.",
   "shapes": [
    {
     "shape": "cookie7",
@@ -268,6 +268,20 @@
     "right": -10,
     "top": 100,
     "icon": "check-double"
+   }
+  ]
+ },
+ "/docs/comments": {
+  "palette": "sky",
+  "label": "Docs, Comments",
+  "heading": "Ask whoever knows.",
+  "shapes": [
+   {
+    "shape": "cookie4",
+    "size": 430,
+    "right": -10,
+    "top": 100,
+    "icon": "send"
    }
   ]
  },
@@ -469,7 +483,7 @@
  },
  "/formats/csv": {
   "palette": "lime",
-  "label": "Formats, CSV",
+  "label": "Formats, CSV and Excel",
   "heading": "Key, text, done.",
   "shapes": [
    {

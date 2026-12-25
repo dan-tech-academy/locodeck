@@ -11,7 +11,7 @@ Open source translation management for apps. Bring the string files you have, le
 
 ## What it does
 
-- Files: reads and writes [JSON, CSV, PO, XLIFF, Android strings.xml, iOS .strings and .xcstrings, and Flutter .arb](https://locodeck.app/docs/file-formats)
+- Files: reads and writes [19 formats](https://locodeck.app/docs/file-formats): JSON, i18next, YAML, Rails, Java .properties, .NET .resx, CSV, Excel, PO, XLIFF, and the files of Android, iOS, Flutter and Compose apps
 - AI: [fills what is missing](https://locodeck.app/docs/ai-translation) with Gemma 4 on Workers AI, once or after every change in the dashboard. It looks at your screenshots and reads the key, your notes and what you say about your app
 - Memory: [a text you approved once fills the same text in every project](https://locodeck.app/docs/translation-memory), without AI, and TMX files go in and out
 - Glossary: [names that stay as they are, and terms with one translation](https://locodeck.app/docs/glossary)
@@ -20,6 +20,7 @@ Open source translation management for apps. Bring the string files you have, le
 - Automation: a [CLI](https://locodeck.app/docs/cli) without dependencies, a [GitHub Actions workflow](https://locodeck.app/docs/github-actions), a [REST API](https://locodeck.app/docs/rest-api) and signed [webhooks](https://locodeck.app/docs/webhooks)
 - Quality: ICU plurals checked as you write, [review states, history and QA checks](https://locodeck.app/docs/review-and-qa) for placeholders, tags, plural forms, numbers, spelling and more, which can stop a build
 - Many strings at once: [tags, bulk actions with undo, and a trash](https://locodeck.app/docs/bulk-actions) that keeps what was deleted for 30 days
+- Questions: [comments on a string](https://locodeck.app/docs/comments) that name whoever knows the answer, who hears of it at the bell and by email
 - People: [teams](https://locodeck.app/docs/teams) where you say what each person can do and in which languages, scoped API keys, and sign-in with a password, a code by email, Google or GitHub
 
 How it stands next to [Tolgee, Localize, Lokalise, Crowdin, Weblate and SimpleLocalize](https://locodeck.app/compare), and where it falls short of them.

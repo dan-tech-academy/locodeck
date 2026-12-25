@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -6,11 +7,13 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { Hono } from "hono";
 import { BILLING, NO_SQLITE, database, inProject, model } from "./sqlite-d1.mjs";
+import { FORMAT_IDS } from "../worker/formats/index.ts";
 
 const BASE = process.env.LOCODECK_TEST_BASE || "http://127.0.0.1:8788";
 const MCP_URL = new URL("/mcp", BASE);
 
 const ALL_TOOLS = [
+  "add_comment",
   "add_language",
   "bulk_update",
   "create_keys",
@@ -23,12 +26,15 @@ const ALL_TOOLS = [
   "ignore_finding",
   "import_translations",
   "invite_member",
+  "list_comments",
   "list_members",
+  "list_notifications",
   "list_projects",
   "list_tags",
   "list_translations",
   "list_trash",
   "machine_translate",
+  "resolve_comment",
   "restore_keys",
   "review_translation",
   "run_qa",
@@ -128,6 +134,13 @@ test("initialize negotiates the latest protocol and lists every tool for a signe
   await client.close();
 });
 
+test("the docs list every tool with its scope, and count them", async () => {
+  const page = readFileSync(new URL("../site/docs/mcp.md", import.meta.url), "utf8");
+  const listed = [...page.matchAll(/^\| `(\w+)` \| (?:read|write|translate|write or translate) \| /gm)].map(([, name]) => name);
+  assert.deepEqual(listed.sort(), ALL_TOOLS);
+  assert.ok(page.includes(`all ${ALL_TOOLS.length} tools`), `there are ${ALL_TOOLS.length}`);
+});
+
 test("tools cover the translation workflow end to end", async () => {
   const { client } = await connect(state.token);
   const created = await ok(client, "create_project", { name: "MCP Demo", slug: "mcp-demo", base_language: "en" });
@@ -203,7 +216,8 @@ test("tools cover the translation workflow end to end", async () => {
   const catalog = await ok(client, "export_translations", { project, format: "xcstrings", namespace: "app" });
   assert.equal(JSON.parse(catalog.content).strings.start.localizations.vi.stringUnit.value, "Đi thôi");
   assert.match(await toolError(client, "export_translations", { project, format: "po" }), /Missing required argument: language/);
-  assert.match(await toolError(client, "export_translations", { project, language: "vi", data: "{}" }), /leave out data/);
+  const nested = await ok(client, "export_translations", { project, language: "vi", format: "json", data: '{\n    "home": { "title": "Cũ" }\n}\n' });
+  assert.ok(nested.content.startsWith('{\n    "home": { "title": "Trang chủ"'), nested.content);
 
   await ok(client, "update_key", { project, key: "home.title", description: "Main heading of the home screen" });
   const keyRow = await ok(client, "list_translations", { project, q: "home.title" });
@@ -222,6 +236,47 @@ test("tools cover the translation workflow end to end", async () => {
   else assert.equal(typeof mt.structuredContent.translated, "number");
   // the later tests write base-language texts: none of them should start machine translation
   await ok(client, "update_project", { project, auto_mt: false });
+  await client.close();
+});
+
+test("the file tools take every format, by its name, in parts and with several languages", async () => {
+  const { client } = await connect(state.token);
+  const project = "mcp-files";
+  await ok(client, "create_project", { name: "MCP files", slug: project, base_language: "en" });
+  await ok(client, "update_project", { project, auto_mt: false });
+  await ok(client, "add_language", { project, tag: "vi" });
+  const tools = Object.fromEntries((await client.listTools()).tools.map((tool) => [tool.name, tool]));
+  for (const name of ["import_translations", "export_translations"]) assert.deepEqual(tools[name].inputSchema.properties.format.enum, [...FORMAT_IDS], name);
+
+  const rails = "vi:\n  # on the first page\n  hello: Chào %{name}\n  year: 2026\n";
+  const read = await ok(client, "import_translations", { project, language: "vi", file_name: "config/locales/vi.yml", data: rails, namespace: "web" });
+  assert.equal(read.format, "rails-yaml");
+  assert.equal(read.inserted, 1);
+  assert.deepEqual(read.left_out.map(({ key }) => key), ["year"]);
+  await ok(client, "set_translations", { project, language: "vi", items: [{ key: "hello", text: "Xin chào {name}", namespace: "web" }] });
+  const written = await ok(client, "export_translations", { project, language: "vi", format: "rails-yaml", namespace: "web", data: rails });
+  assert.equal(written.content, rails.replace("Chào", "Xin chào"));
+  assert.equal(written.encoding, "text");
+  assert.match(await toolError(client, "import_translations", { project, language: "vi", file_name: "notes.txt", data: "x" }), /file_name does not tell the format/);
+
+  // a workbook goes both ways in base64, and says so
+  await ok(client, "set_translations", { project, language: "en", items: [{ key: "hello", text: "Hello {name}", namespace: "web" }] });
+  const book = await ok(client, "export_translations", { project, format: "xlsx", language: "en, vi", namespace: "web" });
+  assert.deepEqual([book.encoding, book.language], ["base64", ["en", "vi"]]);
+  assert.equal(Buffer.from(book.content, "base64").toString("latin1", 0, 2), "PK");
+  const seen = await ok(client, "import_translations", { project, format: "xlsx", data: book.content, dry_run: true });
+  assert.deepEqual(seen, { dry_run: true, format: "xlsx", file_languages: ["en", "vi"].map((tag) => ({ tag, language: tag })), total_entries: 1 });
+  const again = await ok(client, "import_translations", { project, language: "vi", format: "xlsx", data: book.content, namespace: "web" });
+  assert.deepEqual([again.unchanged, again.updated, again.inserted], [1, 0, 0]);
+  assert.match(await toolError(client, "import_translations", { project, format: "xlsx", data: book.content }), /language/);
+
+  const large = Array.from({ length: 2_001 }, (_, n) => `large.k${n}=Text ${n}\n`).join("");
+  const file = { project, language: "en", format: "properties", namespace: "large", data: large, dry_run: true };
+  assert.match(await toolError(client, "import_translations", file), /2,?000/);
+  const first = await ok(client, "import_translations", { ...file, offset: 0 });
+  assert.deepEqual([first.next_offset, first.created_keys, first.total_entries], [2_000, 2_000, 2_001]);
+  const last = await ok(client, "import_translations", { ...file, offset: first.next_offset });
+  assert.deepEqual([last.next_offset, last.created_keys, last.total_entries], [null, 1, 2_001]);
   await client.close();
 });
 
@@ -422,7 +477,8 @@ test("bulk_update goes over every page, says how to go on, and is taken back as 
   assert.match(await refused({ action: "delete", filter: { tags: ["old"] } }), /Unknown argument: filter\.tags \(accepted: namespace, tag, /);
   assert.match(await refused({ action: "delete", filter: {}, languages: ["vi"] }), /takes no languages/);
   assert.match(await refused({ action: "copy", languages: ["vi"], from: "xx", filter: {} }), /Language 'xx' not found/);
-  assert.match(await refused({ action: "fill", languages: ["vi"], filter: { state: "translated" } }), /leave state and languages out/);
+  assert.match(await refused({ action: "fill", languages: ["vi"], filter: { state: "translated" } }), /leave state, comments and languages out/);
+  assert.match(await refused({ action: "fill", languages: ["vi"], filter: { comments: "open" }, dry_run: true }), /leave state, comments and languages out/);
   // a field that says nothing never comes to mean every key, whichever way the action reads them
   for (const action of [{ action: "delete", confirm: true }, { action: "fill", languages: ["vi"], dry_run: true }]) {
     for (const [field, value] of [["namespace", ""], ["search", " "], ["q", ""], ["tag", " , "], ["state", ","]]) {
@@ -570,10 +626,10 @@ test("tags, moving, deleting and the trash", async () => {
   await client.close();
 });
 
-const signUp = async (name) => {
-  const res = await api("/v1/auth/signup", { method: "POST", body: { email: `mcp-${name}@example.com`, password: "password123", name } });
+const signUp = async (name, email = `mcp-${name}@example.com`) => {
+  const res = await api("/v1/auth/signup", { method: "POST", body: { email, password: "password123", name } });
   assert.equal(res.status, 201);
-  return { email: `mcp-${name}@example.com`, token: res.body.token };
+  return { email, token: res.body.token };
 };
 
 // Puts somebody into a project of the first user's with this right.
@@ -585,7 +641,7 @@ async function joinProject(slug, user, permission) {
 }
 
 // what a client such as an editor gets when its user lets it in on the consent page
-async function connectedApp(user) {
+async function connectedApp(user, scope = "read write translate") {
   const redirect = "http://127.0.0.1:9/callback";
   const client = await api("/oauth/register", { method: "POST", body: { client_name: "Agent", redirect_uris: [redirect], token_endpoint_auth_method: "none" } });
   const verifier = randomBytes(32).toString("base64url");
@@ -596,7 +652,7 @@ async function connectedApp(user) {
     redirect_uri: redirect,
     code_challenge: createHash("sha256").update(verifier).digest("base64url"),
     code_challenge_method: "S256",
-    scope: "read write translate",
+    scope,
     resource: `${BASE}/mcp`,
   }).toString();
   const consent = (await fetch(asked, { redirect: "manual" })).headers.get("location").split("/").pop();
@@ -1042,6 +1098,110 @@ test("the new tools do no more for a person than their right allows, and a key t
   const { body: key } = await p.api("/api-keys", { method: "POST", body: { name: "reads", scopes: "read" } });
   const names = (await (await connect(key.key)).client.listTools()).tools.map((t) => t.name);
   assert.ok(names.includes("run_qa") && !names.includes("search_memory") && !names.includes("ignore_finding"), names.join(", "));
+});
+
+test("an agent reads what was asked about strings, asks, answers and closes a thread", async () => {
+  const p = await newProject("mcp-talk", ["vi", "ja"]);
+  await p.write("en", { pay: "Pay", title: "Welcome" });
+  await p.write("vi", { title: "Chào mừng" });
+  const ben = await signUp("talk-ben");
+  await joinProject(p.slug, ben, "view");
+  const [{ client }, { client: his }] = [await connect(state.token), await connect(ben.token)];
+  const project = p.slug;
+  const list = async (args = {}) => (await ok(client, "list_comments", { project, ...args })).data;
+
+  const asked = await ok(his, "add_comment", { project, key: "title", language: "vi", text: "@MCP, is this\nfor the web?" });
+  assert.deepEqual(asked, { id: asked.id, thread: asked.id, namespace: "default", key: "title", language: "vi", not_found: [] });
+  const whole = await ok(client, "add_comment", { project, key: "pay", text: "@Nobody, a verb?" });
+  assert.deepEqual([whole.language, whole.not_found], [null, ["@Nobody"]]);
+  assert.match(whole.note, /^Nobody was told as @Nobody: .* user_id from list_members as mentions/);
+  const answer = await ok(client, "add_comment", { project, thread: asked.id, text: "Yes" });
+  assert.equal(answer.thread, asked.id);
+
+  const [second, first] = await list();
+  assert.deepEqual([first.thread, first.key, first.language, first.open, second.language], [asked.id, "title", "vi", true, null]);
+  const [question, reply] = first.comments;
+  assert.deepEqual(question, { id: asked.id, by: "talk-ben", text: "@MCP, is this\nfor the web?", created_at: question.created_at });
+  assert.deepEqual([reply.id, reply.yours, reply.text], [answer.id, true, "Yes"]);
+  const keysOf = async (args) => (await list(args)).map(({ key }) => key);
+  assert.deepEqual([await keysOf({ language: "vi" }), await keysOf({ language: "" }), await keysOf({ language: "ja" }), await keysOf({ key: "pay" })], [["title"], ["pay"], [], ["pay"]]);
+  assert.deepEqual([await keysOf({ namespace: "web" }), await keysOf({ limit: 1 })], [[], ["pay"]]);
+  const { next_cursor: cursor } = await ok(client, "list_comments", { project, limit: 1 });
+  assert.deepEqual(await keysOf({ limit: 1, cursor }), ["title"]);
+
+  // where strings are listed, checked and changed
+  const rows = (await ok(client, "list_translations", { project, languages: ["ja"], comments: "open" })).data;
+  assert.deepEqual(rows.map(({ key, comments }) => [key, comments]), [["pay", { "": 1, ja: 0 }]]);
+  const checked = async (args) => (await ok(client, "run_qa", { project, language: "ja", ...args })).data.map(({ key }) => key);
+  assert.deepEqual([await checked({}), await checked({ comments: "open" })], [["pay", "title"], ["pay"]]);
+  const tag = async (filter) => (await ok(client, "bulk_update", { project, action: "tag", tags: ["asked"], filter, dry_run: true })).changed;
+  assert.deepEqual([await tag({ comments: "open" }), await tag({ comments: "open", languages: ["ja"] })], [2, 1]);
+
+  // closing it takes it out of all of them, and it can be done twice
+  for (let i = 0; i < 2; i++) assert.deepEqual(await ok(client, "resolve_comment", { project, thread: asked.id }), { thread: asked.id, namespace: "default", key: "title", language: "vi", open: false });
+  assert.deepEqual([await keysOf(), await keysOf({ state: "resolved" }), await keysOf({ state: "all" }), await tag({ comments: "open" })], [["pay"], ["title"], ["pay", "title"], 1]);
+  assert.equal((await ok(his, "resolve_comment", { project, thread: asked.id, resolved: false })).open, true);
+  assert.equal((await p.api(`/comments/${asked.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await list({ key: "title" }))[0].comments[0].deleted, true);
+
+  for (const [name, args, message] of [
+    ["add_comment", { text: "x" }, /^Pass key to ask about a string, or thread to answer/],
+    ["add_comment", { text: "x", key: "pay", thread: asked.id }, /^Pass key to ask about a string, or thread to answer/],
+    ["add_comment", { text: "x", thread: asked.id, language: "vi" }, /^Leave out namespace and language/],
+    ["add_comment", { text: " ", key: "pay" }, /validation/],
+    ["add_comment", { text: "x".repeat(5001), key: "pay" }, /too long \(max 5000\)/],
+    ["add_comment", { text: "x", key: "none" }, /not_found/],
+    ["resolve_comment", { thread: answer.id }, /This comment is an answer/],
+    ["resolve_comment", { thread: ".." }, /Invalid name/],
+    ["list_comments", { state: "closed" }, /state must be one of: open, resolved, all/],
+    ["list_translations", { comments: "all" }, /comments must be one of: open/],
+  ]) {
+    assert.match(await toolError(client, name, { project, ...args }), message, `${name} ${JSON.stringify(args).slice(0, 80)}`);
+  }
+  // the question about the string as a whole is for those who may edit it, or who asked
+  assert.match(await toolError(his, "resolve_comment", { project, thread: whole.id }), /forbidden/);
+});
+
+test("list_notifications has what is new for a person, and a project key has no such tool", async () => {
+  const p = await newProject("mcp-inbox", ["vi"]);
+  await p.write("en", { pay: "Pay" });
+  const [one, two] = [await signUp("inbox-sam"), await signUp("inbox-sam", "mcp-inbox-other@example.com")];
+  for (const user of [one, two]) await joinProject(p.slug, user, "review");
+  const { client } = await connect(state.token);
+  const project = p.slug;
+  const both = await ok(client, "add_comment", { project, key: "pay", text: "@inbox-sam, look" });
+  assert.deepEqual(both.not_found, ["@inbox-sam"], "two people are called so");
+  const members = (await ok(client, "list_members", { project })).data;
+  const id = members.find(({ email }) => email === one.email).user_id;
+  assert.deepEqual((await ok(client, "add_comment", { project, thread: both.thread, text: "@inbox-sam, look", mentions: [id] })).not_found, []);
+
+  // an app that somebody let in sees what they see
+  for (const token of [one.token, await connectedApp(one, "read")]) {
+    const { client: hers } = await connect(token);
+    const { data, unread } = await ok(hers, "list_notifications");
+    assert.deepEqual(data.map((line) => line.kind), ["strings", "mention"]);
+    assert.deepEqual([data[0].count, data[1].thread, data[1].text, unread], [1, both.thread, "@inbox-sam, look", 2]);
+    assert.ok(!(await hers.listTools()).tools.some(({ name }) => name === "add_comment") || token === one.token, "an app that only reads writes nothing");
+  }
+  const { client: hers } = await connect(one.token);
+  await api("/v1/notifications/read", { method: "POST", token: one.token, body: { all: true } });
+  assert.deepEqual((await ok(hers, "list_notifications")).data, []);
+  assert.deepEqual((await ok(hers, "list_notifications", { unread: false })).data.map((line) => line.kind), ["strings", "mention"]);
+  assert.deepEqual((await ok((await connect(two.token)).client, "list_notifications")).data.map((line) => line.kind), ["strings"]);
+
+  const tools = async (scopes) => {
+    const { body } = await p.api("/api-keys", { method: "POST", body: { name: scopes, scopes } });
+    const { client: withKey } = await connect(body.key);
+    const names = (await withKey.listTools()).tools.map(({ name }) => name).filter((name) => /comment|notif/.test(name));
+    return { withKey, names };
+  };
+  assert.deepEqual([(await tools("read")).names, (await tools("write")).names, (await tools("read,translate")).names], [[], [], ["list_comments"]]);
+  const { withKey, names } = await tools("read,write");
+  assert.deepEqual(names, ["list_comments", "add_comment", "resolve_comment"]);
+  const said = await ok(withKey, "add_comment", { key: "pay", text: "@inbox-sam, look" });
+  assert.equal(said.note, "A project API key names nobody, so nobody was told as @inbox-sam.");
+  const [mine, theirs] = (await ok(withKey, "list_comments")).data;
+  assert.deepEqual([mine.comments[0].yours, theirs.comments.map(({ by, text }) => [by, text])], [true, [["someone", "@inbox-sam, look"], ["someone", "@someone, look"]]]);
 });
 
 test("run_qa has AI read a language, and says what that costs before it does", { skip: NO_SQLITE }, async () => {

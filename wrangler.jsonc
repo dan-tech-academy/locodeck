@@ -30,7 +30,7 @@
       "bucket_name": "locodeck-screenshots"
     }
   ],
-  // Password reset links and login codes (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
+  // Password reset links, login codes and comments (worker/email.ts). Nothing is sent until the secret EMAIL_FROM is stored,
   // as "Turn on email" in site/docs/self-hosting.md describes.
   "send_email": [{ "name": "EMAIL" }],
   // Rate limits (worker/limits.ts). Free to use; counted per Cloudflare location, approximately.
@@ -76,7 +76,11 @@
     // most password reset links the instance may email in 24 hours; 0 turns password reset off
     "RESET_EMAIL_DAILY_LIMIT": "100",
     // most login codes the instance may email in 24 hours; 0 turns signing in with a code off
-    "CODE_EMAIL_DAILY_LIMIT": "200"
+    "CODE_EMAIL_DAILY_LIMIT": "200",
+    // most emails the instance may send per UTC day to people who are named or answered in a comment;
+    // 0 turns them off, and past it people are told at the bell alone. Cloudflare counts all email of the
+    // account against one daily quota: set this lower where the quota is small, so that login codes still go out
+    "NOTIFICATION_EMAIL_DAILY_LIMIT": "500"
     // Turnstile at sign-up (worker/turnstile.ts) stays off until "TURNSTILE_SITE_KEY" is added here
     // and the secret is stored with `wrangler secret put TURNSTILE_SECRET`; see
     // "Turn on bot protection" in site/docs/self-hosting.md

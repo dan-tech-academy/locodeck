@@ -1,5 +1,6 @@
 // XML as translation files have it (Android's strings.xml, XLIFF): every element with its place in the
 // file, and the entities.
+import { err } from "../util.ts";
 import { Unfit, invalidFile } from "./shared.ts";
 
 export type Element = {
@@ -31,11 +32,16 @@ function attributesOf(text: string): Map<string, string> | null {
   }
 }
 
-export function readXml(data: string): { root: Element; doctype: string } {
+// What a file of texts stays far below. Without a limit, a file of 10 MB can hold millions of elements,
+// and reading it takes seconds.
+export const XML_LIMITS = { depth: 100, elements: 300_000 };
+
+export function readXml(data: string, limits = { depth: Infinity, elements: Infinity }): { root: Element; doctype: string } {
   let doctype = "";
   const root: Element = { name: "", attrs: new Map(), start: 0, open: 0, close: data.length, end: data.length, nodes: [], note: null };
   const open = [root];
   let note: Element["note"] = null;
+  let count = 0;
   for (let at = 0; at < data.length; ) {
     NODE.lastIndex = at;
     const m = NODE.exec(data);
@@ -48,6 +54,8 @@ export function readXml(data: string): { root: Element; doctype: string } {
       if (token.startsWith("<!DOCTYPE")) doctype = token;
     } else {
       if (!closing) {
+        if (++count > limits.elements) throw err(400, "validation", `data has more than ${limits.elements.toLocaleString("en")} elements. Split it into several files`);
+        if (open.length > limits.depth) throw err(400, "validation", `data has elements more than ${limits.depth} deep`);
         const pairs = attributesOf(attrs);
         if (!pairs) throw invalidFile("valid XML", data, at);
         const node: Element = { name, attrs: pairs, start: at, open: end, close: end, end, nodes: [], note };

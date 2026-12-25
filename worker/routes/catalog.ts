@@ -17,7 +17,8 @@ import {
 } from "../core.ts";
 import { fireWebhooks, fireWebhookEvents } from "../webhooks.ts";
 import { autoTranslate, fillFromMemory, fillGapsOf, findGaps } from "../auto-translate.ts";
-import { forgetLanguage } from "../deletion.ts";
+import { commentCounts, commentsByLanguage, commentsColumn, commentsFilter, forgetCommentsIn } from "../comments.ts";
+import { forgetLanguage, noteFormerNames } from "../deletion.ts";
 import { after, checkSearch, keysWhere, parseStates, validState } from "../filters.ts";
 import { validateIcu } from "../icu.ts";
 import { TAGS_COLUMN, checkTagRoom, parseTagFilter, replaceTags, tagStrings, tagsField } from "../key-tags.ts";
@@ -162,6 +163,7 @@ catalogRoutes.delete("/:slug/languages/:tag", async (c) => {
       .bind(lang.id),
     c.env.DB.prepare("DELETE FROM translations WHERE language_id = ?").bind(lang.id),
     ...forgetLanguage(c.env.DB, lang),
+    ...forgetCommentsIn(c.env.DB, lang),
     ...forgetGlossaryLanguage(c.env.DB, lang),
     c.env.DB.prepare("DELETE FROM languages WHERE id = ?").bind(lang.id),
   ]);
@@ -179,8 +181,9 @@ catalogRoutes.get("/:slug/keys", async (c) => {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
   });
-  const { results } = await sql`SELECT k.id, k.namespace, k.key, k.description, k.max_length, k.created_at, ${TAGS_COLUMN} AS tags
+  const { results } = await sql`SELECT k.id, k.namespace, k.key, k.description, k.max_length, k.created_at, ${TAGS_COLUMN} AS tags${commentsColumn(a)}
     FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${limit + 1}`
     .on(c.env.DB)
     .all<{ id: string; namespace: string; key: string; description: string; max_length: number | null; created_at: string; tags: string }>();
@@ -256,15 +259,15 @@ catalogRoutes.patch("/:slug/keys/:key", async (c) => {
   const targetKey = newKey || row.key;
   const targetNs = newNamespace || row.namespace;
   const taken = () => err(409, "conflict", `Key '${targetKey}' already exists in namespace '${targetNs}'`);
-  if (targetKey !== row.key || targetNs !== row.namespace) {
-    if (await getKey(c.env.DB, project.id, targetNs, targetKey)) throw taken();
-  }
+  const isRenamed = targetKey !== row.key || targetNs !== row.namespace;
+  if (isRenamed && (await getKey(c.env.DB, project.id, targetNs, targetKey))) throw taken();
   if (tags) await checkTagRoom(c.env.DB, project.id, tags);
   const [updated] = await c.env.DB
     .batch([
       c.env.DB
         .prepare("UPDATE keys SET key = ?, namespace = ?, description = ?, max_length = ? WHERE id = ?")
         .bind(targetKey, targetNs, body["description"] === undefined ? row.description : description, maxLength === undefined ? row.max_length : maxLength, row.id),
+      ...(isRenamed ? [noteFormerNames(sql`SELECT ${project.id}, ${row.namespace}, ${row.key}, ${nowIso()}`).on(c.env.DB)] : []),
       ...(tags ? replaceTags(row.id, tags).map((statement) => statement.on(c.env.DB)) : []),
     ])
     .catch((e: unknown) => {
@@ -388,6 +391,7 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     namespace: url.searchParams.get("namespace"),
     q: url.searchParams.get("q"),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
     states: parseStates(url.searchParams.get("state")),
     missing: url.searchParams.get("missing") === "1",
     languages: [lang.id],
@@ -397,7 +401,7 @@ catalogRoutes.get("/:slug/translations", async (c) => {
     .bind(project.id)
     .first<{ id: string }>();
   const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, k.max_length, ${TAGS_COLUMN} AS tags,
-      t.text, t.state, t.mt, t.updated_at${baseLang ? sql`, bt.text AS base_text` : sql``}
+      t.text, t.state, t.mt, t.updated_at${commentsColumn(a, baseLang ? [lang.id, baseLang.id] : [lang.id])}${baseLang ? sql`, bt.text AS base_text` : sql``}
     FROM keys k LEFT JOIN translations t ON t.key_id = k.id AND t.language_id = ${lang.id}
     ${baseLang ? sql`LEFT JOIN translations bt ON bt.key_id = k.id AND bt.language_id = ${baseLang.id}` : sql``}
     WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
@@ -442,6 +446,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     q: url.searchParams.get("q"),
     search: checkSearch(url.searchParams.get("search")),
     tag: parseTagFilter(url.searchParams.get("tag")),
+    comments: commentsFilter(a, url.searchParams.get("comments")),
     states: parseStates(url.searchParams.get("state")),
     missing: url.searchParams.get("missing") === "1",
     languages: languages.map((l) => l.id),
@@ -455,7 +460,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
     )
     .reduce((all, column) => sql`${all}${column}`);
   const { results } = await sql`SELECT k.id AS key_id, k.namespace, k.key, k.description, k.max_length, ${TAGS_COLUMN} AS tags,
-      (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${columns}
+      (SELECT bt.text FROM translations bt JOIN languages bl ON bl.id = bt.language_id WHERE bt.key_id = k.id AND bl.is_base = 1) AS base_text${commentsByLanguage(a, languages)}${columns}
     FROM keys k WHERE ${afterCursor(url)} AND ${where} ORDER BY k.namespace, k.key LIMIT ${most + 1}`
     .on(c.env.DB)
     .all<{
@@ -466,6 +471,7 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
       max_length: number | null;
       tags: string;
       base_text: string | null;
+      comments?: string;
       [cell: `l${number}`]: string | null;
     }>();
   const page = results.slice(0, most);
@@ -496,6 +502,8 @@ catalogRoutes.get("/:slug/translations/matrix", async (c) => {
       max_length: r.max_length,
       tags: tagsOf(r),
       base_text: r.base_text,
+      // beside the cells, as one without a text is null
+      ...commentCounts(r.comments, languages),
       translations: Object.fromEntries(languages.map((l, i) => [l.tag, cells[i]])),
       ...(checks && { issues }),
     });

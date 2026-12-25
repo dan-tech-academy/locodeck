@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xliff xmlns="urn:oasis:names:tc:xliff:document:1.2" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.2" xsi:schemaLocation="urn:oasis:names:tc:xliff:document:1.2 http://docs.oasis-open.org/xliff/v1.2/os/xliff-core-1.2-strict.xsd">
+  <file original="Garden/Localizable.xcstrings" source-language="en" target-language="ru" datatype="plaintext">
+    <header>
+      <tool tool-id="com.apple.dt.xcode" tool-name="Xcode" tool-version="15.0" build-num="15A240d"/>
+    </header>
+    <body>
+      <trans-unit id="Good morning, %@!" xml:space="preserve">
+        <source>Good morning, %@!</source>
+        <target state="translated">Доброе утро, %@!</target>
+        <note>Shown before noon</note>
+      </trans-unit>
+      <trans-unit id="%lld plants|==|plural.one" xml:space="preserve">
+        <source>%lld plant</source>
+        <target state="translated">%lld растение</target>
+        <note>In a bed</note>
+      </trans-unit>
+      <trans-unit id="%lld plants|==|plural.few" xml:space="preserve">
+        <source>%lld plants</source>
+        <target state="translated">%lld растения</target>
+        <note>In a bed</note>
+      </trans-unit>
+      <trans-unit id="%lld plants|==|plural.many" xml:space="preserve">
+        <source>%lld plants</source>
+        <target state="translated">%lld растений</target>
+        <note>In a bed</note>
+      </trans-unit>
+      <trans-unit id="%lld plants|==|plural.other" xml:space="preserve">
+        <source>%lld plants</source>
+        <target state="translated">%lld растения</target>
+        <note>In a bed</note>
+      </trans-unit>
+      <trans-unit id="Tap|==|device.iphone" xml:space="preserve">
+        <source>Tap</source>
+        <target state="translated">Нажмите</target>
+        <note/>
+      </trans-unit>
+      <trans-unit id="Frost" xml:space="preserve">
+        <source>Frost</source>
+        <target state="needs-review-l10n">Мороз</target>
+        <note/>
+      </trans-unit>
+      <trans-unit id="Not yet" xml:space="preserve">
+        <source>Not yet</source>
+        <note/>
+      </trans-unit>
+    </body>
+  </file>
+  <file original="Garden/en.lproj/Localizable.stringsdict" source-language="en" target-language="ru" datatype="plaintext">
+    <header>
+      <tool tool-id="com.apple.dt.xcode" tool-name="Xcode" tool-version="15.0" build-num="15A240d"/>
+    </header>
+    <body>
+      <trans-unit id="/%d in beds:dict/NSStringLocalizedFormatKey:dict/:string" xml:space="preserve">
+        <source>%#@plants@ in %#@beds@</source>
+        <target>%#@plants@ на %#@beds@</target>
+        <note/>
+      </trans-unit>
+      <trans-unit id="/%d in beds:dict/beds:dict/one:dict/:string" xml:space="preserve">
+        <source>one bed</source>
+        <target>одной грядке</target>
+        <note/>
+      </trans-unit>
+      <trans-unit id="/%d in beds:dict/beds:dict/other:dict/:string" xml:space="preserve">
+        <source>%d beds</source>
+        <target>%d грядках</target>
+        <note/>
+      </trans-unit>
+      <trans-unit id="/%d in beds:dict/plants:dict/one:dict/:string" xml:space="preserve">
+        <source>%d plant</source>
+        <target>%d растение</target>
+        <note/>
+      </trans-unit>
+      <trans-unit id="/%d in beds:dict/plants:dict/other:dict/:string" xml:space="preserve">
+        <source>%d plants</source>
+        <target>%d растения</target>
+        <note/>
+      </trans-unit>
+    </body>
+  </file>
+</xliff>

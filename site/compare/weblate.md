@@ -25,7 +25,7 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 - Any number of translators at one price
 - A long list of quality checks, made for each file format
 - Backups of a single project that you can put back
-- Many more file formats, such as YAML, RESX, Java properties and Qt
+- More file formats, such as Qt, TOML and Fluent
 - Free hosting for public open source projects, on request
 
 | | locodeck | Weblate |
@@ -36,7 +36,7 @@ Pick Weblate when translations should live in Git and many people, volunteers pe
 | License | MIT | GPLv3 or later |
 | Self-hosting | Free, on your Cloudflare account | Free, on your own server; support is optional |
 | AI translation | Built in: Gemma 4, an open model that looks at your screenshots and reads the key, its description, nearby keys, your notes and your glossary | OpenAI, Anthropic, DeepL and others that you connect, with your glossary |
-| MCP server | 29 tools | None found in its docs; a community project has one |
+| MCP server | 33 tools | None found in its docs; a community project has one |
 | In-context editing | Yes | None found in its docs; screenshots and nearby strings show context |
 | QA checks | Every plan: 27 kinds, such as placeholders, tags, plural forms, numbers and links; AI reads for spelling and grammar | Many more, for each format, with some automatic fixes |
 | Glossary | Every plan, up to 500 words | Yes |
@@ -51,7 +51,7 @@ The Weblate price takes 5 words for each string: 100,000 words are then 20,000 s
 
 ## Moving from Weblate
 
-Weblate commits translations to your repository, so the newest files are already there. [Push them](/docs/cli) with the locodeck CLI if they are in one of [its formats](/docs/file-formats): JSON, Android XML, `.strings`, ARB, PO without plurals, or XLIFF 1.2. Then stop Weblate from writing to the same files.
+Weblate commits translations to your repository, so the newest files are already there. [Push them](/docs/cli) with the locodeck CLI if they are in one of [its formats](/docs/file-formats): JSON, YAML, Android XML, `.strings`, ARB, PO, RESX, Java properties or XLIFF 1.2. Then stop Weblate from writing to the same files.
 
 ## Sources
 

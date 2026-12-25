@@ -319,7 +319,8 @@ let tipFor = null;
 
 function showTip(target) {
   const text = target.getAttribute("data-tip");
-  if (!text) return;
+  // what the button opened stands there and has a name of its own
+  if (!text || target.getAttribute("aria-expanded") === "true") return;
   if (!tipEl || !tipEl.isConnected) {
     tipEl = document.createElement("div");
     tipEl.className = "tip";
@@ -347,6 +348,7 @@ function hideTip() {
 }
 
 export function installGlobalUi() {
+  document.addEventListener("click", () => tipFor?.getAttribute("aria-expanded") === "true" && hideTip());
   document.addEventListener("click", async (e) => {
     const b = e.target.closest?.("[data-copy]");
     if (!b) return;

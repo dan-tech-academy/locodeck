@@ -1,10 +1,10 @@
 ---
 title: Sync Android, iOS and Flutter translation files
-description: Push and pull strings.xml, .strings, .xcstrings and .arb straight from your app's folder. Comments, order and spacing in the files stay as they are.
+description: Push and pull strings.xml, .strings, .stringsdict, .xcstrings and .arb straight from your app's folder. Comments, order and spacing stay as they are.
 heading: Your app's own files. Untouched where it counts.
 label: Mobile files
 summary: Android, iOS and Flutter, in place.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /formats/android-strings-xml, /formats/xcstrings, /blog/translate-flutter-app-claude-code
 ---
 
@@ -26,6 +26,9 @@ locodeck init --project my-app --format xcstrings
 
 # Flutter
 locodeck init --project my-app --format arb
+
+# Compose Multiplatform
+locodeck init --project my-app --format compose-xml
 ```
 
 Then add the languages the app has and send its files:
@@ -35,7 +38,7 @@ locodeck languages add vi pt-BR
 locodeck push
 ```
 
-These formats need an instance with version 0.3.0 or newer.
+These formats need an instance with version 0.3.0 or newer, `compose-xml`, `ios-stringsdict` and `apple-xliff` one with 0.10.0.
 
 ## Where the files are
 
@@ -43,8 +46,11 @@ These formats need an instance with version 0.3.0 or newer.
 |---|---|---|
 | `android-xml` | `values/strings.xml` is the base language. `values-vi/strings.xml`, `values-pt-rBR/strings.xml` and so on are the others. | `app/src/main/res` |
 | `ios-strings` | `vi.lproj/Localizable.strings` | the current one |
+| `ios-stringsdict` | `vi.lproj/Localizable.stringsdict` | the current one |
 | `xcstrings` | `Localizable.xcstrings`, one file for every language | the current one |
 | `arb` | `app_vi.arb`. A new language follows the names that are there. | `lib/l10n` |
+| `compose-xml` | The names of `android-xml` | `composeApp/src/commonMain/composeResources` |
+| `apple-xliff` | `vi.xcloc`, as [Xcode exports it](/docs/file-formats#xliff-from-xcode) | the current one |
 
 For a module or a target in another place, name its folder:
 
@@ -59,7 +65,7 @@ locodeck pull
 ```
 
 - Only the translations that differ change in a file. Comments, order and spacing stay.
-- Every string of the base language stays, because your code asks for them.
+- Every string of the base language stays, also one that was deleted in the project, because your app does not build without them.
 - A translation leaves its file when its string is gone from both the base language's file and the project, or when the project has the string without that translation.
 - A translation the project could not take stays in the file.
 - A language without a file gets one as soon as it has a text.

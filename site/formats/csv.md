@@ -1,55 +1,64 @@
 ---
-title: Translate app strings in a spreadsheet with CSV
-description: Export translations as CSV, edit them in Excel, Numbers or Google Sheets, and import them again. Two columns, key and text, and one file per language.
+title: Translate app strings in a spreadsheet, CSV or Excel
+description: Export translations as CSV or .xlsx, with a column for each language, edit them in Excel, Numbers or Google Sheets, and import them again.
 heading: Key, text, done.
-label: CSV
+label: CSV and Excel
 summary: For the person who lives in spreadsheets.
-updated: 2026-12-23
+updated: 2026-12-24
 next: /docs/file-formats, /docs/teams, /features/review
 ---
 
-To translate app strings in a spreadsheet, export a CSV from locodeck, edit the `text` column and import the file again. It has two columns and holds one language.
+To translate app strings in a spreadsheet, export CSV or an Excel workbook from locodeck, fill in the column of your language and import the file again.
 
 ```csv
-key,text
-stop.next,Prochain bus
-stop.wait,dans {min} min
-stop.quote,"Dites ""oui"", puis partez"
+key,en,fr
+stop.next,Next bus,Prochain bus
+stop.wait,in {min} min,dans {min} min
+stop.quote,"Say ""yes"", then go","Dites ""oui"", puis partez"
 ```
 
 ## Without a terminal
 
-1. Open Files in your project. Under Take out, pick French and CSV, and download the file.
-2. Edit the `text` column in Excel, Numbers or Google Sheets.
-3. Save as CSV, in Excel as CSV UTF-8, and drop the file on the same page, as French.
+1. Open Files in your project. Under Take out, pick Excel or CSV and the languages, and download the file.
+2. Edit the column `fr` in Excel, Numbers or Google Sheets.
+3. Save, CSV from Excel as CSV UTF-8, and drop the file on the same page.
 
 The page then counts what is new, changed and the same.
 
-With the CLI, it is one line each way:
+With the CLI, link a folder to the format once. `pull` then writes `locales/translations.xlsx` with every language:
 
 ```bash
-locodeck pull --file fr.csv --lang fr
-locodeck push --file fr.csv --lang fr
+locodeck init --project my-app --format xlsx
+locodeck pull
+locodeck push
 ```
 
 ## Start a new language
 
-An export holds only strings that have a text, so an untranslated language gives an empty sheet. Export English instead, let the translator write over the `text` column, and import that file as French.
+Take out English and French together. The French column is empty, next to the English text that the translator needs.
 
 ## Rules of the sheet
 
-- The first row starts with `key,text`, in this order. Columns after them, such as notes, are ignored.
-- Commas separate the columns. A file with semicolons, which Excel writes in some regions, is refused.
+- The first row has `key` and a language tag over each column with texts. `namespace` and `description` can be there too, and other columns are ignored and stay.
+- A CSV file with one language can have the columns `key,text` instead. An empty `text` then clears the translation. In a column of a language, an empty cell changes nothing.
+- Commas, semicolons or tabs separate the columns, whichever the first row has.
 - Commas, quotes and line breaks inside a text are fine when the cell is quoted, as spreadsheets do on their own.
-- An empty `text` clears the translation. Push with `--missing` to fill gaps only and change nothing else.
 
 An import never deletes keys that the sheet does not have.
+
+## Texts that look like formulas
+
+A spreadsheet runs a cell of a CSV file that begins with `=`, `+`, `-` or `@` as a formula. locodeck writes your texts as they are, so take out an Excel workbook when other people write in your project. Its cells are texts, and stay so.
 
 ## Questions
 
 ### Can one CSV hold all languages?
 
-No. Each file is one language, and a header such as `key,en,fr` is refused. Keep one sheet per language.
+Yes, with a column for each. So can a workbook, in one sheet or several.
+
+### Does Excel lose my colors and formulas?
+
+No. When texts go back into a workbook you have, only the cells that differ change.
 
 ### Why do accents look broken in Excel?
 
@@ -61,4 +70,4 @@ Only if your translator prefers it. The dashboard shows the English text next to
 
 ### Can I import plurals from CSV?
 
-Yes, as one ICU message per cell, such as `{count, plural, one {# stop} other {# stops}}`.
+Yes, as one ICU message for each cell, such as `{count, plural, one {# stop} other {# stops}}`.

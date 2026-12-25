@@ -6,7 +6,14 @@ export type RateLimiter = { limit(options: { key: string; delta?: number }): Pro
 
 // Cloudflare Email Sending binding (send_email in wrangler.jsonc), as worker/email.ts uses it
 export type EmailSender = {
-  send(message: { to: string; from: { email: string; name: string }; subject: string; text: string; html: string }): Promise<{ messageId: string }>;
+  send(message: {
+    to: string;
+    from: { email: string; name: string };
+    subject: string;
+    text: string;
+    html: string;
+    headers?: Record<string, string>;
+  }): Promise<{ messageId: string }>;
 };
 
 export type Bindings = {
@@ -26,13 +33,16 @@ export type Bindings = {
   // most D1 rows the REST API and MCP may write per UTC day, for each account and for the instance
   ACCOUNT_DAILY_WRITE_LIMIT?: string | number;
   DAILY_WRITE_LIMIT?: string | number;
-  // Password reset and login codes by email (worker/email.ts, worker/password-reset.ts,
-  // worker/login-code.ts): on when the binding and the address the emails come from are both set
+  // Password reset, login codes and comments by email (worker/email.ts, worker/password-reset.ts,
+  // worker/login-code.ts, worker/notification-emails.ts): on when the binding and the address the emails
+  // come from are both set
   EMAIL?: EmailSender;
   EMAIL_FROM?: string;
   // most reset links and most login codes the instance sends in 24 hours; 0 turns that one off
   RESET_EMAIL_DAILY_LIMIT?: string | number;
   CODE_EMAIL_DAILY_LIMIT?: string | number;
+  // most emails about comments the instance sends per UTC day; 0 turns them off
+  NOTIFICATION_EMAIL_DAILY_LIMIT?: string | number;
   // Signing in with Google and with GitHub (worker/providers.ts): each is on when its client id and
   // its secret are both set
   GOOGLE_CLIENT_ID?: string;

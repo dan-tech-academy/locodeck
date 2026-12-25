@@ -1,11 +1,12 @@
 // JSON with the place of every value, so that a few of them can change while the rest of the file
 // stays as it is. JSON.parse keeps no places, and moves keys that look like numbers to the front.
+import { err } from "../util.ts";
 import { invalidFile } from "./shared.ts";
 import type { Edit } from "./shared.ts";
 
 export type JsonMember = { key: string; start: number; keyEnd: number; value: JsonValue };
-// `text` is set for a string and `members` for an object
-export type JsonValue = { start: number; end: number; text?: string; members?: JsonMember[] };
+// `text` is set for a string, `members` for an object and `items` for a list
+export type JsonValue = { start: number; end: number; text?: string; members?: JsonMember[]; items?: JsonValue[] };
 
 const SPACE = /[ \t\r\n]*/y;
 const STRING = /"[^"\\]*(?:\\[\s\S][^"\\]*)*"/y;
@@ -13,7 +14,10 @@ const SCALAR = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
 // deeper than any translation file goes
 const MAX_DEPTH = 60;
 
-export function readJson(data: string): JsonValue {
+export const tooManyValues = (max: number) => err(400, "validation", `data has more than ${max.toLocaleString("en")} values. Split it into several files`);
+
+// A file with more values than `max` is refused.
+export function readJson(data: string, max = Infinity): JsonValue {
   let at = 0;
   const fail = () => invalidFile("valid JSON", data, at);
   const take = (re: RegExp) => {
@@ -49,9 +53,11 @@ export function readJson(data: string): JsonValue {
     } while (next(","));
     if (!next(close)) throw fail();
   };
+  let count = 0;
   const value = (depth: number): JsonValue => {
     const start = at;
     if (depth > MAX_DEPTH) throw fail();
+    if (++count > max) throw tooManyValues(max);
     if (data[at] === '"') return { start, text: string(), end: at };
     if (data[at] === "{") {
       const members: JsonMember[] = [];
@@ -65,8 +71,12 @@ export function readJson(data: string): JsonValue {
       });
       return { start, members, end: at };
     }
-    if (data[at] === "[") each("]", () => value(depth + 1));
-    else take(SCALAR);
+    if (data[at] === "[") {
+      const items: JsonValue[] = [];
+      each("]", () => items.push(value(depth + 1)));
+      return { start, items, end: at };
+    }
+    take(SCALAR);
     return { start, end: at };
   };
   if (data[0] === "\uFEFF") at = 1;
@@ -94,12 +104,13 @@ export function jsonStyle(data: string, root: JsonValue): JsonStyle | null {
 }
 
 // An object to write is a list of its members, so that no key changes its place.
-export type JsonTree = string | [string, JsonTree][];
+export type JsonTree = string | null | [string, JsonTree][] | { items: JsonTree[] };
 
 // `depth` is how deep the value stands in the file, which starts at 0.
 export function writeJson(tree: JsonTree, style: JsonStyle, depth: number): string {
-  if (typeof tree === "string") return JSON.stringify(tree);
+  if (typeof tree === "string" || tree === null) return JSON.stringify(tree);
   const line = (steps: number) => style.newline + style.indent.repeat(steps);
+  if (!Array.isArray(tree)) return `[${tree.items.map((item) => line(depth + 1) + writeJson(item, style, depth + 1)).join(",")}${line(depth)}]`;
   // Xcode, which writes a space on both sides of the colon, puts an empty line in an empty object
   if (!tree.length) return style.colon === " : " ? `{${style.newline}${line(depth)}}` : "{}";
   const members = tree.map(([key, v]) => `${line(depth + 1)}${JSON.stringify(key)}${style.colon}${writeJson(v, style, depth + 1)}`);

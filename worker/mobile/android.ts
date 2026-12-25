@@ -1,11 +1,13 @@
 // Android string resources (res/values*/strings.xml), read and written by the rules of aapt2, the
-// tool that compiles them (ResourceParser.cpp and ResourceUtils.cpp in the Android sources).
+// tool that compiles them (ResourceParser.cpp and ResourceUtils.cpp in the Android sources). Compose
+// Multiplatform has the same file with other rules for the texts in it (compose.ts).
 import { attributesDiffer, pairTags } from "../tags.ts";
 import { err } from "../util.ts";
 import {
   QUANTITIES,
   Unfit,
   applyEdits,
+  asDescription,
   hasCases,
   indentAt,
   insertBefore,
@@ -17,8 +19,25 @@ import {
   removeLines,
 } from "./shared.ts";
 import type { Edit, FileStrings, IsGone, LeftOut, Strings, Unread, WrittenFile } from "./shared.ts";
-import { NAMED, NODE, decodeEntities, readXml } from "./xml.ts";
+import { NAMED, NODE, XML_LIMITS, decodeEntities, readXml } from "./xml.ts";
 import type { Element, Entities } from "./xml.ts";
+
+// What the tool that takes the file makes of it
+export type Dialect = {
+  platform: string;
+  // prints the number of a plural
+  count: string;
+  names: RegExp;
+  // the text that an app shows for the content of an element, and the content for a text
+  read: (raw: string, entities: Entities) => string;
+  write: (text: string, options?: { cdata?: boolean }) => string;
+  // whether a string can point at another one, @string/app_name
+  references: boolean;
+  // whether the build checks the placeholders of a text, unless it has formatted="false"
+  needsFormatted: (text: string) => boolean;
+  // whether the comment right above a string is its description
+  notes: boolean;
+};
 
 // ---------- entities ----------
 
@@ -157,6 +176,20 @@ function formatIsFine(text: string): boolean {
 
 // ---------- the strings of a file ----------
 
+const ANDROID: Dialect = {
+  platform: "Android",
+  count: "%d",
+  names: /^[\p{XID_Start}_][\p{XID_Continue}.-]*$/u,
+  read: readText,
+  write: writeText,
+  references: true,
+  needsFormatted: (text) => !stylingTags(text).length && !formatIsFine(plainTags(text)),
+  notes: false,
+};
+
+// longer than any text that a project holds, also with every character escaped
+const MAX_CONTENT = 1_000_000;
+
 type Item = { node: Element; text: string };
 type Unit =
   | { kind: "string"; key: string; node: Element; text: string }
@@ -173,20 +206,22 @@ const listId = (name: string) => `${name}[]`;
 const REFERENCE =
   /^\s*(?:@null|@empty|@[+*]?(?:[\w.]+:)?(?:anim|animator|array|attr|bool|color|dimen|drawable|font|fraction|id|integer|interpolator|layout|macro|menu|mipmap|navigation|overlayable|plurals|raw|string|style|transition|xml)\/[\w.$-]+|\?(?:[\w.]+:)?(?:attr\/)?[\w.-]+)\s*$/;
 
-function readResources(data: string): Resources {
-  const { root: file, doctype } = readXml(data);
+function readResources(data: string, dialect: Dialect): Resources {
+  const { root: file, doctype } = readXml(data, XML_LIMITS);
   const root = file.nodes[0];
-  if (root?.name !== "resources") throw err(400, "validation", "data is not a file of Android string resources: it has no <resources>");
+  if (root?.name !== "resources") throw err(400, "validation", `data is not a file of ${dialect.platform} string resources: it has no <resources>`);
   const entities = entitiesOf(doctype);
   const units: Unit[] = [];
   const reasons = new Map<string, string>();
   const taken = new Set<string>();
 
   const content = (node: Element) => data.slice(node.open, node.close);
-  const isReference = (node: Element) => !node.nodes.length && REFERENCE.test(content(node));
+  const isReference = (node: Element) => dialect.references && !node.nodes.length && REFERENCE.test(content(node));
   const textOf = (node: Element) => {
-    const text = readText(content(node), entities);
-    if (readText(writeText(text), NAMED) !== text) throw new Unfit("has markup that would not come back as it is");
+    const raw = content(node);
+    if (raw.length > MAX_CONTENT) throw new Unfit("is too long for a text");
+    const text = dialect.read(raw, entities);
+    if (dialect.read(dialect.write(text), NAMED) !== text) throw new Unfit("has markup that would not come back as it is");
     return text;
   };
   const accept = (key: string, text: string) => {
@@ -215,7 +250,7 @@ function readResources(data: string): Resources {
         const forms = new Map<string, Item>();
         for (const item of items) forms.set((attribute(item, "quantity") ?? "").trim(), { node: item, text: textOf(item) });
         const odd = [...forms.keys()].find((q) => !QUANTITIES.includes(q));
-        if (odd !== undefined) throw new Unfit(`has the quantity "${odd}", which Android does not know`);
+        if (odd !== undefined) throw new Unfit(`has the quantity "${odd}", which ${dialect.platform} does not know`);
         const text = pluralMessage(new Map([...forms].map(([q, item]) => [q, item.text])));
         accept(key, text);
         units.push({ kind: "plurals", key, node, text, forms });
@@ -236,11 +271,19 @@ function readResources(data: string): Resources {
 const LIST_KEY = /^(.+)\[(\d{1,4})\]$/;
 const listOf = (key: string): string | undefined => LIST_KEY.exec(key)?.[1];
 
-export function readAndroid(data: string): FileStrings {
-  const { units, reasons, taken } = readResources(data);
-  const entries = units.flatMap((unit) =>
-    unit.kind === "list" ? unit.items.map((item, i) => ({ key: `${unit.key}[${i}]`, text: item.text })) : [{ key: unit.key, text: unit.text }],
-  );
+// The comment on the line above an element, or on the lines above it
+function commentAbove(data: string, { note, start }: Element): string {
+  if (!note || indentAt(data, note.start) === null || !/^[ \t]*\r?\n[ \t]*$/.test(data.slice(note.end, start))) return "";
+  return asDescription(data.slice(note.start + 4, note.end - 3).trim().replace(/\s*\r?\n\s*/g, "\n"));
+}
+
+export function readResourceFile(data: string, dialect: Dialect): FileStrings {
+  const { units, reasons, taken } = readResources(data, dialect);
+  const entries = units.flatMap((unit) => {
+    const note = dialect.notes ? commentAbove(data, unit.node) : "";
+    const about = note ? { description: note } : {};
+    return unit.kind === "list" ? unit.items.map((item, i) => ({ key: `${unit.key}[${i}]`, text: item.text, ...about })) : [{ key: unit.key, text: unit.text, ...about }];
+  });
   // an item that the file's list does not have is not in the file, unless the list could not be read
   const items = new Set(entries.map((entry) => entry.key));
   const lists = new Set(units.filter((unit) => unit.kind === "list").map((unit) => unit.key));
@@ -255,14 +298,22 @@ export function readAndroid(data: string): FileStrings {
 // ---------- writing ----------
 
 const EMPTY = '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n</resources>\n';
-const NAME = /^[\p{XID_Start}_][\p{XID_Continue}.-]*$/u;
 const ANOTHER = /^<[^!\/?]/;
 
-const needsFormatted = (text: string) => !stylingTags(text).length && !formatIsFine(plainTags(text));
+const NO_NOTES: ReadonlyMap<string, string> = new Map();
 
-export function writeAndroid(data: string | null, strings: Strings, language: string, base: string, isGone: IsGone): WrittenFile {
+export function writeResourceFile(
+  data: string | null,
+  strings: Strings,
+  language: string,
+  base: string,
+  isGone: IsGone,
+  dialect: Dialect,
+  about = NO_NOTES,
+): WrittenFile {
+  const { platform, count, read, write, needsFormatted } = dialect;
   const file = data ?? EMPTY;
-  const { root, units, reasons, taken } = readResources(file);
+  const { root, units, reasons, taken } = readResources(file, dialect);
   const isBase = language === base;
   const edits: Edit[] = [];
   const leftOut: LeftOut[] = [];
@@ -285,16 +336,16 @@ export function writeAndroid(data: string | null, strings: Strings, language: st
   const indent = (first && indentAt(file, first.start)) ?? "    ";
   const step = indent || "    ";
 
-  const same = (now: string, text: string) => now === text || now === readText(writeText(text), NAMED);
+  const same = (now: string, text: string) => now === text || now === read(write(text), NAMED);
   const remove = (node: Element) => edits.push(removeLines(file, node.start, node.end, node.note, ANOTHER));
-  const itemOf = (text: string, quantity?: string) => `<item${quantity ? ` quantity="${quantity}"` : ""}>${writeText(text)}</item>`;
+  const itemOf = (text: string, quantity?: string) => `<item${quantity ? ` quantity="${quantity}"` : ""}>${write(text)}</item>`;
   // gives <string name="x"/> or <resources/> a content
   const open = (node: Element, content: string) =>
     edits.push({ start: file.lastIndexOf("/", node.end), end: node.end, text: `>${content}</${node.name}>` });
   const setText = (node: Element, text: string) => {
-    if (node.open === node.end) return open(node, writeText(text));
+    if (node.open === node.end) return open(node, write(text));
     const cdata = /^\s*<!\[CDATA\[(?:(?!\]\]>)[\s\S])*\]\]>\s*$/.test(file.slice(node.open, node.close));
-    edits.push({ start: node.open, end: node.close, text: writeText(text, { cdata }) });
+    edits.push({ start: node.open, end: node.close, text: write(text, { cdata }) });
   };
   // Puts new elements in front of `next`, or at the end of `parent`
   const add = (parent: Element, elements: string[], next?: Element) => {
@@ -348,7 +399,7 @@ export function writeAndroid(data: string | null, strings: Strings, language: st
           if (needsFormatted(text) && attribute(node, "formatted") === null) edits.push({ start: at, end: at, text: ' formatted="false"' });
         }
       } else {
-        const want = pluralForms(text, "%d", "Android") ?? new Map([["other", text]]);
+        const want = pluralForms(text, count, platform) ?? new Map([["other", text]]);
         for (const [quantity, form] of unit.forms) {
           const wanted = want.get(quantity);
           if (wanted === undefined) remove(form.node);
@@ -356,7 +407,7 @@ export function writeAndroid(data: string | null, strings: Strings, language: st
         }
         for (const quantity of QUANTITIES.filter((q) => want.has(q) && !unit.forms.has(q))) {
           const next = QUANTITIES.slice(QUANTITIES.indexOf(quantity)).find((q) => unit.forms.has(q) && want.has(q));
-          add(node, [itemOf(want.get(quantity)!, quantity)], next && unit.forms.get(next)!.node);
+          add(node, [itemOf(want.get(quantity)!, quantity)], next ? unit.forms.get(next)!.node : undefined);
         }
       }
       total++;
@@ -365,9 +416,13 @@ export function writeAndroid(data: string | null, strings: Strings, language: st
     }
   }
 
-  // the strings that are new to the file
+  // the strings that are new to the file, each with its description above it
+  const noteOf = (key: string) => {
+    const note = asDescription(about.get(key)).replace(/--/g, "- -").replace(/-$/, "- ");
+    return note && `<!-- ${note.replace(/\r?\n/g, `${nl}${indent}     `)} -->${nl}${indent}`;
+  };
   const block = (tag: string, name: string, items: string[]) =>
-    [`<${tag} name="${name}">`, ...items.map((item) => indent + step + item), `${indent}</${tag}>`].join(nl);
+    [`${noteOf(tag === "string-array" ? `${name}[0]` : name)}<${tag} name="${name}">`, ...items.map((item) => indent + step + item), `${indent}</${tag}>`].join(nl);
   const lists = new Set(units.filter((unit) => unit.kind === "list").map((unit) => unit.key));
   const single = new Set(units.filter((unit) => unit.kind !== "list").map((unit) => unit.key));
   const fresh: string[] = [];
@@ -380,8 +435,8 @@ export function writeAndroid(data: string | null, strings: Strings, language: st
     try {
       const id = list ? listId(list) : key;
       if (taken.has(id)) throw new Unfit(reasons.get(id) ?? "is not for translation in the file");
-      if (!NAME.test(name)) throw new Unfit("is no name that Android takes");
-      if (!sourceOf(key)) throw new Unfit(`has no text in ${base}, which Android needs`);
+      if (!dialect.names.test(name)) throw new Unfit(`is no name that ${platform} takes`);
+      if (!sourceOf(key)) throw new Unfit(`has no text in ${base}, which ${platform} needs`);
       if (list) {
         const items = wantedItems(name, []);
         fresh.push(block("string-array", name, items.map((item) => itemOf(item))));
@@ -390,12 +445,12 @@ export function writeAndroid(data: string | null, strings: Strings, language: st
       }
       // the base language's text says which of the two the app asks for: R.plurals or R.string
       if (hasCases(sourceOf(key))) {
-        pluralForms(sourceOf(key), "%d", "Android");
-        const forms = pluralForms(text, "%d", "Android") ?? new Map([["other", text]]);
+        pluralForms(sourceOf(key), count, platform);
+        const forms = pluralForms(text, count, platform) ?? new Map([["other", text]]);
         fresh.push(block("plurals", name, QUANTITIES.filter((q) => forms.has(q)).map((q) => itemOf(forms.get(q)!, q))));
       } else {
         if (hasCases(text)) throw new Unfit(`is a plural, and one text in ${base}`);
-        fresh.push(`<string name="${name}"${needsFormatted(text) ? ' formatted="false"' : ""}>${writeText(text)}</string>`);
+        fresh.push(`${noteOf(name)}<string name="${name}"${needsFormatted(text) ? ' formatted="false"' : ""}>${write(text)}</string>`);
       }
       total++;
     } catch (e) {
@@ -405,3 +460,7 @@ export function writeAndroid(data: string | null, strings: Strings, language: st
   if (fresh.length) add(root, fresh);
   return { data: applyEdits(file, edits), leftOut, total };
 }
+
+export const readAndroid = (data: string): FileStrings => readResourceFile(data, ANDROID);
+export const writeAndroid = (data: string | null, strings: Strings, language: string, base: string, isGone: IsGone): WrittenFile =>
+  writeResourceFile(data, strings, language, base, isGone, ANDROID);

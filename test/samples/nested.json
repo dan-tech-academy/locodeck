@@ -1,0 +1,12 @@
+{
+  "title": "Garden diary",
+  "nav": { "home": "Home", "beds": "Beds & borders" },
+  "plants": {
+    "count": "{count, plural, one {# plant} other {# plants}}",
+    "10": "Ten in a row",
+    "2": "Two of them"
+  },
+  "__proto__": "A key like any other",
+  "greeting": "Good morning, {name}! \ud83c\udf31",
+  "path": "C:\\garden\\new"
+}

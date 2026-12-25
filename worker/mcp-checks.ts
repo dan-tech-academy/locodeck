@@ -30,8 +30,8 @@ function found(rows: Args[]) {
 export async function runQa(api: Api, path: string, a: Args): Promise<Record<string, unknown>> {
   if (a.spelling) return readWithAi(api, path, a);
   if (a.confirm !== undefined) throw new ToolFailure("confirm goes with spelling: true");
-  const { language, namespace, tag, limit, cursor } = a;
-  const res = await api("GET", `${path}/qa`, { query: { language, namespace, tag, limit, cursor, ignored: a.ignored ? "1" : undefined } });
+  const { language, namespace, tag, comments, limit, cursor } = a;
+  const res = await api("GET", `${path}/qa`, { query: { language, namespace, tag, comments, limit, cursor, ignored: a.ignored ? "1" : undefined } });
   return { language: res.language, ...found(res.data), next_cursor: res.next_cursor };
 }
 
@@ -39,16 +39,16 @@ export async function runQa(api: Api, path: string, a: Args): Promise<Record<str
 // deletion: the credits are the owner's.
 async function readWithAi(api: Api, path: string, a: Args): Promise<Record<string, unknown>> {
   if (a.ignored) throw new ToolFailure("Leave out ignored or spelling: what somebody ignored is listed by a call without spelling");
-  const { language, namespace, tag, cursor } = a;
+  const { language, namespace, tag, comments, cursor } = a;
   const project = await api("GET", path);
   const own = project.languages.find((l: Args) => l.tag.toLowerCase() === language.toLowerCase())?.checks ?? {};
   if (READING.every((code) => (own[code] ?? project.checks[code]) === "off")) {
     throw new ToolFailure(`spelling and grammar are off for ${language}, so nobody would see what AI finds. update_project and update_language turn them on (checks)`);
   }
-  const request = { language, namespace, tag };
+  const request = { language, namespace, tag, comments };
   const cost = await api("POST", `${path}/qa/read`, { body: { ...request, dry_run: true } });
   if (!cost.texts) {
-    return { ...(await runQa(api, path, { language, namespace, tag, limit: a.limit })), read: 0, note: "AI has read every text already, so this is what all checks find." };
+    return { ...(await runQa(api, path, { ...request, limit: a.limit })), read: 0, note: "AI has read every text already, so this is what all checks find." };
   }
   const texts = `${cost.texts} ${cost.texts === 1 ? "text" : "texts"}`;
   if (cost.credits && !a.confirm) {

@@ -12,7 +12,7 @@
 
 import type { Actor } from "./auth.ts";
 import { actorLabel, type HistoryActor, type OperationPart, type Project } from "./core.ts";
-import { restoreKeys, trashKeys, trashSince, type KeyName, type RestoredKey } from "./deletion.ts";
+import { noteFormerNames, restoreKeys, trashKeys, trashSince, type KeyName, type RestoredKey } from "./deletion.ts";
 import { TAGS_PER_KEY, addTags, tagMatches, type TagPatterns } from "./key-tags.ts";
 import type { Permission } from "./permissions.ts";
 import { allowedWords, countTexts, countWords, moveWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
@@ -340,6 +340,9 @@ export async function changeStrings(db: D1Database, op: Operation, keyIds: strin
       ...(skipped ? [skipped.on(db)] : []),
       sql`INSERT INTO operation_steps (operation_id, step, data) SELECT ${op.id}, ${op.step}, json_object('to', ${to}, 'keys', json(d.items))
         FROM (SELECT json_group_array(json(item)) AS items FROM (${items})) d WHERE d.items <> '[]'`.on(db),
+      ...(change.action === "move"
+        ? [noteFormerNames(sql`SELECT project_id, namespace, key, ${nowIso()} FROM keys WHERE id IN (SELECT id FROM ${stepItems(op.id, op.step)})`).on(db)]
+        : []),
       (change.action === "tag"
         ? addTags(pairs)
         : change.action === "untag"
@@ -474,7 +477,13 @@ async function undoStep(part: Part, action: StringChange["action"]): Promise<Und
         ? sql`${addTags(pairs)} RETURNING key_id AS id`
         : sql`UPDATE keys SET namespace = b.was FROM ${stepItems(id, step)} AS b WHERE keys.id = b.id AND keys.namespace = ${moved_to}
             AND NOT EXISTS (SELECT 1 FROM keys o WHERE o.project_id = ${projectId} AND o.namespace = b.was AND o.key = keys.key) RETURNING id`;
-  const [, changed] = await db.batch<{ id: string }>([closing(part, !before), back.on(db)]);
+  const [, changed] = await db.batch<{ id: string }>([
+    closing(part, !before),
+    back.on(db),
+    ...(action === "move"
+      ? [noteFormerNames(sql`SELECT k.project_id, ${moved_to}, k.key, ${nowIso()} FROM ${stepItems(id, step)} b JOIN keys k ON k.id = b.id AND k.namespace = b.was`).on(db)]
+      : []),
+  ]);
   const undone = new Set(changed.results.map((k) => k.id)).size;
   return { undone, kept: n - undone, next: before ? step : null, restored: [] };
 }

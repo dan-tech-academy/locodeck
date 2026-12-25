@@ -18,6 +18,8 @@ export const WEBHOOK_EVENTS = [
   "translate.completed",
   "bulk.completed",
   "key.restored",
+  "comment.created",
+  "comment.resolved",
 ] as const;
 
 const te = new TextEncoder();

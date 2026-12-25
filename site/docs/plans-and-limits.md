@@ -103,6 +103,10 @@ These hold on every plan and protect the instance.
 | Password reset links asked for | 5 a minute | Your network address |
 | Password reset links sent | 1 every 2 minutes and 5 in 24 hours | The account |
 | Password reset links sent | 100 in 24 hours | The whole instance |
+| Comments written or changed | 500 a day | Your account. Those of an API key count for the project's owner. |
+| Emails about [comments](/docs/comments#emails) | 30 a day | The person who gets them |
+| People who get an email about your comments | 150 a day | Your account |
+| Emails about comments | 500 a day | The whole instance |
 | `locodeck login --project` started | 5 a minute | Your network address |
 | Codes of `login --project` looked up, approved or denied | 10 a minute | Your account |
 | OAuth clients registered and authorizations started | 30 a minute | Your network address |
@@ -112,7 +116,8 @@ Reads with an API key count for each visitor and not for the key, so a key in a 
 ## What happens at a rate limit
 
 - 429 `rate_limited`: too many requests. `Retry-After` and `details.retry_after` say how many seconds to wait. The CLI and `locodeck mcp` wait and try up to five times, and the dashboard waits while it fills a language.
-- 429 `quota_exceeded`: the day's characters or rows are used up, or the login codes of 24 hours. The day's figures start again at 00:00 UTC. For those two, `details.metric` says `mt_characters` or `writes`, and `details.scope` says `account` or `instance`.
+- 429 `quota_exceeded`: the day's characters, rows or comments are used up, or the login codes of 24 hours. The day's figures start again at 00:00 UTC. For those, `details.metric` says `mt_characters`, `writes` or `comments`, and `details.scope` says `account` or `instance`.
 - Too many password reset links: the page says the same as always, and no email comes.
+- Too many emails about comments: people see the comment at the bell alone.
 
 When the rows of a day are used up, reading, deleting, logging in and logging out still work. Undoing an action and restoring keys from the trash work until twice the rows are used. A new key with its text writes about 12 rows, a new translation 8, a changed one 5, a new project 8 and one that did not change none. While the whole instance is out, sign-ups and new `login --project` requests wait too. A request that began to write before the limit runs to its end.

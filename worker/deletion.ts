@@ -5,7 +5,8 @@
 // translations, their history, its tags and its pictures it moves to tables of their own (trashed_*), so
 // nothing that reads strings can meet it and its name is free. It comes back from there in full
 // (restoreKeys), or is deleted for good: by hand, or by the hourly job (purgeTrash). A project takes its
-// trash with it at once.
+// trash with it at once. Its comments alone do not move: they are out of sight without the string, and go
+// when it is deleted for good (worker/comments.ts).
 //
 // The images of screenshots are in R2, which no D1 transaction covers. So the batch that deletes the
 // rows notes where the images are (deleted_images), and they go once it is through: a deletion that
@@ -13,8 +14,10 @@
 // in the trash stay where they are, named by the ids that the string and its pictures keep. So does what is
 // kept of its checks (NOTES), which goes when the string is deleted for good.
 
+import { forgetComments } from "./comments.ts";
 import { nameTaken, type HistoryActor } from "./core.ts";
 import { addTags } from "./key-tags.ts";
+import { forgetProjectNotifications } from "./notifications.ts";
 import { allowedWords, countTexts, moveWords, releaseWords, wordsLimitAborted, wordsRefusal, type WordsAccount } from "./plans.ts";
 import { inList, sql, type Sql } from "./sql.ts";
 import type { Bindings } from "./types.ts";
@@ -40,6 +43,34 @@ export const trashSince = (now = Date.now()): string => isoAt(now - TRASH_DAYS *
 export const deletesAt = (deletedAt: string): string => isoAt(Date.parse(deletedAt) + TRASH_DAYS * 86_400_000);
 
 export type KeyName = { id: string; namespace: string; key: string };
+
+/** For the batch that takes a name from a string: remembers it, as `names` selects it with its project and the time. */
+export const noteFormerNames = (names: Sql): Sql =>
+  sql`INSERT INTO former_names (project_id, namespace, key, left_at) SELECT * FROM (${names}) WHERE true
+    ON CONFLICT (project_id, namespace, key) DO UPDATE SET left_at = excluded.left_at`;
+
+/**
+ * The names that strings of a project had in the last 30 days and none has now, with those in the trash.
+ * With `inOneFile` the strings of all namespaces share their names, as they do in a file that names no namespace.
+ */
+export async function namesOutOfUse(db: D1Database, projectId: string, namespace: string | null, inOneFile = false): Promise<{ key: string; namespace: string }[]> {
+  const where = sql`project_id = ${projectId} AND ${namespace ? sql`namespace = ${namespace}` : sql`true`}`;
+  const isFree =
+    inOneFile && !namespace
+      ? sql`n.key NOT IN (SELECT key FROM keys WHERE project_id = ${projectId})`
+      : sql`NOT EXISTS (SELECT 1 FROM keys k WHERE k.project_id = ${projectId} AND k.namespace = n.namespace AND k.key = n.key)`;
+  const { results } = await sql`SELECT n.key, n.namespace FROM
+      (SELECT key, namespace FROM trashed_keys WHERE ${where} UNION SELECT key, namespace FROM former_names WHERE ${where}) n
+    WHERE ${isFree}`
+    .on(db)
+    .all<{ key: string; namespace: string }>();
+  return results;
+}
+
+/** Hourly (the scheduled handler in index.ts): forgets the names that strings left more than 30 days ago. */
+export async function forgetFormerNames(db: D1Database, now = Date.now()): Promise<void> {
+  await sql`DELETE FROM former_names WHERE left_at <= ${trashSince(now)}`.on(db).run();
+}
 
 /**
  * Moves strings to the trash, by their IDs, in one transaction, and returns those that were still there.
@@ -198,6 +229,9 @@ async function bringBack(db: D1Database, account: WordsAccount | null, names: Re
     sql`INSERT INTO screenshots (id, project_id, key_id, filename, content_type, size, created_at, seen, seen_at, seen_tries)
       SELECT id, project_id, key_id, filename, content_type, size, created_at, seen, seen_at, seen_tries FROM trashed_screenshots WHERE key_id IN ${keys}`,
     addTags(sql`SELECT t.id AS key_id, g.value AS tag FROM trashed_keys t JOIN json_each(t.tags) g WHERE t.id IN ${keys}`),
+    // one that comes back under another name leaves the one it had
+    noteFormerNames(sql`SELECT t.project_id, t.namespace, t.key, ${nowIso()} FROM keys k JOIN trashed_keys t ON t.id = k.id
+      WHERE k.id IN ${keys} AND (k.namespace <> t.namespace OR k.key <> t.key)`),
     ...forget(keys),
   ];
   try {
@@ -226,7 +260,13 @@ const PURGES = 4;
 // deleteNotedImages afterwards.
 async function purge(db: D1Database, where: Sql): Promise<number> {
   const keys = sql`(SELECT id FROM trashed_keys WHERE ${where} ORDER BY deleted_at, id LIMIT ${PURGE_KEYS})`;
-  const statements = [noteImages("trashed_screenshots", sql`key_id IN ${keys}`), ...deleteNotes(sql`key_id IN ${keys}`), ...forget(keys)];
+  const statements = [
+    noteFormerNames(sql`SELECT project_id, namespace, key, deleted_at FROM trashed_keys WHERE id IN ${keys} AND deleted_at > ${trashSince()}`),
+    noteImages("trashed_screenshots", sql`key_id IN ${keys}`),
+    ...deleteNotes(sql`key_id IN ${keys}`),
+    ...forgetComments(sql`key_id IN ${keys}`),
+    ...forget(keys),
+  ];
   let deleted = 0;
   for (let i = 0; i < PURGES; i++) {
     const results = await db.batch(statements.map((statement) => statement.on(db)));
@@ -249,7 +289,11 @@ export async function emptyTrash(db: D1Database, projectId: string): Promise<num
   const all = sql`project_id = ${projectId} AND deleted_at <= ${nowIso()}`;
   const deleted = await purge(db, sql`${all} AND deleted_at > ${trashSince()}`);
   if (deleted < PURGES * PURGE_KEYS) return deleted;
-  const left = await sql`UPDATE trashed_keys SET deleted_at = ${isoAt(0)} WHERE ${all} AND deleted_at > ${trashSince()}`.on(db).run();
+  const rest = sql`${all} AND deleted_at > ${trashSince()}`;
+  const [, left] = await db.batch([
+    noteFormerNames(sql`SELECT project_id, namespace, key, deleted_at FROM trashed_keys WHERE ${rest}`).on(db),
+    sql`UPDATE trashed_keys SET deleted_at = ${isoAt(0)} WHERE ${rest}`.on(db),
+  ]);
   return deleted + left.meta.changes;
 }
 
@@ -295,6 +339,9 @@ export function deleteProjects(db: D1Database, scope: ProjectScope): D1PreparedS
     ...deleteNotes(sql`key_id IN ${trashed}`),
     sql`DELETE FROM keys WHERE project_id IN ${projects}`,
     ...forget(trashed),
+    sql`DELETE FROM former_names WHERE project_id IN ${projects}`,
+    ...forgetComments(sql`project_id IN ${projects}`),
+    ...forgetProjectNotifications(projects),
     sql`DELETE FROM operation_steps WHERE operation_id IN (SELECT id FROM operations WHERE project_id IN ${projects})`,
     sql`DELETE FROM operations WHERE project_id IN ${projects}`,
     sql`DELETE FROM glossary_translations WHERE term_id IN (SELECT id FROM glossary_terms WHERE project_id IN ${projects})`,

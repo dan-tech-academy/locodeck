@@ -3,9 +3,12 @@
 // (test/openapi.test.mjs checks both directions). Field limits, enums and status codes mirror the
 // handlers in worker/routes/*.ts, worker/webhooks.ts and worker/oauth.ts, so change them together.
 
+import { COMMENT_MAX_LENGTH, MAX_ANSWERS } from "./comments.ts";
 import { QA_CODES } from "./findings.ts";
 import { TAGS_PER_KEY, TAGS_PER_PROJECT, TAG_MAX_LENGTH } from "./key-tags.ts";
-import { MOBILE_FORMATS } from "./mobile/index.ts";
+import { FORMAT_IDS } from "./formats/index.ts";
+import { COMMENTS_A_DAY } from "./limits.ts";
+import { MAX_MENTIONS } from "./mentions.ts";
 import { TEXTS_AT_ONCE } from "./operations.ts";
 import { PERMISSIONS, type Permission } from "./permissions.ts";
 import { DEFAULT_SEVERITIES } from "./qa.ts";
@@ -32,6 +35,8 @@ type Tag =
   | "Translations"
   | "QA checks"
   | "Translation memory"
+  | "Comments"
+  | "Notifications"
   | "Import and export"
   | "Machine translation"
   | "Screenshots"
@@ -165,9 +170,27 @@ type SchemaName =
   | "MemoryImportResult"
   | "MemoryDeleteRequest"
   | "MemoryDeleted"
+  | "Mention"
+  | "Comment"
+  | "CommentThread"
+  | "CommentPage"
+  | "CommentRequest"
+  | "CommentWritten"
+  | "CommentUpdateRequest"
+  | "CommentUpdated"
+  | "CommentDeleted"
+  | "CommentNotification"
+  | "StringsNotification"
+  | "InviteNotification"
+  | "NotificationPage"
+  | "NotificationsReadRequest"
+  | "NotificationSettings"
+  | "NotificationSettingsRequest"
   | "FileFormat"
   | "ImportRequest"
   | "ImportResult"
+  | "FileLanguages"
+  | "FileContents"
   | "LeftOut"
   | "ExportRequest"
   | "ExportResult"
@@ -231,6 +254,7 @@ type ParameterName =
   | "ProviderPath"
   | "InviteId"
   | "MemberUserId"
+  | "CommentId"
   | "LanguageQuery"
   | "NamespaceFilter"
   | "NamespaceSelector"
@@ -241,6 +265,7 @@ type ParameterName =
   | "MissingOnly"
   | "TagFilter"
   | "StateFilter"
+  | "CommentsFilter"
   | "WithIssues"
   | "WithIgnored"
   | "FindingsFilter"
@@ -253,6 +278,7 @@ type ResponseName =
   | "Forbidden"
   | "NotFound"
   | "Conflict"
+  | "TooLarge"
   | "TooManyRequests"
   | "CaptchaFailed"
   | "SignupUnavailable"
@@ -282,7 +308,7 @@ type ResponseName =
   | "CheckoutConflict"
   | "WebhookSignatureInvalid";
 
-type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 429;
+type ErrorStatus = 400 | 401 | 402 | 403 | 404 | 409 | 413 | 429;
 
 const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
   400: "BadRequest",
@@ -291,6 +317,7 @@ const ERROR_RESPONSES: Record<ErrorStatus, ResponseName> = {
   403: "Forbidden",
   404: "NotFound",
   409: "Conflict",
+  413: "TooLarge",
   429: "TooManyRequests",
 };
 
@@ -350,7 +377,7 @@ function accessNote(access: Access): string {
 
 // What somebody who is not the owner has to be allowed in the project, where viewing it is not enough.
 const rightNote = (right: Permission | undefined): string =>
-  right ? ` Right: \`${right}\` or more, unless it says otherwise above; without it the answer is 403.` : "";
+  right === "view" ? " Right: viewing the project is enough, unless it says otherwise above." : right ? ` Right: \`${right}\` or more, unless it says otherwise above; without it the answer is 403.` : "";
 
 type OperationSpec = {
   operationId: string;
@@ -358,7 +385,7 @@ type OperationSpec = {
   summary: string;
   description: string;
   access: Access;
-  // the least right it takes in the project (worker/permissions.ts); none where viewing is enough
+  // the least right it takes in the project (worker/permissions.ts); none for what only reads, where viewing is enough
   right?: Permission;
   parameters?: JsonObject[];
   requestBody?: JsonObject;
@@ -466,6 +493,8 @@ const MAX_LENGTH: JsonObject = {
 const LANGUAGE_NOTE: JsonObject = { type: "string", description: "What a translator into this language has to know. Machine translation reads it. Empty when there is none." };
 const LANGUAGE_CHECKS: JsonObject = { $ref: "#/components/schemas/QASeverities", description: "The checks that have a severity of their own in this language, by their code; the others go by the project." };
 const ISSUES: JsonObject = { ...arrayOf(schemaRef("QAIssue")), description: "With checks=1: what the checks find in this text. Empty where they find nothing, and where there is no text." };
+const OPEN_THREADS = "Open threads of comments";
+const COMMENTED: JsonObject = { type: "string", description: "Only keys with an open thread of comments, as in the comments parameter of the lists.", enum: ["open"] };
 const NEXT_CURSOR: JsonObject = { type: ["string", "null"], description: "Cursor for the next page; null on the last page." };
 const USER_CODE_LETTERS = "[BCDFGHJKLMNPQRSTVWXZ]";
 
@@ -501,6 +530,7 @@ const POLAR_PRODUCT_ID = "5f2e9c1a-8b3d-4e6f-9a0c-2d4f6b8e1c35";
 const INVITE_ID = "b2d4f6a8-3c5e-4a7b-9d1f-7e9a1c3e5b48";
 const INVITE_TOKEN = "Zk3tQ8vYw1Hn6RbXc2LmP9sJd4GfA7eUo5KiT0yNqWz";
 const RESET_TOKEN = "Hq7wE2rT9yU4iO1pA6sD3fG8hJ5kL0zXcV2bN7mQwEr";
+const UNSUBSCRIBE_TOKEN = "Lm4vB8nX2cZ7qW1eR5tY9uI3oP6aS0dF";
 const MEMORY_ID = "e6f8a0b2-4c5d-4e7f-9a1b-2c3d4e5f6a79";
 const EXAMPLE_TMX = `<?xml version="1.0" encoding="UTF-8"?>
 <tmx version="1.4">
@@ -514,6 +544,27 @@ const EXAMPLE_TMX = `<?xml version="1.0" encoding="UTF-8"?>
 </tmx>`;
 const OPERATION_ID = "d5e7f9a1-3b4c-4d6e-8f0a-1b2c3d4e5f68";
 const MEMBER_ID = "c3e5a7b9-4d6f-4b8c-8e2a-8f0b2d4f6c59";
+
+const COMMENT_ID = "f7a9b1c3-5d6e-4f8a-9b2c-3d4e5f6a7b8c";
+const COMMENT_ID_2 = "08bac2d4-6e7f-4a9b-8c3d-4e5f6a7b8c9d";
+const EXAMPLE_COMMENT: JsonObject = {
+  id: COMMENT_ID,
+  by: { type: "user", name: "Ben" },
+  yours: false,
+  text: "@Ana, is this a verb?",
+  mentions: [{ user_id: USER_ID, name: "Ana", start: 0, end: 4 }],
+  created_at: T1,
+  edited_at: null,
+};
+const EXAMPLE_THREAD: JsonObject = {
+  id: COMMENT_ID,
+  namespace: "default",
+  key: "home.start",
+  language: "vi",
+  resolved_at: null,
+  resolved_by: null,
+  comments: [EXAMPLE_COMMENT, { id: COMMENT_ID_2, by: { type: "user", name: "Ana" }, yours: true, text: "Yes, it is on a button.", mentions: [], created_at: T2, edited_at: null }],
+};
 
 const DEMO_GRANT: JsonObject = { slug: "demo-app", name: "Demo App", permission: "translate", languages: ["vi"] };
 const EXAMPLE_USER: JsonObject = { id: USER_ID, email: "ana@example.com", name: "Ana" };
@@ -607,12 +658,20 @@ const tags: Json[] = [
     ),
   },
   {
+    name: "Comments",
+    description: text(
+      "What people ask and answer about a string, in one language or as a whole. Naming somebody tells them. See",
+      "Comments and notifications in the API description.",
+    ),
+  },
+  { name: "Notifications", description: "What is new for a person in all of their projects, and which emails about comments they get." },
+  {
     name: "Import and export",
-    description: "Bulk upsert and download of translation files: json, flat-json, csv, po and xliff.",
+    description: "Bring translation files in and get them back, in the formats that FileFormat lists.",
   },
   { name: "Machine translation", description: "Fill missing translations with Workers AI." },
   { name: "Screenshots", description: "Images attached to keys as context for translators." },
-  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, bulk, import and machine translation events." },
+  { name: "Webhooks", description: "Signed HTTP callbacks for key, translation, comment, bulk, import and machine translation events." },
   {
     name: "OAuth",
     description: text(
@@ -654,7 +713,7 @@ const schemas: Record<SchemaName, JsonObject> = {
             type: "string",
             description: text(
               "Stable machine-readable code: validation, unauthorized, forbidden, seat_suspended, not_found,",
-              "conflict, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
+              "conflict, too_large, expired, plan_limit, billing_disabled, billing_unavailable, email_unavailable,",
               "mt_unavailable, storage_unavailable, database_unavailable or internal.",
             ),
             examples: ["validation"],
@@ -1546,6 +1605,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       max_length: MAX_LENGTH,
       tags: TAG_LIST,
       created_at: TIMESTAMP,
+      comments: { ...COUNT, description: `${OPEN_THREADS} on the key, in every language and about it as a whole. Not there for a project API key that only reads.` },
     },
   },
   KeyPage: {
@@ -1668,10 +1728,11 @@ const schemas: Record<SchemaName, JsonObject> = {
       tag: { type: "string", minLength: 1, description: "Tags with commas between, as in the tag parameter of the lists.", examples: ["release-2,-old"] },
       state: { type: "string", minLength: 1, description: "One state or several with commas between.", examples: ["translated"] },
       missing: { type: "boolean", description: "Only keys without a text in at least one of the languages." },
+      comments: COMMENTED,
       languages: {
         ...arrayOf(schemaRef("LanguageTag")),
         minItems: 1,
-        description: "The languages that search, state and missing look at; refused (400) without one of these. Default: the languages of the action; for an action without them, every language.",
+        description: "The languages that search, state, missing and comments look at; refused (400) without one of these. Default: the languages of the action; for an action without them, every language.",
       },
     },
   },
@@ -1902,6 +1963,7 @@ const schemas: Record<SchemaName, JsonObject> = {
           "language; null when the base text does not exist.",
         ),
       },
+      comments: { ...COUNT, description: `${OPEN_THREADS} on the key about this language, about the base language or about it as a whole. Not there for a project API key that only reads.` },
       issues: ISSUES,
     },
   },
@@ -1939,6 +2001,11 @@ const schemas: Record<SchemaName, JsonObject> = {
         type: "object",
         description: "One entry per requested language tag; null when the key has no translation in that language.",
         additionalProperties: nullable(schemaRef("MatrixCell")),
+      },
+      comments: {
+        type: "object",
+        description: `${OPEN_THREADS} on the key: by the tag of each requested language, and under an empty name those about the key as a whole, with those about the base language when that is not requested. Not there for a project API key that only reads.`,
+        additionalProperties: COUNT,
       },
       issues: {
         type: "object",
@@ -2243,6 +2310,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 20, description: "Only the texts of these keys. Left out for every one." },
       namespace: { type: "string", maxLength: 200, description: "Only keys of this namespace." },
       tag: { type: "string", description: "Only keys that these tags pick, as in the tag parameter of the lists." },
+      comments: COMMENTED,
       limit: { type: "integer", minimum: 1, maximum: 20, default: 20, description: "Texts to read in this request." },
       cursor: { type: ["string", "null"], description: "next_cursor of the answer before." },
       dry_run: { type: "boolean", default: false, description: "true reads nothing and says how many texts are unread and what they cost, whatever limit and cursor say." },
@@ -2392,42 +2460,73 @@ const schemas: Record<SchemaName, JsonObject> = {
   // ----- import, export, machine translation -----
   FileFormat: {
     type: "string",
-    enum: ["json", "flat-json", "csv", "po", "xliff", ...MOBILE_FORMATS],
+    enum: [...FORMAT_IDS],
     description: text(
       "json: nested objects, keys joined with dots. A key that begins others (nav, nav.map) stands beside them.",
       "flat-json: one object mapping key to text.",
-      "csv: header row key,text, RFC 4180 quoting.",
+      "i18next: JSON of i18next, with {{name}} and plurals in keys such as item_one and item_other.",
+      "yaml: nested YAML. flat-yaml: one key to a line.",
+      "rails-yaml: YAML of Ruby on Rails, with the language as the root, %{name} and plurals as maps of one and other.",
+      "properties: a Java .properties file. The comment above a string is its description.",
+      "resx: a .NET .resx file. The comment of a string is its description.",
+      "csv: a header row key,text for one language, or key, then namespace and description where there are any,",
+      "and a column for each language tag. xlsx: the same columns in an Excel workbook, in base64 in JSON.",
       "po: gettext catalog where msgid is the key and msgstr the text. An entry with a msgctxt has the key",
-      "msgctxt, the sign U+2404 and msgid, such as menu\u2404Open. Fuzzy entries are left out. Plural entries",
-      "(msgid_plural) are refused with 400: write each as one ICU plural message in a json file instead.",
+      "msgctxt, the sign U+2404 and msgid, such as menu\u2404Open. msgid_plural is one ICU plural message. Fuzzy",
+      "entries are left out. A file with a broken line is refused with 400, which names the line.",
       "xliff: XLIFF 1.2 trans-units whose id is the key, with the base-language text as source. Inline elements",
       "such as <x id=\"1\"/> stay in the text. A unit without a target is left out, except in the base language,",
-      "where its source is the text. XLIFF 2.x is refused with 400.",
-      "The files of phone apps, which POST export writes back into the file the app has:",
+      "where its source is the text. maxwidth with size-unit=\"char\" is the length limit of the string. XLIFF 2.x is",
+      "refused with 400.",
+      "apple-xliff: the XLIFF that Xcode exports for each language.",
       "android-xml: strings.xml, with <string>, <plurals> and <string-array>, whose items have the keys name[0], name[1].",
-      "ios-strings: a .strings file.",
+      "compose-xml: strings.xml of Compose Multiplatform.",
+      "ios-strings: a .strings file. ios-stringsdict: a .stringsdict file, whose variables are ICU plurals.",
       "xcstrings: an Xcode string catalog, one file for every language.",
       "arb: a Flutter .arb file. On import, the description in @key goes to a key that has none.",
-      "Plurals of android-xml and xcstrings are ICU messages here: {count, plural, one {%d file} other {%d files}}.",
+      "Plurals are ICU messages here, whatever the file: {count, plural, one {%d file} other {%d files}}.",
     ),
   },
   ImportRequest: {
     type: "object",
-    required: ["language", "format", "data"],
+    required: ["data"],
     properties: {
       language: {
         $ref: "#/components/schemas/LanguageTag",
-        description: "Language the texts are written in; it must exist in the project.",
+        description: text(
+          "Language the texts are written in; it must exist in the project. Required, except for a dry run on a",
+          "csv, xlsx or xcstrings file, which then only tells the languages of the file.",
+        ),
       },
-      format: schemaRef("FileFormat"),
-      namespace: schemaRef("Namespace"),
+      format: { $ref: "#/components/schemas/FileFormat", description: "Required, unless file_name tells it. When both are there, format counts." },
+      file_name: {
+        type: "string",
+        maxLength: 1000,
+        description: text(
+          "Name of the file, with or without its folders. Where format is left out, its extension and the content tell",
+          "the format, and the answer says which one it is. A name that tells nothing gets 400 with details.field format.",
+        ),
+        examples: ["config/locales/vi.yml"],
+      },
+      namespace: {
+        $ref: "#/components/schemas/Namespace",
+        description: "Namespace of the keys. In a csv or xlsx file with a namespace column, the one of the row counts.",
+      },
       data: {
         type: ["object", "string"],
         description: text(
           "File content. json and flat-json: a JSON object (or the same object serialized as a string) whose values",
-          "are strings (json also allows nested objects). arb and xcstrings: the raw file text or the JSON object.",
-          "Every other format: the raw file text. At most 2000 distinct keys; a key has at most 500 characters.",
-          "The file of a phone app has at most 10,000,000 characters.",
+          "are strings (json also allows nested objects). i18next, arb and xcstrings: the raw file text or the JSON object.",
+          "xlsx: the file in base64. Every other format: the raw file text. At most 10 MB, and a key has at most 500 characters.",
+          "A file with more than 2000 distinct keys goes in part by part, with offset.",
+        ),
+      },
+      offset: {
+        type: "integer",
+        minimum: 0,
+        description: text(
+          "Imports at most 2000 strings of the file, from this one on: 0 first, then next_offset of each answer with",
+          "the same file, until that is null. Without it, a file with more than 2000 distinct keys is refused with 400.",
         ),
       },
       only_missing: {
@@ -2460,23 +2559,54 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       language: { type: "string" },
       namespace: { type: "string" },
-      total_entries: { ...COUNT, description: "Distinct keys found in the file." },
+      format: { $ref: "#/components/schemas/FileFormat", description: "On the import of a file: the format it was read as." },
+      total_entries: { ...COUNT, description: "Distinct keys found in the file, also when offset imports a part of it." },
       created_keys: { ...COUNT, description: "Keys that did not exist and were created." },
       inserted: { ...COUNT, description: "Translations that did not exist in this language." },
       updated: { ...COUNT, description: "Existing translations whose text or state changed." },
       unchanged: { ...COUNT, description: "Existing translations left as they were." },
       kept: { ...COUNT, description: "With only_missing: texts that differ from the file and were left alone." },
       skipped: { ...COUNT, description: "With create_keys false: entries passed over because their key does not exist." },
+      next_offset: { ...NULLABLE_COUNT, description: "With offset: where the next part starts; null when the whole file is in." },
       dry_run: { type: "boolean", const: true, description: "Present on a dry run: nothing was written." },
-      new_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the file that the namespace does not have." },
-      absent_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the namespace that the file does not have." },
+      file_languages: schemaRef("FileLanguages"),
+      new_keys: {
+        ...arrayOf({ type: "string" }),
+        description: "With dry_run: keys of the file, or with offset of this part of it, that the namespace does not have.",
+      },
+      absent_keys: { ...arrayOf({ type: "string" }), description: "With dry_run: keys of the namespace that the whole file does not have." },
       left_out: {
         ...arrayOf(schemaRef("LeftOut")),
         description: text(
-          "For the files of phone apps: strings of the file that could not be read. For po and xliff: entries that",
-          "are fuzzy or have no target. The rest was imported, and the project keeps what it has for these.",
+          "Strings of the file that did not go in, each with the reason, such as a text that is not translated yet or",
+          "one that the format says in a way ICU cannot. The rest was imported, and the project keeps what it has for",
+          "these. With offset, only the answer to the first part names them. Absent for json, flat-json and csv when",
+          "there are none.",
         ),
       },
+    },
+  },
+  FileLanguages: {
+    type: ["array", "null"],
+    description: "With dry_run: the languages that a csv, xlsx or xcstrings file has. null for the formats that hold one language.",
+    items: {
+      type: "object",
+      required: ["tag", "language"],
+      properties: {
+        tag: { type: "string", description: "The language as the file writes it." },
+        language: { type: ["string", "null"], description: "The project's tag for it; null when the project does not have it." },
+      },
+    },
+  },
+  FileContents: {
+    type: "object",
+    required: ["dry_run", "format", "file_languages", "total_entries"],
+    description: "What a dry run without language tells about a csv, xlsx or xcstrings file.",
+    properties: {
+      dry_run: { type: "boolean", const: true },
+      format: schemaRef("FileFormat"),
+      file_languages: schemaRef("FileLanguages"),
+      total_entries: { ...COUNT, description: "Distinct keys found in the file." },
     },
   },
   LeftOut: {
@@ -2494,8 +2624,12 @@ const schemas: Record<SchemaName, JsonObject> = {
     properties: {
       format: schemaRef("FileFormat"),
       language: {
-        $ref: "#/components/schemas/LanguageTag",
-        description: "Required, except for xcstrings: without it the catalog gets every language of the project.",
+        anyOf: [schemaRef("LanguageTag"), { ...arrayOf(schemaRef("LanguageTag")), minItems: 1, maxItems: 500 }],
+        description: text(
+          "One language. A csv, xlsx or xcstrings file can have several: a list of tags, or every language of the",
+          "project when this is left out. The other formats require it. A csv file of one tag has the columns key,text,",
+          "unless data has a column for each language.",
+        ),
       },
       namespace: {
         $ref: "#/components/schemas/Namespace",
@@ -2507,38 +2641,40 @@ const schemas: Record<SchemaName, JsonObject> = {
         description: "Only texts in this state, or in one of several with commas between.",
         examples: ["reviewed"],
       },
+      comments: COMMENTED,
       keys: { ...arrayOf(schemaRef("KeyReference")), minItems: 1, maxItems: 2000, description: "Only these keys." },
       data: {
         type: ["object", "string"],
         description: text(
-          "For the formats of phone apps; refused with the others (400). The file as the app has it now: its text, or for arb and xcstrings also the JSON object. Without it a",
-          "new file is written. At most 10,000,000 characters.",
+          "The file as it is now, for any format: its text, for xlsx the file in base64, and for the formats that are",
+          "JSON also the object. Only the texts that differ change in it. Without it a new file is written. At most 10 MB.",
         ),
       },
       source: {
         type: ["object", "string"],
         description: text(
-          "Goes with data. The app's file of the base language, when data is in another one. A translation whose key neither that",
-          "file nor the project has is taken out of data. Not used for xcstrings, which holds every language.",
+          "Goes with data. The file of the base language, when data is in another one. A translation whose key neither",
+          "that file nor the project has is taken out of data. Not used for csv, xlsx and xcstrings, which hold every language.",
         ),
       },
     },
   },
   ExportResult: {
     type: "object",
-    required: ["format", "language", "namespace", "data", "total_entries", "left_out"],
+    required: ["format", "language", "namespace", "encoding", "data", "total_entries", "left_out"],
     properties: {
       format: schemaRef("FileFormat"),
-      language: { type: ["string", "null"], description: "null when the file holds every language." },
+      language: {
+        anyOf: [{ type: ["string", "null"] }, arrayOf({ type: "string" })],
+        description: "The tag, or the list of them, that was asked for; null when the file holds every language.",
+      },
       namespace: { type: ["string", "null"], description: "null when all namespaces were merged." },
+      encoding: { type: "string", enum: ["text", "base64"], description: "How data holds the file: base64 for xlsx, text for the others." },
       data: { type: "string", description: "The file with the project's texts in it." },
       total_entries: { ...COUNT, description: "The project's texts that the file holds." },
       left_out: {
         ...arrayOf(schemaRef("LeftOut")),
-        description: text(
-          "Texts of the project that the file of a phone app has no place for. What the file has for them stays as it",
-          "is. Empty for the other formats.",
-        ),
+        description: "Texts of the project that the file has no place for. What the file has for them stays as it is.",
       },
     },
   },
@@ -2708,6 +2844,8 @@ const schemas: Record<SchemaName, JsonObject> = {
       "bulk.completed",
       "import.completed",
       "translate.completed",
+      "comment.created",
+      "comment.resolved",
     ],
     description: text(
       "key.created, key.updated and key.deleted: key changes.",
@@ -2717,6 +2855,7 @@ const schemas: Record<SchemaName, JsonObject> = {
       "and in place of an event for each text; deleted keys are announced with key.deleted too.",
       "import.completed: an import finished (sent even when nothing changed).",
       "translate.completed: a machine translation call wrote at least one text.",
+      "comment.created: somebody began a thread or answered in one. comment.resolved: a thread was closed.",
     ),
   },
   Webhook: {
@@ -2844,10 +2983,227 @@ const schemas: Record<SchemaName, JsonObject> = {
           "undo), operation, languages (null for an action on keys), matched and changed; for empty translations that a",
           "batch filled from the memory, action is memory and operation is null. import.completed: the",
           "ImportResult.",
-          "translate.completed: the TranslateResult. test: message.",
+          "translate.completed: the TranslateResult. comment.created: id, thread (the id of its first comment), namespace,",
+          "key, language (null for the key as a whole) and text. comment.resolved: thread, namespace, key, language. The",
+          "people named in the text are @someone. test: message.",
         ),
       },
       at: TIMESTAMP,
+    },
+  },
+
+  // ----- comments and notifications -----
+  Mention: {
+    type: "object",
+    required: ["name", "start", "end"],
+    description: "Somebody who is named in the text, and where: from start to end, in UTF-16 units, with the @.",
+    properties: {
+      user_id: { type: ["string", "null"], format: "uuid", description: "null for somebody who is not in the project any more. Not there when a project API key asks." },
+      name: { type: ["string", "null"], description: "Their name as it is now. null when a project API key asks." },
+      start: COUNT,
+      end: COUNT,
+    },
+  },
+  Comment: {
+    type: "object",
+    required: ["id", "by", "yours", "text", "mentions", "created_at", "edited_at"],
+    properties: {
+      id: UUID,
+      by: schemaRef("DoneBy"),
+      yours: { type: "boolean", description: "Whether the caller wrote it, and so may change and delete it." },
+      text: {
+        type: "string",
+        description: text(
+          "Plain text; line breaks stay. The names in it are those that people have now, and @someone when a project",
+          "API key asks. Empty for the first comment of a thread that was deleted while there are answers.",
+        ),
+      },
+      mentions: arrayOf(schemaRef("Mention")),
+      created_at: TIMESTAMP,
+      edited_at: NULLABLE_TIMESTAMP,
+    },
+  },
+  CommentThread: {
+    type: "object",
+    required: ["id", "namespace", "key", "language", "resolved_at", "resolved_by", "comments"],
+    properties: {
+      id: { ...UUID, description: "The id of its first comment." },
+      namespace: { type: "string" },
+      key: { type: "string" },
+      language: { type: ["string", "null"], description: "The language it is about; null for the key as a whole." },
+      resolved_at: { ...NULLABLE_TIMESTAMP, description: "When it was closed; null while it is open." },
+      resolved_by: nullable(schemaRef("DoneBy")),
+      comments: { ...arrayOf(schemaRef("Comment")), minItems: 1, description: `The first comment and at most ${MAX_ANSWERS} answers, oldest first.` },
+    },
+  },
+  CommentPage: {
+    type: "object",
+    required: ["data", "next_cursor"],
+    properties: { data: arrayOf(schemaRef("CommentThread")), next_cursor: NEXT_CURSOR },
+  },
+  CommentRequest: {
+    type: "object",
+    required: ["text"],
+    oneOf: [{ required: ["key"] }, { required: ["thread"] }],
+    description: "A new thread about a key, or with thread an answer in one, which takes no key, namespace and language.",
+    properties: {
+      key: schemaRef("KeyName"),
+      namespace: schemaRef("Namespace"),
+      language: { $ref: "#/components/schemas/LanguageTag", description: "The language that the thread is about. Left out for the key as a whole." },
+      thread: { type: "string", description: "The id of a comment: the answer goes into its thread." },
+      text: {
+        type: "string",
+        minLength: 1,
+        maxLength: COMMENT_MAX_LENGTH,
+        description: text(
+          "Plain text. @ and the name of somebody in the project names them, and so does @ and their email address if",
+          `the caller owns the project. A comment names at most ${MAX_MENTIONS} people, and a project API key names nobody.`,
+        ),
+      },
+      mentions: {
+        ...arrayOf({ type: "string" }),
+        maxItems: 100,
+        description: "Only for a name in the text that several people have: the user_id of the ones who are meant, in the order they are named (GET /v1/projects/{slug}/members).",
+      },
+    },
+  },
+  CommentWritten: {
+    type: "object",
+    required: ["id", "thread", "not_found"],
+    properties: {
+      id: { ...UUID, description: "The comment." },
+      thread: { ...nullable(schemaRef("CommentThread")), description: "The thread as it is now; null when it was deleted meanwhile." },
+      not_found: {
+        ...arrayOf({ type: "string" }),
+        description: "The names in the text, each with its @, that no person of the project has, or several. They stay plain text, and nobody is told.",
+      },
+    },
+  },
+  CommentUpdateRequest: {
+    type: "object",
+    oneOf: [{ required: ["text"] }, { required: ["resolved"] }],
+    properties: {
+      text: { $ref: "#/components/schemas/CommentRequest/properties/text", description: "The new text, for a comment that the caller wrote." },
+      mentions: { $ref: "#/components/schemas/CommentRequest/properties/mentions" },
+      resolved: { type: "boolean", description: "true closes the thread, false opens it again. Only with the id of its first comment." },
+    },
+  },
+  CommentUpdated: {
+    type: "object",
+    required: ["id", "thread"],
+    properties: {
+      id: UUID,
+      thread: schemaRef("CommentThread"),
+      not_found: { $ref: "#/components/schemas/CommentWritten/properties/not_found", description: "With text: as for a new comment." },
+    },
+  },
+  CommentDeleted: {
+    type: "object",
+    required: ["ok", "thread"],
+    properties: { ok: OK_TRUE, thread: { ...nullable(schemaRef("CommentThread")), description: "What is left of the thread; null when it is gone." } },
+  },
+  CommentNotification: {
+    type: "object",
+    required: ["id", "kind", "project", "namespace", "key", "language", "thread", "by", "text", "created_at", "read_at"],
+    properties: {
+      id: { ...UUID, description: "The id of the comment." },
+      kind: {
+        type: "string",
+        enum: ["mention", "reply", "comment"],
+        description: "mention: it names the caller. reply: it is an answer in a thread that the caller wrote in. comment: somebody began a thread in a project that the caller owns, or about a text that they wrote or approved last.",
+      },
+      project: PROJECT_NAME,
+      namespace: { type: "string" },
+      key: { type: "string" },
+      language: { type: ["string", "null"] },
+      thread: UUID,
+      by: schemaRef("DoneBy"),
+      text: { type: "string" },
+      created_at: TIMESTAMP,
+      read_at: NULLABLE_TIMESTAMP,
+    },
+  },
+  StringsNotification: {
+    type: "object",
+    required: ["id", "kind", "project", "waiting", "count", "languages", "created_at", "read_at"],
+    properties: {
+      id: { type: "string", examples: [`strings:${PROJECT_ID}:translate`] },
+      kind: { type: "string", const: "strings" },
+      project: PROJECT_NAME,
+      waiting: { type: "string", enum: ["translate", "review"], description: "translate: texts that are empty. review: texts to approve." },
+      count: { ...COUNT, description: "How many wait in the languages that the caller works in." },
+      languages: arrayOf({ type: "object", required: ["language", "count"], properties: { language: { type: "string" }, count: COUNT } }),
+      created_at: { type: "null" },
+      read_at: { ...NULLABLE_TIMESTAMP, description: "It is new again once more of them wait." },
+    },
+  },
+  InviteNotification: {
+    type: "object",
+    required: ["id", "kind", "invite", "by", "projects", "created_at", "read_at"],
+    properties: {
+      id: { type: "string", examples: [`invite:${INVITE_ID}`] },
+      kind: { type: "string", const: "invite" },
+      invite: { ...UUID, description: "The id of the invite, as in GET /v1/invites." },
+      by: schemaRef("DoneBy"),
+      projects: arrayOf(PROJECT_NAME),
+      created_at: TIMESTAMP,
+      read_at: NULLABLE_TIMESTAMP,
+    },
+  },
+  NotificationPage: {
+    type: "object",
+    required: ["data", "unread", "next_cursor"],
+    properties: {
+      data: arrayOf({ oneOf: [schemaRef("CommentNotification"), schemaRef("StringsNotification"), schemaRef("InviteNotification")] }),
+      unread: { ...COUNT, description: "All that the caller has not read, whatever the page and the filter." },
+      next_cursor: NEXT_CURSOR,
+    },
+  },
+  NotificationsReadRequest: {
+    type: "object",
+    description: "Either ids or all.",
+    oneOf: [{ required: ["ids"] }, { required: ["all"] }],
+    properties: {
+      ids: { ...arrayOf({ type: "string" }), maxItems: 500, description: "The id of each. One that is not there is passed over." },
+      all: OK_TRUE,
+      until: {
+        ...TIMESTAMP,
+        description: "With all: only what came up to this time, in UTC or with an offset. Texts that wait have no time and are read either way. They are new again once there are more.",
+      },
+    },
+  },
+  NotificationSettings: {
+    type: "object",
+    required: ["email", "email_status", "projects"],
+    properties: {
+      email: {
+        type: "object",
+        required: ["mention", "reply"],
+        properties: {
+          mention: { type: "boolean", description: "An email when somebody names the caller." },
+          reply: { type: "boolean", description: "An email for an answer in a thread that the caller wrote in." },
+        },
+      },
+      email_status: {
+        type: "string",
+        enum: ["on", "unconfirmed", "unavailable"],
+        description: "Whether these emails reach the caller. unconfirmed: nobody has shown yet that the address is theirs, which signing in with a login code or resetting the password does. unavailable: this instance sends none.",
+      },
+      projects: {
+        type: "object",
+        description: "Every project of the caller by its slug: all, or none for one whose comments they do not want to hear of.",
+        additionalProperties: { type: "string", enum: ["all", "none"] },
+      },
+    },
+  },
+  NotificationSettingsRequest: {
+    type: "object",
+    additionalProperties: false,
+    minProperties: 1,
+    description: "What is left out stays as it is.",
+    properties: {
+      email: { type: "object", additionalProperties: false, properties: { mention: { type: "boolean" }, reply: { type: "boolean" } } },
+      projects: { type: "object", additionalProperties: { type: "string", enum: ["all", "none"] } },
     },
   },
 
@@ -3501,6 +3857,7 @@ const parameters: Record<ParameterName, JsonObject> = {
     example: "BCDF-GHJK",
   },
   InviteId: idParameter("Invite id, from GET /v1/team (the owner's) or GET /v1/invites (the invited person's).", INVITE_ID),
+  CommentId: idParameter("Comment id, from GET /v1/projects/{slug}/comments.", COMMENT_ID),
   MemberUserId: {
     name: "userId",
     in: "path",
@@ -3582,6 +3939,16 @@ const parameters: Record<ParameterName, JsonObject> = {
     ),
     schema: { type: "string" },
     example: "release-2,-old",
+  },
+  CommentsFilter: {
+    name: "comments",
+    in: "query",
+    required: false,
+    description: text(
+      "open keeps only keys with an open thread of comments: about one of the languages that the request is for, about the base",
+      "language, or about the key as a whole. A request without a language looks at all of them. A project API key that only reads gets 403.",
+    ),
+    schema: { type: "string", enum: ["open"] },
   },
   WithIssues: {
     name: "checks",
@@ -3761,12 +4128,18 @@ const responses: Record<ResponseName, JsonObject> = {
       ),
     }),
   },
+  TooLarge: {
+    description: "The file is larger than 10 MB (code too_large). Split it into several files.",
+    content: errorContent({
+      file: errorExample("File over 10 MB", "too_large", "data is larger than 10 MB. Split it into several files"),
+    }),
+  },
   TooManyRequests: {
     description: text(
       "Rate limited (code rate_limited): the caller used up its allowance for a few seconds. Wait the number of",
       "seconds in Retry-After (also details.retry_after), then send the request again. quota_exceeded is a daily",
-      "limit instead: details.metric is mt_characters for the characters of machine translation and writes for the",
-      "database rows written, and details.scope says whether the account or the whole instance used it up. Retry-After",
+      "limit instead: details.metric is mt_characters for the characters of machine translation, writes for the",
+      "database rows written and comments for the comments of an account, and details.scope says whether the account or the whole instance used it up. Retry-After",
       "then counts down to 00:00 UTC. See Rate limits in the API description.",
     ),
     headers: {
@@ -3796,6 +4169,12 @@ const responses: Record<ResponseName, JsonObject> = {
         "quota_exceeded",
         "Your account has used its daily budget of 200,000 database rows written. Changes are paused until 00:00 UTC; reading still works.",
         { retry_after: 20512, metric: "writes", scope: "account", limit: 200000, used: 200143, resets_at: "2026-12-20T00:00:00.000Z" },
+      ),
+      dailyComments: errorExample(
+        "Daily comments",
+        "quota_exceeded",
+        `Your account has written ${COMMENTS_A_DAY} comments today, which is all it may. Go on after 00:00 UTC.`,
+        { retry_after: 20512, metric: "comments", scope: "account", limit: COMMENTS_A_DAY, used: COMMENTS_A_DAY, resets_at: "2026-12-20T00:00:00.000Z" },
       ),
     }),
   },
@@ -4205,6 +4584,15 @@ const responses: Record<ResponseName, JsonObject> = {
 
 // ---------- paths ----------
 
+const LIMIT_100: JsonObject = {
+  name: "limit",
+  in: "query",
+  required: false,
+  description: "Rows per page.",
+  schema: { type: "integer", minimum: 1, maximum: 100, default: 50 },
+};
+const EXAMPLE_NOTIFICATION_SETTINGS: JsonObject = { email: { mention: true, reply: false }, email_status: "on", projects: { "demo-app": "all", "old-app": "none" } };
+const htmlPage = (description: string): JsonObject => ({ description, content: { "text/html": { schema: { type: "string" } } } });
 const OK_RESPONSE: JsonObject = { "200": responseRef("Ok") };
 const slugParameter = parameterRef("ProjectSlug");
 
@@ -5267,12 +5655,19 @@ const paths: JsonObject = {
       tag: "Keys",
       summary: "List keys",
       description: text(
-        "Lists keys with cursor pagination, optionally filtered by namespace, by tag and by part of the key name.",
+        "Lists keys with cursor pagination, optionally filtered by namespace, by tag, by open comments and by part of the key name.",
         "Rows are ordered by namespace, then key name. To read texts, use",
         "GET /v1/projects/{slug}/translations. No side effects.",
       ),
       access: projectKey("read"),
-      parameters: [parameterRef("NamespaceFilter"), parameterRef("KeySearch"), parameterRef("TagFilter"), parameterRef("Limit"), parameterRef("Cursor")],
+      parameters: [
+        parameterRef("NamespaceFilter"),
+        parameterRef("KeySearch"),
+        parameterRef("TagFilter"),
+        parameterRef("CommentsFilter"),
+        parameterRef("Limit"),
+        parameterRef("Cursor"),
+      ],
       errors: [400, 404],
       responses: {
         "200": jsonResponse("One page of keys.", schemaRef("KeyPage"), {
@@ -5285,8 +5680,9 @@ const paths: JsonObject = {
               max_length: 40,
               tags: ["release-2"],
               created_at: T1,
+              comments: 0,
             },
-            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", max_length: null, tags: [], created_at: T1 },
+            { id: KEY_ID_2, namespace: "default", key: "home.start", description: "", max_length: null, tags: [], created_at: T1, comments: 1 },
           ],
           next_cursor: KEY_ID_2_CURSOR,
         }),
@@ -5644,7 +6040,7 @@ const paths: JsonObject = {
       description: text(
         "Returns one row per key with its translation in the requested language and the base-language text as",
         "context (base_text). Keys without a translation in that language have null text, state, mt and",
-        "updated_at. Filters combine: namespace, q, tag, missing=1 and state. checks=1 adds what the checks find in each text. Cursor paginated. No side effects.",
+        "updated_at. Filters combine: namespace, q, tag, missing=1, state and comments. checks=1 adds what the checks find in each text. Cursor paginated. No side effects.",
       ),
       access: projectKey("read"),
       parameters: [
@@ -5654,6 +6050,7 @@ const paths: JsonObject = {
         parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
+        parameterRef("CommentsFilter"),
         parameterRef("WithIssues"),
         parameterRef("WithIgnored"),
         parameterRef("FindingsFilter"),
@@ -5678,6 +6075,7 @@ const paths: JsonObject = {
               mt: 1,
               updated_at: T2,
               base_text: "Find your bus",
+              comments: 0,
             },
             {
               key_id: KEY_ID_2,
@@ -5691,6 +6089,7 @@ const paths: JsonObject = {
               mt: null,
               updated_at: null,
               base_text: "Start",
+              comments: 1,
             },
           ],
           next_cursor: null,
@@ -5815,6 +6214,7 @@ const paths: JsonObject = {
         parameterRef("TagFilter"),
         parameterRef("MissingOnly"),
         parameterRef("StateFilter"),
+        parameterRef("CommentsFilter"),
         parameterRef("WithIssues"),
         parameterRef("WithIgnored"),
         parameterRef("FindingsFilter"),
@@ -5846,6 +6246,7 @@ const paths: JsonObject = {
                 en: { text: "Find your bus", state: "reviewed", mt: 0, updated_at: T1 },
                 vi: { text: "Tìm xe buýt", state: "translated", mt: 1, updated_at: T2 },
               },
+              comments: { "": 0, en: 0, vi: 0 },
             },
             {
               key_id: KEY_ID_2,
@@ -5856,6 +6257,7 @@ const paths: JsonObject = {
               tags: [],
               base_text: "Start",
               translations: { en: { text: "Start", state: "translated", mt: 0, updated_at: T1 }, vi: null },
+              comments: { "": 0, en: 0, vi: 1 },
             },
           ],
           next_cursor: null,
@@ -5881,6 +6283,7 @@ const paths: JsonObject = {
         parameterRef("LanguageQuery"),
         parameterRef("NamespaceFilter"),
         parameterRef("TagFilter"),
+        parameterRef("CommentsFilter"),
         {
           name: "missing",
           in: "query",
@@ -6135,21 +6538,22 @@ const paths: JsonObject = {
       tag: "Import and export",
       summary: "Import a translation file",
       description: text(
-        "Upserts the entries of a file into one language and namespace, creating missing keys. Every text is",
-        "validated as an ICU message and every key checked before anything is written, so one bad entry rejects",
-        "the whole request. At most 2000 distinct keys per request; split larger files into chunks. When a key",
-        "appears twice, the last entry wins. Keys, translations and history are written in one transaction: when",
-        "the request fails, nothing is written. 409 means other requests kept creating the same keys meanwhile;",
+        "Upserts the entries of a file into one language and namespace, creating missing keys. Every key is checked",
+        "before anything is written. A text that is no ICU message rejects the whole file in json, flat-json, csv, po",
+        "and xliff; in the other formats left_out names it and the rest goes in. One request writes at most 2000",
+        "distinct keys: a file with more goes in with offset, part by part. When a key appears twice, the last entry",
+        "wins. Keys, translations and history of a request are written in one transaction: when the request fails,",
+        "nothing is written. 409 means other requests kept creating the same keys meanwhile;",
         "send the request again. Idempotent: the counters report what changed, unchanged texts keep their review",
         "state and changed texts become translated. Fires import.completed. Does not trigger auto-MT. On an",
         "instance with plans, an import that would take the project owner's words over the plan's limit gets",
         "402 plan_limit and writes nothing. To bring a repository's files in without overwriting what",
         "translators changed, send only_missing; to see what an import would do, send dry_run. An instance older",
-        "than 0.3.0 ignores only_missing, create_keys and dry_run and imports as if they were not sent: check",
-        "GET /v1/health first when that matters. The files of phone apps (android-xml, ios-strings, xcstrings,",
-        "arb) have strings that belong to the app alone, so there one bad entry rejects nothing: left_out names",
-        "what could not be read, and the rest is imported. In po and xliff files left_out names the entries that",
-        "are not translated yet, which change nothing in the project. The right has to hold for the language; a file of",
+        "than 0.3.0 ignores only_missing, create_keys and dry_run and imports as if they were not sent, and one older",
+        "than 0.10.0 does not know file_name, offset and the formats that came with it: check",
+        "GET /v1/health first when that matters. A description goes to a key that has none, and a length limit of an",
+        "xliff file takes the place of the one the key has, both for whoever may edit the project. The right has to",
+        "hold for the language; a file of",
         "the base language, and one with keys that do not exist yet, take the right to edit (create_keys false passes",
         "those over instead).",
       ),
@@ -6180,6 +6584,18 @@ const paths: JsonObject = {
           summary: "Android strings.xml",
           value: { language: "vi", format: "android-xml", data: ANDROID_FILE("Bắt đầu") },
         },
+        fileName: {
+          summary: "A file by its name",
+          value: { language: "vi", file_name: "config/locales/vi.yml", data: "vi:\n  home:\n    start: Bắt đầu\n" },
+        },
+        fileLanguages: {
+          summary: "Which languages a file has",
+          value: { format: "csv", dry_run: true, data: "key,en,vi\nhome.start,Start,Bắt đầu\n" },
+        },
+        part: {
+          summary: "The second part of a large file",
+          value: { language: "en", format: "yaml", offset: 2000, data: "home:\n  start: Start\n" },
+        },
         onlyMissing: {
           summary: "Fill only what is missing",
           value: { language: "vi", format: "json", only_missing: true, data: { home: { start: "Bắt đầu" } } },
@@ -6203,9 +6619,13 @@ const paths: JsonObject = {
           },
         },
       }),
-      errors: [400, 402, 404, 409],
+      errors: [400, 402, 404, 409, 413],
       responses: {
-        "200": jsonResponse("Import counters.", schemaRef("ImportResult"), EXAMPLE_IMPORT_RESULT),
+        "200": jsonResponse(
+          "Import counters, or what a dry run without language tells about the file.",
+          { anyOf: [schemaRef("ImportResult"), schemaRef("FileContents")] },
+          { ...EXAMPLE_IMPORT_RESULT, format: "json" },
+        ),
       },
     }),
   },
@@ -6216,13 +6636,12 @@ const paths: JsonObject = {
       tag: "Import and export",
       summary: "Export translations as a file",
       description: text(
-        "Serializes the non-empty translations of one language, sorted by key; tag and state pick some of them. The content type depends on",
-        "format: application/json for json, flat-json, arb and xcstrings, text/csv for csv, text/plain for po and",
-        "ios-strings, application/xml for android-xml and",
-        "application/xliff+xml for xliff (all UTF-8). Without namespace, all namespaces are merged and keys with",
-        "the same name in different namespaces collide (xliff prefixes their unit ids with the namespace instead),",
+        "Writes the non-empty translations of one language into a new file, sorted by key; tag, state and comments pick some of them.",
+        "A csv, xlsx or xcstrings file can hold several languages, or all of them when none is named. Without",
+        "namespace, all namespaces are merged and of keys with the same name the one in default counts (xliff prefixes",
+        "their unit ids with the namespace instead, and xlsx and a csv file of several languages have a column for it),",
         "so export one namespace at a time when names repeat. download=1 adds a Content-Disposition attachment",
-        "header. No side effects. A phone app has more in its files than the texts: send its file with POST to keep that.",
+        "header. No side effects. To change only what differs in a file you have, send that file with POST.",
       ),
       access: projectKey("read"),
       parameters: [
@@ -6230,8 +6649,11 @@ const paths: JsonObject = {
           name: "language",
           in: "query",
           required: false,
-          description: "Language tag; the language must exist in the project. Required, except for xcstrings: without it the catalog gets every language.",
-          schema: schemaRef("LanguageTag"),
+          description: text(
+            "Language tag; the language must exist in the project. For csv, xlsx and xcstrings also several, with commas",
+            "between or as the parameter again, and every language when it is left out. The other formats require one.",
+          ),
+          schema: { type: "string" },
           example: "vi",
         },
         {
@@ -6251,13 +6673,14 @@ const paths: JsonObject = {
           schema: { type: "string" },
           example: "reviewed",
         },
+        parameterRef("CommentsFilter"),
         {
           name: "download",
           in: "query",
           required: false,
           description: text(
             "Set to 1 to get a Content-Disposition attachment header with the file name",
-            "<slug>-<language>[-<namespace>].<json|csv|po|xlf|xml|strings|xcstrings|arb>. Other values are ignored.",
+            "<slug>[-<language>][-<namespace>] and the extension of the format. Other values are ignored.",
           ),
           schema: { type: "string", enum: ["1"] },
         },
@@ -6276,7 +6699,7 @@ const paths: JsonObject = {
             "application/json": {
               schema: {
                 type: "object",
-                description: "json: nested object split on dots. flat-json: flat object of key to text. arb and xcstrings: the file.",
+                description: "json: nested object split on dots. flat-json: flat object of key to text. i18next, arb and xcstrings: the file.",
               },
               examples: {
                 json: { summary: "format=json", value: { home: { start: "Bắt đầu", title: "Tìm xe buýt" } } },
@@ -6288,7 +6711,7 @@ const paths: JsonObject = {
               example: "key,text\nhome.start,Bắt đầu\nhome.title,Tìm xe buýt\n",
             },
             "text/plain": {
-              schema: { type: "string", description: "PO catalog (format=po) or .strings file (format=ios-strings)." },
+              schema: { type: "string", description: "PO catalog (format=po), .strings file (format=ios-strings) or .properties file (format=properties)." },
               example: [
                 'msgid ""',
                 'msgstr ""',
@@ -6300,12 +6723,19 @@ const paths: JsonObject = {
                 "",
               ].join("\n"),
             },
+            "application/yaml": {
+              schema: { type: "string", description: "format=yaml, flat-yaml and rails-yaml." },
+              example: "vi:\n  home:\n    start: Bắt đầu\n",
+            },
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+              schema: { type: "string", format: "binary", description: "The workbook as it is (format=xlsx)." },
+            },
             "application/xml": {
-              schema: { type: "string", description: "Android strings.xml (format=android-xml)." },
+              schema: { type: "string", description: "strings.xml (format=android-xml and compose-xml), .resx or .stringsdict file." },
               example: '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="start">Bắt đầu</string>\n</resources>\n',
             },
             "application/xliff+xml": {
-              schema: { type: "string" },
+              schema: { type: "string", description: "format=xliff and apple-xliff." },
               example: [
                 '<?xml version="1.0" encoding="UTF-8"?>',
                 '<xliff version="1.2" xmlns="urn:oasis:names:tc:xliff:document:1.2">',
@@ -6328,17 +6758,19 @@ const paths: JsonObject = {
     post: operation({
       operationId: "exportIntoFile",
       tag: "Import and export",
-      summary: "Export translations as JSON, or into a phone app's file",
+      summary: "Export translations into the file that is there, or as JSON",
       description: text(
-        "Exports as GET does, with the file in data of a JSON answer, and picks strings by name too (keys). With a",
-        "format of a phone app and its file in data, it writes the project's texts into the file the app has: Android strings.xml, iOS .strings, an Xcode string",
-        "catalog or a Flutter .arb file. Only the texts that differ change in it. Comments, order, spacing and",
-        "everything that is no translation stay as they are, and strings the file does not have yet are added. A",
-        "translation is taken out of the file when the project has its key without a text in that language, or",
-        "when source, the app's file of the base language, does not have the key either. One that the project",
-        "could not take stays. Nothing is taken out of the file of the base language, since the app's code needs",
-        "the strings that one has. left_out names the texts the file has no place for, with the reason. No side",
-        "effects: it costs 1 unit like a read and does not count against the daily write budget.",
+        "Exports as GET does, with the file in data of a JSON answer, and picks strings by name too (keys). With the",
+        "file that is there in data, in any format, it writes the project's texts into that file. Only the texts that",
+        "differ change in it. Comments, order, spacing and everything that is no translation stay as they are, and",
+        "strings the file does not have yet are added. A translation is taken out of the file when the project has",
+        "its key without a text in that language, or when source, the file of the base language, does not have the",
+        "key either. One that the project could not take stays. The file of the base language keeps its strings",
+        "until their keys are deleted in the project. A name that a key had in the last 30 days, and none has now,",
+        "leaves every file: the key was deleted, renamed or moved. Only the base language's file of a phone app",
+        "keeps it, as an app is not built without it. left_out names the texts the file has no place for, with the",
+        "reason. xlsx comes and goes as base64. No side effects: it costs 1 unit like a read and does not count",
+        "against the daily write budget. An instance older than 0.10.0 takes data for the formats of phone apps alone.",
       ),
       access: projectKey("read"),
       requestBody: jsonBodyExamples("ExportRequest", {
@@ -6354,13 +6786,18 @@ const paths: JsonObject = {
           summary: "A new Xcode string catalog with every language",
           value: { format: "xcstrings" },
         },
+        table: {
+          summary: "One CSV file with two languages",
+          value: { format: "csv", language: ["en", "vi"] },
+        },
       }),
-      errors: [400, 404],
+      errors: [400, 404, 413],
       responses: {
         "200": jsonResponse("The file, with the project's texts in it.", schemaRef("ExportResult"), {
           format: "android-xml",
           language: "vi",
           namespace: null,
+          encoding: "text",
           data: ANDROID_FILE("Bắt đầu"),
           total_entries: 1,
           left_out: [{ key: "home.title", language: "vi", reason: "has no text in en, which Android needs" }],
@@ -6555,6 +6992,114 @@ const paths: JsonObject = {
       errors: [404],
       extraResponses: { "503": responseRef("StorageUnavailable") },
       responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/projects/{slug}/comments": {
+    parameters: [slugParameter],
+    get: operation({
+      operationId: "listComments",
+      tag: "Comments",
+      summary: "List threads of comments",
+      description: text(
+        "Lists what people asked and answered, one thread after the other, newest first, for one key or the whole",
+        "project. A page has at most limit threads, and fewer when they hold more than 500 comments together, so go on until",
+        "next_cursor is null. No side effects.",
+      ),
+      access: INSIDER,
+      parameters: [
+        { name: "key", in: "query", required: false, description: "Only threads about this key. Without it, about every key.", schema: schemaRef("KeyName"), example: "home.start" },
+        {
+          name: "namespace",
+          in: "query",
+          required: false,
+          description: "With key: its namespace, default if left out. Without: only keys of this namespace.",
+          schema: { type: "string", maxLength: 200 },
+          example: "default",
+        },
+        {
+          name: "language",
+          in: "query",
+          required: false,
+          description: "Only threads about this language. Empty (language=) for those about a key as a whole. Left out for all of them.",
+          schema: { type: "string" },
+          example: "vi",
+        },
+        { name: "state", in: "query", required: false, description: "Only threads that are open, or that were closed.", schema: { type: "string", enum: ["open", "resolved"] } },
+        {
+          name: "thread",
+          in: "query",
+          required: false,
+          description: "Only the thread that has the comment with this id, whatever its key is called by now. The page is empty when it is gone or its key is in the trash.",
+          schema: { type: "string" },
+          example: COMMENT_ID,
+        },
+        LIMIT_100,
+        parameterRef("Cursor"),
+      ],
+      errors: [400, 404],
+      responses: { "200": jsonResponse("One page of threads.", schemaRef("CommentPage"), { data: [EXAMPLE_THREAD], next_cursor: null }) },
+    }),
+    post: operation({
+      operationId: "createComment",
+      tag: "Comments",
+      summary: "Write a comment",
+      description: text(
+        "Begins a thread about a key, in one language or as a whole, or answers in one (thread), which opens it again if it was closed. People who are named in",
+        "the text, and those who wrote in the thread, find it among their notifications, and get an email if they want",
+        "it. Of a new thread the project's owner hears too, and whoever wrote or approved the text last. An account writes or changes at",
+        `most ${COMMENTS_A_DAY} comments a day (429 quota_exceeded, metric comments); a project API key counts for the`,
+        `owner. 409: the thread has ${MAX_ANSWERS} answers. Fires comment.created. Not idempotent.`,
+      ),
+      access: projectKey("read", "write"),
+      right: "view",
+      requestBody: jsonBodyExamples("CommentRequest", {
+        thread: { summary: "Ask about a text", value: { key: "home.start", language: "vi", text: "@Ana, is this a verb?" } },
+        answer: { summary: "Answer", value: { thread: COMMENT_ID, text: "Yes, it is on a button." } },
+        whole: { summary: "Say something about a key as a whole, to one of two people called Sam", value: { key: "home.start", text: "@Sam, where is this?", mentions: [MEMBER_ID] } },
+      }),
+      errors: [400, 404, 409],
+      responses: { "201": jsonResponse("Written.", schemaRef("CommentWritten"), { id: COMMENT_ID_2, thread: EXAMPLE_THREAD, not_found: [] }) },
+    }),
+  },
+  "/v1/projects/{slug}/comments/{id}": {
+    parameters: [slugParameter, parameterRef("CommentId")],
+    patch: operation({
+      operationId: "updateComment",
+      tag: "Comments",
+      summary: "Change a comment, or close its thread",
+      description: text(
+        "With text: changes a comment, which only the one who wrote it can do. Whoever is named in it for the first time is",
+        "told. With resolved: closes the thread, or opens it again, by the id of its first comment; with that of an answer it",
+        "is 400, with the right id in details.thread. For the one who began the thread and for who may write the texts",
+        "it is about: translate in its language, or edit where it is about the base language or the key as a whole. Closing",
+        "fires comment.resolved. Idempotent.",
+      ),
+      access: projectKey("read", "write"),
+      right: "view",
+      requestBody: jsonBodyExamples("CommentUpdateRequest", {
+        close: { summary: "Close the thread", value: { resolved: true } },
+        change: { summary: "Change the text", value: { text: "@Ana, is this a verb or a noun?" } },
+      }),
+      errors: [400, 404],
+      responses: {
+        "200": jsonResponse("Changed, or already so.", schemaRef("CommentUpdated"), {
+          id: COMMENT_ID,
+          thread: { ...EXAMPLE_THREAD, resolved_at: T3, resolved_by: { type: "user", name: "Ana" } },
+        }),
+      },
+    }),
+    delete: operation({
+      operationId: "deleteComment",
+      tag: "Comments",
+      summary: "Delete a comment",
+      description: text(
+        "Deletes a comment of one's own, or anybody's with the right to manage the project. The first of a thread with answers",
+        "stays without its text, and goes with the last answer. Cannot be undone.",
+      ),
+      access: projectKey("read", "write"),
+      right: "view",
+      errors: [404],
+      responses: { "200": jsonResponse("Deleted.", schemaRef("CommentDeleted"), { ok: true, thread: null }) },
     }),
   },
   "/v1/projects/{slug}/webhooks": {
@@ -6992,6 +7537,113 @@ const paths: JsonObject = {
       responses: OK_RESPONSE,
     }),
   },
+  "/v1/notifications": {
+    get: operation({
+      operationId: "listNotifications",
+      tag: "Notifications",
+      summary: "List what is new for the caller",
+      description: text(
+        "Goes over all projects of the caller. The first page begins with invites and with texts that wait for them, one",
+        "line for each project; then come the comments they were told of, newest first, for 90 days. Reading the list marks nothing as",
+        "read. An app connected through OAuth needs the read scope. No side effects.",
+      ),
+      access: USER_ONLY,
+      parameters: [
+        { name: "unread", in: "query", required: false, description: "Set to 1 for only what the caller has not read. Other values are ignored.", schema: { type: "string", enum: ["1"] } },
+        LIMIT_100,
+        parameterRef("Cursor"),
+      ],
+      errors: [400, 403],
+      responses: {
+        "200": jsonResponse("One page of notifications.", schemaRef("NotificationPage"), {
+          data: [
+            { id: `strings:${PROJECT_ID}:translate`, kind: "strings", project: { slug: "demo-app", name: "Demo App" }, waiting: "translate", count: 12, languages: [{ language: "vi", count: 12 }], created_at: null, read_at: null },
+            {
+              id: COMMENT_ID,
+              kind: "mention",
+              project: { slug: "demo-app", name: "Demo App" },
+              namespace: "default",
+              key: "home.start",
+              language: "vi",
+              thread: COMMENT_ID,
+              by: { type: "user", name: "Ben" },
+              text: "@Ana, is this a verb?",
+              created_at: T1,
+              read_at: null,
+            },
+          ],
+          unread: 2,
+          next_cursor: null,
+        }),
+      },
+    }),
+  },
+  "/v1/notifications/read": {
+    post: operation({
+      operationId: "markNotificationsRead",
+      tag: "Notifications",
+      summary: "Mark notifications as read",
+      description: text(
+        "Marks those with these ids as read, or all that GET /v1/notifications lists now. With until, what came after that time",
+        "stays unread: send the created_at of the newest one that was shown, so that nobody misses what came meanwhile. No email",
+        "goes out any more about a comment that was read. An answer marks what the caller was told of its thread as read by itself. An",
+        "app connected through OAuth needs the scopes read and write. Idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBodyExamples("NotificationsReadRequest", {
+        one: { summary: "One of them", value: { ids: [COMMENT_ID] } },
+        all: { summary: "All of them", value: { all: true } },
+        shown: { summary: "All that were shown", value: { all: true, until: T1 } },
+      }),
+      errors: [400, 403],
+      responses: OK_RESPONSE,
+    }),
+  },
+  "/v1/notifications/settings": {
+    get: operation({
+      operationId: "getNotificationSettings",
+      tag: "Notifications",
+      summary: "Get what the caller wants to hear of",
+      description: "Returns which emails about comments the caller gets, and which projects they hear of. An app connected through OAuth needs the read scope. No side effects.",
+      access: USER_ONLY,
+      errors: [403],
+      responses: { "200": jsonResponse("The settings.", schemaRef("NotificationSettings"), EXAMPLE_NOTIFICATION_SETTINGS) },
+    }),
+    patch: operation({
+      operationId: "updateNotificationSettings",
+      tag: "Notifications",
+      summary: "Change what the caller wants to hear of",
+      description: text(
+        "Turns the emails about comments on or off, and the comments of a project altogether: with none, they are no",
+        "notification either. Apps connected through OAuth cannot call this operation. Idempotent.",
+      ),
+      access: USER_ONLY,
+      requestBody: jsonBody("NotificationSettingsRequest", { email: { reply: false }, projects: { "old-app": "none" } }),
+      errors: [400, 403, 404],
+      responses: { "200": jsonResponse("The settings as they are now.", schemaRef("NotificationSettings"), EXAMPLE_NOTIFICATION_SETTINGS) },
+    }),
+  },
+  "/v1/notifications/unsubscribe": {
+    parameters: [
+      { name: "t", in: "query", required: true, description: "The secret in the link of an email about a comment. It opens nothing else.", schema: { type: "string" }, example: UNSUBSCRIBE_TOKEN },
+    ],
+    get: operation({
+      operationId: "showUnsubscribe",
+      tag: "Notifications",
+      summary: "Page of the link in an email about a comment",
+      description: "Returns a page for the browser with a button that turns these emails off. Opening it changes nothing. No side effects.",
+      access: PUBLIC,
+      responses: { "200": htmlPage("The page with the button.") },
+    }),
+    post: operation({
+      operationId: "unsubscribe",
+      tag: "Notifications",
+      summary: "Turn off the emails about comments",
+      description: "Turns off all emails about comments for the person whom the email went to, without a sign-in. The button of the page sends it, and so do mail programs with their own (RFC 8058); the body is not read. Idempotent.",
+      access: PUBLIC,
+      responses: { "200": htmlPage("They are off."), "404": htmlPage("No account has this secret.") },
+    }),
+  },
   "/v1/invites": {
     get: operation({
       operationId: "listInvites",
@@ -7401,6 +8053,19 @@ const webhooks: JsonObject = {
                 summary: "translate.completed",
                 value: { event: "translate.completed", project: "demo-app", data: EXAMPLE_TRANSLATE_RESULT, at: T1 },
               },
+              commentCreated: {
+                summary: "comment.created",
+                value: {
+                  event: "comment.created",
+                  project: "demo-app",
+                  data: { id: COMMENT_ID, thread: COMMENT_ID, namespace: "default", key: "home.start", language: "vi", text: "@someone, is this a verb?" },
+                  at: T1,
+                },
+              },
+              commentResolved: {
+                summary: "comment.resolved",
+                value: { event: "comment.resolved", project: "demo-app", data: { thread: COMMENT_ID, namespace: "default", key: "home.start", language: "vi" }, at: T3 },
+              },
               test: {
                 summary: "test (POST /v1/projects/{slug}/webhooks/{id}/test)",
                 value: { event: "test", project: "demo-app", data: { message: "locodeck webhook test" }, at: T1 },
@@ -7425,7 +8090,7 @@ function describeApi(origin: string): string {
     text(
       "locodeck is a self-hosted translation management system. This API manages projects, languages, keys, tags and",
       "translations, does one action on many keys and takes it back, imports and exports translation files, runs machine translation and QA checks, stores",
-      "screenshots for translators and delivers webhooks. The dashboard and the CLI use it too.",
+      "screenshots and comments for translators and delivers webhooks. The dashboard and the CLI use it too.",
     ),
     "## Authentication",
     "Send `Authorization: Bearer <token>`. Two kinds of tokens work on /v1:",
@@ -7460,7 +8125,7 @@ function describeApi(origin: string): string {
     text(
       "What a member may do in a project is their right there: `view`, `translate`, `review`, `edit` or `manage`, each",
       "with everything of the one before it, and for the middle three held to some languages if the owner says so.",
-      "`x-required-permission` is the least right an operation takes, and is absent where viewing is enough. Without it",
+      "`x-required-permission` is the least right an operation takes, and is absent on those that only read, where viewing is enough. Without it",
       "the answer is 403 `forbidden` with `details.permission`, and `details.language` when the right is missing in one",
       "language only. A project API key has the right that the person who created it has now, within its scopes; one",
       "the owner created is held to its scopes alone. `GET /v1/projects/{slug}` shows both in `access`.",
@@ -7472,7 +8137,7 @@ function describeApi(origin: string): string {
       "Codes: `validation` (400), `unauthorized` (401), `plan_limit` (402, see Plans), `forbidden` and",
       "`seat_suspended` (403, see Teams),",
       "`not_found` (404, also for unknown",
-      "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `rate_limited` and `quota_exceeded`",
+      "/v1 endpoints and for projects of other users the caller does not work in), `conflict` (409), `too_large` (413), `rate_limited` and `quota_exceeded`",
       "(429), `mt_unavailable` (502 or 503), `storage_unavailable` and `database_unavailable` (503), `read_only` (503, see Rate limits),",
       "`captcha_failed` (403) and `captcha_unavailable` (503) at sign-up, `access_denied` (403) and `expired`",
       "(410) when collecting a sign-in approved in the browser, `expired` (410) and `email_unavailable` (503)",
@@ -7512,6 +8177,10 @@ function describeApi(origin: string): string {
       "exports, deletes, sign-in and sign-out still work. Taking an operation back and restoring keys go on up to twice",
       "the budget. Sign-ups pause too while the instance's budget is used up. An instance that sets a budget to 0 is",
       "read-only and answers 503 `read_only` instead.",
+    ),
+    text(
+      `An account writes or changes at most ${COMMENTS_A_DAY} comments a UTC day, and those of a project API key count for the`,
+      "project's owner. Then calls get 429 `quota_exceeded`, with `comments` as `details.metric`.",
     ),
     "## Plans",
     text(
@@ -7603,6 +8272,19 @@ function describeApi(origin: string): string {
       "text, without AI and without credits. The text can come from another project of the owner, also from one that a member",
       "of this project cannot open; a project with `shares_memory` off keeps its texts to itself.",
     ),
+    "## Comments and notifications",
+    text(
+      "Whoever can open a project can ask about a key with `POST /v1/projects/{slug}/comments`, in one language or as a whole,",
+      "and answer there. `@` and a name tells somebody who is in the project; names that reached nobody come back in `not_found`.",
+      "A thread is open until somebody closes it. The lists of keys and translations count the open threads (`comments`), and",
+      "`comments=open` finds the keys that have some, in the lists, the checks, the exports and the filter of a bulk action. A",
+      "project API key names nobody and is told no names, and one that only reads sees no comments, as it may stand in a public page.",
+    ),
+    text(
+      "`GET /v1/notifications` has what is new for a person in all of their projects: comments, texts that wait and invites.",
+      "`/v1/notifications/settings` says which emails they get. An email goes out about 20 seconds after a comment, unless it was",
+      "read or deleted by then, and only to an address that its owner has shown to be theirs.",
+    ),
     "## Pagination",
     text(
       "`GET /v1/projects/{slug}/keys`, `GET /v1/projects/{slug}/translations`,",
@@ -7611,7 +8293,8 @@ function describeApi(origin: string): string {
       "last page. Rows are ordered by namespace, then key name (byte order, so uppercase sorts before",
       "lowercase), and those of the trash by when they were deleted; the cursor marks the last row returned, so rows added or removed meanwhile do not shift",
       "the pages. Other lists return",
-      "all rows at once, except translation history, operations and webhook deliveries, which return the latest 50.",
+      "all rows at once, except translation history, operations and webhook deliveries, which return the latest 50, and",
+      "comments and notifications, which have pages of at most 100, newest first.",
     ),
     "## Natural-key addressing",
     text(

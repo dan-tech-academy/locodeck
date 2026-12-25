@@ -172,9 +172,67 @@ export function codeEmailLimit(env: Bindings): number {
   return dailyLimit(env.CODE_EMAIL_DAILY_LIMIT, DEFAULT_CODE_EMAILS);
 }
 
+// Emails about comments the instance sends per UTC day (worker/notification-emails.ts), from the same quota.
+// What does not go out stays at the bell.
+export const DEFAULT_NOTIFICATION_EMAILS = 500;
+
+export function notificationEmailLimit(env: Bindings): number {
+  return dailyLimit(env.NOTIFICATION_EMAIL_DAILY_LIMIT, DEFAULT_NOTIFICATION_EMAILS);
+}
+
 const utcDay = (now: Date) => now.toISOString().slice(0, 10);
 const nextUtcMidnight = (now: Date) =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+
+// ---------- shared by the daily totals: D1 table usage_daily ----------
+
+export type DailyTotal = { metric: string; limit: number };
+
+/**
+ * The statement that adds `amount` to all of these totals of today, or to none (no changes) where it does
+ * not fit one of the limits. Requests that race cannot pass a limit together.
+ */
+export const addToday = (db: D1Database, totals: DailyTotal[], amount: number, now = new Date()): D1PreparedStatement =>
+  db
+    .prepare(
+      `INSERT INTO usage_daily (day, metric, used)
+       SELECT ?1, json_extract(value, '$.metric'), ?2 FROM json_each(?3)
+       WHERE NOT EXISTS (
+         SELECT 1 FROM json_each(?3) l LEFT JOIN usage_daily u ON u.day = ?1 AND u.metric = json_extract(l.value, '$.metric')
+         WHERE COALESCE(u.used, 0) + ?2 > json_extract(l.value, '$.limit'))
+       ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
+    )
+    .bind(utcDay(now), amount, JSON.stringify(totals));
+
+// ---------- comments ----------
+
+// Comments one account writes or changes per UTC day, for a project API key the account of the project's
+// owner. People hear of them, so this bounds what one account can fill the bells of a project with.
+export const COMMENTS_A_DAY = 500;
+// The people told by email of what one account wrote, per UTC day. Past it they are told at the bell alone.
+// It keeps one account from using up the emails of the whole instance.
+export const EMAILED_A_DAY = 150;
+
+const actingAccount = (actor: Actor): string => (actor.type === "user" ? actor.userId : actor.ownerId);
+export const emailedTotal = (actor: Actor): DailyTotal => ({ metric: `emailed:user:${actingAccount(actor)}`, limit: EMAILED_A_DAY });
+export const today = (now = new Date()): string => utcDay(now);
+
+/** Counts a comment that is written or changed, and refuses it with 429 past the day's number. */
+export async function chargeComment(db: D1Database, actor: Actor, now = new Date()): Promise<void> {
+  const metric = `comments:user:${actingAccount(actor)}`;
+  const counted = await addToday(db, [{ metric, limit: COMMENTS_A_DAY }], 1, now).run();
+  if (counted.meta.changes) return;
+  const whose = actor.type === "user" ? "Your account" : "The account that owns this project";
+  const resets = nextUtcMidnight(now);
+  throw tooManyRequests(
+    Math.max(1, Math.ceil((resets.getTime() - now.getTime()) / 1000)),
+    `${whose} has written ${COMMENTS_A_DAY} comments today, which is all it may. Go on after 00:00 UTC.`,
+    "quota_exceeded",
+    { metric: "comments", scope: "account", limit: COMMENTS_A_DAY, used: COMMENTS_A_DAY, resets_at: resets.toISOString() },
+  );
+}
+
+// ---------- the characters of AI translation ----------
 
 // Characters as the cap counts them: Unicode code points, the way SQLite's length() counts, so an
 // emoji is one character.
@@ -222,16 +280,7 @@ export async function reserveMt(env: Bindings, ownerId: string, chars: number, n
   const limits = mtLimits(env, ownerId);
   const metrics = limits.map((l) => l.metric);
   if (chars < 1) return { day, metrics, chars: 0 };
-  const res = await env.DB.prepare(
-    `INSERT INTO usage_daily (day, metric, used)
-     SELECT ?1, json_extract(value, '$.metric'), ?2 FROM json_each(?3)
-     WHERE NOT EXISTS (
-       SELECT 1 FROM json_each(?3) l LEFT JOIN usage_daily u ON u.day = ?1 AND u.metric = json_extract(l.value, '$.metric')
-       WHERE COALESCE(u.used, 0) + ?2 > json_extract(l.value, '$.limit'))
-     ON CONFLICT (day, metric) DO UPDATE SET used = usage_daily.used + excluded.used`,
-  )
-    .bind(day, chars, JSON.stringify(limits))
-    .run();
+  const res = await addToday(env.DB, limits, chars, now).run();
   return (res.meta?.changes ?? 0) > 0 ? { day, metrics, chars } : null;
 }
 

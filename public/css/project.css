@@ -178,7 +178,6 @@ a.slip:hover { border-radius: 64px; }
 .drop__pad b { font-size: 3.5rem; font-weight: 830; letter-spacing: -0.05em; }
 .drop__pad:hover .icon { animation: lift 0.7s var(--spring) infinite alternate; }
 @keyframes lift { to { transform: translateY(-12px); } }
-.drop .lang[aria-pressed="false"] .shape { background: color-mix(in srgb, var(--block) 70%, transparent); }
 .drop .mini-field { justify-self: start; background: color-mix(in srgb, var(--block) 70%, transparent); }
 .drop .mini-field:focus-within { background: var(--block); color: inherit; }
 .tally { display: flex; flex-wrap: wrap; gap: 12px 32px; }
@@ -196,8 +195,34 @@ a.slip:hover { border-radius: 64px; }
 .out .lang[aria-pressed="false"] .shape { background: var(--fill); color: var(--on-surface); }
 .out .codebox { height: 420px; padding: 28px 32px; overflow: auto; border-radius: 36px; font-size: 1rem; overflow-wrap: normal; white-space: pre; transition: opacity 0.2s var(--fade); }
 .out .codebox[aria-busy="true"] { opacity: 0.7; }
-.out__set { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.out__set .btn { padding: 0 20px; }
+.fmt { display: grid; justify-items: start; gap: 10px; min-width: 0; }
+.fmt .group .btn { padding: 0 20px; }
+.cells { width: max-content; border-collapse: separate; border-spacing: 2px; font-family: var(--font); }
+.cells :is(th, td) { max-width: 260px; padding: 8px 14px; border-radius: 6px; background: var(--ink-fill); text-align: start; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cells th { background: none; color: var(--code-name); font-weight: 680; }
+.cells td:first-child { color: var(--ink-variant); }
+.look { display: grid; justify-items: start; gap: 14px; min-width: 0; }
+.look > :is(.look__what, .look__langs):empty { display: none; }
+.look__langs { display: grid; justify-items: start; gap: 12px; min-width: 0; }
+.drop:has(.look, .tally) { align-content: start; gap: 28px; }
+.drop:has(.look) .drop__pad .shape { --size: 168px; }
+.drop:has(.look) .drop__pad b { font-size: 2.5rem; }
+.drop__pad b .icon { width: 72px; height: 72px; }
+.look__what { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 48px; }
+.look__format { --h: 48px; background: color-mix(in srgb, var(--block) 70%, transparent); color: inherit; }
+.look__format .icon { width: 20px; height: 20px; transition: rotate 0.35s var(--spring-fast); }
+.look__format[aria-expanded="true"] .icon { rotate: 180deg; }
+.look__says { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* a question stands over what answers it */
+.look__says:has(.t-sub) { flex: 1 1 100%; order: -1; }
+.look__says .chip { transition: opacity 0.2s var(--fade); }
+.look__says[aria-busy="true"] .chip { opacity: 0.5; }
+.look__says .chip:not(.chip--good, .chip--warn) { background: color-mix(in srgb, var(--block) 70%, transparent); color: inherit; }
+.look .lang[aria-pressed="false"] .shape { background: color-mix(in srgb, var(--block) 70%, transparent); }
+.drop__kinds { flex: 1 1 200px; }
+.drop [type="submit"], [data-go] { scroll-margin-block: 24px; }
+/* a button that comes into view moves the page, and not what is in the tile */
+.drop, [data-bring="file"] { overflow: clip; }
 
 /* ---------- strings: a cell is empty, then pale, then in full color once approved ---------- */
 
@@ -452,9 +477,10 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
 /* the tools stay on one line as long as they can: the filters have names and need no icons for that */
 @media (max-width: 1439px) {
   .tools .search { flex-basis: 160px; }
-  .tools .group .icon { display: none; }
-  /* five filters with figures of thousands leave the search its room */
+  .tools .group .btn:not([data-filter="talk"]) .icon { display: none; }
+  /* six filters with figures of thousands leave the search its room */
   .tools .group .btn { padding-inline: 18px; }
+  .tools .group [data-filter="talk"] > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 /* then the filters stand below the search and the buttons */
@@ -495,6 +521,10 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .tools { position: static; padding: 0; }
   .tools::after, .search__key { display: none; }
   .srow, .srow :is(.src, .slot, [data-nav], .newrow) { scroll-margin-block: 16px 104px; }
+  .drop [type="submit"], [data-go] { scroll-margin-block: 16px 116px; }
+  .fmt { justify-items: stretch; }
+  .fmt .group { display: flex; width: 100%; }
+  .fmt .group .btn { flex: 1 1 auto; padding: 0 8px; }
   .word__say { flex-basis: 200px; }
   .words :is(.word, input, button) { scroll-margin-block: 16px 104px; }
   .bar .deck[data-deck] { order: 3; }
@@ -528,6 +558,7 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .tube--pick { grid-column: 1 / -1; min-height: 0; }
   .bring { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .bring .tile { min-height: 112px; padding: 18px 20px; }
+  .bring .tile:has(.look) { padding: 26px 24px 28px; }
   .first { gap: 10px; margin-bottom: 10px; }
   .first__say { gap: 10px; min-height: 108px; padding: 12px 12px 12px 24px; border-radius: 40px; }
   .first__say:focus-within { border-radius: 32px; }
@@ -542,7 +573,7 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .tools:not(:has(> .group)) > .btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tools .group { flex-wrap: nowrap; gap: 4px; }
   /* a number stands below its name, so four of them fit whatever they are */
-  .tools .group .btn { flex: 1 1 auto; flex-direction: column; gap: 0; min-width: 46px; padding: 0 5px; font-size: 0.9375rem; line-height: 1.25; }
+  .tools .group .btn { flex: 1 1 auto; flex-direction: column; gap: 0; min-width: 44px; padding: 0 5px; font-size: 0.9375rem; line-height: 1.25; }
   .newrow { grid-template-columns: minmax(0, 1fr); }
   .newrow > .btn { --h: 60px; order: 5; }
   .newrow > .oops { order: 4; }
@@ -568,4 +599,13 @@ button.mate[aria-pressed="false"]:hover .shape { scale: 0.9; }
   .mate .shape { --size: 76px; }
   .out .group { display: flex; width: 100%; gap: 4px; }
   .out .group .btn { flex: 1 1 auto; padding: 0 8px; font-size: 0.875rem; }
+}
+
+@media (max-width: 359px) {
+  /* a second row only for figures that leave no other way */
+  .tools .group { flex-wrap: wrap; gap: 3px; }
+  .tools .group .btn { padding: 0 2px; font-size: 0.875rem; }
+  .fmt .group { gap: 3px; }
+  .fmt .group .btn { min-width: 44px; padding: 0 4px; font-size: 0.875rem; }
+  .cell__head .t-label { display: none; }
 }
