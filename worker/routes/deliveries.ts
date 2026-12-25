@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { requireScope, type Actor } from "../auth.ts";
 import { actorLabel, actorView, getLanguages, getProjectForActor, type Project } from "../core.ts";
 import { VERSIONS_KEPT, deleteNotedDeliveries, forgetDeliveries } from "../delivery/clean.ts";
-import { bringBack, change, isSlow, publish, waitsUntil, withDelivery, type Delivery, type Missing } from "../delivery/publish.ts";
+import { bringBack, change, isSlow, publish, refused, waitsUntil, withDelivery, type Delivery, type Missing } from "../delivery/publish.ts";
 import { parseStates, type State } from "../filters.ts";
 import { FORMAT_IDS, fileFormat, type FormatId } from "../formats/index.ts";
 import { parseTagFilter } from "../key-tags.ts";
@@ -13,7 +13,7 @@ import { chargeWork, workUnits } from "../limits.ts";
 import { requirePermission } from "../permissions.ts";
 import { sql, type Sql } from "../sql.ts";
 import type { Bindings, Variables } from "../types.ts";
-import { err, inBackground, json, jsonObject, nowIso, optBoolean, optString, reqString, uuid } from "../util.ts";
+import { ApiError, err, inBackground, json, jsonObject, nowIso, optBoolean, optString, reqString, uuid } from "../util.ts";
 import { fireWebhooks } from "../webhooks.ts";
 
 export const deliveryRoutes = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -181,11 +181,15 @@ deliveryRoutes.post("/:slug/deliveries", async (c) => {
 
 type Ctx = { env: Bindings; readonly executionCtx: { waitUntil(work: Promise<unknown>): void } };
 
-async function publishNow(c: Ctx, project: Project, id: string, a: Actor, how: { mayBeEmpty?: boolean } = {}): Promise<{ strings: number }> {
+/** With `changed`, after somebody changed what the delivery has: one that would be empty then is refused, and the list says why. */
+async function publishNow(c: Ctx, project: Project, id: string, a: Actor, { changed = false } = {}): Promise<{ strings: number }> {
   const db = c.env.DB;
   const { version, name, isNew } = await withDelivery(db, id, async (delivery) => {
     const { version, live } = delivery;
-    const after = await publish(c.env, delivery, actorLabel(a), how);
+    const after = await publish(c.env, delivery, actorLabel(a), { mayBeEmpty: !changed }).catch(async (e: Error & { status?: number }) => {
+      if (changed && e.status === 400) await refused(db, delivery, e.message);
+      throw e;
+    });
     return { ...after, isNew: after.version !== version || after.live !== live };
   });
   if (isNew) fireWebhooks(c.executionCtx, c.env, project, "delivery.published", { id, name, version });
@@ -213,7 +217,11 @@ deliveryRoutes.patch("/:slug/deliveries/:id", async (c) => {
   if (row.automatic && row.live === row.version && row.changes > row.built) {
     // A tag that no key has is mistyped more often than meant. The change stays, and so does the version at the
     // address, until somebody publishes.
-    const { strings } = await publishNow(c, project, id, a, { mayBeEmpty: false });
+    const { strings } = await publishNow(c, project, id, a, { changed: true }).catch((e: unknown) => {
+      // whoever asked for another address has it by now, and no other answer says so
+      if (newAddress && e instanceof ApiError) e.details = { ...(e.details as object | undefined), url: `${originOf(c.env, c.req.url)}/p/${row.key}` };
+      throw e;
+    });
     await chargeWork(c, workUnits.imported(strings));
   }
   return json((await viewsOf(db, originOf(c.env, c.req.url), project.id, sql`d.id = ${id}`))[0]);

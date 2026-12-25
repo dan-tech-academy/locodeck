@@ -50,6 +50,8 @@ export const MAX_BYTES = 25_000_000;
 const MAX_FILES = 2_000;
 // One that does not come back within this time has died, and somebody else may go on
 const CLAIM_MS = 90_000;
+// Whoever is at work this long holds it anew before going on
+const HOLD_AGAIN_MS = 30_000;
 const RETRY_MS = 60_000;
 const DELIVERIES_A_RUN = 20;
 // How often one request or job looks again for changes that came while it published
@@ -82,24 +84,28 @@ export async function claim(db: D1Database, id: string, now = Date.now()): Promi
 const changedMeanwhile = () => err(409, "conflict", "This delivery changed while it was published");
 
 /** The condition that the caller still has the delivery. */
-const isMine = ({ id, claimed_until }: Delivery): Sql => sql`EXISTS (SELECT 1 FROM deliveries WHERE id = ${id} AND claimed_until = ${claimed_until})`;
+export const isMine = ({ id, claimed_until }: Delivery): Sql => sql`EXISTS (SELECT 1 FROM deliveries WHERE id = ${id} AND claimed_until = ${claimed_until})`;
 
 /**
- * Holds the claim for longer, with `more` in the same batch. Whoever took longer than the claim stops here, as the
- * one who took the delivery over has shown something newer.
+ * Holds the claim for longer, with `more` in the same batch, which is told until when. Whoever took longer than the
+ * claim stops here, as the one who took the delivery over has shown something newer.
  */
-async function hold(db: D1Database, delivery: Delivery, more: D1PreparedStatement[] = []): Promise<void> {
+export async function hold(db: D1Database, delivery: Delivery, more: (until: string) => D1PreparedStatement[] = () => []): Promise<void> {
   const until = isoAt(Date.now() + CLAIM_MS);
-  const [{ meta }] = await db.batch([sql`UPDATE deliveries SET claimed_until = ${until} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until}`.on(db), ...more]);
+  const [{ meta }] = await db.batch([sql`UPDATE deliveries SET claimed_until = ${until} WHERE id = ${delivery.id} AND claimed_until = ${delivery.claimed_until}`.on(db), ...more(until)]);
   if (!meta.changes) throw changedMeanwhile();
   delivery.claimed_until = until;
 }
 
 /** For a delivery that is gone by now, or has another address: what somebody still wrote for it goes from storage again. */
 async function takeBack(db: D1Database, { id, key }: Pick<Delivery, "id" | "key">): Promise<void> {
-  const still = await sql`SELECT key FROM deliveries WHERE id = ${id}`.on(db).first<{ key: string }>();
-  if (still?.key === key) return;
-  await sql`INSERT INTO deleted_deliveries (key, id) VALUES (${key}, ${still ? null : id}) ON CONFLICT (key) DO UPDATE SET id = excluded.id`.on(db).run();
+  const attempt = async () => {
+    const still = await sql`SELECT key FROM deliveries WHERE id = ${id}`.on(db).first<{ key: string }>();
+    if (still?.key === key) return;
+    await sql`INSERT INTO deleted_deliveries (key, id) VALUES (${key}, ${still ? null : id}) ON CONFLICT (key) DO UPDATE SET id = excluded.id, noted = noted + 1`.on(db).run();
+  };
+  // nobody else knows of it, so it is worth a second try
+  await attempt().catch(attempt);
 }
 
 /** For what a person asks: waits for whoever is at work on the delivery, and gives it back afterwards. */
@@ -122,8 +128,9 @@ export async function withDelivery<T>(db: D1Database, id: string, work: (deliver
 // A string that is not in the file of a language, as Android has no place for its name
 export type Missing = LeftOut & { namespace: string };
 type Built = { files: Map<string, string>; languages: string[]; strings: number; bytes: number; missing: { count: number; first: Missing[] } };
-// What the database does not know yet: files that are in storage by now, and how many rows were read
-type Done = { files: string[]; rows: number };
+// What the database does not know yet: files that are in storage by now, those that may be, as storage answered with
+// an error, and how many rows were read
+type Done = { files: string[]; unsure: string[]; rows: number };
 
 const jsonList = (list: string | null): string[] | null => (list === null ? null : (JSON.parse(list) as string[]));
 
@@ -138,21 +145,26 @@ export function stringsOf(delivery: Delivery): Sql {
  * however this one ends.
  */
 async function note(db: D1Database, delivery: Claimed, done: Done): Promise<void> {
-  const { files, rows } = done;
-  Object.assign(done, { files: [], rows: 0 });
+  const { files, unsure, rows } = done;
+  Object.assign(done, { files: [], unsure: [], rows: 0 });
+  // -1 has a file go with the next cleaning. So do those of somebody who lost the claim, as the cleaning may have taken
+  // them away since, and the next version must not count on one that is not there.
+  const noted = (hashes: string[], last: Sql): D1PreparedStatement[] =>
+    hashes.length
+      ? [
+          sql`INSERT INTO delivery_files (delivery_id, hash, last) SELECT d.id, j.value, ${last} FROM deliveries d, json_each(${JSON.stringify(hashes)}) j
+            WHERE d.id = ${delivery.id} ON CONFLICT (delivery_id, hash) DO UPDATE SET last = 0 WHERE last < 0 AND excluded.last = 0`.on(db),
+        ]
+      : [];
   try {
-    await hold(db, delivery, [
-      ...(files.length
-        ? [
-            sql`INSERT INTO delivery_files (delivery_id, hash, last) SELECT ${delivery.id}, value, 0 FROM json_each(${JSON.stringify(files)})
-              WHERE EXISTS (SELECT 1 FROM deliveries WHERE id = ${delivery.id}) ON CONFLICT (delivery_id, hash) DO UPDATE SET last = 0 WHERE last < 0`.on(db),
-          ]
-        : []),
+    await hold(db, delivery, (until) => [
+      ...noted(files, sql`CASE WHEN d.claimed_until = ${until} THEN 0 ELSE -1 END`),
+      ...noted(unsure, sql`-1`),
       ...(rows ? [addToday(db, [{ metric: `delivery:${delivery.owner_id}`, limit: Number.MAX_SAFE_INTEGER }], rows)] : []),
     ]);
   } catch (e) {
     // a batch that failed wrote nothing, while one that found the claim gone wrote it all
-    if ((e as { status?: number }).status !== 409) Object.assign(done, { files: [...files, ...done.files], rows: rows + done.rows });
+    if ((e as { status?: number }).status !== 409) Object.assign(done, { files: [...files, ...done.files], unsure: [...unsure, ...done.unsure], rows: rows + done.rows });
     throw e;
   }
 }
@@ -206,7 +218,13 @@ async function build(db: D1Database, storage: R2Bucket, delivery: Claimed, done:
     known.add(hash);
     const it: Promise<void> = storage
       .put(fileObject(delivery.id, hash), text, { httpMetadata: { contentType: format.contentType } })
-      .then(() => void done.files.push(hash), (why) => void failures.push(why))
+      .then(
+        () => void done.files.push(hash),
+        (why) => {
+          failures.push(why);
+          done.unsure.push(hash);
+        },
+      )
       .finally(() => uploads.delete(it));
     uploads.add(it);
   };
@@ -229,12 +247,13 @@ async function build(db: D1Database, storage: R2Bucket, delivery: Claimed, done:
 
   // On its own, so that all of a language is out of memory before the next one is read. A Worker has 128 MB.
   const writeLanguage = async ({ id, tag }: { id: string; tag: string }) => {
+    if (Date.parse(delivery.claimed_until!) - Date.now() < CLAIM_MS - HOLD_AGAIN_MS) await note(db, delivery, done);
     const bySpace = await textsOf(id);
     for (const [namespace, texts] of bySpace) {
       bySpace.delete(namespace);
       const list: ProjectString[] = [];
       for (const { key, text, source, source_state } of texts) {
-        if (source && !states.includes(source_state!) && showsBaseText(format, source)) {
+        if (source && !states.includes(source_state!) && showsBaseText(format, source, text, base!.tag, tag)) {
           leave({ namespace, key, language: tag, reason: `needs its text in ${base!.tag} beside it, and that one is ${source_state === "reviewed" ? "" : "not "}approved` });
           continue;
         }
@@ -285,13 +304,15 @@ export async function versionOf(storage: R2Bucket, delivery: Pick<Delivery, "id"
 export async function publish(env: Bindings, delivery: Claimed, by: HistoryActor, { mayBeEmpty = by !== ITSELF } = {}): Promise<Delivery> {
   const { DB: db, SCREENSHOTS: storage } = env;
   if (!storage) throw noStorage();
-  const done: Done = { files: [], rows: 0 };
+  const done: Done = { files: [], unsure: [], rows: 0 };
   try {
     return await show(db, storage, delivery, by, done, mayBeEmpty);
   } catch (e) {
     // What went wrong is worth more than whether this works. A database that is down has the next attempt start over.
-    if (done.files.length || done.rows) await note(db, delivery, done).catch(() => {});
+    if (done.files.length || done.unsure.length || done.rows) await note(db, delivery, done).catch(() => {});
     await takeBack(db, delivery).catch(() => {});
+    // Somebody else took it over, and the address may have what this one wrote after that. The next job puts it right.
+    if ((e as { status?: number }).status === 409) await sql`UPDATE deliveries SET changes = changes + 1 WHERE id = ${delivery.id}`.on(db).run().catch(() => {});
     throw e;
   }
 }
@@ -313,7 +334,6 @@ async function show(db: D1Database, storage: R2Bucket, delivery: Claimed, by: Hi
   const live: Live = isSame
     ? before
     : { delivery: delivery.id, version, published_at: now, languages: built.languages, strings: built.strings, content_type: contentType, files: Object.fromEntries([...built.files].sort(([a], [b]) => (a < b ? -1 : 1))) };
-  const came = [...new Set(changed.map((name) => built.files.get(name)!))];
   await note(db, delivery, done);
   if (!isSame) await put(storage, versionObject(delivery.id, version), live);
   // Also when it is the same version, since the attempt before may have failed after it wrote another one there.
@@ -333,8 +353,9 @@ async function show(db: D1Database, storage: R2Bucket, delivery: Claimed, by: Hi
                 ${by.actorType}, ${by.actorId}, ${by.actorName}
               WHERE ${mine} ON CONFLICT (delivery_id, number) DO NOTHING`,
             sql`UPDATE delivery_files SET last = ${delivery.version} WHERE delivery_id = ${delivery.id} AND hash IN ${inList(left)} AND ${mine}`,
-            sql`UPDATE delivery_files SET last = NULL WHERE delivery_id = ${delivery.id} AND hash IN ${inList(came)} AND ${mine}`,
           ]),
+      // also for the same version, one of whose files may have gone up anew as it was not there any more
+      sql`UPDATE delivery_files SET last = NULL WHERE delivery_id = ${delivery.id} AND last IS NOT NULL AND hash IN ${inList([...kept])} AND ${mine}`,
       // last, since it gives the claim back that the others ask for
       sql`UPDATE deliveries SET version = ${version}, live = ${version}, built = ${delivery.changes}, error = NULL, claimed_until = NULL,
           missing = ${JSON.stringify(built.missing.first)}, missing_strings = ${built.missing.count},
@@ -416,13 +437,16 @@ export async function renameTagInDeliveries(db: D1Database, project: string, fro
 
 // ---------- by itself ----------
 
+/** Gives a claimed delivery back that cannot be published for a reason of its own. That stands there until something changes. */
+export async function refused(db: D1Database, { id, claimed_until, changes }: Delivery, reason: string): Promise<void> {
+  await sql`UPDATE deliveries SET claimed_until = NULL, built = ${changes}, error = ${reason} WHERE id = ${id} AND claimed_until = ${claimed_until}`.on(db).run();
+}
+
 /** Publishes a delivery that somebody marked, unless somebody else is at it. Null when its address shows nothing new. */
 async function publishByItself(env: Bindings, id: string): Promise<Delivery | null> {
   const delivery = await claim(env.DB, id);
   if (!delivery) return null;
   const { version, live } = delivery;
-  const release = (built: number, until: string | null, message: string) =>
-    sql`UPDATE deliveries SET claimed_until = ${until}, built = ${built}, error = ${message} WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`.on(env.DB).run();
   if (live !== version || !delivery.automatic || delivery.changes <= delivery.built) {
     await sql`UPDATE deliveries SET claimed_until = NULL WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`.on(env.DB).run();
     return null;
@@ -432,11 +456,12 @@ async function publishByItself(env: Bindings, id: string): Promise<Delivery | nu
     return after.version === version && after.live === live ? null : after;
   } catch (e) {
     const error = e as Error & { status?: number };
-    // What the delivery itself is the reason for stays until something changes. Anything else is tried again.
-    if (error.status === 400) await release(delivery.changes, null, error.message);
+    // Anything but what the delivery itself is the reason for is tried again
+    if (error.status === 400) await refused(env.DB, delivery, error.message);
     else if (error.status !== 409) {
       console.error(JSON.stringify({ level: "error", message: "a delivery was not published; the next job tries again", delivery: id, error: error.message }));
-      await release(delivery.built, isoAt(Date.now() + RETRY_MS), "It could not be published. The next attempt follows within two minutes");
+      const says = "It could not be published. The next attempt follows within two minutes";
+      await sql`UPDATE deliveries SET claimed_until = ${isoAt(Date.now() + RETRY_MS)}, error = ${says} WHERE id = ${id} AND claimed_until = ${delivery.claimed_until}`.on(env.DB).run();
     }
     return null;
   }

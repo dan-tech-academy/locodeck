@@ -242,6 +242,24 @@ function formsOrNull(text: string, rule: PluralRule, language: string, mark: str
   }
 }
 
+// A plural as a new entry has it: the base language's text for its other form, and the text of each form. Null where
+// the text stands as it is, since gettext has no forms for it or for what the base language says.
+function pluralOf(source: string, text: string, base: string, rule: PluralRule, language: string): { plural: string; forms: string[] } | null {
+  const plural = hasCases(source) ? formsOrNull(source, ruleOf(base), base, "%d")?.at(-1) : undefined;
+  const forms = plural === undefined ? null : formsOrNull(text, rule, language, firstMark(plural) ?? "%d");
+  return forms && { plural: plural!, forms };
+}
+
+/** Whether a new file has this base text beside its translation, which only a plural needs. */
+export function showsBasePlural(source: string, text: string, base: string, language: string): boolean {
+  try {
+    return pluralOf(source, text, base, ruleOf(language), language) !== null;
+  } catch {
+    // the writer leaves it out, for a reason of its own
+    return false;
+  }
+}
+
 // "text", or a line for each of its lines, as the file has it
 function literalOf(text: string, isLong: boolean, newline: string): string {
   const lines = text.split(/(?<=\n)/);
@@ -339,13 +357,10 @@ export function writePo(data: string | null, task: Task): WrittenFile {
       if (key === "") throw new Unfit("has no name, which is the header of a PO file");
       // A message that gettext has no forms for stands as it is, and so it does when only the base language's is one
       let lines = `msgstr "${escape(text)}"`;
-      const counts = hasCases(source || text);
       // msgid is the key, which tells the entry, and the base language's text has the other form of it
-      const plural = counts ? formsOrNull(source || text, ruleOf(base), base, "%d")?.at(-1) : undefined;
-      const rule = ruleHere(0);
-      const forms = plural === undefined ? null : formsOrNull(text, rule, language, firstMark(plural) ?? "%d");
-      if (plural !== undefined && forms) {
-        lines = [`msgid_plural "${escape(source ? plural : key.slice(key.indexOf(CONTEXT_END) + 1))}"`, ...forms.map((form, i) => `msgstr[${i}] "${escape(form)}"`)].join(newline);
+      const its = pluralOf(source || text, text, base, ruleHere(0), language);
+      if (its) {
+        lines = [`msgid_plural "${escape(source ? its.plural : key.slice(key.indexOf(CONTEXT_END) + 1))}"`, ...its.forms.map((form, i) => `msgstr[${i}] "${escape(form)}"`)].join(newline);
         needsRule ||= !hasRule;
       }
       fresh.push([...(note ? note.split(/\r?\n/).map((line) => `#. ${line}`.trimEnd()) : []), idOf(key, newline), lines].join(newline));

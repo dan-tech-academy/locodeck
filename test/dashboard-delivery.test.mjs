@@ -360,6 +360,29 @@ test("the page asks ever more rarely, not at all while nobody sees it, and stops
   await s.close();
 });
 
+test("a change that is refused can be taken back in the form", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  await world.project.ok("POST", "/deliveries", {});
+  const s = await open(world.owner, world.slug, "/delivery");
+  await says(s, "Live");
+  await doing(s, "change").click();
+  const form = s.page.locator("form.goes");
+  const approved = form.getByRole("switch", { name: "Approved only" });
+  await approved.click();
+  await form.getByRole("button", { name: "Save" }).click();
+  await form.getByText("It would have no strings any more, so the last version stays.").waitFor();
+  // the change stands, and the page behind the form says so
+  await says(s, "Didn’t publish");
+  assert.equal((await listed(world))[0].state, "reviewed");
+  await approved.click();
+  await form.getByRole("button", { name: "Save" }).click();
+  await form.waitFor({ state: "detached" });
+  await says(s, "Live");
+  const [now] = await listed(world);
+  assert.deepEqual([now.state, now.version, now.error], ["translated,reviewed", 1, null]);
+  await s.close();
+});
+
 test("what does not go out says why, and what the format cannot hold is one press away", { skip: SKIP, timeout: 90_000 }, async () => {
   const world = await newWorld({ ...TEXTS, "2 fast": { en: "Go", vi: "Đi" } });
   await world.project.ok("POST", "/deliveries", { name: "Android", format: "android-xml" });

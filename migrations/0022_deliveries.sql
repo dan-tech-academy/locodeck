@@ -68,10 +68,12 @@ CREATE TABLE delivery_files (
 -- those that the hourly job takes away
 CREATE INDEX idx_delivery_files_unused ON delivery_files(delivery_id) WHERE last <= 0;
 
--- Addresses that are gone, and deliveries whose files are still in storage; `id` is NULL where only the address went
+-- Addresses that are gone, and deliveries whose files are still in storage; `id` is NULL where only the address went.
+-- `noted` counts how often somebody asked for it, so that one that comes while the files go is not taken for done.
 CREATE TABLE deleted_deliveries (
   key TEXT PRIMARY KEY,
-  id TEXT
+  id TEXT,
+  noted INTEGER NOT NULL DEFAULT 1
 ) WITHOUT ROWID;
 
 CREATE TABLE project_sites (

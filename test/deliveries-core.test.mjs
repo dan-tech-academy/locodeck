@@ -157,6 +157,25 @@ test("whoever takes too long does not write over the one who came after", option
   assert.deepEqual([d.text(), d.row().version, d.live().version], ["ba", 2, 2]);
 });
 
+test("an address that a late attempt still wrote to is put right by the next job", options, async () => {
+  const d = await delivered();
+  d.say("hai");
+  d.bucket.before = async (name) => {
+    if (!name.startsWith("delivery/k/")) return;
+    d.bucket.before = async () => {};
+    // the claim is over between its last two writes, and somebody else publishes something newer
+    d.db.sqlite.exec("UPDATE deliveries SET claimed_until = '2000-01-01T00:00:00.000Z'");
+    d.say("ba");
+    await publishDue(d.bindings, null);
+    assert.equal(d.text(), "ba");
+  };
+  const late = await claim(d.db, d.id);
+  await assert.rejects(publish(d.bindings, late, ITSELF), { status: 409 });
+  assert.equal(d.text(), "hai");
+  await publishDue(d.bindings, null);
+  assert.deepEqual([d.text(), d.row().version, d.row().changes - d.row().built], ["ba", 2, 0]);
+});
+
 test("one that is deleted while it is published does not come back", options, async () => {
   const d = await delivered();
   d.say("hai");
@@ -172,6 +191,35 @@ test("one that is deleted while it is published does not come back", options, as
   assert.equal(d.bucket.objects.has(`delivery/k/${key}`), false);
   assert.deepEqual([...d.bucket.objects.keys()], []);
   for (const table of ["deliveries", "delivery_versions", "delivery_files", "deleted_deliveries"]) assert.equal(d.db.sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
+});
+
+test("an address that comes back while it is taken away goes with the next run", options, async () => {
+  const d = await delivered();
+  d.say("hai");
+  const { key } = d.row();
+  const { delete: take } = d.bucket;
+  let cleaning;
+  // the delivery goes, with its address, right before an attempt writes there, and that one is through before the cleaning is
+  d.bucket.before = async (name) => {
+    if (!name.startsWith("delivery/k/")) return;
+    d.bucket.before = async () => {};
+    await d.db.batch(deleteProjects(d.db, { projectId: "project-1" }));
+    await new Promise((gone) => {
+      d.bucket.delete = async (names) => {
+        d.bucket.delete = take;
+        await take(names);
+        gone();
+        await late;
+      };
+      cleaning = deleteNotedDeliveries(d.bindings);
+    });
+  };
+  const late = publish(d.bindings, await claim(d.db, d.id), ITSELF).catch((e) => e.status);
+  assert.equal(await late, 409);
+  await cleaning;
+  assert.deepEqual(d.stored("/k/"), [`delivery/k/${key}`]);
+  await deleteNotedDeliveries(d.bindings);
+  assert.deepEqual([d.stored(""), d.count("deleted_deliveries")], [[], 0]);
 });
 
 test("files of a delivery that is gone wait for storage", options, async () => {
@@ -339,6 +387,26 @@ test("a base text that nobody approved is in no file of a delivery of approved t
   assert.match(texts(), /<source[^>]*>one<\/source>/);
 });
 
+test("a PO file leaves out only what would show a base text that nobody approved", options, async () => {
+  const d = await delivered({ format: "po", state: "reviewed", languages: ["vi"] });
+  const base = {
+    choice: "{g, select, male {he SECRET} other {they SECRET}}",
+    place: "{n, selectordinal, one {#st SECRET} other {#th SECRET}}",
+    two: "{x, plural, one {SECRET} other {SECRETS}} {y, plural, one {SECRET} other {SECRETS}}",
+    files: "{n, plural, one {# file SECRET} other {# files SECRET}}",
+    word: "{n, plural, one {# word SECRET} other {# words SECRET}}",
+  };
+  const vi = { choice: "{g, select, male {Anh} other {Họ}}", place: "{n, selectordinal, other {thứ #}}", two: "cả hai", files: "{n, plural, other {# tệp}}", word: "chữ" };
+  d.write(Object.fromEntries(Object.keys(base).map((key) => [key, { en: `${base[key]}|translated`, vi: `${vi[key]}|reviewed` }])));
+  const { missing } = await d.ask("POST", `/${d.id}/publish`);
+  const file = d.bucket.objects.get(`delivery/d/${d.id}/f/${d.live().files["vi.po"]}`);
+  assert.doesNotMatch(file, /SECRET/);
+  const left = missing.map(({ key }) => key).sort();
+  assert.deepEqual(Object.keys(base).filter((key) => !file.includes(`msgid "${key}"`)).sort(), left);
+  for (const key of ["choice", "place", "two"]) assert.ok(!left.includes(key), key);
+  assert.ok(left.includes("files"));
+});
+
 test("formats that show no base text write the same file without one", options, async () => {
   const strings = [
     { key: "a.title", namespace: "default", texts: { en: "Pay", vi: "Trả {amount}" } },
@@ -371,7 +439,20 @@ test("a change that leaves no string keeps the version at the address until some
   const { status, body } = await d.answer("PATCH", `/${d.id}`, { tag: "relese-*" });
   assert.deepEqual([status, body.error.code], [400, "would_be_empty"]);
   assert.deepEqual([d.text(), d.row().version, d.row().tag], ["một", 1, "relese-*"]);
-  // the job does not publish it either, and says why
+  // the list says why at once, and nothing is on its way
+  const [{ error, pending }] = (await d.ask("GET", "")).data;
+  assert.deepEqual([error, pending], [body.error.message, false]);
+  assert.match(error, /no strings any more/);
+  // taken back, it goes on as before
+  const undone = await d.ask("PATCH", `/${d.id}`, { tag: "" });
+  assert.deepEqual([undone.version, undone.error, undone.pending], [1, null, false]);
+  // with another address in the same request, the answer has it
+  const moved = await d.answer("PATCH", `/${d.id}`, { tag: "relese-*", new_address: true });
+  assert.deepEqual([moved.status, moved.body.error.code], [400, "would_be_empty"]);
+  assert.ok(moved.body.error.details.url.endsWith(`/p/${d.row().key}`));
+  assert.deepEqual([d.text(), d.row().version], ["một", 1]);
+  // the job does not publish it either
+  d.db.sqlite.exec("UPDATE deliveries SET changes = changes + 1");
   await publishDue(d.bindings, null);
   assert.deepEqual([d.text(), d.row().version], ["một", 1]);
   assert.match(d.row().error, /no strings any more/);
@@ -643,6 +724,120 @@ test("a delivery that is deleted or refused while its files go up leaves none", 
 });
 
 // ---------- what goes from storage ----------
+
+test("a claim that runs out leaves no version without its files", options, async () => {
+  const over = (d) => d.db.sqlite.exec("UPDATE deliveries SET claimed_until = '2020-01-01T00:00:00.000Z'");
+  const gone = (d) => Object.values(d.live().files).filter((hash) => !d.bucket.objects.has(`delivery/d/${d.id}/f/${hash}`));
+  const isFile = (names) => [names].flat().some((name) => name.includes("/f/"));
+
+  // The job marks a file and dies. Somebody writes its text again, and the claim runs out while it goes up: the next
+  // job takes the file away before the attempt has noted it.
+  const d = await delivered();
+  d.say("hai");
+  await publishDue(d.bindings, null);
+  d.db.sqlite.exec("UPDATE delivery_versions SET created_at = '2020-01-01T00:00:00.000Z'");
+  const take = d.bucket.delete;
+  d.bucket.delete = async (names) => {
+    if (isFile(names)) throw new Error("storage is down");
+    return take(names);
+  };
+  await assert.rejects(cleanDeliveries(d.bindings), /storage is down/);
+  d.bucket.delete = take;
+  assert.equal(d.count("delivery_files", "last = -1"), 1);
+  d.later();
+  d.say("một");
+  const put = d.bucket.put;
+  d.bucket.put = async (name, value) => {
+    await put(name, value);
+    if (!isFile(name)) return;
+    d.bucket.put = put;
+    over(d);
+    await cleanDeliveries(d.bindings);
+  };
+  await publishDue(d.bindings, null);
+  d.later();
+  await publishDue(d.bindings, null);
+  assert.deepEqual([d.text(), d.row().version, gone(d)], ["một", 3, []]);
+
+  // The job takes longer than its claim, and a publishing brings the text back whose file is about to go
+  const e = await delivered();
+  e.say("hai");
+  await publishDue(e.bindings, null);
+  e.db.sqlite.exec("UPDATE delivery_versions SET created_at = '2020-01-01T00:00:00.000Z'");
+  const { batch } = e.db;
+  e.db.batch = async (statements) => {
+    const results = await batch.call(e.db, statements);
+    if (e.count("delivery_files", "last = -1")) {
+      e.db.batch = batch;
+      over(e);
+      e.say("một");
+      await publishDue(e.bindings, null);
+    }
+    return results;
+  };
+  await cleanDeliveries(e.bindings);
+  assert.deepEqual([e.text(), e.row().version, gone(e)], ["một", 3, []]);
+
+  // The same while storage deletes it. Nothing can keep the file then, so the next job puts it there again, for good.
+  const f = await delivered();
+  f.say("hai");
+  await publishDue(f.bindings, null);
+  f.db.sqlite.exec("UPDATE delivery_versions SET created_at = '2020-01-01T00:00:00.000Z'");
+  const drop = f.bucket.delete;
+  f.bucket.delete = async (names) => {
+    if (isFile(names)) {
+      f.bucket.delete = drop;
+      over(f);
+      f.say("một");
+      await publishDue(f.bindings, null);
+    }
+    return drop(names);
+  };
+  await cleanDeliveries(f.bindings);
+  await publishDue(f.bindings, null);
+  assert.deepEqual([f.text(), f.row().version, gone(f)], ["một", 3, []]);
+  await cleanDeliveries(f.bindings);
+  assert.deepEqual([f.text(), gone(f)], ["một", []]);
+});
+
+test("whoever is at work for long holds the delivery anew, also with nothing to put into storage", options, async (t) => {
+  const d = await delivered();
+  d.say("một");
+  const delivery = await claim(d.db, d.id);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  // each language takes 50 seconds to read
+  const { prepare } = d.db;
+  const held = [];
+  d.db.prepare = (text) => {
+    if (/FROM translations t JOIN keys k/.test(text)) {
+      t.mock.timers.tick(50_000);
+      held.push(Date.parse(d.row().claimed_until) > Date.now());
+    }
+    return prepare.call(d.db, text);
+  };
+  await publish(d.bindings, delivery, ITSELF);
+  assert.deepEqual(held, [true, true]);
+});
+
+test("a file that went up although storage said otherwise goes with the hourly job", options, async () => {
+  const d = await delivered();
+  d.say("only this once");
+  const { put } = d.bucket;
+  d.bucket.put = async (name, value) => {
+    await put(name, value);
+    if (!name.includes("/f/")) return;
+    d.bucket.put = put;
+    throw new Error("the connection was lost");
+  };
+  await publishDue(d.bindings, null);
+  d.later();
+  d.say("another text");
+  await publishDue(d.bindings, null);
+  assert.equal(d.text(), "another text");
+  await cleanDeliveries(d.bindings);
+  const known = d.db.sqlite.prepare("SELECT hash FROM delivery_files").all().map(({ hash }) => hash);
+  assert.deepEqual(d.stored("/f/").map((name) => name.split("/f/")[1]).sort(), known.sort());
+});
 
 test("the days of a version count from when the next one replaced it", options, async () => {
   const d = await delivered();

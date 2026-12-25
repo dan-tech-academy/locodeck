@@ -31,7 +31,7 @@ export function stateOf(delivery) {
   if (delivery.held) return { id: "held", says: `Held at version ${delivery.live_version}`, icon: "history", palette: "violet", level: 48, act: "Follow the project" };
   if (delivery.error) return { id: "failed", says: "Didn’t publish", icon: "alert-triangle", palette: "coral", level: 18, act: "Publish" };
   if (!delivery.pending) return { id: "live", says: "Live", icon: "check", palette: "mint", level: 100 };
-  if (delivery.waits_until) return { id: "waiting", says: `Publishes ${fmtRelative(delivery.waits_until)}`, more: "Much was published today, so changes go out every 15 minutes", icon: "clock", palette: "amber", level: 48, act: "Publish now" };
+  if (delivery.waits_until) return { id: "waiting", says: `Publishes ${Date.parse(delivery.waits_until) - Date.now() < 60_000 ? "in a moment" : fmtRelative(delivery.waits_until)}`, more: "Much was published today, so changes go out every 15 minutes", icon: "clock", palette: "amber", level: 48, act: "Publish now" };
   if (delivery.automatic) return { id: "going", says: "Publishing", palette: "sky", level: 72 };
   return { id: "waiting", says: "Changes wait", icon: "clock", palette: "amber", level: 48, act: "Publish" };
 }
@@ -234,6 +234,8 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
     };
   };
   const before = said();
+  // What went out and came back with an error may be saved all the same, so it goes out with every press from then on
+  const unsure = new Set();
 
   form.addEventListener("click", (e) => {
     const btn = e.target.closest("button");
@@ -286,8 +288,14 @@ function openForm(box, { project, slug, tags, signal, delivery = null, name = ""
       const body = said();
       if (!body.name) throw fieldError("name", "Give it a name.");
       if (!delivery) return send(body);
-      const other = Object.fromEntries(Object.entries(body).filter(([field, value]) => JSON.stringify(value) !== JSON.stringify(before[field])));
-      return Object.keys(other).length ? send(other) : null;
+      const other = Object.fromEntries(Object.entries(body).filter(([field, value]) => unsure.has(field) || JSON.stringify(value) !== JSON.stringify(before[field])));
+      if (!Object.keys(other).length) return null;
+      try {
+        return await send(other);
+      } catch (err) {
+        for (const field of Object.keys(other)) unsure.add(field);
+        throw err;
+      }
     },
     onDone,
   });

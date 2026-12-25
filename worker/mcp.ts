@@ -1137,7 +1137,7 @@ const TOOLS: Tool[] = [
     name: "list_deliveries",
     title: "List deliveries",
     description:
-      "List the deliveries of a project: strings that stand as files at a public address (url), where apps get them without a key. The file of a language is <url>/<language>.<extension>, with the namespace before it unless it is default: <url>/checkout/vi.json. held: an older version (live_version) was brought back and stays until publish_delivery. pending: strings changed since the newest version. missing_strings counts texts that are left out, with the first of them and the reasons in missing, and error says why the last publishing failed. With delivery it shows that one with its versions, newest first.",
+      "List the deliveries of a project: strings that stand as files at a public address (url), where apps get them without a key. The file of a language is <url>/<language>.<extension>, with the namespace before it unless it is default: <url>/checkout/vi.json. held: an older version (live_version) was brought back and stays until publish_delivery. pending: strings changed since the newest version; waits_until says when they go out where that takes longer than a minute. missing_strings counts texts that are left out, with the first of them and the reasons in missing, and error says why the last publishing failed. With delivery it shows that one with its versions, newest first.",
     scope: "write",
     readsToo: true,
     annotations: read,
