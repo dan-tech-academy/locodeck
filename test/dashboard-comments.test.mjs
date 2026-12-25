@@ -439,6 +439,34 @@ test("a link in an email leads to its thread also after the string was renamed o
   assert.deepEqual(await look(linkOf("home.seat", whole)), ["English, home.seat", "On all of it", "home.seat", 1]);
 });
 
+test("whoever only translates sees what is asked about the source text, in every cell and in the filter", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  await say(world, world.owner, { key: "home.buy", language: "en", text: "On the source text" });
+  await say(world, world.owner, { key: "home.buy", text: "On all of it" });
+  await say(world, world.owner, { key: "home.seat", language: "en", text: "Only on the source text" });
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  const mark = s.row("home.buy").locator('[data-nav="talk"]');
+  assert.equal(await mark.getAttribute("aria-label"), "home.buy: 2 open threads");
+  await s.page.locator('[data-filter="talk"]').click();
+  await until(() => s.page.locator(".srow[data-id]").count(), (n) => n === 2);
+  await cellOf(s, "home.buy", "vi").click();
+  const box = s.page.locator(".cell--open");
+  await box.locator(".thread").nth(1).waitFor();
+  assert.deepEqual((await box.locator(".thread__on").allInnerTexts()).map((text) => text.trim()), ["Whole string", "EN\nEnglish"]);
+  assert.equal(await box.locator(".threads__flip").getAttribute("aria-label"), "Comments, 2 open");
+  // resolved in one place, it is one less everywhere
+  const { data } = await world.project.ok("GET", "/comments?key=home.buy&language=en");
+  await world.project.ok("PATCH", `/comments/${data[0].id}`, { resolved: true });
+  await box.locator('[data-do="close"]').click();
+  await mark.click();
+  await box.getByText("1 resolved").waitFor();
+  assert.equal(await box.locator(".threads__flip").getAttribute("aria-label"), "Comments, 1 open");
+  await box.locator('[data-do="close"]').click();
+  assert.equal(await mark.getAttribute("aria-label"), "home.buy: 1 open thread");
+  await s.close();
+});
+
 test("comments have room on every screen, and a finger finds what to press", { skip: SKIP, timeout: 90_000 }, async () => {
   const world = await newWorld({ ...TEXTS, "home.long": { en: "x", vi: "y" } });
   const long = await signUp("Wolfeschlegelsteinhausenbergerdorff");

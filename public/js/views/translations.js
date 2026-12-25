@@ -636,6 +636,7 @@ export async function render(ctx) {
     grid.removeAttribute("aria-busy");
   };
   const merge = (r, askedAt) => {
+    r.comments = talk.counts(r.comments);
     const row = byId.get(r.key_id);
     if (!row) {
       byId.set(r.key_id, r);

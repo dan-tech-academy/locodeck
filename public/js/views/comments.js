@@ -353,8 +353,16 @@ export function projectTalk({ slug, project, signal, onCount }) {
         throw err;
       }));
 
-  // the languages whose threads a cell shows, its own first; "" is the string as a whole
-  const aboutOf = (tag) => (tag === base ? ["", tag] : [tag, ""]);
+  // The languages whose threads a cell shows, its own first; "" is the string as a whole. What is about the source
+  // text concerns every language, and counts as about the string.
+  const aboutOf = (tag) => (tag === base ? ["", base] : [tag, "", base]);
+  const countedAs = (language) => (!language || language === base ? "" : language);
+  /** How many threads are open in each language, from what the server says of a string. */
+  const counts = (comments) => {
+    if (!comments) return comments;
+    const { [base]: onSource = 0, "": onAll = 0, ...others } = comments;
+    return { ...others, "": onAll + onSource };
+  };
   const placeOf = (row, tag) => `${row.key_id}/${tag === base ? "" : tag}`;
   const keptAt = (id, place) => ({
     get: () => begun.get(id),
@@ -372,7 +380,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
   const at = (row, tag) => {
     places ??= new Set(Object.values(begun?.all() || {}).map((comment) => comment.place));
     if (!begun) places = null;
-    return { open: tag === base ? countOf(row, "") + countOf(row, base) : countOf(row, tag), begun: Boolean(places?.has(placeOf(row, tag))) };
+    return { open: countOf(row, countedAs(tag)), begun: Boolean(places?.has(placeOf(row, tag))) };
   };
 
   /** The threads of an open cell. `thread` is the one that a link named. */
@@ -398,10 +406,11 @@ export function projectTalk({ slug, project, signal, onCount }) {
     let field = null;
     let loading = null;
 
-    const openHere = () => about.reduce((n, language) => n + countOf(row, language), 0);
-    const move = (language, by) => {
+    const counted = [...new Set(about.map(countedAs))];
+    const openHere = () => counted.reduce((n, as) => n + countOf(row, as), 0);
+    const move = (as, by) => {
       if (!by) return;
-      row.comments = { ...row.comments, [language ?? ""]: Math.max(0, countOf(row, language ?? "") + by) };
+      row.comments = { ...row.comments, [as]: Math.max(0, countOf(row, as) + by) };
       onCount(row);
     };
     const paintFlip = () => {
@@ -580,7 +589,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
         else threads.set(res.thread.id, threadView(res.thread));
         paint();
       }
-      move(was.language, isOpen(res.thread) - wasOpen);
+      move(countedAs(was.language), isOpen(res.thread) - wasOpen);
       paintFlip();
       announce([says, saysNobody(res.not_found)].filter(Boolean).join(". "));
     };
@@ -616,10 +625,11 @@ export function projectTalk({ slug, project, signal, onCount }) {
         else threads.set(thread.id, threadView(thread));
       }
       next.set(language, to);
-      if (to) return;
-      // the list is known to its end, and with it how many are open now
-      const open = [...threads.values()].filter((t) => (t.data.language ?? "") === language && isOpen(t.data)).length;
-      move(language, open - countOf(row, language));
+      const as = countedAs(language);
+      if (about.some((other) => countedAs(other) === as && next.get(other) !== null)) return;
+      // the threads that count here are known to the last, and with them how many are open now
+      const open = [...threads.values()].filter((t) => countedAs(t.data.language) === as && isOpen(t.data)).length;
+      move(as, open - countOf(row, as));
     };
     const readMore = () => Promise.all(about.filter((language) => next.get(language) !== null).map(read));
     const load = async () => {
@@ -724,5 +734,5 @@ export function projectTalk({ slug, project, signal, onCount }) {
     };
   };
 
-  return { at, cell };
+  return { at, cell, counts };
 }
