@@ -203,7 +203,7 @@ The sign-up form then shows the check, also on the page where a connected app as
 AI translation works without this: Gemma on Workers AI writes a draft and looks at it again. With an AI Gateway, a frontier model from Anthropic, OpenAI or Google does the second look instead. You need no account with any of them, since Cloudflare bills them from credits that you load first.
 
 1. In the Cloudflare dashboard, open AI, AI Gateway and create a gateway, for example `default`.
-2. In its settings, turn on Zero Data Retention, turn off the logs and leave caching off. The privacy page of your instance says that nobody keeps the texts, and otherwise that is not true.
+2. In its settings, turn on Zero Data Retention, turn off the logs and leave caching off. The privacy page of your instance says that a cache may hold a text for up to 24 hours and that nothing else is kept, which is true only with these settings.
 3. Under Credits Available, choose Manage and load credits. This takes a credit or debit card that is not prepaid. PayPal, Apple Pay and Google Pay do not work here.
 4. Name the gateway under `vars` in `wrangler.jsonc`, and deploy:
 
@@ -225,7 +225,7 @@ To choose others, or another order, name them with these two prices from Cloudfl
 "AI_MODELS": "openai/gpt-6.2-sol 2/10, anthropic/claude-sonnet-5.6 2/10"
 ```
 
-- Take only models whose page there says that they support Zero Data Retention, and from OpenAI only GPT-5.6 or later, since locodeck cannot turn off the cache of older ones. Google's cache can hold a text for up to 24 hours, which the privacy page says. A model without a price, or of another maker, is left out, and the Worker's logs say so.
+- Take only models whose page there says that they support Zero Data Retention, and from OpenAI only GPT-5.6 or later, since locodeck cannot turn off the cache of older ones. A model without a price, or of another maker, is left out, and the Worker's logs say so.
 - The privacy page names the makers of your models, and the [history](/docs/review-and-qa#history) of a text names the model that had the last word.
 - When the credits run out, translation goes on with Gemma alone, and the logs say which model `did not look at` how many translations. AI Gateway can also load credits by itself when few are left.
 - Cloudflare adds 5% when you load credits. The [daily limits](#set-the-daily-limits) count each model by its price. From 80% of a limit on, Gemma works alone. A call to one of these three holds the most it can cost until it has its answer: about 50,000 characters for one word, and up to 300,000 for many long texts. So under a limit of 100,000 they seldom get to work.
