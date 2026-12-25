@@ -17,8 +17,10 @@ import { byWhom } from "./undo.js";
 const MOST_LETTERS = 5000;
 // people offered at a time
 const OFFERED = 8;
-// how many times the list is asked for more to find the one thread that a link names
+// how many times the list is asked for more to find the one thread that a link names, or that an answer was begun in
 const LOOKED_FOR = 20;
+// how much of the screen's edges lies under the bars
+const EDGE = 80;
 
 // ---------- the text of a comment ----------
 
@@ -298,6 +300,19 @@ function commentField({ label, says, sends, kept, people, was = { text: "", name
       area.focus({ preventScroll: true });
       area.setSelectionRange(area.value.length, area.value.length);
     },
+    // Takes in what was typed elsewhere, behind what stands here. False while a comment is on its way.
+    add(comment) {
+      if (busy) return false;
+      const lead = area.value.trim() ? `${area.value}\n\n` : "";
+      const [from, to] = [area.selectionStart, area.selectionEnd];
+      names = [...(lead ? names : []), ...comment.names.map((n) => ({ ...n, start: n.start + lead.length, end: n.end + lead.length }))];
+      before = lead + comment.text;
+      area.value = before;
+      area.setSelectionRange(from, to);
+      keep();
+      sync();
+      return true;
+    },
     // Drops a change that is not wanted any more; false when there is none to drop.
     cancel() {
       if (!onCancel || busy) return Boolean(onCancel);
@@ -440,7 +455,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
         sends: "Send",
         kept: keptAt(data.id, place),
         people,
-        onSend: async ({ text, mentions }) => took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }), "Answer sent"),
+        onSend: async ({ text, mentions }) => took(await api(projectPath(slug, "/comments"), { method: "POST", body: { thread: data.id, text, mentions } }).catch(comesBack), "Answer sent"),
       });
       node.querySelector("[data-answer]").replaceWith(answer.el);
 
@@ -471,7 +486,7 @@ export function projectTalk({ slug, project, signal, onCount }) {
           people,
           was: { text: comment.text, names: comment.mentions.filter((m) => m.user_id).map((m) => ({ id: m.user_id, name: m.name, start: m.start, end: m.end })) },
           onSend: async ({ text, mentions }) => {
-            const res = await api(projectPath(slug, `/comments/${enc(comment.id)}`), { method: "PATCH", body: { text, mentions } });
+            const res = await api(projectPath(slug, `/comments/${enc(comment.id)}`), { method: "PATCH", body: { text, mentions } }).catch(comesBack);
             // before the answer is drawn, which leaves alone what is being changed
             kept.drop();
             over();
@@ -580,8 +595,8 @@ export function projectTalk({ slug, project, signal, onCount }) {
       if (!res.thread) {
         const held = before.el.contains(document.activeElement);
         threads.delete(was.id);
-        begun.drop(was.id);
-        places = null;
+        const left = begun.get(was.id);
+        if (left) toField([[was.id, left]]);
         paint();
         if (held) field.focus();
       } else {
@@ -651,15 +666,26 @@ export function projectTalk({ slug, project, signal, onCount }) {
           $("[data-new]").replaceWith(field.el);
         }
         await readMore();
-        for (let i = 0; wanted && !threads.has(wanted) && isMore() && i < LOOKED_FOR; i++) await readMore();
+        for (let i = 0; ((wanted && !threads.has(wanted)) || strays().length) && isMore() && i < LOOKED_FOR; i++) await readMore();
       } catch (err) {
         if (signal.aborted) return;
         setHtml(state, html`${errorBox({ box: true, err })}<button type="button" class="btn btn--text btn--sm threads__more" data-talk="again">${icon("refresh-cw")}<span>Try again</span></button>`);
         return;
       }
       setHtml(state, "");
+      if (!isMore()) toField(strays());
       paint();
       paintFlip();
+    };
+    // What was typed here into a thread or a comment that is not there any more.
+    const strays = () => {
+      const isThere = (id) => (id.endsWith("/edit") ? [...threads.values()].some((t) => t.data.comments.some((c) => `${c.id}/edit` === id && c.yours && c.text)) : threads.has(id));
+      return Object.entries(begun.all()).filter(([id, comment]) => comment.place === place && id !== place && !isThere(id));
+    };
+    // It waits in the field for a new comment then, to be sent or cleared there.
+    const toField = (left) => {
+      for (const [id, comment] of left) if (field.add(comment)) begun.drop(id);
+      places = null;
     };
     // Somebody else changed what is shown: it is asked for from the start.
     const again = () => {
@@ -667,6 +693,20 @@ export function projectTalk({ slug, project, signal, onCount }) {
       for (const language of about) next.set(language, "");
       loading = load();
       return loading;
+    };
+
+    // A comment went before what was typed about it was sent: that goes to the field, and the keyboard with it.
+    const comesBack = async (err) => {
+      if (err?.status !== 404 || !panel.isConnected) throw err;
+      const held = panel.contains(document.activeElement);
+      hold(panel);
+      await again();
+      if (held && panel.contains(document.activeElement)) {
+        field.focus();
+        const { top, bottom } = field.el.getBoundingClientRect();
+        if (top < EDGE || bottom > innerHeight - EDGE) field.el.scrollIntoView({ block: "center" });
+      }
+      throw err;
     };
 
     const show = (on) => {
@@ -691,7 +731,10 @@ export function projectTalk({ slug, project, signal, onCount }) {
       } else if (btn.dataset.talk === "older") {
         hold(panel);
         setBusy(btn, true);
-        await readMore().catch((err) => signal.aborted || toastError(err, "Didn’t load"));
+        await readMore().then(
+          () => isMore() || toField(strays()),
+          (err) => signal.aborted || toastError(err, "Didn’t load"),
+        );
         setBusy(btn, false);
         paint();
         paintFlip();
