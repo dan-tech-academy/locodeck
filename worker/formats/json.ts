@@ -230,7 +230,7 @@ function apply(data: string, { root, json, places, members }: Tree, changes: Cha
   return applyEdits(data, edits);
 }
 
-export const readI18next = (data: string, language: string): FileStrings => readNested(readTree(data).root, JSON_I18NEXT, language);
+export const readI18next = (data: string, language: string, isPlural?: (key: string) => boolean): FileStrings => readNested(readTree(data).root, JSON_I18NEXT, language, isPlural);
 
 export function writeJsonFile(format: keyof typeof DIALECTS, data: string | null, task: Task): WrittenFile {
   const blank = data === null || !data.trim();

@@ -55,10 +55,13 @@ export const noteFormerNames = (names: Sql): Sql =>
  */
 export async function namesOutOfUse(db: D1Database, projectId: string, namespace: string | null, inOneFile = false): Promise<{ key: string; namespace: string }[]> {
   const where = sql`project_id = ${projectId} AND ${namespace ? sql`namespace = ${namespace}` : sql`true`}`;
-  const spaces = inOneFile && !namespace ? sql`SELECT DISTINCT namespace FROM keys WHERE project_id = ${projectId}` : null;
-  const { results } = await sql`WITH spaces (name) AS MATERIALIZED (${spaces ?? sql`SELECT NULL`}) SELECT n.key, n.namespace FROM
+  const isFree =
+    inOneFile && !namespace
+      ? sql`n.key NOT IN (SELECT key FROM keys WHERE project_id = ${projectId})`
+      : sql`NOT EXISTS (SELECT 1 FROM keys k WHERE k.project_id = ${projectId} AND k.namespace = n.namespace AND k.key = n.key)`;
+  const { results } = await sql`SELECT n.key, n.namespace FROM
       (SELECT key, namespace FROM trashed_keys WHERE ${where} UNION SELECT key, namespace FROM former_names WHERE ${where}) n
-    WHERE NOT EXISTS (SELECT 1 FROM spaces s CROSS JOIN keys k ON k.project_id = ${projectId} AND k.namespace = COALESCE(s.name, n.namespace) AND k.key = n.key)`
+    WHERE ${isFree}`
     .on(db)
     .all<{ key: string; namespace: string }>();
   return results;

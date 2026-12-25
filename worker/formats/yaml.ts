@@ -393,7 +393,7 @@ export function writeYaml(format: YamlFormat, data: string | null, task: Task): 
     try {
       found = look(now);
     } catch (e) {
-      if (e instanceof ApiError && e.message === TOO_LARGE) throw err(400, "validation", "These are too many strings for one YAML file. Export one namespace at a time");
+      if (e instanceof ApiError && e.message === TOO_LARGE) throw err(400, "validation", "These are too many strings for one YAML file. Export one namespace at a time, or split it by tags");
       break;
     }
   }

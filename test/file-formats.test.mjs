@@ -180,7 +180,7 @@ test("i18next: a plural and strings with the names of its forms do not get in ea
   const same = await write("i18next", data, { en });
   assert.equal(same.data, data);
   assert.deepEqual(Object.keys(same.reasons), ["files_one", "files_other"]);
-  assert.match(same.reasons.files_one, /^is a string of its own here and a form of the plural files in the file\. Delete one of the two$/);
+  assert.match(same.reasons.files_one, /^is a string of its own here and has the name of a form of the plural files\. Delete one of the two$/);
   const edited = await write("i18next", data, { en: { ...en, files: en.files.replace("files}", "documents}") } });
   assert.equal(edited.data, replaced(data, "{{count}} files", "{{count}} documents"));
   assert.deepEqual(JSON.parse((await write("i18next", null, { en })).data), { hi: "Hi", files_one: "{{count}} file", files_other: "{{count}} files" });
@@ -193,6 +193,36 @@ test("i18next: a plural and strings with the names of its forms do not get in ea
   // a form that stands alone in the file is there once
   const alone = await write("i18next", '{"files_one":"mine"}', { en: { files } });
   assert.deepEqual([alone.data, Object.keys(alone.reasons)], ['{"files_one":"mine"}', ["files"]]);
+});
+
+test("i18next and Rails: a plural without a text in a language leaves the strings with the names of its forms", async () => {
+  const files = "{count, plural, one {{count} file} other {{count} files}}";
+  const de = '{\n  "files_one": "{{count}} Datei",\n  "files_other": "{{count}} Dateien",\n  "hi": "Hallo"\n}\n';
+  const texts = { en: { files, files_one: "{{count}} file", files_other: "{{count}} files", hi: "Hi" }, de: { files_one: "{{count}} Datei", files_other: "{{count}} Dateien", hi: "Hallo" } };
+  assert.deepEqual(await write("i18next", de, texts, ["de"]), { data: de, leftOut: [], total: 3, reasons: {} });
+  assert.deepEqual(JSON.parse((await write("i18next", null, texts, ["de"])).data), texts.de);
+  const one = '{\n  "item_other": "Mục",\n  "item_title": "Tiêu đề"\n}\n';
+  assert.equal((await write("i18next", one, { en: { item: "{count, plural, one {An item} other {Items}}", item_other: "Items", item_title: "Title" }, vi: { item_other: "Mục", item_title: "Tiêu đề" } }, ["vi"])).data, one);
+  const rails = 'de:\n  files:\n    one: "Datei"\n    other: "Dateien"\n';
+  assert.equal((await write("rails-yaml", rails, { en: { files, "files.one": "a file", "files.other": "files" }, de: { "files.one": "Datei", "files.other": "Dateien" } }, ["de"])).data, rails);
+});
+
+test("i18next: what the first file says stays in the second one", async () => {
+  // i18next shows cart_zero for the number 0, and read again it would be a form of the plural
+  const cart = { cart: "{count, plural, one {# item} other {# items}}", cart_zero: "Your cart is empty" };
+  const empty = await write("i18next", '{"cart_zero":"Your cart is empty"}', { en: cart });
+  assert.deepEqual([empty.data, empty.reasons], ['{"cart_zero":"Your cart is empty"}', { cart: "is a plural, and its form cart_zero is a string of its own in the file" }]);
+  // the forms of a plural keep their names beside keys that begin with one
+  const { data } = await write("i18next", null, { en: { files: "{count, plural, one {A file} other {Files}}", "files_one.title": "Title" } });
+  assert.deepEqual(JSON.parse(data), { files_one: "A file", files_other: "Files", "files_one.title": "Title" });
+  // a place in a list takes a text or a group
+  const list = await write("i18next", '{"l": [null, "A"]}', { en: { "l[0]": "First", "l[0].f": "Below", "l[1]": "A" } });
+  assert.deepEqual([JSON.parse(list.data), Object.keys(list.reasons)], [{ l: ["First", "A"] }, ["l[0].f"]]);
+  // Latvian says "zero" for 10 as well
+  const none = { en: { files: "{count, plural, =0 {None} one {# file} other {# files}}" }, lv: { files: "{count, plural, =0 {Nav} zero {# failu} one {# fails} other {# faili}}" }, ar: { files: "{count, plural, =0 {None} other {#}}" } };
+  assert.match((await write("i18next", null, none, ["lv"])).reasons.files, /=0/);
+  assert.equal(JSON.parse((await write("i18next", null, none, ["en"])).data).files_zero, "None");
+  assert.equal(JSON.parse((await write("i18next", null, none, ["ar"])).data).files_zero, "None");
 });
 
 // ---------- YAML ----------

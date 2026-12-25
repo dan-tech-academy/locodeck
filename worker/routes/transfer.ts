@@ -35,10 +35,11 @@ import {
 } from "../plans.ts";
 import { namesOutOfUse } from "../deletion.ts";
 import { formatOfFile } from "../formats/detect.ts";
-import { FORMAT_IDS, fileFormat, fromBase64, hasOwnWords, sameInFile, toBase64 } from "../formats/index.ts";
-import type { FileData, FileFormat, FileStrings, ProjectString, Written } from "../formats/index.ts";
+import { FORMAT_IDS, fileFormat, fromBase64, hasOwnWords, mayBePlurals, sameInFile, toBase64 } from "../formats/index.ts";
+import type { FileData, FileFormat, FileStrings, IsPlural, ProjectString, Written } from "../formats/index.ts";
 import { checkDepth } from "../formats/json.ts";
 import { sameTag } from "../formats/types.ts";
+import { hasCases } from "../mobile/shared.ts";
 import { findNames, keysWhere, namesField, parseStates, type KeyFilter, type State } from "../filters.ts";
 import { checkTagRoom, parseTagFilter, tagsField } from "../key-tags.ts";
 import { approvedFor } from "../memory/fill.ts";
@@ -117,6 +118,7 @@ async function asStored<T extends { namespace: string; key: string; text: string
   entries: T[],
   language: { id: string; tag: string },
   base: string,
+  isPlural?: IsPlural,
 ): Promise<T[]> {
   // without a placeholder or a plural there is one way to say it
   const names = hasOwnWords(format) ? entries.filter(({ text }) => /[{%]/.test(text)) : [];
@@ -130,8 +132,28 @@ async function asStored<T extends { namespace: string; key: string; text: string
   const inFile = new Map(names.map(({ key, text }) => [key, text]));
   const others = new Map(results.filter(({ key, text }) => text !== inFile.get(key)).map(({ key, text }) => [key, text]));
   if (!others.size) return entries;
-  const same = await sameInFile(format, data, file, others, language.tag, base);
+  const same = await sameInFile(format, data, file, others, language.tag, base, isPlural);
   return entries.map((entry) => (same.has(entry.key) ? { ...entry, text: others.get(entry.key)! } : entry));
+}
+
+// The file as the project knows it. One form alone, files_other, is the plural `files` where the project has that
+// plural and no string files_other.
+async function readFile(db: D1Database, projectId: string, namespace: string, format: FileFormat, data: FileData, language: string, base: { id: string; tag: string }): Promise<{ file: FileStrings; isPlural?: IsPlural }> {
+  const file = await format.read(data, language, base.tag);
+  const names = mayBePlurals(format, file);
+  const plurals = new Set<string>();
+  for (let i = 0; i < names.length; i += 5000) {
+    const { results } = await sql`SELECT k.key, t.text FROM json_each(${JSON.stringify(names.slice(i, i + 5000))}) j
+        CROSS JOIN keys k ON k.project_id = ${projectId} AND k.namespace = ${namespace} AND k.key = j.value
+        CROSS JOIN translations t ON t.key_id = k.id AND t.language_id = ${base.id}
+        WHERE NOT EXISTS (SELECT 1 FROM keys o WHERE o.project_id = k.project_id AND o.namespace = k.namespace AND o.key = k.key || '_other')`
+      .on(db)
+      .all<{ key: string; text: string }>();
+    for (const { key, text } of results) if (hasCases(text)) plurals.add(key);
+  }
+  if (!plurals.size) return { file };
+  const isPlural = (key: string) => plurals.has(key);
+  return { file: await format.read(data, language, base.tag, isPlural), isPlural };
 }
 
 transferRoutes.post("/:slug/import", async (c) => {
@@ -164,7 +186,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   const base = lang.is_base === 1 ? lang : await getBaseLanguage(c.env.DB, project.id);
   // A file has strings that belong to the app alone, or that nobody has translated yet: those are named, and
   // the rest goes in. Some formats go in as a whole or not at all (worker/formats/index.ts).
-  const file = await format.read(data, lang.tag, base.tag);
+  const { file, isPlural } = await readFile(c.env.DB, project.id, namespace, format, data, lang.tag, base);
 
   const byName = new Map<string, FileStrings["entries"][number] & { namespace: string }>();
   for (const e of file.entries) {
@@ -178,7 +200,7 @@ transferRoutes.post("/:slug/import", async (c) => {
   if (offset === null && all.length > IMPORT_MAX) {
     throw err(400, "validation", `Too many entries in one request (max ${IMPORT_MAX}); split the file and import in chunks, or send offset and import it part by part`);
   }
-  const entries = await asStored(c.env.DB, project, format, data, file, all.slice(offset ?? 0, (offset ?? 0) + IMPORT_MAX), lang, base.tag);
+  const entries = await asStored(c.env.DB, project, format, data, file, all.slice(offset ?? 0, (offset ?? 0) + IMPORT_MAX), lang, base.tag, isPlural);
 
   // Whoever may not edit the project writes to the strings that are there, and leaves what describes them.
   const edits = may(project.access, "edit");
