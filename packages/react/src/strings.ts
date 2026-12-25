@@ -19,10 +19,16 @@ export function addressesOf(from: string, file: string): string[] {
   return paths.map((path) => `${from.replace(/\/+$/, "")}/${path.split("/").map(encodeURIComponent).join("/")}.json`);
 }
 
+// Longer than any tag in use
+const MOST_LETTERS = 35;
+const MOST_PARTS = 5;
+
 // The languages a text is looked for in: vi-VN, then vi, then those to fall back to.
 export function chainOf(language: string, fallback: string | readonly string[] = []): string[] {
   const all = [language, ...(typeof fallback === "string" ? [fallback] : fallback)].flatMap((tag) => {
     const parts = tag.split("-");
+    // Each part is a file to ask for, and whoever opens a page can write any number of them into its address.
+    if (tag.length > MOST_LETTERS || parts.length > MOST_PARTS) return [];
     return parts.map((_, i) => parts.slice(0, parts.length - i).join("-"));
   });
   return [...new Set(all)];

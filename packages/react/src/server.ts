@@ -1,9 +1,10 @@
 // For server components, generateMetadata and any other code on a server: no context and no code for the
 // browser. It asks for the strings, since here nobody has them yet.
+import * as React from "react";
 import type { Key, Keys, Namespace } from "./index.ts";
 import { createStore } from "./store.ts";
 import type { Options } from "./store.ts";
-import { addressesOf, chainOf, DEFAULT, fileOf, parseStrings } from "./strings.ts";
+import { addressesOf, chainOf, DEFAULT, fileOf, flat, parseStrings } from "./strings.ts";
 import type { Files, Strings } from "./strings.ts";
 import { translator } from "./translate.ts";
 import type { Translate } from "./translate.ts";
@@ -20,67 +21,118 @@ export type ServerOptions = Omit<Options, "keep"> & {
 // Not every server has it.
 declare const process: { env: Record<string, string | undefined> } | undefined;
 
+// Without strings, the address said that it has none.
 type Kept = { at: number; etag: string | null; strings?: Strings };
 const kept = new Map<string, Kept>();
 // A language can come from the address of a page, so anybody can ask for new ones without end.
 const MOST_KEPT = 1000;
-// A page does not wait longer than this for its strings
+// A page does not wait longer than this for a file
 const PATIENCE = 5000;
 
-async function request(address: string, revalidate: number): Promise<Strings | undefined> {
+const onNext = () => typeof process !== "undefined" && !!process.env.NEXT_RUNTIME;
+// The App Router of Next.js keeps answers itself, and has to see each request to know how long a page is
+// good for. Its pages router keeps none. In the first one React comes without effects. Where this package
+// is not bundled it has them, but then the fetch of Next.js is there.
+const inAppRouter = () => onNext() && (!("useEffect" in React) || "__nextPatched" in fetch);
+
+// To Next.js, a page that reads Date.now() is another one each time. This clock does not count as that.
+const now = () => (onNext() ? performance.timeOrigin + performance.now() : Date.now());
+
+function fresh(address: string, revalidate: number): Kept | undefined {
   const last = kept.get(address);
-  // Next.js keeps answers itself, and has to see each request to know how long a page is good for
-  const next = typeof process !== "undefined" && !!process.env.NEXT_RUNTIME;
-  if (!next && last && Date.now() - last.at < revalidate * 1000) return last.strings;
+  return last && now() - last.at < revalidate * 1000 ? last : undefined;
+}
+
+function keep(address: string, answer: Kept) {
+  // languages that somebody made up go first
+  if (kept.size >= MOST_KEPT) for (const [other, { strings }] of kept) if (!strings) kept.delete(other);
+  if (kept.size >= MOST_KEPT) kept.clear();
+  kept.set(address, answer);
+}
+
+// The strings at an address, or undefined when it has none. An error when it did not say.
+async function request(address: string, revalidate: number): Promise<Strings | undefined> {
+  const inApp = inAppRouter();
+  const known = fresh(address, revalidate);
+  // that a file is not there is the one answer that Next.js does not keep
+  if (known && !(inApp && known.strings)) return known.strings;
+
+  const last = kept.get(address);
+  const load = async (): Promise<Kept> => {
+    const headers: Record<string, string> = !inApp && last?.etag ? { "if-none-match": last.etag } : {};
+    // The signal ends the connection too. With one, Next.js would ask again for each part of a page.
+    const answer = await fetch(address, { headers, ...(onNext() ? { next: { revalidate } } : { signal: AbortSignal.timeout(PATIENCE) }) } as RequestInit);
+    if (answer.status === 304 && last) return { ...last, at: now() };
+    if (answer.status === 404) return { at: now(), etag: null };
+    if (!answer.ok) throw new Error(`status ${answer.status}`);
+    const strings = parseStrings(await answer.text());
+    return { at: now(), etag: answer.headers.get("etag"), strings };
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("no answer")), PATIENCE);
+  });
   try {
-    const headers: Record<string, string> = !next && last?.etag ? { "if-none-match": last.etag } : {};
-    const answer = await Promise.race([
-      fetch(address, { headers, ...(next && { next: { revalidate } }) } as RequestInit),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("no answer")), PATIENCE);
-      }),
-    ]);
-    if (answer.status === 304 && last) {
-      last.at = Date.now();
-      return last.strings;
-    }
-    if (!answer.ok && answer.status !== 404) throw new Error(`status ${answer.status}`);
-    const strings = answer.ok ? parseStrings(await answer.text()) : undefined;
-    if (kept.size >= MOST_KEPT) kept.clear();
-    // Next.js takes a look at the clock for something that makes a page different each time
-    kept.set(address, { at: next ? 0 : Date.now(), etag: answer.headers.get("etag"), strings });
-    return strings;
-  } catch (error) {
-    if (last) return last.strings;
-    throw error;
+    const answer = await Promise.race([load(), late]);
+    keep(address, answer);
+    return answer.strings;
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** The newest strings of a language and of those it falls back to, for `<Locodeck strings={…}>`. */
+/**
+ * The newest strings of a language and of those it falls back to, for `<Locodeck strings={…}>`. It throws
+ * when the address does not answer and there is no text in any other place. Next.js then keeps the page it
+ * has, and a build fails, where both would store a page without its texts.
+ */
 export async function getStrings(options: ServerOptions & { namespaces?: readonly string[] }): Promise<Files> {
   const { from, language, fallback, strings = {}, namespaces = [DEFAULT], revalidate = 60, onError } = options;
-  const files = namespaces.flatMap((namespace) => chainOf(language, fallback).map((tag) => fileOf(namespace, tag)));
-  const found = await Promise.all(
-    files.map(async (file): Promise<[string, Strings | undefined]> => {
-      const own = Object.hasOwn(strings, file) ? strings[file] : undefined;
-      if (!from) return [file, own];
-      try {
-        for (const address of addressesOf(from, file)) {
-          const answer = await request(address, revalidate);
-          if (answer) return [file, answer];
-        }
-      } catch (error) {
-        const message = `The strings of ${file} did not come from ${from}: ${(error as Error).message}`;
-        if (onError) onError(new Error(message));
-        else console.warn(`[locodeck] ${message}`);
+  const languages = chainOf(language, fallback);
+
+  const load = async (file: string): Promise<{ newest?: Strings; failed?: string }> => {
+    const addresses = from ? addressesOf(from, file) : [];
+    try {
+      for (const address of addresses) {
+        const newest = await request(address, revalidate);
+        if (newest) return { newest };
       }
-      return [file, own];
+      return {};
+    } catch (error) {
+      const newest = addresses.map((address) => kept.get(address)?.strings).find(Boolean);
+      if (newest) return { newest };
+      const failed = `The strings of ${file} did not come from ${from}: ${(error as Error).message}`;
+      if (onError) onError(new Error(failed));
+      else console.warn(`[locodeck] ${failed}`);
+      return { failed };
+    }
+  };
+
+  // Next.js keeps a page for good when it saw no request for it, so there always is one.
+  const all = from ? namespaces.flatMap((namespace) => languages.flatMap((tag) => addressesOf(from, fileOf(namespace, tag)))) : [];
+  const known = all.map((address) => fresh(address, revalidate));
+  if (inAppRouter() && known.every((last) => last && !last.strings)) kept.delete(all[0]);
+
+  const found = await Promise.all(
+    namespaces.map(async (namespace) => {
+      const files = await Promise.all(
+        languages.map(async (tag) => {
+          const file = fileOf(namespace, tag);
+          return { file, own: Object.hasOwn(strings, file) ? strings[file] : undefined, ...(await load(file)) };
+        }),
+      );
+      const failed = files.find((file) => file.failed)?.failed;
+      if (failed && !files.some(({ own, newest }) => flat(own ?? {}).size || flat(newest ?? {}).size)) {
+        throw new Error(`${failed}. Pass the strings of your app as \`strings\`, and they show when this happens.`);
+      }
+      return files.flatMap(({ file, own, newest }): [string, Strings][] => {
+        // the app can have texts that the address does not have yet
+        const both = own && newest ? Object.fromEntries([...flat(own), ...flat(newest)]) : (newest ?? own);
+        return both ? [[file, both]] : [];
+      });
     }),
   );
-  return Object.fromEntries(found.filter((entry): entry is [string, Strings] => !!entry[1]));
+  return Object.fromEntries(found.flat());
 }
 
 /** `t` for a server component or `generateMetadata`: `const t = await getT({ from, language })` */
