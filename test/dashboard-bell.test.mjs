@@ -111,6 +111,37 @@ test("one line or all of them are marked as read, and a mark that fails comes of
   await s.close();
 });
 
+test("all as read is what the list shows: what came meanwhile stays unread and comes into the list", { skip: SKIP, timeout: 60_000 }, async () => {
+  const { world, linh, name } = await told();
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  await number(s, 3);
+  await bell(s).click();
+  await line(s, "named you").waitFor();
+  await say(world, world.owner, { namespace: "default", key: "home.buy", language: "vi", text: `@${name} urgent`, mentions: [linh.id] });
+  await s.page.getByRole("button", { name: "Mark all as read" }).click();
+  await line(s, "urgent").waitFor();
+  assert.equal(await number(s, 1), "Notifications, 1 unread");
+  assert.deepEqual(await s.page.locator(".news").evaluateAll((all) => all.map((n) => n.classList.contains("is-new"))), [false, true, false, false]);
+  assert.deepEqual((await inbox(linh)).data.filter((n) => !n.read_at).map((n) => n.text), [`@${name} urgent`]);
+  await s.page.getByRole("button", { name: "Mark all as read" }).click();
+  assert.equal(await number(s, 0), "Notifications");
+  assert.equal((await until(() => inbox(linh), (r) => r.unread === 0)).unread, 0);
+  await s.close();
+});
+
+test("a list with nothing but texts that wait is marked as read too", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TEXTS);
+  const linh = await world.join("Linh", "translate", ["vi"]);
+  const s = await open(linh, world.slug, "/translations?langs=vi");
+  await number(s, 1);
+  await bell(s).click();
+  await line(s, "to translate").waitFor();
+  await s.page.getByRole("button", { name: "Mark all as read" }).click();
+  assert.equal(await number(s, 0), "Notifications");
+  assert.equal((await until(() => inbox(linh), (r) => r.unread === 0)).unread, 0);
+  await s.close();
+});
+
 test("older lines come on asking, and a list that did not load is asked for again", { skip: SKIP, timeout: 60_000 }, async () => {
   const { world, linh } = await told();
   let broken = true;
