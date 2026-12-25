@@ -126,8 +126,15 @@ function runSuites(names, env, { oneByOne = false } = {}) {
   return t.status ?? 1;
 }
 
-// waits for a stopped server to exit, at most a few seconds
-const stopped = (server) => Promise.race([server.stop(), delay(10_000)]);
+// waits for a stopped server to exit and to leave its port, at most a few seconds
+async function stopped(server) {
+  await Promise.race([server.stop(), delay(10_000)]);
+  for (let i = 0; i < 40; i++) {
+    const answers = await fetch(`${server.base}/v1/health`).then((res) => res.body.cancel().then(() => true), () => false);
+    if (!answers) return;
+    await delay(250);
+  }
+}
 
 // `npm test -- team seats` runs these suites alone, on the servers they need; without names, every suite.
 const wanted = process.argv.slice(2);
@@ -141,18 +148,17 @@ const chosen = (groups) =>
 // handles just then fails; so they run one by one, and with them the ones that open the dashboard in a
 // browser. The limits suite fills the instance-wide daily counters (machine translation characters, rows
 // written), which would fail the calls of the other suites, so it runs after them. The writes suite adds
-// triggers to the database; it runs last, so no other suite's writes meet them. These need no server:
+// triggers to the database; it runs last, so no other suite's writes meet them. Each group has a server and a
+// database of its own, since all suites together write more rows than an instance may in a day. These need no server:
 // auto-translate, checks-api, context-api, dashboard, file-formats, formats, icu, memory-api, memory-core, mobile-formats, near,
 // pages, pictures, proofread, qa, status, translate, turnstile.
 const parallel = ["api", "auto-translate", "bulk", "checks-api", "cli", "cli-checks", "cli-formats", "cli-comments", "cli-strings", "comments", "context-api", "dashboard", "file-formats", "format-routes", "formats", "icu", "mcp", "memory-api", "memory-core", "mobile-files", "mobile-formats", "near", "openapi", "page-routes", "pages", "pictures", "proofread", "qa", "rights", "site", "status", "sync", "tags", "translate", "trash", "turnstile"];
 const runs = chosen([parallel, ["account", "core", "dashboard-bell", "dashboard-checks", "dashboard-comments", "dashboard-files", "dashboard-memory", "dashboard-people", "dashboard-strings", "device", "notifications", "oauth", "sign-in", "sign-in-page", "team"], ["limits"], ["writes"]]);
 let status = 0;
-const dev = runs.length ? startServer({ port: PORT, state: STATE, vars: VARS }) : null;
-if (dev) {
+for (const names of runs) {
+  const dev = startServer({ port: PORT, state: STATE, vars: VARS });
   await waitReady(dev);
   console.log("dev server ready, running tests");
-}
-for (const names of runs) {
   // the state path lets tests adjust the local database (wrangler d1 execute), e.g. to age a row, and
   // the log lets them find the emails the server would have sent
   const env = {
@@ -163,8 +169,8 @@ for (const names of runs) {
   };
   const result = runSuites(names, env, { oneByOne: !parallel.includes(names[0]) });
   status ||= result;
+  await stopped(dev);
 }
-if (dev) await stopped(dev);
 
 // The plans suite sets accounts' plans and balances in the database and runs the hourly cron,
 // which recounts every account's words; the billing and seats suites change plans and seats through
