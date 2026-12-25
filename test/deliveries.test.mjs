@@ -265,6 +265,8 @@ test("what a request may say, and who may ask", async () => {
   for (const [method, path, body] of writes) {
     assert.deepEqual(problem(await p.api(method, `/deliveries${path}`, body, editor.token)), [403, "forbidden"], method + path);
     assert.deepEqual(problem(await p.api(method, `/deliveries${path}`, body, await p.key("read"))), [403, "forbidden"], method + path);
+    // the address would show it what it may not read
+    if (method !== "DELETE") assert.deepEqual(problem(await p.api(method, `/deliveries${path}`, body, await p.key("write"))), [403, "forbidden"], method + path);
     assert.deepEqual(problem(await p.api(method, `/deliveries${path}`, body, (await signUp("delivery-stranger")).token)), [404, "not_found"], method + path);
   }
   for (let i = 1; i < 10; i++) await p.ok("POST", "/deliveries", { name: `D${i}` });
@@ -317,11 +319,29 @@ test("the address asks storage once for each file, and for what is live every te
   assert.equal(await (await serveDelivery(get(`${KEY}/a%20b/vi.json`), at)).text(), '{"b":2}');
 });
 
+test("the index has another tag whenever something else is in it", async () => {
+  const index = async (live, tag) => {
+    const res = await serveDelivery(get(`${KEY}/index.json`, tag && { "if-none-match": tag }), location({ [liveObject(KEY)]: JSON.stringify({ ...LIVE, ...live }) }));
+    return [res.status, res.headers.get("etag")];
+  };
+  const [status, tag] = await index({});
+  assert.equal(status, 200);
+  assert.deepEqual(await index({}, `W/${tag}`), [304, tag]);
+  // the same number with other files, after a publishing that failed at its end
+  const [again, other] = await index({ files: { "vi.json": "ef".repeat(32) } }, tag);
+  assert.deepEqual([again, other !== tag], [200, true]);
+});
+
 test("one address cannot ask without end, and a limiter that is down stops nobody", async () => {
   const client = { "cf-connecting-ip": "192.0.2.1" };
   const asked = [];
   const limited = await serveDelivery(get(`${KEY}/vi.json`, client), { ...location(objects), limiter: { limit: async ({ key }) => (asked.push(key), { success: false }) } });
   assert.deepEqual([limited.status, limited.headers.get("retry-after"), limited.headers.get("cache-control"), asked], [429, "10", "no-store", ["192.0.2.1"]]);
+  // a home has a /64 of IPv6, so its addresses count together
+  for (const address of ["2001:db8:1:2::1", "2001:db8:1:2:aaaa:bbbb:cccc:dddd", "2001:db8:1:3::1"]) {
+    await serveDelivery(get(`${KEY}/vi.json`, { "cf-connecting-ip": address }), { ...location(objects), limiter: { limit: async ({ key }) => (asked.push(key), { success: true }) } });
+  }
+  assert.deepEqual([asked[1] === asked[2], asked[2] === asked[3]], [true, false], asked.join());
   const down = await serveDelivery(get(`${KEY}/vi.json`, client), { ...location(objects), limiter: { limit: async () => Promise.reject(new Error("down")) } });
   assert.equal(down.status, 200);
 });

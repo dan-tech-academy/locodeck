@@ -159,10 +159,12 @@ test("whoever may not manage the project reads them, and a saved key that only r
   assert.ok((await me.text("delivery", "add")).startsWith("made Website: "));
   assert.equal((await editor.json("delivery")).data.length, 1);
   assert.equal((await editor.fails(1, "delivery", "rm", "Website", "--yes")).code, "forbidden");
-  // a key that may only write makes one, though it cannot look at the versions
+  // the address shows the texts, so a key that may only write makes none
   const writer = shell(p, { token: undefined }, { keys: { [p.slug]: await p.key("write") } });
-  assert.match(await writer.text("delivery", "add", "By key"), /\n  anybody can get its files: curl "http.+\/<language>\.json"\n$/);
+  assert.equal((await writer.fails(1, "delivery", "add", "By key")).code, "forbidden");
   assert.equal((await writer.fails(1, "delivery")).code, "forbidden");
+  const both = shell(p, { token: undefined }, { keys: { [p.slug]: await p.key("read,write") } });
+  assert.match(await both.text("delivery", "add", "By key"), /\n  anybody can get its files: curl http\S+\/en\.json\n$/);
 });
 
 test("the sites of a project", async () => {

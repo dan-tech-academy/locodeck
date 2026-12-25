@@ -39,6 +39,8 @@ function originField(body: Record<string, unknown>): string {
 
 siteRoutes.get("/:slug/sites", async (c) => {
   const a = requireScope(signedIn(c), "read");
+  // a key that only reads may stand in a public page, where the list would name the sites that are not public
+  if (a.type === "api_key") requireScope(a, "write");
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   const { results } = await sql`SELECT origin, created_at FROM project_sites WHERE project_id = ${project.id} ORDER BY origin`.on(c.env.DB).all<{ origin: string; created_at: string }>();
   return json({ data: results });

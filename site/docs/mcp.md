@@ -118,7 +118,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 | `list_members` | read | Lists the people of a project and what each can do there |
 | `list_comments` | read | Lists what people asked and answered about the strings: open threads, or closed ones too with `state` |
 | `list_notifications` | read | Lists what is new for you: comments, texts that wait and invites |
-| `list_deliveries` | read | Lists the [public addresses](/docs/delivery) where apps get strings, or shows one with its versions |
+| `list_deliveries` | write | Lists the [public addresses](/docs/delivery) where apps get strings, or shows one with its versions |
 | `create_project` | write | Makes a project. Its ID comes from the name, unless you give one. |
 | `update_project` | write | Renames a project, says what the app is, sets what the memory does and how much each check matters, or turns automatic translation on or off |
 | `update_glossary` | write | Adds, changes and deletes up to 100 glossary terms at once, all of them or none |
@@ -147,7 +147,7 @@ claude mcp add locodeck -- locodeck mcp --project my-app --base-url https://loco
 
 `bulk_update` goes over up to 1,000 keys a call, or fills about 100 texts with AI, which also takes the `translate` scope. When more are left, the answer says how to go on, and all the calls together are one action for `undo_operation`. To delete, and to clear, move or copy over what a filter finds, it takes `confirm: true`. Without that, nothing changes and the agent gets the number of keys to tell you. An agent that names the keys can change up to 5,000 texts a call, which is keys times languages.
 
-`list_trash`, `list_comments` and `search_memory` are not there for a project key that can only read, and `add_comment` and `resolve_comment` take a key that can read and write.
+`list_trash`, `list_comments` and `search_memory` are not there for a project key that can only read, and `add_comment` and `resolve_comment` take a key that can read and write. So do `list_deliveries`, `create_delivery`, `publish_delivery` and `bring_back_version`, since whoever has the address of a delivery can read its texts. A connected app needs both scopes for them too.
 
 `run_qa` with `spelling: true` spends [credits](/docs/plans-and-limits#ai-credits). Its first call reads nothing and says how many texts there are and what they cost, and it goes on with `confirm: true`. A call reads up to 20 texts.
 

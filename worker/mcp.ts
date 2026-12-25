@@ -1137,8 +1137,9 @@ const TOOLS: Tool[] = [
     name: "list_deliveries",
     title: "List deliveries",
     description:
-      "List the deliveries of a project: strings that stand as files at a public address (url), where apps get them without a key. The file of a language is <url>/<language>.<extension>, with the namespace before it unless it is default: <url>/checkout/vi.json. held: an older version (live_version) was brought back and stays until publish_delivery. pending: strings changed since the newest version. missing_strings counts texts that the format cannot hold, with the first of them in missing, and error says why the last publishing failed. With delivery it shows that one with its versions, newest first.",
-    scope: "read",
+      "List the deliveries of a project: strings that stand as files at a public address (url), where apps get them without a key. The file of a language is <url>/<language>.<extension>, with the namespace before it unless it is default: <url>/checkout/vi.json. held: an older version (live_version) was brought back and stays until publish_delivery. pending: strings changed since the newest version. missing_strings counts texts that are left out, with the first of them and the reasons in missing, and error says why the last publishing failed. With delivery it shows that one with its versions, newest first.",
+    scope: "write",
+    readsToo: true,
     annotations: read,
     inputSchema: obj({ project: PROJECT, delivery: { ...DELIVERY, description: "id of a delivery, to see its versions too." } }),
     async run(ctx, a) {
@@ -1154,12 +1155,13 @@ const TOOLS: Tool[] = [
     title: "Create delivery",
     description: `Put strings of a project at a public address of their own, for apps to get without a key, and publish them there at once. Anybody who has the address can read them, so make one when the user asks for it. Without languages, namespaces and tag it has every string. From then on each change is published by itself within a minute, unless automatic is false. A project has at most ${DELIVERIES_MAX}. No tool deletes a delivery or changes it: that takes the CLI (locodeck delivery) or the API.`,
     scope: "write",
+    readsToo: true,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: obj({
       project: PROJECT,
       name: { type: "string", minLength: 1, maxLength: 100, description: 'What people call it, e.g. "iOS app". Default: "Website".' },
       format: { type: "string", enum: DELIVERY_FORMATS, description: "Format of the files, one for each language and namespace. Default: json." },
-      languages: { type: "array", minItems: 1, maxItems: 500, items: { type: "string", minLength: 1, maxLength: 20 }, description: "Only these languages. Default: every one, also later ones." },
+      languages: { type: "array", minItems: 1, maxItems: 500, items: { type: "string", minLength: 1, maxLength: 20 }, description: "Only these languages. Default: every one, also later ones. xliff and apple-xliff files always have the base texts beside the translations, also when the base language is not named here." },
       namespaces: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", minLength: 1, maxLength: 200 }, description: "Only keys of these namespaces. Default: every one, also later ones." },
       tag: { ...TAG_FILTER, maxLength: 1000 },
       state: { type: "string", enum: ["translated,reviewed", "reviewed"], description: "reviewed: only texts that people approved, in the base language too. Default: translated,reviewed, which is every text." },
@@ -1176,6 +1178,7 @@ const TOOLS: Tool[] = [
     description:
       "Publish what the project has now to the address of a delivery, for one that is not published by itself, or that is held at an older version. version stays the same when nothing changed.",
     scope: "write",
+    readsToo: true,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: obj({ project: PROJECT, delivery: DELIVERY }, ["delivery"]),
     async run(ctx, a) {
@@ -1188,6 +1191,7 @@ const TOOLS: Tool[] = [
     description:
       "Show an older version of a delivery at its address again, within a minute. It stays there and no change is published until publish_delivery, so tell the user that. The strings of the project stay as they are. list_deliveries with delivery lists the versions.",
     scope: "write",
+    readsToo: true,
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     inputSchema: obj({ project: PROJECT, delivery: DELIVERY, version: { type: "integer", minimum: 1, description: "Number of the version." } }, ["delivery", "version"]),
     async run(ctx, a) {

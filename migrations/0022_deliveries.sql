@@ -29,15 +29,16 @@ CREATE TABLE deliveries (
   -- Texts that the format cannot hold: the first of them with the reason, as a JSON array, and how many there are
   missing TEXT NOT NULL DEFAULT '[]',
   missing_strings INTEGER NOT NULL DEFAULT 0,
-  -- until when somebody is at work on it, and why the last attempt failed
+  -- until when somebody is at work on it, when somebody last began to build it, and why the last attempt failed
   claimed_until TEXT,
+  tried_at TEXT,
   error TEXT,
   created_at TEXT NOT NULL,
   created_by TEXT
 );
 CREATE INDEX idx_deliveries_project ON deliveries(project_id, created_at);
--- those that the job of each minute has something to do for
-CREATE INDEX idx_deliveries_due ON deliveries(claimed_until) WHERE automatic = 1 AND live = version AND changes > built;
+-- those that the job of each minute has something to do for, the one that waits the longest first
+CREATE INDEX idx_deliveries_due ON deliveries(tried_at) WHERE automatic = 1 AND live = version AND changes > built;
 
 CREATE TABLE delivery_versions (
   delivery_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
@@ -57,12 +58,15 @@ CREATE TABLE delivery_versions (
 ) WITHOUT ROWID;
 
 -- The files in storage, by their hash. `last` is the last version that has the file, NULL while the newest does.
+-- 0 is one that no version has yet: it went up for the next one. -1 is one that is on its way out of storage.
 CREATE TABLE delivery_files (
   delivery_id TEXT NOT NULL REFERENCES deliveries(id) ON DELETE CASCADE,
   hash TEXT NOT NULL,
   last INTEGER,
   PRIMARY KEY (delivery_id, hash)
 ) WITHOUT ROWID;
+-- those that the hourly job takes away
+CREATE INDEX idx_delivery_files_unused ON delivery_files(delivery_id) WHERE last <= 0;
 
 -- Addresses that are gone, and deliveries whose files are still in storage; `id` is NULL where only the address went
 CREATE TABLE deleted_deliveries (

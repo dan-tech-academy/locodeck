@@ -82,6 +82,7 @@ An error has a matching HTTP status and always this shape. `details` is there wh
 |---|---|---|
 | 400 | `validation` | Fix the request. `details.field` often names the field. |
 | 400 | `too_large` | The delivery is larger than it [may be](/docs/delivery#limits). Make two of it. |
+| 400 | `would_be_empty` | The change would leave the [delivery](/docs/delivery) without any text. Publish it if you mean that. |
 | 401 | `unauthorized` | The token is missing, wrong or revoked, or a member who made it has left the project |
 | 402 | `plan_limit` | The owner's [plan](/docs/plans-and-limits#what-happens-at-a-plan-limit) has no room for this |
 | 403 | `forbidden`, `seat_suspended` | The token may not do this. When a right is missing, `details.permission` names the one it takes, and `details.language` the language it is missing in. |
@@ -329,10 +330,10 @@ curl -X POST "$API/deliveries" -H "Authorization: Bearer $KEY" \
 ```
 
 - The files are at `url` in the answer: `<url>/vi.json`, without a token.
-- Changing deliveries and sites takes the right to manage, and `write` with a project API key.
-- `held` says that an older version was brought back, `pending` that something changed since the newest one, and `error` why the last publishing by itself failed. `missing_strings` counts the texts that the format cannot hold.
+- Changing deliveries and sites takes the right to manage. A project API key needs `read` and `write` to list, make, change and publish deliveries, since the address shows the texts, and to list sites. `read` is enough for the versions, and `write` to delete a delivery and to add or remove a site.
+- `held` says that an older version was brought back, `pending` that something changed since the newest one, and `error` why the last publishing by itself failed. `missing_strings` counts the texts that were [left out](/docs/delivery#formats).
 - While somebody else publishes the same delivery, a call waits for up to 10 seconds and then answers 409 `conflict`. Try again.
-- When a change makes a delivery too large, the answer is 400 `too_large`. The new settings are kept, and the address shows what it did before.
+- When a change makes a delivery too large, the answer is 400 `too_large`, and 400 `would_be_empty` when no text would be left. The new settings are kept, and the address shows what it did before.
 
 ## Screenshots
 

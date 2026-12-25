@@ -3595,16 +3595,16 @@ commands.delivery = async ({ flags, positional, jsonMode }) => {
   const project = resolveProject(flags, jsonMode);
   await requireInstanceVersion(DELIVERY_VERSION, "delivery", { baseUrl, jsonMode });
   const path = `/v1/projects/${encodeURIComponent(project)}/deliveries`;
-  // a saved key that only reads makes none, and the login takes its place
+  // it takes a key that reads and writes, as the address shows the texts; the login takes the place of a saved one that may not
   const ask = async (method, rest = "", body) => (await callAs(auth, method, `${path}${rest}`, { baseUrl, jsonMode, body })).res;
 
   if (sub === "add") {
     const { res: made, token } = await callAs(auth, "POST", path, { baseUrl, jsonMode, body: { name: given[0], ...body } });
     if (jsonMode) return out(made, jsonMode);
     printDelivery(made, "made ");
-    // the first version names its files; a key that may only write does not see it
-    const versions = await call("GET", `${path}/${encodeURIComponent(made.id)}/versions`, { token, baseUrl, jsonMode, allow: [403] });
-    const files = versions?.data[0]?.changed ?? [];
+    // the first version names its files
+    const versions = await call("GET", `${path}/${encodeURIComponent(made.id)}/versions`, { token, baseUrl, jsonMode });
+    const files = versions.data[0]?.changed ?? [];
     const file = files.find((name) => !name.includes("/")) ?? files[0];
     const place = file ? file.split("/").map(encodeURIComponent).join("/") : `<language>.${made.extension}`;
     process.stdout.write(`  anybody can get its files: curl ${inShell(`${plainLine(made.url)}/${place}`)}\n`);
@@ -4002,7 +4002,8 @@ commands:
   delivery [list]                                    the strings at a public address, where an app gets them without a key
   delivery add [name]                                make one of every translated and reviewed text; for less, or in another way:
     [--format json] [--lang vi,ja] [--namespace web] [--tag <tags>] [--state reviewed] [--manual]
-                                                     --manual publishes it when you say so, not with each change
+                                                     --manual publishes it when you say so, not with each change;
+                                                     xliff always has the base texts too, also when --lang leaves them out
   delivery set <delivery> [the same] [--name n]      change it; --lang all, --namespace all or --tag all takes that limit away
     --automatic | --new-address [--yes]              publish each change again, or give it another address and end the old one
   delivery publish [delivery]                        publish what the project has now

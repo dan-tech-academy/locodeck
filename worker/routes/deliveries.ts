@@ -5,7 +5,7 @@ import { Hono } from "hono";
 import { requireScope, type Actor } from "../auth.ts";
 import { actorLabel, actorView, getLanguages, getProjectForActor, type Project } from "../core.ts";
 import { VERSIONS_KEPT, deleteNotedDeliveries, forgetDeliveries } from "../delivery/clean.ts";
-import { bringBack, publish, withDelivery, type Delivery, type Missing } from "../delivery/publish.ts";
+import { bringBack, change, publish, withDelivery, type Delivery, type Missing } from "../delivery/publish.ts";
 import { parseStates, type State } from "../filters.ts";
 import { FORMAT_IDS, fileFormat, type FormatId } from "../formats/index.ts";
 import { parseTagFilter } from "../key-tags.ts";
@@ -66,7 +66,11 @@ async function chosen(db: D1Database, project: Project, body: Body): Promise<Cho
     parseTagFilter(tag);
     set.tag = tag || null;
   }
-  if (body.state !== undefined) set.state = (parseStates(optString(body, "state", 100)).filter((state) => state !== "untranslated").sort().reverse().join(",") || DEFAULT_STATES.join(",")) as string;
+  if (body.state !== undefined) {
+    const states = parseStates(optString(body, "state", 100));
+    if (states.includes("untranslated")) throw err(400, "validation", `state must be one of: ${DEFAULT_STATES.join(", ")}`, { field: "state" });
+    set.state = states.sort().reverse().join(",") || DEFAULT_STATES.join(",");
+  }
   if (body.automatic !== undefined) set.automatic = optBoolean(body, "automatic", true) ? 1 : 0;
   return set;
 }
@@ -130,15 +134,19 @@ async function deliveryOf(db: D1Database, project: Project, id: string): Promise
 
 // ---------- routes ----------
 
+// The texts of the project stand at an address, so whoever makes one, changes it or hears of it has to be allowed
+// to read them. A key that only reads hears of none: it may stand in a public page, for every visitor to use.
+const requireReadAndWrite = (a: Actor): Actor => requireScope(requireScope(a, "write"), "read");
+
 deliveryRoutes.get("/:slug/deliveries", async (c) => {
-  const a = requireScope(actor(c), "read");
+  const a = requireReadAndWrite(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug"));
   return json({ data: await viewsOf(c.env.DB, originOf(c.env, c.req.url), project.id, sql`true`) });
 });
 
 // Everything but reading is for whoever manages the project: what is published is public.
-async function managed(c: { env: Bindings; get: (k: string) => unknown; req: { param: (name: string) => string | undefined } }) {
-  const a = requireScope(actor(c), "write");
+async function managed(c: { env: Bindings; get: (k: string) => unknown; req: { param: (name: string) => string | undefined } }, withScope = requireReadAndWrite) {
+  const a = withScope(actor(c));
   const project = await getProjectForActor(c.env, a, c.req.param("slug")!);
   requirePermission(project, "manage");
   if (!c.env.SCREENSHOTS) throw err(503, "storage_unavailable", "R2 binding is not configured");
@@ -171,11 +179,14 @@ deliveryRoutes.post("/:slug/deliveries", async (c) => {
 
 type Ctx = { env: Bindings; readonly executionCtx: { waitUntil(work: Promise<unknown>): void } };
 
-async function publishNow(c: Ctx, project: Project, id: string, a: Actor): Promise<{ strings: number }> {
+async function publishNow(c: Ctx, project: Project, id: string, a: Actor, how: { mayBeEmpty?: boolean } = {}): Promise<{ strings: number }> {
   const db = c.env.DB;
-  const before = await sql`SELECT version, live FROM deliveries WHERE id = ${id}`.on(db).first<{ version: number; live: number }>();
-  const { version, live, name } = await withDelivery(db, id, (delivery) => publish(c.env, delivery, actorLabel(a)));
-  if (before && (before.version !== version || before.live !== live)) fireWebhooks(c.executionCtx, c.env, project, "delivery.published", { id, name, version });
+  const { version, name, isNew } = await withDelivery(db, id, async (delivery) => {
+    const { version, live } = delivery;
+    const after = await publish(c.env, delivery, actorLabel(a), how);
+    return { ...after, isNew: after.version !== version || after.live !== live };
+  });
+  if (isNew) fireWebhooks(c.executionCtx, c.env, project, "delivery.published", { id, name, version });
   const row = await sql`SELECT strings FROM delivery_versions WHERE delivery_id = ${id} AND number = ${version}`.on(db).first<{ strings: number }>();
   return { strings: row?.strings ?? 0 };
 }
@@ -191,27 +202,23 @@ deliveryRoutes.patch("/:slug/deliveries/:id", async (c) => {
     const next = { ...delivery, ...set };
     // everything but the name and whether it goes out by itself makes other files
     const isOther = (["format", "languages", "namespaces", "tag", "state"] as const).some((column) => next[column] !== delivery[column]);
-    const key = newAddress ? newKey() : delivery.key;
-    const statements = [
-      ...(newAddress ? [sql`INSERT INTO deleted_deliveries (key, id) VALUES (${delivery.key}, NULL)`] : []),
-      sql`UPDATE deliveries SET name = ${next.name}, format = ${next.format}, languages = ${next.languages}, namespaces = ${next.namespaces}, tag = ${next.tag},
-        state = ${next.state}, automatic = ${next.automatic}, key = ${key}, changes = changes + ${isOther ? 1 : 0} WHERE id = ${id}`,
-    ];
-    await db.batch(statements.map((statement) => statement.on(db)));
-    // The new address shows what the old one did, also where that is an older version.
-    if (newAddress) await bringBack(c.env, Object.assign(delivery, { key }), delivery.live);
+    const columns = sql`name = ${next.name}, format = ${next.format}, languages = ${next.languages}, namespaces = ${next.namespaces}, tag = ${next.tag},
+      state = ${next.state}, automatic = ${next.automatic}, changes = changes + ${isOther ? 1 : 0}`;
+    await change(c.env, delivery, columns, newAddress ? newKey() : null);
   });
   const row = await deliveryOf(db, project, id);
   if (newAddress) await deleteNotedDeliveries(c.env);
   if (row.automatic && row.live === row.version && row.changes > row.built) {
-    const { strings } = await publishNow(c, project, id, a);
+    // A tag that no key has is mistyped more often than meant. The change stays, and so does the version at the
+    // address, until somebody publishes.
+    const { strings } = await publishNow(c, project, id, a, { mayBeEmpty: false });
     await chargeWork(c, workUnits.imported(strings));
   }
   return json((await viewsOf(db, originOf(c.env, c.req.url), project.id, sql`d.id = ${id}`))[0]);
 });
 
 deliveryRoutes.delete("/:slug/deliveries/:id", async (c) => {
-  const { project } = await managed(c);
+  const { project } = await managed(c, (a) => requireScope(a, "write"));
   const db = c.env.DB;
   const { id } = await deliveryOf(db, project, c.req.param("id"));
   await db.batch(forgetDeliveries(sql`id = ${id}`).map((statement) => statement.on(db)));
@@ -259,7 +266,7 @@ deliveryRoutes.post("/:slug/deliveries/:id/versions/:version/live", async (c) =>
   const { id } = await deliveryOf(db, project, c.req.param("id"));
   const version = Number(c.req.param("version"));
   if (!Number.isSafeInteger(version) || version < 1) throw err(400, "validation", "version must be the number of a version", { field: "version" });
-  const { name } = await withDelivery(db, id, (delivery) => bringBack(c.env, delivery, version));
-  fireWebhooks(c.executionCtx, c.env, project, "delivery.published", { id, name, version });
+  const { name, isNew } = await withDelivery(db, id, async (delivery) => ({ isNew: delivery.live !== version, ...(await bringBack(c.env, delivery, version)) }));
+  if (isNew) fireWebhooks(c.executionCtx, c.env, project, "delivery.published", { id, name, version });
   return json((await viewsOf(db, originOf(c.env, c.req.url), project.id, sql`d.id = ${id}`))[0]);
 });

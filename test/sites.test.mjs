@@ -20,6 +20,9 @@ test("a project has a list of its sites", async () => {
   }
   const editor = await join(owner, p, "sites-editor", "edit");
   assert.equal((await p.ok("GET", "/sites", undefined, editor.token)).data.length, 2);
+  // a key in a public page does not tell its visitors where the project is tried out
+  assert.deepEqual(problem(await p.api("GET", "/sites", undefined, await p.key("read"))), [403, "forbidden"]);
+  assert.equal((await p.ok("GET", "/sites", undefined, await p.key("read,write"))).data.length, 2);
   assert.deepEqual(problem(await p.api("POST", "/sites", { origin: "https://b.example" }, editor.token)), [403, "forbidden"]);
   assert.deepEqual(problem(await p.api("DELETE", `/sites?origin=${encodeURIComponent(SITE)}`, undefined, editor.token)), [403, "forbidden"]);
   assert.deepEqual(await p.ok("DELETE", `/sites?origin=${encodeURIComponent(SITE)}`), { ok: true });

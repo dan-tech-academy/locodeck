@@ -3,7 +3,7 @@
 // translation by AI, an action on many strings and taking it back all write the same tables.
 import { sql } from "../sql.ts";
 import type { Bindings } from "../types.ts";
-import { fireWebhooks, type ExecutionCtxLike } from "../webhooks.ts";
+import type { ExecutionCtxLike } from "../webhooks.ts";
 import { publishDue } from "./publish.ts";
 
 // What a file of a delivery is made of
@@ -60,12 +60,10 @@ class DeliveryWatch {
         .on(this.bindings.DB)
         .all<{ project_id: string; waits: number }>();
       if (!results.some(({ waits }) => waits)) continue;
+      const since = Date.now();
       await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
       if (this.isNew) continue;
-      const project = { id: results[0].project_id, slug: this.slug };
-      await publishDue(this.bindings, project.id, ({ id, name, version }) => {
-        fireWebhooks(this.ctx, this.bindings, project, "delivery.published", { id, name, version });
-      });
+      await publishDue(this.bindings, results[0].project_id, { ctx: this.ctx, since });
     }
   }
 }
