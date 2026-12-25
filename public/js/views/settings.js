@@ -30,6 +30,7 @@ const EVENTS = [
   { id: "translate.completed", label: "AI done" },
   { id: "comment.created", label: "Comment written" },
   { id: "comment.resolved", label: "Comments resolved" },
+  { id: "delivery.published", label: "Delivery published" },
 ].map((e) => ({ ...e, tip: e.id }));
 
 // What a webhook hears about, in the words of its form: "Text changes, key added", or "Every change".
