@@ -8,7 +8,7 @@ import { SKIP, newWorld, open, tooSmall, until } from "./browser-dashboard.mjs";
 
 globalThis.document ??= {};
 const { commentText, moveNames, nameBefore, peopleFor, saysNobody } = await import("../public/js/views/comments.js");
-const { begunComments } = await import("../public/js/session.js");
+const { begunComments, clearSession, getMe } = await import("../public/js/session.js");
 
 // ---------- the pure parts ----------
 
@@ -70,6 +70,44 @@ test("a comment that was not sent is kept for the person who typed it", (t) => {
   };
   ana.keep("x", { text: "again" });
   assert.equal(ana.get("x").text, "again");
+});
+
+test("what somebody typed leaves the browser with the next person who signs in, and stays for its writer", async (t) => {
+  const store = new Map();
+  const real = globalThis.fetch;
+  globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) };
+  globalThis.sessionStorage = { removeItem() {} };
+  t.after(() => {
+    globalThis.fetch = real;
+    delete globalThis.localStorage;
+    delete globalThis.sessionStorage;
+  });
+  const signIn = (id) => {
+    clearSession();
+    globalThis.fetch = async () => Response.json({ user: { id } });
+    return getMe();
+  };
+  begunComments("ana").keep("x", { text: "Secret" });
+  await signIn("ana");
+  assert.equal(begunComments("ana").get("x").text, "Secret", "a session that ended loses nothing");
+  // the answer to an earlier session comes last
+  let answer;
+  clearSession();
+  globalThis.fetch = () => new Promise((ok) => (answer = ok));
+  const late = getMe();
+  await signIn("ana");
+  answer(Response.json({ user: { id: "bo" } }));
+  await late;
+  assert.equal(begunComments("ana").get("x").text, "Secret");
+  await signIn("bo");
+  assert.doesNotMatch(JSON.stringify([...store]), /Secret/);
+  // also where the browser had no room to store it
+  globalThis.localStorage.setItem = () => {
+    throw new Error("full");
+  };
+  begunComments("bo").keep("y", { text: "Secret" });
+  await signIn("ana");
+  assert.equal(begunComments("bo").get("y"), null);
 });
 
 // ---------- in a browser ----------

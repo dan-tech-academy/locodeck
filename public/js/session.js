@@ -29,12 +29,17 @@ function emit() {
 
 export function getMe() {
   if (!mePromise) {
-    mePromise = api("/v1/me")
-      .then((r) => r.user)
+    const request = api("/v1/me")
+      .then(({ user }) => {
+        // somebody can have signed in since this was asked
+        if (mePromise === request) forgetCommentsOfOthers(user.id);
+        return user;
+      })
       .catch((e) => {
         mePromise = null;
         throw e;
       });
+    mePromise = request;
   }
   return mePromise;
 }
@@ -197,8 +202,18 @@ export function setShownLanguages(slug, tags) {
 }
 
 // Comments that were typed and not sent, by an id of the place where each was typed. They stay in the browser
-// for the person who typed them, so neither another page, a closed tab nor a session that ends loses one.
+// for the person who typed them, so neither another page, a closed tab nor a session that ends loses one. With
+// the next person who signs in here they are gone, since whoever has the browser can read what it stores.
 let unkept = null;
+function forgetCommentsOfOthers(userId) {
+  if (unkept?.user !== userId) unkept = null;
+  try {
+    if (JSON.parse(localStorage.getItem(COMMENTS_KEY))?.user === userId) return;
+  } catch {
+    // nobody can read it any more
+  }
+  localStorage.removeItem(COMMENTS_KEY);
+}
 export function begunComments(userId) {
   const all = () => {
     if (unkept) return unkept.user === userId ? unkept.items : {};
