@@ -21,9 +21,10 @@ function timing(time, ease) {
 }
 
 const quietly = () => {};
-const stop = (el, id) => {
-  for (const a of el.getAnimations()) if (a.id === id) a.cancel();
-};
+// What plays on an element, by name. The browser can be asked for that too, but looks through everything that moves
+// in the page each time, which a long list cannot wait for.
+const plays = new WeakMap();
+const stop = (el, id) => plays.get(el)?.[id]?.cancel();
 /**
  * Plays `frames` on `el` for the time of a token (out, in, move or page). With an `id` it takes the place of the
  * one before of that name. Resolves when it is over, or something took its place.
@@ -32,6 +33,7 @@ export function play(el, frames, { time = "in", ease = "spring", delay = 0, id =
   if (!el || isStill()) return Promise.resolve();
   if (id) stop(el, id);
   const animation = el.animate(frames, { ...timing(time, ease), delay, fill: stay ? "both" : delay ? "backwards" : "none", id, pseudoElement: part });
+  if (id) plays.set(el, { ...plays.get(el), [id]: animation });
   return animation.finished.then(quietly, quietly);
 }
 
