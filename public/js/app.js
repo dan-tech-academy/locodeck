@@ -9,7 +9,7 @@ import { installPageLanguages, languageFoot, openLanguages } from "./language-li
 import { BASE, isLanguage } from "./languages.js";
 import { createShell } from "./shell.js";
 import { hrefIn } from "./site.js";
-import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, setMyLanguage } from "./session.js";
+import { clearSession, getAuthConfig, getMe, getProject, invalidateProject, invalidateProjects, logout, onTakenBack, servedData, tellLanguage } from "./session.js";
 import { installGlobalUi, errorState, emptyState, isSeatSuspended } from "./ui/widgets.js";
 import { closeMenu } from "./ui/menu.js";
 import { toast } from "./ui/toast.js";
@@ -129,20 +129,23 @@ async function speak(path, route, isNewest) {
   shell = null;
 }
 
-// Kept in this browser and with the account, and the page is drawn again in it.
+// Kept in this browser and with the account, and the page is drawn again in it. What stands in the form of a page
+// in front of the app is typed there again.
 async function pickLanguage(tag) {
+  const isHere = tag === language() && tag === readerLanguage();
   keepLanguage(tag);
-  await render();
+  if (!isHere) {
+    const typed = [...app.querySelectorAll(".auth [name]")].map(({ name, value }) => [name, value]);
+    await render();
+    for (const [name, value] of typed) {
+      const field = app.querySelector(`.auth [name="${name}"]`);
+      if (!value || !field || field.value) continue;
+      field.value = value;
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
   // another one can have been chosen by now
   if (getToken() && readerLanguage() === tag) await tellLanguage(tag);
-}
-async function tellLanguage(tag) {
-  try {
-    await setMyLanguage(tag);
-    if (readerLanguage() === tag) keepLanguage(tag, { told: true });
-  } catch (err) {
-    console.warn(err);
-  }
 }
 
 // Once for each account that opens the app here: a language that was chosen before signing in goes to the
@@ -152,8 +155,10 @@ async function settleLanguage() {
   const token = getToken();
   if (settledFor === token) return;
   settledFor = token;
+  // the account can be told while it is asked here
+  const untold = isUntold();
   const me = await getMe();
-  if (isUntold() || !me.language) return ownLanguage() ? tellLanguage(ownLanguage()) : undefined;
+  if (untold || isUntold() || !me.language) return ownLanguage() ? tellLanguage(ownLanguage()) : undefined;
   if (!isLanguage(me.language) || me.language === readerLanguage()) return;
   keepLanguage(me.language, { told: true });
   // what somebody has begun by now is worth more: the next page has the language then

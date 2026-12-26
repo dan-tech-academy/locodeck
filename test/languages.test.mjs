@@ -126,6 +126,37 @@ test("a link out of a page in another language opens the app in that language", 
   await s.close();
 });
 
+test("a language chosen at the log-in page counts, also the one that it is in, and what is typed there stays", { skip: SKIP }, async () => {
+  // an account in Vietnamese, in an English browser
+  const { email, token } = await newAccount("chosen", "vi");
+  const s = await open({ token: "" }, "", "#/signup", { language: "en" });
+  const { page } = s;
+  await page.locator('[name="name"]').fill("Ann");
+  await page.locator('[name="email"]').fill(email);
+  await page.locator('[name="password"]').fill("password123");
+  await pick(page, /Tiếng Việt/);
+  await page.locator('html[lang="vi"] .auth').waitFor();
+  const typed = () => page.locator(".auth [name]").evaluateAll((fields) => fields.map((field) => field.value));
+  assert.deepEqual(await until(typed, (values) => values.every(Boolean)), ["Ann", email, "password123"]);
+  assert.equal(await page.locator("[data-left]").innerText(), "Đủ dài");
+  await pick(page, /English/);
+  await page.locator('html[lang="en"] .auth').waitFor();
+
+  // a page of another program, where somebody only signs in
+  await page.evaluate(() => localStorage.clear());
+  await page.goto(`${BASE}/#/device`);
+  await page.reload();
+  await page.locator('[name="email"]').waitFor();
+  await pick(page, /English/);
+  assert.deepEqual(await kept(page), ["en", "en"]);
+  await page.locator('[name="email"]').fill(email);
+  await page.locator('[name="password"]').fill("password123");
+  await page.locator('[name="password"]').press("Enter");
+  assert.equal(await until(() => languageOf(token), (language) => language === "en"), "en");
+  assert.equal(new URL(page.url()).hash, "#/device");
+  await s.close();
+});
+
 test("the last language that is chosen counts, also while another one is on its way", { skip: SKIP }, async () => {
   const { owner, slug } = await newWorld(null, { name: "language-twice" });
   const s = await open(owner, slug, "", { language: "en" });

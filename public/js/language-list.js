@@ -1,6 +1,6 @@
 // The languages to read locodeck in, as a dropdown: at the foot of the public pages and of those in front of
 // the app, and out of the account menu inside it.
-import { keepLanguage, language, readerLanguage, speaks, t } from "./i18n.js";
+import { keepLanguage, language, speaks, t } from "./i18n.js";
 import { LANGUAGES } from "./languages.js";
 import { html, on } from "./ui/dom.js";
 import { icon } from "./ui/icons.js";
@@ -10,7 +10,7 @@ import { openMenu } from "./ui/menu.js";
 // more languages than this can be searched
 const AT_A_GLANCE = 8;
 
-/** Opens the list at `trigger`. `onPick` gets the tag of another language than the one that is there already. */
+/** Opens the list at `trigger`. `onPick` gets the tag of the one that is chosen, which can be the one that is there. */
 export function openLanguages(trigger, { align = "start", onPick }) {
   const all = Object.entries(LANGUAGES);
   const english = new Intl.DisplayNames(["en"], { type: "language" });
@@ -23,8 +23,7 @@ export function openLanguages(trigger, { align = "start", onPick }) {
       keywords: `${english.of(tag)} ${tag}`,
       lead: langShape(tag),
       current: tag === language(),
-      // one that was chosen before can still be on its way
-      onSelect: () => (tag !== language() || tag !== readerLanguage()) && onPick(tag),
+      onSelect: () => onPick(tag),
     })),
   });
 }
@@ -42,6 +41,7 @@ export function installPageLanguages() {
       align: "end",
       onPick: (tag) => {
         keepLanguage(tag);
+        if (tag === language()) return;
         const link = [...summary.parentElement.querySelectorAll("a")].find((a) => a.hreflang === tag);
         location.assign(link.href + (location.hash.startsWith("#/") ? "" : location.hash));
       },
