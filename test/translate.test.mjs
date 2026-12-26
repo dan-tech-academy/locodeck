@@ -928,6 +928,12 @@ test("the words of a glossary do not count in Markdown code and in the address o
     ["```md\nShow ````\nmember\n```\nstring", ["string"]],
     ["```\nmember\n\nstring", []],
     ["```member``` and\nstring", ["string"]],
+    ["1. ```js\n   member\n\n   member\n   ```\nstring", ["string"]],
+    ["10. ```\n    member\n    ```\nstring", ["string"]],
+    ["> ```\n> member\n>\n> member\n> `````\nstring", ["string"]],
+    ["~~~bash title=\"~/.bashrc\"\nmember\n~~~\nstring", ["string"]],
+    ["~~~\n    ~~~\nmember\n~~~\nstring", ["string"]],
+    ["```\r\nmember\r\n```\r\nstring", ["string"]],
     ["[a member](/teams_(member)_b \"every member\")", ["member", "member"]],
     ["![member](/member.png)", ["member"]],
     ["https://example.com/member?string=1 and www.example.com/member. A member", ["member"]],
@@ -953,6 +959,6 @@ test("the words of a glossary do not count in Markdown code and in the address o
   assert.equal(termsIn("Call `done[index]( main )` here", [{ term: "main", keep: true }]).length, 1);
   // signs that begin code and never end it take no time
   const start = performance.now();
-  for (const text of ["` ``".repeat(20_000), "](".repeat(30_000), "`\n\n".repeat(20_000), "` ".repeat(3) + "\n ".repeat(30_000), Array.from({ length: 300 }, (_, i) => "`".repeat(i + 1)).join(" ")]) found(text);
+  for (const text of ["` ``".repeat(20_000), "](".repeat(30_000), "`\n\n".repeat(20_000), "` ".repeat(3) + "\n ".repeat(30_000), Array.from({ length: 300 }, (_, i) => "`".repeat(i + 1)).join(" "), "```x\n".repeat(20_000), "- ".repeat(50_000)]) found(text);
   assert.ok(performance.now() - start < 1000);
 });

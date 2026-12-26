@@ -16,26 +16,56 @@ const longer = (char) => {
   return /\p{Script=Latin}/u.test(char) ? "[\\p{Script=Latin}\\p{N}\\p{M}]" : `(?!${UNSPACED.source})[\\p{L}\\p{N}\\p{M}]`;
 };
 
-// A block of Markdown code begins and ends with a line of its own, or goes on to the end of the text.
-const BLOCK = /(?<=(?:^|\n) {0,12})(?:(?<ticks>`{3,})[^`\n]*(?=\n)[^]*?(?:\n {0,12}\k<ticks>`*[ \t\r]*(?=\n|$)|$)|(?<tildes>~{3,})[^~\n]*(?=\n)[^]*?(?:\n {0,12}\k<tildes>~*[ \t\r]*(?=\n|$)|$))/.source;
+// The line that begins a block of Markdown code, which may stand in a list or in a quote, and the one that ends it.
+const FENCE = /^([ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*)(`{3,}(?=[^`]*$)|~{3,})/;
+const FENCE_END = /^([ \t>]*)(`{3,}|~{3,})\s*$/;
+
+// Where the blocks of Markdown code in a text begin and end. One that nothing ends goes on to the end of the text.
+function blocksIn(text) {
+  const blocks = [];
+  let open = null;
+  let at = 0;
+  for (const line of text.split("\n")) {
+    const end = at + line.length;
+    const [, inset, signs] = (open ? FENCE_END : FENCE).exec(line) ?? [];
+    if (!open) {
+      if (signs && end < text.length) open = { start: at, inset, signs };
+    } else if (signs?.startsWith(open.signs) && inset.length <= open.inset.length + 3) {
+      blocks.push([open.start, end]);
+      open = null;
+    }
+    at = end + 1;
+  }
+  if (open) blocks.push([open.start, text.length]);
+  return blocks;
+}
+
 // Code inside of a line, as `strings.xml`, ends in its paragraph.
 const INLINE = /(?<!`)(?<signs>`+)(?!`)(?:(?!\n[ \t\r]*\n)[^])*?(?<!`)\k<signs>(?!`)/.source;
 // Where a link leads, as the address in [Rights](/docs/teams#members). A title behind the address is for people.
 // Letters of other scripts end an address: "请访问https://example.com。"
 const ADDRESS = /(?<=\])\([ \t]*[^()\s`]*(?:\([^()\s`]*\)[^()\s`]*)*|\b(?:https?:\/\/|www\.)[^\s<>"'()`\u0080-\uFFFF]+/.source;
-const MARKDOWN = new RegExp(`(?<code>${BLOCK}|${INLINE})|${ADDRESS}`, "g");
+const IN_LINE = new RegExp(`(?<code>${INLINE})|${ADDRESS}`, "g");
 // What an app fills in or reads is no word of the text either: placeholders, tags, the head of a plural.
 const CODE = /\{\{[^{}]*\}\}|[$%]?\{\s*[\w.$-]+\s*\}|\{\s*\w+\s*,\s*(?:plural|selectordinal|select)\s*,|<(?:\/?[A-Za-z]|[!?])[^<>]*>|%\([^()\s]+\)\w|%(?:\d+\$)?(?:[@a-zA-Z]|l{1,2}[dux])/g;
 
 // A sign that is no letter and no space, so that "Night {day} Pass" has no "Night Pass" in it.
 const blank = (code) => "\uFFFC".repeat(code.length);
 
-/**
- * A text with signs in place of the addresses of its links, and one with those in place of its Markdown code too, so
- * that places stay the same. What looks like an address in code is code.
- */
-export const withoutAddresses = (text) => text.replace(MARKDOWN, (found, ...rest) => (rest.at(-1).code === undefined ? blank(found) : found));
-export const withoutMarkdown = (text) => text.replace(MARKDOWN, blank);
+// A text with signs in place of the addresses of its links, and of its Markdown code when `code` is true, so that
+// places stay the same. What looks like an address in code is code.
+function blanked(text, code) {
+  const line = (part) => part.replace(IN_LINE, (found, ...rest) => (code || rest.at(-1).code === undefined ? blank(found) : found));
+  let out = "";
+  let at = 0;
+  for (const [start, end] of blocksIn(text)) {
+    out += line(text.slice(at, start)) + (code ? blank(text.slice(start, end)) : text.slice(start, end));
+    at = end;
+  }
+  return out + line(text.slice(at));
+}
+export const withoutAddresses = (text) => blanked(text, false);
+export const withoutMarkdown = (text) => blanked(text, true);
 
 const patterns = new WeakMap();
 // A term as it stands in a text, in upper or lower case and with an English plural or possessive "s".
