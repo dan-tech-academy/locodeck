@@ -750,6 +750,9 @@ export function bulkBar({ slug, project, signal, choice, list, tags, settle, onC
     show,
     /** Whether an action runs, which it says then. */
     busy,
+    get running() {
+      return Boolean(bar.running);
+    },
     /** Takes a tag off every string that has it, which can be undone too. */
     takeOff: (tag, total) => change({ action: "untag", tags: [tag] }, { filter: { tag }, total }),
   };

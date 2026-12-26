@@ -5,6 +5,7 @@
 import { api, enc, projectPath } from "../api.js";
 import { listOf, rich, t } from "../i18n.js";
 import { may, mayWrite } from "../rights.js";
+import { navigate } from "../router.js";
 import { baseLanguage, begunComments, getMe } from "../session.js";
 import { nameSaid } from "../team.js";
 import { debounce, el, fold, html, modKey, nextId, setHtml, timeAgo } from "../ui/dom.js";
@@ -15,7 +16,7 @@ import { toast, toastError } from "../ui/toast.js";
 import { announce, bones, errorBox, setBusy, showErrorBox, sure } from "../ui/widgets.js";
 import { send } from "../writes.js";
 import { readComments, renewBell } from "./bell.js";
-import { composing, langName } from "./shared.js";
+import { composing, langName, stringsHref } from "./shared.js";
 import { byWhom } from "./undo.js";
 
 // as the server has it (worker/comments.ts)
@@ -438,13 +439,16 @@ export function projectTalk({ slug, project, signal, isLeft, onCount, moved }) {
       field.add(comment);
       field.fail(err);
       // the field keeps it, but nobody reads that there any more
-      if (isLeft()) toastError(err, t("thread.notSent"));
-      return;
+      if (!isLeft()) return;
+    } else {
+      begun.keep(id, { ...behind(begun.get(id), comment), place });
+      places = null;
+      onCount(row);
     }
-    begun.keep(id, { ...behind(begun.get(id), comment), place });
-    places = null;
-    onCount(row);
-    toastError(err, t("thread.notSent"));
+    if (!isLeft()) return toastError(err, t("thread.notSent"));
+    const langs = place.slice(row.key_id.length + 1);
+    const back = stringsHref(slug, { ...(langs ? { langs } : {}), q: row.key, open: row.namespace });
+    toast(t("thread.notSent"), { type: "error", detail: err.message, error: err, duration: 15_000, action: { label: t("do.open"), onClick: () => navigate(back) } });
   };
   // What somebody writes, as the server will answer with it.
   let made = 0;

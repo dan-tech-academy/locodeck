@@ -717,6 +717,7 @@ test("what is on its way when the page is left is there when it opens again, unt
           const old = document.querySelector(".page > .view");
           const seen = [];
           const start = performance.now();
+          window.openedIn = null;
           location.hash = hash;
           const look = () => {
             const view = document.querySelector(".page > .view");
@@ -724,6 +725,7 @@ test("what is on its way when the page is left is there when it opens again, unt
             if (line) {
               const now = `${view.querySelectorAll(".srow[data-id]").length} ${line.querySelector('[data-tag="vi"] .cell__text').textContent}${line.querySelector(".unsaved") ? " !" : ""}`;
               if (seen.at(-1) !== now) seen.push(now);
+              window.openedIn ??= Math.round(performance.now() - start);
             }
             if (performance.now() - start > ms) done(seen);
             else requestAnimationFrame(look);
@@ -742,6 +744,8 @@ test("what is on its way when the page is left is there when it opens again, unt
 
   await leave("Vé mới");
   assert.deepEqual(await comeBack(2500), ["4 Vé mới"], "back before it is stored");
+  const openedIn = await page.evaluate(() => window.openedIn);
+  assert.ok(openedIn < 150, `and it does not wait for that: ${openedIn}`);
   await leave("Vé mới hơn");
   await until(() => world.texts("vi"), (now) => now["a.buy"] === "Vé mới hơn");
   await until(() => asksToStay(page), (is) => !is);
@@ -781,5 +785,210 @@ test("nobody waits for a text that does not get through", { skip: SKIP, timeout:
   await page.context().setOffline(false);
   await until(() => world.texts("vi"), (now) => now["a.buy"] === "Vé khác" && now["c.late"] === "Muộn");
   await until(() => asksToStay(page), (is) => !is);
+  await s.close();
+});
+
+// Answers about the project come late from here on, so there is time to begin something before they do.
+const lateProject = async (page, slug, ms) => {
+  await page.route(new RegExp(`/v1/projects/${slug}$`), async (route) => {
+    if (route.request().method() === "GET") await new Promise((go) => setTimeout(go, ms));
+    await route.fallback().catch(() => {});
+  });
+};
+
+test("a page that has to be drawn again waits for what runs on it, and for what somebody is in the middle of", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld({ ...TRIP, "e.gate": { en: "Gate" } }, { languages: ["vi", "ja"] });
+  await world.project.ok("PATCH", "/keys/a.buy?namespace=default", { tags: ["shop"] });
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { motion: true, before: slowly });
+  const { page } = s;
+  const go = (path) => page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+  await cellOf(s, "a.buy").waitFor();
+  await lateProject(page, world.slug, 700);
+  // each call writes one text, and takes its time
+  let calls = 0;
+  await page.route("**/translate", async (route) => {
+    const left = Object.entries(await world.texts("vi")).filter(([, text]) => !text).map(([key]) => key);
+    calls += 1;
+    await new Promise((go) => setTimeout(go, 900));
+    if (left.length) await world.write({ [left[0]]: { vi: `Máy: ${left[0]}` } });
+    await route.fulfill({ json: { translated: Math.min(1, left.length), failed_keys: [], deferred_keys: [], remaining_missing: Math.max(0, left.length - 1), credits: { spent: 1, plan_left: 1240, purchased: 0 } } }).catch(() => {});
+  });
+  const comeBack = async (language) => {
+    await go("/trash");
+    await page.waitForFunction(() => !document.querySelector(".view .srow"));
+    await world.project.ok("POST", "/languages", { tag: language });
+    await go("/translations?langs=vi");
+    await cellOf(s, "a.buy").waitFor();
+    await page.evaluate(() => (window.drawn = document.querySelector(".page > .view")));
+  };
+  const isSame = () => page.evaluate(() => window.drawn.isConnected && document.querySelector(".page > .view") === window.drawn);
+
+  await comeBack("de");
+  await page.getByRole("button", { name: "Fill 3 missing" }).click();
+  await s.message("3 texts filled");
+  assert.deepEqual([calls, Object.values(await world.texts("vi")).filter((text) => !text).length], [3, 0], "all of it was filled");
+  await page.locator('[data-deck] [data-tag="de"]').waitFor();
+  assert.equal(await isSame(), false, "and then the page has the new language");
+
+  // tags that were only picked are no text that somebody typed
+  await comeBack("fr");
+  await page.locator('[data-action="new"]').click();
+  const field = page.locator("[data-new] .tagfield input");
+  await field.click();
+  await page.locator("[data-new] .tagfield__offers").getByText("shop").click();
+  await page.locator("[data-new] textarea[name=text]").focus();
+  await page.evaluate(() => document.activeElement.blur());
+  await page.waitForTimeout(2500);
+  assert.equal(await isSame(), true);
+  assert.deepEqual(await s.texts("[data-new] [data-held] .chip"), ["shop"]);
+  await page.locator('[data-action="new"]').click();
+  await page.locator('[data-deck] [data-tag="fr"]').waitFor();
+  assert.equal(await isSame(), false);
+  await s.close();
+});
+
+test("what was drawn before the server refused it goes from the page that was opened again", { skip: SKIP, timeout: 90_000 }, async () => {
+  const world = await newWorld(TRIP);
+  await world.project.ok("DELETE", "/keys/d.seat?namespace=default");
+  const s = await open(world.owner, world.slug, "/trash", { mayFail: true, before: slowly });
+  const { page } = s;
+  const go = (path) => page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+  // refuses late enough to be back on the page before that
+  await page.route(/\/v1\/projects\/[^/]+\/(keys\/[^/]+$|trash\/restore)/, async (route) => {
+    if (!["PATCH", "DELETE", "POST"].includes(route.request().method())) return route.fallback();
+    await new Promise((go) => setTimeout(go, 1500));
+    await route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something went wrong" } } });
+  });
+  await page.locator(".gone[data-id]").waitFor();
+  await go("/translations?langs=vi");
+  await cellOf(s, "a.buy").waitFor();
+  await fromMenu(s, "a.buy", "Edit");
+  await page.locator('.srow__form [name="key"]').fill("a.purchase");
+  await page.keyboard.press("Enter");
+  await fromMenu(s, "b.pay", "Delete");
+  await go("/trash");
+  await page.locator(".gone[data-id]").waitFor();
+  await go("/translations?langs=vi");
+  await s.row("c.late").waitFor();
+  assert.deepEqual(await keysOf(s), ["a.purchase", "c.late"], "it opens as it was left");
+  await world.write({ "c.late": { vi: "Trễ" } });
+  assert.deepEqual(await until(() => keysOf(s), (keys) => keys.length === 3), ["a.buy", "b.pay", "c.late"]);
+
+  await go("/trash");
+  await page.locator(".gone[data-id] [data-restore]").click();
+  assert.equal(await page.locator(".gone[data-id]").count(), 0);
+  await go("/translations?langs=vi");
+  await s.row("c.late").waitFor();
+  await go("/trash");
+  await page.waitForFunction(() => !document.querySelector(".view .srow"));
+  assert.equal(await page.locator(".gone[data-id]").count(), 0, "nor does it stand in the trash that is opened again");
+  await world.project.ok("DELETE", "/keys/c.late?namespace=default");
+  await until(() => s.texts(".gone .gone__key, .gone[data-id]").then((all) => all.join(" ")), (all) => /c\.late/.test(all) && /d\.seat/.test(all));
+  await s.close();
+});
+
+test("a filter that is chosen right after the page opened again stays, whatever comes in behind it", { skip: SKIP, timeout: 60_000 }, async () => {
+  const world = await newWorld(TRIP);
+  const s = await open(world.owner, world.slug, "/trash", { before: slowly });
+  const { page } = s;
+  await page.getByText("Nothing in the trash").waitFor();
+  const go = (path) => page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+  const state = async () => [(await keysOf(s)).join(), await page.locator('[data-filter][aria-pressed="true"]').getAttribute("data-filter"), await page.evaluate(() => /missing=1/.test(location.hash)), await page.locator('[data-deck] [aria-pressed="true"]').evaluateAll((all) => all.map((x) => x.dataset.tag).join())];
+  await go("/translations");
+  await cellOf(s, "a.buy").waitFor();
+  await go("/trash");
+  await page.waitForFunction(() => !document.querySelector(".view .srow"));
+  await world.write({ "b.pay": { vi: "Trả ngay" }, "f.new": { en: "New" } });
+  await go("/translations");
+  await cellOf(s, "a.buy").waitFor();
+  await page.locator('[data-deck] [data-tag="ja"]').click();
+  await page.locator('[data-filter="missing"]').click();
+  await until(() => keysOf(s), (keys) => keys.includes("f.new"));
+  assert.deepEqual(await state(), ["c.late,d.seat,f.new", "missing", true, "vi"]);
+  await page.waitForTimeout(3 * LAG);
+  assert.deepEqual(await state(), ["c.late,d.seat,f.new", "missing", true, "vi"]);
+  await s.close();
+});
+
+test("what is refused while the next page is still on its way is kept, and the message leads back to it", { skip: SKIP, timeout: 120_000 }, async () => {
+  const world = await newWorld(TRIP);
+  let refuse = false;
+  const s = await open(world.owner, world.slug, "/translations?langs=vi", { mayFail: true });
+  const { page } = s;
+  await page.route(/\/v1\//, async (route) => {
+    const isWrite = ["PUT", "POST", "PATCH"].includes(route.request().method());
+    // the next page takes longer than the refusal
+    await new Promise((go) => setTimeout(go, isWrite ? 200 : 700));
+    if (isWrite && refuse) return route.fulfill({ status: 500, json: { error: { code: "internal", message: "Something went wrong" } } });
+    return route.fallback().catch(() => {});
+  });
+  // goes to a page that was never open, comes back with the message and answers with what it said
+  const leaveAndReturn = async (path, says) => {
+    await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}${path}`);
+    await page.waitForFunction(() => !document.querySelector(".view .srow"));
+    const said = await s.message(says);
+    refuse = false;
+    await page.locator(".toast:not(.is-leaving) [data-toast-action]").last().click();
+    await page.locator(".view .srow[data-id]").first().waitFor();
+    return said;
+  };
+  await cellOf(s, "a.buy").waitFor();
+
+  refuse = true;
+  await s.write("c.late", "vi");
+  await typed(s).fill("Trễ");
+  assert.match(await leaveAndReturn("/delivery", "Didn’t save"), /Something went wrong.*Open/);
+  assert.equal(await until(() => typed(s).inputValue(), Boolean), "Trễ");
+  await page.keyboard.press("Control+Enter");
+  await until(() => world.texts("vi"), (now) => now["c.late"] === "Trễ");
+  await until(() => asksToStay(page), (is) => !is);
+
+  await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/translations?langs=vi`);
+  await cellOf(s, "d.seat").waitFor();
+  const form = page.locator("[data-new] form").first();
+  await page.locator('[data-action="new"]').click();
+  await form.locator('[name="key"]').fill("z.exit");
+  await form.locator('[name="text"]').fill("Exit");
+  await form.locator('[name="description"]').fill("On the door");
+  refuse = true;
+  await page.keyboard.press("Enter");
+  await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/glossary`);
+  await page.waitForFunction(() => !document.querySelector(".view .srow"));
+  assert.match(await s.message("Didn’t save"), /z\.exit: Something went wrong.*Open/);
+  refuse = false;
+  await page.locator(".toast:not(.is-leaving) [data-toast-action]").last().click();
+  await until(() => page.locator("[data-new] form").count(), (n) => n === 1);
+  assert.deepEqual(await Promise.all(["key", "text", "description"].map((name) => form.locator(`[name="${name}"]`).inputValue())), ["z.exit", "Exit", "On the door"]);
+  assert.match(await form.locator(":scope > .oops").innerText(), /Something went wrong/);
+  await form.locator('[name="key"]').press("Enter");
+  await until(() => world.texts("en"), (now) => now["z.exit"] === "Exit");
+
+  await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/translations?langs=vi`);
+  await fromMenu(s, "d.seat", "Edit");
+  await page.locator('.srow__form [name="description"]').fill("In the bus");
+  refuse = true;
+  await page.keyboard.press("Enter");
+  assert.match(await leaveAndReturn("/checks", "Didn’t save"), /d\.seat: Something went wrong.*Open/);
+  assert.equal(await page.locator('.srow__form [name="description"]').inputValue(), "In the bus");
+  await page.keyboard.press("Enter");
+  await until(() => page.locator(".srow__form").count(), (n) => n === 0);
+  // stored, before anything is refused again
+  const described = async () => (await world.project.ok("GET", "/translations/matrix?languages=vi&limit=200")).data.find((r) => r.key === "d.seat").description;
+  assert.equal(await until(described, Boolean), "In the bus");
+
+  await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/translations?langs=vi`);
+  await s.write("d.seat", "vi");
+  await page.locator(`${OPEN} .threads__flip`).click();
+  await page.locator(`${OPEN} .threads > .say textarea`).fill("Which seat?");
+  refuse = true;
+  await page.keyboard.press("Control+Enter");
+  await page.evaluate((hash) => (location.hash = hash), `#/p/${world.slug}/settings`);
+  await page.waitForFunction(() => !document.querySelector(".view .srow"));
+  await s.message("Something went wrong");
+  refuse = false;
+  await page.locator(".toast:not(.is-leaving) [data-toast-action]").last().click();
+  await page.locator(OPEN).waitFor();
+  await page.locator(`${OPEN} .threads__flip`).click();
+  assert.equal(await page.locator(`${OPEN} .threads > .say textarea`).inputValue(), "Which seat?");
   await s.close();
 });

@@ -5,7 +5,7 @@ import { t } from "../i18n.js";
 import { setQuery } from "../router.js";
 import { may } from "../rights.js";
 import { invalidateProject, projectNeeds } from "../session.js";
-import { isKept, isWrong, read } from "../store.js";
+import { isKept, isWrong, patch, read } from "../store.js";
 import { send } from "../writes.js";
 import { debounce, el, fmtDay, fmtNumber, html, parseDate, raw, setHtml, timeAgo } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -132,6 +132,8 @@ export async function render(ctx) {
   // done that: those can still have it.
   const back = new Map();
   let reads = 0;
+  // the lists that this page has read
+  const lists = new Set([projectPath(slug, trashOf(q, PAGE))]);
   let listing = null;
   // resolves when the list that was asked for last is on the page
   let loading = Promise.resolve();
@@ -151,7 +153,9 @@ export async function render(ctx) {
     try {
       let page;
       do {
-        page = await patiently(() => read(paths(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next), { signal: request.signal, fresh: !kept }), { going: () => !request.signal.aborted });
+        const from = paths(Math.min(MOST_LISTED, Math.max(PAGE, want - got.length)), next);
+        lists.add(from);
+        page = await patiently(() => read(from, { signal: request.signal, fresh: !kept }), { going: () => !request.signal.aborted });
         if (!page) return;
         got.push(...page.data);
         next = page.next_cursor;
@@ -338,8 +342,12 @@ export async function render(ctx) {
     flip(() => list.children, paint);
     const line = list.children[Math.min(at, items.length - 1)];
     (line?.querySelector("[data-restore]") || $("[data-none] :is(a, button)"))?.focus({ preventScroll: true });
+    const sent = send(["trash", slug], () => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids: [item.id] } }));
+    // the page opens again without it as well, unless the server refuses
+    const without = (list) => (list.data.some((it) => it.id === item.id) ? { ...list, total: list.total - 1, data: list.data.filter((it) => it.id !== item.id) } : list);
+    for (const list of lists) patch(list, without, sent);
     try {
-      saysRestored(await send(["trash", slug], () => api(projectPath(slug, "/trash/restore"), { method: "POST", body: { ids: [item.id] } })));
+      saysRestored(await sent);
       back.set(item.id, reads);
     } catch (err) {
       back.delete(item.id);
@@ -420,8 +428,12 @@ export async function render(ctx) {
   // app.js has asked again for what the page was drawn from.
   ctx.renew = async () => {
     const now = await read(projectPath(slug), { signal: ctx.signal });
-    // what somebody may do here is all over the page
-    if (JSON.stringify([now.name, now.access]) !== JSON.stringify([project.name, project.access])) return false;
+    // What somebody may do here is all over the page, so it is drawn again: not while an action runs, which that would
+    // stop, or while something is chosen.
+    if (JSON.stringify([now.name, now.access]) !== JSON.stringify([project.name, project.access])) {
+      while (!ctx.signal.aborted && (bar.running || choice.size)) await new Promise((go) => setTimeout(go, 250));
+      return false;
+    }
     await loading;
     const opening = projectPath(slug, trashOf(searched(ctx.query), PAGE));
     // another list was read after that, or an action goes on that reads it when it is over
