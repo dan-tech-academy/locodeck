@@ -1,14 +1,16 @@
 // The file formats, in the groups that people know them by, and what comes out of an export in one: its
 // name, its bytes, and the choice of a format on a page.
+import { t } from "../i18n.js";
 import { html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 
-export const GROUPS = [
-  { id: "web", name: "Web" },
-  { id: "app", name: "Phone apps" },
-  { id: "table", name: "Tables" },
-  { id: "other", name: "Other" },
-];
+const group = (id) => ({
+  id,
+  get name() {
+    return t(`formats.group.${id}`);
+  },
+});
+export const GROUPS = [group("web"), group("app"), group("table"), group("other")];
 
 // `short` stands large on the shape of a file. `many` marks a file that has a place for several languages,
 // and `bytes` one that is no text.
@@ -37,11 +39,14 @@ export const FORMATS = [
 export const formatOf = (id) => FORMATS.find((f) => f.id === id) || { id, name: id, short: "", ext: id, group: "other" };
 
 // which texts come out, under the names that the strings page has for them
-export const OUT_STATES = [
-  { id: "", name: "All", icon: "strings" },
-  { id: "translated", name: "Review", icon: "eye" },
-  { id: "reviewed", name: "Done", icon: "check-double" },
-];
+const outState = (id, key, icon) => ({
+  id,
+  icon,
+  get name() {
+    return t(key);
+  },
+});
+export const OUT_STATES = [outState("", "word.all", "strings"), outState("translated", "formats.review", "eye"), outState("reviewed", "word.done", "check-double")];
 
 /**
  * The name of a file, as the apps look for it: Flutter and Java read the language from the end of it, .NET
@@ -70,8 +75,8 @@ const ofGroup = (group, chosen) =>
 
 /** The groups, and under them the formats of the one that is open. */
 export const formatPicker = (chosen) => html`<div class="fmt" data-formats>
-    <div class="group" role="group" aria-label="Kind of file">${GROUPS.map((g) => html`<button type="button" class="btn" data-kind="${g.id}" aria-pressed="${String(g.id === formatOf(chosen).group)}">${g.name}</button>`)}</div>
-    <div class="chips" role="group" aria-label="Format" data-of>${ofGroup(formatOf(chosen).group, chosen)}</div>
+    <div class="group" role="group" aria-label="${t("formats.kind")}">${GROUPS.map((g) => html`<button type="button" class="btn" data-kind="${g.id}" aria-pressed="${String(g.id === formatOf(chosen).group)}">${g.name}</button>`)}</div>
+    <div class="chips" role="group" aria-label="${t("formats.label")}" data-of>${ofGroup(formatOf(chosen).group, chosen)}</div>
   </div>`;
 
 /** A group that is opened has the format that was chosen in it last, or its first, so what comes out always shows. */
@@ -93,7 +98,7 @@ export function wireFormatPicker(picker, onPick) {
 
 /** All of them as a menu, for openMenu(). */
 export const formatMenu = (chosen, onPick) => ({
-  label: "Format",
+  label: t("formats.label"),
   items: GROUPS.flatMap((g) => [
     { type: "header", label: g.name },
     ...FORMATS.filter((f) => f.group === g.id).map((f) => ({ label: f.name, meta: `.${f.ext}`, current: f.id === chosen, onSelect: () => onPick(f.id) })),
@@ -101,4 +106,4 @@ export const formatMenu = (chosen, onPick) => ({
 });
 
 export const formatButton = (format, disabled = false) =>
-  html`<button type="button" class="btn look__format" ${disabled ? html`disabled` : ""} data-format-of aria-haspopup="menu" aria-expanded="false" aria-label="${format ? `Format: ${formatOf(format).name}` : "Choose the format"}"><span>${format ? formatOf(format).name : "Choose"}</span>${icon("chevron-down")}</button>`;
+  html`<button type="button" class="btn look__format" ${disabled ? html`disabled` : ""} data-format-of aria-haspopup="menu" aria-expanded="false" aria-label="${format ? t("formats.now", { format: formatOf(format).name }) : t("formats.choose")}"><span>${format ? formatOf(format).name : t("do.choose")}</span>${icon("chevron-down")}</button>`;

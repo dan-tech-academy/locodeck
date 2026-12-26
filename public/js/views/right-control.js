@@ -3,6 +3,7 @@
 // the chosen one: what is under water comes with it. Below are the languages it holds for, all of them
 // until one is pressed.
 import { api, projectPath, enc } from "../api.js";
+import { t } from "../i18n.js";
 import { getProject } from "../session.js";
 import { el, html, nextId, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
@@ -24,7 +25,7 @@ const held = ({ permission, languages }, all) => ({
 export async function settled(slug, access) {
   if (!access.languages) return access;
   const now = held(access, (await getProject(slug)).languages);
-  if (!now.languages.length) throw fieldError("languages", "Choose a language, or all of them");
+  if (!now.languages.length) throw fieldError("languages", t("rightPick.needsLanguage"));
   return now;
 }
 
@@ -45,11 +46,11 @@ export function rightControl({ slug, who, access: { permission, languages: befor
   let languages = null;
   const name = nextId("right");
   const box = el(html`<div class="right">
-    <div class="right__steps l-peri" role="radiogroup" aria-label="What ${who} can do. Each one comes with all below it">
+    <div class="right__steps l-peri" role="radiogroup" aria-label="${t("rightPick.steps", { who })}">
       <span class="wave" aria-hidden="true"></span>
       ${steps.map((r) => html`<label class="right__step"><input class="sr-only" type="radio" name="${name}" value="${r.id}" ${r.id === permission ? html`checked` : ""} />${icon(r.icon)}<b>${r.name}</b><span>${r.adds}</span></label>`)}
     </div>
-    <div class="right__langs" role="group" aria-label="In which languages" data-langs></div>
+    <div class="right__langs" role="group" aria-label="${t("rightPick.languages")}" data-langs></div>
   </div>`);
   const slot = box.querySelector("[data-langs]");
 
@@ -72,7 +73,7 @@ export function rightControl({ slug, who, access: { permission, languages: befor
     setHtml(
       slot,
       languages && list.some((l) => !l.is_base)
-        ? html`<button type="button" class="chip chip--tap" data-every>All languages</button>${list.map(
+        ? html`<button type="button" class="chip chip--tap" data-every>${t("word.allLanguages")}</button>${list.map(
             (l) => html`<button type="button" class="lang ${langClass(l.tag)}" data-lang="${l.tag}" aria-label="${tagLabel(l.tag, langName(l))}" data-tip="${langName(l)}">${langShape(l.tag, { own: false })}</button>`,
           )}`
         : "",
@@ -120,15 +121,15 @@ export function rightControl({ slug, who, access: { permission, languages: befor
 
 // The control in a dialog, for one person and one project. `onSave` gets the access that was chosen;
 // with `onOut` there is a way to take the person out of the project, which asks once.
-export function openRight({ who, project, access, saveLabel = "Save", onSave, onOut = null }) {
+export function openRight({ who, project, access, saveLabel = t("do.save"), onSave, onOut = null }) {
   const d = openDialog({
     title: who,
     description: project.name,
     size: "sm",
     submitLabel: saveLabel,
-    submitBusyLabel: saveLabel === "Save" ? "Saving" : "Adding",
+    submitBusyLabel: t(saveLabel === t("do.save") ? "doing.saving" : "doing.adding"),
     hideCancel: true,
-    footNote: onOut ? html`<button type="button" class="btn btn--text btn--lg" data-out><span data-word>Take out</span></button>` : "",
+    footNote: onOut ? html`<button type="button" class="btn btn--text btn--lg" data-out><span data-word>${t("rightPick.out")}</span></button>` : "",
     onSubmit: async () => onSave(await settled(project.slug, control.access())),
   });
   const control = rightControl({ slug: project.slug, who, access, signal: d.signal });
@@ -136,7 +137,7 @@ export function openRight({ who, project, access, saveLabel = "Save", onSave, on
   control.focus();
   d.el.querySelector("[data-out]")?.addEventListener("click", async (e) => {
     const btn = e.currentTarget;
-    if (d.busy || !sure(btn, `Take ${who} out of ${project.name}`)) return;
+    if (d.busy || !sure(btn, t("rightPick.outOf", { who, project: project.name }))) return;
     d.setError(null);
     setBusy(btn, true);
     try {

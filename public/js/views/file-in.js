@@ -1,8 +1,9 @@
 // A file on its way in: what its name and the server say of it, which stands there and can be changed before
 // anything is written, and then the import, language by language and part by part.
 import { api, projectPath } from "../api.js";
+import { listOf, t } from "../i18n.js";
 import { invalidateProject } from "../session.js";
-import { fmtNumber, html, plural, setHtml } from "../ui/dom.js";
+import { html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { langClass, langShape, tagLabel } from "../ui/look.js";
 import { openMenu } from "../ui/menu.js";
@@ -112,12 +113,12 @@ export function languageInName(name, common) {
 // ---------- what is in it ----------
 
 async function bytesOf(file) {
-  if (file.size > MAX_BYTES) throw new Error(`${file.name} is larger than 10 MB. Split it into several files.`);
+  if (file.size > MAX_BYTES) throw new Error(t("fileIn.tooLarge", { name: file.name }));
   try {
     return new Uint8Array(await file.arrayBuffer());
   } catch {
     // the browser keeps the place of a file, and not what was in it
-    throw new Error(`${file.name} cannot be read. Choose it again.`);
+    throw new Error(t("fileIn.unreadable", { name: file.name }));
   }
 }
 
@@ -128,7 +129,7 @@ export async function textOf(file) {
   try {
     return new TextDecoder({ "255 254": "utf-16le", "254 255": "utf-16be" }[mark] || "utf-8", { fatal: true }).decode(bytes);
   } catch {
-    throw new Error(`${file.name} is not in UTF-8. Save it as UTF-8, then try again.`);
+    throw new Error(t("fileIn.notUtf8", { name: file.name }));
   }
 }
 
@@ -152,7 +153,7 @@ async function dataOf(file, format) {
   try {
     return JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
-    throw new Error(`${file.name} is not valid JSON.`);
+    throw new Error(t("fileIn.notJson", { name: file.name }));
   }
 }
 
@@ -225,15 +226,15 @@ export async function importFile(slug, file, { format, tags, namespace = "defaul
 // What a file has that the other side has no place for, and why.
 export const leftOutNote = (list) =>
   list.length
-    ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${fmtNumber(list.length)} left out</summary><ul tabindex="0" aria-label="Left out">${list
+    ? html`<details class="left"><summary class="chip chip--warn">${icon("alert-triangle")}${t("fileIn.leftOut.n", { n: list.length })}</summary><ul tabindex="0" aria-label="${t("fileIn.leftOut")}">${list
         .slice(0, SHOWN_LEFT_OUT)
-        .map((x) => html`<li><b>${x.key}</b><span>${x.reason}</span></li>`)}${list.length > SHOWN_LEFT_OUT ? html`<li>${fmtNumber(list.length - SHOWN_LEFT_OUT)} more</li>` : ""}</ul></details>`
+        .map((x) => html`<li><b>${x.key}</b><span>${x.reason}</span></li>`)}${list.length > SHOWN_LEFT_OUT ? html`<li>${t("fileIn.more", { n: list.length - SHOWN_LEFT_OUT })}</li>` : ""}</ul></details>`
     : "";
 
 // Says which languages of a file stay out: the project does not have them, or they are among those that
 // this person may not write (`shut`).
 export const staysOut = (tags, shut) =>
-  `${tags.some((tag) => shut.some((l) => l.tag.toLowerCase() === tag.toLowerCase())) ? "Left out" : "Not in this project"}: ${tags.map((tag) => langName({ tag })).join(", ")}`;
+  t(tags.some((tag) => shut.some((l) => l.tag.toLowerCase() === tag.toLowerCase())) ? "fileIn.staysOut" : "fileIn.notInProject", { languages: listOf(tags.map((tag) => langName({ tag })), "unit") });
 
 // ---------- before anything is written ----------
 
@@ -290,18 +291,18 @@ export function fileLook({ slug, mine, shut = [], offer = () => null, namespace 
   const whichLanguages = () => {
     // what the server refuses in one language, it may take in another
     if (!at.format && at.error?.status !== 400) return "";
-    if (!at.languages) return html`<p class="t-sub">Which language is it?</p>${deck(offered(), (tag) => tag === at.to, "Language of the file")}`;
+    if (!at.languages) return html`<p class="t-sub">${t("fileIn.whichLanguage")}</p>${deck(offered(), (tag) => tag === at.to, t("fileIn.language"))}`;
     const { known, others } = at.languages;
-    return html`<p class="t-sub">${known.length ? "Languages in it" : shut().length ? "You can write none of its languages" : "None of its languages is in this project"}</p>${known.length ? deck(mine().filter((l) => known.includes(l.tag)), (tag) => at.into.has(tag), "Languages in the file") : ""}${others.length ? html`<p class="t-label">${staysOut(others, shut())}</p>` : ""}`;
+    return html`<p class="t-sub">${t(known.length ? "fileIn.languagesIn" : shut().length ? "fileIn.noneYours" : "fileIn.noneHere")}</p>${known.length ? deck(mine().filter((l) => known.includes(l.tag)), (tag) => at.into.has(tag), t("fileIn.languages")) : ""}${others.length ? html`<p class="t-label">${staysOut(others, shut())}</p>` : ""}`;
   };
   // The figures of before stay, pale, until the new ones are there: a button that is about to be pressed keeps
   // its place that way.
   const says = () => {
-    if (at.busy && !at.format) return html`<span class="wiggle" aria-hidden="true"></span><span class="sr-only">Reading</span>`;
-    if (at.unknown) return html`<span class="t-sub">Which format is it?</span>`;
+    if (at.busy && !at.format) return html`<span class="wiggle" aria-hidden="true"></span><span class="sr-only">${t("fileIn.reading")}</span>`;
+    if (at.unknown) return html`<span class="t-sub">${t("fileIn.whichFormat")}</span>`;
     if (at.error || at.total === null) return "";
     const { inserted = 0, updated = 0, skipped = 0 } = at.counts || {};
-    return html`${chip(plural(at.total, "string"))}${inserted ? chip(`${fmtNumber(inserted)} new`, "good") : ""}${updated ? chip(`${fmtNumber(updated)} changed`) : ""}${skipped ? chip(`${fmtNumber(skipped)} not in the project`, "warn") : ""}`;
+    return html`${chip(t("fileIn.strings", { n: at.total }))}${inserted ? chip(t("fileIn.new", { n: inserted }), "good") : ""}${updated ? chip(t("fileIn.changed", { n: updated })) : ""}${skipped ? chip(t("fileIn.notThere", { n: skipped }), "warn") : ""}`;
   };
 
   // what the parts of [data-look] show now
@@ -345,9 +346,9 @@ export function fileLook({ slug, mine, shut = [], offer = () => null, namespace 
     tags,
     /** "Import as Deutsch", "Import 3 languages" */
     label() {
-      if (this.stuck) return "Try again";
+      if (this.stuck) return t("do.tryAgain");
       const into = at.format ? tags() : [];
-      return into.length > 1 ? `Import ${into.length} languages` : into.length ? `Import as ${nameOf(into[0])}` : "Import";
+      return into.length > 1 ? t("fileIn.importMany", { n: into.length }) : into.length ? t("fileIn.importAs", { language: nameOf(into[0]) }) : t("do.import");
     },
     /** What stands large on the shape of the file. */
     short: () => (at.format || at.picked ? formatOf(at.format || at.picked) : byName(at.file.name)).short,

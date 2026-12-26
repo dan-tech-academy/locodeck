@@ -1,7 +1,8 @@
 // A project without strings asks for all of them at once: from a file, which goes in right here once it has
 // shown what it is, or from a coding agent.
 import { api, projectPath } from "../api.js";
-import { plural, html, setHtml } from "../ui/dom.js";
+import { t } from "../i18n.js";
+import { html, setHtml } from "../ui/dom.js";
 import { icon } from "../ui/icons.js";
 import { wave } from "../ui/look.js";
 import { chip, errorBox, showErrorBox } from "../ui/widgets.js";
@@ -9,20 +10,20 @@ import { languageOffers } from "./shared.js";
 import { agentSetupDialog } from "./agent-setup.js";
 import { KINDS, fileInput, fileLook, importFile, languageInName, leftOutNote, staysOut } from "./file-in.js";
 
-export const bring = () => html`<section class="bring" aria-label="Bring your words">
+export const bring = () => html`<section class="bring" aria-label="${t("bring.label")}">
     <div class="tile tile--lang l-peri in" style="--n: 0" data-bring="file"></div>
-    <button type="button" class="tile tile--lang l-violet in" style="--n: 1" data-bring="agent"><span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("bot")}</span><span class="bring__say"><b class="t-head">Ask your agent</b><span class="bubble bubble--me">Put my app in locodeck.</span></span></button>
+    <button type="button" class="tile tile--lang l-violet in" style="--n: 1" data-bring="agent"><span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("bot")}</span><span class="bring__say"><b class="t-head">${t("bring.agent")}</b><span class="bubble bubble--me">${t("bring.agentSays")}</span></span></button>
   </section>`;
 
 const arch = html`<span class="shape shape--strong s-arch" aria-hidden="true">${icon("upload")}</span>`;
 
 const idle = () =>
-  html`<button type="button" class="bring__go" data-choose>${arch}<span class="bring__say"><b class="t-head">Drop a file</b><span class="chips">${KINDS.map((f) => chip(f))}</span></span></button>${fileInput}`;
-const sending = (file) => html`${wave(20, "xl")}${arch}<div class="bring__say" role="status"><b class="t-head">${file.name}</b><span class="wiggle" aria-hidden="true"></span><span class="sr-only">Importing</span></div>`;
+  html`<button type="button" class="bring__go" data-choose>${arch}<span class="bring__say"><b class="t-head">${t("bring.file")}</b><span class="chips">${KINDS.map((f) => chip(f))}</span></span></button>${fileInput}`;
+const sending = (file) => html`${wave(20, "xl")}${arch}<div class="bring__say" role="status"><b class="t-head">${file.name}</b><span class="wiggle" aria-hidden="true"></span><span class="sr-only">${t("doing.importing")}</span></div>`;
 const ready = (file) =>
-  html`<div class="bring__say"><h2 class="t-head" tabindex="-1">${file.name}</h2><div data-look></div>${errorBox({ box: true })}<button type="button" class="btn btn--lang btn--lg" data-go></button></div><button type="button" class="btn btn--text btn--icon bring__no" data-back aria-label="Another file">${icon("x")}</button>`;
+  html`<div class="bring__say"><h2 class="t-head" tabindex="-1">${file.name}</h2><div data-look></div>${errorBox({ box: true })}<button type="button" class="btn btn--lang btn--lg" data-go></button></div><button type="button" class="btn btn--text btn--icon bring__no" data-back aria-label="${t("files.another")}">${icon("x")}</button>`;
 const partly = (sum, others, shut) =>
-  html`${wave(100, "xl")}<span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("check")}</span><div class="bring__say"><h2 class="t-head" tabindex="-1">${plural(sum.total_entries, "string")} in</h2>${others.length ? html`<p class="t-sub">${staysOut(others, shut)}</p>` : ""}${leftOutNote(sum.left_out)}<button type="button" class="btn btn--lang btn--lg" data-on>${icon("arrow-right")}<span>Go on</span></button></div>`;
+  html`${wave(100, "xl")}<span class="shape shape--strong s-cookie12" aria-hidden="true">${icon("check")}</span><div class="bring__say"><h2 class="t-head" tabindex="-1">${t("bring.done", { n: sum.total_entries })}</h2>${others.length ? html`<p class="t-sub">${staysOut(others, shut)}</p>` : ""}${leftOutNote(sum.left_out)}<button type="button" class="btn btn--lang btn--lg" data-on>${icon("arrow-right")}<span>${t("bring.goOn")}</span></button></div>`;
 
 // A file can be dropped anywhere on the page, for one of `languages`. `others` are those of the project
 // that whoever drops it may not write, and with `mayAdd` the project gets a language it has not. `onKeys`
